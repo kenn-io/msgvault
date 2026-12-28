@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
 
 const (
@@ -17,7 +19,7 @@ func (s *Server) changeFeedGuard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.requestAuthentication(r).Mode == AuthModeLoopback &&
 			s.crossOriginAmbientReadRequest(r) {
-			writeError(w, http.StatusForbidden, "cross_origin_loopback",
+			apiwire.WriteError(w, http.StatusForbidden, "cross_origin_loopback",
 				"Keyless loopback change-feed requests must be same-origin; "+
 					"configure an API key for cross-origin access")
 			return

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -142,7 +143,7 @@ func TestRelationshipCalendarReturnsStableInputAndPersonErrors(t *testing.T) {
 			}
 			response := postExploreJSON(t, newTestServerWithEngine(t, engine), test.path, test.body)
 			require.Equal(t, test.statusCode, response.Code, response.Body.String())
-			var apiErr ErrorResponse
+			var apiErr apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &apiErr))
 			assert.Equal(t, test.code, apiErr.Error)
 		})

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/store"
@@ -23,16 +24,16 @@ var _ PersonTierStore = (*store.Store)(nil)
 func registerPersonTierRoutes(api huma.API) {
 	preview := rawAPIV1Operation("previewPersonTiers", http.MethodGet,
 		"/people/tiers", "List saved people in tier 1 or 2")
-	preview.Responses = jsonResponsesFor[store.PersonTierPreview](api)
-	addErrorResponses(api, preview.Responses, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, preview, withServer((*Server).handlePreviewPersonTiers))
+	preview.Responses = apiwire.JSONResponsesFor[store.PersonTierPreview](api)
+	apiwire.AddErrorResponses(api, preview.Responses, http.StatusConflict, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, preview, withServer((*Server).handlePreviewPersonTiers))
 
 	explain := rawAPIV1Operation("explainPersonTier", http.MethodGet,
 		"/people/{id}/tier", "Show every count behind one person's tier")
 	addPersonIDParameter(&explain)
-	explain.Responses = jsonResponsesFor[store.PersonTierExplanation](api)
-	addErrorResponses(api, explain.Responses, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, explain, withServer((*Server).handleExplainPersonTier))
+	explain.Responses = apiwire.JSONResponsesFor[store.PersonTierExplanation](api)
+	apiwire.AddErrorResponses(api, explain.Responses, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, explain, withServer((*Server).handleExplainPersonTier))
 }
 
 func (s *Server) handlePreviewPersonTiers(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +47,7 @@ func (s *Server) handlePreviewPersonTiers(w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, preview)
+	apiwire.WriteJSON(w, http.StatusOK, preview)
 }
 
 func (s *Server) handleExplainPersonTier(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +65,7 @@ func (s *Server) handleExplainPersonTier(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, explanation)
+	apiwire.WriteJSON(w, http.StatusOK, explanation)
 }
 
 // personTierRequest reads [people.tiers] and [activity] from the config file
@@ -73,7 +74,7 @@ func (s *Server) handleExplainPersonTier(w http.ResponseWriter, r *http.Request)
 func (s *Server) personTierRequest(w http.ResponseWriter) (PersonTierStore, store.PersonTierOptions, bool) {
 	tiers, ok := s.store.(PersonTierStore)
 	if !ok || s.cfg == nil {
-		writeError(w, http.StatusServiceUnavailable, "person_tiers_unavailable", "Person tiers are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_tiers_unavailable", "Person tiers are unavailable")
 		return nil, store.PersonTierOptions{}, false
 	}
 	// A lenient load records a misspelled [people.tiers] key instead of
@@ -83,7 +84,7 @@ func (s *Server) personTierRequest(w http.ResponseWriter) (PersonTierStore, stor
 		err = cfg.PeopleTiersError()
 	}
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "person_tiers_config_invalid", err.Error())
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_tiers_config_invalid", err.Error())
 		return nil, store.PersonTierOptions{}, false
 	}
 	return tiers, store.PersonTierOptions{
@@ -111,9 +112,9 @@ func (s *Server) currentPersonTierConfig() (*config.Config, error) {
 func (s *Server) writePersonTierError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrPersonTierRebuilding):
-		writeError(w, http.StatusConflict, "activity_projection_rebuilding", err.Error())
+		apiwire.WriteError(w, http.StatusConflict, "activity_projection_rebuilding", err.Error())
 	case errors.Is(err, persontiers.ErrInvalidConfig):
-		writeError(w, http.StatusServiceUnavailable, "person_tiers_config_invalid", err.Error())
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_tiers_config_invalid", err.Error())
 	default:
 		s.writePersonError(w, err)
 	}

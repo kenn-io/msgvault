@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -132,57 +133,57 @@ func registerPersonBriefRoutes(api huma.API) {
 	current := rawAPIV1Operation("getPersonBrief", http.MethodGet,
 		"/people/{id}/brief", "Get a person's current brief version")
 	addPersonIDParameter(&current)
-	current.Responses = jsonResponsesFor[PersonBrief](api)
-	addErrorResponses(api, current.Responses, http.StatusBadRequest,
+	current.Responses = apiwire.JSONResponsesFor[PersonBrief](api)
+	apiwire.AddErrorResponses(api, current.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, current, withServer((*Server).handleGetPersonBrief))
+	apiwire.RegisterRawRoute(api, current, withServer((*Server).handleGetPersonBrief))
 
 	versions := rawAPIV1Operation("listPersonBriefVersions", http.MethodGet,
 		"/people/{id}/brief/versions", "List a person's brief version history")
 	addPersonIDParameter(&versions)
-	before := queryIntegerParam("before_version", "Only versions older than this one")
+	before := apiwire.QueryIntegerParam("before_version", "Only versions older than this one")
 	minimum := float64(1)
 	before.Schema.Minimum = &minimum
 	versions.Parameters = append(versions.Parameters,
-		queryIntegerParam(limitParam, "Maximum versions to return (default 20, max 200)"), before)
-	versions.Responses = jsonResponsesFor[PersonBriefVersionsResponse](api)
-	addErrorResponses(api, versions.Responses, http.StatusBadRequest,
+		apiwire.QueryIntegerParam(apiwire.LimitParam, "Maximum versions to return (default 20, max 200)"), before)
+	versions.Responses = apiwire.JSONResponsesFor[PersonBriefVersionsResponse](api)
+	apiwire.AddErrorResponses(api, versions.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, versions, withServer((*Server).handleListPersonBriefVersions))
+	apiwire.RegisterRawRoute(api, versions, withServer((*Server).handleListPersonBriefVersions))
 
 	reject := rawAPIV1Operation("rejectPersonBrief", http.MethodPost,
 		"/people/{id}/brief/reject", "Reject a person's current brief version")
 	addPersonIDParameter(&reject)
-	reject.RequestBody = jsonRequestBodyFor[RejectPersonBriefRequest](api)
-	reject.Responses = jsonResponsesFor[PersonBrief](api)
-	addErrorResponses(api, reject.Responses, http.StatusBadRequest,
+	reject.RequestBody = apiwire.JSONRequestBodyFor[RejectPersonBriefRequest](api)
+	reject.Responses = apiwire.JSONResponsesFor[PersonBrief](api)
+	apiwire.AddErrorResponses(api, reject.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, reject, withServer((*Server).handleRejectPersonBrief))
+	apiwire.RegisterRawRoute(api, reject, withServer((*Server).handleRejectPersonBrief))
 
 	generate := rawAPIV1Operation("generatePersonBrief", http.MethodPost,
 		"/people/{id}/brief/generate", "Generate a person's brief now")
 	addPersonIDParameter(&generate)
-	generate.Responses = jsonResponsesFor[PersonBriefRun](api)
-	addErrorResponses(api, generate.Responses, http.StatusBadRequest,
+	generate.Responses = apiwire.JSONResponsesFor[PersonBriefRun](api)
+	apiwire.AddErrorResponses(api, generate.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, generate, withServer((*Server).handleGeneratePersonBrief))
+	apiwire.RegisterRawRoute(api, generate, withServer((*Server).handleGeneratePersonBrief))
 
 	getEnrollment := rawAPIV1Operation("getPersonBriefEnrollment", http.MethodGet,
 		"/people/{id}/brief-enrollment", "Get a person's brief enrollment")
 	addPersonIDParameter(&getEnrollment)
-	getEnrollment.Responses = jsonResponsesFor[store.PersonBriefEnrollment](api)
-	addErrorResponses(api, getEnrollment.Responses, http.StatusBadRequest,
+	getEnrollment.Responses = apiwire.JSONResponsesFor[store.PersonBriefEnrollment](api)
+	apiwire.AddErrorResponses(api, getEnrollment.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, getEnrollment, withServer((*Server).handleGetPersonBriefEnrollment))
+	apiwire.RegisterRawRoute(api, getEnrollment, withServer((*Server).handleGetPersonBriefEnrollment))
 
 	setEnrollment := rawAPIV1Operation("setPersonBriefEnrollment", http.MethodPut,
 		"/people/{id}/brief-enrollment", "Replace a person's brief enrollment")
 	addPersonIDParameter(&setEnrollment)
-	setEnrollment.RequestBody = jsonRequestBodyFor[PutPersonBriefEnrollmentRequest](api)
-	setEnrollment.Responses = jsonResponsesFor[store.PersonBriefEnrollment](api)
-	addErrorResponses(api, setEnrollment.Responses, http.StatusBadRequest,
+	setEnrollment.RequestBody = apiwire.JSONRequestBodyFor[PutPersonBriefEnrollmentRequest](api)
+	setEnrollment.Responses = apiwire.JSONResponsesFor[store.PersonBriefEnrollment](api)
+	apiwire.AddErrorResponses(api, setEnrollment.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, setEnrollment, withServer((*Server).handleSetPersonBriefEnrollment))
+	apiwire.RegisterRawRoute(api, setEnrollment, withServer((*Server).handleSetPersonBriefEnrollment))
 }
 
 func (s *Server) handleGetPersonBrief(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +201,7 @@ func (s *Server) handleGetPersonBrief(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleListPersonBriefVersions(w http.ResponseWriter, r *http.Request) {
@@ -209,22 +210,22 @@ func (s *Server) handleListPersonBriefVersions(w http.ResponseWriter, r *http.Re
 		return
 	}
 	limit := defaultPersonBriefVersionLimit
-	requested, present, err := queryInt(r, limitParam)
+	requested, present, err := apiwire.QueryInt(r, apiwire.LimitParam)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_limit", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", err.Error())
 		return
 	}
 	if present {
 		if requested < 1 || requested > maxPersonBriefVersionLimit {
-			writeError(w, http.StatusBadRequest, "invalid_limit",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit",
 				"limit must be between 1 and "+strconv.Itoa(maxPersonBriefVersionLimit))
 			return
 		}
 		limit = requested
 	}
-	beforeVersion, _, err := queryInt(r, "before_version")
+	beforeVersion, _, err := apiwire.QueryInt(r, "before_version")
 	if err != nil || r.URL.Query().Has("before_version") && beforeVersion < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_before_version", "before_version must be positive")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_before_version", "before_version must be positive")
 		return
 	}
 	rows, err := briefs.ListPersonBriefVersionsContext(r.Context(), personID, beforeVersion, limit)
@@ -248,7 +249,7 @@ func (s *Server) handleListPersonBriefVersions(w http.ResponseWriter, r *http.Re
 		response.Versions = append(response.Versions, version)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleRejectPersonBrief(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +263,7 @@ func (s *Server) handleRejectPersonBrief(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if _, named := fields["version"]; named && request.Version < 1 {
-		writeError(w, http.StatusBadRequest, "bad_request", "version must be at least 1")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "version must be at least 1")
 		return
 	}
 	brief, err := briefs.RejectPersonBriefContext(r.Context(), personID,
@@ -276,7 +277,7 @@ func (s *Server) handleRejectPersonBrief(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleGeneratePersonBrief(w http.ResponseWriter, r *http.Request) {
@@ -286,7 +287,7 @@ func (s *Server) handleGeneratePersonBrief(w http.ResponseWriter, r *http.Reques
 	}
 	generate := s.personBriefGeneratorFunc()
 	if generate == nil {
-		writeError(w, http.StatusServiceUnavailable, "brief_generation_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "brief_generation_unavailable",
 			"Brief generation requires the daemon's people sweep worker")
 		return
 	}
@@ -296,7 +297,7 @@ func (s *Server) handleGeneratePersonBrief(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, run)
+	apiwire.WriteJSON(w, http.StatusOK, run)
 }
 
 func (s *Server) handleGetPersonBriefEnrollment(w http.ResponseWriter, r *http.Request) {
@@ -310,7 +311,7 @@ func (s *Server) handleGetPersonBriefEnrollment(w http.ResponseWriter, r *http.R
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, state)
+	apiwire.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) handleSetPersonBriefEnrollment(w http.ResponseWriter, r *http.Request) {
@@ -325,11 +326,11 @@ func (s *Server) handleSetPersonBriefEnrollment(w http.ResponseWriter, r *http.R
 	}
 	rawEnrolled, present := fields["enrolled"]
 	if !present {
-		writeError(w, http.StatusBadRequest, "bad_request", "enrolled is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "enrolled is required")
 		return
 	}
 	if bytes.Equal(bytes.TrimSpace(rawEnrolled), []byte("null")) {
-		writeError(w, http.StatusBadRequest, "bad_request", "enrolled must be a boolean")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "enrolled must be a boolean")
 		return
 	}
 	state, err := briefs.SetPersonBriefEnrollmentContext(r.Context(), personID,
@@ -339,7 +340,7 @@ func (s *Server) handleSetPersonBriefEnrollment(w http.ResponseWriter, r *http.R
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, state)
+	apiwire.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) personBriefRequestStore(
@@ -347,7 +348,7 @@ func (s *Server) personBriefRequestStore(
 ) (PersonBriefStore, int64, bool) {
 	briefs, ok := s.store.(PersonBriefStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "briefs_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "briefs_unavailable",
 			"Person briefs are unavailable")
 		return nil, 0, false
 	}
@@ -587,47 +588,47 @@ func (s *Server) personBriefSentences(
 }
 
 func (s *Server) writePersonBriefError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	var notTracked *store.PersonBriefNotTrackedError
 	switch {
 	case errors.Is(err, store.ErrPersonBriefNotFound):
-		writeError(w, http.StatusNotFound, "person_brief_not_found", "Person brief not found")
+		apiwire.WriteError(w, http.StatusNotFound, "person_brief_not_found", "Person brief not found")
 	case errors.Is(err, store.ErrPersonBriefVersionChanged):
-		writeError(w, http.StatusConflict, "person_brief_version_changed",
+		apiwire.WriteError(w, http.StatusConflict, "person_brief_version_changed",
 			"A newer brief version replaced the one named; nothing was rejected")
 	case errors.As(err, &notTracked):
-		writeError(w, http.StatusConflict, "person_brief_not_tracked", notTracked.Error())
+		apiwire.WriteError(w, http.StatusConflict, "person_brief_not_tracked", notTracked.Error())
 	case errors.Is(err, store.ErrPersonBriefNotTracked):
-		writeError(w, http.StatusConflict, "person_brief_not_tracked",
+		apiwire.WriteError(w, http.StatusConflict, "person_brief_not_tracked",
 			"Track the person with `msgvault person track` before enrolling it in briefs")
 	case errors.Is(err, peoplesweep.ErrPersonSweepConsentRevoked):
-		writeError(w, http.StatusConflict, "person_brief_consent_required",
+		apiwire.WriteError(w, http.StatusConflict, "person_brief_consent_required",
 			"Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart`. If another app supplies the provider and has changed it, add a new profile for it in People settings, check it, grant consent, click Select and enable, then restart the daemon. If the app no longer offers it, choose another provider and follow the same steps")
 	case errors.Is(err, peoplesweep.ErrPersonBriefNotEnrolled):
-		writeError(w, http.StatusConflict, "person_brief_not_enrolled",
+		apiwire.WriteError(w, http.StatusConflict, "person_brief_not_enrolled",
 			"Enroll the person in briefs before generating one")
 	case errors.Is(err, peoplesweep.ErrPersonBriefLaneDisabled):
-		writeError(w, http.StatusConflict, "person_brief_lane_disabled",
+		apiwire.WriteError(w, http.StatusConflict, "person_brief_lane_disabled",
 			"Brief generation is turned off by `[people.sweep.brief] enabled = false`")
 	case errors.Is(err, peoplesweep.ErrPersonBriefPolicyRefused):
-		writeError(w, http.StatusConflict, "person_brief_policy_refused",
+		apiwire.WriteError(w, http.StatusConflict, "person_brief_policy_refused",
 			"The consented people inference profile sets `allow_sensitive = false`, "+
 				"and a brief packet always carries verbatim archive text")
 	case errors.Is(err, peoplesweep.ErrPersonBriefNoSupportedLane):
-		writeError(w, http.StatusConflict, "person_brief_no_supported_lane",
+		apiwire.WriteError(w, http.StatusConflict, "person_brief_no_supported_lane",
 			"The consented people inference profile's `allowed_sources` do not include "+
 				"`conversation_text`, the only lane a brief reads in this version")
 	case errors.Is(err, peoplesweep.ErrPersonBriefBusy):
-		writeError(w, http.StatusConflict, "person_brief_busy",
+		apiwire.WriteError(w, http.StatusConflict, "person_brief_busy",
 			"Another worker is sweeping this person right now; nothing was generated. "+
 				"Retry once it finishes")
 	case errors.Is(err, store.ErrPersonNotFound):
-		writeError(w, http.StatusNotFound, "person_profile_not_found", "Person profile not found")
+		apiwire.WriteError(w, http.StatusNotFound, "person_profile_not_found", "Person profile not found")
 	default:
 		s.logger.Error("person brief operation failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "person_brief_failed",
+		apiwire.WriteError(w, http.StatusInternalServerError, "person_brief_failed",
 			"Person brief operation failed")
 	}
 }

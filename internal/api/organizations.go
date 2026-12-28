@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -203,58 +204,58 @@ type SetOrganizationAttributeBody struct {
 
 func registerOrganizationRoutes(api huma.API) {
 	list := rawAPIV1Operation("listOrganizations", http.MethodGet, "/organizations", "List organizations")
-	list.Parameters = append(list.Parameters, queryIntegerParam("limit", "Maximum results"), queryIntegerParam("offset", "Results to skip"), queryBooleanParam("include_retired", "Include retired organizations"), queryStringParam("q", "Canonical name or current saved name (alias, former, legal, or abbreviation) prefix; wildcard characters are literal", false))
-	list.Responses = jsonResponsesFor[OrganizationsResponse](api)
-	addErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, withServer((*Server).handleListOrganizations))
+	list.Parameters = append(list.Parameters, apiwire.QueryIntegerParam("limit", "Maximum results"), apiwire.QueryIntegerParam("offset", "Results to skip"), apiwire.QueryBooleanParam("include_retired", "Include retired organizations"), apiwire.QueryStringParam("q", "Canonical name or current saved name (alias, former, legal, or abbreviation) prefix; wildcard characters are literal", false))
+	list.Responses = apiwire.JSONResponsesFor[OrganizationsResponse](api)
+	apiwire.AddErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListOrganizations))
 
 	create := rawAPIV1Operation("createOrganization", http.MethodPost, "/organizations", "Create an organization")
-	create.RequestBody = jsonRequestBodyFor[OrganizationCreateBody](api)
-	create.Responses = jsonResponsesFor[store.Organization](api, http.StatusCreated)
-	addOrganizationETagHeader(create.Responses[httpStatusKey(http.StatusCreated)])
-	addOrganizationLocationHeader(create.Responses[httpStatusKey(http.StatusCreated)])
-	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, withServer((*Server).handleCreateOrganization))
+	create.RequestBody = apiwire.JSONRequestBodyFor[OrganizationCreateBody](api)
+	create.Responses = apiwire.JSONResponsesFor[store.Organization](api, http.StatusCreated)
+	addOrganizationETagHeader(create.Responses[apiwire.HTTPStatusKey(http.StatusCreated)])
+	addOrganizationLocationHeader(create.Responses[apiwire.HTTPStatusKey(http.StatusCreated)])
+	apiwire.AddErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreateOrganization))
 
 	get := rawAPIV1Operation("getOrganization", http.MethodGet, "/organizations/{id}", "Get an organization")
 	addOrganizationIDParameter(&get)
-	get.Responses = jsonResponsesFor[store.OrganizationProfile](api)
-	addOrganizationETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, withServer((*Server).handleGetOrganization))
+	get.Responses = apiwire.JSONResponsesFor[store.OrganizationProfile](api)
+	addOrganizationETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetOrganization))
 
 	patch := rawAPIV1Operation("patchOrganization", http.MethodPatch, "/organizations/{id}", "Replace an organization's mutable fields")
 	addOrganizationIDParameter(&patch)
 	addOrganizationIfMatchParameter(&patch)
-	patch.RequestBody = jsonRequestBodyFor[OrganizationBody](api)
-	patch.Responses = jsonResponsesFor[store.Organization](api)
-	addOrganizationETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchOrganization))
+	patch.RequestBody = apiwire.JSONRequestBodyFor[OrganizationBody](api)
+	patch.Responses = apiwire.JSONResponsesFor[store.Organization](api)
+	addOrganizationETagHeader(patch.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, patch, withServer((*Server).handlePatchOrganization))
 
 	remove := rawAPIV1Operation("deleteOrganization", http.MethodDelete, "/organizations/{id}", "Delete an organization without employment records")
 	addOrganizationIDParameter(&remove)
 	addOrganizationIfMatchParameter(&remove)
-	remove.Responses = rawHumaResponses(http.StatusNoContent)
-	remove.Responses["default"] = errorResponseFor(api)
-	addErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, remove, withServer((*Server).handleDeleteOrganization))
+	remove.Responses = apiwire.RawHumaResponses(http.StatusNoContent)
+	remove.Responses["default"] = apiwire.ErrorResponseFor(api)
+	apiwire.AddErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, remove, withServer((*Server).handleDeleteOrganization))
 
 	merge := rawAPIV1Operation("mergeOrganization", http.MethodPost, "/organizations/{id}/merge", "Merge another organization into this organization")
 	addOrganizationIDParameter(&merge)
 	addOrganizationIfMatchParameter(&merge)
-	merge.RequestBody = jsonRequestBodyFor[MergeOrganizationBody](api)
-	merge.Responses = jsonResponsesFor[store.Organization](api)
-	addOrganizationETagHeader(merge.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, merge.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, merge, withServer((*Server).handleMergeOrganization))
+	merge.RequestBody = apiwire.JSONRequestBodyFor[MergeOrganizationBody](api)
+	merge.Responses = apiwire.JSONResponsesFor[store.Organization](api)
+	addOrganizationETagHeader(merge.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, merge.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, merge, withServer((*Server).handleMergeOrganization))
 
 	history := rawAPIV1Operation("getOrganizationHistory", http.MethodGet, "/organizations/{id}/history", "Get organization profile history")
 	addOrganizationIDParameter(&history)
-	history.Responses = jsonResponsesFor[store.OrganizationProfile](api)
-	addOrganizationETagHeader(history.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, history.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, history, withServer((*Server).handleGetOrganizationHistory))
+	history.Responses = apiwire.JSONResponsesFor[store.OrganizationProfile](api)
+	addOrganizationETagHeader(history.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, history.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, history, withServer((*Server).handleGetOrganizationHistory))
 
 	profile := rawAPIV1Operation(
 		"putOrganizationProfile", http.MethodPut, "/organizations/{id}/profile",
@@ -266,40 +267,40 @@ func registerOrganizationRoutes(api huma.API) {
 	)
 	addOrganizationIDParameter(&profile)
 	addOrganizationIfMatchParameter(&profile)
-	profile.RequestBody = jsonRequestBodyFor[OrganizationProfileBody](api)
-	profile.Responses = jsonResponsesFor[store.OrganizationProfile](api)
-	addOrganizationETagHeader(profile.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, profile.Responses,
+	profile.RequestBody = apiwire.JSONRequestBodyFor[OrganizationProfileBody](api)
+	profile.Responses = apiwire.JSONResponsesFor[store.OrganizationProfile](api)
+	addOrganizationETagHeader(profile.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, profile.Responses,
 		http.StatusBadRequest, http.StatusConflict, http.StatusNotFound,
 		http.StatusPreconditionRequired, http.StatusRequestEntityTooLarge,
 		http.StatusServiceUnavailable,
 	)
-	registerRawHumaRoute(api, profile, withServer((*Server).handlePutOrganizationProfile))
+	apiwire.RegisterRawRoute(api, profile, withServer((*Server).handlePutOrganizationProfile))
 
 	attributes := rawAPIV1Operation("listOrganizationAttributes", http.MethodGet, "/organizations/{id}/attributes", "List organization typed attributes")
 	addOrganizationIDParameter(&attributes)
-	attributes.Parameters = append(attributes.Parameters, queryBooleanParam("include_superseded", "Include superseded values"), queryStringParam("definition_slug", "Restrict to one definition", false))
-	attributes.Responses = jsonResponsesFor[OrganizationAttributesResponse](api)
-	addErrorResponses(api, attributes.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, attributes, withServer((*Server).handleListOrganizationAttributes))
+	attributes.Parameters = append(attributes.Parameters, apiwire.QueryBooleanParam("include_superseded", "Include superseded values"), apiwire.QueryStringParam("definition_slug", "Restrict to one definition", false))
+	attributes.Responses = apiwire.JSONResponsesFor[OrganizationAttributesResponse](api)
+	apiwire.AddErrorResponses(api, attributes.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, attributes, withServer((*Server).handleListOrganizationAttributes))
 
 	setAttribute := rawAPIV1Operation("setOrganizationAttribute", http.MethodPost, "/organizations/{id}/attributes", "Set an organization typed attribute")
 	addOrganizationIDParameter(&setAttribute)
-	setAttribute.RequestBody = jsonRequestBodyFor[SetOrganizationAttributeBody](api)
-	setAttribute.Responses = jsonResponsesFor[store.OrganizationAttributeWrite](api, http.StatusOK, http.StatusCreated)
-	addErrorResponses(api, setAttribute.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, setAttribute, withServer((*Server).handleSetOrganizationAttribute))
+	setAttribute.RequestBody = apiwire.JSONRequestBodyFor[SetOrganizationAttributeBody](api)
+	setAttribute.Responses = apiwire.JSONResponsesFor[store.OrganizationAttributeWrite](api, http.StatusOK, http.StatusCreated)
+	apiwire.AddErrorResponses(api, setAttribute.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, setAttribute, withServer((*Server).handleSetOrganizationAttribute))
 
 	clearAttribute := rawAPIV1Operation("clearOrganizationAttribute", http.MethodDelete, "/organizations/{id}/attributes/{slug}", "Supersede an organization typed attribute")
 	addOrganizationIDParameter(&clearAttribute)
 	addAttributeSlugParameter(&clearAttribute)
 	clearAttribute.Parameters = append(clearAttribute.Parameters,
-		queryIntegerParam("ordinal", "Ordinal for a multi-valued definition"),
-		queryIntegerParam("expected_value_id", "Compare-and-swap: the current value ID expected to be superseded"),
-		queryBooleanParam("dry_run", "Validate and preview without writing"))
-	clearAttribute.Responses = jsonResponsesFor[store.OrganizationAttributeWrite](api)
-	addErrorResponses(api, clearAttribute.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, clearAttribute, withServer((*Server).handleClearOrganizationAttribute))
+		apiwire.QueryIntegerParam("ordinal", "Ordinal for a multi-valued definition"),
+		apiwire.QueryIntegerParam("expected_value_id", "Compare-and-swap: the current value ID expected to be superseded"),
+		apiwire.QueryBooleanParam("dry_run", "Validate and preview without writing"))
+	clearAttribute.Responses = apiwire.JSONResponsesFor[store.OrganizationAttributeWrite](api)
+	apiwire.AddErrorResponses(api, clearAttribute.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, clearAttribute, withServer((*Server).handleClearOrganizationAttribute))
 
 	mediaContent := rawAPIV1Operation(
 		"getOrganizationProfileMediaContent", http.MethodGet,
@@ -309,14 +310,14 @@ func registerOrganizationRoutes(api huma.API) {
 	mediaContent.Description = "Returns the exact inline bytes stored for one media value. " +
 		"URI-only values have no local content and return 404."
 	addOrganizationIDParameter(&mediaContent)
-	mediaContent.Parameters = append(mediaContent.Parameters, pathNamedIntegerParam(
+	mediaContent.Parameters = append(mediaContent.Parameters, apiwire.PathNamedIntegerParam(
 		"media_id", "Structured organization profile media value ID",
 	))
-	mediaContent.Responses = binaryResponsesFor(api, "*/*",
+	mediaContent.Responses = apiwire.BinaryResponsesFor(api, "*/*",
 		http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound,
 		http.StatusInternalServerError, http.StatusServiceUnavailable,
 	)
-	registerRawHumaRoute(api, mediaContent, withServer((*Server).handleGetOrganizationProfileMediaContent))
+	apiwire.RegisterRawRoute(api, mediaContent, withServer((*Server).handleGetOrganizationProfileMediaContent))
 }
 
 func (s *Server) handleGetOrganizationProfileMediaContent(w http.ResponseWriter, r *http.Request) {
@@ -330,25 +331,25 @@ func (s *Server) handleGetOrganizationProfileMediaContent(w http.ResponseWriter,
 	}
 	mediaID, err := strconv.ParseInt(r.PathValue("media_id"), 10, 64)
 	if err != nil || mediaID <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_profile_media_id",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_profile_media_id",
 			"Organization profile media ID must be a positive integer")
 		return
 	}
 	data, mediaType, err := organizations.ReadOrganizationMediaDataContext(r.Context(), id, mediaID)
 	if err != nil {
 		switch {
-		case s.writeIfContextError(w, err):
+		case apiwire.WriteIfContextError(w, err):
 			return
 		case errors.Is(err, store.ErrProfileValueNotFound):
-			writeError(w, http.StatusNotFound, "profile_media_not_found",
+			apiwire.WriteError(w, http.StatusNotFound, "profile_media_not_found",
 				"Organization profile media value not found")
 		case errors.Is(err, store.ErrPersonMediaNoData):
-			writeError(w, http.StatusNotFound, "profile_media_content_unavailable",
+			apiwire.WriteError(w, http.StatusNotFound, "profile_media_content_unavailable",
 				"Organization profile media content is not available")
 		default:
 			s.logger.Error("organization profile media read failed", "error", err,
 				"organization_id", id, "media_id", mediaID)
-			writeError(w, http.StatusInternalServerError, "organization_profile_media_failed",
+			apiwire.WriteError(w, http.StatusInternalServerError, "organization_profile_media_failed",
 				"Organization profile media content could not be read")
 		}
 		return
@@ -388,40 +389,40 @@ func (s *Server) handleListOrganizations(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, OrganizationsResponse{Organizations: rows, Total: total, Limit: filter.Limit, Offset: filter.Offset})
+	apiwire.WriteJSON(w, http.StatusOK, OrganizationsResponse{Organizations: rows, Total: total, Limit: filter.Limit, Offset: filter.Offset})
 }
 
 func (s *Server) organizationFilter(w http.ResponseWriter, r *http.Request) (store.OrganizationFilter, bool) {
 	filter := store.OrganizationFilter{Limit: store.DefaultOrganizationPageSize}
-	limit, present, err := queryInt(r, "limit")
+	limit, present, err := apiwire.QueryInt(r, "limit")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return filter, false
 	}
 	if present {
 		if limit < 0 {
-			s.rejectBadParam(w, newParamError("limit", "limit must not be negative"))
+			apiwire.RejectBadParam(w, apiwire.NewParamError("limit", "limit must not be negative"))
 			return filter, false
 		}
 		if limit > 0 {
 			filter.Limit = min(limit, store.MaxOrganizationPageSize)
 		}
 	}
-	offset, present, err := queryInt(r, "offset")
+	offset, present, err := apiwire.QueryInt(r, "offset")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return filter, false
 	}
 	if present {
 		if offset < 0 {
-			s.rejectBadParam(w, newParamError("offset", "offset must not be negative"))
+			apiwire.RejectBadParam(w, apiwire.NewParamError("offset", "offset must not be negative"))
 			return filter, false
 		}
 		filter.Offset = offset
 	}
-	includeRetired, _, err := queryBool(r, "include_retired")
+	includeRetired, _, err := apiwire.QueryBool(r, "include_retired")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return filter, false
 	}
 	filter.IncludeRetired = includeRetired
@@ -539,7 +540,7 @@ func (s *Server) handleMergeOrganization(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if body.LosingOrganizationID <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_organization", "losing_organization_id must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_organization", "losing_organization_id must be a positive integer")
 		return
 	}
 	organization, err := organizations.MergeOrganizationsContext(r.Context(), id, revision, body.LosingOrganizationID, body.LosingRevision)
@@ -606,9 +607,9 @@ func (s *Server) handleListOrganizationAttributes(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	includeSuperseded, _, err := queryBool(r, "include_superseded")
+	includeSuperseded, _, err := apiwire.QueryBool(r, "include_superseded")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if _, err := organizations.GetOrganizationContext(r.Context(), id); err != nil {
@@ -621,7 +622,7 @@ func (s *Server) handleListOrganizationAttributes(w http.ResponseWriter, r *http
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, OrganizationAttributesResponse{Values: values})
+	apiwire.WriteJSON(w, http.StatusOK, OrganizationAttributesResponse{Values: values})
 }
 
 func (s *Server) handleSetOrganizationAttribute(w http.ResponseWriter, r *http.Request) {
@@ -647,7 +648,7 @@ func (s *Server) handleSetOrganizationAttribute(w http.ResponseWriter, r *http.R
 		status = http.StatusOK
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, status, result)
+	apiwire.WriteJSON(w, status, result)
 }
 
 func (s *Server) handleClearOrganizationAttribute(w http.ResponseWriter, r *http.Request) {
@@ -672,7 +673,7 @@ func (s *Server) handleClearOrganizationAttribute(w http.ResponseWriter, r *http
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, write)
+	apiwire.WriteJSON(w, http.StatusOK, write)
 }
 
 func organizationInput(body OrganizationBody) store.OrganizationInput {
@@ -686,7 +687,7 @@ func organizationAttributeTarget(w http.ResponseWriter, r *http.Request) (int64,
 	}
 	slug := strings.TrimSpace(r.PathValue("slug"))
 	if err := store.ValidateAttributeSlug(slug); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_attribute_slug", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_attribute_slug", err.Error())
 		return 0, "", false
 	}
 	return id, slug, true
@@ -696,28 +697,28 @@ func decodeOrganizationProfileRequest(w http.ResponseWriter, r *http.Request, ta
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxOrganizationProfileRequestBytes))
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeError(w, http.StatusRequestEntityTooLarge, "organization_profile_too_large",
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "organization_profile_too_large",
 				"Organization profile request is too large")
 			return false
 		}
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid organization profile request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid organization profile request")
 		return false
 	}
 	decoder := jsontext.NewDecoder(bytes.NewReader(body), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(decoder, target); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request",
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request",
 			"Invalid organization profile request: "+err.Error())
 		return false
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request",
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request",
 			"Organization profile request must contain one JSON object")
 		return false
 	}
 	var fields map[string]jsontext.Value
 	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid organization profile request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid organization profile request")
 		return false
 	}
 	return true
@@ -772,52 +773,52 @@ func organizationIdentifierKindValid(kind string) bool {
 func (s *Server) organizationStore(w http.ResponseWriter) (OrganizationStore, bool) {
 	organizations, ok := s.store.(OrganizationStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "organizations_unavailable", "Organizations are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "organizations_unavailable", "Organizations are unavailable")
 	}
 	return organizations, ok
 }
 
 func (s *Server) writeOrganizationError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	switch {
 	case errors.Is(err, store.ErrOrganizationNotFound):
-		writeError(w, http.StatusNotFound, "organization_not_found", "Organization not found")
+		apiwire.WriteError(w, http.StatusNotFound, "organization_not_found", "Organization not found")
 	case errors.Is(err, store.ErrOrganizationRevisionConflict):
-		writeError(w, http.StatusConflict, "organization_revision_conflict", "Organization changed; reload and retry")
+		apiwire.WriteError(w, http.StatusConflict, "organization_revision_conflict", "Organization changed; reload and retry")
 	case errors.Is(err, store.ErrOrganizationHasEmployments):
-		writeError(w, http.StatusConflict, "organization_has_employments", "Organization still has employment records; retire it instead of deleting it")
+		apiwire.WriteError(w, http.StatusConflict, "organization_has_employments", "Organization still has employment records; retire it instead of deleting it")
 	case errors.Is(err, store.ErrOrganizationMergeConflict):
-		writeError(w, http.StatusConflict, "organization_merge_conflict", "Organization merge conflicts with existing employment records")
+		apiwire.WriteError(w, http.StatusConflict, "organization_merge_conflict", "Organization merge conflicts with existing employment records")
 	case errors.Is(err, store.ErrOrganizationProfileTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge,
+		apiwire.WriteError(w, http.StatusRequestEntityTooLarge,
 			"organization_profile_too_large", err.Error())
 	case errors.Is(err, store.ErrOrganizationInvalid):
-		writeError(w, http.StatusBadRequest, "invalid_organization", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_organization", err.Error())
 	case isOrganizationProfileValidationError(err):
-		writeError(w, http.StatusBadRequest, "invalid_organization", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_organization", err.Error())
 	case errors.Is(err, store.ErrInvalidProvenance):
-		writeError(w, http.StatusBadRequest, "invalid_source", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_source", err.Error())
 	case errors.Is(err, store.ErrAttributeObjectTypeMismatch):
-		writeError(w, http.StatusBadRequest, "invalid_attribute_definition", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_attribute_definition", err.Error())
 	case errors.Is(err, store.ErrAttributeDefinitionNotFound):
-		writeError(w, http.StatusNotFound, "attribute_definition_not_found", "Attribute definition not found")
+		apiwire.WriteError(w, http.StatusNotFound, "attribute_definition_not_found", "Attribute definition not found")
 	case errors.Is(err, store.ErrAttributeDefinitionInactive):
-		writeError(w, http.StatusConflict, "attribute_definition_inactive", err.Error())
+		apiwire.WriteError(w, http.StatusConflict, "attribute_definition_inactive", err.Error())
 	case errors.Is(err, store.ErrAttributeDefinitionNotWritable):
-		writeError(w, http.StatusConflict, "attribute_definition_not_writable", err.Error())
+		apiwire.WriteError(w, http.StatusConflict, "attribute_definition_not_writable", err.Error())
 	case errors.Is(err, store.ErrAttributeValueInvalid):
-		writeError(w, http.StatusBadRequest, "invalid_attribute_value", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_attribute_value", err.Error())
 	case errors.Is(err, store.ErrAttributeValueNotFound):
-		writeError(w, http.StatusNotFound, "attribute_value_not_found", "Attribute value not found")
+		apiwire.WriteError(w, http.StatusNotFound, "attribute_value_not_found", "Attribute value not found")
 	case errors.Is(err, store.ErrAttributeValueConflict):
-		writeError(w, http.StatusConflict, "attribute_value_conflict", "Attribute value changed; reload and retry")
+		apiwire.WriteError(w, http.StatusConflict, "attribute_value_conflict", "Attribute value changed; reload and retry")
 	case errors.Is(err, store.ErrPersonNotFound):
-		writeError(w, http.StatusBadRequest, "invalid_person_id", "Person ID is invalid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_person_id", "Person ID is invalid")
 	default:
 		s.logger.Error("organization operation failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "organization_failed", "Organization operation failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "organization_failed", "Organization operation failed")
 	}
 }
 
@@ -840,28 +841,28 @@ func isOrganizationProfileValidationError(err error) bool {
 }
 
 func writeOrganization(w http.ResponseWriter, status int, organization *store.Organization) {
-	w.Header().Set(etagHeaderName, organizationETag(*organization))
+	w.Header().Set(apiwire.ETagHeaderName, organizationETag(*organization))
 	w.Header().Set("Cache-Control", "no-store")
 	if status == http.StatusCreated {
 		w.Header().Set("Location", organizationsPath+"/"+strconv.FormatInt(organization.ID, 10))
 	}
-	writeJSON(w, status, organization)
+	apiwire.WriteJSON(w, status, organization)
 }
 
 func writeOrganizationProfile(w http.ResponseWriter, profile *store.OrganizationProfile) {
-	w.Header().Set(etagHeaderName, organizationETag(profile.Organization))
+	w.Header().Set(apiwire.ETagHeaderName, organizationETag(profile.Organization))
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, profile)
+	apiwire.WriteJSON(w, http.StatusOK, profile)
 }
 
 func addOrganizationIDParameter(operation *huma.Operation) {
-	operation.Parameters = append(operation.Parameters, &huma.Param{Name: "id", In: pathKey, Required: true, Description: "Organization ID", Schema: &huma.Schema{Type: huma.TypeInteger, Format: formatInt64}})
+	operation.Parameters = append(operation.Parameters, &huma.Param{Name: "id", In: apiwire.PathKey, Required: true, Description: "Organization ID", Schema: &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64}})
 }
 func addOrganizationIfMatchParameter(operation *huma.Operation) {
-	operation.Parameters = append(operation.Parameters, &huma.Param{Name: ifMatchHeaderName, In: headerParamLocation, Required: true, Description: "Strong ETag returned by the latest organization read", Schema: &huma.Schema{Type: huma.TypeString}})
+	operation.Parameters = append(operation.Parameters, &huma.Param{Name: apiwire.IfMatchHeaderName, In: apiwire.HeaderParamLocation, Required: true, Description: "Strong ETag returned by the latest organization read", Schema: &huma.Schema{Type: huma.TypeString}})
 }
 func addOrganizationETagHeader(response *huma.Response) {
-	response.Headers = map[string]*huma.Param{etagHeaderName: {Description: "Strong organization revision tag for optimistic concurrency", Schema: &huma.Schema{Type: huma.TypeString}}}
+	response.Headers = map[string]*huma.Param{apiwire.ETagHeaderName: {Description: "Strong organization revision tag for optimistic concurrency", Schema: &huma.Schema{Type: huma.TypeString}}}
 }
 
 func addOrganizationLocationHeader(response *huma.Response) {
@@ -874,7 +875,7 @@ func addOrganizationLocationHeader(response *huma.Response) {
 func organizationID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_organization_id", "Organization ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_organization_id", "Organization ID must be a positive integer")
 		return 0, false
 	}
 	return id, true
@@ -885,24 +886,24 @@ func organizationETag(organization store.Organization) string {
 }
 
 func organizationIfMatch(w http.ResponseWriter, r *http.Request, id int64) (int64, bool) {
-	values := r.Header.Values(ifMatchHeaderName)
+	values := r.Header.Values(apiwire.IfMatchHeaderName)
 	if len(values) == 0 || (len(values) == 1 && strings.TrimSpace(values[0]) == "") {
-		writeError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
+		apiwire.WriteError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
 		return 0, false
 	}
 	if len(values) != 1 {
-		writeError(w, http.StatusBadRequest, "invalid_if_match", "If-Match must contain exactly one revision tag")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_if_match", "If-Match must contain exactly one revision tag")
 		return 0, false
 	}
 	prefix := fmt.Sprintf(`"organization-%d-r`, id)
 	value := strings.TrimSpace(values[0])
 	if !strings.HasPrefix(value, prefix) || !strings.HasSuffix(value, `"`) {
-		writeError(w, http.StatusBadRequest, "invalid_if_match", "If-Match is not an organization revision tag")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_if_match", "If-Match is not an organization revision tag")
 		return 0, false
 	}
 	revision, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(value, prefix), `"`), 10, 64)
 	if err != nil || revision <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_if_match", "If-Match is not an organization revision tag")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_if_match", "If-Match is not an organization revision tag")
 		return 0, false
 	}
 	return revision, true

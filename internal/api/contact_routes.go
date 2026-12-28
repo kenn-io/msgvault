@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -20,23 +21,23 @@ var _ ContactRouteStore = (*store.Store)(nil)
 
 func registerContactRouteRoutes(api huma.API) {
 	candidates := rawAPIV1Operation("findContactCandidates", http.MethodGet, "/people/contact-candidates", "Find durable people by saved or observed names without selecting a duplicate")
-	candidates.Parameters = []*huma.Param{queryStringParam("query", "Literal name tokens; all tokens must match. 1..256 UTF-8 bytes, at most 16 tokens. Wildcards are literal.", true), contactIntegerParam("limit", 1, 100), contactIntegerParam("after_id", 0, 0)}
-	candidates.Responses = jsonResponsesFor[store.ContactCandidatePage](api)
-	addErrorResponses(api, candidates.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, candidates, withServer((*Server).handleFindContactCandidates))
+	candidates.Parameters = []*huma.Param{apiwire.QueryStringParam("query", "Literal name tokens; all tokens must match. 1..256 UTF-8 bytes, at most 16 tokens. Wildcards are literal.", true), contactIntegerParam("limit", 1, 100), contactIntegerParam("after_id", 0, 0)}
+	candidates.Responses = apiwire.JSONResponsesFor[store.ContactCandidatePage](api)
+	apiwire.AddErrorResponses(api, candidates.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, candidates, withServer((*Server).handleFindContactCandidates))
 
 	routes := rawAPIV1Operation("getPersonMessagingRoutes", http.MethodGet, "/people/messaging-routes", "Read one person's archived messaging routes and contact evidence by stable UID")
-	routes.Parameters = []*huma.Param{queryStringParam("person_uid", "Canonical or retired person UID. Tombstones return 410; unknown UIDs return 404.", true), queryStringParam("network", "Lowercase service name such as whatsapp or discord; unknown networks remain visible as unresolved.", false), contactIntegerParam("source_id", 0, 0), contactIntegerParam("limit", 1, 100)}
+	routes.Parameters = []*huma.Param{apiwire.QueryStringParam("person_uid", "Canonical or retired person UID. Tombstones return 410; unknown UIDs return 404.", true), apiwire.QueryStringParam("network", "Lowercase service name such as whatsapp or discord; unknown networks remain visible as unresolved.", false), contactIntegerParam("source_id", 0, 0), contactIntegerParam("limit", 1, 100)}
 	for _, name := range []string{"after_conversation_id", "after_contact_point_id", "after_observation_id", "after_suggestion_id"} {
 		routes.Parameters = append(routes.Parameters, contactIntegerParam(name, 0, 0))
 	}
-	routes.Responses = jsonResponsesFor[store.PersonMessagingRoutesPage](api)
-	addErrorResponses(api, routes.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, routes, withServer((*Server).handleGetPersonMessagingRoutes))
+	routes.Responses = apiwire.JSONResponsesFor[store.PersonMessagingRoutesPage](api)
+	apiwire.AddErrorResponses(api, routes.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, routes, withServer((*Server).handleGetPersonMessagingRoutes))
 }
 
 func contactIntegerParam(name string, minimum, maximum float64) *huma.Param {
-	parameter := queryIntegerParam(name, "")
+	parameter := apiwire.QueryIntegerParam(name, "")
 	parameter.Schema.Minimum = &minimum
 	if maximum > 0 {
 		parameter.Schema.Maximum = &maximum
@@ -104,7 +105,7 @@ func (s *Server) handleFindContactCandidates(w http.ResponseWriter, r *http.Requ
 		s.writeContactLookupError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	apiwire.WriteJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) handleGetPersonMessagingRoutes(w http.ResponseWriter, r *http.Request) {
@@ -153,19 +154,19 @@ func (s *Server) handleGetPersonMessagingRoutes(w http.ResponseWriter, r *http.R
 		s.writeContactLookupError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	apiwire.WriteJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) writeContactLookupError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrInvalidContactLookup):
-		writeError(w, http.StatusBadRequest, "invalid_contact_lookup", "Invalid contact lookup parameters")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_contact_lookup", "Invalid contact lookup parameters")
 	case errors.Is(err, store.ErrPersonNotFound):
-		writeError(w, http.StatusNotFound, "person_not_found", "Person UID not found")
+		apiwire.WriteError(w, http.StatusNotFound, "person_not_found", "Person UID not found")
 	case errors.Is(err, store.ErrPersonUIDGone):
-		writeError(w, http.StatusGone, "person_uid_gone", "Person UID retired without a surviving person")
+		apiwire.WriteError(w, http.StatusGone, "person_uid_gone", "Person UID retired without a surviving person")
 	default:
 		s.logger.Error("contact lookup failed", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "contact_lookup_unavailable", "Contact lookup is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "contact_lookup_unavailable", "Contact lookup is unavailable")
 	}
 }

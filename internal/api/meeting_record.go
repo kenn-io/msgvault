@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/verification"
 )
@@ -24,10 +25,10 @@ func registerMeetingRecordRoute(api huma.API) {
 	op := rawAPIV1Operation("getMeetingRecord", http.MethodGet, "/meetings/record", "Read an archived meeting from a note or event")
 	op.Tags = []string{"Meetings"}
 	op.Parameters = []*huma.Param{{Name: "ref", In: "query", Required: true, Schema: &huma.Schema{Type: huma.TypeString}}}
-	op.Responses = jsonResponsesFor[store.MeetingRecord](api)
+	op.Responses = apiwire.JSONResponsesFor[store.MeetingRecord](api)
 	op.Errors = []int{400, 401, 403, 404, 500, 503}
-	addErrorResponses(api, op.Responses, op.Errors...)
-	registerRawHumaRoute(api, op, withServer((*Server).handleMeetingRecord))
+	apiwire.AddErrorResponses(api, op.Responses, op.Errors...)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleMeetingRecord))
 }
 
 func parseMeetingLinkRef(value string) (store.MeetingLinkRef, error) {
@@ -44,11 +45,11 @@ func parseMeetingLinkRef(value string) (store.MeetingLinkRef, error) {
 func (s *Server) writeMeetingLinkError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		writeError(w, 404, "meeting_not_found", "Meeting or event occurrence not found; use msg:<id> for notes or copy REF from calendar events.")
+		apiwire.WriteError(w, 404, "meeting_not_found", "Meeting or event occurrence not found; use msg:<id> for notes or copy REF from calendar events.")
 	case errors.Is(err, store.ErrMeetingOccurrenceRequired):
-		writeError(w, 400, "invalid_argument", err.Error())
+		apiwire.WriteError(w, 400, "invalid_argument", err.Error())
 	case errors.Is(err, store.ErrQueryTooBroad):
-		writeError(w, 400, "query_too_broad", err.Error())
+		apiwire.WriteError(w, 400, "query_too_broad", err.Error())
 	default:
 		s.writeMeetingError(w, err)
 	}
@@ -57,24 +58,24 @@ func (s *Server) writeMeetingLinkError(w http.ResponseWriter, err error) {
 func (s *Server) handleMeetingRecord(w http.ResponseWriter, r *http.Request) {
 	ref, err := parseMeetingLinkRef(r.URL.Query().Get("ref"))
 	if err != nil {
-		writeError(w, 400, "invalid_argument", err.Error())
+		apiwire.WriteError(w, 400, "invalid_argument", err.Error())
 		return
 	}
 	backend, ok := s.store.(MeetingRecordStore)
 	if !ok {
-		writeError(w, 503, "meetings_unavailable", "Meeting links are unavailable")
+		apiwire.WriteError(w, 503, "meetings_unavailable", "Meeting links are unavailable")
 		return
 	}
 	var record store.MeetingRecord
 	grant := s.requestAuthentication(r).Grant
 	if grant != nil && !grant.HasPermission(agentgrant.PermissionCalendarEventRead) {
 		if ref.Kind == "evt" {
-			writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionCalendarEventRead))
+			apiwire.WriteHTTPError(w, agentReadDenied(agentgrant.PermissionCalendarEventRead))
 			return
 		}
 		notes, ok := s.store.(MeetingNotesStore)
 		if !ok {
-			writeError(w, 503, "meetings_unavailable", "Meeting links are unavailable")
+			apiwire.WriteError(w, 503, "meetings_unavailable", "Meeting links are unavailable")
 			return
 		}
 		record, err = notes.MeetingNotesContext(r.Context(), ref)
@@ -102,5 +103,5 @@ func (s *Server) handleMeetingRecord(w http.ResponseWriter, r *http.Request) {
 			link.Subject = verification.Masked
 		}
 	}
-	writeJSON(w, 200, record)
+	apiwire.WriteJSON(w, 200, record)
 }

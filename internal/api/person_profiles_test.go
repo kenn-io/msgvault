@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -583,7 +584,7 @@ func TestListPeopleHTTPEncodesNilSliceAsArray(t *testing.T) {
 
 func assertDirectoryPeopleError(t *testing.T, response *httptest.ResponseRecorder, want string) {
 	t.Helper()
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	assert.Equal(t, want, body.Error)
 }
@@ -772,7 +773,7 @@ func TestSemanticPersonSearchReportsEveryVectorStatusState(t *testing.T) {
 			response := semanticPersonSearchRequest(t, srv,
 				[]byte(`{"query":"synthetic"}`), "")
 			require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assert.Equal(test.wantCode, body.Error)
 			assert.Empty(engine.queries)
@@ -858,7 +859,7 @@ func TestSemanticPersonSearchMapsGenerationAndEmbeddingErrors(t *testing.T) {
 			response := semanticPersonSearchRequest(t, srv,
 				[]byte(`{"query":"synthetic"}`), "")
 			requirements.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assertions.Equal(test.wantCode, body.Error)
 			if test.wantMessage != "" {
@@ -898,7 +899,7 @@ func TestSemanticPersonSearchDistinguishesIndexStaleFromProviderRuntimeStale(t *
 
 			response := semanticPersonSearchRequest(t, srv, []byte(`{"query":"synthetic"}`), "")
 			require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assert.Equal("index_stale", body.Error)
 			assert.Equal([]string{"synthetic"}, engine.queries)

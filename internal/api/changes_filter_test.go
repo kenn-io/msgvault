@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -186,8 +187,8 @@ func TestChangesPersonErrorsAreDeclared(t *testing.T) {
 	for _, status := range []string{"404", "409", "422"} {
 		response, ok := operation.Responses[status]
 		requirements.True(ok, "missing response %s", status)
-		requirements.NotNil(response.Content[applicationJSONMediaType])
-		assert.Equal(t, "#/components/schemas/ErrorResponse", response.Content[applicationJSONMediaType].Schema.Ref)
+		requirements.NotNil(response.Content[apiwire.JSONMediaType])
+		assert.Equal(t, "#/components/schemas/ErrorResponse", response.Content[apiwire.JSONMediaType].Schema.Ref)
 	}
 }
 

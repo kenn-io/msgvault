@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/tasklinks"
@@ -80,31 +81,31 @@ func registerTaskLinkRoutes(api huma.API) {
 		"searchIntegrationTasks", http.MethodGet, "/integrations/tasks/search", "Search tasks in the configured project", withServer((*Server).handleSearchIntegrationTasks))
 }
 
-func (s *Server) taskMessage(r *http.Request) (tasklinks.MessageIdentity, *apiHTTPError) {
+func (s *Server) taskMessage(r *http.Request) (tasklinks.MessageIdentity, *apiwire.HTTPError) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id < 1 {
-		return tasklinks.MessageIdentity{}, newAPIHTTPError(http.StatusBadRequest, "invalid_message_id", "Message ID must be a positive integer")
+		return tasklinks.MessageIdentity{}, apiwire.NewHTTPError(http.StatusBadRequest, "invalid_message_id", "Message ID must be a positive integer")
 	}
 	message, err := s.getMessage(r.Context(), id)
 	switch {
 	case errors.Is(err, store.ErrMessageNotFound):
-		return tasklinks.MessageIdentity{}, newAPIHTTPError(http.StatusNotFound, "not_found", "Message not found")
+		return tasklinks.MessageIdentity{}, apiwire.NewHTTPError(http.StatusNotFound, "not_found", "Message not found")
 	case errors.Is(err, context.DeadlineExceeded):
-		return tasklinks.MessageIdentity{}, newAPIHTTPError(http.StatusServiceUnavailable, "query_timeout",
+		return tasklinks.MessageIdentity{}, apiwire.NewHTTPError(http.StatusServiceUnavailable, "query_timeout",
 			"the query exceeded the server time limit; narrow the query and retry")
 	case errors.Is(err, context.Canceled):
-		return tasklinks.MessageIdentity{}, newAPIHTTPError(http.StatusServiceUnavailable, "query_canceled",
+		return tasklinks.MessageIdentity{}, apiwire.NewHTTPError(http.StatusServiceUnavailable, "query_canceled",
 			"the query was canceled before it completed")
 	case err != nil:
 		s.logger.Error("failed to load message for task links", "id", id, "error", err)
-		return tasklinks.MessageIdentity{}, newAPIHTTPError(http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
+		return tasklinks.MessageIdentity{}, apiwire.NewHTTPError(http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
 	}
 	if !store.IsEmailMessageType(message.MessageType) {
-		return tasklinks.MessageIdentity{}, newAPIHTTPError(http.StatusUnprocessableEntity, "email_required", "Task links are available only for concrete email rows")
+		return tasklinks.MessageIdentity{}, apiwire.NewHTTPError(http.StatusUnprocessableEntity, "email_required", "Task links are available only for concrete email rows")
 	}
 	identity, err := s.taskIdentityResolver(r.Context(), message)
 	if err != nil {
-		return tasklinks.MessageIdentity{}, newAPIHTTPError(http.StatusServiceUnavailable, "identity_unavailable", "Archive identity is unavailable")
+		return tasklinks.MessageIdentity{}, apiwire.NewHTTPError(http.StatusServiceUnavailable, "identity_unavailable", "Archive identity is unavailable")
 	}
 	return identity, nil
 }
@@ -112,16 +113,16 @@ func (s *Server) taskMessage(r *http.Request) (tasklinks.MessageIdentity, *apiHT
 func (s *Server) handleCreateOrLinkMessageTask(w http.ResponseWriter, r *http.Request) {
 	browserRequestID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
 	if browserRequestID == "" {
-		writeError(w, http.StatusBadRequest, "request_id_required", "X-Request-Id is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "request_id_required", "X-Request-Id is required")
 		return
 	}
 	identity, httpErr := s.taskMessage(r)
 	if httpErr != nil {
-		writeAPIHTTPError(w, httpErr)
+		apiwire.WriteHTTPError(w, httpErr)
 		return
 	}
 	if s.taskLinkOperations == nil {
-		writeError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task integration is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task integration is unavailable")
 		return
 	}
 	var request TaskLinkMutationRequest
@@ -130,19 +131,19 @@ func (s *Server) handleCreateOrLinkMessageTask(w http.ResponseWriter, r *http.Re
 
 	if err := json.UnmarshalDecode(decoder, &request); err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Task request is too large")
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Task request is too large")
 			return
 		}
-		writeError(w, http.StatusBadRequest, "invalid_request", "Invalid task request")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "Invalid task request")
 		return
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "invalid_request", "Task request must contain exactly one JSON value")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "Task request must contain exactly one JSON value")
 		return
 	}
 	addedAt, err := time.Parse(time.RFC3339, request.AddedAt)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "added_at_required", "added_at must be an RFC3339 timestamp")
+		apiwire.WriteError(w, http.StatusBadRequest, "added_at_required", "added_at must be an RFC3339 timestamp")
 		return
 	}
 	var task taskclient.Task
@@ -150,7 +151,7 @@ func (s *Server) handleCreateOrLinkMessageTask(w http.ResponseWriter, r *http.Re
 		task, err = s.taskLinkOperations.Link(r.Context(), request.TaskID, identity, addedAt)
 	} else {
 		if strings.TrimSpace(request.Title) == "" {
-			writeError(w, http.StatusBadRequest, "title_required", "Task title is required")
+			apiwire.WriteError(w, http.StatusBadRequest, "title_required", "Task title is required")
 			return
 		}
 		key := taskIdempotencyKey(browserRequestID, identity)
@@ -160,20 +161,20 @@ func (s *Server) handleCreateOrLinkMessageTask(w http.ResponseWriter, r *http.Re
 		writeTaskLinkError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, TaskLinkMutationResponse{Task: publicTask(task)})
+	apiwire.WriteJSON(w, http.StatusCreated, TaskLinkMutationResponse{Task: publicTask(task)})
 }
 
 func (s *Server) handleListMessageTasks(w http.ResponseWriter, r *http.Request) {
 	identity, httpErr := s.taskMessage(r)
 	if httpErr != nil {
-		writeAPIHTTPError(w, httpErr)
+		apiwire.WriteHTTPError(w, httpErr)
 		return
 	}
 	if s.taskLinkOperations == nil {
-		writeJSON(w, http.StatusOK, taskLinkLookupResponse(identity, tasklinks.LookupResult{State: tasklinks.StateUnavailable, Complete: false, Reason: tasklinks.ReasonUnavailable, Tasks: []tasklinks.TaskSummary{}}))
+		apiwire.WriteJSON(w, http.StatusOK, taskLinkLookupResponse(identity, tasklinks.LookupResult{State: tasklinks.StateUnavailable, Complete: false, Reason: tasklinks.ReasonUnavailable, Tasks: []tasklinks.TaskSummary{}}))
 		return
 	}
-	writeJSON(w, http.StatusOK, taskLinkLookupResponse(identity, s.taskLinkOperations.Lookup(r.Context(), identity)))
+	apiwire.WriteJSON(w, http.StatusOK, taskLinkLookupResponse(identity, s.taskLinkOperations.Lookup(r.Context(), identity)))
 }
 
 func taskLinkLookupResponse(identity tasklinks.MessageIdentity, result tasklinks.LookupResult) TaskLinkLookupResponse {
@@ -187,12 +188,12 @@ func taskLinkLookupResponse(identity tasklinks.MessageIdentity, result tasklinks
 
 func (s *Server) handleSearchIntegrationTasks(w http.ResponseWriter, r *http.Request) {
 	if s.taskLinkOperations == nil {
-		writeError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task integration is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task integration is unavailable")
 		return
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	if len(query) > maxTaskSearchQueryLength {
-		writeError(w, http.StatusBadRequest, "invalid_query", "Task search query must be at most 256 bytes")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", "Task search query must be at most 256 bytes")
 		return
 	}
 	tasks, truncated, err := s.taskLinkOperations.Search(r.Context(), query)
@@ -203,22 +204,22 @@ func (s *Server) handleSearchIntegrationTasks(w http.ResponseWriter, r *http.Req
 	if tasks == nil {
 		tasks = []tasklinks.TaskSummary{}
 	}
-	writeJSON(w, http.StatusOK, TaskSearchResponse{Tasks: tasks, Truncated: truncated})
+	apiwire.WriteJSON(w, http.StatusOK, TaskSearchResponse{Tasks: tasks, Truncated: truncated})
 }
 
 func (s *Server) handleUnlinkMessageTask(w http.ResponseWriter, r *http.Request) {
 	identity, httpErr := s.taskMessage(r)
 	if httpErr != nil {
-		writeAPIHTTPError(w, httpErr)
+		apiwire.WriteHTTPError(w, httpErr)
 		return
 	}
 	if s.taskLinkOperations == nil {
-		writeError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task integration is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task integration is unavailable")
 		return
 	}
 	taskID := r.PathValue("task_id")
 	if taskID == "" {
-		writeError(w, http.StatusBadRequest, "task_id_required", "Task ID is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "task_id_required", "Task ID is required")
 		return
 	}
 	task, err := s.taskLinkOperations.Unlink(r.Context(), taskID, identity)
@@ -226,7 +227,7 @@ func (s *Server) handleUnlinkMessageTask(w http.ResponseWriter, r *http.Request)
 		writeTaskLinkError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, TaskLinkMutationResponse{Task: publicTask(task)})
+	apiwire.WriteJSON(w, http.StatusOK, TaskLinkMutationResponse{Task: publicTask(task)})
 }
 
 func taskIdempotencyKey(requestID string, identity tasklinks.MessageIdentity) string {
@@ -242,17 +243,17 @@ func publicTask(task taskclient.Task) TaskLinkTask {
 func writeTaskLinkError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, taskclient.ErrConflict):
-		writeError(w, http.StatusConflict, "revision_conflict", "Task changed again; retry the operation")
+		apiwire.WriteError(w, http.StatusConflict, "revision_conflict", "Task changed again; retry the operation")
 	case errors.Is(err, taskclient.ErrAuthenticationRequired):
-		writeError(w, http.StatusUnauthorized, "authentication_required", "Task service authentication is required")
+		apiwire.WriteError(w, http.StatusUnauthorized, "authentication_required", "Task service authentication is required")
 	case errors.Is(err, taskclient.ErrIncompatible):
-		writeError(w, http.StatusServiceUnavailable, "task_integration_incompatible", "Task service is incompatible")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "task_integration_incompatible", "Task service is incompatible")
 	case errors.Is(err, taskclient.ErrRequestRejected):
-		writeError(w, http.StatusUnprocessableEntity, "task_request_rejected", "The task service rejected this request; correct the request and retry")
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "task_request_rejected", "The task service rejected this request; correct the request and retry")
 	case errors.Is(err, tasklinks.ErrUnsafeMailLinks):
-		writeError(w, http.StatusConflict, "unsafe_task_metadata", "Existing task metadata cannot be updated safely")
+		apiwire.WriteError(w, http.StatusConflict, "unsafe_task_metadata", "Existing task metadata cannot be updated safely")
 	default:
-		writeError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task service is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task service is unavailable")
 	}
 }
 

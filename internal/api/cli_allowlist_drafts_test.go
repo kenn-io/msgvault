@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
@@ -170,7 +171,7 @@ func TestDelegatedCLIRunAdmission(t *testing.T) {
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		// add-imap is not in cliRunCommandAllowed at all → command_not_allowed
-		var resp ErrorResponse
+		var resp apiwire.ErrorResponse
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 		assert.Equal(t, "command_not_allowed", resp.Error)
 	})
@@ -183,7 +184,7 @@ func TestDelegatedCLIRunAdmission(t *testing.T) {
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
-		var resp ErrorResponse
+		var resp apiwire.ErrorResponse
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 		assert.Equal(t, "command_not_allowed", resp.Error)
 	})
@@ -197,7 +198,7 @@ func TestDelegatedCLIRunAdmission(t *testing.T) {
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
-		var resp ErrorResponse
+		var resp apiwire.ErrorResponse
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 		assert.Equal(t, "command_not_allowed", resp.Error)
 	})
@@ -216,7 +217,7 @@ func TestDelegatedCLIRunAdmission(t *testing.T) {
 		envReq.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		envW := httptest.NewRecorder()
 		srv.Router().ServeHTTP(envW, envReq)
-		var envResp ErrorResponse
+		var envResp apiwire.ErrorResponse
 		require.NoError(t, json.NewDecoder(envW.Body).Decode(&envResp))
 		assert.Equal(t, "env_not_allowed", envResp.Error) // cliRunEnvAllowedForCommand
 	})
@@ -252,7 +253,7 @@ func TestDelegatedCLIRunRequiresGrantedPermission(t *testing.T) {
 			assert.Equal(tc.code, resp.Code)
 			assert.Equal(tc.calls, runnerCalls)
 			if tc.code != http.StatusOK {
-				var response ErrorResponse
+				var response apiwire.ErrorResponse
 				require.NoError(t, json.NewDecoder(resp.Body).Decode(&response))
 				assert.Equal("command_not_allowed", response.Error)
 			}
@@ -314,7 +315,7 @@ func TestDelegatedDraftLifecycleCommandsSkipBusyOperationGate(t *testing.T) { //
 			}
 
 			assertions.Equal(http.StatusBadRequest, response.Code)
-			var apiError ErrorResponse
+			var apiError apiwire.ErrorResponse
 			requirements.NoError(json.NewDecoder(response.Body).Decode(&apiError))
 			assertions.Equal("command_not_allowed", apiError.Error)
 			assertions.Equal(0, runnerCalls)

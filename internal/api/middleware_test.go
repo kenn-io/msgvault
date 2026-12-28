@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -534,7 +535,7 @@ func TestAPICacheControlDefaultsToNoStore(t *testing.T) {
 		"index.html":  &fstest.MapFile{Data: []byte("<!doctype html><title>shell</title>")},
 		"favicon.svg": &fstest.MapFile{Data: []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")},
 	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found", "No route matches "+r.URL.Path)
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "No route matches "+r.URL.Path)
 	}))
 	srv := NewServerWithOptions(ServerOptions{
 		Config:     &config.Config{Server: config.ServerConfig{APIPort: 8080}},

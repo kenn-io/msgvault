@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -79,69 +80,69 @@ func registerPersonAttributeRoutes(api huma.API) {
 	list := rawAPIV1Operation("listPersonAttributes", http.MethodGet,
 		"/people/{id}/attributes", "List a person's typed attributes")
 	addPersonIDParameter(&list)
-	ordinal := queryIntegerParam("ordinal", "Restrict values to one ordinal within a definition")
+	ordinal := apiwire.QueryIntegerParam("ordinal", "Restrict values to one ordinal within a definition")
 	ordinal.Schema.Minimum = new(float64(0))
 	list.Parameters = append(list.Parameters,
-		queryBooleanParam("history", "Include superseded values"),
-		queryStringParam("slug", "Restrict the response to one definition slug", false),
+		apiwire.QueryBooleanParam("history", "Include superseded values"),
+		apiwire.QueryStringParam("slug", "Restrict the response to one definition slug", false),
 		ordinal,
-		queryStringParam("universal_id", "Restrict the response to one portable definition identifier", false))
-	list.Responses = jsonResponsesFor[PersonAttributesResponse](api)
-	addErrorResponses(api, list.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, withServer((*Server).handleListPersonAttributes))
+		apiwire.QueryStringParam("universal_id", "Restrict the response to one portable definition identifier", false))
+	list.Responses = apiwire.JSONResponsesFor[PersonAttributesResponse](api)
+	apiwire.AddErrorResponses(api, list.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListPersonAttributes))
 
 	set := rawAPIV1Operation("setPersonAttribute", http.MethodPut,
 		"/people/{id}/attributes/{slug}", "Set a person's attribute value")
 	addPersonIDParameter(&set)
 	addAttributeSlugParameter(&set)
 	set.Parameters = append(set.Parameters,
-		queryBooleanParam("dry_run", "Validate and preview without writing"))
-	set.RequestBody = jsonRequestBodyFor[SetPersonAttributeRequest](api)
-	set.Responses = jsonResponsesFor[store.PersonAttributeWrite](api)
-	addErrorResponses(api, set.Responses, http.StatusBadRequest, http.StatusConflict,
+		apiwire.QueryBooleanParam("dry_run", "Validate and preview without writing"))
+	set.RequestBody = apiwire.JSONRequestBodyFor[SetPersonAttributeRequest](api)
+	set.Responses = apiwire.JSONResponsesFor[store.PersonAttributeWrite](api)
+	apiwire.AddErrorResponses(api, set.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	set.Responses[httpStatusKey(http.StatusConflict)] = personAttributeConflictResponse(api)
-	registerRawHumaRoute(api, set, withServer((*Server).handleSetPersonAttribute))
+	set.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = personAttributeConflictResponse(api)
+	apiwire.RegisterRawRoute(api, set, withServer((*Server).handleSetPersonAttribute))
 
 	appendNote := rawAPIV1Operation("appendPersonNote", http.MethodPost,
 		"/people/{id}/notes/append", "Append to a person's notes")
 	addPersonIDParameter(&appendNote)
 	appendNote.Parameters = append(appendNote.Parameters,
-		queryBooleanParam("dry_run", "Validate and preview without writing"))
-	appendNote.RequestBody = jsonRequestBodyFor[AppendPersonNoteRequest](api)
-	appendNote.Responses = jsonResponsesFor[store.PersonAttributeWrite](api)
-	addErrorResponses(api, appendNote.Responses, http.StatusBadRequest, http.StatusConflict,
+		apiwire.QueryBooleanParam("dry_run", "Validate and preview without writing"))
+	appendNote.RequestBody = apiwire.JSONRequestBodyFor[AppendPersonNoteRequest](api)
+	appendNote.Responses = apiwire.JSONResponsesFor[store.PersonAttributeWrite](api)
+	apiwire.AddErrorResponses(api, appendNote.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, appendNote, withServer((*Server).handleAppendPersonNote))
+	apiwire.RegisterRawRoute(api, appendNote, withServer((*Server).handleAppendPersonNote))
 
 	clearOperation := rawAPIV1Operation("clearPersonAttribute", http.MethodDelete,
 		"/people/{id}/attributes/{slug}", "Supersede a person's attribute value")
 	addPersonIDParameter(&clearOperation)
 	addAttributeSlugParameter(&clearOperation)
 	clearOperation.Parameters = append(clearOperation.Parameters,
-		queryIntegerParam("ordinal", "Ordinal for a multi-valued definition"),
-		queryIntegerParam("expected_value_id",
+		apiwire.QueryIntegerParam("ordinal", "Ordinal for a multi-valued definition"),
+		apiwire.QueryIntegerParam("expected_value_id",
 			"Compare-and-swap: the current value ID expected to be superseded"),
-		queryBooleanParam("dry_run", "Validate and preview without writing"))
-	clearOperation.Responses = jsonResponsesFor[store.PersonAttributeWrite](api)
-	addErrorResponses(api, clearOperation.Responses, http.StatusBadRequest, http.StatusConflict,
+		apiwire.QueryBooleanParam("dry_run", "Validate and preview without writing"))
+	clearOperation.Responses = apiwire.JSONResponsesFor[store.PersonAttributeWrite](api)
+	apiwire.AddErrorResponses(api, clearOperation.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	clearOperation.Responses[httpStatusKey(http.StatusConflict)] = personAttributeConflictResponse(api)
-	registerRawHumaRoute(api, clearOperation, withServer((*Server).handleClearPersonAttribute))
+	clearOperation.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = personAttributeConflictResponse(api)
+	apiwire.RegisterRawRoute(api, clearOperation, withServer((*Server).handleClearPersonAttribute))
 }
 
 func personAttributeConflictResponse(api huma.API) *huma.Response {
 	return &huma.Response{
 		Description: http.StatusText(http.StatusConflict),
 		Content: map[string]*huma.MediaType{
-			applicationJSONMediaType: {Schema: schemaFor[PersonAttributeConflictResponse](api)},
+			apiwire.JSONMediaType: {Schema: apiwire.SchemaFor[PersonAttributeConflictResponse](api)},
 		},
 	}
 }
 
 func addAttributeSlugParameter(operation *huma.Operation) {
 	operation.Parameters = append(operation.Parameters, &huma.Param{
-		Name: "slug", In: pathKey, Required: true,
+		Name: "slug", In: apiwire.PathKey, Required: true,
 		Description: "Immutable attribute definition slug",
 		Schema:      &huma.Schema{Type: huma.TypeString},
 	})
@@ -156,9 +157,9 @@ func (s *Server) handleListPersonAttributes(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	includeHistory, _, err := queryBool(r, "history")
+	includeHistory, _, err := apiwire.QueryBool(r, "history")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	ordinal, ok := attributeOrdinalQuery(w, r)
@@ -168,17 +169,17 @@ func (s *Server) handleListPersonAttributes(w http.ResponseWriter, r *http.Reque
 	slug := strings.TrimSpace(r.URL.Query().Get("slug"))
 	universalID := strings.TrimSpace(r.URL.Query().Get("universal_id"))
 	if ordinal != nil && slug == "" && universalID == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "ordinal requires slug or universal_id")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "ordinal requires slug or universal_id")
 		return
 	}
 	if slug != "" && universalID != "" {
-		writeError(w, http.StatusBadRequest, "bad_request",
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request",
 			"slug and universal_id cannot both be provided")
 		return
 	}
 	if slug != "" {
 		if err := store.ValidateAttributeSlug(slug); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_attribute_slug", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_attribute_slug", err.Error())
 			return
 		}
 	}
@@ -253,7 +254,7 @@ func (s *Server) handleListPersonAttributes(w http.ResponseWriter, r *http.Reque
 		response.Attributes = append(response.Attributes, group)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleSetPersonAttribute(w http.ResponseWriter, r *http.Request) {
@@ -265,9 +266,9 @@ func (s *Server) handleSetPersonAttribute(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	dryRun, _, err := queryBool(r, "dry_run")
+	dryRun, _, err := apiwire.QueryBool(r, "dry_run")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	var request SetPersonAttributeRequest
@@ -275,7 +276,7 @@ func (s *Server) handleSetPersonAttribute(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if request.ExpectedValueID != nil && *request.ExpectedValueID < 0 {
-		writeError(w, http.StatusBadRequest, "invalid_expected_value_id",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_expected_value_id",
 			"expected_value_id must be zero (expect no current value) or a positive integer")
 		return
 	}
@@ -296,7 +297,7 @@ func (s *Server) handleSetPersonAttribute(w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, write)
+	apiwire.WriteJSON(w, http.StatusOK, write)
 }
 
 func (s *Server) handleClearPersonAttribute(w http.ResponseWriter, r *http.Request) {
@@ -322,7 +323,7 @@ func (s *Server) handleClearPersonAttribute(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, write)
+	apiwire.WriteJSON(w, http.StatusOK, write)
 }
 
 func (s *Server) handleAppendPersonNote(w http.ResponseWriter, r *http.Request) {
@@ -334,9 +335,9 @@ func (s *Server) handleAppendPersonNote(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	dryRun, _, err := queryBool(r, "dry_run")
+	dryRun, _, err := apiwire.QueryBool(r, "dry_run")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	var request AppendPersonNoteRequest
@@ -357,13 +358,13 @@ func (s *Server) handleAppendPersonNote(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, write)
+	apiwire.WriteJSON(w, http.StatusOK, write)
 }
 
 func (s *Server) personAttributeStore(w http.ResponseWriter) (PersonAttributeStore, bool) {
 	attributes, ok := s.store.(PersonAttributeStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "attributes_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "attributes_unavailable",
 			"Person attributes are unavailable")
 	}
 	return attributes, ok
@@ -376,7 +377,7 @@ func personAttributeTarget(w http.ResponseWriter, r *http.Request) (int64, strin
 	}
 	slug := strings.TrimSpace(r.PathValue("slug"))
 	if err := store.ValidateAttributeSlug(slug); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_attribute_slug", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_attribute_slug", err.Error())
 		return 0, "", false
 	}
 	return personID, slug, true
@@ -390,20 +391,20 @@ type attributeClearParams struct {
 
 func (s *Server) attributeClearQuery(w http.ResponseWriter, r *http.Request) (attributeClearParams, bool) {
 	var params attributeClearParams
-	dryRun, _, err := queryBool(r, "dry_run")
+	dryRun, _, err := apiwire.QueryBool(r, "dry_run")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return params, false
 	}
 	params.dryRun = dryRun
-	expectedValueID, hasExpectedValueID, err := queryInt64(r, "expected_value_id")
+	expectedValueID, hasExpectedValueID, err := apiwire.QueryInt64(r, "expected_value_id")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return params, false
 	}
 	if hasExpectedValueID {
 		if expectedValueID < 1 {
-			writeError(w, http.StatusBadRequest, "invalid_expected_value_id",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_expected_value_id",
 				"expected_value_id must be a positive integer")
 			return params, false
 		}
@@ -422,7 +423,7 @@ func attributeOrdinalQuery(w http.ResponseWriter, r *http.Request) (*int64, bool
 	}
 	parsed, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || parsed < 0 {
-		writeError(w, http.StatusBadRequest, "invalid_ordinal",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_ordinal",
 			"ordinal must be a non-negative integer")
 		return nil, false
 	}
@@ -434,7 +435,7 @@ func (s *Server) requirePersonForAttributes(
 ) (*store.Person, error) {
 	profiles, ok := s.store.(PersonProfileStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "persons_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "persons_unavailable",
 			"Person profiles are unavailable")
 		return nil, errPersonsUnavailable
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -119,9 +120,9 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 			ExpectedTotal:  &expected,
 			ExpectedDigest: "digest-2",
 		})
-		var httpErr *apiHTTPError
+		var httpErr *apiwire.HTTPError
 		require.ErrorAs(err, &httpErr)
-		assert.Equal(http.StatusConflict, httpErr.status)
+		assert.Equal(http.StatusConflict, httpErr.GetStatus())
 		assert.Equal("synced_source_requires_opt_in", httpErr.ErrorResponse.Error)
 		assert.Zero(fake.executeCalls)
 	})
@@ -181,9 +182,9 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 			ExpectedTotal:  &expected,
 			ExpectedDigest: "old-digest",
 		})
-		var httpErr *apiHTTPError
+		var httpErr *apiwire.HTTPError
 		require.ErrorAs(err, &httpErr)
-		assert.Equal(http.StatusConflict, httpErr.status)
+		assert.Equal(http.StatusConflict, httpErr.GetStatus())
 		assert.Equal("purge_plan_changed", httpErr.ErrorResponse.Error)
 		assert.Zero(fake.executeCalls)
 	})
@@ -195,9 +196,9 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 			Labels:        []string{"IPCamera"},
 			ExpectedTotal: &expected,
 		})
-		var httpErr *apiHTTPError
+		var httpErr *apiwire.HTTPError
 		require.ErrorAs(err, &httpErr)
-		assert.Equal(http.StatusBadRequest, httpErr.status)
+		assert.Equal(http.StatusBadRequest, httpErr.GetStatus())
 		assert.Equal("invalid_purge_request", httpErr.ErrorResponse.Error)
 		assert.Zero(fake.executeCalls)
 	})
@@ -208,9 +209,9 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 		_, err := srv.planCLIDeletionPurge(t.Context(), cliDeletionPurgePlanRequest{
 			Labels: []string{"IPCamera"},
 		})
-		var httpErr *apiHTTPError
+		var httpErr *apiwire.HTTPError
 		require.ErrorAs(err, &httpErr)
-		assert.Equal(http.StatusBadRequest, httpErr.status)
+		assert.Equal(http.StatusBadRequest, httpErr.GetStatus())
 		assert.Equal("purge_unsupported", httpErr.ErrorResponse.Error)
 	})
 }

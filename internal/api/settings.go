@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
@@ -388,21 +389,21 @@ var settingsCatalog = []settingDefinition{
 
 func registerSettingsRoutes(api huma.API) {
 	get := rawAPIV1Operation("getSettings", http.MethodGet, "/settings", "Get browser-managed settings")
-	get.Responses = jsonResponsesFor[SettingsResponse](api)
-	addSettingsETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	addSettingsCredentialETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, get, withServer((*Server).handleGetSettings))
+	get.Responses = apiwire.JSONResponsesFor[SettingsResponse](api)
+	addSettingsETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	addSettingsCredentialETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetSettings))
 
 	patch := rawAPIV1Operation("patchSettings", http.MethodPatch, "/settings", "Update browser-managed settings")
 	patch.Parameters = append(patch.Parameters, &huma.Param{
-		Name:        ifMatchHeaderName,
-		In:          headerParamLocation,
+		Name:        apiwire.IfMatchHeaderName,
+		In:          apiwire.HeaderParamLocation,
 		Description: "Strong ETag returned by the latest settings read",
 		Required:    true,
 		Schema:      &huma.Schema{Type: huma.TypeString},
 	})
-	patch.RequestBody = jsonRequestBodyFor[SettingsPatchRequest](api)
-	patch.Responses = jsonResponsesFor[SettingsResponse](api)
+	patch.RequestBody = apiwire.JSONRequestBodyFor[SettingsPatchRequest](api)
+	patch.Responses = apiwire.JSONResponsesFor[SettingsResponse](api)
 	for _, status := range []int{
 		http.StatusBadRequest,
 		http.StatusConflict,
@@ -410,11 +411,11 @@ func registerSettingsRoutes(api huma.API) {
 		http.StatusPreconditionRequired,
 		http.StatusUnprocessableEntity,
 	} {
-		patch.Responses[httpStatusKey(status)] = errorResponseFor(api)
+		patch.Responses[apiwire.HTTPStatusKey(status)] = apiwire.ErrorResponseFor(api)
 	}
-	addSettingsETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	addSettingsCredentialETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchSettings))
+	addSettingsETagHeader(patch.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	addSettingsCredentialETagHeader(patch.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.RegisterRawRoute(api, patch, withServer((*Server).handlePatchSettings))
 	registerProviderCredentialSettingsRoutes(api)
 	registerPersonEnrichmentSettingsRoute(api)
 	registerPeopleInferenceSettingsRoute(api)
@@ -422,7 +423,7 @@ func registerSettingsRoutes(api huma.API) {
 
 func addSettingsETagHeader(response *huma.Response) {
 	response.Headers = map[string]*huma.Param{
-		etagHeaderName: {
+		apiwire.ETagHeaderName: {
 			Description: "Strong content hash for optimistic concurrency",
 			Schema:      &huma.Schema{Type: huma.TypeString},
 		},
@@ -569,83 +570,83 @@ func settingsDefinitionByKey() map[string]settingDefinition {
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	snapshot, cfg, err := s.readPersistedSettings()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	if err := validateSafePublicSettingsEndpoints(cfg); err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	credentials, err := providercredentials.Read(cfg.TokensDir())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	response, err := s.buildSettingsResponse(r.Context(), cfg, credentials, s.settingsPendingRestart.Load())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	w.Header().Set(etagHeaderName, snapshot.ETag)
+	w.Header().Set(apiwire.ETagHeaderName, snapshot.ETag)
 	w.Header().Set(settingsCredentialETagHeader, credentials.ETag)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
-	ifMatches := r.Header.Values(ifMatchHeaderName)
+	ifMatches := r.Header.Values(apiwire.IfMatchHeaderName)
 	if len(ifMatches) != 1 || strings.TrimSpace(ifMatches[0]) == "" {
-		writeError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
+		apiwire.WriteError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
 		return
 	}
 	var request SettingsPatchRequest
 	decoder := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(decoder, &request); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
 		return
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
 		return
 	}
 	if len(request.Updates) == 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "At least one settings update is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "At least one settings update is required")
 		return
 	}
 	_, current, err := s.readPersistedSettings()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	if s.sharedTextProvider(r.Context(), current) {
 		for _, update := range request.Updates {
 			if sharedTextProviderSetting(update.Key) {
-				writeError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
+				apiwire.WriteError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
 				return
 			}
 		}
 	}
 	credentials, err := providercredentials.Read(current.TokensDir())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	edits, restartRequired, err := settingsEdits(current, request.Updates)
 	if err != nil {
 		if fieldErr, ok := errors.AsType[*vector.FieldError](err); ok {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
+			apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
 			return
 		}
 		if errors.Is(err, errInvalidSettingUpdate) {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
+			apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 			return
 		}
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	if message := connectionProblem(r.Context(), current.Integrations, edits); message != "" {
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", message)
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", message)
 		return
 	}
 	suppressionEdits, updatedCredentials, generatedSuppression, err :=
@@ -673,7 +674,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	loaded, err := s.cfg.ReloadConfigFile(snapshot)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	credentials, err = deleteStoredCredentials(current.TokensDir(), credentials,
@@ -684,13 +685,13 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	response, err := s.buildSettingsResponse(r.Context(), loaded, credentials, s.settingsPendingRestart.Load())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	w.Header().Set(etagHeaderName, snapshot.ETag)
+	w.Header().Set(apiwire.ETagHeaderName, snapshot.ETag)
 	w.Header().Set(settingsCredentialETagHeader, credentials.ETag)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 // connectionProblem says why an enabled task or Kata connection these edits
@@ -749,13 +750,13 @@ func connectionProblem(ctx context.Context, current config.IntegrationsConfig, e
 func writeFirstEnrichmentEnableError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errSuppressionUnavailable):
-		writeError(w, http.StatusUnprocessableEntity, "suppression_key_unavailable",
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "suppression_key_unavailable",
 			"Person enrichment requires a valid host suppression key")
 	case errors.Is(err, providercredentials.ErrConflict):
-		writeError(w, http.StatusPreconditionFailed, "credential_conflict",
+		apiwire.WriteError(w, http.StatusPreconditionFailed, "credential_conflict",
 			"Provider credentials changed; reload settings and retry")
 	default:
-		writeError(w, http.StatusInternalServerError, "credential_store_unavailable",
+		apiwire.WriteError(w, http.StatusInternalServerError, "credential_store_unavailable",
 			"Provider credential store is unavailable")
 	}
 }
@@ -788,26 +789,26 @@ func (s *Server) commitSettingsEdits(
 func (s *Server) writeSettingsConfigError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errSuppressionRollbackFailed):
-		writeError(w, http.StatusInternalServerError, "credential_store_unavailable",
+		apiwire.WriteError(w, http.StatusInternalServerError, "credential_store_unavailable",
 			"Provider credential store is unavailable")
 	case errors.Is(err, config.ErrConfigChanged):
-		writeError(w, http.StatusInternalServerError, "settings_write_failed",
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_write_failed",
 			"Settings changed, but the write did not complete cleanly")
 	case errors.Is(err, config.ErrConfigConflict):
-		writeError(w, http.StatusPreconditionFailed, "settings_conflict", "The config file changed; reload settings and retry")
+		apiwire.WriteError(w, http.StatusPreconditionFailed, "settings_conflict", "The config file changed; reload settings and retry")
 	case errors.Is(err, config.ErrAmbiguousConfigTarget), errors.Is(err, config.ErrUnsafeConfigTarget):
-		writeError(w, http.StatusConflict, "settings_edit_rejected", "Settings could not be edited safely")
+		apiwire.WriteError(w, http.StatusConflict, "settings_edit_rejected", "Settings could not be edited safely")
 	case errors.Is(err, config.ErrInvalidConfigCandidate):
 		var fieldErr *vector.FieldError
 		if errors.As(err, &fieldErr) && errors.Is(fieldErr, vector.ErrRequired) {
 			if _, ok := settingsDefinitionByKey()[fieldErr.Key]; ok {
-				writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
+				apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
 				return
 			}
 		}
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 	default:
-		writeError(w, http.StatusInternalServerError, "settings_write_failed", "Could not write settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_write_failed", "Could not write settings")
 	}
 }
 

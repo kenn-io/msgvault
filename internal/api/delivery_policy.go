@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -20,17 +21,17 @@ type deliveryPolicyStore interface {
 func registerDeliveryPolicyRoutes(api huma.API) {
 	read := rawAPIV1Operation("getDeliveryPolicy", http.MethodPost, "/people/delivery-policy/read", "Inspect a delivery policy")
 	read.Description = "Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude account rules. Pass that revision as expected_revision on a write."
-	read.RequestBody = jsonRequestBodyFor[store.DeliveryPolicyQuery](api)
-	read.Responses = jsonResponsesFor[store.DeliveryPolicyState](api)
-	addErrorResponses(api, read.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, read, withServer((*Server).handleDeliveryPolicyRead))
+	read.RequestBody = apiwire.JSONRequestBodyFor[store.DeliveryPolicyQuery](api)
+	read.Responses = apiwire.JSONResponsesFor[store.DeliveryPolicyState](api)
+	apiwire.AddErrorResponses(api, read.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, read, withServer((*Server).handleDeliveryPolicyRead))
 
 	write := rawAPIV1Operation("writeDeliveryPolicy", http.MethodPost, "/people/delivery-policy/write", "Set or clear a delivery policy")
 	write.Description = "Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes."
-	write.RequestBody = jsonRequestBodyFor[store.DeliveryPolicyWrite](api)
-	write.Responses = jsonResponsesFor[store.DeliveryPolicyReceipt](api)
-	addErrorResponses(api, write.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, write, withServer((*Server).handleDeliveryPolicyWrite))
+	write.RequestBody = apiwire.JSONRequestBodyFor[store.DeliveryPolicyWrite](api)
+	write.Responses = apiwire.JSONResponsesFor[store.DeliveryPolicyReceipt](api)
+	apiwire.AddErrorResponses(api, write.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, write, withServer((*Server).handleDeliveryPolicyWrite))
 }
 
 func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target any) bool {
@@ -39,7 +40,7 @@ func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target 
 		return false
 	}
 	if endpoint := fields["endpoint"]; !store.HasOneDeliveryTarget(fields) || string(endpoint) == `""` || string(endpoint) == "null" {
-		writeError(w, http.StatusBadRequest, "invalid_policy", "Choose one delivery policy target and omit endpoint unless giving a saved address")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_policy", "Choose one delivery policy target and omit endpoint unless giving a saved address")
 		return false
 	}
 	return true
@@ -48,7 +49,7 @@ func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target 
 func (s *Server) handleDeliveryPolicyRead(w http.ResponseWriter, r *http.Request) {
 	policies, ok := s.store.(deliveryPolicyStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "delivery_policy_unavailable", "Delivery policy storage unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "delivery_policy_unavailable", "Delivery policy storage unavailable")
 		return
 	}
 	var query store.DeliveryPolicyQuery
@@ -60,13 +61,13 @@ func (s *Server) handleDeliveryPolicyRead(w http.ResponseWriter, r *http.Request
 		s.writeDeliveryPolicyError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, state)
+	apiwire.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) handleDeliveryPolicyWrite(w http.ResponseWriter, r *http.Request) {
 	policies, ok := s.store.(deliveryPolicyStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "delivery_policy_unavailable", "Delivery policy storage unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "delivery_policy_unavailable", "Delivery policy storage unavailable")
 		return
 	}
 	var request store.DeliveryPolicyWrite
@@ -86,7 +87,7 @@ func (s *Server) handleDeliveryPolicyWrite(w http.ResponseWriter, r *http.Reques
 		s.writeDeliveryPolicyError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, receipt)
+	apiwire.WriteJSON(w, http.StatusOK, receipt)
 }
 
 func (s *Server) writeDeliveryPolicyError(w http.ResponseWriter, err error) {
@@ -103,5 +104,5 @@ func (s *Server) writeDeliveryPolicyError(w http.ResponseWriter, err error) {
 	if status != http.StatusServiceUnavailable {
 		message = err.Error()
 	}
-	writeError(w, status, store.DeliveryErrorCode(err), message)
+	apiwire.WriteError(w, status, store.DeliveryErrorCode(err), message)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/taskclient"
@@ -161,7 +162,7 @@ func TestPersonAgendaOpenAPIContract(t *testing.T) {
 		}
 	}
 	require.NotNil(requestIDHeader)
-	assert.Equal(headerParamLocation, requestIDHeader.In)
+	assert.Equal(apiwire.HeaderParamLocation, requestIDHeader.In)
 	assert.True(requestIDHeader.Required)
 	for _, status := range []string{"401", "404", "409"} {
 		assert.Contains(agenda.Get.Responses, status)

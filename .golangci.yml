@@ -252,7 +252,7 @@ linters:
           packagesize:
             ceilings:
               - go.kenn.io/msgvault/cmd/msgvault/cmd=242500
-              - go.kenn.io/msgvault/internal/api=144400
+              - go.kenn.io/msgvault/internal/api=144000
               - go.kenn.io/msgvault/internal/store=222000
               - go.kenn.io/msgvault/internal/store_test=140000
               - go.kenn.io/msgvault/internal/tui=39700

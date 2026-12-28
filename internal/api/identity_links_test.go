@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -171,7 +172,7 @@ func TestRefreshIdentityCache(t *testing.T) {
 	}
 	failed := refresh(srv)
 	assert.Equal(t, http.StatusInternalServerError, failed.Code)
-	var failure ErrorResponse
+	var failure apiwire.ErrorResponse
 	require.NoError(t, json.Unmarshal(failed.Body.Bytes(), &failure))
 	assert.Equal(t, "Couldn't refresh related views.", failure.Message)
 	wrapped.refreshErr = nil
@@ -274,7 +275,7 @@ func TestLinkIdentity_IndirectEdgeConflict(t *testing.T) {
 	w := postIdentityLink(t, srv, "/api/v1/identity/links", IdentityLinkRequest{ParticipantA: a, ParticipantB: c})
 
 	require.Equal(http.StatusConflict, w.Code, "body: %s", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&errResp))
 	assert.Equal("already_linked", errResp.Error)
 }
@@ -326,7 +327,7 @@ func TestLinkIdentityMalformedPersonConflictKeepsGenericResponse(t *testing.T) {
 	})
 
 	require.Equal(http.StatusConflict, response.Code, response.Body.String())
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &body), response.Body.String())
 	assert.Equal("person_binding_conflict", body.Error)
 	assert.NotContains(response.Body.String(), "person_merge_required")
@@ -406,7 +407,7 @@ func TestLinkIdentity_StoreErrorMapsTo500(t *testing.T) {
 	w := postIdentityLink(t, srv, "/api/v1/identity/links", IdentityLinkRequest{ParticipantA: 1, ParticipantB: 2})
 
 	assert.Equal(http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&errResp))
 	assert.Equal("internal_error", errResp.Error)
 	assert.NotContains(errResp.Message, "database is locked", "raw driver text must not leak to the client")
@@ -423,7 +424,7 @@ func TestUnlinkIdentity_StoreErrorMapsTo500(t *testing.T) {
 	w := postIdentityLink(t, srv, "/api/v1/identity/unlinks", IdentityLinkRequest{ParticipantA: 1, ParticipantB: 2})
 
 	assert.Equal(http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&errResp))
 	assert.Equal("internal_error", errResp.Error)
 }
@@ -484,7 +485,7 @@ func TestUnlinkIdentity_UnknownParticipantIsBadRequest(t *testing.T) {
 	w := postIdentityLink(t, srv, "/api/v1/identity/unlinks", IdentityLinkRequest{ParticipantA: a, ParticipantB: 999999})
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp))
 	assert.Equal(t, "invalid_participant_id", errResp.Error)
 }
