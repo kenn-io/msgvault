@@ -13,51 +13,28 @@ import (
 // pass, so a first sync after upgrading does not look stalled.
 const healProgressInterval = 10 * time.Second
 
-// EmailRetryPending reports whether sync must finish a non-resumable retry range.
-func EmailRetryPending(ctx context.Context, s *store.Store, src *store.Source) (bool, error) {
-	return s.IsMigrationAppliedContext(ctx, LedgerKey(src.SourceType, src.Identifier, emailVersion)+emailRetryPhase, 1)
-}
-
-func emailRepairState(ctx context.Context, s *store.Store, src *store.Source) (current, retry bool, err error) {
-	current, err = s.IsMigrationAppliedContext(ctx, LedgerKey(src.SourceType, src.Identifier, emailVersion), 1)
-	if err == nil && !current {
-		retry, err = EmailRetryPending(ctx, s, src)
+// fullEmailWalkPending reports whether the resumable walk is stale and unfinished,
+// rather than waiting only for sync to retry its failed rows.
+func fullEmailWalkPending(ctx context.Context, s *store.Store, src *store.Source) (bool, error) {
+	base := LedgerKey(src.SourceType, src.Identifier, emailVersion)
+	for _, key := range []string{base, base + emailRetryPhase} {
+		if applied, err := s.IsMigrationAppliedContext(ctx, key, 1); err != nil || applied {
+			return false, err
+		}
 	}
-	return current, retry, err
-}
-
-// A new source can finish the empty pass before import, avoiding a second read
-// of newly parsed mail. Leave existing mail to the resumable background walk.
-func syncEmailPass(ctx context.Context, s *store.Store, src *store.Source) (bool, error) {
-	current, retry, err := emailRepairState(ctx, s, src)
-	if err != nil || current || retry {
-		return retry, err
-	}
-	has, err := s.HasMessagesForSource(ctx, src.ID)
-	return err == nil && !has, err
+	return true, nil
 }
 
 // HealEmailText resumes a stale full walk. Sync owns failed-row retries.
 func HealEmailText(ctx context.Context, logger *slog.Logger, s *store.Store, src *store.Source) bool {
-	current, retry, err := emailRepairState(ctx, s, src)
-	if err != nil || current || retry {
+	pending, err := fullEmailWalkPending(ctx, s, src)
+	if err != nil || !pending {
 		logTextRepair(ctx, logger, src, nil, err)
 		return false
 	}
-	sum, err := runPass(ctx, s, src.SourceType, src.Identifier, src.ID, textProgress(logger, src), emailEntry(src.SourceType, src.Identifier, true))
+	sum, err := runPass(ctx, s, src.SourceType, src.Identifier, src.ID, nil, emailEntry(src.SourceType, src.Identifier, true))
 	logTextRepair(ctx, logger, src, sum, err)
 	return true
-}
-
-func textProgress(logger *slog.Logger, src *store.Source) func(string) {
-	lastTextReport := time.Now()
-	return func(message string) {
-		if time.Since(lastTextReport) < healProgressInterval {
-			return
-		}
-		lastTextReport = time.Now()
-		logger.Info("rebuilding archived message text", "source_id", src.ID, "progress", message)
-	}
 }
 
 func logTextRepair(ctx context.Context, logger *slog.Logger, src *store.Source, textSum *Summary, textErr error) {
@@ -74,15 +51,28 @@ func logTextRepair(ctx context.Context, logger *slog.Logger, src *store.Source, 
 // Heal repairs pending invitations, other stale text, account attribution,
 // and email linkage before a sync or import adds more mail.
 func Heal(ctx context.Context, logger *slog.Logger, s *store.Store, src *store.Source) {
+	lastTextReport := time.Now()
+	textProgress := func(message string) {
+		if time.Since(lastTextReport) < healProgressInterval {
+			return
+		}
+		lastTextReport = time.Now()
+		logger.Info("rebuilding archived message text", "source_id", src.ID, "progress", message)
+	}
 	selected := passes(src.SourceType, src.Identifier, true)
-	includeEmail, err := syncEmailPass(ctx, s, src)
+	// A new source finishes the empty pass before import, avoiding a second read
+	// of newly parsed mail. Leave existing mail to the resumable background walk.
+	skipEmail, err := fullEmailWalkPending(ctx, s, src)
+	if err == nil && skipEmail {
+		skipEmail, err = s.HasMessagesForSource(ctx, src.ID)
+	}
 	if err != nil {
 		logTextRepair(ctx, logger, src, nil, err)
 	}
-	if !includeEmail {
+	if skipEmail || err != nil {
 		selected = slices.DeleteFunc(selected, func(pass entry) bool { return pass.version == emailVersion })
 	}
-	textSum, _, textErr := run(ctx, s, src.SourceType, src.Identifier, src.ID, textProgress(logger, src), selected, true)
+	textSum, _, textErr := run(ctx, s, src.SourceType, src.Identifier, src.ID, textProgress, selected, true)
 	logTextRepair(ctx, logger, src, textSum, textErr)
 
 	start := time.Now()

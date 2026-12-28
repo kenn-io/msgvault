@@ -4877,17 +4877,16 @@ func scheduledSyncPreemptible(ctx context.Context, s *store.Store, identifier st
 		return false
 	}
 	for _, source := range sources {
-		var pending bool
-		switch source.SourceType {
-		case sourceTypeIMAP:
+		if source.SourceType == sourceTypeIMAP {
 			return false
-		case sourceTypeGmail, sourceTypeMSMail:
-			pending, err = rederive.EmailRetryPending(ctx, s, source)
-		case sourceTypeDiscord:
-			pending, err = rederive.Pending(ctx, s, source.SourceType, source.Identifier)
+		}
+		switch source.SourceType {
+		case sourceTypeGmail, sourceTypeMSMail, sourceTypeDiscord:
+			// These scheduled sync paths execute re-derivation passes.
 		default:
 			continue
 		}
+		pending, err := rederive.Pending(context.Background(), s, source.SourceType, source.Identifier)
 		if err != nil {
 			logger.Warn("could not determine archive repair state; allowing current pass to finish", "source_id", source.ID, "error", err)
 			return false
