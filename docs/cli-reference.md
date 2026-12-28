@@ -6833,7 +6833,7 @@ for being idle. Use `serve` for externally supervised, Docker, and NAS
 deployments, and `msgvault daemon` for local background management.
 
 `--bind ADDRESS` and `--port PORT` override environment variables, `config.toml`,
-and defaults, and port `0` picks an open port. `--bind iface:NAME` resolves a
+and defaults, and port `0` reuses the last automatic port if available. `--bind iface:NAME` resolves a
 named network interface at startup and fails before binding if no usable address
 is found. See [runtime configuration](configuration.md#environment-variables)
 for environment-only deployments and persisted API keys.

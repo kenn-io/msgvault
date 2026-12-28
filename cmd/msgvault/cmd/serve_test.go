@@ -745,12 +745,35 @@ func TestListenServeAPIHonorsAvailableExplicitPort(t *testing.T) {
 	require.NoError(err)
 	require.NoError(probe.Close())
 
-	ln, err := listenServeAPI(t.Context(), defaultDaemonBindAddr, explicitPort)
+	ln, err := listenServeAPI(t.Context(), defaultDaemonBindAddr, explicitPort, t.TempDir())
 	require.NoError(err)
 	t.Cleanup(func() { _ = ln.Close() })
 	actualPort, err := listenerPort(ln)
 	require.NoError(err)
 	assert.Equal(t, explicitPort, actualPort)
+}
+
+func TestRunServeContenderCannotReplaceSavedPort(t *testing.T) {
+	dir := t.TempDir()
+	cfg := lifecycleTestConfig(dir)
+	cfg.Server.APIPort = 0
+	lock, err := tryAcquireDaemonOwnerLock(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, lock.Close()) })
+
+	// The owner has bound its port but hasn't published its runtime yet.
+	ln, err := listenServeAPI(t.Context(), cfg.Server.BindAddr, 0, dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, ln.Close()) })
+	port, err := listenerPort(ln)
+	require.NoError(t, err)
+
+	cmd := &cobra.Command{Use: "serve"}
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	require.ErrorAs(t, runServe(cmd, nil), &daemonOwnerLockHeldError{})
+	saved, err := os.ReadFile(servePortPath(dir))
+	require.NoError(t, err)
+	assert.Equal(t, strconv.Itoa(port), strings.TrimSpace(string(saved)))
 }
 
 func TestRunServeFailsBeforeArchiveWorkWhenAPIPortInUse(t *testing.T) {

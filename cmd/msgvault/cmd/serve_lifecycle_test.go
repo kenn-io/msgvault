@@ -2290,7 +2290,7 @@ func TestDaemonLifetimeMetadata(t *testing.T) {
 			t.Setenv(serveBackgroundChildEnv, "1")
 			t.Setenv(servePersistentChildEnv, tc.persistent)
 			t.Setenv(daemonIdleTimeoutEnv, tc.timeout)
-			owner, err := claimServeOwnership(t.Context(), lifecycleTestConfig(t.TempDir()), "127.0.0.1", 8123, Version)
+			owner, err := claimServeOwnership(t.Context(), lifecycleTestConfig(t.TempDir()), 8123, Version)
 			require.NoError(err)
 			t.Cleanup(func() { assert.NoError(owner.Close()) })
 			assert.Equal(tc.wantTimeout, owner.record.Metadata[runtimeIdleTimeout])

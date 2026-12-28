@@ -287,7 +287,7 @@ func TestOpenHTTPStoreDisabledAutoStartDoesNotStartDaemon(t *testing.T) {
 	held, err := daemonOwnerLockHeld(dataDir)
 	require.NoError(err, "check daemon ownership")
 	assert.False(held, "disabled auto-start must leave daemon ownership free")
-	owner, err := claimServeOwnership(testCtx, c, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, c, 8123, "v-test")
 	require.NoError(err, "supervised serve should claim ownership")
 	require.NoError(owner.Close(), "release supervised ownership")
 }
@@ -521,7 +521,7 @@ func TestWaitForStartupCacheBuildOutcomeConsumesFatalResultAfterDaemonExit(t *te
 	require := require.New(t)
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	owner, err := claimServeOwnership(t.Context(), c, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(t.Context(), c, 8123, "v-test")
 	require.NoError(err, "claim serve ownership")
 	record := owner.record
 	require.NoError(

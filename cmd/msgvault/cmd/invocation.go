@@ -53,7 +53,7 @@ type invocationOptions struct {
 type invocation struct {
 	command   *cobra.Command
 	rawArgs   []string
-	restart   *atomic.Pointer[restartError]
+	restart   *atomic.Bool
 	options   invocationOptions
 	cfg       *config.Config
 	logger    *slog.Logger
@@ -79,7 +79,7 @@ func newInvocationWithLogger(logger *slog.Logger) *invocation {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &invocation{
-		restart:            new(atomic.Pointer[restartError]),
+		restart:            new(atomic.Bool),
 		logger:             logger,
 		sends:              &posthog.SendGroup{},
 		imapFolderAccounts: new(sync.Once),
