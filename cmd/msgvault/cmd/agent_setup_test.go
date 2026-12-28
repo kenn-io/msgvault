@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -78,15 +79,15 @@ func TestAgentSetupOnlyCodexRecordsEnvironment(t *testing.T) {
 				} else {
 					t.Setenv("MSGVAULT_REMOTE_API_KEY_ENV", "ARCHIVE_TOKEN")
 				}
-				wantVars = append(remoteVars, "ARCHIVE_TOKEN")
+				wantVars = slices.Concat(remoteVars, []string{"ARCHIVE_TOKEN"})
 			}
 			opts := agentsetup.Options{Agents: []string{"claude", "codex", "gemini"}, SetupCommand: "msgvault agent setup", Items: agentSetupItems}
 			_, err := agentsetup.Run(t.Context(), opts)
 			require.NoError(t, err)
 			type config struct {
 				Servers map[string]struct {
-					Env     map[string]string
-					EnvVars []string `toml:"env_vars" json:"env_vars"`
+					Env     map[string]string `toml:"env" json:"env"`
+					EnvVars []string          `toml:"env_vars" json:"env_vars"`
 				} `toml:"mcp_servers" json:"mcpServers"`
 			}
 			var cfg config
