@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,8 +16,8 @@ func TestAttachmentChangeJournalCapturesOnlyRelevantCommittedMutations(t *testin
 	assert := assert.New(t)
 	f := storetest.New(t)
 	messageID := f.CreateMessage("attachment-journal")
-	firstID := createJournalAttachment(t, f, messageID, "part:1", "a")
-	assert.Zero(attachmentChangeCount(t, f), "journal stays empty with no registered feature")
+	firstID := storetest.CreateJournalAttachment(t, f, messageID, "part:1", "a")
+	assert.Zero(storetest.AttachmentChangeCount(t, f), "journal stays empty with no registered feature")
 
 	consumer, created, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), "document-index/v1")
 	require.NoError(err)
@@ -47,12 +46,12 @@ func TestAttachmentChangeJournalCapturesOnlyRelevantCommittedMutations(t *testin
 		`UPDATE attachments SET filename = ? WHERE id = ?`), "rolled-back.pdf", firstID)
 	require.NoError(err)
 	require.NoError(transaction.Rollback())
-	assert.Zero(attachmentChangeCount(t, f), "rolled-back trigger writes must roll back")
+	assert.Zero(storetest.AttachmentChangeCount(t, f), "rolled-back trigger writes must roll back")
 
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE messages SET is_read = NOT is_read WHERE id = ?`), messageID)
 	require.NoError(err)
-	assert.Zero(attachmentChangeCount(t, f), "read state is not attachment lifecycle")
+	assert.Zero(storetest.AttachmentChangeCount(t, f), "read state is not attachment lifecycle")
 
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE attachments SET filename = ? WHERE id = ?`), "changed.pdf", firstID)
@@ -94,7 +93,7 @@ func TestAttachmentChangeJournalCapturesSourceMergeOwnershipChange(t *testing.T)
 		SourceMessageID: "history-audio", MessageType: "beeper",
 	})
 	require.NoError(err)
-	attachmentID := createJournalAttachment(t, f, messageID, "beeper:audio", "a")
+	attachmentID := storetest.CreateJournalAttachment(t, f, messageID, "beeper:audio", "a")
 
 	consumer, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey)
 	require.NoError(err)
@@ -151,8 +150,8 @@ func TestAttachmentChangeConsumersPruneOnlySharedConsumedPrefix(t *testing.T) {
 			t.Context(), key, consumer.BaselineSequence,
 		))
 	}
-	attachmentID := createJournalAttachment(t, f, messageID, "part:1", "b")
-	secondAttachmentID := createJournalAttachment(t, f, messageID, "part:2", "c")
+	attachmentID := storetest.CreateJournalAttachment(t, f, messageID, "part:1", "b")
+	secondAttachmentID := storetest.CreateJournalAttachment(t, f, messageID, "part:2", "c")
 
 	documentChanges, err := f.Store.ListAttachmentChanges(t.Context(), "document-index/v1", 10)
 	require.NoError(err)
@@ -170,16 +169,16 @@ func TestAttachmentChangeConsumersPruneOnlySharedConsumedPrefix(t *testing.T) {
 	require.NoError(f.Store.AdvanceAttachmentChangeConsumer(
 		t.Context(), "document-index/v1", documentChanges[0].Sequence,
 	), "a slower concurrent caller may acknowledge an older sequence after a newer one")
-	assert.Equal(2, attachmentChangeCount(t, f), "slower consumer retains its events")
+	assert.Equal(2, storetest.AttachmentChangeCount(t, f), "slower consumer retains its events")
 	require.NoError(f.Store.AdvanceAttachmentChangeConsumer(
 		t.Context(), "visual-index/v1", visualChanges[1].Sequence,
 	))
-	assert.Zero(attachmentChangeCount(t, f))
+	assert.Zero(storetest.AttachmentChangeCount(t, f))
 
 	require.NoError(f.Store.UnregisterAttachmentChangeConsumer(t.Context(), "document-index/v1"))
 	require.NoError(f.Store.UnregisterAttachmentChangeConsumer(t.Context(), "visual-index/v1"))
-	createJournalAttachment(t, f, messageID, "part:3", "d")
-	assert.Zero(attachmentChangeCount(t, f), "capture stops after the final consumer unregisters")
+	storetest.CreateJournalAttachment(t, f, messageID, "part:3", "d")
+	assert.Zero(storetest.AttachmentChangeCount(t, f), "capture stops after the final consumer unregisters")
 }
 
 func TestSQLiteAttachmentChangeAdvanceWaitsForWriterSlot(t *testing.T) {
@@ -194,7 +193,7 @@ func TestSQLiteAttachmentChangeAdvanceWaitsForWriterSlot(t *testing.T) {
 		t.Context(), consumer.ConsumerKey, consumer.BaselineSequence,
 	))
 	messageID := f.CreateMessage("attachment-consumer-writer-slot")
-	createJournalAttachment(t, f, messageID, "part:writer-slot", "e")
+	storetest.CreateJournalAttachment(t, f, messageID, "part:writer-slot", "e")
 	changes, err := f.Store.ListAttachmentChanges(t.Context(), consumer.ConsumerKey, 1)
 	require.NoError(err)
 	require.Len(changes, 1)
@@ -247,7 +246,7 @@ func TestAttachmentChangeJournalCapturesCascadeDeletion(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	messageID := f.CreateMessage("attachment-cascade")
-	attachmentID := createJournalAttachment(t, f, messageID, "part:1", "d")
+	attachmentID := storetest.CreateJournalAttachment(t, f, messageID, "part:1", "d")
 	consumer, _, err := f.Store.RegisterAttachmentChangeConsumer(t.Context(), "document-index/v1")
 	require.NoError(err)
 	require.NoError(f.Store.CompleteAttachmentChangeReconciliation(
@@ -261,34 +260,6 @@ func TestAttachmentChangeJournalCapturesCascadeDeletion(t *testing.T) {
 	require.Len(changes, 1)
 	assert.Equal(t, "attachment_delete", changes[0].EventKind)
 	assert.Equal(t, attachmentID, requireInt64Pointer(t, changes[0].OldAttachmentID))
-}
-
-func createJournalAttachment(
-	t *testing.T,
-	f *storetest.Fixture,
-	messageID int64,
-	partKey string,
-	hashCharacter string,
-) int64 {
-	t.Helper()
-	hash := strings.Repeat(hashCharacter, 64)
-	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
-		Filename: "synthetic.pdf", MIMEType: "application/pdf", Size: 64,
-		StoragePath: hash[:2] + "/" + hash, ContentHash: hash,
-		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
-		SourcePartKey: partKey,
-	}))
-	var id int64
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
-		`SELECT id FROM attachments WHERE message_id = ? AND source_part_key = ?`), messageID, partKey).Scan(&id))
-	return id
-}
-
-func attachmentChangeCount(t *testing.T, f *storetest.Fixture) int {
-	t.Helper()
-	var count int
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachment_change_log`).Scan(&count))
-	return count
 }
 
 func requireInt64Pointer(t *testing.T, value *int64) int64 {
