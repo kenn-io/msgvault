@@ -1003,6 +1003,8 @@ Visual search finds archived images and videos from a text description, returnin
 
 Visual search includes photos in the body of an email, except GIFs, images under 240 pixels on the shorter side (such as small logos), and [remote images](remote-images.md) that msgvault downloaded. The same limits apply to attachments with a `Content-ID` header, which some mail apps add. Other attachments have no minimum size.
 
+For mail imported before v0.20.0, run `msgvault repair-attachment-roles` first to [identify photos in email bodies](../cli-reference.md#repair-attachment-roles). With a hosted provider, then run `msgvault multimodal build --yes`. Photos whose role the command can't determine stay out of visual search.
+
 To switch to a hosted provider, set `provider = "voyage"` or choose Vertex or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. Providers receive the text used as a query; hosted providers also receive images used as queries.
 
 ### Start local photo search

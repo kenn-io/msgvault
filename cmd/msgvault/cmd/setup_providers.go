@@ -921,7 +921,7 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 			lines = append(lines, "  - one curated, non-sensitive attribute document per person")
 		}
 		if plan.laneOn(laneVisualSearch) && laneProvider(plan, laneVisualSearch) == "voyage" {
-			lines = append(lines, "  - eligible image and video attachment bytes with bounded message context, after `msgvault multimodal build --yes`")
+			lines = append(lines, "  - eligible image and video attachments and photos in email bodies, with bounded message context, after `msgvault multimodal build --yes`")
 		}
 	case gateOpenAI:
 		lines = append(lines, "OpenAI ("+setupOpenAIEndpoint+") receives:")
