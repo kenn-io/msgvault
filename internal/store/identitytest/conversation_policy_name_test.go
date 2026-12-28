@@ -1,4 +1,4 @@
-package store_test
+package identitytest
 
 import (
 	"database/sql"
@@ -9,12 +9,13 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestParticipantNameRepairRemainsEligibleAfterColdChatSighting(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	s, source, _, cold, _ := policyObservationFixture(t)
+	s, source, _, cold, _ := storetest.PolicyObservationFixture(t)
 	const phone = "+15550123456"
 	participantID, err := s.EnsureParticipantByPhone(t.Context(), phone, "", "sms")
 	require.NoError(err)
@@ -46,7 +47,7 @@ func TestConversationPolicyRawNameRequiresExactFullValue(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, full, cold, pid := policyObservationFixture(t)
+	s, source, full, cold, pid := storetest.PolicyObservationFixture(t)
 	peer, err := s.EnsureParticipant("peer@example.test", "Independent Peer", "example.test")
 	requirements.NoError(err)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "cold", conversationpolicy.Cold))

@@ -1,9 +1,8 @@
-package store_test
+package identitytest
 
 import (
 	"database/sql"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -16,50 +15,28 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-func policyObservationFixture(t *testing.T) (*store.Store, int64, int64, int64, int64) {
-	t.Helper()
-	s := testutil.NewTestStore(t)
-	s.DB().SetMaxOpenConns(1)
-	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
-	require.NoError(t, err)
-	source, err := s.GetOrCreateSource("beeper", "observation-account")
-	require.NoError(t, err)
-	full, err := s.EnsureConversation(t.Context(), source.ID, "full", "Full")
-	require.NoError(t, err)
-	cold, err := s.EnsureConversation(t.Context(), source.ID, "cold", "Cold")
-	require.NoError(t, err)
-	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "full", conversationpolicy.Full))
-	pid, err := s.EnsureParticipantByIdentifier("beeper", "synthetic-user", "Synthetic User")
-	require.NoError(t, err)
-	return s, source.ID, full, cold, pid
-}
-
-func policyObservationInput(source int64, room *int64) store.ParticipantContactObservationInput {
-	return store.ParticipantContactObservationInput{SourceID: &source, ConversationID: room, AddressKind: store.ContactAddressEmail, OriginalValue: "shared@example.org", ProviderUserID: new("provider:synthetic-user"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation}}
-}
-
 func TestColdProviderIDChangeDoesNotSupersedeFullObservation(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, source, full, cold, participantID := policyObservationFixture(t)
+	s, source, full, cold, participantID := storetest.PolicyObservationFixture(t)
 	ctx := t.Context()
 	otherParticipantID, err := s.EnsureParticipantByIdentifier(
 		"beeper", "synthetic-other-user", "Synthetic Other User",
 	)
 	requirements.NoError(err)
 
-	fullInput := policyObservationInput(source, &full)
+	fullInput := storetest.PolicyObservationInput(source, &full)
 	fullInput.ProviderUserID = new("provider-left")
 	first, err := s.RecordContactObservationContext(ctx, participantID, fullInput)
 	requirements.NoError(err)
 
-	otherInput := policyObservationInput(source, &full)
+	otherInput := storetest.PolicyObservationInput(source, &full)
 	otherInput.ProviderUserID = new("provider-right")
 	conflict, err := s.RecordContactObservationContext(ctx, otherParticipantID, otherInput)
 	requirements.NoError(err)
 	requirements.True(conflict.Conflicting)
 
-	coldInput := policyObservationInput(source, &cold)
+	coldInput := storetest.PolicyObservationInput(source, &cold)
 	coldInput.ProviderUserID = new("provider-right")
 	result, err := s.RecordContactObservationContext(ctx, participantID, coldInput)
 	requirements.NoError(err)
@@ -84,14 +61,14 @@ func TestColdProviderIDChangeDoesNotSupersedeFullObservation(t *testing.T) {
 func TestColdProviderIDDoesNotEnrichFullObservationWithoutProviderID(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, source, full, cold, participantID := policyObservationFixture(t)
+	s, source, full, cold, participantID := storetest.PolicyObservationFixture(t)
 
-	fullInput := policyObservationInput(source, &full)
+	fullInput := storetest.PolicyObservationInput(source, &full)
 	fullInput.ProviderUserID = nil
 	first, err := s.RecordContactObservationContext(t.Context(), participantID, fullInput)
 	requirements.NoError(err)
 
-	coldInput := policyObservationInput(source, &cold)
+	coldInput := storetest.PolicyObservationInput(source, &cold)
 	coldProviderID := "provider:cold-only"
 	coldInput.ProviderUserID = &coldProviderID
 	result, err := s.RecordContactObservationContext(t.Context(), participantID, coldInput)
@@ -105,8 +82,8 @@ func TestColdProviderIDDoesNotEnrichFullObservationWithoutProviderID(t *testing.
 	requirements.NoError(err)
 	requirements.Len(current, 2)
 	assertions.Nil(first.Observation.ProviderUserID)
-	assertions.Equal([]int64{full}, policyObservationSupport(t, s, first.Observation.Envelope.ID))
-	assertions.Equal([]int64{cold}, policyObservationSupport(t, s, result.Observation.Envelope.ID))
+	assertions.Equal([]int64{full}, storetest.PolicyObservationSupport(t, s, first.Observation.Envelope.ID))
+	assertions.Equal([]int64{cold}, storetest.PolicyObservationSupport(t, s, result.Observation.Envelope.ID))
 	eligible, err := s.ObservationFullEligibleContext(t.Context(), result.Observation.Envelope.ID)
 	requirements.NoError(err)
 	assertions.False(eligible, "the Cold binding cannot inherit the Full room's address support")
@@ -128,7 +105,7 @@ func TestParticipantMergeDoesNotPromoteColdProviderBinding(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			s, source, full, cold, _ := policyObservationFixture(t)
+			s, source, full, cold, _ := storetest.PolicyObservationFixture(t)
 			fullParticipant, err := s.EnsureParticipantByIdentifier(
 				"beeper", "synthetic-full-observation", "Synthetic Full Observation",
 			)
@@ -138,12 +115,12 @@ func TestParticipantMergeDoesNotPromoteColdProviderBinding(t *testing.T) {
 			)
 			requirements.NoError(err)
 
-			fullInput := policyObservationInput(source, &full)
+			fullInput := storetest.PolicyObservationInput(source, &full)
 			fullInput.ProviderUserID = nil
 			_, err = s.RecordContactObservationContext(t.Context(), fullParticipant, fullInput)
 			requirements.NoError(err)
 
-			coldInput := policyObservationInput(source, &cold)
+			coldInput := storetest.PolicyObservationInput(source, &cold)
 			coldInput.ProviderUserID = new("provider:cold-only")
 			_, err = s.RecordContactObservationContext(t.Context(), coldParticipant, coldInput)
 			requirements.NoError(err)
@@ -182,7 +159,7 @@ func TestParticipantMergeDoesNotPromoteColdProviderBinding(t *testing.T) {
 func TestParticipantMergePreservesIdenticalColdProviderBinding(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, source, _, firstCold, _ := policyObservationFixture(t)
+	s, source, _, firstCold, _ := storetest.PolicyObservationFixture(t)
 	secondCold, err := s.EnsureConversation(t.Context(), source, "second-cold", "Second cold room")
 	requirements.NoError(err)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "cold", conversationpolicy.Cold))
@@ -195,12 +172,12 @@ func TestParticipantMergePreservesIdenticalColdProviderBinding(t *testing.T) {
 	providerID := "provider:shared-cold-user"
 	sourceRef := "beeper:synthetic-account:user"
 
-	firstInput := policyObservationInput(source, &firstCold)
+	firstInput := storetest.PolicyObservationInput(source, &firstCold)
 	firstInput.ProviderUserID = &providerID
 	firstInput.Envelope.SourceRef = &sourceRef
 	firstObservation, err := s.RecordContactObservationContext(t.Context(), first, firstInput)
 	requirements.NoError(err)
-	secondInput := policyObservationInput(source, &secondCold)
+	secondInput := storetest.PolicyObservationInput(source, &secondCold)
 	secondInput.ProviderUserID = &providerID
 	secondInput.Envelope.SourceRef = &sourceRef
 	_, err = s.RecordContactObservationContext(t.Context(), second, secondInput)
@@ -213,7 +190,7 @@ func TestParticipantMergePreservesIdenticalColdProviderBinding(t *testing.T) {
 	requirements.NotNil(current[0].ProviderUserID)
 	assertions.Equal(providerID, *current[0].ProviderUserID,
 		"the binding must stay recorded while both supporting rooms are Cold")
-	assertions.Equal([]int64{firstCold, secondCold}, policyObservationSupport(t, s, current[0].Envelope.ID))
+	assertions.Equal([]int64{firstCold, secondCold}, storetest.PolicyObservationSupport(t, s, current[0].Envelope.ID))
 
 	eligible, err := s.ObservationFullEligibleContext(t.Context(), current[0].Envelope.ID)
 	requirements.NoError(err)
@@ -233,20 +210,20 @@ func TestParticipantMergePreservesIdenticalColdProviderBinding(t *testing.T) {
 func TestProviderBindingEnrichmentReconcilesExistingObservationConflict(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, source, full, _, _ := policyObservationFixture(t)
+	s, source, full, _, _ := storetest.PolicyObservationFixture(t)
 	left, err := s.EnsureParticipantByIdentifier("beeper", "synthetic-enrichment-left", "Left")
 	requirements.NoError(err)
 	right, err := s.EnsureParticipantByIdentifier("beeper", "synthetic-enrichment-right", "Right")
 	requirements.NoError(err)
 	providerID := "provider:enriched-user"
 
-	leftInput := policyObservationInput(source, &full)
+	leftInput := storetest.PolicyObservationInput(source, &full)
 	leftInput.ProviderUserID = &providerID
 	leftInput.Envelope.SourceRef = new("beeper:synthetic-account:left")
 	_, err = s.RecordContactObservationContext(t.Context(), left, leftInput)
 	requirements.NoError(err)
 
-	rightInput := policyObservationInput(source, &full)
+	rightInput := storetest.PolicyObservationInput(source, &full)
 	rightInput.ProviderUserID = nil
 	rightInput.Envelope.SourceRef = new("beeper:synthetic-account:right")
 	rightObservation, err := s.RecordContactObservationContext(t.Context(), right, rightInput)
@@ -288,7 +265,7 @@ func TestParticipantMergePreservesBeeperSourceRefBindings(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			s, source, full, cold, _ := policyObservationFixture(t)
+			s, source, full, cold, _ := storetest.PolicyObservationFixture(t)
 			fullParticipant, err := s.EnsureParticipantByIdentifier(
 				"beeper", "synthetic-full-source-ref-user", "Synthetic Full Source Ref User",
 			)
@@ -298,13 +275,13 @@ func TestParticipantMergePreservesBeeperSourceRefBindings(t *testing.T) {
 			)
 			requirements.NoError(err)
 
-			fullInput := policyObservationInput(source, &full)
+			fullInput := storetest.PolicyObservationInput(source, &full)
 			fullInput.Envelope.SourceRef = new("beeper:synthetic-full-account:user")
 			fullInput.ProviderUserID = new("provider:shared-user")
 			fullObservation, err := s.RecordContactObservationContext(t.Context(), fullParticipant, fullInput)
 			requirements.NoError(err)
 
-			coldInput := policyObservationInput(source, &cold)
+			coldInput := storetest.PolicyObservationInput(source, &cold)
 			coldInput.Envelope.SourceRef = new("beeper:synthetic-cold-account:user")
 			coldInput.ProviderUserID = new("provider:shared-user")
 			coldObservation, err := s.RecordContactObservationContext(t.Context(), coldParticipant, coldInput)
@@ -358,11 +335,11 @@ func TestSourceMergePreservesFullProviderBindingOverColdBinding(t *testing.T) {
 	)
 	requirements.NoError(err)
 
-	coldInput := policyObservationInput(coldSource.ID, &coldRoom)
+	coldInput := storetest.PolicyObservationInput(coldSource.ID, &coldRoom)
 	coldInput.ProviderUserID = new("provider:cold-only")
 	_, err = s.RecordContactObservationContext(ctx, participantID, coldInput)
 	requirements.NoError(err)
-	fullInput := policyObservationInput(fullSource.ID, &fullRoom)
+	fullInput := storetest.PolicyObservationInput(fullSource.ID, &fullRoom)
 	fullInput.ProviderUserID = new("provider:full")
 	_, err = s.RecordContactObservationContext(ctx, participantID, fullInput)
 	requirements.NoError(err)
@@ -418,12 +395,12 @@ func TestSourceMergePreservesBeeperSourceRefSupportSeparately(t *testing.T) {
 	)
 	requirements.NoError(err)
 
-	coldInput := policyObservationInput(coldSource.ID, &coldRoom)
+	coldInput := storetest.PolicyObservationInput(coldSource.ID, &coldRoom)
 	coldInput.Envelope.SourceRef = new("beeper:synthetic-cold-account:user")
 	coldInput.ProviderUserID = new("provider:shared-user")
 	coldObservation, err := s.RecordContactObservationContext(ctx, participantID, coldInput)
 	requirements.NoError(err)
-	fullInput := policyObservationInput(fullSource.ID, &fullRoom)
+	fullInput := storetest.PolicyObservationInput(fullSource.ID, &fullRoom)
 	fullInput.Envelope.SourceRef = new("beeper:synthetic-full-account:user")
 	fullInput.ProviderUserID = new("provider:shared-user")
 	fullObservation, err := s.RecordContactObservationContext(ctx, participantID, fullInput)
@@ -585,7 +562,7 @@ func TestSourceMergeDropsProviderBindingsWithoutCurrentFullSupport(t *testing.T)
 func TestNativePhoneAndServiceIdentityRemainEligibleAfterColdChatRoom(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, source, full, _, _ := policyObservationFixture(t)
+	s, source, full, _, _ := storetest.PolicyObservationFixture(t)
 	ctx := t.Context()
 	const phone = "+15550123456"
 
@@ -640,7 +617,7 @@ func TestNativePhoneAndServiceIdentityRemainEligibleAfterColdChatRoom(t *testing
 func TestImportedNativePhoneIdentifiersRemainEligibleAfterColdChatRoom(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, chatSource, full, _, _ := policyObservationFixture(t)
+	s, chatSource, full, _, _ := storetest.PolicyObservationFixture(t)
 	ctx := t.Context()
 	type nativePhone struct {
 		name           string
@@ -715,27 +692,12 @@ func TestImportedNativePhoneIdentifiersRemainEligibleAfterColdChatRoom(t *testin
 	}
 }
 
-func policyObservationSupport(t *testing.T, s *store.Store, id int64) []int64 {
-	t.Helper()
-	rows, err := s.DB().QueryContext(t.Context(), s.Rebind(`SELECT conversation_id FROM participant_contact_observation_conversations WHERE observation_id=? ORDER BY conversation_id`), id)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, rows.Close()) }()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		require.NoError(t, rows.Scan(&id))
-		ids = append(ids, id)
-	}
-	require.NoError(t, rows.Err())
-	return ids
-}
-
 func TestConversationPolicyObservationMixedSupport(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, full, cold, pid := policyObservationFixture(t)
-	input := policyObservationInput(source, &cold)
+	s, source, full, cold, pid := storetest.PolicyObservationFixture(t)
+	input := storetest.PolicyObservationInput(source, &cold)
 	first, err := s.RecordContactObservationContext(t.Context(), pid, input)
 	requirements.NoError(err)
 	found, err := s.FindObservationsByProviderUserIDContext(t.Context(), *input.ProviderUserID, 0)
@@ -743,7 +705,7 @@ func TestConversationPolicyObservationMixedSupport(t *testing.T) {
 	assertions.Empty(found)
 	peer, err := s.EnsureParticipantByIdentifier("test", "independent-peer", "")
 	requirements.NoError(err)
-	independent := policyObservationInput(source, nil)
+	independent := storetest.PolicyObservationInput(source, nil)
 	independent.SourceID = nil
 	independent.ProviderUserID = new("another-provider")
 	_, err = s.RecordContactObservationContext(t.Context(), peer, independent)
@@ -774,15 +736,15 @@ func TestConversationPolicyObservationDedupKeepsEveryRoom(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, full, cold, pid := policyObservationFixture(t)
-	input := policyObservationInput(source, &cold)
+	s, source, full, cold, pid := storetest.PolicyObservationFixture(t)
+	input := storetest.PolicyObservationInput(source, &cold)
 	first, err := s.RecordContactObservationContext(t.Context(), pid, input)
 	requirements.NoError(err)
 	input.ConversationID = &full
 	second, err := s.RecordContactObservationContext(t.Context(), pid, input)
 	requirements.NoError(err)
 	assertions.False(second.Created)
-	assertions.Equal([]int64{full, cold}, policyObservationSupport(t, s, first.Observation.Envelope.ID))
+	assertions.Equal([]int64{full, cold}, storetest.PolicyObservationSupport(t, s, first.Observation.Envelope.ID))
 	other, err := s.GetOrCreateSource("beeper", "other-account")
 	requirements.NoError(err)
 	wrong, err := s.EnsureConversation(t.Context(), other.ID, "wrong", "Wrong")
@@ -790,15 +752,15 @@ func TestConversationPolicyObservationDedupKeepsEveryRoom(t *testing.T) {
 	input.ConversationID = &wrong
 	_, err = s.RecordContactObservationContext(t.Context(), pid, input)
 	requirements.Error(err)
-	assertions.Equal([]int64{full, cold}, policyObservationSupport(t, s, first.Observation.Envelope.ID))
+	assertions.Equal([]int64{full, cold}, storetest.PolicyObservationSupport(t, s, first.Observation.Envelope.ID))
 }
 
 func TestConversationPolicyLegacyObservationCannotBorrowFullSourceRoom(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, _, _, pid := policyObservationFixture(t)
-	input := policyObservationInput(source, nil)
+	s, source, _, _, pid := storetest.PolicyObservationFixture(t)
+	input := storetest.PolicyObservationInput(source, nil)
 	_, err := s.RecordContactObservationContext(t.Context(), pid, input)
 	requirements.NoError(err)
 	found, err := s.FindObservationsByProviderUserIDContext(t.Context(), *input.ProviderUserID, 0)
@@ -818,10 +780,10 @@ func TestConversationPolicyDemotionPreservesManualIdentityDecision(t *testing.T)
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			s, source, full, _, pid := policyObservationFixture(t)
+			s, source, full, _, pid := storetest.PolicyObservationFixture(t)
 			peer, err := s.EnsureParticipantByIdentifier("test", "manual-peer", "")
 			requirements.NoError(err)
-			input := policyObservationInput(source, &full)
+			input := storetest.PolicyObservationInput(source, &full)
 			_, err = s.RecordContactObservationContext(t.Context(), pid, input)
 			requirements.NoError(err)
 			candidate, _, err := s.UpsertIdentityMatchCandidateContext(t.Context(), store.IdentityMatchCandidateInput{LeftKind: store.IdentityMatchParticipant, LeftID: pid, RightKind: store.IdentityMatchParticipant, RightID: peer, Basis: store.IdentityMatchStableProviderID, NormalizedValue: input.ProviderUserID, State: store.IdentityMatchStateCandidate, Source: store.ProvenanceArchiveObservation, SourceID: &source})
@@ -850,64 +812,22 @@ func TestConversationPolicyDemotionPreservesManualIdentityDecision(t *testing.T)
 	}
 }
 
-func TestConversationPolicyObservationMergeSubsetRoundTrip(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-
-	// Subset is a SQLite export API; exercise its real file-backed path.
-	path := filepath.Join(t.TempDir(), "source.db")
-	s, err := store.Open(path)
-	requirements.NoError(err)
-	defer func() { require.NoError(t, s.Close()) }()
-	requirements.NoError(s.InitSchema())
-	source, err := s.GetOrCreateSource("beeper", "merge-account")
-	requirements.NoError(err)
-	full, err := s.EnsureConversation(t.Context(), source.ID, "full", "Full")
-	requirements.NoError(err)
-	cold, err := s.EnsureConversation(t.Context(), source.ID, "cold", "Cold")
-	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "full", conversationpolicy.Full))
-	left, err := s.EnsureParticipantByIdentifier("test", "merge-left", "")
-	requirements.NoError(err)
-	right, err := s.EnsureParticipantByIdentifier("test", "merge-right", "")
-	requirements.NoError(err)
-	survivor, err := s.RecordContactObservationContext(t.Context(), left, policyObservationInput(source.ID, &cold))
-	requirements.NoError(err)
-	_, err = s.RecordContactObservationContext(t.Context(), right, policyObservationInput(source.ID, &full))
-	requirements.NoError(err)
-	requirements.NoError(s.MergeParticipants(right, left))
-	assertions.Equal([]int64{full, cold}, policyObservationSupport(t, s, survivor.Observation.Envelope.ID))
-	for _, room := range []int64{full, cold} {
-		_, err = s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room, SourceMessageID: map[int64]string{full: "full-message", cold: "cold-message"}[room], MessageType: "beeper", SenderID: sql.NullInt64{Int64: left, Valid: true}})
-		requirements.NoError(err)
-	}
-	dst := filepath.Join(t.TempDir(), "subset")
-	_, err = store.CopySubsetWithOptions(t.Context(), path, dst, 10, store.CopySubsetOptions{IncludeProfiles: true})
-	requirements.NoError(err)
-	copied, err := store.Open(filepath.Join(dst, "msgvault.db"))
-	requirements.NoError(err)
-	defer func() { require.NoError(t, copied.Close()) }()
-	assertions.Equal([]int64{full, cold}, policyObservationSupport(t, copied, survivor.Observation.Envelope.ID))
-	requirements.NoError(copied.RemoveSource(source.ID))
-	assertions.Empty(policyObservationSupport(t, copied, survivor.Observation.Envelope.ID))
-}
-
 func TestConversationPolicyObservationSourceMerge(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, full, cold, pid := policyObservationFixture(t)
+	s, source, full, cold, pid := storetest.PolicyObservationFixture(t)
 	// Existing source maintenance reserves sync-lease connections separately.
 	s.DB().SetMaxOpenConns(4)
 	other, err := s.GetOrCreateSource("beeper", "merge-destination")
 	requirements.NoError(err)
 	destination, err := s.EnsureConversation(t.Context(), other.ID, "destination", "Destination")
 	requirements.NoError(err)
-	kept, err := s.RecordContactObservationContext(t.Context(), pid, policyObservationInput(other.ID, &destination))
+	kept, err := s.RecordContactObservationContext(t.Context(), pid, storetest.PolicyObservationInput(other.ID, &destination))
 	requirements.NoError(err)
-	_, err = s.RecordContactObservationContext(t.Context(), pid, policyObservationInput(source, &full))
+	_, err = s.RecordContactObservationContext(t.Context(), pid, storetest.PolicyObservationInput(source, &full))
 	requirements.NoError(err)
-	_, err = s.RecordContactObservationContext(t.Context(), pid, policyObservationInput(source, &cold))
+	_, err = s.RecordContactObservationContext(t.Context(), pid, storetest.PolicyObservationInput(source, &cold))
 	requirements.NoError(err)
 	_, err = s.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: source, IntoSourceID: other.ID})
 	requirements.NoError(err)
@@ -927,8 +847,8 @@ func TestConversationPolicyObservationSourceMerge(t *testing.T) {
 	requirements.NotNil(fullBinding)
 	requirements.NotNil(destinationBinding)
 	assertions.Equal("provider:synthetic-user", *fullBinding.ProviderUserID)
-	assertions.Equal([]int64{full, cold}, policyObservationSupport(t, s, fullBinding.Envelope.ID))
-	assertions.Equal([]int64{destination}, policyObservationSupport(t, s, destinationBinding.Envelope.ID))
+	assertions.Equal([]int64{full, cold}, storetest.PolicyObservationSupport(t, s, fullBinding.Envelope.ID))
+	assertions.Equal([]int64{destination}, storetest.PolicyObservationSupport(t, s, destinationBinding.Envelope.ID))
 	assertions.Equal(kept.Observation.Envelope.ID, destinationBinding.Envelope.ID)
 	found, err := s.FindObservationsByProviderUserIDContext(t.Context(), "provider:synthetic-user", 0)
 	requirements.NoError(err)
@@ -938,7 +858,7 @@ func TestConversationPolicyObservationSourceMerge(t *testing.T) {
 func TestConversationPolicyObservationSourceMergePreservesScopedBindings(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, from, _, _, participantID := policyObservationFixture(t)
+	s, from, _, _, participantID := storetest.PolicyObservationFixture(t)
 	s.DB().SetMaxOpenConns(4)
 	into, err := s.GetOrCreateSource("beeper", "merge-scoped-destination")
 	requirements.NoError(err)
@@ -993,13 +913,13 @@ func TestConversationPolicyObservationScoringRequiresBothFullSides(t *testing.T)
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			s, source, full, cold, pid := policyObservationFixture(t)
+			s, source, full, cold, pid := storetest.PolicyObservationFixture(t)
 			other, err := s.GetOrCreateSource("gmail", "independent@example.org")
 			requirements.NoError(err)
 			peer, err := s.EnsureParticipantByIdentifier("test", "score-peer", "")
 			requirements.NoError(err)
-			first := policyObservationInput(source, &cold)
-			second := policyObservationInput(other.ID, nil)
+			first := storetest.PolicyObservationInput(source, &cold)
+			second := storetest.PolicyObservationInput(other.ID, nil)
 			_, err = s.RecordContactObservationContext(t.Context(), pid, first)
 			requirements.NoError(err)
 			_, err = s.RecordContactObservationContext(t.Context(), peer, second)
@@ -1042,10 +962,10 @@ func TestConversationPolicyObservationScoringRequiresBothFullSides(t *testing.T)
 func TestConversationPolicyObservationStaleMatcherCannotRecreateCandidate(t *testing.T) {
 	requirements := require.New(t)
 
-	s, source, full, _, pid := policyObservationFixture(t)
+	s, source, full, _, pid := storetest.PolicyObservationFixture(t)
 	peer, err := s.EnsureParticipantByIdentifier("test", "stale-peer", "")
 	requirements.NoError(err)
-	input := policyObservationInput(source, &full)
+	input := storetest.PolicyObservationInput(source, &full)
 	observation, err := s.RecordContactObservationContext(t.Context(), pid, input)
 	requirements.NoError(err)
 	_, err = s.RecordContactObservationContext(t.Context(), peer, input)
@@ -1066,11 +986,11 @@ func TestConversationPolicyObservationStaleSystemAcceptance(t *testing.T) {
 		t.Run(map[bool]string{false: "accept", true: "resume"}[resume], func(t *testing.T) {
 			requirements := require.New(t)
 
-			s, source, _, cold, pid := policyObservationFixture(t)
+			s, source, _, cold, pid := storetest.PolicyObservationFixture(t)
 			s.DB().SetMaxOpenConns(1)
 			peer, err := s.EnsureParticipantByIdentifier("test", "late-peer", "")
 			requirements.NoError(err)
-			input := policyObservationInput(source, &cold)
+			input := storetest.PolicyObservationInput(source, &cold)
 			_, err = s.RecordContactObservationContext(t.Context(), pid, input)
 			requirements.NoError(err)
 			_, err = s.RecordContactObservationContext(t.Context(), peer, input)
@@ -1097,8 +1017,8 @@ func TestConversationPolicyObservationStaleSystemAcceptance(t *testing.T) {
 func TestConversationPolicyLegacyDerivedObservationRequiresRoomSupport(t *testing.T) {
 	for _, provenance := range []store.Provenance{store.ProvenanceExtraction, store.ProvenanceEnrichment, store.ProvenanceSystem} {
 		t.Run(string(provenance), func(t *testing.T) {
-			s, source, _, _, pid := policyObservationFixture(t)
-			input := policyObservationInput(source, nil)
+			s, source, _, _, pid := storetest.PolicyObservationFixture(t)
+			input := storetest.PolicyObservationInput(source, nil)
 			input.Envelope.Source = provenance
 			_, err := s.RecordContactObservationContext(t.Context(), pid, input)
 			require.NoError(t, err)
@@ -1109,37 +1029,10 @@ func TestConversationPolicyLegacyDerivedObservationRequiresRoomSupport(t *testin
 	}
 }
 
-// seedFullObservationTestSupport gives legacy matching fixtures explicit full
-// conversation provenance. Production never infers these support edges.
-func seedFullObservationTestSupport(t *testing.T, s *store.Store) {
-	t.Helper()
-	rows, err := s.DB().QueryContext(t.Context(), `SELECT id,source_id FROM participant_contact_observations WHERE source_id IS NOT NULL`)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, rows.Close()) }()
-	type support struct{ observation, source int64 }
-	var pending []support
-	for rows.Next() {
-		var item support
-		require.NoError(t, rows.Scan(&item.observation, &item.source))
-		pending = append(pending, item)
-	}
-	require.NoError(t, rows.Err())
-	rooms := map[int64]int64{}
-	for _, item := range pending {
-		room, ok := rooms[item.source]
-		if !ok {
-			room = storetest.FullObservationRoom(t, s, item.source)
-			rooms[item.source] = room
-		}
-		_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO participant_contact_observation_conversations(observation_id,conversation_id) VALUES(?,?) ON CONFLICT(observation_id,conversation_id) DO NOTHING`), item.observation, room)
-		require.NoError(t, err)
-	}
-}
-
 func TestConversationPolicyObservationCrossScopeRequiresEligiblePeerScope(t *testing.T) {
 	requirements := require.New(t)
 
-	s, source, full, cold, pid := policyObservationFixture(t)
+	s, source, full, cold, pid := storetest.PolicyObservationFixture(t)
 	peer, err := s.EnsureParticipantByIdentifier("test", "scope-peer", "")
 	requirements.NoError(err)
 	input := store.ParticipantContactObservationInput{SourceID: &source, ConversationID: &full, AddressKind: store.ContactAddressUsername, ServiceSlug: new("slack"), ScopeKind: new("workspace"), ScopeValue: new("full-scope"), OriginalValue: "scope-user", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation}}
@@ -1158,10 +1051,10 @@ func TestConversationPolicyObservationCrossScopeRequiresEligiblePeerScope(t *tes
 func TestConversationPolicyObservationLateEvidenceCannotSurviveDemotion(t *testing.T) {
 	requirements := require.New(t)
 
-	s, source, full, _, pid := policyObservationFixture(t)
+	s, source, full, _, pid := storetest.PolicyObservationFixture(t)
 	peer, err := s.EnsureParticipantByIdentifier("test", "late-evidence-peer", "")
 	requirements.NoError(err)
-	input := policyObservationInput(source, &full)
+	input := storetest.PolicyObservationInput(source, &full)
 	origin, err := s.RecordContactObservationContext(t.Context(), pid, input)
 	requirements.NoError(err)
 	_, err = s.RecordContactObservationContext(t.Context(), peer, input)
@@ -1205,12 +1098,12 @@ func TestConversationPolicyNameEvidenceRequiresExactFullNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
 
-			s, source, full, cold, pid := policyObservationFixture(t)
+			s, source, full, cold, pid := storetest.PolicyObservationFixture(t)
 			peer, err := s.EnsureParticipantByIdentifier("beeper", "name-peer", tc.rightRaw)
 			requirements.NoError(err)
 			policyNameEnvelope(t, s, source, cold, "cold-name", []int64{pid, peer}, []string{"Synthetic User", "Synthetic User"})
 			policyNameEnvelope(t, s, source, full, "full-name", []int64{pid, peer}, []string{tc.leftName, tc.rightName})
-			input := policyObservationInput(source, &full)
+			input := storetest.PolicyObservationInput(source, &full)
 			origin, err := s.RecordContactObservationContext(t.Context(), pid, input)
 			requirements.NoError(err)
 			_, err = s.RecordContactObservationContext(t.Context(), peer, input)
@@ -1242,11 +1135,11 @@ func TestConversationPolicyObservationDemotionRetractsGeneratedExplanations(t *t
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			s, source, full, alternate, pid := policyObservationFixture(t)
+			s, source, full, alternate, pid := storetest.PolicyObservationFixture(t)
 			peer, err := s.EnsureParticipantByIdentifier("test", "explanation-peer", "Synthetic User")
 			requirements.NoError(err)
 			policyNameEnvelope(t, s, source, full, "original-name", []int64{pid, peer}, []string{"Synthetic User", "Synthetic User"})
-			input := policyObservationInput(source, &full)
+			input := storetest.PolicyObservationInput(source, &full)
 			origin, err := s.RecordContactObservationContext(t.Context(), pid, input)
 			requirements.NoError(err)
 			_, err = s.RecordContactObservationContext(t.Context(), peer, input)
@@ -1310,7 +1203,7 @@ func TestConversationPolicyPromotionGeneratesColdScopedAddressConflict(t *testin
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, _, cold, left := policyObservationFixture(t)
+	s, source, _, cold, left := storetest.PolicyObservationFixture(t)
 	right, err := s.EnsureParticipantByIdentifier("test", "promoted-conflict-peer", "")
 	requirements.NoError(err)
 	input := store.ParticipantContactObservationInput{SourceID: &source, ConversationID: &cold,
@@ -1359,7 +1252,7 @@ func TestConversationPolicyPromotionGeneratesColdScopedAddressConflict(t *testin
 func TestSourceMergeClearsColdProviderBindingBesideProviderlessFullObservation(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s, from, full, cold, participantID := policyObservationFixture(t)
+	s, from, full, cold, participantID := storetest.PolicyObservationFixture(t)
 	s.DB().SetMaxOpenConns(4)
 	into, err := s.GetOrCreateSource("beeper", "merge-collision-destination")
 	requirements.NoError(err)
@@ -1546,7 +1439,7 @@ func TestConversationPolicyMergedAliasRetainsIndependentSupport(t *testing.T) {
 // its name withheld from people features.
 func TestConversationResolutionSupportsWhitespacePaddedLegacyName(t *testing.T) {
 	requirements := require.New(t)
-	s, _, full, _, participantID := policyObservationFixture(t)
+	s, _, full, _, participantID := storetest.PolicyObservationFixture(t)
 	_, err := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE participants SET display_name = ? WHERE id = ?`),
 		"  Synthetic Padded  ", participantID)
 	requirements.NoError(err)
@@ -1572,7 +1465,7 @@ func TestFullRoomSupportsFormattedPhoneNumber(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s, source, full, cold, _ := policyObservationFixture(t)
+	s, source, full, cold, _ := storetest.PolicyObservationFixture(t)
 	ctx := t.Context()
 	whatsapp := "whatsapp"
 	type sighting struct {

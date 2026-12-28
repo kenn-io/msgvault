@@ -1,4 +1,4 @@
-package store_test
+package identitytest
 
 import (
 	"bytes"
@@ -304,49 +304,6 @@ func TestParticipantMergeKeepsDistinctEnvelopeAliasRows(t *testing.T) {
 		"discovery must still observe both envelope addresses after the merge")
 }
 
-// mergedAliasEnvelopeFixture persists a non-source-native sent message whose
-// sender is an alias participant, then merges that participant into the
-// primary one — after which the alias survives ONLY in the message's 'from'
-// envelope snapshot. Confirming the alias afterwards must still repair the
-// message's identity attribution.
-func mergedAliasEnvelopeFixture(t *testing.T) (*storetest.Fixture, int64) {
-	t.Helper()
-	f := storetest.New(t)
-
-	aliasID := f.EnsureParticipant("alias@example.test", "Alias", "example.test")
-	primaryID := f.EnsureParticipant("primary@example.test", "Primary", "example.test")
-
-	messageID, err := f.Store.PersistMessage(&store.MessagePersistData{
-		Message: &store.Message{
-			ConversationID:  f.ConvID,
-			SourceID:        f.Source.ID,
-			SourceMessageID: "sent-from-merged-alias",
-			MessageType:     "email",
-			SentAt:          sql.NullTime{Time: time.Date(2026, 8, 3, 9, 0, 0, 0, time.UTC), Valid: true},
-			SenderID:        sql.NullInt64{Int64: aliasID, Valid: true},
-			SizeEstimate:    100,
-		},
-		Recipients: []store.RecipientSet{{
-			Type:           "from",
-			ParticipantIDs: []int64{aliasID},
-			DisplayNames:   []string{"Alias"},
-			EmailAddresses: []string{"alias@example.test"},
-		}},
-	})
-	require.NoError(t, err, "persist message sent from alias")
-
-	require.NoError(t, f.Store.MergeParticipants(aliasID, primaryID), "merge alias into primary")
-
-	var isFromMe, identityIsFromMe bool
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
-		SELECT is_from_me, identity_is_from_me FROM messages WHERE id = ?
-	`), messageID).Scan(&isFromMe, &identityIsFromMe), "read pre-confirmation attribution")
-	require.False(t, isFromMe, "fixture message must start unattributed")
-	require.False(t, identityIsFromMe, "fixture message must start without identity attribution")
-
-	return f, messageID
-}
-
 func assertMessageIdentityAttributed(t *testing.T, f *storetest.Fixture, messageID int64) {
 	t.Helper()
 	var isFromMe, sourceIsFromMe, identityIsFromMe bool
@@ -401,7 +358,7 @@ func TestPersistMessageAttributesEnvelopeOnlyIdentity(t *testing.T) {
 // recomputation cannot see envelope rows and would otherwise clear it.
 func TestRepersistKeepsMergedAliasEnvelopeAttribution(t *testing.T) {
 	require := require.New(t)
-	f, messageID := mergedAliasEnvelopeFixture(t)
+	f, messageID := storetest.MergedAliasEnvelopeFixture(t)
 
 	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, "alias@example.test", "manual"),
 		"confirm merged alias")

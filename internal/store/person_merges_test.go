@@ -45,7 +45,7 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 	require.NoError(err)
 	absorbedUID := absorbed.VCardUID
 	rawVCard := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Absorbed\r\nEND:VCARD\r\n")
-	envelope := parseStoreEnvelope(t, rawVCard, "merge-book", "absorbed-card")
+	envelope := storetest.ParseEnvelope(t, rawVCard, "merge-book", "absorbed-card")
 	envelope.CanonicalPersonUID = absorbedUID
 	storedEnvelope, err := f.Store.PutVCardResourceEnvelopeContext(
 		t.Context(), store.VCardResourceEnvelopeInput{
@@ -2314,13 +2314,13 @@ func TestPostgresMergePersonsFencesConcurrentEnvelopeWriter(t *testing.T) {
 	absorbed, _, err := st.CreatePersonFromParticipant(absorbedParticipant)
 	require.NoError(err)
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Absorbed\r\nEND:VCARD\r\n")
-	envelope := parseStoreEnvelope(t, raw, "pg-merge-book", "pg-merge-envelope")
+	envelope := storetest.ParseEnvelope(t, raw, "pg-merge-book", "pg-merge-envelope")
 	envelope.CanonicalPersonUID = absorbed.VCardUID
 	stored, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
 		PersonID: absorbed.ID, Envelope: envelope,
 	})
 	require.NoError(err)
-	replacement := replaceStoreFormattedName(t, stored.ResourceEnvelope, "Stale Replacement")
+	replacement := storetest.ReplaceFormattedName(t, stored.ResourceEnvelope, "Stale Replacement")
 
 	gate := openPostgreSQLUpdateGate(ctx, t, st, 638901,
 		"vcard_resource_envelopes", stored.ID, "wait_for_person_merge_envelope_move")

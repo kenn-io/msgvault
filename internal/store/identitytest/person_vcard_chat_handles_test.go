@@ -1,4 +1,4 @@
-package store_test
+package identitytest
 
 import (
 	"fmt"
@@ -22,7 +22,7 @@ func chatHandleCreatePlan(t *testing.T, st *store.Store, personID int64) store.C
 	uid := source.Person.VCardUID
 	href := source.Book.CanonicalURL + uid + ".vcf"
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nEND:VCARD\r\n")
-	envelope := parseStoreEnvelope(t, raw, fmt.Sprintf("carddav:%d", source.Book.ID), href)
+	envelope := storetest.ParseEnvelope(t, raw, fmt.Sprintf("carddav:%d", source.Book.ID), href)
 	projected, err := vcardmap.ProjectPersonEnvelope(*source.Snapshot, envelope)
 	require.NoError(t, err)
 	return store.CardDAVPublicationPlan{
@@ -52,7 +52,7 @@ func chatObservationRef(provider string) string {
 
 func TestChatHandleEvidence(t *testing.T) {
 	ctx := t.Context()
-	st, source, full, cold, second := policyObservationFixture(t)
+	st, source, full, cold, second := storetest.PolicyObservationFixture(t)
 	const legacy = "@alice:bridge.example"
 	anchor := beeperidentity.Fallback("observation-account", legacy)
 	pid, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", legacy, "Alice Example")
