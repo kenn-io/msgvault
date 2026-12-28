@@ -321,9 +321,6 @@ wait_until '^\$[[:space:]]*$'
 # =====================
 echo "==> CLI screenshots"
 
-# Export MSGVAULT_HOME so it doesn't appear in commands
-send "export MSGVAULT_HOME=/data" Enter
-sleep 0.3
 send "clear" Enter
 sleep 0.5
 

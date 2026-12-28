@@ -10,7 +10,8 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { selectWorkspace, setKitTheme, setTemporaryDensity } from './kit-ui';
 
-const outputDir = requiredEnv('MSGVAULT_DOCS_SCREENSHOT_OUTPUT');
+const outputDir = process.env.MSGVAULT_DOCS_SCREENSHOT_OUTPUT ?? '';
+if (!outputDir) throw new Error('MSGVAULT_DOCS_SCREENSHOT_OUTPUT is required');
 // Fixed instant matching MSGVAULT_SCREENSHOT_CLOCK in generate-web-fixture-screenshots.sh
 // so relative dates and calendar year defaults stay invariant across commits and days.
 const fixedNow = '2026-01-15T12:00:00Z';
@@ -19,12 +20,6 @@ test.use({
   ...CAPTURE_CONTEXT_OPTIONS,
   launchOptions: { args: CHROMIUM_CAPTURE_ARGS, ignoreDefaultArgs: CHROMIUM_IGNORE_DEFAULT_ARGS }
 });
-
-function requiredEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is required`);
-  return value;
-}
 
 const exploreURL = (workspace: 'everything') => `/?workspace=${workspace}`;
 
