@@ -10,7 +10,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { selectWorkspace, setKitTheme, setTemporaryDensity } from './kit-ui';
 
-const outputDir = process.env.MSGVAULT_DOCS_SCREENSHOT_OUTPUT ?? '';
+const outputDir = requiredEnv('MSGVAULT_DOCS_SCREENSHOT_OUTPUT');
 // Fixed instant matching MSGVAULT_SCREENSHOT_CLOCK in generate-web-fixture-screenshots.sh
 // so relative dates and calendar year defaults stay invariant across commits and days.
 const fixedNow = '2026-01-15T12:00:00Z';
@@ -19,6 +19,12 @@ test.use({
   ...CAPTURE_CONTEXT_OPTIONS,
   launchOptions: { args: CHROMIUM_CAPTURE_ARGS, ignoreDefaultArgs: CHROMIUM_IGNORE_DEFAULT_ARGS }
 });
+
+function requiredEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is required`);
+  return value;
+}
 
 const exploreURL = (workspace: 'everything') => `/?workspace=${workspace}`;
 
@@ -40,8 +46,6 @@ async function captureEvidence(page: import('@playwright/test').Page, filename: 
 }
 
 test.describe('documentation fixture capture', () => {
-  test.skip(!outputDir, 'documentation screenshot output is configured only for manual capture');
-
   test('real archive provides Messages and People evidence', async ({ browser }) => {
     await mkdir(outputDir, { recursive: true });
     const withFreshPage = async (
