@@ -1,4 +1,4 @@
-package api
+package directory_test
 
 import (
 	"encoding/json"
@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -16,11 +18,11 @@ func personAttributesPath(personID int64) string {
 	return fmt.Sprintf("%s/%d/attributes", directory.PeoplePath, personID)
 }
 
-func newPersonAttributeFixture(t *testing.T) (*Server, int64) {
+func newPersonAttributeFixture(t *testing.T) (*api.Server, int64) {
 	t.Helper()
-	srv, st := newIdentityLinkTestServer(t)
-	participant := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
-	person, _, err := st.Store.CreatePersonFromParticipant(participant)
+	srv, st := newOrganizationTestServerWithStore(t)
+	participant := apitest.MustParticipant(t, st, "alice@example.com", "alice", "example.com")
+	person, _, err := st.CreatePersonFromParticipant(participant)
 	require.NoError(t, err)
 	return srv, person.ID
 }
@@ -44,7 +46,7 @@ func TestPersonAttributesHTTPListsDefinitionsSetsHistoryAndClears(t *testing.T) 
 	require := require.New(t)
 	srv, person := newPersonAttributeFixture(t)
 
-	listed := attributeRequest(t, srv, http.MethodGet,
+	listed := organizationRequest(t, srv, http.MethodGet,
 		personAttributesPath(person), nil, "")
 	require.Equal(http.StatusOK, listed.Code, listed.Body.String())
 	groups := decodePersonAttributes(t, listed.Body.Bytes())
@@ -52,13 +54,13 @@ func TestPersonAttributesHTTPListsDefinitionsSetsHistoryAndClears(t *testing.T) 
 	assert.Empty(groups[store.AttributeSlugLastContacted].Current)
 
 	path := personAttributesPath(person) + "/" + store.AttributeSlugPrimaryChannel
-	first := attributeRequest(t, srv, http.MethodPut, path,
+	first := organizationRequest(t, srv, http.MethodPut, path,
 		[]byte(`{"value":{"type":"text","text":"email"},"source":"user"}`), "")
 	require.Equal(http.StatusOK, first.Code, first.Body.String())
 	var firstWrite store.PersonAttributeWrite
 	require.NoError(json.Unmarshal(first.Body.Bytes(), &firstWrite))
 
-	second := attributeRequest(t, srv, http.MethodPut, path,
+	second := organizationRequest(t, srv, http.MethodPut, path,
 		[]byte(`{"value":{"type":"text","text":"chat"},"source":"user"}`), "")
 	require.Equal(http.StatusOK, second.Code, second.Body.String())
 	var secondWrite store.PersonAttributeWrite
@@ -66,27 +68,27 @@ func TestPersonAttributesHTTPListsDefinitionsSetsHistoryAndClears(t *testing.T) 
 	require.NotNil(secondWrite.Superseded)
 	assert.Equal(firstWrite.Value.ID, secondWrite.Superseded.ID)
 
-	history := attributeRequest(t, srv, http.MethodGet,
+	history := organizationRequest(t, srv, http.MethodGet,
 		personAttributesPath(person)+"?history=true", nil, "")
 	require.Equal(http.StatusOK, history.Code)
 	historyGroups := decodePersonAttributes(t, history.Body.Bytes())
 	assert.Len(historyGroups[store.AttributeSlugPrimaryChannel].History, 2)
 	selectedPath := personAttributesPath(person) + "?slug=" + store.AttributeSlugPrimaryChannel
-	selected := attributeRequest(t, srv, http.MethodGet, selectedPath+"&history=true&ordinal=0", nil, "")
+	selected := organizationRequest(t, srv, http.MethodGet, selectedPath+"&history=true&ordinal=0", nil, "")
 	require.Equal(http.StatusOK, selected.Code, selected.Body.String())
 	selectedGroup := decodePersonAttributes(t, selected.Body.Bytes())[store.AttributeSlugPrimaryChannel]
 	require.Len(selectedGroup.History, 2)
 	require.Len(selectedGroup.Current, 1)
 	assert.Equal(secondWrite.Value.ID, selectedGroup.Current[0].ID)
 	for _, query := range []string{"?slug=" + store.AttributeSlugPrimaryChannel + "&ordinal=-1", "?ordinal=0"} {
-		response := attributeRequest(t, srv, http.MethodGet, personAttributesPath(person)+query, nil, "")
+		response := organizationRequest(t, srv, http.MethodGet, personAttributesPath(person)+query, nil, "")
 		assert.Equal(http.StatusBadRequest, response.Code)
 	}
-	selected = attributeRequest(t, srv, http.MethodGet, selectedPath+"&ordinal=99", nil, "")
+	selected = organizationRequest(t, srv, http.MethodGet, selectedPath+"&ordinal=99", nil, "")
 	require.Equal(http.StatusOK, selected.Code, selected.Body.String())
 	assert.Empty(decodePersonAttributes(t, selected.Body.Bytes())[store.AttributeSlugPrimaryChannel].Current)
 
-	cleared := attributeRequest(t, srv, http.MethodDelete, path, nil, "")
+	cleared := organizationRequest(t, srv, http.MethodDelete, path, nil, "")
 	require.Equal(http.StatusOK, cleared.Code, cleared.Body.String())
 }
 
@@ -95,14 +97,14 @@ func TestPersonAttributesHTTPListsDefinitionsSetsHistoryAndClears(t *testing.T) 
 func TestPersonAttributesHTTPPreferredChannelDoesNotChangeDirectoryObservedChannel(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	srv, st := newIdentityLinkTestServer(t)
-	person := createDirectoryHTTPPerson(
+	srv, st := newOrganizationTestServerWithStore(t)
+	person := apitest.MustDirectoryPerson(
 		t, st, "Channel Fixture", "channel@example.test", "friend", "Example Org", true,
 	)
 	path := personAttributesPath(person.ID) + "/" + store.AttributeSlugPrimaryChannel
 
 	assertObservedEmail := func() {
-		email := personRequest(t, srv, http.MethodGet,
+		email := organizationRequest(t, srv, http.MethodGet,
 			directory.PeoplePath+"/directory?primary_channel=email", nil, "")
 		require.Equal(http.StatusOK, email.Code, email.Body.String())
 		var page directory.DirectoryPeopleResponse
@@ -111,7 +113,7 @@ func TestPersonAttributesHTTPPreferredChannelDoesNotChangeDirectoryObservedChann
 		assert.Equal(t, person.ID, page.People[0].ID)
 		assert.Equal(t, "email", page.People[0].PrimaryChannel)
 
-		chat := personRequest(t, srv, http.MethodGet,
+		chat := organizationRequest(t, srv, http.MethodGet,
 			directory.PeoplePath+"/directory?primary_channel=chat", nil, "")
 		require.Equal(http.StatusOK, chat.Code, chat.Body.String())
 		var chatPage directory.DirectoryPeopleResponse
@@ -120,7 +122,7 @@ func TestPersonAttributesHTTPPreferredChannelDoesNotChangeDirectoryObservedChann
 	}
 
 	assertObservedEmail()
-	set := attributeRequest(t, srv, http.MethodPut, path,
+	set := organizationRequest(t, srv, http.MethodPut, path,
 		[]byte(`{"value":{"type":"text","text":"chat"},"source":"user"}`), "")
 	require.Equal(http.StatusOK, set.Code, set.Body.String())
 	var write store.PersonAttributeWrite
@@ -130,7 +132,7 @@ func TestPersonAttributesHTTPPreferredChannelDoesNotChangeDirectoryObservedChann
 	assert.Equal(t, "chat", *write.Value.Value.Text)
 	assertObservedEmail()
 
-	cleared := attributeRequest(t, srv, http.MethodDelete, path, nil, "")
+	cleared := organizationRequest(t, srv, http.MethodDelete, path, nil, "")
 	require.Equal(http.StatusOK, cleared.Code, cleared.Body.String())
 	assertObservedEmail()
 }
@@ -139,15 +141,13 @@ func TestHTTPAppendPersonNoteUsesAtomicStorePath(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	srv, st := newIdentityLinkTestServer(t)
-	participant := st.mustParticipant(
-		t, "notes-append@example.test", "Notes Person", "example.test",
-	)
-	person, _, err := st.Store.CreatePersonFromParticipant(participant)
+	srv, st := newOrganizationTestServerWithStore(t)
+	participant := apitest.MustParticipant(t, st, "notes-append@example.test", "Notes Person", "example.test")
+	person, _, err := st.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	path := fmt.Sprintf("%s/%d/notes/append", directory.PeoplePath, person.ID)
 
-	first := attributeRequest(t, srv, http.MethodPost, path,
+	first := organizationRequest(t, srv, http.MethodPost, path,
 		[]byte(`{"text":"first fact"}`), "")
 	require.Equal(http.StatusOK, first.Code, first.Body.String())
 	var firstWrite store.PersonAttributeWrite
@@ -158,7 +158,7 @@ func TestHTTPAppendPersonNoteUsesAtomicStorePath(t *testing.T) {
 	assert.Equal("first fact", *firstWrite.Value.Value.Text)
 	assert.Equal("no-store", first.Header().Get("Cache-Control"))
 
-	second := attributeRequest(t, srv, http.MethodPost, path,
+	second := organizationRequest(t, srv, http.MethodPost, path,
 		[]byte(`{"text":"second fact"}`), "")
 	require.Equal(http.StatusOK, second.Code, second.Body.String())
 	var secondWrite store.PersonAttributeWrite
@@ -169,24 +169,24 @@ func TestHTTPAppendPersonNoteUsesAtomicStorePath(t *testing.T) {
 	require.NotNil(secondWrite.Superseded)
 	assert.Equal(firstWrite.Value.ID, secondWrite.Superseded.ID)
 
-	history := attributeRequest(t, srv, http.MethodGet,
+	history := organizationRequest(t, srv, http.MethodGet,
 		personAttributesPath(person.ID)+"?history=true&slug="+store.AttributeSlugNotes,
 		nil, "")
 	require.Equal(http.StatusOK, history.Code, history.Body.String())
 	groups := decodePersonAttributes(t, history.Body.Bytes())
 	assert.Len(groups[store.AttributeSlugNotes].History, 2)
 
-	blank := attributeRequest(t, srv, http.MethodPost, path,
+	blank := organizationRequest(t, srv, http.MethodPost, path,
 		[]byte(`{"text":"  \n\t "}`), "")
 	require.Equal(http.StatusBadRequest, blank.Code, blank.Body.String())
 	assert.Contains(blank.Body.String(), `"error":"attribute_value_invalid"`)
 
-	missing := attributeRequest(t, srv, http.MethodPost,
+	missing := organizationRequest(t, srv, http.MethodPost,
 		fmt.Sprintf("%s/%d/notes/append", directory.PeoplePath, 999_999),
 		[]byte(`{"text":"missing"}`), "")
 	assert.Equal(http.StatusNotFound, missing.Code, missing.Body.String())
 
-	preview := attributeRequest(t, srv, http.MethodPost, path+"?dry_run=true",
+	preview := organizationRequest(t, srv, http.MethodPost, path+"?dry_run=true",
 		[]byte(`{"text":"preview fact"}`), "")
 	require.Equal(http.StatusOK, preview.Code, preview.Body.String())
 	var previewWrite store.PersonAttributeWrite
@@ -197,7 +197,7 @@ func TestHTTPAppendPersonNoteUsesAtomicStorePath(t *testing.T) {
 	require.NotNil(previewWrite.Value.Value.Text)
 	assert.Equal("first fact\nsecond fact\npreview fact", *previewWrite.Value.Value.Text)
 
-	operationPath := OpenAPIDocument().Paths["/api/v1/people/{id}/notes/append"]
+	operationPath := api.OpenAPIDocument().Paths["/api/v1/people/{id}/notes/append"]
 	require.NotNil(operationPath)
 	require.NotNil(operationPath.Post)
 	assert.Equal("appendPersonNote", operationPath.Post.OperationID)
@@ -210,19 +210,19 @@ func TestPersonAttributesHTTPClearRejectsStaleExpectedValueID(t *testing.T) {
 	srv, person := newPersonAttributeFixture(t)
 	path := personAttributesPath(person) + "/" + store.AttributeSlugPrimaryChannel
 
-	first := attributeRequest(t, srv, http.MethodPut, path,
+	first := organizationRequest(t, srv, http.MethodPut, path,
 		[]byte(`{"value":{"type":"text","text":"email"},"source":"user"}`), "")
 	require.Equal(http.StatusOK, first.Code, first.Body.String())
 	var firstWrite store.PersonAttributeWrite
 	require.NoError(json.Unmarshal(first.Body.Bytes(), &firstWrite))
 
-	second := attributeRequest(t, srv, http.MethodPut, path,
+	second := organizationRequest(t, srv, http.MethodPut, path,
 		[]byte(`{"value":{"type":"text","text":"chat"},"source":"user"}`), "")
 	require.Equal(http.StatusOK, second.Code, second.Body.String())
 	var secondWrite store.PersonAttributeWrite
 	require.NoError(json.Unmarshal(second.Body.Bytes(), &secondWrite))
 
-	staleClear := attributeRequest(t, srv, http.MethodDelete,
+	staleClear := organizationRequest(t, srv, http.MethodDelete,
 		fmt.Sprintf("%s?expected_value_id=%d", path, firstWrite.Value.ID), nil, "")
 	require.Equal(http.StatusConflict, staleClear.Code, staleClear.Body.String())
 	var conflict directory.PersonAttributeConflictResponse
@@ -233,7 +233,7 @@ func TestPersonAttributesHTTPClearRejectsStaleExpectedValueID(t *testing.T) {
 	require.NotNil(conflict.CurrentValue)
 	assert.Equal(secondWrite.Value.ID, conflict.CurrentValue.ID)
 
-	listed := attributeRequest(t, srv, http.MethodGet,
+	listed := organizationRequest(t, srv, http.MethodGet,
 		personAttributesPath(person), nil, "")
 	require.Equal(http.StatusOK, listed.Code, listed.Body.String())
 	current := decodePersonAttributes(t, listed.Body.Bytes())[store.AttributeSlugPrimaryChannel].Current
@@ -245,12 +245,12 @@ func TestPersonAttributesHTTPPreservesLegacySlugAcrossSeedCollision(t *testing.T
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	srv, st := newIdentityLinkTestServer(t)
-	participant := st.mustParticipant(t, "slug-collision@example.test", "slug-collision", "example.test")
-	person, _, err := st.Store.CreatePersonFromParticipant(participant)
+	srv, st := newOrganizationTestServerWithStore(t)
+	participant := apitest.MustParticipant(t, st, "slug-collision@example.test", "slug-collision", "example.test")
+	person, _, err := st.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 
-	_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		DELETE FROM attribute_definitions WHERE universal_id = ?
 	`), store.AttributeUniversalIDLocation)
 	require.NoError(err)
@@ -262,17 +262,17 @@ func TestPersonAttributesHTTPPreservesLegacySlugAcrossSeedCollision(t *testing.T
 	legacy.IsDeletable = true
 	legacyDefinition, err := st.CreateAttributeDefinitionContext(t.Context(), legacy)
 	require.NoError(err)
-	require.NoError(st.Store.InitSchema())
+	require.NoError(st.InitSchema())
 
 	path := personAttributesPath(person.ID) + "/" + store.AttributeSlugLocation
-	written := attributeRequest(t, srv, http.MethodPut, path,
+	written := organizationRequest(t, srv, http.MethodPut, path,
 		[]byte(`{"value":{"type":"text","text":"Old town"},"source":"user"}`), "")
 	require.Equal(http.StatusOK, written.Code, written.Body.String())
 	var write store.PersonAttributeWrite
 	require.NoError(json.Unmarshal(written.Body.Bytes(), &write))
 	assert.Equal(legacyDefinition.ID, write.Value.DefinitionID)
 
-	listed := attributeRequest(t, srv, http.MethodGet,
+	listed := organizationRequest(t, srv, http.MethodGet,
 		personAttributesPath(person.ID), nil, "")
 	require.Equal(http.StatusOK, listed.Code, listed.Body.String())
 	group := decodePersonAttributes(t, listed.Body.Bytes())[store.AttributeSlugLocation]
@@ -301,13 +301,13 @@ func TestPersonAttributesHTTPRejectsDerivedInvalidUnknownAndSupportsDryRun(t *te
 	require := require.New(t)
 	srv, person := newPersonAttributeFixture(t)
 
-	derived := attributeRequest(t, srv, http.MethodPut,
+	derived := organizationRequest(t, srv, http.MethodPut,
 		personAttributesPath(person)+"/"+store.AttributeSlugLastContacted,
 		[]byte(`{"value":{"type":"timestamp","timestamp":"2026-07-30T09:00:00Z"},
 			"source":"system"}`), "")
 	assert.Equal(http.StatusConflict, derived.Code)
 
-	invalid := attributeRequest(t, srv, http.MethodPut,
+	invalid := organizationRequest(t, srv, http.MethodPut,
 		personAttributesPath(person)+"/"+store.AttributeSlugPrimaryChannel,
 		[]byte(`{"value":{"type":"text","text":"carrier_pigeon"},"source":"user"}`), "")
 	assert.Equal(http.StatusBadRequest, invalid.Code)
@@ -316,18 +316,18 @@ func TestPersonAttributesHTTPRejectsDerivedInvalidUnknownAndSupportsDryRun(t *te
 		[]byte(`{"value":{"type":"text","text":"email","record_type":"person"},"source":"user"}`),
 		[]byte(`{"value":{"type":"text","text":"email","record_id":1},"source":"user"}`),
 	} {
-		response := attributeRequest(t, srv, http.MethodPut,
+		response := organizationRequest(t, srv, http.MethodPut,
 			personAttributesPath(person)+"/"+store.AttributeSlugPrimaryChannel,
 			malformed, "")
 		assert.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 	}
 
-	unknown := attributeRequest(t, srv, http.MethodPut,
+	unknown := organizationRequest(t, srv, http.MethodPut,
 		personAttributesPath(person)+"/no_such_definition",
 		[]byte(`{"value":{"type":"text","text":"x"},"source":"user"}`), "")
 	assert.Equal(http.StatusNotFound, unknown.Code)
 
-	preview := attributeRequest(t, srv, http.MethodPut,
+	preview := organizationRequest(t, srv, http.MethodPut,
 		personAttributesPath(person)+"/"+store.AttributeSlugPrimaryChannel+"?dry_run=true",
 		[]byte(`{"value":{"type":"text","text":"email"},"source":"user"}`), "")
 	require.Equal(http.StatusOK, preview.Code, preview.Body.String())
@@ -336,11 +336,11 @@ func TestPersonAttributesHTTPRejectsDerivedInvalidUnknownAndSupportsDryRun(t *te
 	assert.True(write.DryRun)
 	assert.Zero(write.Value.ID)
 
-	missing := attributeRequest(t, srv, http.MethodGet,
+	missing := organizationRequest(t, srv, http.MethodGet,
 		personAttributesPath(999_999), nil, "")
 	assert.Equal(http.StatusNotFound, missing.Code)
 
-	badExpected := attributeRequest(t, srv, http.MethodPut,
+	badExpected := organizationRequest(t, srv, http.MethodPut,
 		personAttributesPath(person)+"/"+store.AttributeSlugPrimaryChannel,
 		[]byte(`{"value":{"type":"text","text":"email"},"source":"user",
 			"expected_value_id":-5}`), "")
@@ -351,9 +351,9 @@ func TestPersonAttributesHTTPKeepsInactiveDefinitionValuesVisibleAndClearable(t 
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	srv, st := newIdentityLinkTestServer(t)
-	participant := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
-	person, _, err := st.Store.CreatePersonFromParticipant(participant)
+	srv, st := newOrganizationTestServerWithStore(t)
+	participant := apitest.MustParticipant(t, st, "alice@example.com", "alice", "example.com")
+	person, _, err := st.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	ctx := t.Context()
 
@@ -366,7 +366,7 @@ func TestPersonAttributesHTTPKeepsInactiveDefinitionValuesVisibleAndClearable(t 
 		})
 	require.NoError(err)
 	path := personAttributesPath(person.ID) + "/" + definition.Slug
-	set := attributeRequest(t, srv, http.MethodPut, path,
+	set := organizationRequest(t, srv, http.MethodPut, path,
 		[]byte(`{"value":{"type":"text","text":"stale"},"source":"user"}`), "")
 	require.Equal(http.StatusOK, set.Code, set.Body.String())
 
@@ -375,7 +375,7 @@ func TestPersonAttributesHTTPKeepsInactiveDefinitionValuesVisibleAndClearable(t 
 		store.AttributeDefinitionUpdate{IsActive: &inactive})
 	require.NoError(err)
 
-	listed := attributeRequest(t, srv, http.MethodGet,
+	listed := organizationRequest(t, srv, http.MethodGet,
 		personAttributesPath(person.ID), nil, "")
 	require.Equal(http.StatusOK, listed.Code, listed.Body.String())
 	groups := decodePersonAttributes(t, listed.Body.Bytes())
@@ -384,10 +384,10 @@ func TestPersonAttributesHTTPKeepsInactiveDefinitionValuesVisibleAndClearable(t 
 	assert.False(group.Definition.IsActive)
 	require.Len(group.Current, 1)
 
-	cleared := attributeRequest(t, srv, http.MethodDelete, path, nil, "")
+	cleared := organizationRequest(t, srv, http.MethodDelete, path, nil, "")
 	require.Equal(http.StatusOK, cleared.Code, cleared.Body.String())
 
-	relisted := attributeRequest(t, srv, http.MethodGet,
+	relisted := organizationRequest(t, srv, http.MethodGet,
 		personAttributesPath(person.ID), nil, "")
 	require.Equal(http.StatusOK, relisted.Code)
 	_, ok = decodePersonAttributes(t, relisted.Body.Bytes())[definition.Slug]

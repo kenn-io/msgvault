@@ -1,11 +1,9 @@
-package api
+package directory_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,29 +12,13 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func attributeRequest(
-	t *testing.T, srv *Server, method, path string, body []byte, ifMatch string,
-) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(body))
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if ifMatch != "" {
-		req.Header.Set("If-Match", ifMatch)
-	}
-	response := httptest.NewRecorder()
-	srv.Router().ServeHTTP(response, req)
-	return response
-}
-
 func TestAttributeDefinitionsHTTPListsSeedsAndRejectsUniqueness(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	srv, _ := newIdentityLinkTestServer(t)
+	srv, _ := newOrganizationTestServerWithStore(t)
 
-	response := attributeRequest(t, srv, http.MethodGet,
+	response := organizationRequest(t, srv, http.MethodGet,
 		"/api/v1/attribute-definitions?object_type=person", nil, "")
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	var listed directory.AttributeDefinitionsResponse
@@ -44,7 +26,7 @@ func TestAttributeDefinitionsHTTPListsSeedsAndRejectsUniqueness(t *testing.T) {
 	require.Len(listed.Definitions, len(store.SeededAttributeDefinitions()))
 	assert.NotContains(response.Body.String(), "is_unique")
 
-	rejected := attributeRequest(t, srv, http.MethodPost,
+	rejected := organizationRequest(t, srv, http.MethodPost,
 		"/api/v1/attribute-definitions", []byte(`{
 			"object_type":"person","slug":"employee_number",
 			"label":"Employee number","value_type":"text","field_type":"text",
@@ -58,9 +40,9 @@ func TestAttributeDefinitionsHTTPCreateRenameAndDelete(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	srv, _ := newIdentityLinkTestServer(t)
+	srv, _ := newOrganizationTestServerWithStore(t)
 
-	createdResponse := attributeRequest(t, srv, http.MethodPost,
+	createdResponse := organizationRequest(t, srv, http.MethodPost,
 		"/api/v1/attribute-definitions", []byte(`{
 			"object_type":"person","slug":"favorite_tea","label":"Favorite tea",
 			"value_type":"text","field_type":"select","cardinality":"multi",
@@ -76,7 +58,7 @@ func TestAttributeDefinitionsHTTPCreateRenameAndDelete(t *testing.T) {
 	assert.Equal(fmt.Sprintf(`"attribute-definition-%d-r1"`, created.ID),
 		createdResponse.Header().Get("ETag"))
 
-	renamedResponse := attributeRequest(t, srv, http.MethodPatch,
+	renamedResponse := organizationRequest(t, srv, http.MethodPatch,
 		fmt.Sprintf("/api/v1/attribute-definitions/%d", created.ID),
 		[]byte(`{"label":"Tea preferences","is_sensitive":false}`), createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, renamedResponse.Code, renamedResponse.Body.String())
@@ -87,12 +69,12 @@ func TestAttributeDefinitionsHTTPCreateRenameAndDelete(t *testing.T) {
 	assert.Equal(created.Slug, renamed.Slug)
 	assert.False(renamed.IsSensitive)
 
-	stale := attributeRequest(t, srv, http.MethodPatch,
+	stale := organizationRequest(t, srv, http.MethodPatch,
 		fmt.Sprintf("/api/v1/attribute-definitions/%d", created.ID),
 		[]byte(`{"label":"Stale"}`), createdResponse.Header().Get("ETag"))
 	assert.Equal(http.StatusConflict, stale.Code)
 
-	removed := attributeRequest(t, srv, http.MethodDelete,
+	removed := organizationRequest(t, srv, http.MethodDelete,
 		fmt.Sprintf("/api/v1/attribute-definitions/%d", created.ID), nil,
 		renamedResponse.Header().Get("ETag"))
 	assert.Equal(http.StatusNoContent, removed.Code, removed.Body.String())
@@ -102,7 +84,7 @@ func TestAttributeDefinitionsHTTPCreateDerivesSlug(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	srv, _ := newIdentityLinkTestServer(t)
+	srv, _ := newOrganizationTestServerWithStore(t)
 
 	body, err := json.Marshal(directory.CreateAttributeDefinitionRequest{
 		ObjectType: "person", Label: "Favorite color",
@@ -112,7 +94,7 @@ func TestAttributeDefinitionsHTTPCreateDerivesSlug(t *testing.T) {
 	require.NoError(err)
 	assert.NotContains(string(body), `"slug"`)
 
-	response := attributeRequest(t, srv, http.MethodPost,
+	response := organizationRequest(t, srv, http.MethodPost,
 		"/api/v1/attribute-definitions", body, "")
 	require.Equal(http.StatusCreated, response.Code, response.Body.String())
 	var created store.AttributeDefinition
@@ -192,7 +174,7 @@ func TestAttributeDefinitionsHTTPWebSafeChoicesRoundTripThroughPersonWrites(t *t
 				"options": options,
 			})
 			require.NoError(err)
-			createdResponse := attributeRequest(t, srv, http.MethodPost,
+			createdResponse := organizationRequest(t, srv, http.MethodPost,
 				"/api/v1/attribute-definitions", createBody, "")
 			require.Equal(http.StatusCreated, createdResponse.Code, createdResponse.Body.String())
 			var created store.AttributeDefinition
@@ -213,7 +195,7 @@ func TestAttributeDefinitionsHTTPWebSafeChoicesRoundTripThroughPersonWrites(t *t
 					"value": value, "source": "user",
 				})
 				require.NoError(marshalErr)
-				written := attributeRequest(t, srv, http.MethodPut,
+				written := organizationRequest(t, srv, http.MethodPut,
 					personAttributesPath(person)+"/"+created.Slug, writeBody, "")
 				require.Equal(http.StatusOK, written.Code, written.Body.String())
 			}
@@ -225,12 +207,12 @@ func TestAttributeDefinitionsHTTPProtectsSeedAndRejectsUnknownFields(t *testing.
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	srv, st := newIdentityLinkTestServer(t)
+	srv, st := newOrganizationTestServerWithStore(t)
 
 	seeded, err := st.GetAttributeDefinitionBySlugContext(t.Context(),
 		store.AttributeObjectPerson, store.AttributeSlugPrimaryChannel)
 	require.NoError(err)
-	protected := attributeRequest(t, srv, http.MethodDelete,
+	protected := organizationRequest(t, srv, http.MethodDelete,
 		fmt.Sprintf("/api/v1/attribute-definitions/%d", seeded.ID), nil,
 		directory.AttributeDefinitionETag(*seeded))
 	assert.Equal(http.StatusConflict, protected.Code)
@@ -238,13 +220,13 @@ func TestAttributeDefinitionsHTTPProtectsSeedAndRejectsUnknownFields(t *testing.
 	religion, err := st.GetAttributeDefinitionBySlugContext(t.Context(),
 		store.AttributeObjectPerson, store.AttributeSlugReligion)
 	require.NoError(err)
-	sensitivityPatch := attributeRequest(t, srv, http.MethodPatch,
+	sensitivityPatch := organizationRequest(t, srv, http.MethodPatch,
 		fmt.Sprintf("/api/v1/attribute-definitions/%d", religion.ID),
 		[]byte(`{"is_sensitive":false}`), directory.AttributeDefinitionETag(*religion))
 	assert.Equal(http.StatusBadRequest, sensitivityPatch.Code, sensitivityPatch.Body.String())
 	assert.Contains(sensitivityPatch.Body.String(), "attribute_invalid")
 
-	unknown := attributeRequest(t, srv, http.MethodPost,
+	unknown := organizationRequest(t, srv, http.MethodPost,
 		"/api/v1/attribute-definitions", []byte(`{
 			"object_type":"person","slug":"scratch","label":"Scratch",
 			"value_type":"text","field_type":"text","ownership":"system"
