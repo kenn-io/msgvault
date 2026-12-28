@@ -26,10 +26,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install fonts for screenshot rendering (mobile-compatible fallback chain)
+# On rootless Docker with fuse-overlayfs, the first fc-cache cannot replace the
+# cache from the previous step. The second run succeeds.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-liberation \
     && rm -rf /var/lib/apt/lists/* && \
-    fc-cache -f
+    { fc-cache -f || fc-cache -f; }
 
 # Install freeze (arch-aware)
 RUN FREEZE_VERSION="0.2.2" && \
