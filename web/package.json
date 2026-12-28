@@ -17,7 +17,7 @@
     "test:e2e": "playwright test --project=e2e"
   },
   "dependencies": {
-    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#679cd1a0bb0a2398169f0fe78345ed298f4ab33a",
+    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#32ad93caf9ae88db92deb44d536c49e7d41c217f",
     "@lucide/svelte": "1.26.0",
     "@tanstack/svelte-virtual": "3.13.32",
     "@videojs/html": "10.1.0",
