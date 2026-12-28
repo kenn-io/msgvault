@@ -829,7 +829,7 @@ func TestValidateRejectsDuplicateActivityGrain(t *testing.T) {
 	require.ErrorContains(t, err, "duplicate message/canonical/domain keys")
 }
 
-func TestValidateRejectsIncorrectSourceTotals(t *testing.T) {
+func TestValidateRejectsInvalidPeopleSummaries(t *testing.T) {
 	root, db := writeRelationshipBaseFixture(t, false)
 	_, err := Build(t.Context(), db, BuildOptions{
 		Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root,
@@ -838,85 +838,32 @@ func TestValidateRejectsIncorrectSourceTotals(t *testing.T) {
 
 	oldRoot := moveRelationshipDatasetAside(t, root, DatasetPeople)
 	source := quoteSQLString(relationshipParquetGlob(oldRoot, DatasetPeople))
-	for _, tc := range []struct{ name, change string }{
-		{"activity", "list_transform(source_rollups, lambda r: struct_update(r, activity_count := r.activity_count + 1)) AS source_rollups"},
-		{"files", "file_count + 1 AS file_count"},
-		{"meetings", "meeting_count + 1 AS meeting_count"},
-		{"first", "first_at - INTERVAL 1 DAY AS first_at"},
-		{"last", "last_at + INTERVAL 1 DAY AS last_at"},
-		{"source counts", "list_transform(source_counts, lambda r: struct_update(r, count := r.count + 1)) AS source_counts"},
+	const totalsError = "source rollups do not decompose identity totals"
+	const temperatureError = "invalid relationship temperature summary"
+	for _, tc := range []struct{ name, damage, wantErr string }{
+		{"activity", "list_transform(source_rollups, lambda r: struct_update(r, activity_count := r.activity_count + 1)) AS source_rollups", totalsError},
+		{"files", "file_count + 1 AS file_count", totalsError},
+		{"meetings", "meeting_count + 1 AS meeting_count", totalsError},
+		{"first", "first_at - INTERVAL 1 DAY AS first_at", totalsError},
+		{"last", "last_at + INTERVAL 1 DAY AS last_at", totalsError},
+		{"source counts", "list_transform(source_counts, lambda r: struct_update(r, count := r.count + 1)) AS source_counts", totalsError},
+		{"current temperature", "101::INTEGER AS current_temperature", temperatureError},
+		{"pre-epoch annual temperature", `[struct_pack(
+			year := 1969, temperature := 100, rank := 1::BIGINT, population := 1::BIGINT,
+			raw_score := 1.0::DOUBLE, sent_signal := 0.0::DOUBLE, received_volume := 1.0::DOUBLE,
+			meeting_signal := 0.0::DOUBLE, modalities := 1
+		)] AS annual_temperatures`, temperatureError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			replaceRelationshipParquet(t, db, root, DatasetPeople,
-				"SELECT * REPLACE ("+tc.change+") FROM read_parquet('"+source+"')")
+				"SELECT * REPLACE ("+tc.damage+") FROM read_parquet('"+source+"')")
 			err := Validate(t.Context(), db, ValidationOptions{
 				OutputRoot:             root,
 				RequiredOutputDatasets: RequiredDatasets,
 			})
-			require.ErrorContains(t, err, "source rollups do not decompose identity totals")
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
-}
-
-func TestValidateRejectsInvalidRelationshipTemperatureSummary(t *testing.T) {
-	root, db := writeRelationshipBaseFixture(t, false)
-	_, err := Build(t.Context(), db, BuildOptions{
-		Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root,
-	})
-	require.NoError(t, err)
-
-	oldRoot := moveRelationshipDatasetAside(t, root, DatasetPeople)
-	source := quoteSQLString(relationshipParquetGlob(oldRoot, DatasetPeople))
-	writeRelationshipParquet(t, db, root, DatasetPeople, `
-		SELECT * REPLACE (101::INTEGER AS current_temperature)
-		FROM read_parquet('`+source+`')`)
-
-	err = Validate(t.Context(), db, ValidationOptions{
-		OutputRoot:             root,
-		RequiredOutputDatasets: RequiredDatasets,
-	})
-	require.ErrorContains(t, err, "invalid relationship temperature summary")
-}
-
-func TestValidateRejectsPreEpochAnnualTemperature(t *testing.T) {
-	root, db := writeRelationshipBaseFixture(t, false)
-	_, err := Build(t.Context(), db, BuildOptions{
-		Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root,
-	})
-	require.NoError(t, err)
-
-	oldRoot := moveRelationshipDatasetAside(t, root, DatasetPeople)
-	source := quoteSQLString(relationshipParquetGlob(oldRoot, DatasetPeople))
-	writeRelationshipParquet(t, db, root, DatasetPeople, `
-		SELECT * REPLACE ([struct_pack(
-			year := 1969,
-			temperature := 100,
-			rank := 1::BIGINT,
-			population := 1::BIGINT,
-			raw_score := 1.0::DOUBLE,
-			sent_signal := 0.0::DOUBLE,
-			received_volume := 1.0::DOUBLE,
-			meeting_signal := 0.0::DOUBLE,
-			modalities := 1
-		)]::STRUCT(
-			year INTEGER,
-			temperature INTEGER,
-			rank BIGINT,
-			population BIGINT,
-			raw_score DOUBLE,
-			sent_signal DOUBLE,
-			received_volume DOUBLE,
-			meeting_signal DOUBLE,
-			modalities INTEGER
-		)[] AS annual_temperatures)
-		FROM read_parquet('`+source+`')
-	`)
-
-	err = Validate(t.Context(), db, ValidationOptions{
-		OutputRoot:             root,
-		RequiredOutputDatasets: RequiredDatasets,
-	})
-	require.ErrorContains(t, err, "invalid relationship temperature summary")
 }
 
 func writeRelationshipBaseFixture(tb testing.TB, empty bool) (string, duckdbutil.DB) {

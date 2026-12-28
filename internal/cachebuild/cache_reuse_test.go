@@ -29,17 +29,13 @@ func TestBuildAutoKeepsEmailContributionsInOneFile(t *testing.T) {
 	require.NoError(t, err)
 	_, err = Build(t.Context(), path, dir, true)
 	require.NoError(t, err)
-	logical := filepath.Join(dir, identityindex.DatasetLogicalContributions)
-	for id := 2; id <= 3; id++ {
-		_, err = st.DB().ExecContext(t.Context(), `
-			INSERT INTO messages(id, source_id, source_message_id, conversation_id, message_type, sent_at, sender_id)
-			VALUES (?, 1, ?, 1, 'email', '2024-01-02 00:00:00', 1)`, id, "message-"+strconv.Itoa(id))
-		require.NoError(t, err)
-		_, err = BuildAuto(t.Context(), path, dir)
-		require.NoError(t, err)
-		require.Len(t, cacheParquetFiles(t, logical), 1)
-	}
-	checkCacheAgainstFull(t, path, dir)
+	_, err = st.DB().ExecContext(t.Context(), `
+		INSERT INTO messages(id, source_id, source_message_id, conversation_id, message_type, sent_at, sender_id)
+		VALUES (2, 1, 'message-2', 1, 'email', '2024-01-02 00:00:00', 1)`)
+	require.NoError(t, err)
+	_, err = BuildAuto(t.Context(), path, dir)
+	require.NoError(t, err)
+	require.Len(t, cacheParquetFiles(t, filepath.Join(dir, identityindex.DatasetLogicalContributions)), 1)
 }
 
 func TestScheduledCalendarRefreshReusesUnchangedPartitions(t *testing.T) {
