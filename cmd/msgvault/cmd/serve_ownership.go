@@ -29,13 +29,7 @@ type serveOwnership struct {
 	lock          *writeOwnerLock
 }
 
-func claimServeOwnership(
-	ctx context.Context,
-	cfg *config.Config,
-	host string,
-	port int,
-	version string,
-) (*serveOwnership, error) {
+func acquireServeLocks(ctx context.Context, cfg *config.Config) (*serveOwnership, error) {
 	if cfg == nil {
 		return nil, errors.New("nil config")
 	}
@@ -56,19 +50,16 @@ func claimServeOwnership(
 	if err := cfg.PrepareServerKey(); err != nil {
 		return nil, errors.Join(err, lock.Close(), daemonLock.Close())
 	}
-	record, shutdownToken, err := writeDaemonRuntime(cfg.Data.DataDir, host, port, version, cfg.Server.AuthenticationKey(), effectiveDaemonIdleTimeout(cfg, nil))
+	return &serveOwnership{dataDir: cfg.Data.DataDir, daemonLock: daemonLock, lock: lock}, nil
+}
+
+func (o *serveOwnership) publishRuntime(cfg *config.Config, host string, port int, version string) error {
+	record, token, err := writeDaemonRuntime(o.dataDir, host, port, version, cfg.Server.AuthenticationKey(), effectiveDaemonIdleTimeout(cfg, nil))
 	if err != nil {
-		_ = lock.Close()
-		_ = daemonLock.Close()
-		return nil, fmt.Errorf("write daemon runtime: %w", err)
+		return fmt.Errorf("write daemon runtime: %w", err)
 	}
-	return &serveOwnership{
-		dataDir:       cfg.Data.DataDir,
-		shutdownToken: shutdownToken,
-		record:        record,
-		daemonLock:    daemonLock,
-		lock:          lock,
-	}, nil
+	o.record, o.shutdownToken = record, token
+	return nil
 }
 
 // SetStartupPhase publishes what the starting daemon is currently doing in

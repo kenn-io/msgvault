@@ -41,14 +41,14 @@ type restartInvocation struct{ args []string }
 
 func TestServeRestartKeepsListener(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		overridden bool
-	}{{"automatic", false}, {"overridden", true}} {
-		t.Run(tc.name, func(t *testing.T) { testServeRestartKeepsListener(t, tc.overridden) })
+		name                  string
+		overridden, clearPort bool
+	}{{"automatic", false, false}, {"overridden", true, false}, {"clear fixed port", false, true}} {
+		t.Run(tc.name, func(t *testing.T) { testServeRestartKeepsListener(t, tc.overridden, tc.clearPort) })
 	}
 }
 
-func testServeRestartKeepsListener(t *testing.T, overridden bool) {
+func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 	t.Helper()
 	home := t.TempDir()
 	configPath := filepath.Join(home, "config.toml")
@@ -66,6 +66,8 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 			overridePort = freeTCPPort(t)
 		}
 		configPortLine = fmt.Sprintf("api_port = %d\n", configPort)
+	} else if clearPort {
+		configPortLine = fmt.Sprintf("api_port = %d\n", freeTCPPort(t))
 	}
 	config := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '%s'\n%sapi_key = 'test-restart-api-key'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", home, configBindAddr, configPortLine)
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
@@ -121,6 +123,10 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 			require.NoError(t, <-done)
 			continue
 		}
+		if cycle == 0 && clearPort {
+			config = strings.Replace(config, configPortLine, "", 1)
+			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
+		}
 		if cycle == 1 && !overridden {
 			testServeRestartRejectsInvalidConfig(t, configPath, config, address, replaced)
 			config = strings.Replace(config, "[analytics]", invalidEnrichment+"\n[analytics]", 1)
@@ -143,9 +149,6 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 		require.NoError(t, <-done)
 		cancel()
 		args = next.args
-		if overridden && cycle == 0 {
-			args = []string{"msgvault", "--home", home, "--config", configPath, "serve"}
-		}
 	}
 }
 

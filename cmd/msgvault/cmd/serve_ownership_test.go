@@ -15,6 +15,18 @@ import (
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
 
+func claimServeOwnership(ctx context.Context, cfg *config.Config, host string, port int, version string) (*serveOwnership, error) {
+	owner, err := acquireServeLocks(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := owner.publishRuntime(cfg, host, port, version); err != nil {
+		_ = owner.Close()
+		return nil, err
+	}
+	return owner, nil
+}
+
 func TestDaemonOwnerLockHeldDoesNotCreateMissingDataDir(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "missing")
 

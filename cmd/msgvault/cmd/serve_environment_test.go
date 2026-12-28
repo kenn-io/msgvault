@@ -158,6 +158,7 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 	t.Setenv("MSGVAULT_HOME", home)
 	t.Setenv("MSGVAULT_BIND_ADDR", "0.0.0.0")
 	t.Setenv("MSGVAULT_API_PORT", "0")
+	var firstPort int
 	var firstKey string
 	for start := range 2 {
 		cfg, err := config.Load("", home)
@@ -186,8 +187,10 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 		key, err := providercredentials.ReadSecretFile(cfg.ServerKeyFilePath())
 		require.NoError(err)
 		if start == 0 {
+			firstPort = port
 			firstKey = key
 		} else {
+			assert.Equal(firstPort, port)
 			assert.Equal(firstKey, key)
 		}
 		_, err = os.Stat(filepath.Join(home, "config.toml"))
