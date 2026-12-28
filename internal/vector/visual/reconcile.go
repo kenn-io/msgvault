@@ -220,12 +220,11 @@ func (r *Reconciler) IncludeInlinePhotos(ctx context.Context, policy string) err
 	if !r.standaloneOnly {
 		return nil
 	}
-	r.standaloneOnly = false
-	_, err := r.archive.SyncVisualGenerationCapabilityFingerprint(ctx, r.config.GenerationID, r.config.ConsumerKey, policy)
-	if err != nil {
-		r.standaloneOnly = true
+	if _, err := r.archive.SyncVisualGenerationCapabilityFingerprint(ctx, r.config.GenerationID, r.config.ConsumerKey, policy); err != nil {
+		return err
 	}
-	return err
+	r.standaloneOnly = false
+	return nil
 }
 
 // otherWorkersActive reports whether any unexpired claim exists beyond the

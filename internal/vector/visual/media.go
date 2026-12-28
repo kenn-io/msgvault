@@ -157,7 +157,7 @@ func InspectMedia(
 	if reason != media.ReasonEligible {
 		return Eligibility{Reason: eligibilityReason(reason)}, nil
 	}
-	if occurrence.Role == store.AttachmentRoleInline && (metadata.Kind != media.KindImage || metadata.Animated ||
+	if occurrence.Role == store.AttachmentRoleInline && (metadata.Kind != media.KindImage ||
 		metadata.Format == media.FormatGIF || min(metadata.Width, metadata.Height) < minInlineImageSide) {
 		return Eligibility{Reason: ReasonEmptyOrExcludedAsset}, nil
 	}

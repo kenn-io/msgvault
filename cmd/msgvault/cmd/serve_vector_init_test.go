@@ -576,9 +576,7 @@ func TestRequireVisualConsentRejectsRetiredGeneration(t *testing.T) {
 	})
 	require.NoError(err)
 	require.NoError(st.ConsentVisualGeneration(t.Context(), generation.ID, "policy-fp"))
-	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: "policy-fp",
-		Reconciler: newVectorInitVisualReconciler(t, st, generation.ID, "visual-test/consent"),
-	}
+	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: "policy-fp"}
 	require.NoError(requireVisualConsent(t.Context(), vf))
 
 	// Once retired, the installed resume and retry callbacks must refuse to

@@ -1044,7 +1044,7 @@ msgvault multimodal status --json
 
 Review the Voyage manifest before enabling visual search. The manifest must be accessible on the daemon host. To configure the lane manually, set `enabled = true` and `capabilities_file` under `[vector.multimodal]`.
 
-`multimodal build --yes` records consent and builds the index. Use `multimodal resume` after an interruption. Changes to the generation or Voyage capability evidence require new consent. After an upgrade, attachments keep indexing. To add photos in email bodies, rerun the build or select **Build visual index** in the web app. `multimodal status` reports coverage, stale items, retryable work, and pending changes.
+Running `multimodal build --yes` records consent for the current generation and builds the index. If interrupted, run `multimodal resume` to continue. Changes to the generation or Voyage capability evidence require consent again. After an upgrade, attachments keep indexing. To add photos in email bodies, rerun the build or select **Build visual index** in the web app. `multimodal status` reports coverage, stale items, retryable work, and pending changes.
 
 ### Search and maintain
 

@@ -876,7 +876,7 @@ func newVisualRuntime(
 	policyFingerprint := vecCfg.MultimodalPolicyFingerprint(providerPolicy)
 	// Keep the old scan scope until Build records consent for body photos.
 	scanPolicy := policyFingerprint
-	if vecCfg.Multimodal.Provider != "builtin" && generation.Consented && generation.ConsentPolicyFingerprint == providerPolicy {
+	if vecCfg.Multimodal.Provider != "builtin" && generation.ConsentPolicyFingerprint == providerPolicy {
 		scanPolicy = providerPolicy
 	}
 	if scanPolicy != "" {

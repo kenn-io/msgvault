@@ -94,9 +94,7 @@ func TestSetupVisualConsentMatchesCurrentGenerationAndManifest(t *testing.T) {
 	changedFingerprint, err := policy.Fingerprint(changed)
 	require.NoError(err)
 	changedFingerprint = c.Vector.MultimodalPolicyFingerprint(changedFingerprint)
-	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: changedFingerprint,
-		Reconciler: newVectorInitVisualReconciler(t, st, generation.ID, "visual-test/consent"),
-	}
+	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: changedFingerprint}
 	require.ErrorContains(requireVisualConsent(t.Context(), vf), "changed since you consented")
 	require.NoError(st.ConsentVisualGeneration(t.Context(), generation.ID, changedFingerprint))
 	require.NoError(requireVisualConsent(t.Context(), vf))

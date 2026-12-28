@@ -858,21 +858,30 @@ func (s *Server) operationVisualAdvertisement(ctx context.Context) (bool, []oper
 		return false, []operations.ActionID{}
 	}
 	status, err := statusFn(ctx, false)
-	if err != nil || status.Generation.State == store.VisualGenerationRetired {
+	if err != nil {
 		return true, []operations.ActionID{}
 	}
-	actions := []operations.ActionID{}
-	generation := status.Generation
-	if !generation.Consented && build != nil {
-		actions = append(actions, operations.ActionVisualBuild)
+	switch status.Generation.State {
+	case store.VisualGenerationBuilding:
+		if status.Generation.Consented && run != nil {
+			return true, []operations.ActionID{operations.ActionVisualResume}
+		}
+		if !status.Generation.Consented && build != nil {
+			return true, []operations.ActionID{operations.ActionVisualBuild}
+		}
+	case store.VisualGenerationActive:
+		if !status.Generation.Consented && build != nil {
+			return true, []operations.ActionID{operations.ActionVisualBuild}
+		}
+		complete := status.ReconciliationComplete && status.JournalLag == 0 && status.Stale == 0 &&
+			status.Converged == status.ConvergenceTotal
+		if !complete && run != nil {
+			return true, []operations.ActionID{operations.ActionVisualResume}
+		}
+	case store.VisualGenerationRetired:
+		// Retired generations advertise no action until a new build is configured.
 	}
-	complete := status.ReconciliationComplete && status.JournalLag == 0 && status.Stale == 0 &&
-		status.Converged == status.ConvergenceTotal
-	if run != nil && generation.Consented &&
-		(generation.State == store.VisualGenerationBuilding || (generation.State == store.VisualGenerationActive && !complete)) {
-		actions = append(actions, operations.ActionVisualResume)
-	}
-	return true, actions
+	return true, []operations.ActionID{}
 }
 
 func operationRelatedStatus(kind operations.Kind) *operations.RelatedStatusID {
