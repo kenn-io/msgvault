@@ -5,7 +5,7 @@
 # versions go.mod and package.json pin.
 ARG PLAYWRIGHT_VERSION
 FROM golang:1.27.5-bookworm AS go
-FROM oven/bun:1.4.4 AS bun
+FROM oven/bun:1.5.0 AS bun
 
 FROM mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble
 
