@@ -1068,6 +1068,8 @@
       grid-template-areas: 'kind people att time' 'title title title title' 'excerpt excerpt excerpt excerpt';
     }
     .selection-cell { grid-area: kind; z-index: 1; }
+    /* The tooltip sits inside this cell, so lift the cell over later rows' checkboxes. */
+    .selection-cell:has(:global(.kit-tooltip)) { z-index: var(--z-tooltip); }
     .data-row:hover .selection-cell ~ .cell--kind :global(.row-kind), .data-row:focus-within .selection-cell ~ .cell--kind :global(.row-kind), .everything-table.selection-mode .selection-cell ~ .cell--kind :global(.row-kind) { visibility: hidden; }
     .data-row .cell--kind { grid-area: kind; justify-self: center; color: var(--artifact-ink); }
     .cell--kind :global(.row-kind__label) { display: none; }

@@ -71,4 +71,10 @@
     width: 16px;
     height: 16px;
   }
+
+  /* Dimmed alone, a disabled box looks unchecked; a gray fill sets it apart. */
+  .selection-checkbox :global(.kit-checkbox--disabled .kit-checkbox__box) {
+    background: var(--text-muted);
+    border-color: var(--text-muted);
+  }
 </style>
