@@ -493,7 +493,13 @@ describe('application foundation', () => {
       }
       return daemon(request);
     });
-    await openAppearance(fetchFn);
+    // Clicking Appearance would put the current search mode in the URL and mask a late default.
+    const details = encodeURIComponent(JSON.stringify({ schemaVersion: 2, settingsCategory: 'browser' }));
+    window.history.replaceState(null, '', `/?workspace=settings&explore=${details}`);
+    const session = createSessionController(fetchFn);
+    render(App, { session });
+    await session.bootstrap();
+    await screen.findByRole('heading', { level: 2, name: 'Appearance' });
     const before = window.location.search;
     await chooseSelectOption(screen.getByLabelText('Search opens in'), 'Best match');
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
