@@ -2482,7 +2482,7 @@ func (e *SQLiteEngine) frequentSenders(ctx context.Context, addresses []string) 
 		return false
 	}
 	for _, address := range addresses {
-		if strings.HasPrefix(strings.TrimSpace(address), "@") {
+		if search.SenderReadsEveryRow(address) {
 			continue
 		}
 		indexed := true
