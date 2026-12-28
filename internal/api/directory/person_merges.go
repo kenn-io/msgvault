@@ -355,7 +355,7 @@ func (s *Handler) writePersonMergeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonMergeCandidateState):
 		apiwire.WriteError(w, http.StatusConflict, "person_merge_candidate_state_changed",
 			"The candidate or current person value changed; reload and retry")
-	case errors.Is(err, store.ErrPersonSplitParticipants):
+	case errors.Is(err, personmerge.ErrSplitParticipants):
 		apiwire.WriteError(w, http.StatusBadRequest, "person_split_invalid_participants", err.Error())
 	case errors.Is(err, personmerge.ErrInvalid):
 		apiwire.WriteError(w, http.StatusBadRequest, "person_merge_invalid", err.Error())

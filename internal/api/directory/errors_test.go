@@ -38,7 +38,7 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 			wantStatus: http.StatusConflict, wantCode: "person_split_idempotency_conflict"},
 		{name: "split reviewed", err: store.ErrPersonSplitReviewed,
 			wantStatus: http.StatusConflict, wantCode: "person_split_reviewed_candidates"},
-		{name: "split participants", err: store.ErrPersonSplitParticipants,
+		{name: "split participants", err: personmerge.ErrSplitParticipants,
 			wantStatus: http.StatusBadRequest, wantCode: "person_split_invalid_participants"},
 		{name: "candidate state", err: store.ErrPersonMergeCandidateState,
 			wantStatus: http.StatusConflict, wantCode: "person_merge_candidate_state_changed"},

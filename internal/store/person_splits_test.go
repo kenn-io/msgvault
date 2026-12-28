@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -1532,7 +1533,7 @@ func TestSplitPersonMerge_ChainedPartialSplitsReleasePersonDeletion(t *testing.T
 		ExpectedSourceRevision: secondMerge.Person.Revision,
 		IdempotencyKey:         "split-chain-survivor-first", Actor: "test",
 	})
-	require.ErrorIs(err, store.ErrPersonSplitParticipants)
+	require.ErrorIs(err, personmerge.ErrSplitParticipants)
 
 	secondSplit, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
 		SourcePersonID: secondMerge.Person.ID, MergeID: secondMerge.Merge.ID,
@@ -3012,7 +3013,7 @@ func TestSplitPersonMerge_Validation(t *testing.T) {
 	unknown.IdempotencyKey = "split-unknown"
 	unknown.ParticipantIDs = []int64{f.survivorParticipant}
 	_, err = f.store.SplitPersonMergeContext(ctx, unknown)
-	require.ErrorIs(err, store.ErrPersonSplitParticipants)
+	require.ErrorIs(err, personmerge.ErrSplitParticipants)
 
 	first, err := f.store.SplitPersonMergeContext(ctx, base)
 	require.NoError(err)
@@ -3040,7 +3041,7 @@ func TestSplitPersonMerge_Validation(t *testing.T) {
 	mixed.IdempotencyKey = "split-mixed"
 	mixed.ParticipantIDs = []int64{f.survivorParticipant, f.absorbedParticipants[1]}
 	_, err = f.store.SplitPersonMergeContext(ctx, mixed)
-	require.ErrorIs(err, store.ErrPersonSplitParticipants)
+	require.ErrorIs(err, personmerge.ErrSplitParticipants)
 }
 
 func TestSplitPersonMerge_RecomputesActivityAndContactState(t *testing.T) {
@@ -3274,7 +3275,7 @@ func TestPersonSplitConcurrencySplitSplit(t *testing.T) {
 	for _, err := range errs {
 		if err != nil {
 			assert.True(errors.Is(err, store.ErrPersonSplitRevision) ||
-				errors.Is(err, store.ErrPersonSplitParticipants) ||
+				errors.Is(err, personmerge.ErrSplitParticipants) ||
 				errors.Is(err, store.ErrPersonMergeAlreadySplit),
 				"loser must report a typed stale-lineage error: %v", err)
 		}

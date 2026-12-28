@@ -635,9 +635,9 @@ func recordedAttributeValue(row personmerge.Row) string {
 		}
 		switch column.Name {
 		case "value_text", "value_integer", "value_real", "value_boolean", "value_date", "value_timestamp", "value_json":
-			return fmt.Sprint(personSplitSnapshotValue(column.Value))
+			return fmt.Sprint(personmerge.SQLValue(column.Value))
 		case "value_record_type":
-			return fmt.Sprintf("%s:%d", personSplitSnapshotValue(column.Value), personSplitSnapshotRowInteger(row, "value_record_id"))
+			return fmt.Sprintf("%s:%d", personmerge.SQLValue(column.Value), personSplitSnapshotRowInteger(row, "value_record_id"))
 		}
 	}
 	return ""
@@ -648,14 +648,14 @@ func personMergeRecordedContactPoints(rows []personmerge.Row, personID int64, se
 	var points []PersonMergeRecordedContactPoint
 	for _, row := range rows {
 		owner, _ := personmerge.RowInteger(row, personmerge.PersonIDColumn)
-		kind := ContactAddressKind(personSplitSnapshotRowText(row, "address_kind"))
+		kind := ContactAddressKind(personmerge.RowText(row, "address_kind"))
 		if row.TableName != personmerge.PersonContactPointsTableName || owner != personID ||
-			personSplitSnapshotRowText(row, "active_until") != "" || personSplitSnapshotRowText(row, "superseded_at") != "" {
+			personmerge.RowText(row, "active_until") != "" || personmerge.RowText(row, "superseded_at") != "" {
 			continue
 		}
 		point := PersonMergeRecordedContactPoint{AddressKind: kind,
-			OriginalValue: personSplitSnapshotRowText(row, "original_value"), NormalizedValue: personSplitSnapshotRowText(row, "normalized_value"),
-			ScopeKind: trimmedOrNil(new(personSplitSnapshotRowText(row, "scope_kind"))), ScopeValue: trimmedOrNil(new(personSplitSnapshotRowText(row, "scope_value")))}
+			OriginalValue: personmerge.RowText(row, "original_value"), NormalizedValue: personmerge.RowText(row, "normalized_value"),
+			ScopeKind: trimmedOrNil(new(personmerge.RowText(row, "scope_kind"))), ScopeValue: trimmedOrNil(new(personmerge.RowText(row, "scope_value")))}
 		serviceID, _ := personmerge.RowInteger(row, "service_id")
 		if service := services[serviceID]; service != nil {
 			point.ServiceSlug, point.ServiceLabel = new(service.Slug), new(service.DisplayLabel)

@@ -242,7 +242,7 @@ func (s *Store) splitPersonMergeOnce(
 			if moved, err := bindingResult.RowsAffected(); err != nil {
 				return fmt.Errorf("count split participant bindings: %w", err)
 			} else if moved != int64(len(request.ParticipantIDs)) {
-				return fmt.Errorf("%w: participant binding changed during split", ErrPersonSplitParticipants)
+				return fmt.Errorf("%w: participant binding changed during split", personmerge.ErrSplitParticipants)
 			}
 		}
 
@@ -342,7 +342,7 @@ func (s *Store) splitPersonMergeOnce(
 				return fmt.Errorf("count ancestor split retired UID alias: %w", err)
 			} else if changed != 1 {
 				return fmt.Errorf("%w: ancestor absorbed UID alias is not owned by source",
-					ErrPersonSplitParticipants)
+					personmerge.ErrSplitParticipants)
 			}
 		}
 		var ownershipQuery strings.Builder
@@ -384,7 +384,7 @@ func (s *Store) splitPersonMergeOnce(
 			if changed, err := aliasResult.RowsAffected(); err != nil {
 				return fmt.Errorf("count split retired UID alias: %w", err)
 			} else if changed != 1 {
-				return fmt.Errorf("%w: absorbed UID alias is not owned by source", ErrPersonSplitParticipants)
+				return fmt.Errorf("%w: absorbed UID alias is not owned by source", personmerge.ErrSplitParticipants)
 			}
 			aliasDisposition = personSplitAliasRetargeted
 		}
@@ -539,7 +539,7 @@ func personSplitHasPostMergeAcceptedCandidateTx(
 			return false, fmt.Errorf("%w: missing candidate snapshot path %q",
 				personmerge.ErrSnapshotCorrupt, snapshotPath.String)
 		}
-		if personSplitSnapshotRowText(snapshotRow, "state") != "accepted" {
+		if personmerge.RowText(snapshotRow, "state") != "accepted" {
 			return true, nil
 		}
 	}
@@ -694,7 +694,7 @@ func (s *Store) loadPersonSplitAncestorRestorationsTx(
 			continue
 		}
 		if survivorSelected {
-			return nil, nil, ErrPersonSplitParticipants
+			return nil, nil, personmerge.ErrSplitParticipants
 		}
 		if len(absorbedSelected) == 0 {
 			continue
@@ -706,7 +706,7 @@ func (s *Store) loadPersonSplitAncestorRestorationsTx(
 			return nil, nil, err
 		}
 		if !selection.restoresAbsorbed {
-			return nil, nil, ErrPersonSplitParticipants
+			return nil, nil, personmerge.ErrSplitParticipants
 		}
 		merge, snapshot, err := s.loadPersonSplitMergeTx(ctx, tx, mergeID)
 		if err != nil {
@@ -762,18 +762,18 @@ func validatePersonSplitLineage(
 		matched++
 		if item.originSide != personmerge.Absorbed ||
 			(!item.splitID.Valid && (!item.personID.Valid || item.personID.Int64 != sourceID)) {
-			return personSplitLineageSelection{}, ErrPersonSplitParticipants
+			return personSplitLineageSelection{}, personmerge.ErrSplitParticipants
 		}
 		alreadySplit = alreadySplit || item.splitID.Valid
 	}
 	if matched != len(selected) {
-		return personSplitLineageSelection{}, ErrPersonSplitParticipants
+		return personSplitLineageSelection{}, personmerge.ErrSplitParticipants
 	}
 	if alreadySplit {
 		return personSplitLineageSelection{}, ErrPersonMergeAlreadySplit
 	}
 	if len(selected) == 0 && absorbedTotal != 0 {
-		return personSplitLineageSelection{}, ErrPersonSplitParticipants
+		return personSplitLineageSelection{}, personmerge.ErrSplitParticipants
 	}
 	restoresAbsorbed := len(selected) == absorbedUnsplit && absorbedUnsplit == absorbedTotal
 	return personSplitLineageSelection{
@@ -1225,12 +1225,12 @@ func (s *Store) personSplitUnsupportedGeneratedCandidatesTx(
 	}
 	unsupported := make(map[int64]struct{})
 	for candidateID, candidate := range candidates {
-		source := Provenance(personSplitSnapshotRowText(candidate, "source"))
+		source := Provenance(personmerge.RowText(candidate, "source"))
 		if source != ProvenanceArchiveObservation && source != ProvenanceExtraction &&
 			source != ProvenanceEnrichment {
 			continue
 		}
-		if personSplitSnapshotRowText(candidate, "decided_by") == string(ProvenanceUser) {
+		if personmerge.RowText(candidate, "decided_by") == string(ProvenanceUser) {
 			continue
 		}
 		var supported bool
@@ -1291,7 +1291,7 @@ func (s *Store) personSplitUnsupportedGeneratedEvidenceTx(
 			unsupported[evidenceID] = struct{}{}
 			continue
 		}
-		source := Provenance(personSplitSnapshotRowText(evidence, "source"))
+		source := Provenance(personmerge.RowText(evidence, "source"))
 		if source != ProvenanceArchiveObservation && source != ProvenanceExtraction &&
 			source != ProvenanceEnrichment {
 			continue
@@ -1395,8 +1395,8 @@ func (s *Store) personSplitSnapshotDependenciesPresentTx(
 		}
 		var present bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+
-			personSplitIdentifier(dependency.table)+` WHERE `+
-			personSplitIdentifier(dependency.key)+` = ?)`, value).Scan(&present); err != nil {
+			personmerge.QuoteIdentifier(dependency.table)+` WHERE `+
+			personmerge.QuoteIdentifier(dependency.key)+` = ?)`, value).Scan(&present); err != nil {
 			return false, fmt.Errorf("inspect %s split dependency %s: %w",
 				row.TableName, dependency.column, err)
 		}
@@ -1411,7 +1411,7 @@ func (s *Store) personSplitSnapshotDependenciesPresentTx(
 	}
 	for _, reference := range spec.PersonReferences {
 		if reference.Kind == personmerge.Polymorphic &&
-			personSplitSnapshotRowText(row, reference.KindColumn) != reference.KindValue {
+			personmerge.RowText(row, reference.KindColumn) != reference.KindValue {
 			continue
 		}
 		historicalID := personSplitSnapshotRowInteger(row, reference.IDColumn)
@@ -1453,8 +1453,8 @@ func (s *Store) personSplitSnapshotColumnDependencyPresentTx(
 	}
 	var present bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+
-		personSplitIdentifier(dependency.table)+` WHERE `+
-		personSplitIdentifier(dependency.key)+` = ?)`, *column.Value.Integer).Scan(&present); err != nil {
+		personmerge.QuoteIdentifier(dependency.table)+` WHERE `+
+		personmerge.QuoteIdentifier(dependency.key)+` = ?)`, *column.Value.Integer).Scan(&present); err != nil {
 		return false, fmt.Errorf("inspect %s split column dependency %s: %w",
 			row.TableName, dependency.column, err)
 	}
@@ -1469,7 +1469,7 @@ func (s *Store) personSplitSnapshotRecordTargetPresentTx(
 ) (bool, error) {
 	if (row.TableName != personmerge.PersonAttributeValuesTableName &&
 		row.TableName != "organization_attribute_values") ||
-		personSplitSnapshotRowText(row, "value_record_type") != "person" {
+		personmerge.RowText(row, "value_record_type") != "person" {
 		return true, nil
 	}
 	targetID := personSplitSnapshotRowInteger(row, "value_record_id")
@@ -1685,12 +1685,12 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 	if !ok {
 		return fmt.Errorf("%w: unregistered split table %q", personmerge.ErrInvalid, row.TableName)
 	}
-	where, whereArgs, err := personSplitCurrentRowWhere(spec, journal)
+	where, whereArgs, err := personmerge.CurrentRowWhere(spec, journal.currentRowID, journal.currentKey)
 	if err != nil {
 		return err
 	}
 	currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
-		`SELECT * FROM `+personSplitIdentifier(row.TableName)+` WHERE `+where,
+		`SELECT * FROM `+personmerge.QuoteIdentifier(row.TableName)+` WHERE `+where,
 		whereArgs, absorbedSnapshotID)
 	if err != nil {
 		return err
@@ -1701,7 +1701,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 		return nil
 	}
 	if len(currentRows) != 1 {
-		return fmt.Errorf("%w: current %s row is missing", ErrPersonSplitParticipants, row.TableName)
+		return fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
 	}
 	recordTargetPresent, err := s.personSplitSnapshotRecordTargetPresentTx(
 		ctx, tx, row, sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID,
@@ -1768,14 +1768,14 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 			if (!isKey || journal.action == "repointed") && hasPost && hasCurrent &&
 				!reflect.DeepEqual(column.Value, postValue) &&
 				reflect.DeepEqual(currentValue, postValue) {
-				value = personSplitSnapshotValue(column.Value)
+				value = personmerge.SQLValue(column.Value)
 				restore = true
 			}
 		}
 		if !restore || (row.TableName == "carddav_resources" && column.Name == "local_hash") {
 			continue
 		}
-		assignments = append(assignments, personSplitIdentifier(column.Name)+" = ?")
+		assignments = append(assignments, personmerge.QuoteIdentifier(column.Name)+" = ?")
 		args = append(args, value)
 	}
 	if personSplitRevisionedTable(row.TableName) {
@@ -1786,7 +1786,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 		return nil
 	}
 	args = append(args, whereArgs...)
-	result, err := tx.ExecContext(ctx, `UPDATE `+personSplitIdentifier(row.TableName)+
+	result, err := tx.ExecContext(ctx, `UPDATE `+personmerge.QuoteIdentifier(row.TableName)+
 		` SET `+strings.Join(assignments, ", ")+` WHERE `+where, args...)
 	if err != nil {
 		return fmt.Errorf("restore split row %s: %w", row.TableName, err)
@@ -1794,7 +1794,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 	if changed, err := result.RowsAffected(); err != nil {
 		return fmt.Errorf("count restored split row %s: %w", row.TableName, err)
 	} else if changed != 1 {
-		return fmt.Errorf("%w: current %s row is missing", ErrPersonSplitParticipants, row.TableName)
+		return fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
 	}
 	return nil
 }
@@ -1827,7 +1827,7 @@ func rebasePersonMergePostRowReferences(
 	changed := false
 	for _, reference := range spec.PersonReferences {
 		if reference.Kind == personmerge.Polymorphic &&
-			personSplitSnapshotRowText(post, reference.KindColumn) != reference.KindValue {
+			personmerge.RowText(post, reference.KindColumn) != reference.KindValue {
 			continue
 		}
 		for index := range post.Columns {
@@ -1895,7 +1895,7 @@ func (s *Store) personSplitExistingColumnValueTx(
 			continue
 		}
 		if reference.Kind == personmerge.Polymorphic &&
-			personSplitSnapshotRowText(row, reference.KindColumn) != reference.KindValue {
+			personmerge.RowText(row, reference.KindColumn) != reference.KindValue {
 			continue
 		}
 		if column.Value.Integer == nil {
@@ -1942,7 +1942,7 @@ func (s *Store) insertPersonSplitSnapshotRowTx(
 		if personSplitRevisionedTable(row.TableName) && column.Name == "updated_at" {
 			continue
 		}
-		columns = append(columns, personSplitIdentifier(column.Name))
+		columns = append(columns, personmerge.QuoteIdentifier(column.Name))
 		dependencyPresent, err := s.personSplitSnapshotColumnDependencyPresentTx(
 			ctx, tx, row, column, sourceID, newPersonID,
 			survivorSnapshotID, absorbedSnapshotID,
@@ -1971,7 +1971,7 @@ func (s *Store) insertPersonSplitSnapshotRowTx(
 		}
 		args = append(args, value)
 	}
-	table := personSplitIdentifier(row.TableName)
+	table := personmerge.QuoteIdentifier(row.TableName)
 	insert := `INSERT INTO ` + table
 	if s.IsPostgreSQL() && row.TableName != "person_fact_pin_events" {
 		insert += ` (` + strings.Join(columns, ", ") + `) OVERRIDING SYSTEM VALUE`
@@ -2003,13 +2003,13 @@ func (s *Store) personSplitSnapshotColumnValueTx(
 	sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID int64,
 	sourceUID, newUID string,
 ) (any, error) {
-	value := personSplitSnapshotValue(column.Value)
+	value := personmerge.SQLValue(column.Value)
 	for _, reference := range spec.PersonReferences {
 		if reference.IDColumn != column.Name {
 			continue
 		}
 		if reference.Kind == personmerge.Polymorphic &&
-			personSplitSnapshotRowText(row, reference.KindColumn) != reference.KindValue {
+			personmerge.RowText(row, reference.KindColumn) != reference.KindValue {
 			continue
 		}
 		if column.Value.Integer == nil {
@@ -2038,15 +2038,6 @@ func (s *Store) personSplitSnapshotColumnValueTx(
 	return value, nil
 }
 
-func personSplitSnapshotRowText(row personmerge.Row, name string) string {
-	for _, column := range row.Columns {
-		if column.Name == name && column.Value.Text != nil {
-			return *column.Value.Text
-		}
-	}
-	return ""
-}
-
 func personSplitSnapshotRowInteger(row personmerge.Row, name string) int64 {
 	for _, column := range row.Columns {
 		if column.Name == name && column.Value.Integer != nil {
@@ -2054,32 +2045,6 @@ func personSplitSnapshotRowInteger(row personmerge.Row, name string) int64 {
 		}
 	}
 	return 0
-}
-
-func personSplitSnapshotValue(value personmerge.Value) any {
-	switch value.Kind {
-	case personmerge.Null:
-		return nil
-	case personmerge.Integer:
-		if value.Integer != nil {
-			return *value.Integer
-		}
-	case personmerge.Real:
-		if value.Real != nil {
-			return *value.Real
-		}
-	case personmerge.Boolean:
-		if value.Boolean != nil {
-			return *value.Boolean
-		}
-	case personmerge.Text:
-		if value.Text != nil {
-			return *value.Text
-		}
-	case personmerge.Bytes:
-		return value.Bytes
-	}
-	return nil
 }
 
 type priorPersonMergeJournalRow struct {
@@ -2118,21 +2083,19 @@ func (s *Store) rebasePriorPersonMergeRowsAfterSplitTx(
 	}
 	var rebasedCurrent *personmerge.Row
 	if exists {
-		where, args, err := personSplitCurrentRowWhere(spec, personSplitJournalRow{
-			currentRowID: newRowID, currentKey: newRowKey,
-		})
+		where, args, err := personmerge.CurrentRowWhere(spec, newRowID, newRowKey)
 		if err != nil {
 			return err
 		}
 		currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
-			`SELECT * FROM `+personSplitIdentifier(spec.TableName)+` WHERE `+where,
+			`SELECT * FROM `+personmerge.QuoteIdentifier(spec.TableName)+` WHERE `+where,
 			args, absorbedSnapshotID)
 		if err != nil {
 			return err
 		}
 		if len(currentRows) != 1 {
 			return fmt.Errorf("%w: rebased %s row is missing",
-				ErrPersonSplitParticipants, journal.tableName)
+				personmerge.ErrSplitParticipants, journal.tableName)
 		}
 		rebasedCurrent = &currentRows[0]
 	}
@@ -2248,12 +2211,12 @@ func (s *Store) personSplitPresenceRowReplacedTx(
 			personmerge.ErrSnapshotCorrupt, journal.tableName, err)
 	}
 	spec, _ := personmerge.Lookup(journal.tableName)
-	where, args, err := personSplitCurrentRowWhere(spec, journal)
+	where, args, err := personmerge.CurrentRowWhere(spec, journal.currentRowID, journal.currentKey)
 	if err != nil {
 		return false, err
 	}
 	current, err := personmerge.CaptureQuery(ctx, tx, spec,
-		`SELECT * FROM `+personSplitIdentifier(journal.tableName)+` WHERE `+where, args, 0)
+		`SELECT * FROM `+personmerge.QuoteIdentifier(journal.tableName)+` WHERE `+where, args, 0)
 	if err != nil {
 		return false, err
 	}
@@ -2262,7 +2225,7 @@ func (s *Store) personSplitPresenceRowReplacedTx(
 	}
 	if len(current) != 1 {
 		return false, fmt.Errorf("%w: current %s row is ambiguous",
-			ErrPersonSplitParticipants, journal.tableName)
+			personmerge.ErrSplitParticipants, journal.tableName)
 	}
 	currentColumns := personSplitSnapshotColumnsByName(current[0].Columns)
 	postColumns := personSplitSnapshotColumnsByName(post.Columns)
@@ -2333,12 +2296,12 @@ func (s *Store) personSplitRestoredRowLocatorTx(
 	if err != nil {
 		return sql.NullInt64{}, sql.NullString{}, false, err
 	}
-	where, args, err := personSplitRowKeyWhere(spec, encoded)
+	where, args, err := personmerge.RowKeyWhere(spec, encoded)
 	if err != nil {
 		return sql.NullInt64{}, sql.NullString{}, false, err
 	}
 	var present int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM `+personSplitIdentifier(spec.TableName)+
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM `+personmerge.QuoteIdentifier(spec.TableName)+
 		` WHERE `+where+` LIMIT 1`, args...).Scan(&present)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sql.NullInt64{}, sql.NullString{}, false, nil
@@ -2405,19 +2368,6 @@ func priorPersonMergeJournalMatchesSplitOriginal(
 	return postKey == current.originalKey, nil
 }
 
-func personSplitCurrentRowWhere(
-	spec personmerge.TableSpec, row personSplitJournalRow,
-) (string, []any, error) {
-	if row.currentRowID.Valid && len(spec.KeyNames()) == 1 {
-		return personSplitIdentifier(spec.KeyNames()[0]) + " = ?",
-			[]any{row.currentRowID.Int64}, nil
-	}
-	if !row.currentKey.Valid {
-		return "", nil, fmt.Errorf("%w: current split row key is missing", ErrPersonSplitParticipants)
-	}
-	return personSplitRowKeyWhere(spec, row.currentKey.String)
-}
-
 func (s *Store) preparePersonSplitDeduplicatedRowTx(
 	ctx context.Context,
 	tx *loggedTx,
@@ -2429,12 +2379,12 @@ func (s *Store) preparePersonSplitDeduplicatedRowTx(
 		return original, false,
 			fmt.Errorf("%w: unregistered split table %q", personmerge.ErrInvalid, journal.tableName)
 	}
-	where, args, err := personSplitCurrentRowWhere(spec, journal)
+	where, args, err := personmerge.CurrentRowWhere(spec, journal.currentRowID, journal.currentKey)
 	if err != nil {
 		return original, false, err
 	}
 	currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
-		`SELECT * FROM `+personSplitIdentifier(journal.tableName)+` WHERE `+where,
+		`SELECT * FROM `+personmerge.QuoteIdentifier(journal.tableName)+` WHERE `+where,
 		args, 0)
 	if err != nil {
 		return original, false, err
@@ -2444,7 +2394,7 @@ func (s *Store) preparePersonSplitDeduplicatedRowTx(
 	}
 	if len(currentRows) != 1 {
 		return original, false, fmt.Errorf("%w: current %s row is ambiguous",
-			ErrPersonSplitParticipants, journal.tableName)
+			personmerge.ErrSplitParticipants, journal.tableName)
 	}
 	var post personmerge.Row
 	if err := json.Unmarshal([]byte(journal.postMergeJSON.String), &post); err != nil {
@@ -2484,36 +2434,6 @@ func (s *Store) preparePersonSplitDeduplicatedRowTx(
 		}
 	}
 	return reconciled, true, nil
-}
-
-func personSplitRowKeyWhere(
-	spec personmerge.TableSpec, encoded string,
-) (string, []any, error) {
-	var key []personmerge.Column
-	if err := json.Unmarshal([]byte(encoded), &key); err != nil {
-		return "", nil, fmt.Errorf("%w: decode split row key: %w", personmerge.ErrSnapshotCorrupt, err)
-	}
-	wanted := spec.KeyNames()
-	if len(key) != len(wanted) {
-		return "", nil, fmt.Errorf("%w: split row key shape", personmerge.ErrSnapshotCorrupt)
-	}
-	predicates := make([]string, len(key))
-	args := make([]any, len(key))
-	for index, column := range key {
-		if column.Name != wanted[index] {
-			return "", nil, fmt.Errorf("%w: split row key column", personmerge.ErrSnapshotCorrupt)
-		}
-		predicates[index] = personSplitIdentifier(column.Name) + " = ?"
-		args[index] = personSplitSnapshotValue(column.Value)
-	}
-	return strings.Join(predicates, " AND "), args, nil
-}
-
-func personSplitIdentifier(value string) string {
-	// All callers use the closed merge-table registry or schema-derived column
-	// names. Quote them defensively anyway so malformed snapshot data can never
-	// turn validation into a process-wide panic.
-	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
 }
 
 func markPersonSplitJournalRowTx(
