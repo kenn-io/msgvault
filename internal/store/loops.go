@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -19,6 +20,7 @@ import (
 	"github.com/gotd/td/tg"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const (
@@ -161,8 +163,9 @@ func (s *Store) LoopConversationsContext(ctx context.Context, q LoopQuery) iter.
 			yield(LoopConversation{}, err)
 			return
 		}
-		for start := 0; start < len(heads); start += loopChunkConversations {
-			end := min(start+loopChunkConversations, len(heads))
+		chunkSize := cmp.Or(s.loopChunkConversationsOverride, loopChunkConversations)
+		for start := 0; start < len(heads); start += chunkSize {
+			end := min(start+chunkSize, len(heads))
 			chunk, err := s.loopChunk(ctx, heads[start:end], owners)
 			if err != nil {
 				yield(LoopConversation{}, err)
@@ -259,7 +262,7 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			FROM messages m JOIN sources src ON src.id = m.source_id
 			WHERE m.conversation_id IN (%s) AND `+strings.ReplaceAll(s.loopLiveMessageSQL("m", "src"), "%", "%%")+`
 		) w WHERE rn <= `+strconv.Itoa(limit),
-			func(rows *loggedRows) error {
+			func(rows *sqltrace.Rows) error {
 				var r windowRow
 				if err := rows.Scan(&r.messageID, &r.conversationID, &r.rank); err != nil {
 					return err
@@ -301,7 +304,7 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 	err = queryInChunksContext(ctx, s.db, directIDs, nil,
 		`SELECT cp.conversation_id, cp.participant_id, COALESCE(pp.person_id,0)
    FROM conversation_participants cp LEFT JOIN person_participants pp ON pp.participant_id = cp.participant_id
-   WHERE cp.conversation_id IN (%s)`, func(rows *loggedRows) error {
+   WHERE cp.conversation_id IN (%s)`, func(rows *sqltrace.Rows) error {
 			var conversationID, participantID, personID int64
 			if err := rows.Scan(&conversationID, &participantID, &personID); err != nil {
 				return err
@@ -466,7 +469,7 @@ func (s *Store) loopOwnerIdentities(ctx context.Context) (loopOwners, error) {
 	}
 	err = queryInChunksContext(ctx, s.db, slices.Collect(maps.Keys(owners.participants)), nil,
 		`SELECT person_id FROM person_participants WHERE participant_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
 				return err
@@ -615,7 +618,7 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 	var forwarded []int64
 	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
 		loopMessageDetailsSQL,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			var m LoopMessage
 			var metadata []byte
@@ -676,7 +679,7 @@ func (s *Store) loopParticipants(ctx context.Context, candidates []ActivityCandi
 	err := queryInChunksContext(ctx, s.db, ids, nil,
 		`SELECT id, COALESCE(display_name, ''), COALESCE(NULLIF(email_address, ''), phone_number, '')
 		FROM participants WHERE id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var p LoopParticipant
 			if err := rows.Scan(&p.ParticipantID, &p.DisplayName, &p.Address); err != nil {
 				return err

@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/msgvault/internal/store/packdb"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // PackIndexEntry mirrors one kit pack.Entry for a packed attachment blob.
@@ -82,7 +83,7 @@ func validatePackIndexEntry(entry PackIndexEntry, flags, crc int64) error {
 }
 
 func scanPackIndexEntries(
-	rows *loggedRows,
+	rows *sqltrace.Rows,
 	description string,
 	expectedPackID string,
 ) ([]PackIndexEntry, error) {

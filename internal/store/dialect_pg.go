@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kit/textcut"
 
 	"go.kenn.io/msgvault/internal/sqldialect"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 // PostgreSQLDialect implements Dialect for PostgreSQL.
@@ -749,8 +750,8 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE participant_identifiers ADD COLUMN IF NOT EXISTS scope_value TEXT`, "pi_scope_value"},
 		{postgresParticipantLinkIdentityMatchCandidateMigration, "participant_links.identity_match_candidate_id"},
 		{postgresIdentityMatchObservationConflictOriginMigration, identityMatchObservationConflictOriginMigrationDesc},
-		{postgresIdentityMatchCandidateSourcesMigration, identityMatchCandidateSourcesTableName},
-		{postgresIdentityMatchEvidenceSourcesMigration, identityMatchEvidenceSourcesTableName},
+		{postgresIdentityMatchCandidateSourcesMigration, personmerge.IdentityMatchCandidateSourcesTableName},
+		{postgresIdentityMatchEvidenceSourcesMigration, personmerge.IdentityMatchEvidenceSourcesTableName},
 		{postgresIdentityMatchPreConflictStateMigration, "identity_match_candidates.pre_conflict_state"},
 		{postgresIdentityMatchApplicationPendingMigration, "identity_match_candidates.application_pending"},
 		{`ALTER TABLE embedding_changes ADD COLUMN IF NOT EXISTS old_message_type TEXT`, "embedding_changes.old_message_type"},
@@ -2394,8 +2395,8 @@ var exclusiveLockTables = []string{
 	// Drain attachments before fencing those trigger writes.
 	"visual_publications", "visual_work_claims", "message_code_checks",
 	"matrix_encrypted_events", "matrix_megolm_claims", "matrix_pending_edits",
-	"participant_contact_observations", identityMatchCandidatesTableName, identityMatchCandidateSourcesTableName,
-	identityMatchEvidenceTableName, identityMatchEvidenceSourcesTableName,
+	"participant_contact_observations", personmerge.IdentityMatchCandidatesTableName, personmerge.IdentityMatchCandidateSourcesTableName,
+	personmerge.IdentityMatchEvidenceTableName, personmerge.IdentityMatchEvidenceSourcesTableName,
 	// persons and person_participants: MergeParticipants (reached from the
 	// Beeper import path) repoints bindings and bumps person revisions, so
 	// both belong to the sync/import write set this lock mirrors.

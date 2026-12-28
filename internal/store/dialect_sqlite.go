@@ -13,6 +13,8 @@ import (
 
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 // SQLiteTimestampLayout is the Go layout matching strftime('%Y-%m-%d %H:%M:%f').
@@ -1877,7 +1879,7 @@ func (d *SQLiteDialect) EnsureActivityProjectionTriggers(q querier) error {
 // text as a column name when it is quoted, so a name can itself be a second
 // statement, and go-sqlite3 executes every statement in a string it is handed.
 // A raw group_concat list therefore made any archive able to run arbitrary SQL
-// at open. quoteIdentifier is the same contract commonColumns applies to the
+// at open. dbschema.QuoteIdentifier is the same contract commonColumns applies to the
 // subset copy's column list: render every name quoted, doubling any quote
 // inside it. commonColumns itself is not reusable here — it takes
 // a *sql.Tx with a second schema ATTACHed and returns the intersection of the
@@ -1908,7 +1910,7 @@ func (d *SQLiteDialect) lastModifiedUpdateOfColumns(q querier) (string, error) {
 		return "", errors.New(
 			"cannot scope the last_modified trigger: messages has no columns")
 	}
-	return strings.Join(quoteIdentifiers(names), ", "), nil
+	return strings.Join(dbschema.QuoteIdentifiers(names), ", "), nil
 }
 
 // contentChangedAtDefaultStamps reports whether messages.content_changed_at
@@ -2031,8 +2033,8 @@ func (d *SQLiteDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE participant_identifiers ADD COLUMN scope_value TEXT`, "pi_scope_value"},
 		{sqliteParticipantLinkIdentityMatchCandidateMigration, "participant_links.identity_match_candidate_id"},
 		{sqliteIdentityMatchObservationConflictOriginMigration, identityMatchObservationConflictOriginMigrationDesc},
-		{sqliteIdentityMatchCandidateSourcesMigration, identityMatchCandidateSourcesTableName},
-		{sqliteIdentityMatchEvidenceSourcesMigration, identityMatchEvidenceSourcesTableName},
+		{sqliteIdentityMatchCandidateSourcesMigration, personmerge.IdentityMatchCandidateSourcesTableName},
+		{sqliteIdentityMatchEvidenceSourcesMigration, personmerge.IdentityMatchEvidenceSourcesTableName},
 		{sqliteIdentityMatchPreConflictStateMigration, "identity_match_candidates.pre_conflict_state"},
 		{sqliteIdentityMatchApplicationPendingMigration, "identity_match_candidates.application_pending"},
 		{`ALTER TABLE embedding_changes ADD COLUMN old_message_type TEXT`, "embedding_changes.old_message_type"},

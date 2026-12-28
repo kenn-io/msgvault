@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // DuplicateGroupKey identifies a group of messages sharing the same
@@ -325,7 +326,7 @@ func (s *Store) DuplicateConversationMessages(ctx context.Context, ids []int64, 
 	scope, scopeArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	query += scope + " AND m.conversation_id IN (%s)"
 	var out []DuplicateConversationMessage
-	err := queryInChunksContext(ctx, s.db, ids, append(args, scopeArgs...), query, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, append(args, scopeArgs...), query, func(rows *sqltrace.Rows) error {
 		var m DuplicateConversationMessage
 		if err := rows.Scan(&m.ID, &m.ConversationID, &m.SentAt); err != nil {
 			return err
@@ -529,7 +530,7 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 		ORDER BY m.id`
 
 	err := queryInChunksContext(ctx, s.db, storageForms, prefixArgs, queryTemplate,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var dm DuplicateMessageRow
 			var rfc822ID string
 			var sentAt, archivedAt sql.NullTime
@@ -1436,7 +1437,7 @@ func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQue
 	query = `SELECT m.delete_batch_id, r.raw_data, r.compression
 		FROM messages m JOIN message_raw r ON r.message_id = m.id
 		WHERE COALESCE(r.raw_format, 'mime') = 'mime' AND m.id IN (%s)`
-	err = queryInChunksContext(ctx, q, unmatched, nil, query, func(rows *loggedRows) error {
+	err = queryInChunksContext(ctx, q, unmatched, nil, query, func(rows *sqltrace.Rows) error {
 		var batch string
 		var raw []byte
 		var compression sql.NullString

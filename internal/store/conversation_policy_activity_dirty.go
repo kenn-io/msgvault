@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const (
@@ -326,7 +327,7 @@ func scanConversationPolicyKeysWith(
 	ctx context.Context, q accountIdentityQuerier, prefix string, ids []int64, deleteKeys bool,
 	fn func(id int64, value string) error,
 ) error {
-	scanRow := func(rows *loggedRows) error {
+	scanRow := func(rows *sqltrace.Rows) error {
 		var key, value string
 		if err := rows.Scan(&key, &value); err != nil {
 			return err

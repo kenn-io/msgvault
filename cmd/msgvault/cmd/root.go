@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 )
@@ -199,7 +199,7 @@ func newRootCommand() *cobra.Command {
 			if slowMs == 0 {
 				slowMs = inv.cfg.Log.SQLSlowMs
 			}
-			store.ConfigureSQLLogging(store.SQLLogOptions{
+			sqltrace.Configure(sqltrace.Options{
 				SlowMs:    slowMs,
 				FullTrace: sqlTrace,
 			})
@@ -413,10 +413,9 @@ func ExecuteContext(ctx context.Context) error {
 // A requested restart must finish starting its replacement after shutdown cancels ctx.
 func executeAndRestart(ctx context.Context, root *cobra.Command) error {
 	err := executeRootContext(ctx, root)
-	if restart, ok := errors.AsType[*restartError](err); ok {
+	if errors.Is(err, errRestart) {
 		args := append([]string(nil), os.Args...)
 		env := withStartupCacheBuildIntent(os.Environ(), daemonanalytics.IntentNone)
-		env = append(env, restartPortEnv+"="+strconv.Itoa(restart.port))
 		return reexecServe(context.WithoutCancel(ctx), args, env)
 	}
 	return err
@@ -530,8 +529,8 @@ func executeRootContext(ctx context.Context, root *cobra.Command) (result error)
 	if err != nil {
 		return fmt.Errorf("execute command: %w", err)
 	}
-	if restart := inv.restart.Load(); restart != nil {
-		return restart
+	if inv.restart.Load() {
+		return errRestart
 	}
 	return nil
 }

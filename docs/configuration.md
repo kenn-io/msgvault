@@ -1160,7 +1160,7 @@ setup, see [MCP Server](/docs/usage/chat/#streamablehttp-transport), or fetch
 
 | Key | Default | Description |
 |---|---|---|
-| `api_port` | `0` (auto-select) | Port the server listens on; `0` picks an open port at startup and clients discover it automatically. Set a fixed port for remote/NAS deployments. |
+| `api_port` | `0` (auto-select) | With `0`, msgvault reuses the last automatic port if available. Otherwise it picks and saves a new one. Clients discover the port automatically. Set a fixed port for remote/NAS deployments. |
 | `bind_addr` | `127.0.0.1` | Bind address, or `iface:NAME` to bind an address on a named interface |
 | `api_key` | — | API key for daemon/API authentication and bearer authentication on `msgvault mcp --http`; also authenticates native `/mcp` |
 | `api_key_file` | — | Owner-only file holding the API key |
@@ -3485,8 +3485,8 @@ rate_limit_qps = 5
 
 [server]
 # API server settings (used by `msgvault serve` and `msgvault daemon`)
-# api_port is optional; omit it (or set 0) to auto-select an open port that
-# clients discover automatically. Set a fixed port for remote/NAS deployments.
+# Omit api_port or set it to 0 to reuse the last automatic port when available.
+# Clients discover the port automatically. Set a fixed port for remote/NAS deployments.
 api_port = 0
 bind_addr = "127.0.0.1"
 api_key = "your-secret-key"

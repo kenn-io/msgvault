@@ -15,6 +15,18 @@ import (
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
 
+func claimServeOwnership(ctx context.Context, cfg *config.Config, port int, version string) (*serveOwnership, error) {
+	owner, err := acquireServeLocks(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := owner.publishRuntime(cfg, "127.0.0.1", port, version); err != nil {
+		_ = owner.Close()
+		return nil, err
+	}
+	return owner, nil
+}
+
 func TestDaemonOwnerLockHeldDoesNotCreateMissingDataDir(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "missing")
 
@@ -42,7 +54,7 @@ func TestServeOwnershipEnsureRuntimeRecordRepublishesMissingRecord(t *testing.T)
 	cfg := &config.Config{Data: config.DataConfig{DataDir: dataDir}}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
-	owner, err := claimServeOwnership(testCtx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, cfg, 8123, "v-test")
 	require.NoError(err, "claimServeOwnership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "close ownership") })
 
@@ -78,7 +90,7 @@ func TestRuntimeRecordHeartbeatRepublishesUntilCancelled(t *testing.T) {
 		require := require.New(t)
 		dataDir := t.TempDir()
 		cfg := &config.Config{Data: config.DataConfig{DataDir: dataDir}}
-		owner, err := claimServeOwnership(t.Context(), cfg, "127.0.0.1", 8123, "v-test")
+		owner, err := claimServeOwnership(t.Context(), cfg, 8123, "v-test")
 		require.NoError(err, "claimServeOwnership")
 		path, err := daemonRuntimeStore(dataDir).Path(owner.record.PID)
 		require.NoError(err, "runtime record path")
@@ -100,7 +112,7 @@ func TestRuntimeRecordHeartbeatDoesNotRepublishAfterOwnershipClose(t *testing.T)
 		require := require.New(t)
 		dataDir := t.TempDir()
 		cfg := &config.Config{Data: config.DataConfig{DataDir: dataDir}}
-		owner, err := claimServeOwnership(t.Context(), cfg, "127.0.0.1", 8123, "v-test")
+		owner, err := claimServeOwnership(t.Context(), cfg, 8123, "v-test")
 		require.NoError(err, "claimServeOwnership")
 		path, err := daemonRuntimeStore(dataDir).Path(owner.record.PID)
 		require.NoError(err, "runtime record path")
@@ -124,7 +136,7 @@ func TestRuntimeRecordHeartbeatSerializesStartupPhaseUpdates(t *testing.T) {
 	cfg := &config.Config{Data: config.DataConfig{DataDir: dataDir}}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
-	owner, err := claimServeOwnership(testCtx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, cfg, 8123, "v-test")
 	require.NoError(err, "claimServeOwnership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "close ownership") })
 
@@ -164,7 +176,7 @@ func TestClaimServeOwnershipLocksAndPublishesRuntime(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 
-	owner, err := claimServeOwnership(testCtx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, cfg, 8123, "v-test")
 	require.NoError(
 		err, "claimServeOwnership")
 
@@ -203,7 +215,7 @@ func TestServeOwnershipStartupPhaseUpdatesRuntimeRecord(t *testing.T) {
 	cfg := &config.Config{Data: config.DataConfig{DataDir: dataDir}}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
-	owner, err := claimServeOwnership(testCtx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, cfg, 8123, "v-test")
 	require.NoError(err, "claimServeOwnership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "close ownership") })
 
@@ -236,7 +248,7 @@ func TestServeOwnershipStartupCacheBuildOutcomeUpdatesRuntimeRecord(t *testing.T
 	cfg := &config.Config{Data: config.DataConfig{DataDir: dataDir}}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
-	owner, err := claimServeOwnership(testCtx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, cfg, 8123, "v-test")
 	require.NoError(err, "claimServeOwnership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "close ownership") })
 
@@ -269,7 +281,7 @@ func TestClaimServeOwnershipRejectsSecondOwner(t *testing.T) {
 	require.NoError(t, err, "pre-held lock")
 	t.Cleanup(func() { require.NoError(t, first.Close(), "close pre-held lock") })
 
-	owner, err := claimServeOwnership(testCtx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, cfg, 8123, "v-test")
 	assert.Nil(t, owner, "ownership")
 	require.ErrorAs(t, err, &writeOwnerLockHeldError{}, "error type")
 }
@@ -285,7 +297,7 @@ func TestClaimServeOwnershipSkipsSQLiteLockForPostgreSQL(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 
-	owner, err := claimServeOwnership(testCtx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, cfg, 8123, "v-test")
 	require.NoError(
 		err, "claimServeOwnership")
 
@@ -317,13 +329,13 @@ func TestClaimServeOwnershipRejectsSecondPostgreSQLDaemon(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 
-	owner, err := claimServeOwnership(testCtx, cfg, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, cfg, 8123, "v-test")
 	require.NoError(
 		err, "claimServeOwnership")
 
 	t.Cleanup(func() { require.NoError(owner.Close(), "close ownership") })
 
-	second, err := claimServeOwnership(testCtx, cfg, "127.0.0.1", 8124, "v-test")
+	second, err := claimServeOwnership(testCtx, cfg, 8124, "v-test")
 	assert.Nil(second, "second owner")
 	require.Error(err, "second PostgreSQL daemon should be rejected")
 	assert.Contains(err.Error(), "daemon", "error names daemon ownership")

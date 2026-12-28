@@ -51,7 +51,7 @@ function settingsDoc(overrides: Setting = {}) {
         label: 'Density', restart_required: false, options: ['compact', 'comfortable'] }),
       setting('web.default_search_mode', 'browser', 'string', 'full_text', {
         label: 'Default search mode', restart_required: false, options: ['full_text', 'semantic', 'hybrid'] }),
-      setting('server.api_port', 'server', 'integer', 0, { label: 'API port', read_only: true, validation: { off: { value: '0', label: 'The daemon picks a free port' } } }),
+      setting('server.api_port', 'server', 'integer', 0, { label: 'API port', read_only: true, validation: { off: { value: '0', label: 'The daemon reuses the last automatic port if available' } } }),
       setting('server.bind_addr', 'server', 'string', '127.0.0.1', { label: 'Bind address', read_only: true }),
       setting('server.api_key', 'server', 'secret', undefined, {
         label: 'API key', read_only: true, secret: { configured: true, source: 'environment', hint: 'abc…xyz' } }),
@@ -779,7 +779,7 @@ describe('SettingsWorkspace', () => {
     const config = screen.getByText('Set in config.toml').closest('details')!;
     expect(within(config).getByText('Bind address')).toBeDefined();
     expect(within(config).getByText('127.0.0.1')).toBeDefined();
-    expect(within(config).getByText('The daemon picks a free port')).toBeDefined();
+    expect(within(config).getByText('The daemon reuses the last automatic port if available')).toBeDefined();
     expect(within(advanced).getByLabelText('Builder threads')).toBeDefined();
   });
 

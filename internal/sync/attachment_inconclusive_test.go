@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
 
@@ -450,9 +451,9 @@ func TestDeferredAttachmentRepairDecoderVersions(t *testing.T) { //nolint:parall
 			var trace bytes.Buffer
 			previousLogger := slog.Default()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&trace, nil)))
-			store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+			sqltrace.Configure(sqltrace.Options{FullTrace: true})
 			t.Cleanup(func() {
-				store.ConfigureSQLLogging(store.SQLLogOptions{})
+				sqltrace.Configure(sqltrace.Options{})
 				slog.SetDefault(previousLogger)
 			})
 			summary, err := New(e.Mock, e.Store, opts).Incremental(ctx, source)
