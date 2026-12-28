@@ -11,12 +11,13 @@ import (
 )
 
 // encoding/xml reads one byte at a time from an io.ByteReader. Join
-// adjacent UTF-16 references before it replaces each half with U+FFFD.
+// adjacent UTF-16 references before it replaces each half with U+FFFD, and
+// replace control characters, which would make it refuse the rest of the file.
 type surrogateReader struct {
 	*bufio.Reader
 
 	pending  string
-	unpaired int
+	unpaired int // characters the backup already broke
 }
 
 func newSurrogateReader(r io.Reader) *surrogateReader {
@@ -30,6 +31,11 @@ func (r *surrogateReader) ReadByte() (byte, error) {
 		return b, nil
 	}
 	b, err := r.Reader.ReadByte()
+	if err == nil && !xmlAllows(rune(b)) {
+		r.unpaired++
+		r.pending = "\ufffd"[1:]
+		return "\ufffd"[0], nil
+	}
 	if err != nil || b != '&' {
 		return b, err //nolint:wrapcheck // the XML decoder compares io.EOF directly
 	}
@@ -41,10 +47,16 @@ func (r *surrogateReader) ReadByte() (byte, error) {
 }
 
 // joinPair looks at the reference after an "&". For a pair of UTF-16
-// references it consumes both and returns the character they encode.
+// references it consumes both and returns the character they encode. For a
+// character that XML does not allow it returns U+FFFD.
 func (r *surrogateReader) joinPair() string {
 	data, _ := r.Peek(len("#x10FFFF;&#x10FFFF;"))
 	first, n := reference(data)
+	if n > 0 && !xmlAllows(first) {
+		_, _ = r.Discard(n)
+		r.unpaired++
+		return "\ufffd"
+	}
 	if !utf16.IsSurrogate(first) {
 		return ""
 	}
@@ -58,6 +70,12 @@ func (r *surrogateReader) joinPair() string {
 	}
 	r.unpaired++
 	return ""
+}
+
+// xmlAllows reports whether an XML document can contain c. Surrogates count as
+// allowed, because joinPair handles them.
+func xmlAllows(c rune) bool {
+	return c >= 0x20 && c != 0xfffe && c != 0xffff || c == '\t' || c == '\n' || c == '\r'
 }
 
 // reference parses the numeric character reference that follows an "&" and
