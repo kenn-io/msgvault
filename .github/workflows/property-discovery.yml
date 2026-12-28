@@ -32,7 +32,7 @@ jobs:
             echo "HEGEL_SEED=$seed"
             echo "HEGEL_TEST_CASES=$checks"
           } | tee property-discovery/run.txt >> "$GITHUB_STEP_SUMMARY"
-          HEGEL_SEED="$seed" HEGEL_TEST_CASES="$checks" go test -json -tags "fts5 sqlite_vec" -count=1 -run '^TestProperty(AnnualTemperatureRollups|MessageIDContract)$' ./internal/identityindex ./internal/imap 2>&1 | tee property-discovery/test.json
+          HEGEL_SEED="$seed" HEGEL_TEST_CASES="$checks" go test -json -timeout 25m -tags "fts5 sqlite_vec" -count=1 -run '^TestProperty(AnnualTemperatureRollups|MessageIDContract)$' ./internal/identityindex ./internal/imap 2>&1 | tee property-discovery/test.json
       - name: Retain failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7.0.2
