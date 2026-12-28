@@ -122,7 +122,7 @@ func TestMarkMissingNotmuchSpecialMessageIDsCLI(t *testing.T) {
 	cmd := newMarkMissingCmd()
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
-	cmd.SetArgs([]string{listing, "--source-id", strconv.FormatInt(src.ID, 10), "--max-fraction=1", "--dry-run"})
+	cmd.SetArgs([]string{listing, "--source-id", strconv.FormatInt(src.ID, 10), "--max-fraction=1", "--dry-run", "--notmuch"})
 	require.NoError(t, cmd.ExecuteContext(ctx))
 
 	got := out.String()

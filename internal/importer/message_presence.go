@@ -36,11 +36,10 @@ var ErrTooManyMissing = errors.New("nothing changed")
 // mail store.
 type MessagePresenceListing struct {
 	IDs map[string]struct{}
-	// HasNotmuchIDs reports whether every line has notmuch's "id:" prefix. Only
-	// such a listing can name messages without a usable Message-ID header. An
-	// entry that looks like a notmuch hash proves nothing, because a sender can
-	// choose any Message-ID.
-	HasNotmuchIDs bool
+	// Notmuch reports that the owner says notmuch made the listing. Only such a
+	// listing names messages without a Message-ID header. Its lines cannot show
+	// that, because a sender can choose any Message-ID.
+	Notmuch bool
 }
 
 func (l MessagePresenceListing) contains(id string) bool {
@@ -58,28 +57,25 @@ type PresencePlan struct {
 }
 
 // ReadMessageIDs reads one Message-ID per line. Surrounding angle brackets
-// and a notmuch "id:" prefix are removed; blank lines are skipped.
-func ReadMessageIDs(r io.Reader) (MessagePresenceListing, error) {
-	listing := MessagePresenceListing{IDs: make(map[string]struct{})}
+// and a notmuch "id:" prefix are removed; blank lines are skipped. notmuch says
+// that the listing is from notmuch, which starts every line with "id:".
+func ReadMessageIDs(r io.Reader, notmuch bool) (MessagePresenceListing, error) {
+	listing := MessagePresenceListing{IDs: make(map[string]struct{}), Notmuch: notmuch}
 	scanner := bufio.NewScanner(textutil.WithoutUTF8BOM(r))
 	scanner.Buffer(make([]byte, 64*1024), 1<<20)
-	nonEmptyLines := 0
-	allIDPrefixed := true
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
-		nonEmptyLines++
 		trimmed, hadPrefix := strings.CutPrefix(line, "id:")
-		if !hadPrefix {
-			allIDPrefixed = false
+		if notmuch && !hadPrefix {
+			return listing, fmt.Errorf("not a notmuch listing: %q does not start with \"id:\"", line)
 		}
 		if id := presenceKey(trimmed); id != "" {
 			listing.IDs[id] = struct{}{}
 		}
 	}
-	listing.HasNotmuchIDs = nonEmptyLines > 0 && allIDPrefixed
 	return listing, scanner.Err()
 }
 
@@ -108,8 +104,10 @@ func matchesFastPath(m store.SourceMessagePresence, id string, listed MessagePre
 		listed.contains(notmuchCompressedID(id))
 }
 
-func needsRawPresenceCheck(storedID, key string) bool {
+func needsRawPresenceCheck(m store.SourceMessagePresence, key string) bool {
+	storedID := m.RFC822MessageID
 	return key == "" ||
+		m.NoSubject ||
 		len(key) > maxListedMessageIDBytes ||
 		len(storedID) > maxListedMessageIDBytes ||
 		strings.ContainsRune(storedID, '\uFFFD') ||
@@ -145,14 +143,14 @@ func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 	// Collect messages whose stored RFC822 Message-ID did not match on the
 	// fast path and may be named differently by notmuch (missing/malformed
 	// header, >189-byte ID, non-UTF-8 bytes stored as U+FFFD, RFC 2047 word,
-	// or header comments).
+	// or header comments), or not at all (no From, To, or Subject).
 	var pendingRawIDs []int64
 	for _, m := range messages {
 		id := presenceKey(m.RFC822MessageID)
 		if matchesFastPath(m, id, listed) {
 			continue
 		}
-		if needsRawPresenceCheck(m.RFC822MessageID, id) {
+		if needsRawPresenceCheck(m, id) {
 			pendingRawIDs = append(pendingRawIDs, m.ID)
 		}
 	}
@@ -172,7 +170,7 @@ func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 		id := presenceKey(m.RFC822MessageID)
 		inListing := matchesFastPath(m, id, listed)
 		unverifiable := false
-		if !inListing && needsRawPresenceCheck(m.RFC822MessageID, id) {
+		if !inListing && needsRawPresenceCheck(m, id) {
 			r, ok := rawIDs[m.ID]
 			switch {
 			case !ok:
@@ -181,9 +179,16 @@ func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 				unverifiable = true
 			case r.matches(listed):
 				inListing = true
-			case !listed.HasNotmuchIDs && (!r.hasHeader || id == ""):
+			case !r.isMail:
+				// notmuch leaves this file out of its listing.
+				unverifiable = true
+			case !listed.Notmuch && (!r.hasHeader || id == ""):
 				// A plain Message-ID listing cannot name messages without a
 				// usable Message-ID header.
+				unverifiable = true
+			case !r.hasHeader && src.SourceType != "maildir":
+				// notmuch hashes the file, which only a Maildir import stores
+				// unchanged.
 				unverifiable = true
 			}
 		}

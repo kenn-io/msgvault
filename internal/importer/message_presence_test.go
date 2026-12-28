@@ -46,7 +46,7 @@ func TestPlanMissingByMessageID(t *testing.T) {
 		return out
 	}
 	listing := func(lines ...string) MessagePresenceListing {
-		ids, err := ReadMessageIDs(strings.NewReader(strings.Join(lines, "\n")))
+		ids, err := ReadMessageIDs(strings.NewReader(strings.Join(lines, "\n")), false)
 		require.NoError(err)
 		return ids
 	}
@@ -169,7 +169,7 @@ func TestPlanMissingKeepsMailTheListingNamesDifferently(t *testing.T) {
 			require.NoError(t, err)
 			src, err := st.GetOrCreateSource("maildir", "alice@example.com")
 			require.NoError(t, err)
-			listed, err := ReadMessageIDs(strings.NewReader(tc.listed))
+			listed, err := ReadMessageIDs(strings.NewReader(tc.listed), strings.HasPrefix(tc.listed, "id:"))
 			require.NoError(t, err)
 
 			plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, listed, 1)
@@ -237,23 +237,23 @@ func TestPlanMissingNotmuchSpecialMessageIDsLifecycle(t *testing.T) {
 		require.NoError(rows.Err())
 		return out
 	}
-	readListing := func(lines ...string) MessagePresenceListing {
-		l, err := ReadMessageIDs(strings.NewReader(strings.Join(lines, "\n")))
+	readListing := func(notmuch bool, lines ...string) MessagePresenceListing {
+		l, err := ReadMessageIDs(strings.NewReader(strings.Join(lines, "\n")), notmuch)
 		require.NoError(err)
 		return l
 	}
 
 	// Complete notmuch listing: nothing is marked and nothing is unverifiable.
-	complete := readListing(noIDLine, blankIDLine, nonUTF8Line, longIDLine, commentedLine, normalLine)
+	complete := readListing(true, noIDLine, blankIDLine, nonUTF8Line, longIDLine, commentedLine, normalLine)
 	plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, complete, 1)
 	require.NoError(err)
 	assert.Equal(t, 6, plan.Live)
 	assert.Zero(t, plan.Unverifiable)
 	assert.Empty(t, plan.Missing)
 
-	// A sender can choose an ID that looks like a notmuch hash, so in a plain
-	// listing it says nothing about messages without a Message-ID.
-	planted := readListing("normal@example.com", strings.TrimPrefix(testNotmuchSHA1(nil), "id:"))
+	// A sender can choose an ID that looks like one from notmuch, so without the
+	// owner's word it says nothing about messages without a Message-ID.
+	planted := readListing(false, "id:normal@example.com", testNotmuchSHA1(nil))
 	plan, err = PlanMissingByMessageID(t.Context(), st, src.ID, planted, 1)
 	require.NoError(err)
 	assert.Equal(t, 3, plan.Unverifiable, "no-id, blank-id, and commented have no stored Message-ID")
@@ -261,7 +261,7 @@ func TestPlanMissingNotmuchSpecialMessageIDsLifecycle(t *testing.T) {
 
 	// Leaving all five special messages out of a notmuch listing marks every one
 	// of them, even though no notmuch-sha1- entries remain in the listing.
-	onlyNormal := readListing(normalLine)
+	onlyNormal := readListing(true, normalLine)
 	plan, err = PlanMissingByMessageID(t.Context(), st, src.ID, onlyNormal, 1)
 	require.NoError(err)
 	assert.Equal(t, 6, plan.Live)
@@ -302,13 +302,66 @@ func TestPlanMissingSkipsMessagesWithoutRawWhenRawIsNeeded(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_raw`)
 	require.NoError(err)
 
-	listed, err := ReadMessageIDs(strings.NewReader("id:normal@example.com\n"))
+	listed, err := ReadMessageIDs(strings.NewReader("id:normal@example.com\n"), true)
 	require.NoError(err)
 	plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, listed, 1)
 	require.NoError(err)
 	assert.Equal(t, 3, plan.Live)
 	assert.Equal(t, 2, plan.Unverifiable)
 	assert.Empty(t, plan.Missing)
+}
+
+// notmuch never lists these files, so a listing cannot show that they are gone.
+func TestPlanMissingKeepsMailThatNotmuchDoesNotList(t *testing.T) {
+	for name, raw := range map[string]string{
+		"no From, To, or Subject":           "Received: by example.com\r\n\r\nBody.\r\n",
+		"the same with a Message-ID":        "Message-ID: <kept@example.com>\r\n\r\nBody.\r\n",
+		"empty Subject, folded other field": "Subject:\r\nReceived:\r\n by example.com\r\n\r\nSubject: body\r\n",
+		"mbox form":                         "From alice\r\nFrom: alice@example.com\r\n\r\nBody.\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, tmp := openTestStore(t)
+			root := filepath.Join(tmp, "mail")
+			email.Maildir(t, root)
+			require.NoError(t, os.WriteFile(filepath.Join(root, "new", "kept"), []byte(raw), 0o600))
+			_, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "alice@example.com"})
+			require.NoError(t, err)
+			src, err := st.GetOrCreateSource("maildir", "alice@example.com")
+			require.NoError(t, err)
+			listed, err := ReadMessageIDs(strings.NewReader("id:other@example.com"), true)
+			require.NoError(t, err)
+
+			plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, listed, 1)
+
+			require.NoError(t, err)
+			assert.Equal(t, 1, plan.Unverifiable)
+			assert.Empty(t, plan.Missing)
+		})
+	}
+}
+
+// notmuch hashes the whole file, and an mbox file holds many messages.
+func TestPlanMissingKeepsMboxMailWithoutMessageID(t *testing.T) {
+	st, tmp := openTestStore(t)
+	path := filepath.Join(tmp, "mail.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From alice@example.com Thu Mar  5 12:00:00 2026\nFrom: alice@example.com\nTo: bob@example.com\nSubject: kept\n\nBody.\n"), 0o600))
+	_, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "alice@example.com"})
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("mbox", "alice@example.com")
+	require.NoError(t, err)
+	listed, err := ReadMessageIDs(strings.NewReader("id:other@example.com"), true)
+	require.NoError(t, err)
+
+	plan, err := PlanMissingByMessageID(t.Context(), st, src.ID, listed, 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, plan.Live)
+	assert.Equal(t, 1, plan.Unverifiable)
+}
+
+func TestReadMessageIDsRefusesOtherListingsAsNotmuch(t *testing.T) {
+	_, err := ReadMessageIDs(strings.NewReader("id:a@example.com\nb@example.com\n"), true)
+	require.ErrorContains(t, err, "not a notmuch listing")
 }
 
 func TestDeriveNotmuchIDsLeadingMboxFromLine(t *testing.T) {

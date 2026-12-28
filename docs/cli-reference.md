@@ -7764,7 +7764,7 @@ files are still there:
 ```bash
 notmuch new
 notmuch search --exclude=false --output=messages '*' > present.txt
-msgvault deletion mark-missing present.txt --source-id 1 --dry-run
+msgvault deletion mark-missing present.txt --source-id 1 --notmuch --dry-run
 ```
 
 `--dry-run` lists the ID, date, and subject of every message that would be
@@ -7772,14 +7772,19 @@ marked. A real run lists the first 20. To clear a wrong mark before you run
 `msgvault gc`, pass the ID to `msgvault deletion mark --undo --ids`, or run
 again with a complete listing.
 
-With a notmuch listing (every line prefixed with `id:`), messages with no Message-ID, a Message-ID longer than 189 bytes, a
-malformed Message-ID, or non-UTF-8 bytes in the Message-ID header are matched
-using the same IDs and `notmuch-sha1-` hashes that notmuch derives from the raw
-message, so kept mail is preserved and deleted mail is marked. With a plain
-Message-ID listing, long and non-UTF-8 Message-IDs are still matched, while
-messages without a usable Message-ID (or any message whose raw MIME is
-unavailable when needed to derive its listing ID) are skipped rather than
-marked. History kept only in the archive after a source merge is neither counted
+Long, malformed, and non-UTF-8 Message-IDs are matched under the name that
+notmuch gives them as well as under their own. These messages are skipped
+rather than marked:
+
+- Messages without a usable Message-ID. With `--notmuch`, those from a Maildir
+  are compared by the hash that notmuch lists them under. Use it only for a
+  listing from `notmuch search`: any other listing cannot name these messages,
+  so all of them would be marked.
+- Messages without a From, To, and Subject, because notmuch does not list them.
+- Messages whose raw copy is needed for the comparison but is not in the
+  archive.
+
+History kept only in the archive after a source merge is neither counted
 nor marked. The run refuses to mark more than `--max-fraction` of the source's
 live messages, so a truncated listing cannot mark everything; a refused run
 changes nothing.
@@ -7788,6 +7793,7 @@ changes nothing.
 |---|---|---|
 | `--source-id` | (required) | Source to compare (see `msgvault account list`) |
 | `--dry-run` | `false` | List every message that would be marked, without changing anything |
+| `--notmuch` | `false` | The listing is from `notmuch search`; also mark messages without a usable Message-ID |
 | `--max-fraction` | `0.02` | Refuse to mark more than this share of live messages (above `0`, at most `1` for no limit) |
 
 ## gc

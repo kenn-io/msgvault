@@ -21,6 +21,7 @@ type rawPresenceIDs struct {
 	decodedHeader string
 	rawHeader     string // as sent, which is how a plain listing has it
 	hasHeader     bool
+	isMail        bool // notmuch lists the file
 }
 
 func (r rawPresenceIDs) matches(listed MessagePresenceListing) bool {
@@ -53,9 +54,46 @@ func notmuchFileID(raw []byte) string {
 	return notmuchSHA1Prefix + hex.EncodeToString(sum[:])
 }
 
+// notmuchTakesForMail mirrors _notmuch_message_file_get_headers (lib/message-file.c),
+// which ignores a file whose From, To, and Subject are all missing or empty. A
+// file that starts like an mbox may be ignored too.
+func notmuchTakesForMail(raw []byte) bool {
+	if bytes.HasPrefix(raw, []byte("From ")) {
+		return false
+	}
+	counts := false
+	for line := range bytes.Lines(raw) {
+		line = bytes.TrimRight(line, "\r\n")
+		if len(line) == 0 {
+			break
+		}
+		value := line
+		if !isLWSP(line[0]) {
+			var name []byte
+			name, value, _ = bytes.Cut(line, []byte(":"))
+			switch strings.ToLower(string(bytes.TrimRight(name, " \t"))) {
+			case "from", "to", "subject":
+				counts = true
+			default:
+				counts = false
+			}
+		}
+		if counts && len(bytes.TrimSpace(value)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // deriveNotmuchIDs computes the Message-ID name(s) that notmuch (via GMime)
 // assigns to raw message bytes.
 func deriveNotmuchIDs(raw []byte) rawPresenceIDs {
+	ids := messageIDNames(raw)
+	ids.isMail = notmuchTakesForMail(raw)
+	return ids
+}
+
+func messageIDNames(raw []byte) rawPresenceIDs {
 	headerBytes, found := rawMessageIDHeader(raw)
 	if !found || len(headerBytes) == 0 {
 		return rawPresenceIDs{

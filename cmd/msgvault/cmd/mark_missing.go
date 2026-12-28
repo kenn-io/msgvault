@@ -20,7 +20,7 @@ const markMissingSampleSize = 20
 
 func newMarkMissingCmd() *cobra.Command {
 	var sourceID int64
-	var dryRun bool
+	var dryRun, notmuch bool
 	var maxFraction float64
 	cmd := &cobra.Command{
 		Use:   "mark-missing <message-ids-file>",
@@ -32,11 +32,11 @@ absent are marked deleted at the source: search stops showing them, and
 'msgvault gc' purges them later. A marked message whose Message-ID is listed
 again is unmarked.
 
-When given a notmuch listing (every line prefixed with "id:"), messages with no Message-ID, a Message-ID longer than
-189 bytes, a malformed Message-ID, or non-UTF-8 bytes in the Message-ID header
-are matched using the same IDs and hashes notmuch derives from the raw message,
-so kept mail is not marked and deleted mail is. With a plain Message-ID
-listing, messages without a usable Message-ID are skipped rather than marked.
+Messages without a usable Message-ID are skipped rather than marked. For a
+listing from 'notmuch search', pass --notmuch to mark them too: notmuch lists
+such a Maildir message under a hash, which this command works out as well.
+Messages without a From, To, and Subject are always skipped, because notmuch
+does not list them.
 
 The listing must cover every folder and file ever imported into the source.
 Import first, then make the listing, then run this command, so mail that
@@ -49,7 +49,7 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 'msgvault deletion mark --undo' or run again with a complete listing.`,
 		Example: `  notmuch new
   notmuch search --exclude=false --output=messages '*' > present.txt
-  msgvault deletion mark-missing present.txt --source-id 1 --dry-run`,
+  msgvault deletion mark-missing present.txt --source-id 1 --notmuch --dry-run`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !isDaemonCLISubprocess() {
@@ -66,7 +66,7 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 			if err != nil {
 				return err
 			}
-			listed, err := importer.ReadMessageIDs(f)
+			listed, err := importer.ReadMessageIDs(f, notmuch)
 			_ = f.Close()
 			if err != nil {
 				return fmt.Errorf("read %s: %w", args[0], err)
@@ -88,6 +88,7 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 	}
 	cmd.Flags().Int64Var(&sourceID, "source-id", 0, "source to compare (see account list)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "list every message that would be marked, without changing anything")
+	cmd.Flags().BoolVar(&notmuch, "notmuch", false, "the listing is from notmuch search; also mark messages without a usable Message-ID")
 	cmd.Flags().Float64Var(&maxFraction, "max-fraction", 0.02, "refuse to mark more than this share of live messages (above 0, at most 1)")
 	return cmd
 }

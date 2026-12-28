@@ -11,6 +11,7 @@ import (
 type SourceMessagePresence struct {
 	ID              int64
 	RFC822MessageID string
+	NoSubject       bool
 	DeletedAtSource bool
 }
 
@@ -20,7 +21,7 @@ type SourceMessagePresence struct {
 // never held it.
 func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) ([]SourceMessagePresence, error) {
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
-		SELECT id, COALESCE(rfc822_message_id, ''), deleted_from_source_at IS NOT NULL
+		SELECT id, COALESCE(rfc822_message_id, ''), COALESCE(subject, '') = '', deleted_from_source_at IS NOT NULL
 		FROM messages
 		WHERE source_id = ? AND deleted_at IS NULL
 		  AND NOT EXISTS (
@@ -35,7 +36,7 @@ func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) (
 	var out []SourceMessagePresence
 	for rows.Next() {
 		var p SourceMessagePresence
-		if err := rows.Scan(&p.ID, &p.RFC822MessageID, &p.DeletedAtSource); err != nil {
+		if err := rows.Scan(&p.ID, &p.RFC822MessageID, &p.NoSubject, &p.DeletedAtSource); err != nil {
 			return nil, fmt.Errorf("list source message presence: %w", err)
 		}
 		out = append(out, p)
