@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
@@ -1381,5 +1382,145 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 		assert.Equal(t, []string{"timed"}, listed(timed), zone)
 		assert.Empty(t, listed("2024-03-31"), zone)
 		assert.Empty(t, listed("2023-12-31"), zone)
+	}
+}
+
+func TestExploreNewMailBeforeCachePublish(t *testing.T) {
+	t.Parallel()
+	_, dir := newExploreDuckDBFixtureWithDir(t)
+	state, err := cachepub.ReadCacheSyncState(dir)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	source, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
+	require.NoError(t, err)
+	engine, err := analytics.Open(t.Context(), dir, path, st.DB())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{}, Engine: engine, Logger: testLogger(),
+		Store: &mockStore{messages: []APIMessage{{ID: 1, Subject: "Older"}, {ID: 4, Subject: "Older"}}, total: 2, stats: &StoreStats{}},
+	})
+	add := func(key, kind string, sent time.Time, conversation int64) int64 {
+		t.Helper()
+		id, err := st.UpsertMessage(&store.Message{
+			SourceID: source.ID, SourceMessageID: key, MessageType: kind, ConversationID: conversation,
+			SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()},
+		})
+		require.NoError(t, err)
+		return id
+	}
+	now := state.LastSyncAt
+	room, err := st.EnsureConversationWithType(source.ID, "thread", "email", "Thread")
+	require.NoError(t, err)
+	for i := 1; i <= 3; i++ {
+		add(fmt.Sprintf("m%d", i), "email", now.Add(-time.Hour), room)
+	}
+	require.Equal(t, int64(4), add("m4", "email", now, room))
+	page := func(body string) ExploreHTTPResponse {
+		t.Helper()
+		response := postExploreJSON(t, srv, "/api/v1/explore", body)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result ExploreHTTPResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		require.NotNil(t, result.TotalCount)
+		assert.Equal(t, state.Revision(), result.CacheRevision)
+		return result
+	}
+	check := func(result ExploreHTTPResponse, total int64, want ...int64) {
+		t.Helper()
+		assert.Equal(t, total, *result.TotalCount)
+		var ids []int64
+		for _, row := range result.Rows {
+			require.NotNil(t, row.AnchorMessageID)
+			ids = append(ids, *row.AnchorMessageID)
+		}
+		assert.Equal(t, want, ids)
+	}
+	first := page(`{"limit":2}`)
+	check(first, 3, 4, 2)
+	require.Len(t, first.Rows, 2)
+	assert.True(t, first.Rows[0].NotInCache)
+	assert.False(t, first.Rows[1].NotInCache)
+	assert.Equal(t, first.Rows, page(`{"limit":2}`).Rows)
+	next := page(fmt.Sprintf(`{"limit":2,"cursor":%q}`, first.NextCursor))
+	check(next, 3, 1, 3)
+	assert.Empty(t, next.NextCursor)
+
+	onlyNew := page(`{"limit":1}`)
+	check(onlyNew, 3, 4)
+	cursor := onlyNew.NextCursor
+	for _, id := range []int64{2, 1, 3} {
+		require.NotEmpty(t, cursor)
+		part := page(fmt.Sprintf(`{"limit":1,"cursor":%q}`, cursor))
+		check(part, 3, id)
+		cursor = part.NextCursor
+	}
+	assert.Empty(t, cursor)
+
+	add("undated", "email", time.Time{}, room)
+	add("chat", "whatsapp", now.Add(time.Hour), room)
+	check(page(`{}`), 3, 4, 2, 1, 3)
+	backdated := add("backdated", "email", now.Add(-24*time.Hour), room)
+	for _, tc := range []struct {
+		body  string
+		total int64
+		ids   []int64
+	}{
+		{`{"limit":2}`, 3, []int64{4, 2}},
+		{`{"sort":[{"field":"occurred_at","direction":"asc"}]}`, 3, []int64{3, 1, 2}},
+		{`{"filters":[{"dimension":"source","values":["1"]}]}`, 2, []int64{2, 1}},
+		{`{"query":"Older","search_mode":"full_text"}`, 1, []int64{1}},
+	} {
+		check(page(tc.body), tc.total, tc.ids...)
+	}
+
+	hidden := add("hidden", "email", now.Add(2*time.Hour), room)
+	_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", hidden)
+	require.NoError(t, err)
+	chat, err := st.GetOrCreateSource("slack", "policy-test")
+	require.NoError(t, err)
+	cold, err := st.EnsureConversationWithType(chat.ID, "cold", "email", "Excluded")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), chat.ID, "cold", conversationpolicy.Cold))
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: chat.ID, SourceMessageID: "excluded", MessageType: "email", ConversationID: cold,
+		SentAt: sql.NullTime{Time: now.Add(time.Hour), Valid: true},
+	})
+	require.NoError(t, err)
+	check(page(`{}`), 3, 4, 2, 1, 3, backdated)
+
+	// Resync with a newer date: the cached copy still wins by key.
+	filter := store.PurgeFilter{MessageIDs: []int64{2}}
+	plan, err := st.PlanPurgeContext(t.Context(), filter)
+	require.NoError(t, err)
+	_, err = st.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
+	require.NoError(t, err)
+	require.Greater(t, add("m2", "email", now.Add(time.Hour), room), state.LastMessageID)
+	check(page(`{}`), 3, 4, 2, 1, 3, backdated)
+
+	for i := range 101 {
+		add(fmt.Sprintf("batch-%d", i), "email", now.Add(time.Minute), room)
+	}
+	check(page(`{"limit":2}`), 3, 2, 1)
+	batch := page(`{"limit":500}`)
+	require.Len(t, batch.Rows, 106)
+	for _, row := range batch.Rows[:101] {
+		assert.True(t, row.NotInCache)
+	}
+	assert.Equal(t, int64(3), *batch.TotalCount)
+	assert.Empty(t, batch.NextCursor)
+
+	state.PublishedAt = state.PublishedAt.Add(time.Minute)
+	data, err := json.Marshal(state)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(dir), data, 0o600))
+	for _, body := range []string{
+		fmt.Sprintf(`{"limit":1,"cursor":%q}`, onlyNew.NextCursor),
+		fmt.Sprintf(`{"limit":2,"cursor":%q}`, first.NextCursor),
+	} {
+		conflict := postExploreJSON(t, srv, "/api/v1/explore", body)
+		assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+		assert.Contains(t, conflict.Body.String(), "archive_revision_changed")
 	}
 }

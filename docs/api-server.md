@@ -3698,8 +3698,16 @@ the job holding the gate, such as `activity-projection` or `attachment-pack`.
 
 ### Messages during cache rebuilds
 
-In auto mode on SQLite, `POST /api/v1/explore` serves live archive rows while
-the analytical cache rebuilds and after a failed build. Date, source, account,
+On SQLite with a usable cache, the first page of `POST /api/v1/explore` can
+include newly saved email when sorted newest first without filters or search.
+Rows marked `not_in_cache: true` can be opened but don't count toward
+`total_count` or bulk selections. Follow `next_cursor` to page through the
+cached results. If more dated emails have arrived than the page limit (500 in
+the browser), the entire batch waits for the next cache build. Email that
+sorts beyond the first page also waits.
+
+In auto mode on SQLite without a usable cache, `POST /api/v1/explore` serves
+live archive rows while the cache rebuilds and after a failed build. Date, source, account,
 identity, domain, mailing-list, kind, and full-text filters stay available, and
 responses include a warning about operations that need the cache along with
 recovery instructions after a failed build. An archive with no messages gets

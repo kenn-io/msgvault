@@ -176,6 +176,11 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request query.ExploreRe
 	fullConversations := `WITH full_conversations AS MATERIALIZED (
  SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
 ), `
+	if request.Search.CandidateMessageIDs != nil {
+		// Check only the candidate messages instead of materializing every conversation.
+		fullConversations = "WITH "
+		full = store.FullMessageWhere("m")
+	}
 	entryCore := parquetviews.BuildScalarAnalyticalEntriesCTEWithSource("entry_core", false, true, "s.identifier", "NOT ("+query.ArchiveOnlyDeletionTargetGuard+")", full)
 	// Projecting every message's provider state costs a pass over the whole
 	// archive, so count and paging use it only when a filter reads it, and the

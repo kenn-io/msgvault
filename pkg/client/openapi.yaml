@@ -5527,6 +5527,8 @@ components:
           type: integer
         message_type:
           type: string
+        not_in_cache:
+          type: boolean
         occurred_at:
           format: date-time
           type: string
