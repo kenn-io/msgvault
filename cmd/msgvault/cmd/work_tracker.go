@@ -38,7 +38,7 @@ func (t scheduledIdleWorkTracker) BeginWorkContext(ctx context.Context) (func(),
 }
 
 func (t scheduledIdleWorkTracker) BeginLabeledWorkContext(ctx context.Context, label string) (func(), bool) {
-	if label == filenameDiscoveryJobName {
+	if label == filenameDiscoveryJobName || label == emailTextRepairJobName {
 		if maintenance, ok := t.tracker.(interface {
 			BeginMaintenanceWorkContext(ctx context.Context) (func(), bool)
 		}); ok {

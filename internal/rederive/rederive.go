@@ -83,9 +83,13 @@ func Lookup(sourceType string) (Func, string, bool) {
 	return e.fn, e.version, ok
 }
 
+func emailEntry(sourceType, identifier string, retry bool) entry {
+	return entry{fn: emailPass(LedgerKey(sourceType, identifier, emailVersion), retry), version: emailVersion}
+}
+
 func passes(sourceType, identifier string, retry bool) []entry {
 	ics := entry{fn: icsText, version: "ics-text-v2"}
-	email := entry{fn: emailPass(LedgerKey(sourceType, identifier, emailVersion), retry), version: emailVersion}
+	email := emailEntry(sourceType, identifier, retry)
 	if fn, version, ok := Lookup(sourceType); ok {
 		return []entry{{fn: fn, version: version}, email, ics}
 	}
@@ -119,7 +123,7 @@ func LedgerKey(sourceType, identifier, version string) string {
 func Run(
 	ctx context.Context, s *store.Store, sourceType, identifier string, sourceID int64, progress func(string),
 ) (*Summary, error) {
-	sum, _, err := run(ctx, s, sourceType, identifier, sourceID, progress, false)
+	sum, _, err := run(ctx, s, sourceType, identifier, sourceID, progress, passes(sourceType, identifier, false), false)
 	return sum, err
 }
 
@@ -159,14 +163,14 @@ func runPass(ctx context.Context, s *store.Store, sourceType, identifier string,
 func RunIfStale(
 	ctx context.Context, s *store.Store, sourceType, identifier string, sourceID int64, progress func(string),
 ) (sum *Summary, ran bool, err error) {
-	return run(ctx, s, sourceType, identifier, sourceID, progress, true)
+	return run(ctx, s, sourceType, identifier, sourceID, progress, passes(sourceType, identifier, true), true)
 }
 
-func run(ctx context.Context, s *store.Store, sourceType, identifier string, sourceID int64, progress func(string), onlyStale bool) (sum *Summary, ran bool, err error) {
+func run(ctx context.Context, s *store.Store, sourceType, identifier string, sourceID int64, progress func(string), selected []entry, onlyStale bool) (sum *Summary, ran bool, err error) {
 	if err := s.RetryPendingEmailCalendarsContext(ctx, sourceID); err != nil {
 		return sum, ran, err
 	}
-	for _, pass := range passes(sourceType, identifier, onlyStale) {
+	for _, pass := range selected {
 		if onlyStale {
 			applied, err := s.IsMigrationAppliedContext(ctx, LedgerKey(sourceType, identifier, pass.version), 1)
 			if err != nil {

@@ -7631,9 +7631,12 @@ source also derives pending account attribution for email and calendar rows so
 `received:` and `account:` find them, and indexes pending `Message-ID`,
 `In-Reply-To`, `References`, and attached-original identifiers read by
 [`family show`](#family-show). Missing or unreadable payloads are marked incomplete and
-do not block later messages. Because source syncs and imports run this work
-first, use `repair-derived` for on-demand repairs, file imports you do not run
-again, or retrying an interrupted pass.
+do not block later messages.
+
+After an upgrade changes how msgvault extracts email text, the daemon rebuilds
+saved email in the background. You can sync new mail right away. Until each
+message is updated, reading and search use its previous text. The next sync
+or import retries failed saves. Run `repair-derived` to rebuild immediately.
 
 To restore missing nonempty MIME attachments for a single Gmail message from
 stored raw MIME without contacting Gmail, run:

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/jobctx"
 )
 
 const emailCheckpointRows = 128
@@ -106,5 +108,6 @@ func (w *emailWalk) checkpoint(ctx context.Context) error {
 		return err
 	}
 	w.cursor, w.savedID = key, w.afterID
+	jobctx.RecordProgress(ctx)
 	return nil
 }

@@ -48,7 +48,15 @@ func TestEmailRebuildsArchivedText(t *testing.T) {
 	require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{sender}, []string{"Repaired"}))
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = 'chat', sender_id = ? WHERE id = ?"), sender, id)
 	require.NoError(err)
-	Heal(t.Context(), slog.New(slog.DiscardHandler), st, src)
+	logger := slog.New(slog.DiscardHandler)
+	Heal(t.Context(), logger, st, src)
+	old, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(err)
+	assert.Equal("HeizkÃ¶rper", old)
+	pending, err := Pending(t.Context(), st, src.SourceType, src.Identifier)
+	require.NoError(err)
+	assert.True(pending)
+	require.True(HealEmailText(t.Context(), logger, st, src))
 	var body, html string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT body_text, body_html FROM message_bodies WHERE message_id = ?"), id).Scan(&body, &html))
 	assert.Equal("Heizkörper", body)
@@ -58,6 +66,32 @@ func TestEmailRebuildsArchivedText(t *testing.T) {
 		require.NoError(err)
 		require.Len(matches, 1, query)
 	}
+}
+
+func TestEmailEmptySourceSkipsNewMail(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "new@example.net")
+	require.NoError(t, err)
+	logger := slog.New(slog.DiscardHandler)
+	Heal(t.Context(), logger, st, src)
+	archiveEmail(t, st, src, "new", "fresh")
+	assert.False(t, HealEmailText(t.Context(), logger, st, src))
+}
+
+func TestEmailSyncRetriesFailedBackgroundSave(t *testing.T) {
+	st, src, id := archiveEmailSource(t, "imap", "HeizkÃ¶rper")
+	logger := slog.New(slog.DiscardHandler)
+	drop := failEmailCheckpointWrite(t, st, "messages", "UPDATE OF snippet", fmt.Sprintf("NEW.id = %d", id))
+	require.True(t, HealEmailText(t.Context(), logger, st, src))
+	drop()
+	require.False(t, HealEmailText(t.Context(), logger, st, src))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "HeizkÃ¶rper", body)
+	Heal(t.Context(), logger, st, src)
+	body, err = st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "Heizkörper", body)
 }
 
 func TestEmailRetriesFailedRowsAndResumesAfterCancellation(t *testing.T) {
@@ -181,7 +215,7 @@ func TestEmailCurrentTextKeepsCache(t *testing.T) {
 	archiveCurrentEmail(t, st, src, "current")
 	beforeRevision := derivedDataRevision(t, st)
 	var logs bytes.Buffer
-	Heal(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), st, src)
+	HealEmailText(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), st, src)
 	assert.Contains(t, logs.String(), "checked archived message text")
 	assert.Equal(t, beforeRevision, derivedDataRevision(t, st))
 }

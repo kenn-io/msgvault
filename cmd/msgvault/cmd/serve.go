@@ -685,6 +685,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err := registerFilenameDiscoveryJob(sched, s); err != nil {
 		return fmt.Errorf("schedule filename discovery: %w", err)
 	}
+	if err := registerEmailTextRepairJob(sched, s, state); err != nil {
+		return fmt.Errorf("schedule email text repair: %w", err)
+	}
 	if cfg.Server.AgentAccess {
 		if err := registerMessageCodeCheckJob(sched, s); err != nil {
 			return fmt.Errorf("schedule sign-in code checks: %w", err)
@@ -4866,16 +4869,17 @@ func scheduledSyncPreemptible(ctx context.Context, s *store.Store, identifier st
 		return false
 	}
 	for _, source := range sources {
-		if source.SourceType == sourceTypeIMAP {
-			return false
-		}
+		var pending bool
 		switch source.SourceType {
-		case sourceTypeGmail, sourceTypeMSMail, sourceTypeDiscord:
-			// These scheduled sync paths execute re-derivation passes.
+		case sourceTypeIMAP:
+			return false
+		case sourceTypeGmail, sourceTypeMSMail:
+			pending, err = rederive.EmailRetryPending(ctx, s, source)
+		case sourceTypeDiscord:
+			pending, err = rederive.Pending(ctx, s, source.SourceType, source.Identifier)
 		default:
 			continue
 		}
-		pending, err := rederive.Pending(context.Background(), s, source.SourceType, source.Identifier)
 		if err != nil {
 			logger.Warn("could not determine archive repair state; allowing current pass to finish", "source_id", source.ID, "error", err)
 			return false
