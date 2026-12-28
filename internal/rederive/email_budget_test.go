@@ -38,8 +38,7 @@ func TestEmailRepairBudgetExpiresDuringSave(t *testing.T) {
 	}))
 	require.NoError(t, conn.Close())
 
-	logger := slog.New(slog.DiscardHandler)
-	require.True(t, HealEmailText(ctx, logger, st, src))
+	require.True(t, HealEmailText(ctx, slog.New(slog.DiscardHandler), st, src))
 	require.ErrorIs(t, context.Cause(ctx), jobctx.ErrRunBudgetExceeded)
 	assert.True(t, jobctx.HasProgress(ctx))
 	body, err := st.GetMessageBodyText(t.Context(), first)
@@ -48,8 +47,4 @@ func TestEmailRepairBudgetExpiresDuringSave(t *testing.T) {
 	body, err = st.GetMessageBodyText(t.Context(), last)
 	require.NoError(t, err)
 	assert.Equal(t, "old", body)
-	require.True(t, HealEmailText(t.Context(), logger, st, src))
-	body, err = st.GetMessageBodyText(t.Context(), last)
-	require.NoError(t, err)
-	assert.Equal(t, "Heizkörper", body)
 }

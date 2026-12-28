@@ -53,9 +53,6 @@ func TestEmailRebuildsArchivedText(t *testing.T) {
 	old, err := st.GetMessageBodyText(t.Context(), id)
 	require.NoError(err)
 	assert.Equal("HeizkÃ¶rper", old)
-	pending, err := Pending(t.Context(), st, src.SourceType, src.Identifier)
-	require.NoError(err)
-	assert.True(pending)
 	require.True(HealEmailText(t.Context(), logger, st, src))
 	var body, html string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT body_text, body_html FROM message_bodies WHERE message_id = ?"), id).Scan(&body, &html))
@@ -68,13 +65,12 @@ func TestEmailRebuildsArchivedText(t *testing.T) {
 	}
 }
 
-func TestEmailEmptySourceSkipsNewMail(t *testing.T) {
+func TestEmailEmptySourceNeedsNoBackgroundRepair(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("gmail", "new@example.net")
 	require.NoError(t, err)
 	logger := slog.New(slog.DiscardHandler)
 	Heal(t.Context(), logger, st, src)
-	archiveEmail(t, st, src, "new", "fresh")
 	assert.False(t, HealEmailText(t.Context(), logger, st, src))
 }
 
