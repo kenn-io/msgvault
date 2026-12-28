@@ -6663,8 +6663,44 @@ Run `msgvault agent setup` to install skills and connect the MCP server for Clau
 `--agent claude,codex` to choose agents, `--check` to check readiness, `--json`
 for structured output, or `--print` to print manual MCP commands.
 
-Setup registers `msgvault mcp`, and the agent starts it with its own
-environment.
+Setup registers `msgvault mcp`. Only the Codex entry records the absolute path
+of `MSGVAULT_HOME` when you set it and lists remote variables to forward, as
+described below.
+
+After you move the folder, set `MSGVAULT_HOME` to its new path and run
+`msgvault agent setup` again. With the new path set, `msgvault agent setup --check`
+reports an entry with a different path as outdated.
+
+Running setup without `MSGVAULT_HOME` keeps the recorded folder. To move back to
+the default folder, run setup once with the variable set to it:
+
+```bash
+MSGVAULT_HOME=~/.msgvault msgvault agent setup
+```
+
+If any of `MSGVAULT_REMOTE_URL`, `MSGVAULT_REMOTE_ALLOW_INSECURE`,
+`MSGVAULT_REMOTE_API_KEY`, `MSGVAULT_REMOTE_API_KEY_FILE`, or
+`MSGVAULT_REMOTE_API_KEY_ENV` is set when you run setup, even to an empty
+string, setup saves all five names in the Codex entry. If none is set, it saves
+none of them. Setup also saves the name of the variable that holds your key:
+the one `MSGVAULT_REMOTE_API_KEY_ENV` names, and the one `api_key_env` names in
+the `[remote]` section of config.toml, whether or not any `MSGVAULT_REMOTE_*`
+variable is set. Setup saves names, never values. Codex passes each saved
+variable to msgvault when it's set in the environment where you start Codex.
+Run setup again if you start using these variables or a key variable's name
+changes.
+
+When you open Codex from a desktop icon, it doesn't inherit your shell
+variables. Configure the server and key in the
+[`[remote]` section of config.toml](configuration.md#remote) instead.
+Use `api_key` or `api_key_file` there. With `api_key_env`, Codex still needs
+the shell variable that holds the key.
+
+If any variable that setup would forward is set,
+`--print` explains why it can't print a Codex command: `codex mcp add` can't forward variables
+by name. Run `msgvault agent setup --agent codex` to install the entry.
+`--check` reports missing names in an existing entry as outdated. When the
+entry matches, it asks Codex to start the server and list its tools.
 
 ## skills
 
@@ -6797,7 +6833,7 @@ for being idle. Use `serve` for externally supervised, Docker, and NAS
 deployments, and `msgvault daemon` for local background management.
 
 `--bind ADDRESS` and `--port PORT` override environment variables, `config.toml`,
-and defaults, and port `0` picks an open port. `--bind iface:NAME` resolves a
+and defaults, and port `0` reuses the last automatic port if available. `--bind iface:NAME` resolves a
 named network interface at startup and fails before binding if no usable address
 is found. See [runtime configuration](configuration.md#environment-variables)
 for environment-only deployments and persisted API keys.

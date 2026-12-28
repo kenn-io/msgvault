@@ -126,6 +126,23 @@ func TestRunServeRejectedContenderKeepsRunningDaemonKey(t *testing.T) { //nolint
 	require.NoError(client.Close())
 }
 
+func TestRunServeBusyFixedPortDoesNotCreateServerKey(t *testing.T) {
+	require := require.New(t)
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Server.BindAddr = "0.0.0.0"
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(cfg.Server.BindAddr, "0"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(ln.Close()) })
+	cfg.Server.APIPort, err = listenerPort(ln)
+	require.NoError(err)
+
+	cmd := &cobra.Command{Use: "serve"}
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	require.ErrorContains(runServe(cmd, nil), "API server address unavailable")
+	_, err = os.Stat(cfg.ServerKeyFilePath())
+	require.ErrorIs(err, os.ErrNotExist)
+}
+
 func TestRunServeCredentialFailureReleasesStartupResources(t *testing.T) {
 	require := require.New(t)
 	cfg := config.NewDefaultConfig()
@@ -158,6 +175,7 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 	t.Setenv("MSGVAULT_HOME", home)
 	t.Setenv("MSGVAULT_BIND_ADDR", "0.0.0.0")
 	t.Setenv("MSGVAULT_API_PORT", "0")
+	var firstPort int
 	var firstKey string
 	for start := range 2 {
 		cfg, err := config.Load("", home)
@@ -186,8 +204,10 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 		key, err := providercredentials.ReadSecretFile(cfg.ServerKeyFilePath())
 		require.NoError(err)
 		if start == 0 {
+			firstPort = port
 			firstKey = key
 		} else {
+			assert.Equal(firstPort, port)
 			assert.Equal(firstKey, key)
 		}
 		_, err = os.Stat(filepath.Join(home, "config.toml"))
