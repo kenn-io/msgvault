@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
@@ -122,7 +123,7 @@ func TestImportJobCreationDoesNotWaitForWorkerStartup(t *testing.T) {
 	})
 	srv := NewServer(&config.Config{}, st, nil, testLogger())
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", strings.NewReader(`{"account":"archive@example.com"}`))
-	req.Header.Set("Content-Type", applicationJSONMediaType)
+	req.Header.Set("Content-Type", apiwire.JSONMediaType)
 	resp := httptest.NewRecorder()
 	responseDone := make(chan struct{})
 	go func() {
@@ -199,7 +200,7 @@ type importJobTestResponse struct {
 func submitImportJob(t *testing.T, srv *Server, body string) importJobTestResponse {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", applicationJSONMediaType)
+	req.Header.Set("Content-Type", apiwire.JSONMediaType)
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
 	require.Equal(t, http.StatusAccepted, resp.Code, resp.Body.String())
@@ -322,7 +323,7 @@ func TestImportJobRejectsAccountWithActiveSync(t *testing.T) {
 	t.Cleanup(st.finish)
 	srv := NewServer(&config.Config{}, st, nil, testLogger())
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", strings.NewReader(`{"account":"archive@example.com"}`))
-	req.Header.Set("Content-Type", applicationJSONMediaType)
+	req.Header.Set("Content-Type", apiwire.JSONMediaType)
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
 	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
@@ -336,7 +337,7 @@ func TestImportJobReturnsConflictWhenSourceReservationFails(t *testing.T) {
 	t.Cleanup(st.finish)
 	srv := NewServer(&config.Config{}, st, nil, testLogger())
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", strings.NewReader(`{"account":"archive@example.com"}`))
-	req.Header.Set("Content-Type", applicationJSONMediaType)
+	req.Header.Set("Content-Type", apiwire.JSONMediaType)
 	resp := httptest.NewRecorder()
 
 	srv.Router().ServeHTTP(resp, req)
@@ -357,7 +358,7 @@ func TestImportJobRejectsQueryForIMAPSource(t *testing.T) {
 		"/api/v1/imports",
 		strings.NewReader(`{"account":"archive@example.com","query":"from:alice@example.com"}`),
 	)
-	req.Header.Set("Content-Type", applicationJSONMediaType)
+	req.Header.Set("Content-Type", apiwire.JSONMediaType)
 	resp := httptest.NewRecorder()
 
 	srv.Router().ServeHTTP(resp, req)
@@ -425,7 +426,7 @@ func TestImportJobReturnsBusyInsteadOfBuildingASecondQueue(t *testing.T) { //nol
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", strings.NewReader(`{"account":"archive@example.com"}`))
-	req.Header.Set("Content-Type", applicationJSONMediaType)
+	req.Header.Set("Content-Type", apiwire.JSONMediaType)
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
 	assert.Equal(t, http.StatusServiceUnavailable, resp.Code, resp.Body.String())
@@ -442,7 +443,7 @@ func TestImportJobSelectsSourceID(t *testing.T) {
 		_ = srv.Shutdown(context.WithoutCancel(t.Context()))
 	})
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", strings.NewReader(`{"account":"archive@example.com","source_id":43}`))
-	req.Header.Set("Content-Type", applicationJSONMediaType)
+	req.Header.Set("Content-Type", apiwire.JSONMediaType)
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
 	require.Equal(t, http.StatusAccepted, resp.Code, resp.Body.String())
@@ -463,13 +464,13 @@ func TestImportJobRequestValidation(t *testing.T) {
 		want              int
 	}{
 		{`{}`, "", http.StatusUnsupportedMediaType},
-		{`{`, applicationJSONMediaType, http.StatusBadRequest},
-		{`{}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
-		{`{"account":"archive@example.com","after":"yesterday"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
-		{`{"account":"archive@example.com","before":"2024-02-30"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
-		{`{"account":"archive@example.com","after":"2024-01-01","before":"2024-01-01"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
-		{`{"account":"archive@example.com","after":"2024-02-01","before":"2024-01-01"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
-		{`{"account":"missing@example.com"}`, applicationJSONMediaType, http.StatusNotFound},
+		{`{`, apiwire.JSONMediaType, http.StatusBadRequest},
+		{`{}`, apiwire.JSONMediaType, http.StatusUnprocessableEntity},
+		{`{"account":"archive@example.com","after":"yesterday"}`, apiwire.JSONMediaType, http.StatusUnprocessableEntity},
+		{`{"account":"archive@example.com","before":"2024-02-30"}`, apiwire.JSONMediaType, http.StatusUnprocessableEntity},
+		{`{"account":"archive@example.com","after":"2024-01-01","before":"2024-01-01"}`, apiwire.JSONMediaType, http.StatusUnprocessableEntity},
+		{`{"account":"archive@example.com","after":"2024-02-01","before":"2024-01-01"}`, apiwire.JSONMediaType, http.StatusUnprocessableEntity},
+		{`{"account":"missing@example.com"}`, apiwire.JSONMediaType, http.StatusNotFound},
 	}
 	for i, tt := range tests {
 		t.Run(fmt.Sprintf("case-%d", i), func(t *testing.T) {
@@ -490,7 +491,7 @@ func TestImportJobsRequireAuthentication(t *testing.T) {
 	t.Cleanup(st.finish)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIKey: "key"}}, st, nil, testLogger())
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", strings.NewReader(`{"account":"archive@example.com"}`))
-	req.Header.Set("Content-Type", applicationJSONMediaType)
+	req.Header.Set("Content-Type", apiwire.JSONMediaType)
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
 	assert.Equal(t, http.StatusUnauthorized, resp.Code)

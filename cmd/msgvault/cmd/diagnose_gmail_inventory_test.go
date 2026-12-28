@@ -56,14 +56,14 @@ func inventoryProvider(t *testing.T, reply func(*http.Request) (string, error)) 
 	}
 }
 
-func inventoryPage(ids []string, next string) string {
+func inventoryPage(ids []string, next string) (string, error) {
 	messages := make([]map[string]string, 0, len(ids))
 	for _, id := range ids {
 		messages = append(messages, map[string]string{"id": id})
 	}
 	// Use the provider's wire spelling, not the client's Go response fields.
-	data, _ := json.Marshal(map[string]any{"messages": messages, "nextPageToken": next, "resultSizeEstimate": 3})
-	return string(data)
+	data, err := json.Marshal(map[string]any{"messages": messages, "nextPageToken": next, "resultSizeEstimate": 3})
+	return string(data), err
 }
 
 func inventoryProfile(history string) string {
@@ -109,7 +109,7 @@ func TestGmailInventorySets(t *testing.T) {
 					assert.Equal("500", req.URL.Query().Get("maxResults"))
 					assert.False(req.URL.Query().Has("q"))
 					assert.False(req.URL.Query().Has("labelIds"))
-					return inventoryPage(tc.remote, ""), nil
+					return inventoryPage(tc.remote, "")
 				default:
 					return "", fmt.Errorf("forbidden inventory request %s", req.URL.Path)
 				}
@@ -188,18 +188,18 @@ func TestGmailInventoryPagination(t *testing.T) {
 					return "{", nil
 				}
 				if tc.mode == "empty_id" && token == "second" {
-					return inventoryPage([]string{""}, ""), nil
+					return inventoryPage([]string{""}, "")
 				}
 				switch token {
 				case "":
-					return inventoryPage([]string{"b"}, "second"), nil
+					return inventoryPage([]string{"b"}, "second")
 				case "second":
-					return inventoryPage(nil, "third"), nil
+					return inventoryPage(nil, "third")
 				case "third":
 					if tc.mode == "cycle" {
-						return inventoryPage(nil, "second"), nil
+						return inventoryPage(nil, "second")
 					}
-					return inventoryPage([]string{"a", "b"}, ""), nil
+					return inventoryPage([]string{"a", "b"}, "")
 				default:
 					return "", errors.New("unexpected token")
 				}
@@ -257,7 +257,7 @@ func TestGmailInventoryCancellation(t *testing.T) {
 			return inventoryProfile("100"), nil
 		}
 		if req.URL.Query().Get("pageToken") == "" {
-			return inventoryPage([]string{"observed"}, "second"), nil
+			return inventoryPage([]string{"observed"}, "second")
 		}
 		// Cancellation is triggered by reaching the second request, independent of
 		// how long the runner took to get here.
@@ -296,7 +296,7 @@ func TestGmailInventoryScopeAndConcurrentAcquisition(t *testing.T) {
 			return inventoryProfile("100"), nil
 		}
 		inventoryMessage(t, st, source.ID, "arriving")
-		return inventoryPage([]string{"hidden", "spam", "trash", "arriving"}, ""), nil
+		return inventoryPage([]string{"hidden", "spam", "trash", "arriving"}, "")
 	})
 	result, err := collectGmailInventory(t.Context(), st, factory, inventoryOptions(source.ID))
 	require.NoError(err)
@@ -384,7 +384,7 @@ func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 		if partial {
 			next = "second"
 		}
-		return inventoryPage([]string{"c", "b"}, next), nil
+		return inventoryPage([]string{"c", "b"}, next)
 	})
 	dsn := inventoryFixtureDSN(t, st)
 	deps := gmailInventoryDeps{openStore: func(ctx context.Context) (*store.Store, func(), error) {
@@ -511,9 +511,9 @@ func TestGmailInventoryHumanOutputPreservesJSON(t *testing.T) {
 					return inventoryProfile("100"), nil
 				}
 				if tc.name == "partial" {
-					return inventoryPage([]string{"remote"}, "next"), nil
+					return inventoryPage([]string{"remote"}, "next")
 				}
-				return inventoryPage([]string{"remote"}, ""), nil
+				return inventoryPage([]string{"remote"}, "")
 			})
 			opts := inventoryOptions(source.ID)
 			opts.MaxPages = tc.maxPages
@@ -625,7 +625,7 @@ func TestGmailInventoryProfileFailures(t *testing.T) {
 			factory := inventoryProvider(t, func(req *http.Request) (string, error) {
 				if !strings.HasSuffix(req.URL.Path, "/profile") {
 					listings++
-					return inventoryPage([]string{"remote"}, ""), nil
+					return inventoryPage([]string{"remote"}, "")
 				}
 				profiles++
 				if tc.mode == "before_error" || tc.mode == "after_error" && profiles == 2 {

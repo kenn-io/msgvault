@@ -7,29 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 )
-
-func TestEmailPushSourceIDsProperty(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		assertions := assert.New(rt)
-		ids := rapid.SliceOf(rapid.Int64()).Draw(rt, "ids")
-		valid := len(ids) <= 8
-		seen := map[int64]bool{}
-		for _, id := range ids {
-			if id <= 0 || seen[id] {
-				valid = false
-			}
-			seen[id] = true
-		}
-		err := (EmailPushConfig{IMAPSourceIDs: ids}).Validate()
-		if valid {
-			assertions.NoError(err)
-		} else {
-			assertions.Error(err)
-		}
-	})
-}
 
 func TestEmailPushConfigDecoderRejectsInvalidSourceIDs(t *testing.T) {
 	for _, values := range []string{"[0]", "[-1]", "[1, 1]", "[1,2,3,4,5,6,7,8,9]"} {

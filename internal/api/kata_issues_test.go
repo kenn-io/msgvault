@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/kataissues"
@@ -167,17 +168,17 @@ func TestKataIssueHTTP(t *testing.T) {
 		assert.Equal(tc.status, failed.Code)
 		assert.Contains(failed.Body.String(), tc.code)
 		if tc.message != "" {
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(failed.Body.Bytes(), &body))
 			assert.Equal(tc.message, body.Message)
 		}
 		if errors.Is(tc.err, taskclient.ErrInvalidRef) {
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(failed.Body.Bytes(), &body))
 			assert.Equal("Kata issue ref is malformed", body.Message)
 		}
 		if tc.code == "invalid_evidence" {
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(failed.Body.Bytes(), &body))
 			if errors.Is(tc.err, kataevidence.ErrDocbankLimit) {
 				assert.Equal("a request can cite at most 4 Docbank transcript references", body.Message)

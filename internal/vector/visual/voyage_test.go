@@ -78,10 +78,10 @@ func echoVectors(t *testing.T) http.HandlerFunc {
 			items[index] = item{Embedding: vector, Index: index}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"model": voyage.DefaultModel, "data": items,
 			"usage": map[string]any{"total_tokens": 11},
-		})
+		}))
 	}
 }
 

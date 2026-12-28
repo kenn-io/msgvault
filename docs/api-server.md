@@ -242,7 +242,12 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **6.0.0**.
+it is separate from the binary release version. The current schema is **7.1.0**.
+
+Schema 7.1.0 answers `message_hidden` for the ID of a message that deduplication hid, so clients do not try that number as a provider ID.
+
+Schema 7.0.0 extends visual upload consent to photos in email bodies.
+Sending `{"consent":true}` on `POST /api/v1/multimodal/build` now covers them as well as attachments.
 
 Schema 6.0.0 returns decimal columns from `POST /api/v1/query` and
 `POST /api/v1/query/archive` as JSON numbers instead of objects with `Width`,
@@ -288,7 +293,7 @@ Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-api
 Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
 If the built-in models are missing, the daemon starts downloading them in the background and returns 503 `visual_models_downloading` with the download size in `message`. Indexing starts after the download.
 For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
-Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
+Send `{"consent":true}` only after the user confirms that attachments and photos in email bodies, and for Voyage part of the message text, may be sent to the provider.
 
 Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 
@@ -4375,6 +4380,33 @@ The server is built for local use by default:
 !!! warning
     Exposing the server on a network without authentication gives anyone on that network access to your entire email archive. Keep authentication enabled when binding to non-loopback addresses.
 
+### Use an API key on a shared computer
+
+Without an API key, the daemon cannot tell who sends a request from its own
+computer. It blocks web pages of other sites, but it treats other local
+requests as yours. Another user account can then read and change your archive,
+and can use the daemon to read files that only your account can open. The same
+can apply to requests that arrive through a proxy, an SSH tunnel, or a container
+that shares the computer's network.
+
+If any of these apply to you, set an API key. Create a key file that only you
+can read, next to `config.toml`:
+
+```bash
+(umask 077 && openssl rand -hex 32 > server-api-key)
+```
+
+Then add it to `config.toml` and restart the daemon:
+
+```toml
+[server]
+api_key_file = "server-api-key"
+```
+
+msgvault commands that use this `config.toml` find the key themselves. The Web
+UI asks for it when you sign in, and your own scripts must
+[send it](#authentication).
+
 ### Restricted agent reads
 
 Agent requests authenticate with `X-Msgvault-Agent-Token` instead of the owner
@@ -4489,7 +4521,7 @@ if not, setup downloads the local model when needed. Both save the
 message-search configuration. Setup then publishes the provider to the running
 daemon and builds the message index. Setup skips missing optional NVIDIA GPU
 packs. To add them, run `msgvault setup providers --local-embeddings` while no
-local embedding server is running; it shows the download size and asks first.
+local embedding server is running; it shows the download size and proceeds without asking.
 Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
 retries the current saved settings and key. A disabled custom provider stays

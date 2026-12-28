@@ -26,7 +26,7 @@ func TestRuntimeRemoteEnvironmentUsesSelectedFile(t *testing.T) { //nolint:paral
 	require.NoError(fileutil.SecureWriteFile(keyFile, []byte("remote-file-key\n"), 0o600))
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("remote-file-key", r.Header.Get("X-Api-Key"))
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": api.APISchemaVersion})
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": api.APISchemaVersion}))
 	}))
 	t.Cleanup(daemon.Close)
 	t.Setenv("MSGVAULT_REMOTE_URL", daemon.URL)

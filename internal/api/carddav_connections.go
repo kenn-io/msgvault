@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
@@ -299,7 +300,7 @@ func (c *CardDAVController) reconcileGoogleSchedules(ctx context.Context, entry 
 }
 
 func cardDAVConnectionParam() *huma.Param {
-	return &huma.Param{Name: "connection", In: queryParamLocation, Description: "Saved connection name; omit for all connections",
+	return &huma.Param{Name: "connection", In: apiwire.QueryParamLocation, Description: "Saved connection name; omit for all connections",
 		Schema: &huma.Schema{Type: huma.TypeString, Pattern: "^[a-z][a-z0-9_-]{0,63}$"}}
 }
 
@@ -423,7 +424,7 @@ func cardDAVQueryConnection(r *http.Request) (string, bool, error) {
 
 func (s *Server) handleCardDAVConnections(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
 	}
 	result, err := s.cardDAV.Connections(r.Context())
@@ -431,7 +432,7 @@ func (s *Server) handleCardDAVConnections(w http.ResponseWriter, r *http.Request
 		s.writeCardDAVAccountError(w, err, "CardDAV connection lookup failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.scheduledCardDAVConnections(result))
+	apiwire.WriteJSON(w, http.StatusOK, s.scheduledCardDAVConnections(result))
 }
 
 func (s *Server) scheduledCardDAVConnections(result CardDAVConnectionsResponse) CardDAVConnectionsResponse {

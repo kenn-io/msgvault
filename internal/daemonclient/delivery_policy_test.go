@@ -32,10 +32,10 @@ func TestDeliveryPolicyClientRoundTrip(t *testing.T) {
 			return
 		}
 		if r.URL.Path == read {
-			_ = json.NewEncoder(w).Encode(store.DeliveryPolicyState{
+			assert.NoError(t, json.NewEncoder(w).Encode(store.DeliveryPolicyState{
 				PersonUID: input.PersonUID, Endpoint: input.Endpoint, SourceID: input.SourceID, Domain: input.Domain,
 				Revision: 2, EffectivePolicy: store.DeliveryDraftOnly, InheritanceSource: "system_default", Reason: "draft_required",
-			})
+			}))
 			return
 		}
 		_, _ = w.Write([]byte(`{"after":{"revision":3}}`))

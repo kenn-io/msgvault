@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mime"
@@ -116,7 +117,7 @@ func TestListLoopsHeldDuringBackupFreezeWithoutWritingEvidence(t *testing.T) { /
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		response := list(method)
 		require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-		var errResp ErrorResponse
+		var errResp apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(response.Body.Bytes(), &errResp))
 		assert.Equal("operation_in_progress", errResp.Error)
 		assert.Contains(errResp.Message, "backup freeze")

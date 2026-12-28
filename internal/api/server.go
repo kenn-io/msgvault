@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
@@ -1530,7 +1531,7 @@ func (s *Server) loggerMiddleware(next http.Handler) http.Handler {
 				"method", r.Method,
 				"remote_addr", r.RemoteAddr,
 				"query_shape", queryShape,
-				pathKey, loggedPath(r),
+				apiwire.PathKey, loggedPath(r),
 				"status", ww.Status(),
 				"bytes", ww.BytesWritten(),
 				"duration", time.Since(start),
@@ -1568,7 +1569,7 @@ func (s *Server) watchInProgressRequest(r *http.Request, start time.Time) func()
 					"method", method,
 					"remote_addr", remoteAddr,
 					"query_shape", queryShape,
-					pathKey, path,
+					apiwire.PathKey, path,
 					"request_id", requestID,
 					"elapsed", time.Since(start),
 				)
@@ -1590,11 +1591,11 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 			if recovered := recover(); recovered != nil {
 				s.logger.Error("panic serving request",
 					"panic", recovered,
-					pathKey, loggedPath(r),
+					apiwire.PathKey, loggedPath(r),
 					"request_id", requestIDFromContext(r.Context()),
 				)
 				if !ww.WroteHeader() {
-					writeError(ww, http.StatusInternalServerError, "internal_error", "Internal server error")
+					apiwire.WriteError(ww, http.StatusInternalServerError, "internal_error", "Internal server error")
 				}
 			}
 		}()
@@ -1736,18 +1737,18 @@ func (s *Server) loopbackRateLimitExemptWithAuth(r *http.Request, auth requestAu
 
 func (s *Server) logUnauthorizedAPIRequest(r *http.Request) {
 	s.logger.Warn("unauthorized API request",
-		pathKey, loggedPath(r),
+		apiwire.PathKey, loggedPath(r),
 		"remote_addr", r.RemoteAddr,
 	)
 }
 
 func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
 	if s.restartFunc == nil || s.shutdownFunc == nil {
-		writeError(w, http.StatusServiceUnavailable, "restart_unavailable", "Restart is not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "restart_unavailable", "Restart is not available")
 		return
 	}
 	if err := s.restartFunc(r.Context()); err != nil {
-		writeError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -1757,18 +1758,18 @@ func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDaemonShutdown(w http.ResponseWriter, r *http.Request) {
 	callerAuthorized := s.requestAuthentication(r).Mode == AuthModeCaller
 	if s.shutdownFunc == nil || (!callerAuthorized && s.shutdownToken == "") {
-		writeError(w, http.StatusNotFound, "shutdown_unavailable", "Daemon shutdown is not available")
+		apiwire.WriteError(w, http.StatusNotFound, "shutdown_unavailable", "Daemon shutdown is not available")
 		return
 	}
 
 	got := r.Header.Get(DaemonShutdownTokenHeader)
 	if !callerAuthorized && subtle.ConstantTimeCompare([]byte(got), []byte(s.shutdownToken)) != 1 {
 		s.logger.Warn("unauthorized daemon shutdown request", "remote_addr", r.RemoteAddr)
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing daemon shutdown token")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing daemon shutdown token")
 		return
 	}
 
-	w.Header().Set("Content-Type", applicationJSONMediaType)
+	w.Header().Set("Content-Type", apiwire.JSONMediaType)
 	w.WriteHeader(http.StatusAccepted)
 	_, _ = w.Write([]byte(`{"status":"shutting_down"}`))
 	go s.shutdownFunc()
@@ -1780,7 +1781,7 @@ func (s *Server) RuntimeToken() string { return s.shutdownToken }
 
 func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 	if s.shutdownToken == "" {
-		writeError(w, http.StatusNotFound, "identity_unavailable", "Daemon identity proof is not available")
+		apiwire.WriteError(w, http.StatusNotFound, "identity_unavailable", "Daemon identity proof is not available")
 		return
 	}
 	proof, err := daemonauth.Proof(
@@ -1789,7 +1790,7 @@ func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 		os.Getpid(),
 	)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_challenge", "Invalid daemon identity challenge")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_challenge", "Invalid daemon identity challenge")
 		return
 	}
 	w.Header().Set(DaemonIdentityProofHeader, proof)
@@ -1802,7 +1803,7 @@ func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.refreshVectorStatus(r.Context())
 	alerts := s.syncAlertSnapshot()
-	writeJSON(w, http.StatusOK, HealthResponse{
+	apiwire.WriteJSON(w, http.StatusOK, HealthResponse{
 		Status:          healthStatus(alerts.Failing, alerts.Attention),
 		Vector:          s.vectorHealthPublic(),
 		Operation:       s.operationBusyHealth(),
@@ -1820,7 +1821,7 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 	alerts := s.syncAlertSnapshot()
 	auth := s.requestAuthentication(r)
 	if auth.Mode == AuthModeDelegated || auth.Mode == AuthModeRemoteClient || sourcescope.Restricted(r.Context()) {
-		writeJSON(w, http.StatusOK, HealthResponse{
+		apiwire.WriteJSON(w, http.StatusOK, HealthResponse{
 			Status:           healthStatus(alerts.Failing, alerts.Attention),
 			Vector:           s.vectorHealthPublic(),
 			Operation:        s.operationBusyHealth(),
@@ -1829,7 +1830,7 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, HealthResponse{
+	apiwire.WriteJSON(w, http.StatusOK, HealthResponse{
 		Status:           healthStatus(alerts.Failing, alerts.Attention),
 		Vector:           s.vectorHealth(),
 		Operation:        s.operationHealth(),
@@ -2022,5 +2023,5 @@ func (s *Server) operationGateHolder() (string, time.Time, bool) {
 // standard JSON ErrorResponse envelope so clients that parse the documented
 // error shape do not choke on Go's default text/plain 404.
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
+	apiwire.WriteError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
 }

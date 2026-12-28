@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -34,7 +35,7 @@ func (s *Server) verificationWithheld(w http.ResponseWriter, r *http.Request, id
 	}
 	withheld, err := s.classifyVerification(r.Context(), ids)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
 		return nil, false
 	}
 	return withheld, true
@@ -156,7 +157,7 @@ func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request,
 		return true
 	}
 	if err := s.maskCalendarOccurrencesContext(r.Context(), occurrences); err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
 		return false
 	}
 	return true
@@ -245,7 +246,7 @@ func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Reques
 	}
 	foreign, err := s.foreignContacts(r.Context(), ids...)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Contact details could not be checked against the granted sources"))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Contact details could not be checked against the granted sources"))
 		return false
 	}
 	for i := range rows {
@@ -257,7 +258,7 @@ func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) maskMessageSummaries(w http.ResponseWriter, r *http.Request, rows []MessageSummary, contexts []BodySearchContext) bool {
-	return s.maskMessageSummariesWithHandler(w, r, rows, contexts, s.writeIfContextError)
+	return s.maskMessageSummariesWithHandler(w, r, rows, contexts, apiwire.WriteIfContextError)
 }
 
 func (s *Server) maskMessageSummariesWithHandler(w http.ResponseWriter, r *http.Request, rows []MessageSummary, contexts []BodySearchContext, handleContextError func(http.ResponseWriter, error) bool) bool {
@@ -442,11 +443,11 @@ var nestedEncoding = regexp.MustCompile(`(?im)^content-transfer-encoding[ \t]*:`
 // The caller owns content. Sniffing preserves the original download bytes.
 // The withheld result lets callers mask download filenames with the same parent check.
 // A nil reader with no error means classification already wrote the response.
-func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, content io.Reader, candidates []query.AttachmentInfo) (io.Reader, bool, *apiHTTPError) {
+func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, content io.Reader, candidates []query.AttachmentInfo) (io.Reader, bool, *apiwire.HTTPError) {
 	if !s.withholdsVerification(r) {
 		return content, false, nil
 	}
-	denied := newAPIHTTPError(403, "verification_masked", "Attachment text requires verification.read")
+	denied := apiwire.NewHTTPError(403, "verification_masked", "Attachment text requires verification.read")
 	text := false
 	html := false
 	names := make([]string, len(candidates))
@@ -462,7 +463,7 @@ func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, co
 	reader := bufio.NewReaderSize(content, 512)
 	prefix, err := reader.Peek(512)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, false, newAPIHTTPError(500, "internal_error", "Failed to read attachment")
+		return nil, false, apiwire.NewHTTPError(500, "internal_error", "Failed to read attachment")
 	}
 	sniffed := http.DetectContentType(prefix)
 	withheld, ok := s.attachmentWithheld(w, r, candidates)
@@ -477,7 +478,7 @@ func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, co
 	}
 	data, err := io.ReadAll(io.LimitReader(reader, verification.MaxFieldBytes))
 	if err != nil {
-		return nil, false, newAPIHTTPError(500, "internal_error", "Failed to read attachment")
+		return nil, false, apiwire.NewHTTPError(500, "internal_error", "Failed to read attachment")
 	}
 	if withholdsAttachmentText(names, html || strings.HasPrefix(sniffed, "text/html"), data) {
 		return nil, false, denied

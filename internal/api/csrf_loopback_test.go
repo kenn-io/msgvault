@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 )
 
@@ -67,7 +68,7 @@ func TestLoopbackMutation_CrossOriginTextPlainForgeryRejected(t *testing.T) {
 	// The same-origin gate in requestSecurityMiddleware fires before the
 	// media-type gate, so the cross-origin forgery is rejected with 403.
 	assert.Equal(http.StatusForbidden, w.Code, "body: %s", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&errResp))
 	assert.Equal("cross_origin_loopback", errResp.Error)
 	requireNoIdentityLink(t, wrapped, a, b)
@@ -89,7 +90,7 @@ func TestLoopbackMutation_CrossOriginJSONRejected(t *testing.T) {
 		identityLinkBody(a, b), "https://evil.example", "application/json")
 
 	assert.Equal(http.StatusForbidden, w.Code, "body: %s", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&errResp))
 	assert.Equal("cross_origin_loopback", errResp.Error)
 	requireNoIdentityLink(t, wrapped, a, b)
@@ -153,7 +154,7 @@ func TestLoopbackMutation_TextPlainNoOriginRejected415(t *testing.T) {
 		identityLinkBody(a, b), "", "text/plain")
 
 	assert.Equal(http.StatusUnsupportedMediaType, w.Code, "body: %s", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&errResp))
 	assert.Equal("unsupported_media_type", errResp.Error)
 	requireNoIdentityLink(t, wrapped, a, b)
@@ -195,7 +196,7 @@ func TestLoopbackMutation_TrailingJSONRejected(t *testing.T) {
 		body, "", "application/json")
 
 	assert.Equal(http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&errResp))
 	assert.Equal("invalid_request", errResp.Error)
 	requireNoIdentityLink(t, wrapped, a, b)

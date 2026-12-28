@@ -156,6 +156,32 @@ func TestEnsureVisualGenerationRestartsRetiredPolicyWithoutConsent(t *testing.T)
 	assertions.False(restarted.Consented)
 }
 
+func TestVisualInlinePublicationLifecycle(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	generation := createVisualGeneration(t, f)
+	owner, id, _ := createVisualOwner(t, f, "inline-photo")
+	_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind(
+		`UPDATE attachments SET attachment_role='inline', role_source='mime_disposition' WHERE id=?`), id)
+	require.NoError(t, err)
+	fence, err := f.Store.AttachmentChangeHighWater(ctx)
+	require.NoError(t, err)
+	claim := claimVisualOwner(t, f, generation.ID, owner, "revision-1", fence)
+	token, err := f.Store.PrepareVisualPublication(ctx, store.PreparedVisualPublication{
+		Claim: claim, RepresentativeAttachmentID: id,
+		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceMIMEDisposition,
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.Store.CheckConversationPolicyVisualTokensTx(ctx, f.Store.DB(), []string{token}))
+	require.NoError(t, f.Store.CommitVisualPublication(ctx, claim, token))
+	current, err := f.Store.VisualPolicyTokensCurrent(ctx, nil, []store.VisualPolicyToken{{GenerationID: generation.ID, Token: token}})
+	require.NoError(t, err)
+	assert.True(t, current[token])
+	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE attachments SET width=320 WHERE id=?`), id)
+	require.NoError(t, err)
+	assertVisualPublicationState(t, f, generation.ID, owner, store.VisualPublicationStale)
+}
+
 func TestVisualSourceInvalidationIsSynchronous(t *testing.T) {
 	t.Run("attachment metadata change marks current publication stale", func(t *testing.T) {
 		f := storetest.New(t)
@@ -284,7 +310,7 @@ func TestVisualSourceInvalidationIsSynchronous(t *testing.T) {
 		assert := assert.New(t)
 		f := storetest.New(t)
 		generation, owner, attachmentID := publishVisualOwner(t, f, "visual-rollback")
-		before := attachmentChangeCount(t, f)
+		before := storetest.AttachmentChangeCount(t, f)
 
 		tx, err := f.Store.DB().BeginTx(t.Context(), nil)
 		require.NoError(err)
@@ -294,7 +320,7 @@ func TestVisualSourceInvalidationIsSynchronous(t *testing.T) {
 		require.NoError(tx.Rollback())
 
 		assertVisualPublicationState(t, f, generation.ID, owner, store.VisualPublicationCurrent)
-		assert.Equal(before, attachmentChangeCount(t, f))
+		assert.Equal(before, storetest.AttachmentChangeCount(t, f))
 	})
 }
 
@@ -775,6 +801,23 @@ func TestHardDeletedMessagesLedgerTheirVectorTokens(t *testing.T) {
 	require.NoError(err)
 	assert.Equal([]string{token}, obsolete,
 		"cascade deletion must ledger the token for the backend sweep")
+}
+
+func TestScopeEntrySeedsRepeatedInlinePhotoOnce(t *testing.T) {
+	f := storetest.New(t)
+	messageID := f.CreateMessage("repeated-inline-photo")
+	hash := strings.Repeat("d4", 32)
+	for _, part := range []string{"part:1", "part:2"} {
+		writeVisualAttachment(t, f, messageID, part, hash, hash[:2]+"/"+hash,
+			store.AttachmentRoleInline, store.AttachmentRoleSourceMIMEDisposition)
+	}
+	generation := createVisualGeneration(t, f)
+
+	require.NoError(t, updateVisualMessageType(t.Context(), f, messageID, "chat"))
+	owner := store.VisualOwner{MessageID: messageID, BlobHash: hash, MediaInputKey: "original"}
+	publication, err := f.Store.GetVisualPublication(t.Context(), generation.ID, owner)
+	require.NoError(t, err)
+	assert.Equal(t, store.VisualPublicationStale, publication.State)
 }
 
 func TestScopeEntrySeedSkipsNonCanonicalOwners(t *testing.T) {

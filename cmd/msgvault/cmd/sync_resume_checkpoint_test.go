@@ -96,7 +96,7 @@ func TestInterruptedSyncCopiedCommandResumesCheckpoint(t *testing.T) {
 		case "/gmail/v1/users/me/messages/one", "/gmail/v1/users/me/messages/two":
 			id := filepath.Base(r.URL.Path)
 			data := base64.RawURLEncoding.EncodeToString(testemail.NewMessage().Bytes())
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "threadId": id, "raw": data, "internalDate": "1700000000000", "historyId": "1000"})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": id, "threadId": id, "raw": data, "internalDate": "1700000000000", "historyId": "1000"}))
 		default:
 			http.Error(w, "unexpected provider request", http.StatusNotFound)
 		}

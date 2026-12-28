@@ -1222,7 +1222,7 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		// Hide settled synthetic markers and PST "#saving" entries, not genuine
 		// failures, even if repaired. A saved SyncTech message with a file left
 		// out isn't a failure either; Sources lists it as unresolved.
-		query += ` AND COALESCE(error_kind, '') <> '` + SynctechAttachmentsTooLarge + `' AND NOT (
+		query += ` AND COALESCE(error_kind, '') NOT IN ('` + SynctechAttachmentsTooLarge + `', '` + SynctechAttachmentsDamaged + `') AND NOT (
 			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
 			  AND COALESCE(error_message, '') = ?
 			  OR source_message_id LIKE '%#saving')
@@ -2333,6 +2333,23 @@ func (s *Store) TouchSourceLastSyncAt(ctx context.Context, sourceID int64) error
 // Pass an empty string to return all sources.
 func (s *Store) ListSources(sourceType string) ([]*Source, error) {
 	return s.ListSourcesContext(context.Background(), sourceType)
+}
+
+// HasSeveralAccounts reports whether more than one account of a source type
+// syncs. They share the settings of that type, so a chat filter meant for one
+// can match nothing in another.
+func (s *Store) HasSeveralAccounts(ctx context.Context, sourceType string) (bool, error) {
+	sources, err := s.ListSourcesContext(ctx, sourceType)
+	if err != nil {
+		return false, err
+	}
+	accounts := 0
+	for _, source := range sources {
+		if !source.HistoryOnly && source.MergedIntoSourceID == 0 {
+			accounts++
+		}
+	}
+	return accounts > 1, nil
 }
 
 // ListSourcesContext is the request-aware form of ListSources.

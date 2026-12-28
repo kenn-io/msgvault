@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -45,7 +46,7 @@ func TestChatDiscoveryHTTPReadsRealArchive(t *testing.T) {
 		w = httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=synthetic&"+parameter, nil))
 		assertions.Equal(http.StatusBadRequest, w.Code, parameter)
-		var response ErrorResponse
+		var response apiwire.ErrorResponse
 		requirements.NoError(json.Unmarshal(w.Body.Bytes(), &response))
 		assertions.Equal("invalid_query", response.Error, parameter)
 	}
@@ -198,7 +199,7 @@ func TestChatDiscoveryHTTPHeldDuringBackupFreezeThenRefreshes(t *testing.T) { //
 	frozenResp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(frozenResp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=SenderUnique", nil))
 	require.Equal(http.StatusServiceUnavailable, frozenResp.Code, frozenResp.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(frozenResp.Body.Bytes(), &errResp))
 	assert.Equal("operation_in_progress", errResp.Error)
 	assert.Contains(errResp.Message, "backup freeze")
@@ -253,7 +254,7 @@ func TestChatDiscoveryHTTPRejectsCleanSearchWhileDraining(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=SenderUnique", nil))
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errResp))
 	assert.Equal(t, "server_busy", errResp.Error)
 }

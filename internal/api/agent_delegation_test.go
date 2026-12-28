@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	msgexport "go.kenn.io/msgvault/internal/export"
@@ -584,7 +585,7 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 		}
 		assert.False(gate.HasRequestWaiters(),
 			"delegated non-draft-reply must not register as a gate waiter")
-		var resp ErrorResponse
+		var resp apiwire.ErrorResponse
 		require.NoError(json.NewDecoder(w.Body).Decode(&resp))
 		assert.Equal("command_not_allowed", resp.Error,
 			"delegated non-draft-reply must return command_not_allowed")

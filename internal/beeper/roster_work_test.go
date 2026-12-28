@@ -211,13 +211,18 @@ func TestImportVerifiesSmallRosterBeforeReplacement(t *testing.T) {
 }
 
 func TestRosterSignatureIgnoresOrder(t *testing.T) {
-	assert := assert.New(t)
+	assert, require := assert.New(t), require.New(t)
 	ch := &wire.Chat{ID: "room", AccountID: "account", Type: "group", Network: "signal", Participants: wire.ChatParticipants{Total: 2, Items: []wire.Participant{{ID: "a", IsAdmin: false}, {ID: "b", IsAdmin: true}}}}
-	signature := rosterSignature(ch, "account")
+	signature, err := rosterSignature(ch, "account")
+	require.NoError(err)
 	ch.Participants.Items[0], ch.Participants.Items[1] = ch.Participants.Items[1], ch.Participants.Items[0]
-	assert.Equal(signature, rosterSignature(ch, "account"))
+	reordered, err := rosterSignature(ch, "account")
+	require.NoError(err)
+	assert.Equal(signature, reordered)
 	ch.Network = "other"
-	assert.NotEqual(signature, rosterSignature(ch, "account"))
+	changed, err := rosterSignature(ch, "account")
+	require.NoError(err)
+	assert.NotEqual(signature, changed)
 }
 
 func TestRosterResumeUsesMergedParticipant(t *testing.T) {
@@ -237,7 +242,9 @@ func TestRosterResumeUsesMergedParticipant(t *testing.T) {
 	require.NoError(err)
 	other := &detail.Participants.Items[1].User
 	require.NoError(st.SetParticipantIdentifierContext(t.Context(), old, participantIdentifierType, imp.res.identifierForUser(other.ID)))
-	work := &rosterWork{Signature: rosterSignature(detail, "signal"), Phase: "members"}
+	signature, err := rosterSignature(detail, "signal")
+	require.NoError(err)
+	work := &rosterWork{Signature: signature, Phase: "members"}
 	imp = NewImporter(st, imp.client)
 	_, _, _, err = imp.ensureConversation(t.Context(), 0, sourceID, detail, ImportOptions{AccountID: "signal", rosterState: work}, &ImportSummary{}) //nolint:dogsled // Only the error matters here.
 	require.NoError(err)
@@ -443,7 +450,9 @@ func TestRosterReplaysOnceForReceiptsSavedBeforeRoomLinks(t *testing.T) {
 		require.True(ok)
 		owner, err := strconv.ParseInt(receipt.Name, 10, 64)
 		require.NoError(err)
-		inputs := strings.TrimSuffix(rosterMemberInputs(&items[i], detail, "signal", bridgePrefix, false), rosterInputsRevision)
+		inputs, err := rosterMemberInputs(&items[i], detail, "signal", bridgePrefix, false)
+		require.NoError(err)
+		inputs = strings.TrimSuffix(inputs, rosterInputsRevision)
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE source_import_items SET checksum = ?
 			WHERE source_id = ? AND provider = ? AND provider_id = ?`),
 			store.BeeperRosterReceiptChecksum(inputs, owner), sum.SourceID, provider, key)

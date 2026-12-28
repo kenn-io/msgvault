@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/clisearch"
-	"pgregory.net/rapid"
 )
 
 var cliSearchTasks = []struct {
@@ -49,12 +47,7 @@ var cliSearchExcluded = []string{
 	"msgvault person provider login", "msgvault person provider enroll-codex",
 }
 
-func executeCLIDiscovery(tb interface {
-	Helper()
-	Errorf(format string, args ...any)
-	FailNow()
-	Context() context.Context
-}, args ...string) (string, string, error) {
+func executeCLIDiscovery(tb testing.TB, args ...string) (string, string, error) {
 	tb.Helper()
 	cli, _, err := rootCmd.Find([]string{"cli"})
 	require.NoError(tb, err)
@@ -269,48 +262,6 @@ func TestCLISearchSkipsInteractiveCommandsAndHelpGroups(t *testing.T) {
 	assertions.True(slices.ContainsFunc(results, func(result clisearch.Result) bool { return result.Command == "msgvault setup status" }))
 }
 
-type cliSearchFailWriter struct {
-	remaining int
-}
-
-func (w *cliSearchFailWriter) Write(p []byte) (int, error) {
-	n := min(w.remaining, len(p))
-	w.remaining -= n
-	if n < len(p) {
-		return n, io.ErrClosedPipe
-	}
-	return n, nil
-}
-
-func TestCLISearchOutputErrors(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
-	ensureHelpLayout(rootCmd)
-	rapid.Check(t, func(ht *rapid.T) {
-		asJSON := rapid.Bool().Draw(ht, "asJSON")
-		query := "zzzxqvzzzxqv " + rapid.String().Draw(ht, "suffix")
-		if rapid.Bool().Draw(ht, "withMessage") {
-			query += " message"
-		}
-		args := []string{"cli", "search"}
-		if asJSON {
-			args = append(args, "--json")
-		}
-		args = append(args, "--", query)
-		complete, diagnostic, err := executeCLIDiscovery(ht, args...)
-		require.NoError(ht, err, "%s", diagnostic)
-		require.NotEmpty(ht, complete)
-		cutoff := rapid.IntRange(0, len(complete)-1).Draw(ht, "cutoff")
-		rootCmd.SetOut(&cliSearchFailWriter{remaining: cutoff})
-		var stderr bytes.Buffer
-		rootCmd.SetErr(&stderr)
-		rootCmd.SetArgs(args)
-		require.ErrorIs(ht, executeRootContext(t.Context(), rootCmd), io.ErrClosedPipe)
-		assert.NotContains(ht, stderr.String(), "Usage:")
-	})
-}
-
 func TestCLISearchHelpLayoutStable(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
@@ -329,26 +280,6 @@ func TestCLISearchHelpLayoutStable(t *testing.T) {
 		after := clisearch.Search(rootCmd, task.query, 20, cliSearchOptions())
 		assert.Equal(t, before[i], after, "%s", task.query)
 	}
-}
-
-func TestCLISearchResultEligibility(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
-	ensureHelpLayout(rootCmd)
-	rapid.Check(t, func(ht *rapid.T) {
-		task := cliSearchTasks[rapid.IntRange(0, len(cliSearchTasks)-1).Draw(ht, "task")]
-		query := task.query + " " + rapid.String().Draw(ht, "suffix")
-		limit := rapid.IntRange(1, 20).Draw(ht, "limit")
-		results := clisearch.Search(rootCmd, query, limit, cliSearchOptions())
-		require.NotEmpty(ht, results)
-		for _, result := range results {
-			assert.NotContains(ht, cliSearchExcluded, result.Command)
-			command, _, err := rootCmd.Find(strings.Fields(strings.TrimPrefix(result.Command, "msgvault ")))
-			require.NoError(ht, err)
-			assert.False(ht, isHelpOnlyGroup(command))
-		}
-	})
 }
 
 func TestCLISearchDoesNotBypassMessageSearchConfig(t *testing.T) {

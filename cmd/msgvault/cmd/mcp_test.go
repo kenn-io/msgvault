@@ -76,9 +76,9 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/health" {
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 				"status": "ok", "api_schema_version": api.APISchemaVersion,
-			})
+			}))
 			return
 		}
 		if r.URL.Path == "/api/v1/multimodal/status" {
@@ -313,18 +313,18 @@ func TestDaemonMCPVectorReadinessIsCheckedAtRequestTime(t *testing.T) {
 	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
 		requests <- r.URL.Path
 		if r.URL.Path == "/api/v1/media/search/status" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"configured": false})
+			assert.NoError(json.NewEncoder(w).Encode(map[string]any{"configured": false}))
 			return
 		}
 		if r.URL.Path == "/api/v1/health" {
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 				"status": "ok", "api_schema_version": api.APISchemaVersion,
 				"vector": map[string]any{
 					"status":         "initializing",
 					"text_enabled":   true,
 					"visual_enabled": false,
 				},
-			})
+			}))
 			return
 		}
 		http.Error(w, `{"error":"vector_initializing","message":"Vector search is initializing"}`, http.StatusServiceUnavailable)
@@ -369,7 +369,7 @@ func TestDaemonMCPServeOptionsOffersDaemonTools(t *testing.T) {
 					if tc.analytics != "" {
 						body["analytics_engine"] = tc.analytics
 					}
-					_ = json.NewEncoder(w).Encode(body)
+					assert.NoError(json.NewEncoder(w).Encode(body))
 				default:
 					http.NotFound(w, r)
 				}
@@ -448,14 +448,14 @@ func TestDaemonMCPServeOptionsUsesOneCapabilityProbe(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/health":
 			if healthRequests.Add(1) == 1 {
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 					"status": "ok", "api_schema_version": "2.28.0",
 					"vector": map[string]any{
 						"status":         "ready",
 						"text_enabled":   true,
 						"visual_enabled": true,
 					},
-				})
+				}))
 				return
 			}
 			http.Error(w, `{"error":"temporarily_unavailable"}`, http.StatusServiceUnavailable)
@@ -486,9 +486,9 @@ func TestDaemonMCPServeOptionsSavesDeletionManifestsThroughDaemon(t *testing.T) 
 	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"status": "ok", "api_schema_version": api.APISchemaVersion,
-			})
+			}))
 		case "/api/v1/cli/deletion-manifests":
 			manifestRequests.Add(1)
 			assert.Equal(t, http.MethodPost, r.Method, "method")

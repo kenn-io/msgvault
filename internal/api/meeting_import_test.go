@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/meetingimport"
 )
@@ -199,7 +200,7 @@ func TestMeetingImportRejectsInvalidRequests(t *testing.T) {
 			srv.Router().ServeHTTP(resp, req)
 
 			require.Equal(tt.wantCode, resp.Code, "body: %s", resp.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.NewDecoder(resp.Body).Decode(&body))
 			assert.Equal(tt.wantError, body.Error)
 			assert.NotContains(body.Message, "Review the launch plan")
@@ -223,7 +224,7 @@ func TestMeetingImportValidationNamesFieldWithoutEchoingValue(t *testing.T) {
 	srv.Router().ServeHTTP(resp, req)
 
 	require.Equal(http.StatusUnprocessableEntity, resp.Code, "body: %s", resp.Body.String())
-	var decoded ErrorResponse
+	var decoded apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&decoded))
 	assert.Equal("validation_failed", decoded.Error)
 	assert.Contains(decoded.Message, "meeting.attendees[0].phone")
@@ -244,7 +245,7 @@ func TestMeetingImportRejectsOversizedBody(t *testing.T) {
 	srv.Router().ServeHTTP(resp, req)
 
 	require.Equal(http.StatusRequestEntityTooLarge, resp.Code, "body: %s", resp.Body.String())
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&body))
 	assert.Equal("request_too_large", body.Error)
 	assert.Equal(0, store.calls)
@@ -261,7 +262,7 @@ func TestMeetingImportReturnsUnavailableWithoutCapability(t *testing.T) {
 	srv.Router().ServeHTTP(resp, meetingImportRequest(t.Context(), validMeetingImportBody))
 
 	require.Equal(http.StatusServiceUnavailable, resp.Code, "body: %s", resp.Body.String())
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&body))
 	assert.Equal("service_unavailable", body.Error)
 }
@@ -281,7 +282,7 @@ func TestMeetingImportSanitizesInternalErrors(t *testing.T) {
 	srv.Router().ServeHTTP(resp, meetingImportRequest(t.Context(), validMeetingImportBody))
 
 	require.Equal(http.StatusInternalServerError, resp.Code, "body: %s", resp.Body.String())
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&body))
 	assert.Equal("internal_error", body.Error)
 	assert.NotContains(body.Message, "secret transcript content")
@@ -453,7 +454,7 @@ func TestMeetingImportReturnsBusyWithinBoundAfterValidation(t *testing.T) { //no
 	srv.Router().ServeHTTP(resp, meetingImportRequest(t.Context(), validMeetingImportBody))
 
 	require.Equal(http.StatusServiceUnavailable, resp.Code, "body: %s", resp.Body.String())
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&body))
 	assert.Equal("operation_in_progress", body.Error)
 	assert.Contains(body.Message, "scheduled source sync")

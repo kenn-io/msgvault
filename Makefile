@@ -68,7 +68,7 @@ SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKG
 # fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
 # .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
 # supports exactly one, so update both together.
-FASTGCL_VERSION := v0.0.4
+FASTGCL_VERSION := v0.0.6
 GOVULNCHECK_VERSION ?= v1.7.0
 HUMA_CHECK_VERSION := v0.48.4
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
@@ -115,6 +115,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/activity \
 	./internal/agentguide/gen \
 	./internal/api \
+	./internal/api/apitest \
+	./internal/api/directory \
 	./internal/api/readgate \
 	./internal/api/taskbackend \
 	./internal/apiimport \
@@ -223,8 +225,12 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/carddavtest \
 	./internal/store/conversationtest \
+	./internal/store/directorytest \
 	./internal/store/icalendartest \
+	./internal/store/identitytest \
+	./internal/store/indextest \
 	./internal/store/messagetest \
 	./internal/store/sourcetest \
 	./internal/store/packcatalog \
@@ -244,6 +250,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
+	./internal/testutil/carddavfixture \
 	./internal/testutil/imaptest \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // Run implements the test-only external store protocol without private store
@@ -74,14 +75,9 @@ func Run(ctx context.Context) {
 				}
 			}
 		}
-		if values == nil {
-			values = []string{}
-		}
-		data, _ := json.Marshal(values)
-		_, _ = os.Stdout.Write(data)
+		_, _ = fmt.Fprint(os.Stdout, textutil.JSONStrings(values...))
 	case "argv":
-		data, _ := json.Marshal(args[2:])
-		_, _ = os.Stdout.Write(data)
+		_, _ = fmt.Fprint(os.Stdout, textutil.JSONStrings(args[2:]...))
 	case "echo":
 		_, _ = fmt.Fprint(os.Stdout, args[2])
 	case "stdin":

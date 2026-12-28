@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -42,22 +43,22 @@ func embeddingStatusSourceID(r *http.Request) (int64, bool) {
 func (s *Server) handleEmbeddingStatus(w http.ResponseWriter, r *http.Request) {
 	sourceID, ok := embeddingStatusSourceID(r)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid_source_id", "source_id must be supplied once as a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_source_id", "source_id must be supplied once as a positive integer")
 		return
 	}
 	status, etaWindow, err := s.loadEmbeddingStatus(r.Context(), sourceID)
 	if err != nil {
 		if errors.Is(err, vector.ErrEmbeddingStatusUnknownSource) || errors.Is(err, vector.ErrEmbeddingStatusSourceOutOfScope) {
-			writeError(w, http.StatusBadRequest, "invalid_source_id", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_source_id", err.Error())
 			return
 		}
-		writeError(w, http.StatusServiceUnavailable, "embeddings_status_unavailable", err.Error())
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "embeddings_status_unavailable", err.Error())
 		return
 	}
 	status.SampledAt, status.SourceID = time.Now().UTC(), sourceID
 	s.setEmbeddingSchedulerState(&status)
 	setEmbeddingDiagnosticsLiveness(&status, etaWindow)
-	writeJSON(w, http.StatusOK, status)
+	apiwire.WriteJSON(w, http.StatusOK, status)
 }
 
 // loadEmbeddingStatus returns only public refusal messages.

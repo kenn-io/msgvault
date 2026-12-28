@@ -3322,6 +3322,9 @@ run the import on that host with `--local`.
 The importer preserves PST folder structure as labels, imports email messages,
 and skips non-email items such as calendar entries, contacts, tasks, and notes.
 
+If the import reports errors, or items from this or an earlier run of the same
+PST are still missing, msgvault keeps the messages it imported and exits 1.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--source-type` | `pst` | Source type recorded in database |
@@ -6901,8 +6904,9 @@ to scope document search to a person. See
 [Docbank configuration](https://msgvault.io/docs/configuration/#search-document-text-through-docbank).
 
 Passing `--local-embeddings` switches text search to the shared local server
-even when Ollama is running. Setup prompts once before downloading missing model
-and runtime files, or accepts that download automatically with `--yes`.
+even when Ollama is running. Setup shows the size of missing model, runtime,
+and optional NVIDIA files and downloads them without asking. Without `--yes`,
+it leaves Voyage picture search alone. Run `msgvault setup providers` to set it up.
 `--dry-run` leaves downloads and configuration untouched. A matching Nomic
 message recipe keeps its index, while a different model requires
 `msgvault embeddings build --full-rebuild --yes`.
@@ -7776,7 +7780,7 @@ files are still there:
 ```bash
 notmuch new
 notmuch search --exclude=false --output=messages '*' > present.txt
-msgvault deletion mark-missing present.txt --source-id 1 --dry-run
+msgvault deletion mark-missing present.txt --source-id 1 --notmuch --dry-run
 ```
 
 `--dry-run` lists the ID, date, and subject of every message that would be
@@ -7784,17 +7788,28 @@ marked. A real run lists the first 20. To clear a wrong mark before you run
 `msgvault gc`, pass the ID to `msgvault deletion mark --undo --ids`, or run
 again with a complete listing.
 
-Messages without a Message-ID are never marked, and neither are messages whose
-Message-ID is longer than 189 bytes and not in the listing, because notmuch
-lists those under a hash. History kept only in the archive after a source merge
-is neither counted nor marked. The run refuses to mark more than
-`--max-fraction` of the source's live messages, so a truncated listing cannot
-mark everything; a refused run changes nothing.
+Long, malformed, and non-UTF-8 Message-IDs are matched under the name that
+notmuch gives them as well as under their own. These messages are skipped
+rather than marked:
+
+- Messages without a usable Message-ID. With `--notmuch`, those from a Maildir
+  are compared by the hash that notmuch lists them under. Use it only for a
+  listing from `notmuch search`: any other listing cannot name these messages,
+  so all of them would be marked.
+- Messages without a From, To, and Subject, because notmuch does not list them.
+- Messages whose raw copy is needed for the comparison but is not in the
+  archive.
+
+History kept only in the archive after a source merge is neither counted
+nor marked. The run refuses to mark more than `--max-fraction` of the source's
+live messages, so a truncated listing cannot mark everything; a refused run
+changes nothing.
 
 | Flag | Default | Description |
 |---|---|---|
 | `--source-id` | (required) | Source to compare (see `msgvault account list`) |
 | `--dry-run` | `false` | List every message that would be marked, without changing anything |
+| `--notmuch` | `false` | The listing is from `notmuch search`; also mark messages without a usable Message-ID |
 | `--max-fraction` | `0.02` | Refuse to mark more than this share of live messages (above `0`, at most `1` for no limit) |
 
 ## gc

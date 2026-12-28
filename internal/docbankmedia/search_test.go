@@ -174,7 +174,7 @@ func TestSearchSelectedEvidenceBoundary(t *testing.T) {
 					_, _ = w.Write([]byte(`{"results":`))
 					return
 				}
-				_ = json.NewEncoder(w).Encode(report)
+				assert.NoError(json.NewEncoder(w).Encode(report))
 			}))
 			t.Cleanup(remote.Close)
 			client, err := NewClient(remote.URL, nil)
@@ -233,7 +233,7 @@ func TestSearchSelectedModes(t *testing.T) {
 					assert.Equal(tc.mode, request.Mode)
 					assert.Equal("transcript-vectors", request.Profile)
 				}
-				_ = json.NewEncoder(w).Encode(report)
+				assert.NoError(json.NewEncoder(w).Encode(report))
 			}))
 			t.Cleanup(remote.Close)
 			client, err := NewClient(remote.URL, nil)
@@ -279,7 +279,7 @@ func TestSearchDocumentsContract(t *testing.T) {
 					return
 				}
 				assert.Equal([]string{"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}, request.Fence.ContentVersionIDs)
-				_ = json.NewEncoder(w).Encode(report)
+				assert.NoError(json.NewEncoder(w).Encode(report))
 			}))
 			defer remote.Close()
 			client, err := NewClient(remote.URL, nil)
@@ -330,7 +330,7 @@ func TestSearchDocumentsModesAndReports(t *testing.T) {
 				}
 				assert.Equal("existing-profile", request["profile"])
 				assert.NotContains(request, "binding_id")
-				_ = json.NewEncoder(w).Encode(report)
+				assert.NoError(json.NewEncoder(w).Encode(report))
 			}))
 			t.Cleanup(remote.Close)
 			client, err := NewClient(remote.URL, nil)
@@ -424,7 +424,7 @@ func TestSearchDocumentsFolderScopeContract(t *testing.T) {
 						}
 					}
 				}
-				_ = json.NewEncoder(w).Encode(report)
+				assert.NoError(json.NewEncoder(w).Encode(report))
 			}))
 			t.Cleanup(remote.Close)
 			client, err := NewClient(remote.URL, nil)

@@ -30,6 +30,8 @@ import (
 // fakeGraph applies contact writes the way Graph does: PATCH checks If-Match,
 // DELETE ignores it, and delta rejects $expand.
 type fakeGraph struct {
+	t *testing.T
+
 	// patchStatus, when set, answers every PATCH with that status.
 	patchStatus int
 	mu          sync.Mutex
@@ -99,8 +101,10 @@ type fakeChange struct {
 	removed   bool
 }
 
-func newFakeGraph() *fakeGraph {
+func newFakeGraph(t *testing.T) *fakeGraph {
+	t.Helper()
 	return &fakeGraph{
+		t:        t,
 		parents:  map[string]string{"root": "", "test": "root"},
 		names:    map[string]string{"root": "Contacts", "test": "test"},
 		contacts: map[string]*contact{},
@@ -189,7 +193,7 @@ func (f *fakeGraph) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply := func(code int, value any) {
 		w.WriteHeader(code)
 		if value != nil {
-			_ = json.MarshalWrite(w, value)
+			assert.NoError(f.t, json.MarshalWrite(w, value))
 		}
 	}
 	fail := func(code int, graphCode string) {
@@ -462,7 +466,7 @@ func (r *budgetRemote) Limits() (time.Duration, int64) { return operationTimeout
 // subscribed write target. The default Contacts folder gets no role.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	fake := newFakeGraph()
+	fake := newFakeGraph(t)
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	st := testutil.NewTestStore(t)
@@ -2000,7 +2004,7 @@ func TestDroppedLinesAreLoggedOncePerContact(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	fake := newFakeGraph()
+	fake := newFakeGraph(t)
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	remote := newRemote(server.URL+"/v1.0", func(context.Context) (string, error) { return "token", nil }, testQPS)

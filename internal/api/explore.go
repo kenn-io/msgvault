@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/personscope"
@@ -286,20 +287,20 @@ func registerExploreRoutes(api huma.API) {
 func registerExploreRoute[Req any, Resp any](api huma.API, operationID, path, summary string, handler http.HandlerFunc) {
 	op := rawAPIV1Operation(operationID, http.MethodPost, path, summary)
 	op.Tags = []string{"Exploration"}
-	op.RequestBody = jsonRequestBodyFor[Req](api)
-	op.Responses = jsonResponsesFor[Resp](api)
-	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
-	op.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, op, handler)
+	op.RequestBody = apiwire.JSONRequestBodyFor[Req](api)
+	op.Responses = apiwire.JSONResponsesFor[Resp](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
+	op.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
+	apiwire.RegisterRawRoute(api, op, handler)
 }
 
 func exploreUnavailableResponseFor(api huma.API) *huma.Response {
 	return &huma.Response{
 		Description: http.StatusText(http.StatusServiceUnavailable),
 		Content: map[string]*huma.MediaType{
-			applicationJSONMediaType: {Schema: &huma.Schema{AnyOf: []*huma.Schema{
-				schemaFor[ExploreCacheUnavailableResponse](api),
-				schemaFor[ErrorResponse](api),
+			apiwire.JSONMediaType: {Schema: &huma.Schema{AnyOf: []*huma.Schema{
+				apiwire.SchemaFor[ExploreCacheUnavailableResponse](api),
+				apiwire.SchemaFor[apiwire.ErrorResponse](api),
 			}}},
 		},
 	}
@@ -365,7 +366,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if prepared.request.Cursor != "" && (prepared.request.SearchMode == exploreSearchModeSemantic || prepared.request.SearchMode == exploreSearchModeHybrid) {
 		cursor, err := s.decodeExploreCursor(prepared.request.Cursor)
 		if err != nil || cursor.Snapshot == "" {
-			writeError(w, http.StatusBadRequest, "invalid_cursor", "semantic cursor is missing its candidate snapshot")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_cursor", "semantic cursor is missing its candidate snapshot")
 			return
 		}
 		prepared.request.CandidateSnapshotID = cursor.Snapshot
@@ -379,7 +380,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if prepared.request.Cursor != "" {
 		cursor, _ := s.decodeExploreCursor(prepared.request.Cursor)
 		if cursor.SearchRevision != exploreResolvedSearchRevision(searchSpec) {
-			writeError(w, http.StatusConflict, "search_revision_changed", "The resolved search index revision changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "search_revision_changed", "The resolved search index revision changed; restart pagination")
 			return
 		}
 	}
@@ -389,7 +390,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		prepared.query.SentOnly = true
 		prepared.query.PersonInteractionsOnly = scope.Dimension == exploreFilterParticipant
 		if err := applyIdentityScope(&prepared.query.Context, *scope); err != nil {
-			writeError(w, http.StatusConflict, "identity_scope_conflict", err.Error())
+			apiwire.WriteError(w, http.StatusConflict, "identity_scope_conflict", err.Error())
 			return
 		}
 	}
@@ -426,7 +427,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if prepared.offset > 0 {
 		cursor, err := s.decodeExploreCursor(prepared.request.Cursor)
 		if err != nil || cursor.Revision != result.CacheRevision {
-			writeError(w, http.StatusConflict, "archive_revision_changed", "Results changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "archive_revision_changed", "Results changed; restart pagination")
 			return
 		}
 	}
@@ -450,10 +451,10 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	err = s.hydrateExploreIdentityMatches(r.Context(), result.Rows)
 	addExploreTiming(w, "identities", time.Since(identitiesStarted))
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
-		writeError(w, http.StatusServiceUnavailable, "identity_matches_unavailable", "Message identity matches could not be resolved")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "identity_matches_unavailable", "Message identity matches could not be resolved")
 		return
 	}
 	// An empty archive has nothing the analytical cache would add, so a
@@ -511,7 +512,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 			SearchRevision: exploreResolvedSearchRevision(searchSpec), Snapshot: snapshotID,
 		})
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) hydrateExploreAllDayDates(ctx context.Context, rows []query.EntryRow) error {
@@ -603,21 +604,21 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 	request.Presentation = strings.ToLower(strings.TrimSpace(request.Presentation))
 	request.GroupKey = strings.TrimSpace(request.GroupKey)
 	if err := validateExploreSearchPair(request.Query, request.SearchMode); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_search", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_search", err.Error())
 		return
 	}
 	request.Presentation = exploreQueryPresentation(request.Presentation)
 	if request.Presentation != "table" {
-		writeError(w, http.StatusBadRequest, "invalid_presentation", "Grouped exploration supports presentation=table or conversations")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_presentation", "Grouped exploration supports presentation=table or conversations")
 		return
 	}
 	if len(request.Grouping) != 1 {
-		writeError(w, http.StatusBadRequest, "invalid_grouping", "exactly one grouping dimension is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_grouping", "exactly one grouping dimension is required")
 		return
 	}
 	dimension := ExploreGroupDimension(strings.ToLower(strings.TrimSpace(string(request.Grouping[0]))))
 	if !slices.Contains(exploreGroupDimensions, dimension) {
-		writeError(w, http.StatusBadRequest, "invalid_grouping", fmt.Sprintf("unknown grouping dimension %q", dimension))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_grouping", fmt.Sprintf("unknown grouping dimension %q", dimension))
 		return
 	}
 	ctx, err := exploreContext(request.Filters)
@@ -634,19 +635,19 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 		request.Limit = exploreDefaultLimit
 	}
 	if request.Limit < 1 || request.Limit > exploreMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreMaxLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreMaxLimit))
 		return
 	}
 	sortSpec := query.SortSpec{Field: "count", Direction: apiSortDirectionDesc}
 	if len(request.Sort) > 1 {
-		writeError(w, http.StatusBadRequest, "invalid_sort", "at most one group sort is supported")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_sort", "at most one group sort is supported")
 		return
 	}
 	if len(request.Sort) == 1 {
 		sortSpec = query.SortSpec{Field: strings.ToLower(request.Sort[0].Field), Direction: strings.ToLower(request.Sort[0].Direction)}
 		if !slices.Contains([]string{"key", "count", "estimated_bytes", "latest_at"}, sortSpec.Field) ||
 			!slices.Contains([]string{"asc", apiSortDirectionDesc}, sortSpec.Direction) {
-			writeError(w, http.StatusBadRequest, "invalid_sort", "unknown group sort field or direction")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_sort", "unknown group sort field or direction")
 			return
 		}
 	}
@@ -684,7 +685,7 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 	if request.Cursor != "" {
 		cursor, _ := s.decodeExploreCursor(request.Cursor)
 		if cursor.Revision != result.CacheRevision {
-			writeError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
 			return
 		}
 	}
@@ -698,7 +699,7 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 			SearchRevision: exploreResolvedSearchRevision(searchSpec), Snapshot: snapshotID,
 		})
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) {
@@ -708,7 +709,7 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	}
 	selection := &request.Selection
 	if selection.Mode != "explicit" && selection.Mode != "all_matching" {
-		writeError(w, http.StatusBadRequest, "invalid_selection", "selection mode must be explicit or all_matching")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_selection", "selection mode must be explicit or all_matching")
 		return
 	}
 	predicate, err := s.prepareResolvedExplorePredicate(r.Context(), selection.Predicate)
@@ -717,12 +718,12 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if selection.CacheRevision == "" {
-		writeError(w, http.StatusBadRequest, "invalid_selection", "cache_revision is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_selection", "cache_revision is required")
 		return
 	}
 	if predicate.request.SearchMode == exploreSearchModeSemantic || predicate.request.SearchMode == exploreSearchModeHybrid {
 		if selection.CandidateSnapshotID == "" {
-			writeError(w, http.StatusBadRequest, "candidate_snapshot_required", "Semantic and hybrid preflight require the server-issued candidate snapshot")
+			apiwire.WriteError(w, http.StatusBadRequest, "candidate_snapshot_required", "Semantic and hybrid preflight require the server-issued candidate snapshot")
 			return
 		}
 		predicate.request.CandidateSnapshotID = selection.CandidateSnapshotID
@@ -735,7 +736,7 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	selectionRequest := query.ExploreSelectionRequest{Explore: predicate.query, ExcludedKeys: selection.Exclusions}
 	if selection.Mode == "explicit" {
 		if selection.RowKeys == nil {
-			writeError(w, http.StatusBadRequest, "invalid_selection", "explicit selection requires row_keys")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_selection", "explicit selection requires row_keys")
 			return
 		}
 		selectionRequest.IncludedKeys = selection.RowKeys
@@ -752,11 +753,11 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if selection.CacheRevision != stats.CacheRevision {
-		writeError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; run preflight again")
+		apiwire.WriteError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; run preflight again")
 		return
 	}
 	if searchSpec.Mode != query.SearchNone && !sameSearchProvenance(selection.SearchProvenance, stats.SearchProvenance) {
-		writeError(w, http.StatusConflict, "search_revision_changed", "The search index revision changed; run preflight again")
+		apiwire.WriteError(w, http.StatusConflict, "search_revision_changed", "The search index revision changed; run preflight again")
 		return
 	}
 	selectionHash := hashCanonicalValue(selection, false)
@@ -813,7 +814,7 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	unavailableActions = append(unavailableActions, ExploreUnavailableAction{
 		Action: "open_in_source", Reason: "trusted_source_link_unavailable",
 	})
-	writeJSON(w, http.StatusOK, ExplorePreflightResponse{
+	apiwire.WriteJSON(w, http.StatusOK, ExplorePreflightResponse{
 		DeletableCount: stats.DeletableCount,
 		Count:          stats.Count, EstimatedBytes: stats.EstimatedBytes, CacheRevision: stats.CacheRevision,
 		SearchProvenance: stats.SearchProvenance, UnavailableActions: unavailableActions,
@@ -839,11 +840,11 @@ func (s *Server) handleExploreMatchCounts(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if (request.Predicate.SearchMode != exploreSearchModeFullText && request.Predicate.SearchMode != exploreSearchModeHybrid) || request.Predicate.Query == "" {
-		writeError(w, http.StatusBadRequest, "lexical_search_required", "match counts require a full_text or hybrid predicate")
+		apiwire.WriteError(w, http.StatusBadRequest, "lexical_search_required", "match counts require a full_text or hybrid predicate")
 		return
 	}
 	if len(request.RowKeys) == 0 || len(request.RowKeys) > exploreMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_row_keys", fmt.Sprintf("row_keys must contain between 1 and %d entries", exploreMaxLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_row_keys", fmt.Sprintf("row_keys must contain between 1 and %d entries", exploreMaxLimit))
 		return
 	}
 	predicate, err := s.prepareResolvedExplorePredicate(r.Context(), request.Predicate)
@@ -884,7 +885,7 @@ func (s *Server) handleExploreMatchCounts(w http.ResponseWriter, r *http.Request
 		for i, key := range request.RowKeys {
 			counts[i] = ExploreRowMatchCount{RowKey: key, Count: cached[key]}
 		}
-		writeJSON(w, http.StatusOK, ExploreMatchCountsResponse{Counts: counts, CacheRevision: revisionProbe.CacheRevision, LexicalRevision: searchSpec.LexicalIndexRevision, CanonicalQueryHash: canonicalQueryHash})
+		apiwire.WriteJSON(w, http.StatusOK, ExploreMatchCountsResponse{Counts: counts, CacheRevision: revisionProbe.CacheRevision, LexicalRevision: searchSpec.LexicalIndexRevision, CanonicalQueryHash: canonicalQueryHash})
 		return
 	}
 	matchRequest := predicate.query
@@ -906,7 +907,7 @@ func (s *Server) handleExploreMatchCounts(w http.ResponseWriter, r *http.Request
 	for i, key := range request.RowKeys {
 		counts[i] = ExploreRowMatchCount{RowKey: key, Count: result.Counts[key]}
 	}
-	writeJSON(w, http.StatusOK, ExploreMatchCountsResponse{
+	apiwire.WriteJSON(w, http.StatusOK, ExploreMatchCountsResponse{
 		Counts: counts, CacheRevision: result.CacheRevision,
 		LexicalRevision: result.SearchProvenance.LexicalIndexRevision, CanonicalQueryHash: canonicalQueryHash,
 	})
@@ -932,24 +933,24 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 		request.Limit = exploreDefaultLimit
 	}
 	if request.Limit < 1 || request.Limit > exploreEntryMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreEntryMaxLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreEntryMaxLimit))
 		return explorePrepared{}, false
 	}
 	if err := validateExploreSearchPair(request.Query, request.SearchMode); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_search", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_search", err.Error())
 		return explorePrepared{}, false
 	}
 	if len(request.Grouping) != 0 {
-		writeError(w, http.StatusBadRequest, "invalid_grouping", "Grouping is available through /api/v1/explore/groups")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_grouping", "Grouping is available through /api/v1/explore/groups")
 		return explorePrepared{}, false
 	}
 	request.Presentation = exploreQueryPresentation(request.Presentation)
 	if request.Presentation != "table" {
-		writeError(w, http.StatusBadRequest, "invalid_presentation", "Entry exploration supports presentation=table or conversations")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_presentation", "Entry exploration supports presentation=table or conversations")
 		return explorePrepared{}, false
 	}
 	if err := validateExploreEntrySort(&request); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_sort", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_sort", err.Error())
 		return explorePrepared{}, false
 	}
 	ctx, err := request.exploreContext()
@@ -967,7 +968,7 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 	if request.Cursor != "" {
 		cursor, err := s.decodeExploreCursor(request.Cursor)
 		if err != nil || cursor.Offset < 0 || cursor.Request != requestHash {
-			writeError(w, http.StatusBadRequest, "invalid_cursor", "cursor does not match the canonical request")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_cursor", "cursor does not match the canonical request")
 			return explorePrepared{}, false
 		}
 		offset = cursor.Offset
@@ -1034,17 +1035,17 @@ func (s *Server) resolveExploreIdentityContext(
 
 func (s *Server) writeExploreFilterError(w http.ResponseWriter, err error, fallbackCode string) {
 	if errors.Is(err, errInvalidExploreIdentityFilter) {
-		writeError(w, http.StatusBadRequest, "invalid_identity_filter", "identity filter is malformed, unconfirmed, or does not match the selected source")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_identity_filter", "identity filter is malformed, unconfirmed, or does not match the selected source")
 		return
 	}
 	if errors.Is(err, errExploreIdentityFilterUnavailable) {
-		writeError(w, http.StatusServiceUnavailable, "identity_filter_unavailable", "The identity filter could not be resolved")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "identity_filter_unavailable", "The identity filter could not be resolved")
 		return
 	}
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
-	writeError(w, http.StatusBadRequest, fallbackCode, err.Error())
+	apiwire.WriteError(w, http.StatusBadRequest, fallbackCode, err.Error())
 }
 
 func canonicalScopedExploreHash(request ExploreHTTPRequest, scope *ExploreFilter) string {
@@ -1485,7 +1486,7 @@ func (s *Server) parseExploreCursor(w http.ResponseWriter, encoded, requestHash 
 	}
 	cursor, err := s.decodeExploreCursor(encoded)
 	if err != nil || cursor.Offset < 0 || cursor.Request != requestHash {
-		writeError(w, http.StatusBadRequest, "invalid_cursor", "cursor does not match the canonical request")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_cursor", "cursor does not match the canonical request")
 		return 0, false
 	}
 	return cursor.Offset, true
@@ -1555,7 +1556,7 @@ func (s *Server) resolvePagedExploreSearch(
 		cursor, _ = s.decodeExploreCursor(rawCursor)
 		if request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid {
 			if cursor.Snapshot == "" {
-				writeError(w, http.StatusBadRequest, "invalid_cursor", "semantic cursor is missing its candidate snapshot")
+				apiwire.WriteError(w, http.StatusBadRequest, "invalid_cursor", "semantic cursor is missing its candidate snapshot")
 				return exploreCursor{}, query.SearchSpec{}, "", false
 			}
 			request.CandidateSnapshotID = cursor.Snapshot
@@ -1566,7 +1567,7 @@ func (s *Server) resolvePagedExploreSearch(
 		return exploreCursor{}, query.SearchSpec{}, "", false
 	}
 	if rawCursor != "" && cursor.SearchRevision != exploreResolvedSearchRevision(searchSpec) {
-		writeError(w, http.StatusConflict, "search_revision_changed", "The resolved search index revision changed; restart pagination")
+		apiwire.WriteError(w, http.StatusConflict, "search_revision_changed", "The resolved search index revision changed; restart pagination")
 		return exploreCursor{}, query.SearchSpec{}, "", false
 	}
 	return cursor, searchSpec, snapshotID, true
@@ -1587,28 +1588,28 @@ func (s *Server) resolveExploreSearchWith(
 	}
 	// Refuse before vector preflight and cached snapshots answer instead.
 	if search.Parse(request.Query).IncludeCold {
-		writeError(w, http.StatusBadRequest, errExploreIncludeColdUnsupported.code, errExploreIncludeColdUnsupported.message)
+		apiwire.WriteError(w, http.StatusBadRequest, errExploreIncludeColdUnsupported.code, errExploreIncludeColdUnsupported.message)
 		return query.SearchSpec{}, "", false
 	}
 	if request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid {
 		return s.resolveExploreVectorSearch(ctx, w, request, requireIndex)
 	}
 	if request.SearchMode != exploreSearchModeFullText {
-		writeError(w, http.StatusBadRequest, "invalid_search_mode", "search_mode must be full_text, semantic, or hybrid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_search_mode", "search_mode must be full_text, semantic, or hybrid")
 		return query.SearchSpec{}, "", false
 	}
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index is unavailable")
 		return query.SearchSpec{}, "", false
 	}
 	filters, err := request.exploreContext()
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
 	}
 	parsed, failure := validateExploreSearchDefinition(request, filters)
 	if failure != nil {
-		writeError(w, http.StatusBadRequest, failure.code, failure.message)
+		apiwire.WriteError(w, http.StatusBadRequest, failure.code, failure.message)
 		return query.SearchSpec{}, "", false
 	}
 	// Candidate resolution must cover the same population the analytical
@@ -1621,7 +1622,7 @@ func (s *Server) resolveExploreSearchWith(
 	if matchable {
 		st, _ := s.store.(ClusterLookupStore)
 		if err := personscope.ExpandGroups(ctx, s.queryEngineForContext(ctx), st, parsed.ParticipantGroups); err != nil {
-			writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
 			return query.SearchSpec{}, "", false
 		}
 	}
@@ -1640,10 +1641,10 @@ func (s *Server) resolveExploreSearchWith(
 		ids, reportedTotal, err = searchIDs(ctx, parsed, candidateCap)
 		addExploreTiming(w, "lexical", time.Since(started))
 		if err != nil {
-			if s.writeIfContextError(w, err) {
+			if apiwire.WriteIfContextError(w, err) {
 				return query.SearchSpec{}, "", false
 			}
-			writeError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index could not resolve candidates")
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index could not resolve candidates")
 			return query.SearchSpec{}, "", false
 		}
 	}
@@ -1665,7 +1666,7 @@ func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) 
 	if !spec.CandidatePoolSaturated {
 		return true
 	}
-	writeError(w, http.StatusConflict, "candidate_pool_saturated", "The search matched more items than the bounded analytical candidate pool; narrow the query before requesting exact aggregates or actions")
+	apiwire.WriteError(w, http.StatusConflict, "candidate_pool_saturated", "The search matched more items than the bounded analytical candidate pool; narrow the query before requesting exact aggregates or actions")
 	return false
 }
 
@@ -1688,11 +1689,11 @@ func (s *Server) resolveExploreVectorSearch(
 	if request.CandidateSnapshotID != "" {
 		snapshot, ok := state.snapshot(request.CandidateSnapshotID, requestHash)
 		if !ok {
-			writeError(w, http.StatusConflict, "candidate_snapshot_expired", "The semantic candidate snapshot is missing, expired, or belongs to another predicate")
+			apiwire.WriteError(w, http.StatusConflict, "candidate_snapshot_expired", "The semantic candidate snapshot is missing, expired, or belongs to another predicate")
 			return query.SearchSpec{}, "", false
 		}
 		if requireIndex && !snapshot.IndexComplete {
-			writeError(w, http.StatusConflict, "candidate_snapshot_expired", "The search ran before the full-text index was complete, so excluded words may have been missed; run the search again")
+			apiwire.WriteError(w, http.StatusConflict, "candidate_snapshot_expired", "The search ran before the full-text index was complete, so excluded words may have been missed; run the search again")
 			return query.SearchSpec{}, "", false
 		}
 		// A snapshot pins the generation its candidates were drawn from, so
@@ -1707,7 +1708,7 @@ func (s *Server) resolveExploreVectorSearch(
 		// snapshot must belong to the CURRENT active generation.
 		_, backend, cfg := s.vectorComponents()
 		if backend == nil {
-			writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 			return query.SearchSpec{}, "", false
 		}
 		expectedFingerprint := ""
@@ -1720,7 +1721,7 @@ func (s *Server) resolveExploreVectorSearch(
 			return query.SearchSpec{}, "", false
 		}
 		if int64(active.ID) != snapshot.Generation {
-			writeError(w, http.StatusConflict, "candidate_snapshot_expired", "The semantic candidate snapshot belongs to a retired vector generation; re-run the search")
+			apiwire.WriteError(w, http.StatusConflict, "candidate_snapshot_expired", "The semantic candidate snapshot belongs to a retired vector generation; re-run the search")
 			return query.SearchSpec{}, "", false
 		}
 		generation := snapshot.Generation
@@ -1737,17 +1738,17 @@ func (s *Server) resolveExploreVectorSearch(
 	}
 	hybridEngine, _, _ := s.vectorComponents()
 	if hybridEngine == nil {
-		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 		return query.SearchSpec{}, "", false
 	}
 	exploreCtx, err := request.exploreContext()
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
 	}
 	parsed, failure := validateExploreSearchDefinition(request, exploreCtx)
 	if failure != nil {
-		writeError(w, http.StatusBadRequest, failure.code, failure.message)
+		apiwire.WriteError(w, http.StatusBadRequest, failure.code, failure.message)
 		return query.SearchSpec{}, "", false
 	}
 	var lexicalSpec query.SearchSpec
@@ -1781,13 +1782,13 @@ func (s *Server) resolveExploreVectorSearch(
 	}
 	st, _ := s.store.(ClusterLookupStore)
 	if err := personscope.ExpandGroups(ctx, s.queryEngineForContext(ctx), st, parsed.ParticipantGroups); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
 		return query.SearchSpec{}, "", false
 	}
 	freeText := strings.Join(parsed.TextTerms, " ")
 	filter, err := hybridEngine.BuildFilter(ctx, parsed)
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The semantic search filter could not be resolved")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The semantic search filter could not be resolved")
 		return query.SearchSpec{}, "", false
 	}
 	mode := hybrid.ModeVector
@@ -1867,7 +1868,7 @@ func (s *Server) resolveEmptyVectorCandidates(
 ) (query.SearchSpec, string, bool) {
 	_, backend, cfg := s.vectorComponents()
 	if backend == nil {
-		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 		return query.SearchSpec{}, "", false
 	}
 	expectedFingerprint := ""
@@ -2069,17 +2070,17 @@ func (s *Server) enrichExploreSemanticRows(rows []query.EntryRow, request Explor
 func (s *Server) writeExploreVectorError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, vector.ErrNotEnabled):
-		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 	case errors.Is(err, vector.ErrIndexStale):
 		s.writeIndexStale(ctx, w, err)
 	case errors.Is(err, vector.ErrIndexBuilding):
-		writeError(w, http.StatusServiceUnavailable, "index_building", "The vector index is still being built")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "index_building", "The vector index is still being built")
 	case errors.Is(err, vector.ErrEmbeddingTimeout):
-		writeError(w, http.StatusServiceUnavailable, "embedding_timeout", "The embedding endpoint did not respond in time")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "embedding_timeout", "The embedding endpoint did not respond in time")
 	case errors.Is(err, vector.ErrIndexScopeMismatch):
-		writeError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
 	default:
-		writeError(w, http.StatusServiceUnavailable, "semantic_search_unavailable", "Semantic search could not resolve candidates")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "semantic_search_unavailable", "Semantic search could not resolve candidates")
 	}
 }
 
@@ -2130,11 +2131,11 @@ func decodeExploreJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	decoder := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(decoder, dst); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body: "+err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid request body: "+err.Error())
 		return false
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
 		return false
 	}
 	return true
@@ -2151,21 +2152,21 @@ func (s *Server) writeExploreError(ctx context.Context, w http.ResponseWriter, e
 		return
 	}
 	if errors.Is(err, query.ErrInvalidExploreRequest) {
-		writeError(w, http.StatusBadRequest, "invalid_explore_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_explore_request", err.Error())
 		return
 	}
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	s.logger.Error("exploration failed", "error", err)
 	if duckdbutil.IsOutOfMemory(err) {
-		writeError(w, http.StatusServiceUnavailable, "query_resource_exhausted",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "query_resource_exhausted",
 			"This query ran out of memory or temporary disk space. Try narrowing the results with filters. "+
 				"The person running msgvault can check available resources and increase analytics.query_memory_limit "+
 				"or analytics.query_temp_limit in config.toml, then restart the server.")
 		return
 	}
-	writeError(w, http.StatusInternalServerError, "explore_failed",
+	apiwire.WriteError(w, http.StatusInternalServerError, "explore_failed",
 		"Couldn't load results. Try again. If this keeps happening, ask the person running msgvault to check the server logs.")
 }
 
@@ -2182,13 +2183,13 @@ func (s *Server) writeExploreUnavailable(
 	readiness cachepub.CacheReadiness,
 ) {
 	if s.analyticsCacheInitializingForContext(ctx) {
-		writeJSON(w, http.StatusServiceUnavailable, ExploreCacheUnavailableResponse{
+		apiwire.WriteJSON(w, http.StatusServiceUnavailable, ExploreCacheUnavailableResponse{
 			Error: "analytical_cache_unavailable", Message: "The analytical cache is being prepared",
 			Readiness: cachepub.CacheReadiness("building"),
 		})
 		return
 	}
-	writeJSON(w, http.StatusServiceUnavailable, ExploreCacheUnavailableResponse{
+	apiwire.WriteJSON(w, http.StatusServiceUnavailable, ExploreCacheUnavailableResponse{
 		Error: "analytical_cache_unavailable", Message: "The committed analytical cache is unavailable",
 		Readiness: readiness, RecoveryAction: "Run msgvault build-cache --full-rebuild and retry",
 	})

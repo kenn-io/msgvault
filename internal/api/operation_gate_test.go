@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/query"
@@ -239,7 +240,7 @@ func TestOperationGateMiddlewareRejectsOversizedCLIRunInspectionBody(t *testing.
 
 	assert.Equal(http.StatusRequestEntityTooLarge, resp.Code, "status")
 	assert.Equal("application/json", resp.Header().Get("Content-Type"), "content type")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	if assert.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope") {
 		assert.Equal("request_too_large", errResp.Error, "error code")
 	}
@@ -296,7 +297,7 @@ func TestOperationGateMiddlewareRejectsUnavailableGate(t *testing.T) {
 	assert.False(called, "handler should not run")
 	assert.Equal(http.StatusServiceUnavailable, resp.Code, "status")
 	assert.Equal("application/json", resp.Header().Get("Content-Type"), "content type")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	if assert.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope") {
 		assert.Equal("server_busy", errResp.Error, "error code")
 		assert.Equal("server is busy or shutting down", errResp.Message, "error message")
@@ -1047,7 +1048,7 @@ func TestServerReadOnlyAnalyticalPostsBypassHeldOperationGate(t *testing.T) { //
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, mutating)
 	require.Equal(http.StatusServiceUnavailable, resp.Code, "mutating POST must still gate")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope")
 	assert.Equal("operation_in_progress", errResp.Error, "error code")
 	assert.Contains(errResp.Message, "msgvault embeddings build", "message names the holder")
@@ -1096,7 +1097,7 @@ func TestOperationGateMiddlewareNamesHolderWhenBusy(t *testing.T) { //nolint:par
 	handler.ServeHTTP(resp, req)
 
 	assert.Equal(http.StatusServiceUnavailable, resp.Code, "status")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope")
 	assert.Equal("operation_in_progress", errResp.Error, "error code")
 	assert.Contains(errResp.Message, "msgvault embeddings build", "message names the holder")
@@ -1118,7 +1119,7 @@ func TestOperationGateMiddlewareReportsShutdownWhenDraining(t *testing.T) {
 	handler.ServeHTTP(resp, req)
 
 	assert.Equal(http.StatusServiceUnavailable, resp.Code, "status")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope")
 	assert.Equal("server_busy", errResp.Error, "error code")
 }
@@ -1481,7 +1482,7 @@ func TestWriteOperationGateBusyReportsFailedArchiveUpgrade(t *testing.T) {
 	reqHealthy := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", nil)
 	writeOperationGateBusyWithUpgradeFailed(wHealthy, reqHealthy, gate, func() bool { return false })
 	require.Equal(http.StatusServiceUnavailable, wHealthy.Code)
-	var healthyErr ErrorResponse
+	var healthyErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(wHealthy.Body.Bytes(), &healthyErr))
 	assert.Equal("operation_in_progress", healthyErr.Error)
 	assert.Contains(healthyErr.Message, "archive upgrade has been running for")
@@ -1491,7 +1492,7 @@ func TestWriteOperationGateBusyReportsFailedArchiveUpgrade(t *testing.T) {
 	reqFailed := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", nil)
 	writeOperationGateBusyWithUpgradeFailed(wFailed, reqFailed, gate, func() bool { return true })
 	require.Equal(http.StatusServiceUnavailable, wFailed.Code)
-	var failedErr ErrorResponse
+	var failedErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(wFailed.Body.Bytes(), &failedErr))
 	assert.Equal("operation_in_progress", failedErr.Error)
 	assert.Equal("archive upgrade failed and is retrying every minute; writes stay paused until it succeeds. Check the daemon log.", failedErr.Message)
@@ -1504,7 +1505,7 @@ func TestWriteOperationGateBusyReportsFailedArchiveUpgrade(t *testing.T) {
 	)
 	writeOperationGateBusyWithUpgradeFailed(wDelegated, reqDelegated, gate, func() bool { return true })
 	require.Equal(http.StatusServiceUnavailable, wDelegated.Code)
-	var delegatedErr ErrorResponse
+	var delegatedErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(wDelegated.Body.Bytes(), &delegatedErr))
 	assert.Equal("operation_in_progress", delegatedErr.Error)
 	assert.Equal("another operation is running", delegatedErr.Message)

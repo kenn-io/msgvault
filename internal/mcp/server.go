@@ -451,7 +451,10 @@ func mapArchiveSQLFailure(err error) error {
 		Code              string  `json:"code"`
 		RetryAfterSeconds float64 `json:"retry_after_seconds,omitzero"`
 	}{Code: apiErr.Code, RetryAfterSeconds: apiErr.RetryAfter.Seconds()}
-	encoded, _ := json.Marshal(data)
+	encoded, encodeErr := json.Marshal(data)
+	if encodeErr != nil {
+		return mapInternalError(fmt.Errorf("encode archive error: %w", encodeErr))
+	}
 	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: message, Data: encoded}
 }
 

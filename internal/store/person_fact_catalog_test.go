@@ -9,11 +9,12 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestStoreBuildPersonFactCatalogCarriesMaxLength(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	input := personTextDefinition("catalog_max_length")
+	input := storetest.PersonTextDefinition("catalog_max_length")
 	description := "Short biographical note"
 	input.Description = &description
 	input.Options = &store.AttributeOptions{MaxLength: 12}
@@ -43,7 +44,7 @@ func TestStoreBuildPersonFactCatalogExcludesOverLimitDescription(t *testing.T) {
 	require := require.New(t)
 
 	st := testutil.NewTestStore(t)
-	input := personTextDefinition("over_limit_catalog_description")
+	input := storetest.PersonTextDefinition("over_limit_catalog_description")
 	description := strings.Repeat("🙂", 281)
 	input.Description = &description
 	created, err := st.CreateAttributeDefinitionContext(t.Context(), input)

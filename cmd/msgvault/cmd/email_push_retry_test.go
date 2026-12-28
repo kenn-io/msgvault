@@ -14,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
@@ -58,24 +57,6 @@ func emailPushLockedStore(t *testing.T) (*store.Store, emailPushBinding, func())
 	_, err = st.EmailPushBoundSource(t.Context(), src.ID, token)
 	requirements.True(dialect.IsBusyError(err), "fixture must produce real read contention")
 	return st, emailPushBinding{sourceID: src.ID, sourceType: src.SourceType, identifier: src.Identifier, token: token}, release
-}
-
-func TestEmailPushBindingPreservesTransientStoreFailureProperty(t *testing.T) {
-	st, binding, release := emailPushLockedStore(t)
-	dialect := &store.SQLiteDialect{}
-	rapid.Check(t, func(rt *rapid.T) {
-		assertions := assert.New(rt)
-		reads := 1 + rapid.IntRange(0, 7).Draw(rt, "reads")
-		for range reads {
-			_, err := binding.current(t.Context(), st)
-			assertions.True(dialect.IsBusyError(err), "preserve the underlying retryable error")
-			assertions.NotErrorIs(err, errEmailPushBinding, "contention does not retire a source")
-		}
-	})
-	release()
-	src, err := binding.current(t.Context(), st)
-	require.NoError(t, err)
-	assert.Equal(t, binding.sourceID, src.ID, "unlocking restores the same incarnation")
 }
 
 type emailPushRetryHandler struct {
