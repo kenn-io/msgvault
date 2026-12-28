@@ -219,6 +219,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
+	./internal/scheduler/syncattempt \
 	./internal/signalandroid \
 	./internal/signalexport \
 	./internal/slack \

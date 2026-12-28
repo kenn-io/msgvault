@@ -1,4 +1,5 @@
-package cmd
+// Package syncattempt records scheduled sync failures and refreshes source health.
+package syncattempt
 
 import (
 	"cmp"
@@ -16,20 +17,20 @@ import (
 	"go.kenn.io/msgvault/internal/syncalert"
 )
 
-// syncAlertInterval is how often the daemon rereads sync history for
+// RefreshInterval is how often the daemon rereads sync history for
 // failing sources. Failed scheduled runs trigger an immediate refresh; the
 // interval catches recoveries, CLI syncs, and retired sources.
-const syncAlertInterval = 5 * time.Minute
+const RefreshInterval = 5 * time.Minute
 
 // syncAlertQueryTimeout bounds one read of sync history, so a slow read
 // cannot hold a read transaction open across WAL checkpoints.
 const syncAlertQueryTimeout = time.Minute
 
-// syncAttempts connects scheduled sync attempts to the failing-source
+// Tracker connects scheduled sync attempts to the failing-source
 // monitor, which reads sync history.
-type syncAttempts struct {
+type Tracker struct {
 	store   *store.Store
-	monitor *syncalert.Monitor
+	Monitor *syncalert.Monitor
 	logger  *slog.Logger
 }
 
@@ -55,14 +56,14 @@ func isSyncAttemptFailure(ctx context.Context, err error) bool {
 	return err != nil && !errors.Is(err, context.Canceled)
 }
 
-// newSyncAttempts builds the daemon's failing-source monitor. The monitor's
+// New builds the daemon's failing-source monitor. The monitor's
 // Run loads its baseline in the background; scheduled sync attempts wait for
 // it, so a source that fails again while the daemon starts is still
 // reported. Each scheduled source that starts or stops failing is logged and,
 // when configured, passed to the alert command; unschedulable sources (such as
 // re-anchor-blocked or config-filtered sources) are separated into the
 // attention list so health does not stay degraded for them.
-func newSyncAttempts(ctx context.Context, s *store.Store, cfg *config.Config, logger *slog.Logger) *syncAttempts {
+func New(ctx context.Context, s *store.Store, cfg *config.Config, logger *slog.Logger) *Tracker {
 	var alertCommand []string
 	if cfg != nil {
 		alertCommand = cfg.Sync.AlertCommand
@@ -88,7 +89,7 @@ func newSyncAttempts(ctx context.Context, s *store.Store, cfg *config.Config, lo
 			command(tr)
 		}
 	}, logger)
-	return &syncAttempts{store: s, monitor: monitor, logger: logger}
+	return &Tracker{store: s, Monitor: monitor, logger: logger}
 }
 
 func listSyncAlertSnapshot(ctx context.Context, s *store.Store, cfg *config.Config) (syncalert.Snapshot, error) {
@@ -140,13 +141,13 @@ func listSyncAlertSnapshot(ctx context.Context, s *store.Store, cfg *config.Conf
 	return snap, nil
 }
 
-// wrap waits for the monitor's baseline, marks where sync history stood when
-// a scheduled run started so record can tell whether the attempt wrote its
+// Wrap waits for the monitor's baseline, marks where sync history stood when
+// a scheduled run started so Record can tell whether the attempt wrote its
 // own sync run, and refreshes the monitor only when the run failed.
-func (a *syncAttempts) wrap(run func(context.Context) error) func(context.Context) error {
+func (a *Tracker) Wrap(run func(context.Context) error) func(context.Context) error {
 	return func(ctx context.Context) error {
 		select {
-		case <-a.monitor.Baseline():
+		case <-a.Monitor.Baseline():
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -157,17 +158,17 @@ func (a *syncAttempts) wrap(run func(context.Context) error) func(context.Contex
 		}
 		err := run(ctx)
 		if isSyncAttemptFailure(ctx, err) || (attempt != nil && attempt.failed.Load()) {
-			a.monitor.Poke()
+			a.Monitor.Poke()
 		}
 		return err
 	}
 }
 
-// record gives an archived source a failed run when its scheduled attempt
+// Record gives an archived source a failed run when its scheduled attempt
 // failed before the importer wrote one, for example because a credential
 // expired or an API key is missing. Without it the failure never reaches
 // sync history and the source never counts as failing.
-func (a *syncAttempts) record(ctx context.Context, sourceType, identifier string, err error) {
+func (a *Tracker) Record(ctx context.Context, sourceType, identifier string, err error) {
 	if a == nil || !isSyncAttemptFailure(ctx, err) {
 		return
 	}
