@@ -2328,8 +2328,8 @@ func (s *Store) reclassifyPersonActivityTx(
 	if len(personIDs) == 0 {
 		return nil, nil
 	}
-	placeholders := personMergeSnapshotPlaceholders(len(personIDs))
-	personArgs := personMergeSnapshotIDArgs(personIDs)
+	marks := placeholders(len(personIDs))
+	personArgs := appendInt64Args(nil, personIDs)
 	args := make([]any, 0, len(personIDs)*3)
 	for range 3 {
 		args = append(args, personArgs...)
@@ -2338,16 +2338,16 @@ func (s *Store) reclassifyPersonActivityTx(
 		SELECT message.id AS message_id
 		FROM person_participants binding
 		JOIN messages message ON message.sender_id = binding.participant_id
-		WHERE binding.person_id IN (`+placeholders+`)
+		WHERE binding.person_id IN (`+marks+`)
 		UNION
 		SELECT recipient.message_id
 		FROM person_participants binding
 		JOIN message_recipients recipient ON recipient.participant_id = binding.participant_id
-		WHERE binding.person_id IN (`+placeholders+`)
+		WHERE binding.person_id IN (`+marks+`)
 		UNION
 		SELECT link.message_id
 		FROM activity_event_persons link
-		WHERE link.person_id IN (`+placeholders+`)
+		WHERE link.person_id IN (`+marks+`)
 		  AND link.role <> 'member'
 	)
 	SELECT event.message_id

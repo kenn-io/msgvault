@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/store/subsetfixture"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vcard"
@@ -357,7 +358,7 @@ func TestSubsetCorruptPersonMergeSnapshotIsReported(t *testing.T) {
 			IncludeIdentity: true, IncludeProfiles: true,
 			IncludeAttributes: true, IncludeVCardResources: true,
 		})
-	require.ErrorIs(err, store.ErrPersonMergeSnapshotCorrupt)
+	require.ErrorIs(err, personmerge.ErrSnapshotCorrupt)
 }
 
 func TestSubsetPersonMergePacketWithAbsorbedTrackingIsComplete(t *testing.T) {

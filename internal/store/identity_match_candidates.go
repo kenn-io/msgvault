@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -286,7 +287,7 @@ func validateIdentityMatchEndpointTx(
 	case IdentityMatchObservation:
 		table = "participant_contact_observations"
 	case IdentityMatchContactPoint:
-		table = personContactPointsTableName
+		table = personmerge.PersonContactPointsTableName
 	case IdentityMatchCardDAVResource:
 		table = "carddav_resources"
 	default:

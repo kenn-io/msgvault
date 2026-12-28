@@ -5,6 +5,8 @@ import (
 	"strings"
 )
 
+const sourceIDColumnName = "source_id"
+
 // MessagesContentColumns are the columns of `messages` whose modification means
 // the message changed in a way a reader must see again. This list drives the
 // content_changed_at triggers on both backends.
