@@ -85,3 +85,28 @@ func PostgreSQLWaitingLockCount(t *testing.T, st *store.Store) int {
 		  )`).Scan(&count))
 	return count
 }
+
+// WaitForPostgreSQLBlockedPID returns the backend waiting on blockerPID for a matching statement.
+func WaitForPostgreSQLBlockedPID(
+	ctx context.Context,
+	t *testing.T,
+	st *store.Store,
+	blockerPID int,
+	queryFragment string,
+	message string,
+) int {
+	t.Helper()
+	requirements := require.New(t)
+	var blockedPID int
+	var waitErr error
+	require.Eventually(t, func() bool {
+		waitErr = st.DB().QueryRowContext(ctx, `SELECT COALESCE(MIN(pid), 0)
+			FROM pg_stat_activity
+			WHERE $1 = ANY(pg_blocking_pids(pid))
+			  AND POSITION($2 IN query) > 0`,
+			blockerPID, queryFragment).Scan(&blockedPID)
+		return waitErr == nil && blockedPID > 0
+	}, 5*time.Second, 10*time.Millisecond, message)
+	requirements.NoError(waitErr)
+	return blockedPID
+}

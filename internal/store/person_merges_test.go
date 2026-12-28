@@ -2337,7 +2337,7 @@ func TestPostgresMergePersonsFencesConcurrentEnvelopeWriter(t *testing.T) {
 		})
 		mergeDone <- mergeOutcome{result: result, err: mergeErr}
 	})
-	mergePID := waitForPostgreSQLBlockedPID(ctx, t, st, gate.holderPID,
+	mergePID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, gate.holderPID,
 		"UPDATE vcard_resource_envelopes", "merge did not reach the envelope ownership move")
 
 	writerDone := make(chan error, 1)

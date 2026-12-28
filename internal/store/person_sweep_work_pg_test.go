@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestPersonSweepPostgreSQLReclaimedFenceRejectsPriorWorker(t *testing.T) {
@@ -109,7 +110,7 @@ func TestPersonSweepPostgreSQLUntrackingWinsPausedPublication(t *testing.T) {
 		defer close(publishFinished)
 		publishDone <- f.store.CompleteSync(syncID, "published")
 	}()
-	publisherPID := waitForPostgreSQLBlockedPID(t.Context(), t, f.store, holderPID,
+	publisherPID := storetest.WaitForPostgreSQLBlockedPID(t.Context(), t, f.store, holderPID,
 		"INSERT INTO person_sweep_work",
 		"person sweep publication did not pause after selecting the tracked person")
 
@@ -120,7 +121,7 @@ func TestPersonSweepPostgreSQLUntrackingWinsPausedPublication(t *testing.T) {
 			t.Context(), f.alicePersonID, false)
 		untrackDone <- untrackResult{state: state, err: untrackErr}
 	}()
-	waitForPostgreSQLBlockedPID(t.Context(), t, f.store, publisherPID,
+	storetest.WaitForPostgreSQLBlockedPID(t.Context(), t, f.store, publisherPID,
 		"DELETE FROM person_tracking",
 		"tracking-off must serialize behind the publisher's tracking-row lock")
 	var unlocked bool
@@ -244,7 +245,7 @@ func TestPersonSweepPostgreSQLClaimDoesNotReversePublicationOptOutLocks(t *testi
 		}
 		waitForPostgreSQLTestGoroutine(t, untrackFinished)
 	})
-	waitForPostgreSQLBlockedPID(t.Context(), t, f.store, holderPID,
+	storetest.WaitForPostgreSQLBlockedPID(t.Context(), t, f.store, holderPID,
 		"DELETE FROM person_tracking",
 		"tracking-off must wait for the publisher's tracking-row lock")
 	requirements.NoError(tx.Commit())

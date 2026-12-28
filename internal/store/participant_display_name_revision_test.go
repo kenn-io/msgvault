@@ -85,11 +85,12 @@ func TestPostgreSQLParticipantBatchSerializesWithMerge(t *testing.T) {
 		FOR EACH ROW EXECUTE FUNCTION delay_participant_merge_update_fn()`, absorbedID, advisoryKey))
 	require.NoError(err)
 
+	var barrierPID int
+	require.NoError(barrier.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&barrierPID))
 	mergeDone := make(chan error, 1)
 	go func() { mergeDone <- st.MergeParticipants(absorbedID, survivorID) }()
-	require.Eventually(func() bool {
-		return storetest.PostgreSQLWaitingLockCount(t, st) >= 1
-	}, 5*time.Second, 10*time.Millisecond, "merge did not reach its update barrier")
+	mergePID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, barrierPID, "",
+		"merge did not reach its update barrier")
 
 	batchDone := make(chan error, 1)
 	go func() {
@@ -99,9 +100,10 @@ func TestPostgreSQLParticipantBatchSerializesWithMerge(t *testing.T) {
 		})
 		batchDone <- batchErr
 	}()
-	require.Eventually(func() bool {
-		return storetest.PostgreSQLWaitingLockCount(t, st) >= 2
-	}, 5*time.Second, 10*time.Millisecond, "batch did not reach the opposing lock order")
+	// The batch waits on the directory advisory lock before it touches a table,
+	// so a count of sessions holding locks in this schema cannot observe it.
+	storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, mergePID, "pg_advisory_xact_lock",
+		"batch did not reach the opposing lock order")
 
 	_, err = barrier.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", advisoryKey)
 	require.NoError(err)
