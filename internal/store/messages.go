@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -574,7 +575,7 @@ func (s *Store) MessageExistsBatchContext(ctx context.Context, sourceID int64, s
 	result := make(map[string]int64)
 	err := queryInChunksContext(ctx, s.db, sourceMessageIDs, []any{sourceID},
 		`SELECT source_message_id, id FROM messages WHERE source_id = ? AND source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var srcID string
 			var id int64
 			if err := rows.Scan(&srcID, &id); err != nil {
@@ -652,7 +653,7 @@ func (s *Store) StoredMessagesContext(
 		FROM messages m
 		LEFT JOIN message_raw r ON r.message_id = m.id AND r.raw_format = ?
 		WHERE m.source_id = ? AND m.source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceMessageID string
 			var stored StoredMessage
 			var raw []byte
@@ -1066,7 +1067,7 @@ func (s *Store) MessageMetadataBatch(
 		`SELECT source_message_id, id, metadata
 		 FROM messages
 		 WHERE source_id = ? AND source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceMessageID string
 			var record MessageMetadataRecord
 			if err := rows.Scan(&sourceMessageID, &record.ID, &record.Metadata); err != nil {
@@ -1302,7 +1303,7 @@ func (s *Store) RFC822MessageIDsContext(ctx context.Context, ids []int64) (map[i
 		WHERE m.id IN (%s) AND COALESCE(m.message_type, '') IN ('', 'email') AND m.rfc822_message_id IS NOT NULL
 		AND m.rfc822_message_id <> '' AND NOT EXISTS (
 			SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id
-		)`, func(rows *loggedRows) error {
+		)`, func(rows *sqltrace.Rows) error {
 		var id int64
 		var messageID string
 		if err := rows.Scan(&id, &messageID); err != nil {
@@ -1331,7 +1332,7 @@ func (s *Store) RejectArchiveOnlyDeletionTargetsContext(
 		  AND EXISTS (
 		    SELECT 1 FROM source_merge_archive_only_messages am
 		    WHERE am.message_id = m.id
-		  )`, func(rows *loggedRows) error {
+		  )`, func(rows *sqltrace.Rows) error {
 		var ignored string
 		if err := rows.Scan(&ignored); err != nil {
 			return err
@@ -1600,7 +1601,7 @@ func (s *Store) MessageExistsWithRawBatchContext(ctx context.Context, sourceID i
 		 FROM messages m
 		 JOIN message_raw mr ON mr.message_id = m.id
 		 WHERE m.source_id = ? AND m.source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var srcID string
 			var id int64
 			if err := rows.Scan(&srcID, &id); err != nil {
@@ -1636,7 +1637,7 @@ func (s *Store) MessageMetadataWithRawBatch(
 		 FROM messages m
 		 JOIN message_raw mr ON mr.message_id = m.id
 		 WHERE m.source_id = ? AND m.source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceMessageID string
 			var metadata MessageWithRawMetadata
 			if err := rows.Scan(
@@ -1672,7 +1673,7 @@ func (s *Store) MarkedSourceMessageIDsBatchContext(
 		FROM messages
 		WHERE source_id = ? AND deleted_from_source_at IS NOT NULL
 		  AND source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceMessageID string
 			if err := rows.Scan(&sourceMessageID); err != nil {
 				return err
@@ -2646,7 +2647,7 @@ func (s *Store) GetMessageBodyText(ctx context.Context, messageID int64) (string
 func (s *Store) ScanMessageBodyTextBatch(ctx context.Context, ids []int64, visit func(int64, string)) error {
 	err := queryInChunksContext(ctx, s.db, ids, nil,
 		`SELECT message_id, body_text FROM message_bodies WHERE message_id IN (%s) AND body_text IS NOT NULL`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			var text string
 			if err := rows.Scan(&id, &text); err != nil {
@@ -2849,7 +2850,7 @@ func refreshIdentityMessageAttributionContext(
 	excludeSourceMessageID string,
 ) error {
 	messageIDs := make(map[int64]struct{})
-	scanID := func(rows *loggedRows) error {
+	scanID := func(rows *sqltrace.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return err
@@ -4446,7 +4447,7 @@ func (s *Store) MessageLabelIDsBatchContext(ctx context.Context, messageIDs []in
 	labels := make(map[int64][]int64, len(messageIDs))
 	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
 		`SELECT message_id, label_id FROM message_labels WHERE message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var messageID, labelID int64
 			if err := rows.Scan(&messageID, &labelID); err != nil {
 				return err
@@ -4872,7 +4873,7 @@ func (s *Store) ClearMessageRepliesContext(ctx context.Context, sourceID int64, 
 	}
 	return s.withConversationPolicyReplyTx(ctx, sourceID, func(tx *loggedTx) error {
 		var rooms []int64
-		if err := queryInChunksContext(ctx, tx, messageIDs, []any{sourceID}, `SELECT conversation_id FROM messages WHERE source_id=? AND reply_to_message_id IS NOT NULL AND id IN (%s) GROUP BY conversation_id`, func(rows *loggedRows) error {
+		if err := queryInChunksContext(ctx, tx, messageIDs, []any{sourceID}, `SELECT conversation_id FROM messages WHERE source_id=? AND reply_to_message_id IS NOT NULL AND id IN (%s) GROUP BY conversation_id`, func(rows *sqltrace.Rows) error {
 			var room sql.NullInt64
 			if err := rows.Scan(&room); err != nil {
 				return err
@@ -8124,7 +8125,7 @@ func BeeperRosterReceiptChecksum(inputs string, owner int64) string {
 // BeeperRosterOwnersContext reads current identifier owners in bounded queries.
 func (s *Store) BeeperRosterOwnersContext(ctx context.Context, identifiers []string) (map[string]int64, error) {
 	owners := make(map[string]int64, len(identifiers))
-	err := queryInChunksContext(ctx, s.db, identifiers, nil, `SELECT identifier_value, participant_id FROM participant_identifiers WHERE identifier_type = 'beeper' AND identifier_value IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, identifiers, nil, `SELECT identifier_value, participant_id FROM participant_identifiers WHERE identifier_type = 'beeper' AND identifier_value IN (%s)`, func(rows *sqltrace.Rows) error {
 		var key string
 		var id int64
 		if err := rows.Scan(&key, &id); err != nil {
@@ -8494,7 +8495,7 @@ type ReactionRef struct {
 // MessageReactionsBatchContext reads active reactions for messages.
 func (s *Store) MessageReactionsBatchContext(ctx context.Context, ids []int64) (map[int64][]ReactionRef, error) {
 	result := make(map[int64][]ReactionRef, len(ids))
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions WHERE removed_at IS NULL AND message_id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions WHERE removed_at IS NULL AND message_id IN (%s)`, func(rows *sqltrace.Rows) error {
 		var id int64
 		var r ReactionRef
 		var created sql.NullTime
@@ -9552,7 +9553,7 @@ func (s *Store) ParticipantFTSFieldsContext(ctx context.Context, participantIDs 
 			TRIM(COALESCE(p.phone_number, '') || ' ' || COALESCE(p.email_address, '')),
 			COALESCE(p.email_address, p.phone_number, '')
 		FROM participants p WHERE p.id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			var f ParticipantFTSFields
 			if err := rows.Scan(&id, &f.DisplayName, &f.SenderAddress, &f.RecipientAddress); err != nil {

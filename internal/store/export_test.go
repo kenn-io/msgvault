@@ -147,6 +147,11 @@ func (s *Store) SetActivityContactLockChunkForTest(size int) {
 	s.activityContactLockChunkOverride = size
 }
 
+// SetLoopChunkConversationsForTest changes how many conversations load together.
+func (s *Store) SetLoopChunkConversationsForTest(size int) {
+	s.loopChunkConversationsOverride = max(0, size)
+}
+
 // SetDocbankAttachmentPageSizeForTest overrides the page size for
 // SendingDocbankAttachments in tests.
 func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {

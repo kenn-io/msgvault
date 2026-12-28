@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const sourceTypeIMAP = "imap"
@@ -349,7 +351,7 @@ func (s *Store) describeMessages(ctx context.Context, sourceID int64, sourceMess
 		SELECT m.source_message_id, COALESCE(m.subject, ''), COALESCE(NULLIF(p.display_name, ''), p.email_address, ''), m.sent_at
 		FROM messages m LEFT JOIN participants p ON p.id = m.sender_id
 		WHERE m.source_id = ? AND m.source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id, subject, sender string
 			var sent sql.NullTime
 			if err := rows.Scan(&id, &subject, &sender, &sent); err != nil {

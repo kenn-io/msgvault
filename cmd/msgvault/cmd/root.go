@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 )
@@ -198,7 +199,7 @@ func newRootCommand() *cobra.Command {
 			if slowMs == 0 {
 				slowMs = inv.cfg.Log.SQLSlowMs
 			}
-			store.ConfigureSQLLogging(store.SQLLogOptions{
+			sqltrace.Configure(sqltrace.Options{
 				SlowMs:    slowMs,
 				FullTrace: sqlTrace,
 			})

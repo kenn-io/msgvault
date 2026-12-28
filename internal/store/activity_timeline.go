@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // TimelineBurstQuery bounds one indexed read of projected activity bursts.
@@ -548,7 +549,7 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 	recorded := make(map[participation]string)
 	if foreignEmails {
 		if err := queryInChunksContext(ctx, tx, ids, nil, `SELECT message_id, participant_id, email_address FROM message_recipients
-			WHERE COALESCE(email_address, '') <> '' AND message_id IN (%s) ORDER BY id DESC`, func(rows *loggedRows) error {
+			WHERE COALESCE(email_address, '') <> '' AND message_id IN (%s) ORDER BY id DESC`, func(rows *sqltrace.Rows) error {
 			var key participation
 			var address string
 			if err := rows.Scan(&key.message, &key.participant, &address); err != nil {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/mailrecords"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
@@ -145,7 +146,7 @@ func (s *Store) checkMessageCodes(ctx context.Context, ids []int64, next Changed
 		return nil
 	}, func(tx *loggedTx) error {
 		var messages []APIMessage
-		if err := queryInChunksContext(ctx, tx, ids, nil, `SELECT id FROM messages WHERE id IN (%s)`, func(rows *loggedRows) error {
+		if err := queryInChunksContext(ctx, tx, ids, nil, `SELECT id FROM messages WHERE id IN (%s)`, func(rows *sqltrace.Rows) error {
 			var message APIMessage
 			if err := rows.Scan(&message.ID); err != nil {
 				return err

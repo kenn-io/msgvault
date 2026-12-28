@@ -9,7 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -250,7 +250,7 @@ func (s *Server) MarkVectorIndexStale(ctx context.Context, mismatch error) strin
 	v, _, _ := s.vectorStaleFlight.Do("stale", func() (any, error) {
 		diagnosisCtx, cancel := context.WithTimeout(s.importContext, vectorStaleDiagnosisTimeout)
 		defer cancel()
-		return s.markVectorIndexStale(store.WithRequestID(diagnosisCtx, store.RequestIDFromContext(ctx)), mismatch), nil
+		return s.markVectorIndexStale(sqltrace.WithRequestID(diagnosisCtx, sqltrace.RequestIDFromContext(ctx)), mismatch), nil
 	})
 	advice, _ := v.(string)
 	return advice

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -55,6 +56,11 @@ type discordExportMessageRow struct {
 
 var discordExportURLPattern = regexp.MustCompile(`https?://[^\s"'<>()]+`)
 
+// SetDiscordExportPageSizeForTest lets integration tests cross a page with a small archive.
+func (s *Store) SetDiscordExportPageSizeForTest(size int) {
+	s.discordExportPageSizeOverride = max(0, size)
+}
+
 // DiscordExport returns every container for sourceID and messages whose
 // effective timestamp falls in the half-open interval [start, end).
 func (s *Store) DiscordExport(
@@ -100,6 +106,7 @@ func (s *Store) DiscordExport(
 		return nil, fmt.Errorf("close Discord export containers: %w", err)
 	}
 
+	pageSize := cmp.Or(s.discordExportPageSizeOverride, messageExportPageSize)
 	var cursor *discordExportMessageRow
 	for {
 		cursorPredicate := ""
@@ -117,7 +124,7 @@ func (s *Store) DiscordExport(
 				cursor.containerID, cursor.sentAt, cursor.messageID, cursor.id,
 			)
 		}
-		args = append(args, messageExportPageSize)
+		args = append(args, pageSize)
 		messageRows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
 			SELECT m.id,
 			       c.source_conversation_id,
@@ -200,7 +207,7 @@ func (s *Store) DiscordExport(
 				},
 			)
 		}
-		if len(page) < messageExportPageSize {
+		if len(page) < pageSize {
 			return containers, nil
 		}
 		last := page[len(page)-1]

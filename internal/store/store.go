@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 //go:embed schema.sql schema_sqlite.sql schema_pg.sql
@@ -165,6 +166,8 @@ type Store struct {
 	// Zero means "use the production limit"; tests shrink these so paging and
 	// cap paths run against small fixtures.
 	emailReplyBatchSizeOverride           int
+	discordExportPageSizeOverride         int
+	loopChunkConversationsOverride        int
 	filenameDiscoveryBatchSizeOverride    int
 	filenameCandidateLimitOverride        int
 	filenamePostingLimitOverride          int
@@ -926,7 +929,7 @@ func logSQLiteOptimizeError(trigger string, err error) {
 // LoggedReader exposes the store's query methods with placeholder rebinding
 // and SQL logging, without exposing the connection or transaction methods.
 type LoggedReader interface {
-	Query(query string, args ...any) (*loggedRows, error)
+	Query(query string, args ...any) (*sqltrace.Rows, error)
 	QueryRow(query string, args ...any) *sql.Row
 }
 
@@ -1224,19 +1227,7 @@ func (s *Store) withTxLockedContext(
 		}
 		return err
 	}
-	// A tx crossing the slow threshold is a diagnostic, not a problem —
-	// bulk syncs routinely commit 100ms+ batches — so it logs at Info and
-	// only escalates to Warn at 10x the threshold, where something is
-	// genuinely wrong (lock contention, an unindexed cascade).
-	ms := time.Since(start).Milliseconds()
-	switch slowMs := sqlLogSlowMs.Load(); {
-	case slowMs > 0 && ms >= 10*slowMs:
-		slog.Warn("sql tx slow", "duration_ms", ms)
-	case slowMs > 0 && ms >= slowMs:
-		slog.Info("sql tx slow", "duration_ms", ms)
-	default:
-		slog.Debug("sql tx commit", "duration_ms", ms)
-	}
+	sqltrace.Commit(time.Since(start))
 	return nil
 }
 
@@ -1513,21 +1504,21 @@ func dropInvalidIndexConcurrently(ctx context.Context, conn *sql.Conn, indexName
 // for the comma-separated "?" list. The prefix args are prepended before each
 // chunk's args (e.g., a source_id filter).
 // chunkQuerier abstracts the subset of *loggedDB that queryInChunks
-// and execInChunks actually use. The Query path returns *loggedRows
+// and execInChunks actually use. The Query path returns *sqltrace.Rows
 // so streaming-query timing reflects scan-close, not just prepare.
 type chunkQuerier interface {
-	Query(query string, args ...any) (*loggedRows, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+	Query(query string, args ...any) (*sqltrace.Rows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
 	Exec(query string, args ...any) (sql.Result, error)
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-func queryInChunksContext[T any](ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate string, fn func(*loggedRows) error) error {
+func queryInChunksContext[T any](ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate string, fn func(*sqltrace.Rows) error) error {
 	return queryInChunksWithValueExprContext(ctx, db, ids, prefixArgs, queryTemplate, "?", fn)
 }
 
 // valueExpr is trusted SQL with one bind, so indexed lookups can use database case folding.
-func queryInChunksWithValueExprContext[T any](ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate, valueExpr string, fn func(*loggedRows) error) error {
+func queryInChunksWithValueExprContext[T any](ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate, valueExpr string, fn func(*sqltrace.Rows) error) error {
 	const chunkSize = 500
 	for i := 0; i < len(ids); i += chunkSize {
 		if err := ctx.Err(); err != nil {
@@ -3623,7 +3614,7 @@ func nextContentChangedBackfillBatch(
 	first bool,
 	afterID, limit int64,
 ) (firstID, lastID, count int64, err error) {
-	var rows *loggedRows
+	var rows *sqltrace.Rows
 	if first {
 		rows, err = tx.QueryContext(ctx, firstBatchSQL, limit)
 	} else {

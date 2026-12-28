@@ -117,7 +117,6 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/api \
 	./internal/api/apitest \
 	./internal/api/directory \
-	./internal/api/readgate \
 	./internal/api/taskbackend \
 	./internal/apiimport \
 	./internal/attachmentstore \

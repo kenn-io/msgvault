@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const meetingResultSchemaVersion = 1
@@ -577,7 +578,7 @@ func nullableFloatPointer(value sql.NullFloat64) *float64 {
 	return &result
 }
 func loadMeetingContextParticipantsPage(ctx context.Context, r interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
 }, ids []int64) (map[int64][]meetingcontent.Participant, error) {
 	out := make(map[int64][]meetingcontent.Participant, len(ids))
 	if len(ids) == 0 {
