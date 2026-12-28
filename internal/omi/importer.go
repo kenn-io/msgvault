@@ -22,10 +22,19 @@ type Importer struct {
 	store    *store.Store
 	client   Source
 	pageSize int
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(st *store.Store, client Source) *Importer {
-	return &Importer{store: st, client: client}
+	return &Importer{store: st, client: client, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 type ImportOptions struct {
@@ -295,7 +304,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			}
 			sum.MeetingsProcessed++
 			content := meetingcontent.Decode(RawFormat, c.Raw, nil)
-			snapshot, err := snapshot(src.ID, c, content)
+			snapshot, err := snapshot(src.ID, c, content, imp.location)
 			if err != nil {
 				sum.Errors++
 				return sum, err
@@ -395,7 +404,7 @@ func checkpoint(sum *ImportSummary, scan scanCheckpoint) *store.Checkpoint {
 	return &store.Checkpoint{PageToken: string(token), MessagesProcessed: sum.MeetingsProcessed, MessagesAdded: sum.MeetingsAdded, MessagesUpdated: sum.MeetingsUpdated, ErrorsCount: sum.Errors}
 }
 
-func snapshot(sourceID int64, c Conversation, content meetingcontent.Content) (meetingarchive.Snapshot, error) {
+func snapshot(sourceID int64, c Conversation, content meetingcontent.Content, loc *time.Location) (meetingarchive.Snapshot, error) {
 	if content.Transcript.State == meetingcontent.StateUnavailable {
 		// DeveloperConversation permits missing transcripts, including title-only records.
 		if content.Transcript.Reason != "missing_field" {
@@ -430,7 +439,7 @@ func snapshot(sourceID int64, c Conversation, content meetingcontent.Content) (m
 	}
 	title := c.Structured.Title
 	if title == "" {
-		title = "Omi conversation"
+		title = meetingarchive.UntitledName(started, loc)
 	}
 	text := strings.TrimSpace(body.String())
 	snippet := meetingarchive.Snippet(text)

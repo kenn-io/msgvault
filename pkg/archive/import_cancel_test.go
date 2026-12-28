@@ -104,7 +104,7 @@ func TestImportCancellationDuringDatabaseWork(t *testing.T) {
 						return
 					}
 					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("X-OAuth-Scopes", "channels:read,channels:history,users:read")
+					w.Header().Set("X-Oauth-Scopes", "channels:read,channels:history,users:read")
 					_ = json.MarshalWrite(w, body)
 				}))
 				defer peer.Close()

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"golang.org/x/net/html/charset"
 )
 
 // ErrNoFeedsInOPML means an OPML document named no feed URLs.
@@ -29,7 +31,9 @@ type opmlOutline struct {
 // with everything nested under them.
 func ParseOPML(r io.Reader) ([]string, error) {
 	var doc opmlDocument
-	if err := xml.NewDecoder(r).Decode(&doc); err != nil {
+	d := xml.NewDecoder(r)
+	d.CharsetReader = charset.NewReaderLabel
+	if err := d.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("read OPML: %w", err)
 	}
 	var urls []string

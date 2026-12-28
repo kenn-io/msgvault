@@ -37,6 +37,7 @@ var (
 	// private, loopback or reserved address, usually through a redirect.
 	ErrPrivateDestination = errors.New("feed leads to a private or reserved address")
 	errTooManyRedirects   = errors.New("feed redirects too many times")
+	errRedirectTooLong    = fmt.Errorf("feed redirects to an address longer than %d characters", maxURLChars)
 )
 
 // Validators are the HTTP cache validators of the last fetched copy. Sending
@@ -139,7 +140,7 @@ func (f *Fetcher) Fetch(ctx context.Context, feedURL string, validators Validato
 	if int64(len(body)) > maxBytes {
 		return Fetched{}, ErrFeedTooLarge
 	}
-	if err := checkBaseExpansion(body); err != nil {
+	if err := checkFeedDocument(body); err != nil {
 		return Fetched{}, err
 	}
 	feed, err := parseFeed(body)
@@ -168,6 +169,10 @@ func (f *Fetcher) client(allowPrivate bool, validators Validators) *http.Client 
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedirects {
 				return errTooManyRedirects
+			}
+			// Relative links in every item are resolved against this address.
+			if len(req.URL.String()) > maxURLChars {
+				return errRedirectTooLong
 			}
 			validators.apply(req)
 			return nil

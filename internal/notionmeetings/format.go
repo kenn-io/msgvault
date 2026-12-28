@@ -59,14 +59,14 @@ type canonicalEvidence struct {
 	Transcript string `json:"transcript,omitempty"`
 }
 
-func (h *HydratedMeeting) ArchiveSnapshot(sourceID int64, identifier, accountEmail string) (meetingarchive.Snapshot, error) {
+func (h *HydratedMeeting) ArchiveSnapshot(sourceID int64, identifier, accountEmail string, loc *time.Location) (meetingarchive.Snapshot, error) {
 	startedAt, endedAt := h.times()
 	if startedAt.IsZero() {
 		return meetingarchive.Snapshot{}, fmt.Errorf("notion meeting %s has no usable start or creation time", h.Discovery.ID)
 	}
 	title := strings.TrimSpace(h.Discovery.Title())
 	if title == "" {
-		title = "Meeting on " + startedAt.UTC().Format(time.DateOnly)
+		title = "Meeting on " + startedAt.In(loc).Format(time.DateOnly)
 	}
 	body := h.body(title, startedAt, endedAt)
 	children := h.Discovery.MeetingNotes.Children
@@ -157,9 +157,9 @@ func (h *HydratedMeeting) times() (time.Time, time.Time) {
 
 func (h *HydratedMeeting) body(title string, start, end time.Time) string {
 	lines := []string{title}
-	when := "When: " + start.UTC().Format("2006-01-02 15:04")
+	when := "When: " + start.UTC().Format("2006-01-02 15:04 MST")
 	if !end.IsZero() {
-		when += " - " + end.UTC().Format("15:04")
+		when += " - " + end.UTC().Format("15:04 MST")
 	}
 	lines = append(lines, when)
 	if len(h.AttendeeLabels) > 0 {

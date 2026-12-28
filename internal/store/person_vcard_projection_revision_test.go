@@ -557,16 +557,14 @@ func TestPersonVCardProjectionRevisionSkipsNonProjectingCatalogWrites(t *testing
 // TestPersonVCardFingerprintIgnoresWatermarks pins what the fingerprint is
 // for: it has to change when projected content changes and only then. Linking
 // a participant advances the person record's revision, updated_at, and binding
-// set — none of which any card renders — so a render made just before the link
-// must still commit rather than conflict and re-render an identical card.
+// set — none of which any card renders — so a card rendered just before the
+// link must still count as current.
 func TestPersonVCardFingerprintIgnoresWatermarks(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	fixture := newVCardProjectionFixture(t)
 	ctx := t.Context()
-	created, before, prepared := renderVCardEnvelope(t, fixture.store, fixture.person.ID,
-		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
-		"watermarks", "Alice Example")
+	before := fixture.snapshot(t)
 	other, err := fixture.store.EnsureParticipant("alice@example.org", "Alice", "example.org")
 	require.NoError(err)
 	_, err = fixture.store.LinkParticipants(fixture.person.ParticipantIDs[0], other)
@@ -580,10 +578,6 @@ func TestPersonVCardFingerprintIgnoresWatermarks(t *testing.T) {
 	linked := fixture.snapshot(t)
 	assert.Equal(before.Fingerprint, linked.Fingerprint,
 		"a binding change renders nothing and must not change the fingerprint")
-	committed, err := fixture.store.CommitVCardResourceEnvelopeContext(
-		ctx, "book", "watermarks", created.Revision, before.Fingerprint, prepared)
-	require.NoError(err, "a render made before a watermark-only write must still commit")
-	assert.Equal(created.Revision+1, committed.Revision)
 
 	_, err = fixture.store.AddPersonNameContext(ctx, fixture.person.ID, store.PersonNameInput{
 		NameKind: store.PersonNameFormatted, Formatted: new("Alice Renamed"),

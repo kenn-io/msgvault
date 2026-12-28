@@ -9,17 +9,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Query represents a parsed search query with all supported filters.
 type Query struct {
 	IncludeCold bool // explicit lexical access to retained cold conversations
 
+	// Match any value within each group and require every group.
+	ParticipantGroups [][]int64
+	DomainGroups      [][]string
 	// AccountScopes carries picker and API account selections into the
 	// engines. Only MergeFilterIntoQuery and engine code set it; the query
 	// syntax never parses or formats it, so a client must send scopes in
 	// its filter rather than in the query text.
-	AccountScopes []AccountScope
+	AccountScopes     []AccountScope
+	ConversationScope ConversationScope
 
 	TextTerms       []string   // Full-text search terms
 	FromAddrs       []string   // from: filters
@@ -50,6 +56,11 @@ type Query struct {
 	// Alternatives holds parsed terms; parent criteria apply to every alternative.
 	Alternatives []*Query `json:",omitempty"`
 
+	// When set, these bounds replace the corresponding date bounds for
+	// everything except all-day calendar events.
+	TimedAfterDate  *time.Time `json:",omitempty"`
+	TimedBeforeDate *time.Time `json:",omitempty"`
+
 	// ListIDExactGroups carries structured exact List-Id filters. Values in
 	// each group are OR'd; groups are AND'd. The parser never populates it.
 	ListIDExactGroups [][]string
@@ -71,17 +82,16 @@ type Query struct {
 	// MessageFilter deletion context.
 	DeletionScope DeletionScope
 
-	// UnsupportedOperators records recognized Gmail operators that msgvault
-	// does not implement locally. The original token is still kept as a text
-	// term for backwards-compatible callers; front doors that need strict
-	// validation can reject the query before searching.
+	// SortRelevance requests ranked keyword results when a text index is available.
+	SortRelevance bool `json:",omitempty"`
+
+	// UnsupportedOperators identifies Gmail filters rejected by Err.
+	// Their tokens remain text terms for callers that skip validation.
 	UnsupportedOperators []UnsupportedOperator
 
 	// parseErrs accumulates validation errors for known operators that
 	// were given unparseable values (e.g. before:2025-13-45, larger:5X).
-	// Bare text and unknown operators never populate this; they are kept
-	// as text terms. Callers that need strict validation should check
-	// Err before searching.
+	// Err combines these with unsupported operators and branch errors.
 	parseErrs []error
 }
 
@@ -207,6 +217,9 @@ func (q *Query) Err() error {
 		return nil
 	}
 	errs := append([]error(nil), q.parseErrs...)
+	for _, op := range q.UnsupportedOperators {
+		errs = append(errs, op.validationError())
+	}
 	for _, branch := range q.Alternatives {
 		errs = append(errs, branch.Err())
 	}
@@ -226,6 +239,33 @@ type UnsupportedOperator struct {
 	Token string
 }
 
+var unsupportedHints = map[string]string{
+	"is":          ", see label:",
+	"in":          ", see label:",
+	"category":    ", see label:",
+	"older":       ", see before:/older_than:",
+	"newer":       ", see after:/newer_than:",
+	"size":        ", see larger:",
+	"deliveredto": ", see received:",
+	"rfc822msgid": "",
+	"header":      "",
+}
+
+func (q *Query) recordUnsupported(op, value, token string) {
+	if _, ok := unsupportedHints[op]; ok && strings.TrimSpace(value) != "" {
+		q.UnsupportedOperators = append(q.UnsupportedOperators, UnsupportedOperator{Name: op, Token: token})
+	}
+}
+
+func (op UnsupportedOperator) validationError() error {
+	token, negated := strings.CutPrefix(op.Token, "-")
+	literal := formatSearchValue(token, true)
+	if negated {
+		literal = "-" + literal
+	}
+	return fmt.Errorf("to search for that text, quote %s (in a shell, escape it, quotes included); %s: not supported%s", literal, op.Name, unsupportedHints[op.Name])
+}
+
 // IsEmpty returns true if the query has no search criteria.
 func (q *Query) IsEmpty() bool {
 	if q == nil {
@@ -238,7 +278,7 @@ func (q *Query) IsEmpty() bool {
 			}
 		}
 	}
-	return len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
+	return len(q.ConversationScope) == 0 && len(q.ParticipantGroups) == 0 && len(q.DomainGroups) == 0 && len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
 		len(q.FromAddrs) == 0 &&
 		len(q.ToAddrs) == 0 &&
 		len(q.CcAddrs) == 0 &&
@@ -316,6 +356,19 @@ func (q *Query) HasAnyTextTerms() bool {
 	return false
 }
 
+// TestsContent reports whether the query or an alternative matches or excludes
+// messages by their text, subject, or attachment names.
+func (q *Query) TestsContent() bool {
+	if q == nil {
+		return false
+	}
+	if q.HasAnyTextTerms() || len(q.SubjectTerms) > 0 || len(q.Exclude.SubjectTerms) > 0 ||
+		len(q.Filenames) > 0 || len(q.Exclude.Filenames) > 0 {
+		return true
+	}
+	return slices.ContainsFunc(q.Alternatives, (*Query).TestsContent)
+}
+
 // operatorFn handles a parsed operator:value pair by applying it to the query.
 // It returns a non-nil error when the value is invalid for a known operator
 // (e.g. an unparseable date or size); Parse records the error on the Query.
@@ -323,17 +376,24 @@ type operatorFn func(q *Query, value string, now time.Time) error
 
 const conversationIDMatchNone = "__none__"
 
-// normalizeAddr normalizes an address filter value. If it looks like a bare
-// domain (e.g. "example.com"), it is prefixed with "@" so downstream engines
-// treat it as a domain pattern. Dotted local parts like "john.doe" are left
-// unchanged because the suffix is not a recognized TLD.
-func normalizeAddr(v string) string {
-	v = strings.ToLower(v)
-	if !strings.Contains(v, "@") && looksLikeDomain(v) {
-		v = "@" + v
+func cleanAddress(op, value string) (string, error) {
+	value = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(value), ",;"))
+	if value == "" {
+		return "", operatorValueError(op, value, "expected a non-empty address filter")
 	}
-	return v
+	name, mailbox, bracketed := strings.Cut(value, "<")
+	if bracketed && strings.HasSuffix(mailbox, ">") && !strings.Contains(mailbox, "<") {
+		// A display name can itself be an address or a handle.
+		if sep := strings.LastIndexAny(name, ",;"); sep < 0 || !strings.Contains(name[:sep], "@") {
+			if address, err := ParseAccountAddress(strings.TrimSuffix(mailbox, ">")); err == nil {
+				return address, nil
+			}
+		}
+	}
+	return value, nil
 }
+
+func normalizeAddr(v string) string { return strings.ToLower(v) }
 
 // looksLikeDomain returns true if v appears to be a bare domain name
 // rather than a dotted local part. The value is treated as a domain
@@ -656,8 +716,10 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 			// Reject the query instead of silently widening its match set.
 			switch op {
 			case "from", "to", "cc", "bcc":
-				if strings.TrimSpace(value) == "" {
-					q.parseErrs = append(q.parseErrs, operatorValueError(op, value, "expected a non-empty address filter"))
+				var err error
+				value, err = cleanAddress(op, value)
+				if err != nil {
+					q.parseErrs = append(q.parseErrs, err)
 					continue
 				}
 			}
@@ -666,6 +728,7 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 					q.parseErrs = append(q.parseErrs, err)
 				}
 			} else {
+				q.recordUnsupported(op, value, token)
 				q.TextTerms = append(q.TextTerms, token)
 			}
 			continue
@@ -691,8 +754,10 @@ func parseNegatedToken(q *Query, body string, now time.Time) {
 		}
 		switch op {
 		case "from", "to", "cc", "bcc":
-			if strings.TrimSpace(value) == "" {
-				q.parseErrs = append(q.parseErrs, operatorValueError(op, value, "expected a non-empty address filter"))
+			var err error
+			value, err = cleanAddress("-"+op, value)
+			if err != nil {
+				q.parseErrs = append(q.parseErrs, err)
 				return
 			}
 		case "conversation_id":
@@ -710,6 +775,7 @@ func parseNegatedToken(q *Query, body string, now time.Time) {
 			mergeIntoExclusions(&q.Exclude, &scratch)
 			return
 		}
+		q.recordUnsupported(op, value, "-"+body)
 		q.Exclude.TextTerms = append(q.Exclude.TextTerms, body)
 		return
 	}
@@ -781,13 +847,74 @@ func ParseWithOR(queryStr string, allowOR bool) *Query {
 	return Parse(queryStr)
 }
 
-// LiteralORWarnings reports a likely Gmail-style OR interpreted as a text term.
-func LiteralORWarnings(query string) []string {
-	_, _, found := tokenize(query, true)
-	if found {
-		return []string{`OR was matched as a literal word; use " | " between alternatives.`}
+// BodySearchWarnings reports alternatives that body search treats as text.
+func BodySearchWarnings(query string) []string {
+	_, pipes, literalOR := tokenize(query, true)
+	if literalOR || len(pipes) > 0 {
+		return []string{"Body search treats OR and | as text and requires every word, so it misses messages that contain only one alternative. Run one search for each alternative."}
 	}
 	return nil
+}
+
+// LiteralORWarnings reports unquoted OR, AND, NOT, parentheses, and braces,
+// which are searched as text.
+func LiteralORWarnings(query string) []string {
+	tokens, _, found := tokenize(query, true)
+	var warnings []string
+	if found {
+		warnings = append(warnings, `OR was matched as a literal word; use " | " between alternatives.`)
+	}
+	for i, token := range tokens {
+		var warning string
+		switch token {
+		case "AND":
+			warning = "AND was matched as a literal word; leave it out, because every word must match already."
+		case "NOT":
+			warning = "NOT was matched as a literal word; use -word to exclude a word."
+		default:
+			value := strings.TrimPrefix(token, "-")
+			if op, v, ok := splitOperatorToken(value); ok && operators[op] != nil {
+				value = v
+			}
+			if !strings.HasPrefix(value, "(") && !strings.HasPrefix(value, "{") {
+				continue
+			}
+			if !groupHasWords(value, tokens[i+1:]) {
+				continue
+			}
+			switch value[0] {
+			case '(':
+				warning = `Parentheses don't group words; repeat the filter, as in subject:annual subject:plan, or use " | " between alternatives.`
+			case '{':
+				warning = `Braces don't group words; use " | " between alternatives.`
+			}
+		}
+		if warning != "" && !slices.Contains(warnings, warning) {
+			warnings = append(warnings, warning)
+		}
+	}
+	return warnings
+}
+
+func groupHasWords(value string, rest []string) bool {
+	closeChar := ')'
+	if value[0] == '{' {
+		closeChar = '}'
+	}
+	for {
+		for _, r := range value {
+			if r == closeChar {
+				return false
+			}
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return true
+			}
+		}
+		if len(rest) == 0 {
+			return false
+		}
+		value, rest = rest[0], rest[1:]
+	}
 }
 
 // splitOperatorToken recognizes Gmail-style operator:value tokens and the
@@ -847,6 +974,25 @@ func IsStandalonePipe(query string, i int) bool {
 	return query[i] == '|' && (i == 0 || query[i-1] == ' ') && (i+1 == len(query) || query[i+1] == ' ')
 }
 
+func singleQuoteEnd(s string, openQuote, closeQuote rune, afterColon bool) int {
+	escaped := false
+	for i, r := range s {
+		if !escaped && (r == openQuote || r == closeQuote) {
+			next, _ := utf8.DecodeRuneInString(s[i+utf8.RuneLen(r):])
+			if r == closeQuote && !unicode.IsLetter(next) && !unicode.IsDigit(next) {
+				return i
+			}
+			prev, _ := utf8.DecodeLastRuneInString(s[:i])
+			abbreviatedYear := afterColon && unicode.IsSpace(prev) && unicode.IsDigit(next)
+			if !unicode.IsLetter(prev) && !unicode.IsDigit(prev) && !abbreviatedYear {
+				return -1
+			}
+		}
+		escaped = !escaped && r == '\\'
+	}
+	return -1
+}
+
 // tokenize splits a query string, preserving quoted phrases and operator:value pairs.
 // Handles cases like subject:"foo bar" where the operator and quoted value should stay together.
 func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
@@ -854,8 +1000,10 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 	var tokens []string
 	var pipes []int
 	var current strings.Builder
+	skipSeparators := false
 	inQuotes := false
 	quoteChar := rune(0)
+	singleEnd := -1
 	// Track if we just saw a colon (for op:"value" handling)
 	afterColon := false
 	// Track if this quoted section started as op:"value" (quote immediately after colon)
@@ -865,21 +1013,43 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 	escaped := false
 
 	for i, char := range queryStr {
+		if skipSeparators && (char == ',' || char == ';') {
+			continue
+		}
+		skipSeparators = false
 		if inQuotes && escaped {
 			current.WriteRune(char)
 			escaped = false
 		} else if inQuotes && char == '\\' {
 			current.WriteRune(char)
 			escaped = true
-		} else if !inQuotes && (char == '"' || char == '\'') {
+		} else if !inQuotes && (strings.ContainsRune(`"“„«‘`, char) || char == '\'') {
 			currentToken := current.String()
 			if char == '\'' && !afterColon && currentToken != "" && currentToken != "-" {
 				current.WriteRune(char)
 				continue
 			}
+			quoteChar = char
+			switch char {
+			case '‘':
+				quoteChar = '’'
+			case '“':
+				quoteChar = '”'
+			case '«':
+				quoteChar = '»'
+			}
+			if char == '\'' || char == '‘' {
+				start := i + utf8.RuneLen(char)
+				end := singleQuoteEnd(queryStr[start:], char, quoteChar, afterColon)
+				if end < 0 {
+					current.WriteRune(char)
+					afterColon = false
+					continue
+				}
+				singleEnd = start + end
+			}
 			// Start of quoted section
 			inQuotes = true
-			quoteChar = char
 			// If we just saw a colon, this is an op:"value" case
 			opQuoted = afterColon
 			// A lone leading '-' before a quote starts a negated phrase (-"phrase")
@@ -892,16 +1062,21 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			}
 			// Include the quote in the token for op:"value" case
 			if afterColon {
-				current.WriteRune(char)
+				current.WriteByte('"')
 			}
 			afterColon = false
-		} else if char == quoteChar && inQuotes {
+		} else if inQuotes && (char == quoteChar && (singleEnd < 0 || i == singleEnd) || quoteChar == '„' && (char == '“' || char == '”')) {
 			// End of quoted section
 			inQuotes = false
 			// Check if this was an op:"value" case (quote started after colon)
 			if opQuoted {
+				op, _, _ := splitOperatorToken(strings.TrimPrefix(current.String(), "-"))
+				switch op {
+				case "from", "to", "cc", "bcc":
+					skipSeparators = true
+				}
 				// Include the closing quote and save the whole token
-				current.WriteRune(char)
+				current.WriteByte('"')
 				tokens = append(tokens, current.String())
 				current.Reset()
 			} else if negQuoted {
@@ -915,6 +1090,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 				current.Reset()
 			}
 			quoteChar = 0
+			singleEnd = -1
 			opQuoted = false
 			negQuoted = false
 		} else if pipeOR && !inQuotes && IsStandalonePipe(queryStr, i) {
@@ -926,7 +1102,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			pipes = append(pipes, len(tokens))
 			tokens = append(tokens, "|")
 			afterColon = false
-		} else if char == ' ' && !inQuotes {
+		} else if unicode.IsSpace(char) && !inQuotes {
 			if current.Len() > 0 {
 				literalOR = literalOR || current.String() == "OR"
 				tokens = append(tokens, current.String())
@@ -961,12 +1137,16 @@ func parseDate(value string) *time.Time {
 	}
 
 	value = strings.TrimSpace(value)
+	var result *time.Time
 	for _, format := range formats {
 		if t, err := time.Parse(format, value); err == nil {
-			return &t
+			if result != nil && !result.Equal(t) {
+				return nil
+			}
+			result = &t
 		}
 	}
-	return nil
+	return result
 }
 
 // parseRelativeDate parses relative dates like 7d, 2w, 1m, 1y relative to now.
@@ -1018,7 +1198,7 @@ func subtractMonths(now time.Time, months int) time.Time {
 // HasOperators returns true if the query contains any structured
 // operators beyond plain text terms.
 func (q *Query) HasOperators() bool {
-	return q.IncludeCold || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
+	return q.IncludeCold || len(q.ConversationScope) > 0 || len(q.ParticipantGroups) > 0 || len(q.DomainGroups) > 0 || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
 		len(q.ToAddrs) > 0 ||
 		len(q.CcAddrs) > 0 ||
 		len(q.BccAddrs) > 0 ||

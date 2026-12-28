@@ -120,6 +120,7 @@ func checkAPIMarkerSummary(name string, content []byte) error {
 
 func checkAPIContract(version, digest string, markers, base []string) error {
 	current := "v" + version
+	currentOnBase := false
 	greatest := ""
 	contracts := make(map[string]map[string]bool)
 	candidates := make(map[string]bool)
@@ -135,6 +136,8 @@ func checkAPIContract(version, digest string, markers, base []string) error {
 					contracts[v] = make(map[string]bool)
 				}
 				contracts[v][hash] = true
+			} else if v == current {
+				currentOnBase = true
 			}
 			if semver.Compare(v, greatest) > 0 {
 				greatest = v
@@ -146,7 +149,7 @@ func checkAPIContract(version, digest string, markers, base []string) error {
 	n, _ := strconv.Atoi(minor)
 	next := fmt.Sprintf("%s.%d.0", major, n+1)
 	nextMinor := func(problem string) error {
-		return fmt.Errorf("%s; use %s and move feature minimum constants introduced by your change", problem, next)
+		return fmt.Errorf("%s; use the next version of the same kind (%s for a minor) and move feature minimum constants introduced by your change", problem, next)
 	}
 	if len(contracts[current]) > 1 {
 		return nextMinor("API contract has multiple markers for " + version)
@@ -166,8 +169,8 @@ func checkAPIContract(version, digest string, markers, base []string) error {
 		return nextMinor("API schema version " + version + " is older than " + strings.TrimPrefix(greatest, "v"))
 	case c > 0:
 		return fmt.Errorf("record the API contract with a marker at %s", marker)
-	case !contracts[current][digest]:
-		return fmt.Errorf("API contract changed under %s; if %s is unreleased, replace your marker with %s; otherwise compare with MSGVAULT_API_CONTRACT_BASE or use %s and move feature minimum constants introduced by your change", version, version, marker, next)
+	case !currentOnBase && !contracts[current][digest]:
+		return fmt.Errorf("API contract changed since the version bump; rename the API contract marker to %s", marker)
 	}
 	return nil
 }
@@ -197,10 +200,11 @@ func TestCheckAPIContract(t *testing.T) {
 	}{
 		{"matching contracts with different summaries", "5.1.0", a, "", []string{"5.1.0_" + a + "_" + strings.Repeat("c", 64), "5.1.0_" + a + "_" + strings.Repeat("d", 64)}, []string{"5.1.0_" + a + "_" + strings.Repeat("c", 64)}},
 		{"replaced base summary path", "5.1.0", a, "restore removed API contract marker", []string{"5.1.0_" + a + "_" + strings.Repeat("d", 64)}, []string{"5.1.0_" + a + "_" + strings.Repeat("c", 64)}},
-		{"collision with next minor taken", "5.1.0", b, "use 5.3.0", []string{m("5.0.0", a), m("5.1.0", a), m("5.1.0", b), m("5.2.0", a)}, []string{m("5.0.0", a), m("5.1.0", a), m("5.2.0", a)}},
+		{"collision with next minor taken", "5.1.0", b, "multiple markers for 5.1.0; use the next version of the same kind (5.3.0 for a minor)", []string{m("5.1.0", a), m("5.1.0", b), m("5.2.0", a)}, []string{m("5.1.0", a), m("5.2.0", a)}},
 		{"collision repaired", "5.2.0", b, "", []string{m("5.0.0", a), m("5.1.0", a), m("5.2.0", b)}, []string{m("5.0.0", a), m("5.1.0", a)}},
-		{"rollback", "5.0.0", a, "use 5.2.0", []string{m("5.0.0", a), m("5.1.0", b)}, []string{m("5.0.0", a), m("5.1.0", b)}},
-		{"changed base contract", "5.1.0", b, "replace your marker with testdata/api-version-contracts/5.1.0_" + b + "_<summary-sha256>; otherwise compare with MSGVAULT_API_CONTRACT_BASE or use 5.2.0", []string{m("5.0.0", a), m("5.1.0", a)}, []string{m("5.0.0", a), m("5.1.0", a)}},
+		{"rollback", "5.0.0", a, "use the next version of the same kind (5.2.0 for a minor)", []string{m("5.0.0", a), m("5.1.0", b)}, []string{m("5.0.0", a), m("5.1.0", b)}},
+		{"changed base contract", "5.1.0", b, "", []string{m("5.1.0", a)}, []string{m("5.1.0", a)}},
+		{"stale new version marker", "5.1.0", b, "rename the API contract marker to testdata/api-version-contracts/5.1.0_" + b + "_<summary-sha256>", []string{m("5.0.0", a), m("5.1.0", a)}, []string{m("5.0.0", a)}},
 		{"superseded", "5.2.0", b, "remove the superseded", []string{m("5.1.0", a), m("5.1.0", b), m("5.2.0", b)}, []string{m("5.1.0", a)}},
 		{"unrecorded", "5.1.0", b, "marker at testdata/api-version-contracts/5.1.0_" + b + "_<summary-sha256>", []string{m("5.0.0", a)}, []string{m("5.0.0", a)}},
 		{"malformed", "5.0.0", a, "<version>_<sha256>", []string{"bad"}, nil},

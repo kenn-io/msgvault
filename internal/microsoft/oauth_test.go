@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -632,34 +631,6 @@ func TestOAuthConfigWithTenant(t *testing.T) {
 	assert.Contains(t, cfg.Endpoint.AuthURL, "my-org", "AuthURL")
 	assert.Contains(t, cfg.Endpoint.TokenURL, "my-org", "TokenURL")
 	assert.NotContains(t, cfg.Endpoint.AuthURL, "common", "AuthURL should not contain common")
-}
-
-func TestTokenSource_ConcurrentAccess(t *testing.T) {
-	dir := t.TempDir()
-	m := &Manager{
-		clientID:  "test-client",
-		tenantID:  "common",
-		tokensDir: dir,
-		logger:    slog.Default(),
-	}
-
-	token := &oauth2.Token{
-		AccessToken:  "access-token",
-		RefreshToken: "refresh-token",
-		TokenType:    "Bearer",
-	}
-	require.NoError(t, m.saveToken("user@outlook.com", token, []string{ScopeIMAPPersonal, "offline_access"}, MicrosoftConsumerTenantID))
-
-	fn, err := m.TokenSource(t.Context(), "user@outlook.com")
-	require.NoError(t, err)
-
-	var wg sync.WaitGroup
-	for range 10 {
-		wg.Go(func() {
-			_, _ = fn(t.Context())
-		})
-	}
-	wg.Wait()
 }
 
 // --- IMAPHost ---

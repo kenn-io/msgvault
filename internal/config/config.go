@@ -611,6 +611,7 @@ const (
 	// effective default is one number wherever the policy is resolved.
 	DefaultChatMaxMediaBytes       int64         = attachmentpolicy.DefaultChatMaxBytes
 	DefaultDiscordMaxMediaBytes    int64         = 50 << 20
+	DefaultTelegramMaxMediaBytes   int64         = 8 << 20
 	DefaultDiscordEditRescanWindow time.Duration = 7 * 24 * time.Hour
 
 	// DefaultMediaMaxParticipants is the participant cap applied to Beeper,
@@ -764,6 +765,9 @@ type Config struct {
 
 	// MultimodalConfigured records whether the config file defines the visual section.
 	MultimodalConfigured bool `toml:"-"`
+	// dayLocation is the [activity] timezone the config file sets, nil when
+	// it sets none. Activity.Timezone cannot tell, since it defaults to UTC.
+	dayLocation *time.Location
 
 	// Computed paths (not from config file)
 	HomeDir            string `toml:"-"`
@@ -844,6 +848,15 @@ type PeopleConfig struct {
 	Enrichment      personenrichment.Config `toml:"enrichment"`
 	IdentityScoring personmatch.Config      `toml:"identity_scoring"`
 	Tiers           persontiers.Config      `toml:"tiers"`
+}
+
+// DayLocation returns the display and meeting-date zone: the [activity] timezone
+// if the config file sets one, otherwise the computer's.
+func (c *Config) DayLocation() *time.Location {
+	if c.dayLocation == nil {
+		return time.Local
+	}
+	return c.dayLocation
 }
 
 // ActivityConfig controls dated activity projection and contact-state
@@ -1290,6 +1303,9 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	// an empty section so ApplyDefaults only fills it when the file defines
 	// no profiles of its own.
 	cfg.People.Sweep = peoplesweep.Config{}
+	// Cleared so a value after decoding is one the file sets. ApplyDefaults
+	// restores UTC.
+	cfg.Activity.Timezone = ""
 	metadata, err := toml.Decode(string(content), cfg)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid escape") ||
@@ -1300,6 +1316,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
+	activityTimezoneSet := cfg.Activity.Timezone != ""
 	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&
 		!metadata.IsDefined("vector", "multimodal", "capabilities_file") &&
 		!metadata.IsDefined("vector", "multimodal", "endpoint") &&
@@ -1396,8 +1413,15 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 	}
 	cfg.Backup.Repo = expandPath(cfg.Backup.Repo)
+	for i := range cfg.SynctechSMS.Sources {
+		cfg.SynctechSMS.Sources[i].Path = expandPath(cfg.SynctechSMS.Sources[i].Path)
+	}
 	for i := range cfg.Hex {
-		cfg.Hex[i].MeetingsDir = expandPath(cfg.Hex[i].MeetingsDir)
+		dir, err := absoluteHexDir(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Hex meetings_dir: %w", err)
+		}
+		cfg.Hex[i].resolvedMeetingsDir = dir
 	}
 	for i := range cfg.Muesli {
 		cfg.Muesli[i].DBPath = expandPath(cfg.Muesli[i].DBPath)
@@ -1408,6 +1432,18 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		app.ServiceAccountKey = expandPath(app.ServiceAccountKey)
 		cfg.OAuth.Apps[name] = app
 	}
+
+	// Resolve relative database paths against the absolute config directory
+	// regardless of --home or working directory, so each run opens the same
+	// archive and Save() does not rewrite a relative path twice.
+	configDir := cfg.HomeDir
+	if path != "" {
+		configDir = filepath.Dir(path)
+	}
+	if absDir, err := filepath.Abs(configDir); err == nil {
+		configDir = absDir
+	}
+	cfg.Data.DatabaseURL = resolveDatabaseURL(cfg.Data.DatabaseURL, configDir)
 
 	// When --config is used, resolve relative paths against the config file's
 	// directory so behavior doesn't depend on the working directory.
@@ -1425,9 +1461,6 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 			cfg.WhatsAppApple[i].Path = resolveRelative(cfg.WhatsAppApple[i].Path, cfg.HomeDir)
 		}
 		cfg.Backup.Repo = resolveRelative(cfg.Backup.Repo, cfg.HomeDir)
-		for i := range cfg.Hex {
-			cfg.Hex[i].MeetingsDir = resolveRelative(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
-		}
 		for i := range cfg.Muesli {
 			cfg.Muesli[i].DBPath = resolveRelative(cfg.Muesli[i].DBPath, cfg.HomeDir)
 			cfg.Muesli[i].ContactsPath = resolveRelative(cfg.Muesli[i].ContactsPath, cfg.HomeDir)
@@ -1479,6 +1512,11 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	}
 	cfg.deferDaemonError(cfg.Server.validateDaemonSettings())
 	cfg.deferDaemonError(cfg.Sync.Validate())
+	for _, acc := range cfg.ScheduledAccounts() {
+		if err := cronexpr.Validate(acc.Schedule); err != nil {
+			cfg.deferDaemonError(fmt.Errorf("invalid schedule %q for account %q: %w", acc.Schedule, acc.Email, err))
+		}
+	}
 	cfg.Analytics.ApplyDefaults()
 	if err := cfg.Analytics.Validate(); err != nil {
 		return nil, err
@@ -1507,13 +1545,13 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	if err := cfg.Activity.Validate(); err != nil {
 		return nil, err
 	}
+	if activityTimezoneSet {
+		cfg.dayLocation, _ = time.LoadLocation(cfg.Activity.Timezone) // Validate loaded it.
+	}
 	if err := cfg.People.Sweep.Validate(); err != nil {
 		return nil, err
 	}
 	cfg.People.Enrichment.ApplyDefaults()
-	if err := cfg.People.Enrichment.Validate(); err != nil {
-		return nil, err
-	}
 	cfg.People.IdentityScoring.ApplyDefaults()
 	cfg.deferDaemonError(cfg.People.IdentityScoring.Validate())
 	cfg.deferDaemonError(cfg.People.Tiers.Validate())
@@ -1797,6 +1835,21 @@ func (c *Config) DatabaseDSN() string {
 	return filepath.Join(c.Data.DataDir, "msgvault.db")
 }
 
+// DatabaseLabel returns the database location for output and logs. A server URL
+// loses its user name, password and options.
+func (c *Config) DatabaseLabel() string {
+	dsn := c.DatabaseDSN()
+	scheme, _, ok := strings.Cut(dsn, "://")
+	if !ok || strings.HasPrefix(dsn, "file:") {
+		return dsn
+	}
+	server, err := url.Parse(dsn)
+	if err != nil {
+		return scheme + "://<redacted>"
+	}
+	return (&url.URL{Scheme: server.Scheme, Host: server.Host, Path: server.Path}).String()
+}
+
 // DatabasePath returns the on-disk SQLite filesystem path for backup
 // operations (VACUUM INTO, copies). It accepts the plain filesystem
 // path and the SQLite "file:" URI form, decoding any percent-encoded
@@ -1812,7 +1865,7 @@ func (c *Config) DatabasePath() (string, error) {
 		return "", fmt.Errorf(
 			"backup operations require a SQLite filesystem DSN; "+
 				"got non-file DSN %q (set [data].database_url to a "+
-				"plain filesystem path or file: URI)", dsn,
+				"plain filesystem path or file: URI)", c.DatabaseLabel(),
 		)
 	}
 	_, path, err := sqliteutil.ResolveDSN(dsn)
@@ -2044,6 +2097,22 @@ type TelegramConfig struct {
 	Chats        []string `toml:"chats"`
 	ExcludeChats []string `toml:"exclude_chats"`
 	Channels     bool     `toml:"channels"`
+	// Media toggles media download (nil/absent = disabled).
+	Media *bool `toml:"media"`
+	// MaxMediaMB caps individual media downloads in MiB (0 = 8).
+	MaxMediaMB int `toml:"max_media_mb"`
+}
+
+// MediaEnabled reports whether media download is on (default false).
+func (t TelegramConfig) MediaEnabled() bool {
+	return t.Media != nil && *t.Media
+}
+
+// MediaPolicy resolves the [telegram] media settings. Telegram has no scope
+// or participant limit, so only media and max_media_mb apply.
+func (t TelegramConfig) MediaPolicy() attachmentpolicy.Policy {
+	media := t.MediaEnabled()
+	return resolveMediaPolicy(&media, "", 0, t.MaxMediaMB, DefaultTelegramMaxMediaBytes, MediaAccountConfig{}, false)
 }
 
 // SlackConfig configures Slack workspace archive sources ([slack] table).
@@ -2248,6 +2317,7 @@ func (c *Config) validateMediaPolicies() error {
 		{name: "teams", policy: c.Teams.MediaPolicy(""), providerMaxMB: c.Teams.MaxMediaMB,
 			accountMaxMedia: mediaAccountMaximums(c.Teams.AccountsConfig)},
 		{name: "imessage", policy: c.IMessage.MediaPolicy(), providerMaxMB: c.IMessage.MaxMediaMB},
+		{name: "telegram", policy: c.Telegram.MediaPolicy(), providerMaxMB: c.Telegram.MaxMediaMB},
 	}
 	for _, provider := range providers {
 		if !validMaxMediaMB(provider.providerMaxMB) {
@@ -3123,20 +3193,13 @@ func resolveRelative(path, base string) string {
 	return filepath.Join(base, path)
 }
 
-// UnquoteWindowsPath strips one pair of surrounding double quotes from a path
-// on Windows, where Explorer's "Copy as path" passes them through literally.
-// Windows filenames can't contain a double quote, so the strip is exact.
-// Single quotes and Unix paths are returned unchanged because both are valid
-// in filenames.
-func UnquoteWindowsPath(path string) string {
-	return unquoteWindowsPath(path, runtime.GOOS)
-}
-
-func unquoteWindowsPath(path, goos string) string {
-	if goos == windowsOS && len(path) >= 2 && path[0] == '"' && path[len(path)-1] == '"' {
-		return path[1 : len(path)-1]
+// resolveDatabaseURL expands ~ in a SQLite file path and joins a relative one
+// with base. Connection URLs, file: URIs, and :memory: are returned unchanged.
+func resolveDatabaseURL(dsn, base string) string {
+	if strings.Contains(dsn, "://") || strings.HasPrefix(dsn, "file:") || strings.HasPrefix(dsn, ":memory:") {
+		return dsn
 	}
-	return path
+	return resolveRelative(expandPath(dsn), base)
 }
 
 // expandPath expands ~ to the user's home directory.

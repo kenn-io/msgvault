@@ -38,6 +38,10 @@ func Parse(r io.Reader) (*Document, error) {
 }
 
 func ParseEach(r io.Reader, handle func(Record) error) error {
+	return parseEach(newSurrogateReader(r), handle)
+}
+
+func parseEach(r *surrogateReader, handle func(Record) error) error {
 	dec := xml.NewDecoder(r)
 	for {
 		tok, err := dec.Token()

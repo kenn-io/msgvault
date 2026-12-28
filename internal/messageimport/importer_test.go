@@ -127,6 +127,28 @@ func TestImporterCreatesMessageAndSyncRun(t *testing.T) {
 	assert.True(zeroSentAt.Time.IsZero())
 }
 
+func TestImporterUnchangedRetryAttachesSavedContact(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	importer := NewImporter(st, Hooks{})
+	req := validRequest(t)
+	_, err := importer.Import(ctx, req)
+	require.NoError(t, err)
+
+	const phone = "+12025550143"
+	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Dana", Phones: []store.PersonCreateContact{{Value: phone}}})
+	require.NoError(t, err)
+	id, err := st.EnsureParticipantByPhone(ctx, phone, "Dana", "imessage")
+	require.NoError(t, err)
+
+	_, err = importer.Import(ctx, req)
+	require.NoError(t, err)
+	owner, err := st.PersonForParticipantsContext(ctx, []int64{id})
+	require.NoError(t, err)
+	require.NotNil(t, owner)
+	assert.Equal(t, person.ID, owner.ID)
+}
+
 func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -225,6 +247,7 @@ func TestImporterMakesMessagesSearchable(t *testing.T) {
 
 	req := validRequest(t)
 	req.Message.URL = "https://changelog.example.net/1.2.0"
+	req.Message.Sender.Name, req.Message.Sender.Phone = "Bobbert", "+12025550142"
 	first, err := importer.Import(t.Context(), req)
 	require.NoError(err)
 
@@ -244,6 +267,9 @@ func TestImporterMakesMessagesSearchable(t *testing.T) {
 		assert.Equal(t, []int64{first.MessageID}, searchIDs(&search.Query{
 			TextTerms: []string{"widgetsync"}, MessageTypes: []string{"feed_item"},
 		}), "%s: type filter", stage)
+		for _, sender := range []string{"Bobbert", "+12025550142"} {
+			assert.Equal(t, []int64{first.MessageID}, searchIDs(&search.Query{TextTerms: []string{sender}}), "%s: sender %s", stage, sender)
+		}
 		assert.Empty(t, searchIDs(&search.Query{
 			TextTerms: []string{"widgetsync"}, MessageTypes: []string{"email"},
 		}), "%s: other type", stage)
@@ -260,6 +286,25 @@ func TestImporterMakesMessagesSearchable(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(t, []int64{first.MessageID}, searchIDs(&search.Query{TextTerms: []string{"gizmocrash"}}))
 	assert.Empty(t, searchIDs(&search.Query{TextTerms: []string{"widgetsync"}}), "the replaced body leaves the index")
+}
+
+func TestImporterSenderSearchFollowsMessageType(t *testing.T) {
+	for messageType, wantName := range map[string]int{
+		"feed_item": 1, "email": 0, "calendar_event": 0, "meeting_transcript": 0,
+	} {
+		t.Run(messageType, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			req := validRequest(t)
+			req.Message.MessageType = messageType
+			req.Message.Sender = MessageImportSender{Name: "Bobbert", Email: "sender@example.org"}
+			_, err := NewImporter(st, Hooks{}).Import(t.Context(), req)
+			require.NoError(t, err)
+			before, after := testutil.SearchAroundFTSRebuild(t, st, "Bobbert", "sender@example.org")
+			assert.Len(t, before["Bobbert"], wantName)
+			assert.Len(t, before["sender@example.org"], 1)
+			assert.Equal(t, before, after)
+		})
+	}
 }
 
 func TestImporterScopesExternalIDsBySource(t *testing.T) {
@@ -389,7 +434,7 @@ func TestImporterSenderNameSupportGoesWithItsSource(t *testing.T) {
 
 	var sourceID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_id FROM messages WHERE id = ?`), result.MessageID).Scan(&sourceID))
-	require.NoError(st.RemoveSource(sourceID))
+	require.NoError(testutil.RemoveSource(st, sourceID))
 	assert.False(nameEligible(), "deleting the source removes the name's only support")
 }
 
@@ -520,7 +565,7 @@ func TestImporterSenderPhoneSupportGoesWithItsSource(t *testing.T) {
 
 	var sourceID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_id FROM messages WHERE id = ?`), result.MessageID).Scan(&sourceID))
-	require.NoError(st.RemoveSource(sourceID))
+	require.NoError(testutil.RemoveSource(st, sourceID))
 	assert.False(phoneSupported(), "deleting the source removes the number's only support")
 }
 

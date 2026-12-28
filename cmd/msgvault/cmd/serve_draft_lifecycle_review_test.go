@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/cachebuild"
+
 	emersionimap "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-imap/v2/imapserver"
@@ -30,7 +32,9 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/imapsync"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	msgsync "go.kenn.io/msgvault/internal/sync"
@@ -1059,7 +1063,7 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 			if err := fixture.store.BackupDatabase(cacheDB); err != nil {
 				return err
 			}
-			_, err := buildCache(t.Context(), cacheDB, analyticsDir, true)
+			_, err := cachebuild.Build(t.Context(), cacheDB, analyticsDir, true)
 			return err
 		}
 		requirements.NoError(refreshCache())
@@ -1087,7 +1091,7 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 	assertions.Equal(output.Receipt.UID, draft.CurrentReceipt.UID)
 	assertions.Nil(draft.Pending)
 	if !fixture.store.IsPostgreSQL() {
-		engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+		engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 		requirements.NoError(err)
 		t.Cleanup(func() { _ = engine.Close() })
 		results, err := engine.SearchFast(t.Context(), search.Parse("projected"), query.MessageFilter{}, 100, 0)
@@ -1119,7 +1123,7 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 		testInvocationWithConfig(testConfigValue())).
 		WithLogger(slog.New(slog.DiscardHandler)).
 		FullWithFinalizer(t.Context(), fixture.source, func(summary *gmail.SyncSummary) error {
-			return saveIMAPFolderStates(t.Context(), fixture.store, fixture.source, syncClient, summary, syncOptions.Limit)
+			return imapsync.SaveFolderStates(t.Context(), fixture.store, fixture.source, syncClient, summary, syncOptions.Limit)
 		})
 	requirements.NoError(err)
 	requirements.Zero(summary.Errors)

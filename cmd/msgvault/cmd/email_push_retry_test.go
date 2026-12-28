@@ -117,7 +117,7 @@ func TestEmailPushListenerRetriesTransientStoreRead(t *testing.T) {
 		if attempt == 0 {
 			return 0
 		}
-		// Park inside waitEmailPushRetry on listenerCtx.Done() rather than
+		// Park inside waitForRetry on listenerCtx.Done() rather than
 		// unblocking on parent ctx.Done() with a zero delay before child
 		// cancellation propagates.
 		return time.Hour

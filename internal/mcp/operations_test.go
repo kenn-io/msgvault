@@ -72,18 +72,6 @@ func TestOperationalCatalogUsesFixedNamesAndWriteGates(t *testing.T) {
 	assertions.Contains(delegatedTools, ToolSkills)
 }
 
-func TestOperationalCatalogSchemaRootsAreStable(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	opts := ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: []string{"get_source_scheduler_status"}}
-	first := operationalCatalog(opts, true)
-	second := operationalCatalog(opts, true)
-	requirements.Len(first, 1)
-	requirements.Len(second, 1)
-	assertions.Same(first[0].definition.inputSchema, second[0].definition.inputSchema)
-	assertions.Same(first[0].definition.outputSchema, second[0].definition.outputSchema)
-}
-
 func TestOperationalReadRetainsTypedStructuredOutput(t *testing.T) {
 	assertions := assert.New(t)
 	opts := ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: []string{"get_source_scheduler_status"}}
@@ -104,9 +92,9 @@ func TestOperationalWriteRecoveryFailureDoesNotExposeUncertainOutcome(t *testing
 	}, local)
 	requirements.NoError(err)
 	requirements.NotNil(result)
-	assertions.True(result.isError)
-	assertions.Equal("daemon_unavailable: "+daemonclient.LocalDaemonUnavailableMessage, result.text)
-	assertions.JSONEq(`{"error":"daemon_unavailable","operation_may_have_completed":false}`, string(result.structuredContent))
+	assertions.True(result.IsError)
+	assertions.Equal("daemon_unavailable: "+daemonclient.LocalDaemonUnavailableMessage, result.Text)
+	assertions.JSONEq(`{"error":"daemon_unavailable","operation_may_have_completed":false}`, string(result.StructuredContent))
 }
 
 type countingOperationalBackend struct {

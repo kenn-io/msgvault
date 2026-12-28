@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
@@ -39,6 +40,9 @@ const (
 // removeAccountAfterCascadeHook pauses tests after the database mutation and
 // before the cache rebuild.
 var removeAccountAfterCascadeHook func()
+
+// buildCacheAfterRemoval is replaced in tests that do not check the cache.
+var buildCacheAfterRemoval = cachebuild.BuildLocked
 
 // removeAccountBeforeDiscordLifecycleLockHook lets tests observe that store
 // initialization has finished before the Discord credential lifecycle lock is
@@ -302,7 +306,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	isSQLite := !store.IsPostgresURL(cfg.DatabaseDSN())
 	var unlockCache func() error
 	if isSQLite {
-		unlockCache, err = lockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
+		unlockCache, err = cachebuild.LockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
 		if err != nil {
 			return fmt.Errorf("protect analytics cache for account removal: %w", err)
 		}
@@ -359,24 +363,24 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			removeAccountAfterCascadeHook()
 		}
 		fmt.Println("\nRebuilding analytics cache...")
-		_, refreshErr := buildCacheLocked(
+		_, refreshErr := buildCacheAfterRemoval(
 			cmd.Context(),
 			cfg.DatabaseDSN(),
 			cfg.AnalyticsDir(),
 			true,
 			false,
-			analyticsBuilderOverrides(cfg.Analytics),
+			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
 		)
 		return errors.Join(
 			refreshErr,
-			wrapError(unlockCache(), "release analytics cache lock"),
+			cachebuild.WrapError(unlockCache(), "release analytics cache lock"),
 		)
 	}
 	if removeErr != nil {
 		cacheRefreshErr := refreshCache()
 		return errors.Join(
 			fmt.Errorf("remove account: %w", removeErr),
-			wrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
+			cachebuild.WrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
 		)
 	}
 
@@ -481,7 +485,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 				"Warning: could not check remaining beeper sources: %v\n", lerr,
 			)
 		} else if len(remaining) == 0 {
-			if err := beeper.DeleteToken(cfg.TokensDir()); err != nil {
+			if err := desktop.DeleteToken(cfg.TokensDir()); err != nil {
 				fmt.Fprintf(os.Stderr,
 					"Warning: could not remove Beeper token: %v\n", err,
 				)

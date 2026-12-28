@@ -1,6 +1,6 @@
 # PostgreSQL store test durations from main run 44909679534, job 136862612063.
-# Refresh from a successful main run's test-postgres-sharded (store) job:
-# gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
+# Refresh from a successful main run's three test-postgres-sharded (store-*) jobs:
+# for job in <job-id> <job-id> <job-id>; do gh run view -R kenn-io/msgvault --job "$job" --log; done | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 --- PASS: FuzzContactFrequencyColumnIsolation (0.00s)
 --- PASS: FuzzDirectoryCadenceAssignment (0.00s)
 --- PASS: FuzzEmailHeaderRepairIdempotentWAL (0.64s)

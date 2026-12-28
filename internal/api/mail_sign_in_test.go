@@ -74,6 +74,7 @@ func (t mailProfileTransport) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 func TestMailSignInProviderCompletion(t *testing.T) {
+	lockGoogleCallbackPort(t)
 	for _, tc := range []struct {
 		name, actualEmail                                         string
 		mismatch, changed, referenced, calendar, cancel, readonly bool

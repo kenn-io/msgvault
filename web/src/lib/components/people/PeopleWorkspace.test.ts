@@ -1,3 +1,4 @@
+import { dismissFlash, getFlashes } from '@kenn-io/kit-ui';
 import { directoryPerson, mergeResult, person as profile } from '../../directory/entity-fixtures.test-support';
 import { DirectoryReviewController } from '../../directory/review-controller.svelte';
 import { emptyProfile } from '../../directory/profile-fixtures.test-support';
@@ -54,6 +55,19 @@ it('shows Saved badges only when the Saved filter is off', async () => {
     expect(list.queryByRole('img', { name: 'Saved' })).toBeNull();
     await view.rerender({ urlState });
     expect(await list.findByRole('img', { name: 'Saved' })).toBeDefined();
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});
+
+it('marks each row whose saved profile covers another row', async () => {
+  const row = (id: number, shared: boolean) => ({ canonical_id: id, display_label: `Alex ${id}`, member_ids: [id], score: 1, signals: { sent_count: 3, last_interaction_at: when }, last_at: when, person_id: 7, shared_profile: shared });
+  const client = clientFor({ '/api/v1/relationships': () => Response.json({ rows: [row(1, true), row(2, true), row(3, false)], total_count: 3, cache_revision: 'cache-1', identity_revision: 1 }) });
+  const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
+  const view = render(PeopleWorkspace, { props: { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(), onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() } });
+  try {
+    const list = within(screen.getByRole('complementary', { name: 'People' }));
+    await list.findByText('Alex 1');
+    expect(list.getAllByText('3 from you · Shared profile')).toHaveLength(2);
+    expect(list.getByText('3 from you')).toBeDefined();
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
 
@@ -543,7 +557,7 @@ it.each(['link', 'merge'])('keeps Details current and its draft mounted after a 
     },
     '/api/v1/people/7/brief-enrollment': () => Response.json({ person_id: 7, enrolled: merged, enabled_at: merged ? when : null, actor: 'api' }),
     '/api/v1/people/7/brief': () => Response.json({ error: 'person_brief_not_found', message: 'Person brief not found' }, { status: 404 }),
-    '/api/v1/people/7/merge': () => { merged = true; changed = true; return Response.json(mergeResult(survivor), { headers: { ETag: '"person-7-r5"' } }); },
+    '/api/v1/people/7/merge': () => { merged = true; changed = true; return Response.json({ ...mergeResult(survivor), carddav_publish_opt_out: true }, { headers: { ETag: '"person-7-r5"' } }); },
   });
   const state = new ExploreState(null);
   state.commitNavigation({ workspace: 'relationships', relationshipSaved: true, relationshipTarget: 'cluster:1' });
@@ -572,12 +586,14 @@ it.each(['link', 'merge'])('keeps Details current and its draft mounted after a 
     await fireEvent.mouseDown(await screen.findByRole('option', { name: /Bob Example/ }));
     await fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
     if (operation === 'merge') {
+      onTestFinished(() => dismissFlash());
       await screen.findByRole('dialog', { name: 'Resolve person merge' });
       await fireEvent.click(screen.getByRole('radio', { name: 'Synthetic One (Person 7)' }));
       await fireEvent.click(screen.getByRole('checkbox', { name: /I understand this consolidates both profiles/ }));
       await fireEvent.click(screen.getByRole('button', { name: 'Merge into selected survivor' }));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Resolve person merge' })).toBeNull());
       expect(onOpenDirectoryPerson).toHaveBeenCalledWith(7);
+      expect(getFlashes()).toMatchObject([{ message: expect.stringContaining("CardDAV sync will skip Synthetic One until you publish them") }]);
     }
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Merge Synthetic One' })).toBeNull());
     expect(changed).toBe(true);

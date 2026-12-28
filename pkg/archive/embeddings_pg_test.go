@@ -303,6 +303,13 @@ func TestPostgreSQLEmbeddingsPreservesSearchPath(t *testing.T) {
 	defer func() { assert.NoError(t, empty.Close()) }()
 	unavailable := sourceScopeRequest(t.Context(), t, empty.NewServer(archive.ServerOptions{}).Handler(nil), "/api/v1/search?q=meaning&mode=vector")
 	assert.Equal(t, http.StatusServiceUnavailable, unavailable.Code, unavailable.Body.String())
+	_, err = db.ExecContext(t.Context(), `CREATE FUNCTION vector_types.lower(text) RETURNS text LANGUAGE SQL AS $$ SELECT 'replaced' $$`)
+	require.NoError(t, err)
+	for _, handle := range []*archive.Archive{a, empty} {
+		var lowered string
+		require.NoError(t, handle.Store().DB().QueryRowContext(t.Context(), `SELECT lower('ABC'::text)`).Scan(&lowered))
+		assert.Equal(t, "abc", lowered, "the extension schema cannot replace a built-in function")
+	}
 	require.NoError(t, empty.PurgeSource(t.Context(), 999))
 	var foreignCount int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM vector_types.embeddings`).Scan(&foreignCount))

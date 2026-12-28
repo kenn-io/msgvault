@@ -85,6 +85,13 @@ the archived copy.
 If msgvault cannot read a new item's published or updated date, it logs a
 warning with the feed, the item, and the date text.
 
+Some feeds, such as status pages, give several items the same link and no ID.
+When one download lists a link more than once, msgvault archives one item per
+publication time, so changing an item's time there archives another copy. An
+item with no publication time is kept only if it is listed first and nothing
+from that link is archived yet. If a download lists a link once, msgvault keeps
+the first copy it archived from that link.
+
 The sender comes from the item's author. If an author includes a URL, msgvault
 treats them as a participant for that site. `https://example.com` and
 `https://example.com/` count as the same site. If an author has only a name,

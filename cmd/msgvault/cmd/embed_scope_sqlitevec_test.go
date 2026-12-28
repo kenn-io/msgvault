@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
+	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
 
 // fakeEmbeddingsServer answers OpenAI-compatible /embeddings requests with
@@ -325,7 +326,13 @@ func TestRunEmbed_AccountScopedRebuildRefusesEmptyScope(t *testing.T) {
 	require.NoError(err, "open main db")
 	_, err = s.DB().ExecContext(t.Context(), `INSERT INTO sources (id, source_type, identifier) VALUES (3, 'gmail', 'c@example.com')`)
 	require.NoError(err, "seed empty account")
-	require.NoError(s.Close())
+	t.Cleanup(func() { _ = s.Close() })
+	require.NoError(sqlitevec.RegisterExtension())
+	backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: filepath.Join(dataDir, "vectors.db"), MainPath: filepath.Join(dataDir, "msgvault.db"), MainDB: s.DB(), Dimension: 4})
+	require.NoError(err)
+	t.Cleanup(func() { _ = backend.Close() })
+	original, err := backend.CreateGeneration(t.Context(), "old", 4, "old:4:p1-111111:c100:e1")
+	require.NoError(err)
 
 	oldCfg := cfg
 	c := &config.Config{}
@@ -361,6 +368,10 @@ func TestRunEmbed_AccountScopedRebuildRefusesEmptyScope(t *testing.T) {
 	err = runEmbeddingsBuildLocal(cmd)
 	require.Error(err, "an empty account scope must not activate")
 	assert.Contains(err.Error(), "0 live messages")
+	building, err := backend.BuildingGeneration(t.Context())
+	require.NoError(err)
+	require.NotNil(building)
+	assert.Equal(original, building.ID)
 	assert.NotContains(out.String(), "activated", "no generation may activate")
 	assert.Zero(embedded, "no message text may reach the embedding endpoint")
 }

@@ -3639,3 +3639,62 @@ func TestFirstAppearanceRosterEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestTextDraftMarks(t *testing.T) {
+	f := storetest.New(t)
+	for _, tc := range []struct {
+		source, kind, raw string
+		label, labelType  string // a label stands in for the unsent flag
+		draft             bool
+	}{
+		{source: "synctech_sms", kind: "sms", raw: `{"Type":3}`, draft: true},
+		{source: "synctech_sms", kind: "sms", raw: `{"Type":4}`},
+		{source: "synctech_sms", kind: "mms", raw: `{"MessageBox":3}`, draft: true},
+		{source: "synctech_sms", kind: "mms", raw: `{"MessageBox":5}`},
+		{source: "signal", kind: "signal"},
+		{source: "linkedin", kind: "linkedin", draft: true},
+		{source: "maildir", kind: "email", label: "DRAFT", labelType: "system", draft: true},
+		{source: "maildir", kind: "email", label: ".DRAFT", labelType: "user"},
+	} {
+		t.Run(tc.kind+tc.raw+tc.label, func(t *testing.T) {
+			id := f.NewMessage().WithSentAt(time.Now()).Create(t, f.Store)
+			_, err := activityExec(t.Context(), f.Store, `UPDATE sources SET source_type = ? WHERE id = ?`, tc.source, f.Source.ID)
+			require.NoError(t, err)
+			_, err = activityExec(t.Context(), f.Store, `UPDATE messages SET message_type = ? WHERE id = ?`, tc.kind, id)
+			require.NoError(t, err)
+			if tc.label == "" {
+				_, err = activityExec(t.Context(), f.Store, `UPDATE messages SET is_sent = FALSE WHERE id = ?`, id)
+				require.NoError(t, err)
+			} else {
+				labels := f.EnsureLabels(map[string]string{tc.label: tc.label}, tc.labelType)
+				require.NoError(t, f.Store.AddMessageLabels(t.Context(), id, []int64{labels[tc.label]}))
+			}
+			if tc.raw != "" {
+				require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(t.Context(), id, []byte(tc.raw), "synctech_sms_xml_json"))
+			}
+			metadata, err := f.Store.LoadMessageMarks(t.Context(), []int64{id})
+			require.NoError(t, err)
+			assert.Equal(t, tc.draft, metadata[id].IsDraft)
+		})
+	}
+}
+
+func TestArchivedOutgoingDraftMark(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	_, err := activityExec(ctx, f.Store, "UPDATE sources SET source_type = 'imap' WHERE id = ?", f.Source.ID)
+	require.NoError(t, err)
+	labels, err := f.Store.EnsureLabelsBatch(ctx, f.Source.ID, map[string]store.LabelInfo{
+		"DRAFT":   {Name: "Drafts", Type: "system", SystemRole: store.LabelSystemRoleDrafts},
+		"Archive": {Name: "Archive", Type: "user"},
+	})
+	require.NoError(t, err)
+	id := f.NewMessage().WithSentAt(time.Now()).Create(t, f.Store)
+	require.NoError(t, f.Store.ReplaceMessageLabels(id, []int64{labels["DRAFT"]}))
+	require.NoError(t, f.Store.ReplaceMessageLabels(id, []int64{labels["Archive"]}))
+	require.NoError(t, f.Store.SetMessageMetadata(id, sql.NullString{String: `{"imap_content_origin":"outgoing"}`, Valid: true}))
+	require.NoError(t, f.Store.SetMessagesDeletedFromSourceByID(ctx, []int64{id}, true))
+	marks, err := f.Store.LoadMessageMarks(ctx, []int64{id})
+	require.NoError(t, err)
+	assert.False(t, marks[id].IsDraft)
+}

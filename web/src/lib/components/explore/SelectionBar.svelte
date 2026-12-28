@@ -11,7 +11,7 @@
     ExploreSelection as GeneratedExploreSelection,
   } from '../../api/generated/models';
   import type { AllMatchingExploreSelection } from '../../explore/models';
-  import { preflightReasonLabel } from '../../explore/labels';
+  import { MULTI_ACCOUNT_PREFIX, preflightReasonLabel } from '../../explore/labels';
   import type { ExploreSelectionState } from '../../explore/state.svelte';
   import { formatBytes } from '../../util/format';
   import MeetingContextExport from '../meetings/MeetingContextExport.svelte';
@@ -46,7 +46,7 @@
 
   const exportReason = $derived(preflight?.unavailable_actions.find((item) => item.action === 'export')?.reason);
   const stageReason = $derived(
-    preflight?.unavailable_actions.find((item) => item.action === 'stage_deletion')?.reason,
+    preflight?.unavailable_actions.find((item) => item.action === 'stage_deletion' && !item.reason.startsWith(MULTI_ACCOUNT_PREFIX))?.reason,
   );
   const visible = $derived(selection.mode === 'all_matching' || selection.count > 0);
   const exportTarget = $derived(preflight?.action_targets?.find((item) => item.action === 'export'));

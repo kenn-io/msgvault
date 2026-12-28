@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // fetchRecipients loads every recipient keyed by its local row ID.
@@ -350,7 +352,9 @@ func (r *run) scanAttachmentFiles(dir string) (map[int64]string, error) {
 			delete(files, id)
 			ambiguous[id] = true
 			r.summary.Errors++
-			r.imp.progress.OnError(fmt.Errorf("multiple attachment files match %s and %s; export the backup into an empty directory", previous, entry.Name()))
+			err := fmt.Errorf("multiple attachment files match %s and %s; export the backup into an empty directory", previous, entry.Name())
+			r.summary.failures = append(r.summary.failures, store.ImportError{Err: err})
+			r.imp.progress.OnError(err)
 			continue
 		}
 		files[id] = entry.Name()

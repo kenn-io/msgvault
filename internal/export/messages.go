@@ -211,17 +211,21 @@ type messagesAuthorRecord struct {
 }
 
 type messagesMessageRecord struct {
-	RecordType        string                `json:"record_type"`
-	SourceType        string                `json:"source_type"`
-	SourceIdentifier  string                `json:"source_identifier"`
-	ID                string                `json:"id"`
-	ConversationID    string                `json:"conversation_id"`
-	MessageType       string                `json:"message_type"`
-	Subject           string                `json:"subject"`
-	Text              string                `json:"text"`
-	Author            *messagesAuthorRecord `json:"author"`
-	OccurredAt        time.Time             `json:"occurred_at"`
-	DeletedFromSource bool                  `json:"deleted_from_source"`
+	RecordType        string                  `json:"record_type"`
+	SourceType        string                  `json:"source_type"`
+	SourceIdentifier  string                  `json:"source_identifier"`
+	ID                string                  `json:"id"`
+	ConversationID    string                  `json:"conversation_id"`
+	MessageType       string                  `json:"message_type"`
+	Subject           string                  `json:"subject"`
+	Text              string                  `json:"text"`
+	Author            *messagesAuthorRecord   `json:"author"`
+	OccurredAt        time.Time               `json:"occurred_at"`
+	ReplyToID         *string                 `json:"reply_to_id"`
+	Edited            bool                    `json:"edited"`
+	Reactions         []store.MessageReaction `json:"reactions"`
+	AttachmentNames   []string                `json:"attachment_names"`
+	DeletedFromSource bool                    `json:"deleted_from_source"`
 }
 
 type messagesComplete struct {
@@ -277,6 +281,10 @@ func (s messagesJSONLSink) Message(message store.MessageExportMessage) error {
 		Text:              message.Text,
 		Author:            author,
 		OccurredAt:        message.OccurredAt,
+		ReplyToID:         message.ReplyToID,
+		Edited:            message.Edited,
+		Reactions:         message.Reactions,
+		AttachmentNames:   message.AttachmentNames,
 		DeletedFromSource: message.DeletedFromSource,
 	}, json.Deterministic(true))
 }

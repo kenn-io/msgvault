@@ -12,11 +12,12 @@ import (
 )
 
 var (
-	importMessengerMe              string
-	importMessengerFormat          string
-	importMessengerLimit           int
-	importMessengerNoResume        bool
-	importMessengerCheckpointEvery int
+	importMessengerNoDefaultIdentity bool
+	importMessengerMe                string
+	importMessengerFormat            string
+	importMessengerLimit             int
+	importMessengerNoResume          bool
+	importMessengerCheckpointEvery   int
 )
 
 var importMessengerCmd = &cobra.Command{
@@ -50,7 +51,7 @@ Examples:
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 		}
 		return runImportMessenger(cmd, args[0])
 	},
@@ -88,10 +89,12 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 		NoResume:        importMessengerNoResume,
 		CheckpointEvery: importMessengerCheckpointEvery,
 		Logger:          logger,
+
+		NoDefaultIdentity: importMessengerNoDefaultIdentity,
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Facebook Messenger DYI from %s\n", rootDir)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n", importMessengerMe)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %q\n", importMessengerMe)
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
 
 	summary, err := fbmessenger.ImportDYI(ctx, s, opts)
@@ -120,6 +123,9 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Files skipped:  %d (unrecognized siblings)\n", summary.FilesSkipped)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:       %d processed, %d added, %d skipped\n",
 		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesSkipped)
+	if summary.MessagesSkipped > 0 || summary.HardErrors {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  To retry failed threads and skipped messages, run the import again.")
+	}
 	if summary.UnreadDates > 0 {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unread dates:   %d %s skipped, for example %q\n", summary.UnreadDates, plural(int64(summary.UnreadDates), "message", "messages"), summary.UnreadDateExample)
 	}
@@ -130,16 +136,22 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:         %d\n", summary.Errors)
 	}
 	if summary.MessagesAdded > 0 && summary.FromMeCount == 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"\n  Warning: no messages matched --me %q (slug: %q).\n"+
-				"  The --me value must match the slug of your display name in the export.\n",
-			importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), `
+  Warning: no messages matched --me %q (slug: %q).
+  The --me value must match the slug of your display name in the export.
+  If it doesn't, find this account's ID with 'msgvault account list' and run
+  'msgvault account remove --source-id <ID>' before importing your exports again,
+  both with this import's --home, --config, or --local flags, if any.
+  Otherwise every message will be saved twice.
+  Keep the account if --me is right or matched messages in an earlier import.
+`, importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
 	}
 
 	return rebuildCacheAfterWrite(ctx, dbPath, state)
 }
 
 func init() {
+	importMessengerCmd.Flags().BoolVar(&importMessengerNoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	importMessengerCmd.Flags().StringVar(&importMessengerMe, "me", "", "your <slug>@facebook.messenger identifier (required)")
 	importMessengerCmd.Flags().StringVar(&importMessengerFormat, "format", "auto", "format to import: auto|json|html|both")
 	importMessengerCmd.Flags().IntVar(&importMessengerLimit, "limit", 0, "limit number of messages (for testing)")

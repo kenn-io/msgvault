@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
@@ -98,6 +99,13 @@ type Store struct {
 	walTruncateNow         func() time.Time
 	walTruncateThreshold   atomic.Int64
 	checkpointRetryBackoff []time.Duration
+	// meetingChoiceBatch is a test seam for the endpoints that one meeting choice
+	// lookup reads. Zero uses meetingChoiceBatchSize.
+	meetingChoiceBatch int
+
+	// scoringCandidatesPerClaim is a test seam for the candidates that one
+	// judgment claim examines. Zero uses maxScoringCandidatesPerClaim.
+	scoringCandidatesPerClaim int
 	// Test-only seams into migration, backfill, and transaction paths, nil in
 	// production and settable only from test files. They belong to the
 	// Store rather than the package because more than one Store can be
@@ -157,6 +165,7 @@ type Store struct {
 	// Zero means "use the production limit"; tests shrink these so paging and
 	// cap paths run against small fixtures.
 	filenameDiscoveryBatchSizeOverride    int
+	sourceMergeBatchSizeOverride          int
 	activityContactLockChunkOverride      int
 	docbankAttachmentPageSizeOverride     int
 	maxMeetingRawBytesOverride            int64
@@ -170,6 +179,21 @@ type Store struct {
 // Cache statements per connection; reset entries hold no transactions or locks.
 // 128 fits ~33-64 statements plus recipient variants; larger caches were no faster and use more memory.
 const sqliteStmtCacheParams = "&_stmt_cache_size=128"
+
+// Placeholders for SQL that runs for every saved message. SQLite lets the value
+// bound to a bare "column = ?" influence the plan when the query has a join or
+// ORDER BY, or when a partial index compares that column to a constant. The
+// driver clears bindings before each reuse, which expires such a statement and
+// recompiles it, with all its triggers, on every call. The planner does not look
+// inside a cast, so these keep the cached statement usable.
+//
+// The cast also hides the value when it could pick a better plan. Go back to a
+// bare "?" in a query that should use a partial index on the compared column,
+// and review every use before building SQLite with STAT4 statistics.
+const (
+	bigintParam = "CAST(? AS BIGINT)"
+	textParam   = "CAST(? AS TEXT)"
+)
 
 // synchronous=FULL + fullfsync=true protects WAL writes against OS/power crashes
 // (NORMAL only protects against process crashes). msgvault is commonly run as a
@@ -374,7 +398,7 @@ func OpenPostgresContext(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		closeCleanup:       cleanup,
@@ -524,7 +548,7 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		readOnly:           true,
@@ -557,6 +581,11 @@ func postgresConnConfig(dbURL string, readOnly bool) (*pgx.ConnConfig, error) {
 		connConfig.RuntimeParams = map[string]string{}
 	}
 	connConfig.RuntimeParams["statement_timeout"] = "30s"
+	// Generated search and meeting SQL has hundreds of subplans. Once the
+	// planner's cost estimate crosses jit_above_cost, compiling them takes far
+	// longer than running them, and LLVM ignores cancellation, so
+	// statement_timeout cannot stop it.
+	connConfig.RuntimeParams["jit"] = "off"
 	// Raise pgvector's HNSW ef_search so the vector backend's over-fetch
 	// (inner ORDER BY <=> LIMIT) is not silently capped at the pgvector
 	// default of 40. The fused ANN path issues the largest inner LIMIT —
@@ -886,6 +915,17 @@ func logSQLiteOptimizeError(trigger string, err error) {
 	)
 }
 
+// LoggedReader exposes the store's query methods with placeholder rebinding
+// and SQL logging, without exposing the connection or transaction methods.
+type LoggedReader interface {
+	Query(query string, args ...any) (*loggedRows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func (s *Store) LoggedReader() LoggedReader {
+	return s.db
+}
+
 // DB returns the underlying *sql.DB for consumers that need to
 // pass the raw handle elsewhere (e.g. the DuckDB engine's
 // sqlite_scan wrapper). The wrapper's structured-logging
@@ -1134,7 +1174,7 @@ func (s *Store) withTxLockedContext(
 		if joined {
 			return err
 		}
-		if rbErr := tx.Rollback(); rbErr != nil {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) && !errors.Is(rbErr, context.Canceled) {
 			slog.Warn("sql tx rollback failed",
 				"error", rbErr.Error(),
 				"fn_error", err.Error(),
@@ -1799,6 +1839,9 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// INVALID, buildLargeIndexesConcurrently repairs it without blocking writers.
 	freshPostgreSQLSchema := false
 	if s.IsPostgreSQL() {
+		if err := EnsurePostgresFoldFunction(ctx, s.db.DB); err != nil {
+			return err
+		}
 		var messagesTableExists bool
 		if err := s.db.QueryRowContext(ctx, `
 			SELECT EXISTS (
@@ -1814,6 +1857,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		freshPostgreSQLSchema = !messagesTableExists
 	}
 
+	if !s.IsPostgreSQL() && writableSnapshot(ctx, s.db.DB) == nil {
+		if err := s.migrateConversationIDs(ctx); err != nil {
+			return fmt.Errorf("preserve conversation IDs: %w", err)
+		}
+	}
 	if err := s.prepareCardDAVSyncRunAccountColumn(ctx); err != nil {
 		return err
 	}
@@ -1955,14 +2003,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// archive that predates it gets every person marked dirty and refreshed
 	// once. Later opens find the ledger entry and skip the backfill; triggers
 	// keep the projection current from then on.
-	if err := runOrDefer(func(ctx context.Context) error {
-		return s.runOnceMigration(
-			ctx, migrationDirectoryProjectionV1, 1, false,
-			func(ctx context.Context) error {
-				return s.backfillDirectoryProjectionContext(ctx)
-			},
-		)
-	}); err != nil {
+	if err := s.runOnceMigration(ctx, migrationDirectoryProjectionV1, TextFoldVersion, false, s.backfillDirectoryProjectionContext); err != nil {
 		return err
 	}
 	// Legacy databases may hold duplicate (message_id, content_hash)
@@ -2112,6 +2153,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			return err
 		}
 	}
+	if !s.IsPostgreSQL() {
+		if err := s.runOnceMigration(ctx, "source_ids", 1, false, s.migrateSourceIDs); err != nil {
+			return fmt.Errorf("migrate source IDs: %w", err)
+		}
+	}
 	if err := s.runOnceMigration(ctx, "attribute_value_json", 1, false, s.migrateAttributeValueJSON); err != nil {
 		return err
 	}
@@ -2259,6 +2305,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		if err := s.ensureRecipientEnvelopeUniqueIndex(ctx); err != nil {
 			return fmt.Errorf("ensure idx_message_recipients_envelope unique: %w", err)
 		}
+		// Legacy archives gain is_relayed before the envelope table rebuild.
+		if !s.IsPostgreSQL() {
+			if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_message_recipients_relayed_domain
+				ON message_recipients(`+identityindex.SenderEnvelopeDomainExpr("email_address")+`, message_id) WHERE is_relayed;
+				CREATE INDEX IF NOT EXISTS idx_participants_domain_lower ON participants(LOWER(domain))`); err != nil {
+				return fmt.Errorf("index recipient domains: %w", err)
+			}
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -2404,6 +2458,25 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return nil
 	}); err != nil {
 		return err
+	}
+
+	// A repeat import can skip unchanged messages, so repair previously
+	// observed direct messages even when the owner hasn't supplied a handle.
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(ctx, migrationAppleDirectActivity, 1, false, func(ctx context.Context) error {
+			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				_, err := tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+					SELECT ae.message_id, 1, CURRENT_TIMESTAMP
+					FROM activity_events ae
+					JOIN sources src ON src.id = ae.source_id
+					JOIN conversations c ON c.id = ae.conversation_id
+					WHERE src.source_type = 'apple_messages' AND c.conversation_type = 'direct_chat'
+					  AND ae.direction = 'observed'`))
+				return err
+			})
+		})
+	}); err != nil {
+		return fmt.Errorf("requeue received Apple Messages: %w", err)
 	}
 
 	if err := runOrDefer(func(ctx context.Context) error {
@@ -3195,6 +3268,36 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return fmt.Errorf("backfill message import sender evidence: %w", err)
 	}
 
+	// The old importer recorded a To recipient only for an incoming message
+	// from a verified peer. For outgoing-only DMs, use the saved membership.
+	if err := s.runOnceMigration(ctx, migrationGoogleChatDirect, 1, false, func(ctx context.Context) error {
+		_, err := s.db.ExecContext(ctx, `UPDATE conversations SET conversation_type = 'direct_chat'
+			WHERE conversation_type = 'chat' AND source_conversation_id LIKE 'DM %'
+			  AND source_id IN (SELECT id FROM sources WHERE source_type = 'google_chat')
+			  AND (EXISTS (
+				SELECT 1 FROM messages m
+				JOIN message_recipients r ON r.message_id = m.id
+				WHERE m.conversation_id = conversations.id AND r.recipient_type = 'to'
+			  ) OR EXISTS (
+				SELECT 1 FROM conversation_participants cp
+				JOIN participants p ON p.id = cp.participant_id
+				JOIN sources s ON s.id = conversations.source_id
+				WHERE cp.conversation_id = conversations.id
+				  AND NOT EXISTS (
+					SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id AND m.is_from_me = FALSE
+				  )
+				GROUP BY cp.conversation_id
+				HAVING COUNT(*) = 2 AND SUM(CASE WHEN LOWER(p.email_address) = LOWER(s.identifier) OR EXISTS (
+					SELECT 1 FROM participant_identifiers pi
+					WHERE pi.participant_id = p.id AND pi.identifier_type = 'email'
+					  AND LOWER(pi.identifier_value) = LOWER(s.identifier)
+				) THEN 1 ELSE 0 END) = 1
+			  ))`)
+		return err
+	}); err != nil {
+		return fmt.Errorf("classify Google Chat direct messages: %w", err)
+	}
+
 	// Reconcile the system relationship type catalog on every open: insert
 	// missing seeds, repair structural drift, and leave user-owned labels,
 	// vCard mappings, colours, icons, and descriptions alone. See
@@ -3211,6 +3314,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := s.ensureFilenameDiscoveryInfrastructure(ctx); err != nil {
 		return err
 	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationFilenameDiscoveryTextFold, TextFoldVersion, false, s.refoldFilenameDiscovery); err != nil {
+			return fmt.Errorf("refold filename suggestions: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 
 	// Search requires policy rows for existing chats. Direct callers run this
 	// synchronously before publishing readiness; daemon upgrades defer it into
@@ -3218,6 +3329,19 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.runOnceMigration(ctx, migrationConversationPolicyBootstrap, 1, false, s.bootstrapConversationPolicy); err != nil {
 			return fmt.Errorf("initialize conversation policy: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// After the bootstrap: a room without a policy row reads as not Full, and
+	// the migration queues people of messages outside Full rooms.
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationPersonFactEvidenceCitedMessage, 1, false,
+			s.backfillPersonFactEvidenceCitedMessage,
+		); err != nil {
+			return fmt.Errorf("index person fact evidence by cited message: %w", err)
 		}
 		return nil
 	}); err != nil {
@@ -3655,6 +3779,7 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 		return stats, nil
 	}
 
+	labelCount := "COUNT(DISTINCT " + s.dialect.UnicodeLowerExpression("l.name") + ")"
 	var queries []struct {
 		query string
 		args  []any
@@ -3695,7 +3820,7 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 				&stats.AttachmentCount,
 			},
 			{
-				"SELECT COUNT(*) FROM labels l WHERE EXISTS (" +
+				"SELECT " + labelCount + " FROM labels l WHERE EXISTS (" +
 					"SELECT 1 FROM message_labels ml JOIN messages m ON m.id = ml.message_id WHERE ml.label_id = l.id AND " + LiveMessagesWhere("m", true) +
 					")",
 				nil,
@@ -3757,7 +3882,8 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 				&stats.AttachmentCount,
 			},
 			{
-				"SELECT COUNT(DISTINCT ml.label_id) FROM message_labels ml " +
+				"SELECT " + labelCount + " FROM message_labels ml " +
+					"JOIN labels l ON l.id = ml.label_id " +
 					"JOIN messages m ON m.id = ml.message_id WHERE " + LiveMessagesWhere("m", true) +
 					" AND m." + inClause + messageScope,
 				withScope(messageArgs),

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/gmail"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	msgsync "go.kenn.io/msgvault/internal/sync"
@@ -159,7 +160,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 			cfg.Data.DataDir = t.TempDir()
 			cfg.Analytics.AutoBuildCache = true
 			refreshes := make(chan struct{}, 2)
-			jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { refreshes <- struct{}{}; return nil })
+			jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(context.Context, daemonanalytics.RefreshMode) error { refreshes <- struct{}{}; return nil })
 			st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), config: cfg, cacheJobs: jobs}}
 			source, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
 			requirements.NoError(err)
@@ -183,7 +184,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 				assertions.NoError(srv.Shutdown(context.WithoutCancel(t.Context())))
 				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), serveLifecycleTestTimeout)
 				defer cancel()
-				assertions.True(jobs.waitContext(ctx))
+				assertions.True(jobs.WaitContext(ctx))
 			})
 			approvals := 0
 			session := operationMCPSession(t, sourceOperationFixture(t, srv), []mcpserver.OperationFamily{mcpserver.OperationFamilyImports}, &sdkmcp.ClientOptions{ElicitationHandler: func(context.Context, *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
@@ -230,8 +231,40 @@ func TestMCPImportRealWorker(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
 			defer cancel()
-			requirements.True(jobs.waitContext(ctx))
+			requirements.True(jobs.WaitContext(ctx))
 			assertions.Empty(refreshes)
 		})
 	}
+}
+
+func TestImportFailureWhileWriteWaits(t *testing.T) {
+	gate := api.NewSerialOperationGate()
+	logger := slog.New(slog.DiscardHandler)
+	sched, media := newServeSchedulers(nil, logger, noopWorkTracker{}, gate, nil)
+	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
+	a := &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), embeddingsScheduler: sched, logger: logger}
+	source, err := a.store.GetOrCreateSource("gmail", "archive@example.com")
+	require.NoError(t, err)
+	_, err = a.store.CreateSyncOperation(source.ID, "failure")
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	release, ok := gate.BeginLabeledWorkContext(ctx, "import")
+	require.True(t, ok)
+	defer release()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if unlock, acquired := gate.BeginRequestWorkContext(ctx, "save view"); acquired {
+			unlock()
+		}
+	}()
+	req := api.CLISyncRequest{OperationID: "failure", Full: true, YieldGate: func() bool { return false }}
+	err = a.runCLISyncOperationWithRunner(ctx, req, nil, func(attempt context.Context, args []string, emit func(string, string) error) error {
+		<-attempt.Done()
+		return classifyDaemonCLIWaitErr(helperProcessCommand(ctx, "exit3").Run(), args, emit)
+	})
+	cancel()
+	<-done
+	require.EqualError(t, err, cliSubprocessExitSentinel)
 }

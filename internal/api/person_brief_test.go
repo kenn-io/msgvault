@@ -703,18 +703,18 @@ func TestPersonBriefGenerateHTTPRefusesAnUnenrolledPerson(t *testing.T) {
 func TestPersonBriefGenerateHTTPRefusesADisabledLaneAndARefusingProfile(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		err  error
-		code string
+		name    string
+		err     error
+		code    string
+		message string
 	}{
-		{name: "lane disabled", err: peoplesweep.ErrPersonBriefLaneDisabled,
-			code: "person_brief_lane_disabled"},
-		{name: "policy refuses the packet", err: peoplesweep.ErrPersonBriefPolicyRefused,
-			code: "person_brief_policy_refused"},
-		{name: "profile has no brief lane", err: peoplesweep.ErrPersonBriefNoSupportedLane,
-			code: "person_brief_no_supported_lane"},
-		{name: "another worker holds the lease", err: peoplesweep.ErrPersonBriefBusy,
-			code: "person_brief_busy"},
+		{name: "no active consent", err: peoplesweep.ErrPersonSweepConsentRevoked,
+			code: "person_brief_consent_required", message: "Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart`"},
+		{name: "shared offer withdrawn or changed", err: peoplesweep.ErrSharedOfferUnavailable, code: "person_brief_consent_required"},
+		{name: "lane disabled", err: peoplesweep.ErrPersonBriefLaneDisabled, code: "person_brief_lane_disabled"},
+		{name: "policy refuses the packet", err: peoplesweep.ErrPersonBriefPolicyRefused, code: "person_brief_policy_refused"},
+		{name: "profile has no brief lane", err: peoplesweep.ErrPersonBriefNoSupportedLane, code: "person_brief_no_supported_lane"},
+		{name: "another worker holds the lease", err: peoplesweep.ErrPersonBriefBusy, code: "person_brief_busy"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertions := assert.New(t)
@@ -728,6 +728,9 @@ func TestPersonBriefGenerateHTTPRefusesADisabledLaneAndARefusingProfile(t *testi
 				personBriefPath(f.personID, "/generate"), nil, nil)
 			assertions.Equal(http.StatusConflict, response.Code, response.Body.String())
 			assertions.Contains(response.Body.String(), test.code)
+			if test.message != "" {
+				assertions.Contains(response.Body.String(), test.message)
+			}
 			assertions.NotContains(response.Body.String(), `"brief_version"`,
 				"a refusal is not a run result")
 		})

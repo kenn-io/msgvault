@@ -64,7 +64,7 @@ func TestRunEmbed_PG_OpenAndZeroPending(t *testing.T) {
 		Model:       cfg.Vector.Embeddings.Model,
 		Dimension:   cfg.Vector.Embeddings.Dimension,
 		Fingerprint: cfg.Vector.GenerationFingerprint(),
-		Confirm:     func() bool { return true }, // auto-confirm
+		Confirm:     func(string) bool { return true }, // auto-confirm
 		Stderr:      openStderrSink(t),
 	})
 	require.NoError(

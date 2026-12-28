@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,7 +25,7 @@ func TestDeferredAttachmentRepairsSurviveSourceMerges(t *testing.T) {
 	require.NoError(t, err)
 	var ids []int64
 	for _, name := range []string{"first", "second"} {
-		ids = append(ids, emailMergeFixtureMessage(t, st, from.ID, name, nil, false))
+		ids = append(ids, storetest.EmailMergeMessage(t, st, from.ID, name, nil, false))
 		require.NoError(t, st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 			SyncRunID: run, SourceMessageID: name, Phase: store.SyncRunItemPhaseAttachmentRepair,
 			Status: store.SyncRunItemStatusSkipped, ErrorMessage: "MIME decoder v1",

@@ -1,10 +1,10 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-21"
 title: Telegram
-description: Sync text messages from your own Telegram account.
+description: Sync messages and media from your own Telegram account.
 ---
 
-Sync text messages from your own Telegram account into the archive, without
+Sync messages and media from your own Telegram account into the archive, without
 an export and without a bridge. msgvault signs in as a separate session and
 downloads new messages when you run `sync-telegram` or on a daemon schedule.
 
@@ -105,8 +105,43 @@ Later syncs continue from the last stored message of each chat.
   it, chats that the first run did not reach download their whole history.
 - **Chats without access.** A chat that you left or were removed from is
   skipped and reported.
-- **Other errors.** The other chats still sync, and the command reports the
-  failure.
+- **Other Telegram errors.** The other chats still sync, and the command
+  reports the failure.
+- **Attachment storage errors** (such as a full disk). The account's sync
+  stops, and the next sync downloads the files that are still missing.
+
+## Media
+
+Not in the latest release yet.
+
+Media download is off by default. Set `media = true` to turn it on. Then
+each sync downloads the photos, files, videos, voice and video notes, audio,
+stickers, and GIFs of new messages. A shared contact is stored as a vCard.
+Video thumbnails, locations, polls, link previews, and stories are not
+downloaded.
+
+If a sync stops while it downloads media (rate limit, Ctrl-C, or the daemon
+pauses it for other work), the next sync resumes unfinished downloads if
+media is still on and the files haven't changed. Resuming with `--no-media`
+or `media = false` marks unfinished downloads as skipped. Later syncs don't
+retry failed or skipped downloads, including media from messages archived
+before you turned media on.
+
+View-once and self-destructing media is never downloaded.
+
+```toml
+[telegram]
+media = true      # default false: media is marked skipped
+max_media_mb = 8  # larger files are skipped; same default as Telegram export
+```
+
+- **`--no-media`.** This run does not download media.
+- **Errors.** A failed download is marked failed and the sync continues. The
+  run counts it as an error in Sources.
+- **Large groups.** There is no participant limit: media of every synced chat
+  is downloaded. Use `exclude_chats` or `media = false` to limit it.
+
+**Settings > Sources > Attachments > Telegram** in the Web UI edits the same keys.
 
 ## Sync on a schedule
 
@@ -138,11 +173,8 @@ other accounts still sync.
   person changes the username, the old one stays as history. Exports do not
   include usernames, so importing an export records none.
 
-Service messages (joins, calls, pins) are skipped. Media files are not
-downloaded yet, but sync records each message's raw Telegram payload and a
-pending attachment slot for photos, documents, stickers, voice/video notes, and
-contacts so a later media sync can fetch their files by ID without re-reading
-every chat. Captions are stored as text; media messages without a caption
+Service messages (joins, calls, pins) are skipped. [Media](#media) is
+stored as attachments. Captions are stored as text; media messages without a caption
 appear with empty text and count toward `--limit`. Reactions, later edits, and
 deletions are not synced. Forum topics are stored as one conversation, as in
 exports. Secret chats are not available to any API client.

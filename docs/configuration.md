@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-27"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -30,9 +30,10 @@ Those daemon-only settings are `[server]`, `MSGVAULT_API_PORT`, and
 `daemon_auto_restart`, and the other `MSGVAULT_*` overrides), `[web]`,
 `[integrations.*]`, `[carddav]`, `[carddav_connections]`,
 `[people.identity_scoring]`, `[people.tiers]`, `[sync]`
-(`imap_max_commands_per_minute` and `imap_skip_folders`), the `phone` of
-enabled `[[whatsapp_apple]]` entries, `[[imap.drafts]]`, `[[gmail.drafts]]`,
-`[[beeper.drafts]]`, and `[[fastmail]]`.
+(`imap_max_commands_per_minute` and `imap_skip_folders`), the `schedule` of
+enabled `[[accounts]]` entries, the `phone` of enabled `[[whatsapp_apple]]`
+entries, `[[imap.drafts]]`, `[[gmail.drafts]]`, `[[beeper.drafts]]`, and
+`[[fastmail]]`.
 
 When a command encounters an invalid value in one of those daemon-only settings,
 it still runs and prints `Warning: invalid daemon config: ...` to stderr after
@@ -298,6 +299,10 @@ passing check does not grant consent on its own; run
 credential checks are optional developer or operator verification and are never
 CI requirements.
 
+### Shared provider
+
+Another local application can offer a provider through `[people.sweep.shared]` with `label`, `endpoint`, `model`, and either optional `key_env`, the name of an environment variable containing a bearer token, or `key_file`, the absolute path to an owner-only file containing the bearer token. The endpoint must be loopback and support OpenAI chat completions with a strict JSON schema and `max_completion_tokens`. On every upstream provider change, the supplier must use a new endpoint, model, key variable name, or key file path that has never been used before, and revoke the old token, so the person can consent to a new profile. msgvault rereads the offer before each request and stops sending if it is removed or its label, endpoint, model, or key reference changes. A changed offer is a new profile and needs its own check and consent.
+
 ### `[people.sweep]`
 
 Before enabling model-assisted profile maintenance, configure, check, and
@@ -359,9 +364,22 @@ we talked" brief and how much text each generation uses. Briefs use your
 selected sweep provider and share its budgets. Your provider profile must allow
 sensitive content and include `conversation_text` in `allowed_sources`.
 
-Only supported chat and text-message sources supply brief evidence. Email,
-meeting transcripts, documents, and your own replies are excluded. For supported
-sources and enrollment steps, see the [brief guide](usage/people-briefs.md).
+By default, briefs use the person's own chat and text messages. You can also
+include verified email. Meeting transcripts, documents, and your own replies
+stay excluded. See the [brief guide](usage/people-briefs.md) for enrollment.
+
+To include email, set `verified_email = true` and
+[pin the receiving server](#sender-authentication) for each trusted email
+source. The receiver must report a DMARC pass for the sender's domain.
+The message's `From` address must also match the archived sender's address.
+Briefs ignore differences in letter case but keep plus tags distinct.
+**DMARC verifies the domain only.** Another sender on a shared domain could
+pass this check while using the person's address. Only enable this option if
+you trust other senders on those domains.
+
+Even if a single-message read reports `sender_auth.verified` as `true`,
+briefs exclude email with malformed headers or a MIME error placeholder
+in place of the body.
 
 Brief generation is enabled here by default, though you still enroll each person
 individually. These settings apply globally without per-person overrides.
@@ -370,6 +388,7 @@ Restart the daemon after changing them.
 ```toml
 [people.sweep.brief]
 enabled = true
+verified_email = false
 min_interval = "168h"
 pre_call_window = "72h"
 max_items = 40
@@ -382,7 +401,8 @@ max_rendered_runes = 560
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `true` | Generate briefs for enrolled people when the sweep runs. `false` stops generation for everyone without removing enrollments. |
-| `min_interval` | `168h` | Minimum age of the current version before a scheduled run regenerates it. A rejected current version counts as no brief and is replaced on the next eligible run. `msgvault person brief generate` bypasses this. Must be positive. |
+| `verified_email` | `false` | Include email the person sent when a pinned receiver verified the sender domain. This setting applies only to briefs. |
+| `min_interval` | `168h` | Minimum age of the current version before a scheduled run regenerates it. A rejected current version counts as no brief and is replaced on the next eligible run. Manual generation and [replacement after an email citation loses support](usage/people-briefs.md#when-briefs-refresh) bypass this interval. Must be positive. |
 | `pre_call_window` | `72h` | Regenerate this far ahead of a due contact cadence, so the brief is current before you reach out. Must be positive. |
 | `max_items` | `40` | Maximum archive items admitted to one brief window. Must be positive. |
 | `max_bytes` | `65536` | Maximum packet size for one brief window. Must be positive. |
@@ -513,7 +533,7 @@ next step. The values it picks are listed in
 |---|---|---|
 | `data_dir` | `~/.msgvault` | Base directory for all data |
 | `export_dir` | `{data_dir}/exports` | Directory for attachment ZIPs, downloads, and files opened from the TUI |
-| `database_url` | `{data_dir}/msgvault.db` | SQLite database path or PostgreSQL DSN |
+| `database_url` | `{data_dir}/msgvault.db` | SQLite database path or PostgreSQL DSN. In a plain path, `~` expands and a relative path resolves against the config directory. `file:` URIs are used as written |
 | `loose_attachments` | `false` | Keep attachments as loose files and reject pack/repack commands instead of creating immutable packs |
 
 msgvault stores attachments in `{data_dir}/attachments/` and OAuth tokens in
@@ -818,19 +838,45 @@ explicit child `include` can override an excluded parent, and an explicit child
 
 Conversation policy decides how much of a chat room flows into search,
 embeddings, people features and analytics. It uses the provider's archived roster, with the same
-participant-count rules as media policy. Newer `main` builds enforce two tiers:
+participant-count rules as media policy. Newer `main` builds enforce four tiers:
 
 | Tier | Behavior |
 | --- | --- |
 | `full` | Archive text and include it in default search, embeddings, people features and analytics. |
 | `cold` | Archive text, but leave it out of default lexical search, semantic search inputs, Explore, Files, graph, identity suggestions, enrichment and relationship analytics. |
-| `stub` (future) | Keep your own messages, direct replies and explicit mentions of you, plus room metadata. |
-| `skip` (future) | Stop importing room history. |
+| `stub` | Keep your own messages, direct replies and explicit mentions of you, plus room metadata. |
+| `skip` | Stop importing room history. |
 
 Cold text is never deleted. Message and conversation detail requests still read
 it, and lexical search finds it with `--include-cold` or `include:cold`.
 Include-cold never makes cold text eligible for embedding or semantic search.
-`stub` and `skip` settings are rejected until retention and purge support ships.
+
+`stub` and `skip` work for Slack, Slackdump, Beeper, Discord (including data
+packages) and Teams. Other sources, including native `sync-telegram`, reject
+them. Both tiers preserve the roster and existing history. Search retained text
+with `include:cold`.
+
+Slack and Slackdump keep replies under `stub` only when the parent author is
+known to be you, unless the message is yours or mentions you. For older Beeper
+messages without a mention list, a Matrix link to your ID counts as a mention
+outside the quoted reply. Teams reads your ID from Graph and leaves out call
+records in meeting chats under `stub`.
+
+Slack `sync-slack --maintenance` doesn't refresh a kept reply whose parent was
+left out and is more than 30 days old. Run `sync-slack --full` to refresh it.
+
+For Discord sync, run `msgvault identity add --source-id <source-id> <numeric-discord-user-id>`.
+Without a numeric user ID, sync records a channel error for each `stub` room
+and continues with other rooms. After adding your ID, sync again without
+`--full`. Discord keeps replies whose parent it cannot return.
+
+`skip` also stops updates and deletion marks for stored messages.
+A tier set on a single Teams call note doesn't stop sync from updating it; set
+the meeting chat to `skip` instead.
+
+After switching back to `full` or `cold`, run the provider’s sync with
+`--full` or reimport the Slackdump export. For a Discord data package,
+reimport the package. It contains only your own messages.
 
 Automatic classification is off by default. To enable it for Beeper, Slack
 (including Slackdump imports), Discord, or Teams, set that provider's
@@ -868,6 +914,9 @@ msgvault policy list
 msgvault policy set 1 example-room cold
 msgvault policy reset 1 example-room
 ```
+
+If you merge two accounts, or an Outlook file import joins two mail threads, the
+result is `cold` if one of the two was set to `cold`.
 
 `list` prints JSON with source IDs, provider room IDs, roster status, effective
 tiers and selected overrides. Use its source ID and provider ID with `set` or
@@ -1087,11 +1136,15 @@ The command runs without a shell and receives the details in its environment:
 | `MSGVAULT_SYNC_ALERT_FAILING_SINCE` | RFC 3339 time of the first failure in the run |
 | `MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT` | RFC 3339 time of the last successful sync before the failures began; empty if none |
 
-For a webhook, call `curl` from the command. The daemon stops the command after
-30 seconds and logs a failure, which never affects syncing. It checks the sync
-history after each daemon sync and every 5 minutes, so an alert for a sync run
+For a webhook, call `curl` from the command. The daemon stops the command and
+the programs it started after 30 seconds and logs a failure, which never affects
+syncing. It checks the sync history after each daemon sync and every 5 minutes, so an alert for a sync run
 from the CLI can take up to 5 minutes. Restart the daemon
 after changing `alert_command`.
+
+A program the command leaves running in the background must redirect its own
+output, for example with `>/dev/null 2>&1`, or the daemon logs the command as
+failed with `exec: WaitDelay expired` 5 seconds after it exits.
 
 ### `[server]`
 
@@ -1218,9 +1271,12 @@ client never auto-restarts a remote server. When automatic replacement is
 suppressed for a daemon that would otherwise be replaced, local commands print
 both versions and `msgvault daemon restart` to stderr.
 
-A local daemon whose API schema is older than the CLI's cannot serve it. Under
-`"newer"` and `"always"`, the CLI replaces that daemon, including one from
-another source build of the same release. With `"never"`, or with
+A local daemon that reports an older API schema version than the CLI's cannot
+serve it. Under `"newer"` and `"always"`, the CLI replaces that daemon, including
+one from another source build of the same release. Most API additions do not raise
+the schema version, so under `"newer"` an older source build of the same release
+can keep running without a route or option your CLI has; run
+`msgvault daemon restart` to replace it. With `"never"`, or with
 `daemon_auto_start = false`, the CLI stops with an error that tells you to
 upgrade the daemon. Run `msgvault daemon restart`, or restart it through your
 supervisor.
@@ -1291,7 +1347,7 @@ messages only. See
 ### `[integrations.tasks]`
 
 Configure an optional, provider-neutral integration for linking messages to
-tasks. Person agendas use the separate `[integrations.kata]` connection below.
+tasks. To link messages to Kata issues, use `[integrations.kata]` instead.
 
 | Key | Default | Description |
 |---|---|---|
@@ -1316,16 +1372,20 @@ This integration targets Kata v0.18.0 and requires Kata API schema version
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Enable Kata person agendas and evidence issues |
-| `endpoint` | — | Leave blank to find Kata on this computer on macOS or Linux, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL |
+| `endpoint` | — | Leave blank to find Kata on this computer, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL. HTTP URLs also need `api_key` |
 | `trust_private_network` | `false` | Also allow HTTP to DNS names and private, link-local, unspecified or CGNAT addresses on a network you trust; public literal IPs stay refused |
 | `api_key` | — | Bearer credential sent by the daemon to Kata; Settings returns only its configured state and a masked hint |
 | `default_project` | `msgvault` | Active Kata project used for person agendas and evidence issues |
 
-On macOS or Linux, enable Kata and leave the endpoint blank to use the Kata
-running on the same computer. msgvault creates the default `msgvault` project
-when it first connects if it does not exist. Other projects must already exist.
-On Windows, enter the address and API key. For a configured address, create the
-project in Kata first, then configure the connection on the daemon:
+To use Kata on the same computer, start Kata, set `enabled = true`, and leave
+`endpoint` blank. Leave `api_key` blank too, and clear any made-up key you saved,
+unless Kata uses auth tokens. If you enter an HTTP address, even
+`http://127.0.0.1`, msgvault refuses it without an API key. msgvault creates the
+default `msgvault` project when it first connects if it does not exist. Other
+projects must already exist.
+
+To use Kata at another address, create the project in Kata first, then configure
+the connection on the daemon:
 
 ```toml
 [integrations.kata]
@@ -1345,8 +1405,8 @@ network. Without `trust_private_network = true`, non-loopback HTTP is rejected.
 Local discovery reads `KATA_HOME`, `KATA_DSN`, and `KATA_DB` from msgvault's
 environment and `[storage].dsn` from Kata's `config.toml`. It defaults to
 `kata.db` in `KATA_HOME`. If Kata was launched with different environment
-variables, enter its address explicitly. Enter an address if Kata uses PostgreSQL,
-and an API key if Kata uses auth tokens.
+variables, give msgvault the same ones, or enter Kata's address. Also enter an
+address if Kata uses PostgreSQL. An HTTP address also needs an API key.
 `[integrations.tasks]` does not configure person agendas.
 
 Each Kata task can belong to one person. The scalar metadata value
@@ -1854,6 +1914,8 @@ schedule = "*/30 * * * *"   # 5-field cron; empty = manual sync only
 chats = []          # chat keys to sync (empty = all)
 exclude_chats = []  # chat keys to skip; wins over chats
 channels = false    # with empty chats, also sync broadcast channels
+media = false       # true downloads photos, files, and voice notes
+max_media_mb = 8    # largest file to download, in MiB
 ```
 
 | Key | Default | Description |
@@ -1863,6 +1925,8 @@ channels = false    # with empty chats, also sync broadcast channels
 | `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
 | `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
 | `channels` | `false` | With an empty `chats`, also sync broadcast channels; a channel that `chats` lists always syncs |
+| `media` | `false` | Download media of the synced chats. With `false`, media of new messages is marked skipped |
+| `max_media_mb` | `8` | Largest media file to download, in MiB, the same default as Telegram Desktop export; `0` uses the default |
 
 `msgvault list-telegram-chats` shows the keys. **Settings > Sources >
 Telegram** in the Web UI edits the same keys and lists the chats to choose.
@@ -1974,13 +2038,17 @@ requires attachment upload consent and the attachment mirror job.
 The daemon discovers newly stored attachments and restored messages
 automatically, queueing each new file as `sending` without contacting Docbank
 so discovery finishes even while Docbank is unreachable. Uploads then drain the
-queue, retrying folder errors automatically. Temporary I/O or upload errors
-wait at least five minutes before retrying and stay under `sending` in status
-output with their failure reason, while attempts interrupted before recording a
-result show `retrying`. Missing or corrupt bytes fail only that file, and
-restoring a message or updating its attachment makes unavailable files eligible
-again. HTTP 400, 413, 415, or 422 responses and invalid receipts need a
-backfill after you fix the underlying cause.
+queue, retrying folder errors automatically. If Docbank rejects the API key or
+the mirror cannot reach the folder, check `Last error` in status output or the
+daemon log. Both report the error even without a document profile.
+
+Temporary I/O or upload errors wait at least five minutes before retrying and
+stay under `sending` in status output with their failure reason, while
+attempts interrupted before recording a result show `retrying`. Missing or
+corrupt bytes fail only that file, and restoring a message or updating its
+attachment makes unavailable files eligible again. HTTP 400, 413, 415, or 422
+responses and invalid receipts need a backfill after you fix the
+underlying cause.
 
 Purging messages from msgvault leaves mirrored copies and delivery receipts in
 place. To start fresh against a rebuilt Docbank at the same URL, change
@@ -2809,7 +2877,7 @@ schedule = "*/30 * * * *"
 |---|---|---|
 | `identifier` | `default` for one entry | Stable source label; required with multiple entries |
 | `account_email` | Required | Recorder identity, used as the meeting organizer |
-| `meetings_dir` | OS-specific Hex store | Folder containing schema-1 meeting folders; `~` expands and relative paths resolve against the config directory |
+| `meetings_dir` | OS-specific Hex store | Folder containing schema-1 meeting folders; `~` expands and relative paths resolve against the config directory, or against the `--home` directory if you pass one. If set, the folder must exist; if it does not, `add-hex` and sync fail and report the full path |
 | `enabled` | `false` | Enables scheduled scans |
 | `schedule` | Empty | Five-field cron; daemon schedule or recorder-side `sync-hex --watch` |
 | `recordings` | Follows **Keep audio** in Hex's default store | Set `true` to archive available WAV tracks or `false` to skip audio, regardless of Hex's setting |
@@ -3033,7 +3101,7 @@ Tune hybrid ranking parameters applied at query time.
 |---|---|---|
 | `rrf_k` | `60` | Reciprocal Rank Fusion constant. Higher values flatten score differences between signals. |
 | `k_per_signal` | `100` | Candidate pool size drawn from each signal (BM25 or vector) before fusion. |
-| `subject_boost` | `2.0` | Multiplier applied when a query term matches a message's subject line. |
+| `subject_boost` | `2.0` | Hybrid score multiplier for a message whose subject contains a query term as a whole word or phrase. It applies once per message and ignores single characters and common words such as "is" and "a". Set to `1` to turn it off. |
 | `max_page_size_hybrid` | `50` | Hard cap on `page_size` for vector/hybrid responses. Set to `0` to disable clamping. |
 | `sqlite_accelerator` | `auto` | Use a ready SQLite approximate index. Set to `exact` to keep exhaustive vector search. PostgreSQL ignores this setting. |
 | `ann_nprobe` | `8` | SQLite index partitions searched per query. Higher values trade latency for recall. |
@@ -3121,13 +3189,13 @@ consent with `msgvault person provider consent --semantic-embeddings --yes`.
 
 #### `[vector.multimodal]`
 
-When search by meaning is enabled (`[vector] enabled = true`) and `[vector.multimodal]` does not set `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, or `capabilities_file` (while keeping `include_images` on and leaving `include_video` and `include_animated_gifs` off), local photo search (`provider = "builtin"`) starts automatically on Apple Silicon Macs, Linux, and Windows. It downloads about 650 MB of models on first use and indexes JPEG, PNG, and WebP photos on this computer. Set `enabled = false` here to turn local photo search off, or set `provider = "voyage"` and configure its credentials and capability manifest to use Voyage instead.
+When search by meaning is enabled (`[vector] enabled = true`) and `[vector.multimodal]` does not set `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, or `capabilities_file` (while keeping `include_images` on and leaving `include_video` and `include_animated_gifs` off), local photo search (`provider = "builtin"`) is available on Apple Silicon Macs, Linux, and Windows. Your [first image search](usage/vector-search.md#start-local-photo-search) downloads its models, about 650 MB, and then indexes JPEG, PNG, and WebP photos on this computer. Set `enabled = false` here to turn local photo search off, or set `provider = "voyage"` and configure its credentials and capability manifest to use Voyage instead.
 
 Configure the independently consented visual attachment lane. Voyage requires a probe manifest before uploads. Kit supports Vertex and services that implement its embedding API. Both accept JPEG, PNG, WebP, and MP4 video up to 120 seconds and 20 MiB per file. Vertex limits each image dimension to 16,384 pixels and does not extract audio. A Kit service determines its own image dimension limits.
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. Set `false` to opt out of automatic local photo search. |
+| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. Set `false` to turn off local photo search. |
 | `provider` | `builtin` when search by meaning is enabled | `builtin`, `voyage`, `kit`, or `vertex`. |
 | `endpoint` | `https://api.voyageai.com/v1` | Voyage uses its pinned root. Kit and Vertex use the configured API root. Unused by `builtin`. |
 | `api_key_env` | `VOYAGE_API_KEY` | Environment variable holding the key. Kit and `builtin` leave it unset by default. |
@@ -3168,8 +3236,9 @@ as `[vector.embed.scope]`, and `[vector.multimodal.schedule]` accepts the same
 `cron` and `run_after_sync` keys as `[vector.embed.schedule]`. When
 `provider = "builtin"` is enabled and `[vector.multimodal.schedule]` is omitted,
 it inherits `[vector.embed.schedule]` (or defaults to `cron = "*/15 * * * *"`
-and `run_after_sync = true` if that is empty) and records consent automatically
-during its scheduled local build. For hosted providers, running
+and `run_after_sync = true` if that is empty). Scheduled runs never download the
+photo models. Once the models are on this computer, scheduled runs index photos
+and record consent automatically. For hosted providers, running
 `msgvault multimodal build --yes` records consent per generation.
 
 ### `[activity]`
@@ -3201,7 +3270,7 @@ batches or two minutes.
 | Key | Default | Description |
 |---|---|---|
 | `schedule` | `17 * * * *` | 5-field cron used by `msgvault serve`. Empty disables the scheduled job. |
-| `timezone` | `UTC` | IANA zone name for day bucketing. `Local` is rejected because the projection keys replay on the persisted zone name. |
+| `timezone` | `UTC` | IANA zone name for day bucketing. If you set it, it also applies to mail and chat dates in `msgvault search` and the terminal UI, to People dates and the Relationship calendar in the terminal UI, and to [meeting dates](usage/meetings.md#understand-meeting-time-and-coverage). These otherwise use the computer's time zone. In People, timed calendar events use the display time zone. All-day events keep their dates. Plain dates in `before:` and `after:` and the terminal UI's time groups stay in UTC; to search a local date, [add a UTC offset](usage/searching.md#quotes-dates-and-pasted-addresses). `Local` is rejected because the projection keys replay on the persisted zone name. |
 | `max_direct_counterparts` | `25` | Largest conversation still projected as direct activity between its participants. |
 | `batch_size` | `500` | Messages per projection batch. |
 

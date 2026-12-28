@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/chatresume"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const syncType = "import-line"
@@ -364,7 +364,7 @@ func (imp *chatImporter) persistMessage(ctx context.Context, chat *Chat, convTyp
 		}
 		metadata = &sql.NullString{String: string(encoded), Valid: true}
 	}
-	snippet := textutil.PrefixRunes(body, 200)
+	snippet := textcut.PrefixRunes(body, 200)
 	id, err := imp.st.PersistMessageContext(ctx, &store.MessagePersistData{
 		Message: &store.Message{SourceID: imp.sourceID, SourceMessageID: key, MessageType: MessageType,
 			SentAt: sql.NullTime{Time: m.SentAt, Valid: !m.SentAt.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0},

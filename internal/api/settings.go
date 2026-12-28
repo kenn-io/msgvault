@@ -9,7 +9,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,8 +17,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -355,6 +356,8 @@ var settingsCatalog = []settingDefinition{
 	intSetting("teams.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.Teams.MaxMediaMB }),
 	intSetting("imessage.media_max_participants", settingsGroupAttachments, func(c *config.Config) int { return c.IMessage.MediaMaxParticipants }),
 	intSetting("imessage.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.IMessage.MaxMediaMB }),
+	configuredBoolSetting("telegram.media", settingsGroupAttachments, func(c *config.Config) bool { return c.Telegram.MediaEnabled() }, func(c *config.Config) bool { return c.Telegram.Media == nil }),
+	intSetting("telegram.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.Telegram.MaxMediaMB }),
 	stringSetting("activity.timezone", "archive", nil, func(c *config.Config) string { return c.Activity.Timezone }),
 	intSetting("activity.max_direct_counterparts", "archive", func(c *config.Config) int { return c.Activity.MaxDirectCounterparts }),
 	intSetting("activity.batch_size", "archive", func(c *config.Config) int { return c.Activity.BatchSize }),
@@ -641,22 +644,9 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	enabled, endpoint, touched := current.Integrations.Kata.Enabled, current.Integrations.Kata.Endpoint, false
-	for _, edit := range edits {
-		switch edit.Key {
-		case "integrations.kata.enabled":
-			enabled = edit.Value.(bool) //nolint:forcetypeassert // settingsEdits validates and converts the value.
-			touched = true
-		case "integrations.kata.endpoint":
-			endpoint = edit.Value.(string) //nolint:forcetypeassert // settingsEdits validates and converts the value.
-			touched = true
-		}
-	}
-	if touched && enabled && strings.TrimSpace(endpoint) == "" {
-		if _, err := taskclient.DiscoverLocalKata(r.Context()); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", taskclient.LocalKataMessage())
-			return
-		}
+	if message := connectionProblem(r.Context(), current.Integrations, edits); message != "" {
+		writeError(w, http.StatusUnprocessableEntity, "validation_failed", message)
+		return
 	}
 	suppressionEdits, updatedCredentials, generatedSuppression, err :=
 		prepareFirstEnrichmentEnable(current, request.Updates, credentials)
@@ -701,6 +691,59 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(settingsCredentialETagHeader, credentials.ETag)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, response)
+}
+
+// connectionProblem says why an enabled task or Kata connection these edits
+// change can't work after a restart, or "" when nothing is known to stop it.
+func connectionProblem(ctx context.Context, current config.IntegrationsConfig, edits []config.Edit) string {
+	tasks, kata := current.Tasks, current.Kata
+	tasksEdited, kataEdited := false, false
+	for _, edit := range edits {
+		tasksEdited = tasksEdited || strings.HasPrefix(edit.Key, "integrations.tasks.")
+		kataEdited = kataEdited || strings.HasPrefix(edit.Key, "integrations.kata.")
+		switch value := edit.Value.(type) {
+		case bool:
+			switch edit.Key {
+			case "integrations.tasks.enabled":
+				tasks.Enabled = value
+			case "integrations.kata.enabled":
+				kata.Enabled = value
+			case "integrations.kata.trust_private_network":
+				kata.TrustPrivateNetwork = value
+			}
+		case string:
+			switch edit.Key {
+			case "integrations.tasks.endpoint":
+				tasks.Endpoint = value
+			case "integrations.tasks.api_key":
+				tasks.APIKey = value
+			case "integrations.kata.endpoint":
+				kata.Endpoint = value
+			case "integrations.kata.api_key":
+				kata.APIKey = value
+			}
+		}
+	}
+	needsKey := func(options taskclient.ClientOptions) bool {
+		_, err := taskclient.New(options)
+		return errors.Is(err, taskclient.ErrAuthenticationRequired)
+	}
+	if tasksEdited && tasks.Enabled && needsKey(taskclient.ClientOptions{Endpoint: tasks.Endpoint, APIKey: tasks.APIKey}) {
+		return taskclient.KeyRequiredMessage
+	}
+	if !kataEdited || !kata.Enabled {
+		return ""
+	}
+	if strings.TrimSpace(kata.Endpoint) == "" {
+		if _, err := taskclient.DiscoverLocalKata(ctx); err != nil {
+			return taskclient.NoLocalKataMessage
+		}
+		return ""
+	}
+	if needsKey(taskclient.ClientOptions{Endpoint: kata.Endpoint, APIKey: kata.APIKey, TrustPrivateNetwork: kata.TrustPrivateNetwork}) {
+		return taskclient.KeyRequiredMessage
+	}
+	return ""
 }
 
 func writeFirstEnrichmentEnableError(w http.ResponseWriter, err error) {
@@ -880,38 +923,28 @@ func (s *Server) buildSettingsResponse(
 	if err != nil {
 		return SettingsResponse{}, err
 	}
+	if len(providers) > 0 {
+		if reader, ok := s.store.(interface {
+			PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error)
+		}); ok {
+			states, err := reader.PersonEnrichmentProviderStatesContext(ctx, cfg.People.Enrichment)
+			if err != nil {
+				return SettingsResponse{}, err
+			}
+			for _, state := range states {
+				for i := range providers {
+					if providers[i].Name == state.Name && providers[i].Notice == "" {
+						providers[i].Notice = state.Notice
+					}
+				}
+			}
+		}
+	}
 	return SettingsResponse{
 		Groups: append([]SettingGroup(nil), settingsGroups...), Settings: settings,
 		PersonEnrichmentProviders: providers, CredentialETag: credentials.ETag,
 		PendingRestart: pendingRestart, InstanceID: s.instanceID,
 	}, nil
-}
-
-// credentialBinding ties an endpoint setting to the credential that gets sent
-// to it. When the endpoint's origin changes, the stored credential must not
-// silently follow: it is cleared unless the same PATCH explicitly provides a
-// replacement, so a retained secret can never be replayed to a new
-// destination after restart.
-type credentialBinding struct {
-	endpointKey     string
-	credentialKey   string
-	currentEndpoint func(*config.Config) string
-	credentialSet   func(*config.Config) bool
-}
-
-var credentialBindings = []credentialBinding{
-	{
-		endpointKey:     "integrations.tasks.endpoint",
-		credentialKey:   "integrations.tasks.api_key",
-		currentEndpoint: func(c *config.Config) string { return c.Integrations.Tasks.Endpoint },
-		credentialSet:   func(c *config.Config) bool { return c.Integrations.Tasks.APIKey != "" },
-	},
-	{
-		endpointKey:     "integrations.kata.endpoint",
-		credentialKey:   "integrations.kata.api_key",
-		currentEndpoint: func(c *config.Config) string { return c.Integrations.Kata.Endpoint },
-		credentialSet:   func(c *config.Config) bool { return c.Integrations.Kata.APIKey != "" },
-	},
 }
 
 // storedCredentialBinding ties an endpoint setting to the write-only provider
@@ -946,9 +979,13 @@ func staleStoredCredentialIDs(committed *config.Config, credentials providercred
 			ids = append(ids, binding.credentialID)
 		}
 	}
+	// Removal or a readable address elsewhere severs a key; invalid settings do not.
+	providers := committed.People.Enrichment.Providers
 	for _, id := range credentials.StoredPersonEnrichmentIDs() {
-		binding, ok := providerCredentialBindingForID(committed, id)
-		if !ok || storedCredentialOriginMismatch(credentials, id, binding.endpoint) {
+		if !slices.ContainsFunc(providers, func(p personenrichment.ProviderConfig) bool {
+			return providercredentials.PersonEnrichmentID(p.Name) == id &&
+				(safePublicProviderEndpoint(p.Endpoint) == "" || !storedCredentialOriginMismatch(credentials, id, p.Endpoint))
+		}) {
 			ids = append(ids, id)
 		}
 	}
@@ -981,59 +1018,6 @@ func deleteStoredCredentials(
 		credentials = next
 	}
 	return credentials, nil
-}
-
-// endpointOrigin reduces an endpoint to the destination that would receive
-// credentials: scheme plus host for URLs with a host, the socket or opaque
-// path otherwise, and the trimmed raw value when it is not a URL. Values that
-// cannot be proven to name the same destination compare as different, which
-// errs toward clearing the credential.
-func endpointOrigin(endpoint string) string {
-	trimmed := strings.TrimSpace(endpoint)
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" {
-		return trimmed
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if parsed.Host != "" {
-		// IPv6 interface zones are case-sensitive destination identities.
-		host, zone, zoned := strings.Cut(parsed.Host, "%")
-		origin := scheme + "://" + strings.ToLower(host)
-		if zoned {
-			origin += "%" + zone
-		}
-		return origin
-	}
-	return scheme + "://" + parsed.Opaque + parsed.Path
-}
-
-// credentialSeveranceEdits returns the extra edits that clear stored
-// credentials whose endpoint origin is being changed by this PATCH without an
-// explicit credential update alongside it.
-func credentialSeveranceEdits(current *config.Config, edits []config.Edit) []config.Edit {
-	byKey := make(map[string]any, len(edits))
-	for _, edit := range edits {
-		byKey[edit.Key] = edit.Value
-	}
-	var severance []config.Edit
-	for _, binding := range credentialBindings {
-		endpointValue, endpointEdited := byKey[binding.endpointKey]
-		if !endpointEdited {
-			continue
-		}
-		endpoint, ok := endpointValue.(string)
-		if !ok || endpointOrigin(endpoint) == endpointOrigin(binding.currentEndpoint(current)) {
-			continue
-		}
-		if _, credentialEdited := byKey[binding.credentialKey]; credentialEdited {
-			continue
-		}
-		if !binding.credentialSet(current) {
-			continue
-		}
-		severance = append(severance, config.Edit{Key: binding.credentialKey, Value: ""})
-	}
-	return severance
 }
 
 func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Edit, bool, error) {
@@ -1097,7 +1081,7 @@ func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Ed
 		}
 		restartRequired = restartRequired || definition.restartRequired
 	}
-	edits = append(edits, credentialSeveranceEdits(current, edits)...)
+	edits = append(edits, config.CredentialSeveranceEdits(current, edits)...)
 	return edits, restartRequired, nil
 }
 
@@ -1126,7 +1110,7 @@ func validateSettingUpdate(key string, value any, options []string) error {
 	case "log.sql_slow_ms", "beeper.media_max_participants", "beeper.max_media_mb",
 		"slack.media_max_participants", "slack.max_media_mb", "inline.media_max_participants", "inline.max_media_mb", "discord.media_max_participants",
 		"discord.max_media_mb", "teams.media_max_participants", "teams.max_media_mb",
-		"imessage.media_max_participants", "imessage.max_media_mb",
+		"imessage.media_max_participants", "imessage.max_media_mb", "telegram.max_media_mb",
 		"vector.search.max_page_size_hybrid":
 		integer, ok := value.(int)
 		if !ok || integer < 0 {

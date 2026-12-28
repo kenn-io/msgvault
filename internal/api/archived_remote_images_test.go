@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -98,7 +99,7 @@ func TestArchivedRemoteImagesRenderOfflineAndAreMessageScoped(t *testing.T) {
 	path, err := export.StoragePath(cfg.AttachmentsDir(), entry.BlobHash)
 	require.NoError(err)
 	require.NoError(os.Remove(path))
-	bs, err := attachmentstore.New(store.NewPackCatalog(st), cfg.AttachmentsDir())
+	bs, err := attachmentstore.New(packcatalog.New(st), cfg.AttachmentsDir())
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(bs.Close()) })
 	srv = NewServerWithOptions(ServerOptions{Config: cfg, Store: st, BlobStore: bs, Logger: testLogger()})

@@ -345,7 +345,7 @@ func TestPersonEnrichmentRecoveryReconcilesUncertainStartCostOnce(t *testing.T) 
 	assert.Equal(after, idempotent)
 
 	nextRun, _, err := st.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "post-recovery-budget", RequestedAt: recoveredAt,
+		Kind: "scheduled", RequestedBy: "post-recovery-budget", RequestedAt: recoveredAt,
 	})
 	require.NoError(err)
 	lease, err := st.ClaimWork(t.Context(), personenrichment.ClaimOptions{

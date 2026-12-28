@@ -114,6 +114,7 @@ func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 	})
 	require.NoError(rootCmd.ExecuteContext(t.Context()), "import-mbox")
 	require.Contains(stdout.String(), "Result: added=2 with_errors=false file=export.mbox\n")
+	require.NotContains(stdout.String(), "in Thunderbird:")
 
 	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
 	require.NoError(err, "open store")
@@ -213,7 +214,7 @@ func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 		"--checkpoint-interval", "1",
 	})
 
-	require.ErrorContains(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 errors")
+	require.EqualError(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 error")
 	assert.Contains(t, stdout.String(), "Import complete (with errors).\nResult: added=0 with_errors=true file=export.mbox\n")
 }
 
@@ -461,4 +462,86 @@ func TestImportMboxCmd_TildeZip(t *testing.T) {
 
 	require.NoError(importMboxCmd.RunE(cmd, []string{"archive@example.com", "~/Downloads/" + name}))
 	assert.Contains(t, out.String(), "added=1")
+}
+
+func TestImportMboxCmd_CancelDuringCacheRefresh(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	tmp := t.TempDir()
+	cfg := lifecycleTestConfig(tmp)
+	refreshes := recordCacheRebuilds(t, cfg)
+	ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
+	defer cancel()
+	invocationFromContext(ctx).logger = slog.New(&cancelOnLogMessageHandler{Handler: slog.DiscardHandler, message: "cache rebuilt", cancel: cancel})
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From alice@example.com Mon Jan 1 12:00:00 2024\nFrom: alice@example.com\nSubject: Hello\n\nHello.\n"), 0600))
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := importMboxCmd.RunE(cmd, []string{"archive@example.com", path})
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	assert.Contains(t, out.String(), "Import complete.")
+	require.NoError(t, err)
+	assert.Equal(t, []int{1}, *refreshes)
+}
+
+func TestImportMboxCmd_DeletedInThunderbird(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+	t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "export.zip")
+	const deleted = "From a@example.com Mon Jan 1 00:00:00 2024\nX-Mozilla-Status: 0009\nX-Mozilla-Status2: 00000000\nSubject: Deleted\n\nBody\n"
+	writeZipFile(t, path, map[string]string{
+		"a.mbox": deleted,
+		"b.mbox": deleted,
+	})
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetErr(io.Discard)
+	rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", path, "--no-attachments"})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	assert.Contains(t, stdout.String(), "  Deleted or moved in Thunderbird: 2 messages (not imported)\n")
+}
+
+func TestImportMboxCmd_CheckpointError(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	const start = "From a@example.test Mon Jan 1 00:00:00 2024\nSubject: "
+	require.NoError(t, os.WriteFile(path, []byte(start+"First\n\nGood\n"+start+"Last\n\nAlso good\n"), 0600))
+	for _, mode := range []string{"complete", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := lifecycleTestConfig(t.TempDir())
+			st, err := store.Open(cfg.DatabaseDSN())
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, st.Close()) })
+			require.NoError(t, st.InitSchemaContext(t.Context()))
+			_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_checkpoint
+				BEFORE UPDATE OF messages_processed ON sync_runs
+				WHEN NEW.messages_processed > 0 AND NEW.errors_count = 0
+				BEGIN SELECT RAISE(FAIL, 'checkpoint failed'); END`)
+			require.NoError(t, err)
+			recordCacheRebuilds(t, cfg)
+			ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
+			defer cancel()
+			if mode == "cancel" {
+				invocationFromContext(ctx).logger = slog.New(&cancelOnLogMessageHandler{Handler: slog.DiscardHandler, message: "failed to save checkpoint", cancel: cancel})
+			}
+			cmd := &cobra.Command{Use: "import-mbox"}
+			cmd.SetContext(ctx)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err = importMboxCmd.RunE(cmd, []string{"archive@example.test", path})
+			if mode == "cancel" {
+				var interrupted *mailImportInterruptedError
+				require.ErrorAs(t, err, &interrupted)
+				return
+			}
+			require.EqualError(t, err, "import completed with 1 error")
+			assert.Contains(t, out.String(), "Added:          2 messages")
+		})
+	}
 }

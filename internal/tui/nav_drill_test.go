@@ -119,12 +119,13 @@ func TestListDrillDownLoadsOnlyTheExactSelectedList(t *testing.T) {
 	model := New(query.NewSQLiteEngine(tdb.DB), Options{DataDir: t.TempDir(), Version: "test"})
 	model.rows = []query.AggregateRow{{Key: "<announce.example.test>", Count: 1}}
 	model.viewType = query.ViewLists
+	model.loading = false
 
 	next, cmd := model.handleAggregateKeys(keyEnter())
 	drilled := asModel(t, next)
 	require.NotNil(cmd)
 	assert.Equal("<announce.example.test>", drilled.drillFilter.ListID)
-	assert.Equal("<announce.example.test>", drilled.drillFilterKey())
+	assert.Equal("<announce.example.test>", drilled.drillFilterKey(drilled.drillViewType))
 
 	loaded, ok := cmd().(messagesLoadedMsg)
 	require.True(ok)
@@ -190,6 +191,7 @@ func TestStatsUpdateOnDrillDown(t *testing.T) {
 
 	model := New(engine, Options{DataDir: "/tmp/test", Version: "test123"})
 	model.rows = engine.AggregateRows
+	model.loading = false
 	model.pageSize = 10
 	model.width = 100
 	model.height = 20
@@ -227,6 +229,7 @@ func TestContextStatsSetOnDrillDown(t *testing.T) {
 
 	model := New(engine, Options{DataDir: "/tmp/test", Version: "test123"})
 	model.rows = rows
+	model.loading = false
 	model.pageSize = 10
 	model.width = 100
 	model.height = 20
@@ -554,4 +557,24 @@ func TestSubAggregateAKeyJumpsToMessages(t *testing.T) {
 
 	// Breadcrumb should be for sub-aggregate level
 	assert.Equal(levelDrillDown, m.breadcrumbs[0].state.level)
+}
+
+// TestEmptyRowLeavesParentFilterAlone verifies that opening an (empty) row and
+// going back does not leave its filter on the view it was opened from.
+func TestEmptyRowLeavesParentFilterAlone(t *testing.T) {
+	model := NewBuilder().
+		WithRows(query.AggregateRow{Key: "", Count: 2}).
+		WithViewType(query.ViewSenders).Build()
+
+	m := applyAggregateKey(t, model, keyEnter()) // sender (empty)
+	m.loading = false
+	m = applyMessageListKey(t, m, key('g'))
+	m.rows = []query.AggregateRow{{Key: "", Count: 1}}
+	m.loading = false
+	m = applyAggregateKey(t, m, keyEnter()) // recipient (empty)
+	require.True(t, m.drillFilter.MatchesEmpty(query.ViewRecipients))
+
+	updated, _ := m.goBack()
+	back := asModel(t, updated)
+	assert.False(t, back.drillFilter.MatchesEmpty(query.ViewRecipients))
 }

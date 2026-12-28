@@ -20,6 +20,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
@@ -289,7 +291,7 @@ func (s *Server) handleGroupFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	grouper, ok := s.queryEngineForContext(r.Context()).(query.FileGrouper)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := grouper.GroupFiles(r.Context(), query.FileGroupRequest{
@@ -456,7 +458,7 @@ func (s *Server) handleSearchFilesRequest(
 	}
 	searcher, ok := s.queryEngineForContext(r.Context()).(query.FileSearcher)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	fileRequest := query.FileSearchRequest{
@@ -646,6 +648,9 @@ func (s *Server) searchFilesWithVisual(
 		if err != nil {
 			return nil, nil, 0, err
 		}
+	} else if _, err := analytics.ValidateFileSearchFilters(request); err != nil {
+		// With no filename search to validate filters, reject them before embedding can start a download.
+		return nil, nil, 0, err
 	}
 	// Scopes without a native vector-index predicate (participants, labels,
 	// multiple accounts) are applied by the candidate fetch below, so one

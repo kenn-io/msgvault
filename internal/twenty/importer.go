@@ -18,10 +18,19 @@ import (
 type Importer struct {
 	store  *store.Store
 	source Source
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(st *store.Store, source Source) *Importer {
-	return &Importer{store: st, source: source}
+	return &Importer{store: st, source: source, location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (imp *Importer) WithLocation(loc *time.Location) *Importer {
+	imp.location = loc
+	return imp
 }
 
 type ImportOptions struct {
@@ -241,6 +250,7 @@ func (r *importRun) checkpoint() *store.Checkpoint {
 func (imp *Importer) scan(ctx context.Context, run *importRun, pos *position, advance bool) error {
 	since := pos.since().Format(time.RFC3339Nano)
 	cursor := ""
+	pages := newPageCursors(maxPages)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -288,6 +298,9 @@ func (imp *Importer) scan(ctx context.Context, run *importRun, pos *position, ad
 			return nil
 		}
 		cursor = page.NextCursor
+		if err := pages.next(cursor); err != nil {
+			return err
+		}
 	}
 }
 
@@ -313,7 +326,7 @@ func (imp *Importer) importRecording(ctx context.Context, run *importRun, record
 			calendar = &archived
 		}
 	}
-	snapshot, eligible, err := archiveSnapshot(run.sourceID, run.opts.AccountEmail, recording, calendar)
+	snapshot, eligible, err := archiveSnapshot(run.sourceID, run.opts.AccountEmail, recording, calendar, imp.location)
 	if err != nil {
 		return skip(err)
 	}

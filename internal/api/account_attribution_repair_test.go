@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -165,18 +166,19 @@ func TestAccountAttributionRepairWaitsForGateAndPreventsIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		wrapped := &gatedRepairStore{stubIdentityRebuildStore: st, started: make(chan int64, 1), release: make(chan struct{}), contextErr: make(chan error, 1), finished: make(chan error, 1)}
 		gate := NewSerialOperationGate()
-		tracker := NewIdleTracker(time.Minute, nil)
+		fired := make(chan struct{}, 1)
+		tracker := idletrack.New(time.Minute, func() { fired <- struct{}{} })
 		srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: wrapped, Logger: testLogger(), OperationGate: gate})
 		srv.idleTracker = tracker
 		releaseGate, ok := gate.BeginWorkContext(t.Context())
 		require.True(t, ok)
 		require.Equal(t, http.StatusAccepted, postAccountRepair(t, srv, id))
-		_, idle := tracker.nextWait(time.Now().Add(time.Hour))
-		assert.False(t, idle, "queued repair must prevent idle shutdown")
+		go tracker.Run(t.Context())
 		// The ten-minute bound starts once the repair holds the gate.
 		time.Sleep(11 * time.Minute)
 		synctest.Wait()
 		assert.Empty(t, wrapped.started, "repair began while the operation gate was held")
+		assert.Empty(t, fired, "queued repair must prevent idle shutdown")
 		releaseGate()
 		synctest.Wait()
 		select {
@@ -191,8 +193,9 @@ func TestAccountAttributionRepairWaitsForGateAndPreventsIdle(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		require.NoError(t, srv.Shutdown(ctx))
-		_, idle = tracker.nextWait(time.Now().Add(time.Hour))
-		assert.True(t, idle)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		assert.NotEmpty(t, fired, "finished repair must let the daemon idle out")
 	})
 }
 

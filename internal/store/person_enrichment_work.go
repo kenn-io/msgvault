@@ -113,6 +113,7 @@ type personEnrichmentAttemptCompletion struct {
 }
 
 type personEnrichmentBudgetPolicy struct {
+	RefreshInterval                 int64 `json:"refresh_interval"`
 	MaxRequestsPerRun               int64 `json:"max_requests_per_run"`
 	MaxRequestsPerDay               int64 `json:"max_requests_per_day"`
 	MaxCostUSDMicrosPerPersonPerDay int64 `json:"max_cost_usd_micros_per_person_per_day"`
@@ -348,9 +349,9 @@ func (s *Store) claimWorkOnce(
 	leaseUntil := options.Now.Add(options.LeaseDuration)
 	var lease *personenrichment.WorkLease
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		var runState string
-		if err := tx.QueryRowContext(ctx, `SELECT state FROM person_enrichment_runs WHERE id = ?`+
-			s.dialect.SelectForUpdate(), options.RunID).Scan(&runState); err != nil {
+		var runState, runKind string
+		if err := tx.QueryRowContext(ctx, `SELECT state, kind FROM person_enrichment_runs WHERE id = ?`+
+			s.dialect.SelectForUpdate(), options.RunID).Scan(&runState, &runKind); err != nil {
 			return fmt.Errorf("lock person enrichment run for claim: %w", err)
 		}
 		if s.personEnrichmentRunBarrier != nil {
@@ -368,9 +369,9 @@ func (s *Store) claimWorkOnce(
 			FROM person_enrichment_work w
 			JOIN person_enrichment_profiles p ON p.fingerprint = w.profile_fingerprint
 			WHERE p.provider_name = ? AND w.profile_fingerprint = ?
-			  AND (w.run_id = ? OR w.run_id IS NULL)
-			  AND w.due_at <= ?
-			  AND (w.lease_owner IS NULL OR w.lease_until <= ?)
+			  AND (w.run_id = ? OR (? AND w.run_id IS NULL))
+			  AND (NOT ? OR EXISTS (SELECT 1 FROM person_enrichment_attempts a WHERE a.id = w.active_attempt_id AND a.provider_job_id IS NOT NULL))
+			  AND w.due_at <= ? AND (w.lease_owner IS NULL OR w.lease_until <= ?)
 			ORDER BY CASE WHEN w.run_id = ? THEN 0 ELSE 1 END, w.due_at, w.person_id
 			LIMIT 1` + lock + `
 		)
@@ -390,7 +391,7 @@ func (s *Store) claimWorkOnce(
 			until                               nullableTimestamp
 		)
 		err := tx.QueryRowContext(ctx, query,
-			options.ProviderName, options.ProfileFingerprint, options.RunID, options.Now, options.Now, options.RunID,
+			options.ProviderName, options.ProfileFingerprint, options.RunID, runKind != "manual", options.Paused, options.Now, options.Now, options.RunID,
 			options.RunID, options.Owner, leaseUntil).Scan(
 			&personID, &fingerprint, &triggerMask, &generation, &runID, &activeID, &fence, &until)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -497,7 +498,7 @@ func (s *Store) RenewLease(
 func (s *Store) ReleaseWork(
 	ctx context.Context, token personenrichment.LeaseToken, release personenrichment.WorkRelease,
 ) error {
-	if release.Outcome != "policy" && release.Outcome != "suppressed" &&
+	if release.Outcome != "missing_identity" && release.Outcome != "policy" && release.Outcome != "suppressed" &&
 		release.Outcome != "retry" && release.Outcome != "complete" {
 		return fmt.Errorf("invalid person enrichment work release outcome %q", release.Outcome)
 	}
@@ -537,17 +538,16 @@ func (s *Store) ReleaseWork(
 			if token.AttemptID != 0 {
 				return errors.New("active person enrichment attempts complete only through the claim sink")
 			}
-		case "policy", "suppressed":
+		case "policy", "suppressed", "missing_identity":
 			hasHashes := validLowerSHA256(release.PayloadHash) && validLowerSHA256(release.RequestHash)
 			hasNoHashes := release.PayloadHash == "" && release.RequestHash == ""
 			if token.AttemptID != 0 || release.PersonRevision < 0 || (!hasHashes && !hasNoHashes) {
 				return errors.New("terminal work release requires revision and request hashes before an attempt")
 			}
 			state := "terminal"
-			failureClass := string(personenrichment.FailurePolicy)
+			failureClass := release.Outcome
 			if release.Outcome == "suppressed" {
 				state = "suppressed"
-				failureClass = string(personenrichment.FailureSuppressed)
 			}
 			var triggerMask int64
 			var triggerGeneration string
@@ -1316,7 +1316,7 @@ func (s *Store) MarkTerminal(
 		state = "suppressed"
 	case personenrichment.FailurePolicy, personenrichment.FailureProfileUnavailable, personenrichment.FailureRateLimited,
 		personenrichment.FailureTransient, personenrichment.FailureInvalidOutput,
-		personenrichment.FailureTerminal, personenrichment.FailureUncertainStart:
+		personenrichment.FailureTerminal, personenrichment.FailureUncertainStart, personenrichment.FailureCredentialRejected, personenrichment.FailurePaymentRequired:
 		// The default terminal state is correct for every other safe failure.
 	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
@@ -1946,7 +1946,7 @@ func validPersonEnrichmentFailureClass(class personenrichment.FailureClass) bool
 	case personenrichment.FailurePolicy, personenrichment.FailureProfileUnavailable, personenrichment.FailureSuppressed,
 		personenrichment.FailureRateLimited, personenrichment.FailureTransient,
 		personenrichment.FailureInvalidOutput, personenrichment.FailureIdentityRejected,
-		personenrichment.FailureTerminal, personenrichment.FailureUncertainStart:
+		personenrichment.FailureTerminal, personenrichment.FailureUncertainStart, personenrichment.FailureCredentialRejected, personenrichment.FailurePaymentRequired:
 		return true
 	default:
 		return false
@@ -2024,6 +2024,9 @@ func lockPersonEnrichmentCountersTx(
 	return run, person, daily, nil
 }
 
+// maxProviderChargeMicros is a million dollars for one request.
+const maxProviderChargeMicros = 1_000_000 * 1_000_000
+
 func reconcilePersonEnrichmentCostTx(
 	ctx context.Context, tx *loggedTx, dialect Dialect, attemptID int64,
 	actual personenrichment.Cost, missing bool, now time.Time,
@@ -2042,6 +2045,9 @@ func reconcilePersonEnrichmentCostTx(
 	if !created.Valid {
 		return false, errors.New("person enrichment attempt has invalid creation day")
 	}
+	// The charge comes from the provider. The counters below add up many of
+	// them, and one that overflows can no longer be read.
+	actual.AmountMicros = min(actual.AmountMicros, maxProviderChargeMicros)
 	charged := int64(0)
 	actualValue := any(nil)
 	violation := false
@@ -2070,7 +2076,7 @@ func reconcilePersonEnrichmentCostTx(
 				}
 			}
 		}
-	} else if !missing && actual.Currency == "USD" && !actual.Estimated {
+	} else if !missing && actual.Currency == "USD" {
 		charged = actual.AmountMicros
 		actualValue = actual.AmountMicros
 	}
@@ -2119,6 +2125,10 @@ func (s *Store) LoadRequestInput(
 	}
 	input := personenrichment.RequestInput{
 		PersonID: person.ID, PersonRevision: person.Revision, Catalog: catalog, Trigger: lease.Trigger,
+	}
+	input.PersonUIDs, err = s.personUIDs(ctx, person)
+	if err != nil {
+		return input, err
 	}
 	if person.DisplayName != nil {
 		if value := strings.TrimSpace(*person.DisplayName); value != "" {
@@ -2229,6 +2239,27 @@ func (s *Store) LoadRequestInput(
 	return input, nil
 }
 
+// personUIDs returns the permanent ID of a person and every ID they had before.
+// A merge retires an ID, and a split gives the person a new one, so an opt-out
+// recorded under an earlier ID still applies.
+func (s *Store) personUIDs(ctx context.Context, person *Person) ([]string, error) {
+	uids := []string{person.VCardUID}
+	rows, err := s.db.QueryContext(ctx, `SELECT retired_uid FROM person_uid_aliases
+		WHERE surviving_person_id = ? ORDER BY retired_uid`, person.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load retired person IDs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("scan retired person ID: %w", err)
+		}
+		uids = append(uids, uid)
+	}
+	return uids, rows.Err()
+}
+
 func valueEnvelopeActiveFrom(envelope ValueEnvelope) time.Time {
 	if envelope.ActiveFrom != nil {
 		return envelope.ActiveFrom.UTC()
@@ -2266,4 +2297,28 @@ func (s *Store) LoadProviderPersonIDs(
 		return nil, fmt.Errorf("iterate provider person identities: %w", err)
 	}
 	return identities, nil
+}
+
+const enrichmentPauseQuery = `
+	SELECT rejection.failure_class FROM person_enrichment_attempts rejection
+	WHERE rejection.profile_fingerprint = ? AND rejection.completed_at >= ?
+	  AND rejection.failure_class IN ('credential_rejected','payment_required')
+	  AND NOT EXISTS (
+		SELECT 1 FROM person_enrichment_attempts recovery
+		WHERE recovery.profile_fingerprint = rejection.profile_fingerprint
+		  AND recovery.state IN ('succeeded','identity_rejected')
+		  AND COALESCE(
+			CASE WHEN rejection.failure_class = 'credential_rejected' THEN recovery.dispatch_authorized_at END,
+			recovery.provider_started_at, recovery.dispatch_authorized_at, recovery.created_at
+		  ) > rejection.completed_at
+	  )
+	ORDER BY rejection.completed_at DESC, rejection.id DESC LIMIT 1`
+
+func (s *Store) EnrichmentPauseReason(ctx context.Context, fingerprint string, since time.Time) (personenrichment.FailureClass, error) {
+	var class personenrichment.FailureClass
+	err := s.db.QueryRowContext(ctx, enrichmentPauseQuery, fingerprint, since).Scan(&class)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return class, err
 }

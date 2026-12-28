@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -64,6 +65,7 @@ type InstagramImportSummary struct {
 	ThreadsSkipped, MessagesProcessed, MessagesAdded, MessagesSkipped int64
 	RecordsUnsupported, FromMeCount, FilesSkipped                     int64
 	FailedFiles                                                       []FailedFile
+	leftOut                                                           []store.ImportError
 	LimitReached, Incomplete                                          bool
 }
 
@@ -116,9 +118,8 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	start := time.Now()
 	summary = &InstagramImportSummary{}
 	defer func() { summary.Duration = time.Since(start) }()
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
 	}
 	if opts.Limit < 0 {
 		return summary, errors.New("instagram: --limit must be non-negative")
@@ -148,7 +149,7 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	var threads []string
 	// Read both copies of accepted requests, applying inbox metadata last.
 	for _, folder := range []string{"message_requests", "inbox"} {
-		found, skipped, err := discoverInstagramThreads(root, folder)
+		found, skipped, err := discoverInstagramThreads(root, folder, summary)
 		if err != nil {
 			return summary, err
 		}
@@ -175,10 +176,14 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 		if err := st.RecomputeConversationStatsContext(cleanup, source.ID); err != nil {
 			retErr = errors.Join(retErr, err)
 		}
+		for _, file := range summary.FailedFiles {
+			summary.leftOut = append(summary.leftOut, store.ImportError{Name: file.Path, Err: file.Err})
+		}
+		retErr = errors.Join(retErr, st.RecordImportFailuresContext(cleanup, syncID, summary.leftOut))
 		checkpoint := &store.Checkpoint{
 			MessagesProcessed: summary.MessagesProcessed,
 			MessagesAdded:     summary.MessagesAdded,
-			ErrorsCount:       summary.FilesSkipped + summary.RecordsUnsupported + int64(summary.Errors+summary.MediaRejected+summary.MediaMissing),
+			ErrorsCount:       summary.FilesSkipped + summary.RecordsUnsupported + int64(summary.Errors+summary.MediaRejected),
 		}
 		retErr = errors.Join(retErr, st.UpdateSyncCheckpointContext(cleanup, syncID, checkpoint))
 		if retErr != nil {
@@ -217,16 +222,17 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 				summary.LimitReached = true
 				break
 			}
+			summary.leftOut = append(summary.leftOut, store.ImportError{Name: threadName, Err: err})
 			summary.ThreadsSkipped++
 			summary.Errors++
 			summary.Incomplete = true
-			logger.Warn("instagram: thread failed", "thread", threadName, "err", err)
+			opts.Logger.Warn("instagram: thread failed", "thread", threadName, "err", err)
 		}
 	}
 	return summary, nil
 }
 
-func discoverInstagramThreads(root *os.Root, folder string) ([]string, int64, error) {
+func discoverInstagramThreads(root *os.Root, folder string, summary *InstagramImportSummary) ([]string, int64, error) {
 	parent := path.Join(instagramMessagesRel, folder)
 	dir, err := root.Open(filepath.FromSlash(parent))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -248,13 +254,13 @@ func discoverInstagramThreads(root *os.Root, folder string) ([]string, int64, er
 		}
 		relDir := path.Join(parent, entry.Name())
 		sub, err := root.Open(filepath.FromSlash(relDir))
-		if err != nil {
-			skipped++
-			continue
+		var files []os.DirEntry
+		if err == nil {
+			files, err = sub.ReadDir(-1)
+			_ = sub.Close()
 		}
-		files, err := sub.ReadDir(-1)
-		_ = sub.Close()
 		if err != nil {
+			summary.leftOut = append(summary.leftOut, store.ImportError{Name: relDir, Err: err})
 			skipped++
 			continue
 		}
@@ -266,6 +272,7 @@ func discoverInstagramThreads(root *os.Root, folder string) ([]string, int64, er
 			if _, ok := instagramShardNumber(f.Name()); ok {
 				hasJSON = true
 			} else if strings.HasPrefix(f.Name(), "message_") {
+				summary.leftOut = append(summary.leftOut, store.ImportError{Name: path.Join(relDir, f.Name()), Err: errors.New("expected message_<N>.json")})
 				skipped++
 			}
 		}
@@ -306,7 +313,7 @@ func openInstagramRegularFile(root *os.Root, rel string) (*os.File, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fs.ErrInvalid
+		return nil, fileutil.ErrNotRegularFile
 	}
 	return root.Open(osRel)
 }
@@ -407,6 +414,9 @@ func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, sum
 			}
 			msg, rejected := buildInstagramMessage(item)
 			if rejected > 0 {
+				for range rejected {
+					summary.leftOut = append(summary.leftOut, store.ImportError{Name: relPath, Err: errors.New("attachment has no path")})
+				}
 				summary.MediaRejected += rejected
 				summary.Incomplete = true
 			}
@@ -522,6 +532,13 @@ func writeInstagramThread(
 	existed := err == nil
 	ftsTitlePending := instagramFTSTitlePending(existingMeta)
 	titleChanged := existed && thread.title != "" && thread.title != priorTitle
+	if existingConvID != 0 {
+		legacy := instagramAddress(account, "", instagramDeletedName)
+		deleted := instagramAddress(account, thread.key, instagramDeletedName)
+		if err := st.SplitConversationParticipantContext(ctx, sourceID, existingConvID, legacy.Email, deleted); err != nil {
+			return fmt.Errorf("separate deleted Instagram account: %w", err)
+		}
+	}
 	if len(thread.messages) == 0 && len(thread.participants) == 0 && !titleChanged && !ftsTitlePending {
 		return nil
 	}
@@ -546,7 +563,7 @@ func writeInstagramThread(
 	sort.Strings(names)
 	addrs := make([]mime.Address, 0, len(names))
 	for _, name := range names {
-		addrs = append(addrs, instagramAddress(account, name))
+		addrs = append(addrs, instagramAddress(account, thread.key, name))
 	}
 	var partIDs map[string]int64
 	if len(addrs) > 0 {
@@ -744,7 +761,7 @@ func writeInstagramThread(
 			},
 			BodyText: sql.NullString{String: body, Valid: body != ""},
 			RawMIME:  rawPayload, RawFormat: "instagram_json", Recipients: recipients, PreserveLabels: true,
-			FTS: &store.FTSDoc{Subject: effectiveTitle, Body: body, FromAddr: senderEmail, ToAddrs: strings.Join(toAddrs, " ")},
+			FTS: &store.FTSDoc{Subject: effectiveTitle, Body: body, FromAddr: strings.TrimSpace(senderName + " " + senderEmail), ToAddrs: strings.Join(toAddrs, " ")},
 		})
 		if err != nil {
 			return fmt.Errorf("persist message: %w", err)
@@ -755,10 +772,10 @@ func writeInstagramThread(
 			existingIDs[srcMsgID] = true
 			summary.MessagesAdded++
 		}
-		if err := writeInstagramAttachments(ctx, st, root, messageID, m.Attachments, opts.AttachmentsDir, summary); err != nil {
+		if err := writeInstagramAttachments(ctx, st, root, messageID, m.Attachments, opts, summary); err != nil {
 			return err
 		}
-		if err := writeInstagramReactions(ctx, st, account, messageID, m.SentAt, newReactions, summary); err != nil {
+		if err := writeInstagramReactions(ctx, st, account, thread.key, messageID, m.SentAt, newReactions, summary); err != nil {
 			return err
 		}
 	}
@@ -840,7 +857,7 @@ func withInstagramFTSTitlePending(meta sql.NullString, pending bool) (sql.NullSt
 	return sql.NullString{String: string(raw), Valid: true}, nil
 }
 
-func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Root, messageID int64, atts []Attachment, attachmentsDir string, summary *InstagramImportSummary) error {
+func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Root, messageID int64, atts []Attachment, opts InstagramImportOptions, summary *InstagramImportSummary) error {
 	if len(atts) == 0 {
 		return nil
 	}
@@ -867,18 +884,26 @@ func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Ro
 			summary.MediaMissing++
 			summary.Incomplete = true
 		} else if openErr != nil {
+			summary.leftOut = append(summary.leftOut, store.ImportError{Name: att.URI, Err: openErr})
 			summary.MediaRejected++
 			summary.Incomplete = true
-		} else if attachmentsDir != "" {
+		} else if opts.AttachmentsDir != "" {
 			var storeErr error
-			write.StoragePath, write.ContentHash, write.Size, storeErr = export.StoreAttachmentStream(ctx, attachmentsDir, f, 0)
+			write.StoragePath, write.ContentHash, write.Size, storeErr = export.StoreAttachmentStream(ctx, opts.AttachmentsDir, f, 0)
 			if closeErr := f.Close(); storeErr == nil && closeErr != nil {
 				storeErr = closeErr
 			}
 			if storeErr != nil {
-				return fmt.Errorf("store Instagram media: %w", storeErr)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				opts.Logger.Warn("instagram: store media failed", "uri", att.URI, "err", storeErr)
+				summary.leftOut = append(summary.leftOut, store.ImportError{Name: att.URI, Err: storeErr})
+				summary.MediaRejected++
+				summary.Incomplete = true
+			} else {
+				summary.AttachmentsStored++
 			}
-			summary.AttachmentsStored++
 		} else {
 			_ = f.Close()
 		}
@@ -985,12 +1010,12 @@ func mergeInstagramReactions(archived, incoming []Reaction) ([]Reaction, []React
 	return merged, added
 }
 
-func writeInstagramReactions(ctx context.Context, st *store.Store, account string, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
+func writeInstagramReactions(ctx context.Context, st *store.Store, account, threadKey string, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
 	for _, r := range raw {
 		if r.Actor == "" {
 			continue
 		}
-		addr := instagramAddress(account, r.Actor)
+		addr := instagramAddress(account, threadKey, r.Actor)
 		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{addr})
 		if err != nil {
 			return err
@@ -1009,6 +1034,14 @@ func instagramHash(value string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
 }
 
-func instagramAddress(account, name string) mime.Address {
-	return mime.Address{Name: name, Email: instagramHash(account+"\x00"+name) + "@instagram.messages", Domain: "instagram.messages"}
+const instagramDeletedName = "Instagram User"
+
+func instagramAddress(account, threadKey, name string) mime.Address {
+	var local string
+	if name == instagramDeletedName && threadKey != "" {
+		local = "deleted-" + instagramHash(account+"\x00"+threadKey)
+	} else {
+		local = instagramHash(account + "\x00" + name)
+	}
+	return mime.Address{Name: name, Email: local + "@instagram.messages", Domain: "instagram.messages"}
 }

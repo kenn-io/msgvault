@@ -239,7 +239,7 @@ func enqueueChatMembers(q querier, conversationID int64) error {
 func enqueueChatMembersForMessage(q querier, messageID int64) error {
 	if _, err := q.Exec(`INSERT INTO chat_members_dirty (conversation_id)
 		SELECT c.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
-		WHERE m.id = ? AND c.conversation_type IN `+chatConversationTypesSQL+`
+		WHERE m.id = `+bigintParam+` AND c.conversation_type IN `+chatConversationTypesSQL+`
 		ON CONFLICT (conversation_id) DO UPDATE SET conversation_id = excluded.conversation_id`, messageID); err != nil {
 		return fmt.Errorf("enqueue chat members for message %d: %w", messageID, err)
 	}
@@ -269,13 +269,23 @@ func (s *Store) rebuildChatMembersContext(ctx context.Context) error {
 	})
 }
 
+// ChatMembersPendingContext reports whether any chat membership updates are
+// queued for refresh. It runs one indexed read and takes no write lock.
+func (s *Store) ChatMembersPendingContext(ctx context.Context) (bool, error) {
+	var dirty bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_members_dirty)`).Scan(&dirty); err != nil {
+		return false, fmt.Errorf("check chat members projection: %w", err)
+	}
+	return dirty, nil
+}
+
 // RefreshChatMembersContext applies queued chat changes before discovery
 // reads the projection. A clean projection costs one indexed read and takes
 // no write lock.
 func (s *Store) RefreshChatMembersContext(ctx context.Context) error {
-	var dirty bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_members_dirty)`).Scan(&dirty); err != nil {
-		return fmt.Errorf("check chat members projection: %w", err)
+	dirty, err := s.ChatMembersPendingContext(ctx)
+	if err != nil {
+		return err
 	}
 	if !dirty {
 		return nil

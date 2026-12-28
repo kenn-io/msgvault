@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/emlx"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // EmlxImportOptions configures an Apple Mail .emlx directory import.
@@ -83,6 +87,10 @@ type EmlxImportSummary struct {
 	// earlier run are not counted again.
 	AttachmentsRestored int64
 
+	// AttachmentsUnresolved counts empty placeholders as each file is read and merged.
+	// Another copy of the message may fill them later in the run.
+	AttachmentsUnresolved int64
+
 	Errors     int64
 	HardErrors bool
 }
@@ -103,7 +111,9 @@ const defaultMaxEmlxBytes int64 = 128 << 20 // 128 MiB
 func ImportEmlxDir(
 	ctx context.Context, st *store.Store, rootDir string, opts EmlxImportOptions,
 ) (*EmlxImportSummary, error) {
-	return importEmlxDir(ctx, st, rootDir, opts, defaultEmlxImportIO(opts))
+	io := defaultEmlxImportIO(opts)
+	io.batch = opts.IngestFunc == nil && opts.RemoteImages == nil
+	return importEmlxDir(ctx, st, rootDir, opts, io)
 }
 
 // emlxRun carries one invocation's progress across mailboxes.
@@ -213,7 +223,7 @@ func importEmlxDir(
 		if len(mailboxes) == 0 {
 			return nil, fmt.Errorf("discover mailboxes: %w", err)
 		}
-		reportDiscoveryErrors(run, err)
+		reportDiscoveryErrors(ctx, run, err)
 	}
 	summary.MailboxesTotal = len(mailboxes)
 	run.occurrences = &emlxOccurrenceImporter{
@@ -229,9 +239,8 @@ func importEmlxDir(
 	return run.finish(ctx, src.ID)
 }
 
-// resumeCounters carries the totals of an interrupted run on the same root.
-// Every run revisits every file, so receipts, not a position, decide what is
-// complete and the processed count restarts. Errors count failed attempts.
+// resumeCounters carries forward saved changes on the same root. Each run
+// rechecks every file, so processed files and errors start at zero.
 func (r *emlxRun) resumeCounters(ctx context.Context, st *store.Store, sourceID int64) error {
 	active, err := st.GetLatestCheckpointedSyncByType(ctx, sourceID, "import-emlx")
 	if errors.Is(err, store.ErrSyncRunNotFound) || active == nil {
@@ -249,19 +258,40 @@ func (r *emlxRun) resumeCounters(ctx context.Context, st *store.Store, sourceID 
 	}
 	r.cp.MessagesAdded = active.MessagesAdded
 	r.cp.MessagesUpdated = active.MessagesUpdated
-	r.cp.ErrorsCount = active.ErrorsCount
 	r.summary.WasResumed = true
 	return nil
 }
 
-func reportDiscoveryErrors(run *emlxRun, err error) {
-	discoveryErr, ok := errors.AsType[*emlx.DiscoveryError](err)
-	if !ok {
-		run.reportSoft("partial mailbox discovery", err)
-		return
+func (r *emlxRun) nameFailure(ctx context.Context, id, message string) {
+	// Keep the detail for a counted error even if the import was interrupted.
+	err := r.st.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{
+		SyncRunID: r.syncID, Phase: "emlx", Status: store.SyncRunItemStatusError,
+		SourceMessageID: textutil.SanitizeUTF8(id), ErrorKind: "emlx_file", ErrorMessage: textutil.SanitizeUTF8(message),
+	})
+	if err != nil {
+		r.log.Warn("failed to record EMLX error", "error", err)
 	}
-	for _, e := range discoveryErr.Errors {
+}
+
+func (r *emlxRun) nameFileFailure(ctx context.Context, file string, err error) {
+	path, relErr := filepath.Rel(r.absRoot, file)
+	if relErr != nil {
+		path = file
+	}
+	r.nameFailure(ctx, file, path+": "+strings.TrimPrefix(err.Error(), "emlx: "))
+}
+
+func reportDiscoveryErrors(ctx context.Context, run *emlxRun, err error) {
+	if errors.Is(err, os.ErrPermission) {
+		run.log.Warn(fileutil.FullDiskAccessHint)
+	}
+	failures := []error{err}
+	if discoveryErr, ok := errors.AsType[*emlx.DiscoveryError](err); ok {
+		failures = discoveryErr.Errors
+	}
+	for _, e := range failures {
 		run.reportSoft("partial mailbox discovery", e)
+		run.nameFailure(ctx, e.Error(), e.Error())
 	}
 }
 
@@ -282,24 +312,44 @@ func (r *emlxRun) importMailbox(ctx context.Context, sourceID int64, mboxIdx int
 			}
 			continue
 		}
-		for i, file := range files {
+		retryUntil := 0
+		for i := 0; i < len(files); {
 			if ctx.Err() != nil {
 				break
 			}
-			r.importFile(ctx, chunk, i, mboxIdx, mb.Path, file)
+			if r.occurrences.io.batch && i >= retryUntil {
+				saved, err := r.occurrences.saveNew(ctx, chunk, i)
+				if err != nil && ctx.Err() == nil {
+					r.log.Warn("failed to save EMLX batch; retrying individually", "error", err)
+					// Retry each member of the rolled-back transaction just once.
+					retryUntil = i + len(saved)
+				} else if err == nil && len(saved) > 0 {
+					for _, out := range saved {
+						r.recordFile(ctx, mboxIdx, mb.Path, files[i], out, nil)
+						i++
+					}
+					continue
+				}
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			outcome, err := r.occurrences.process(ctx, chunk, i)
+			if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				break
+			}
+			r.recordFile(ctx, mboxIdx, mb.Path, files[i], outcome, err)
+			i++
 		}
 	}
 	r.summary.MailboxesImported++
 }
 
-func (r *emlxRun) importFile(ctx context.Context, chunk *emlxChunk, i, mboxIdx int, mboxPath, file string) {
-	outcome, err := r.occurrences.process(ctx, chunk, i)
-	if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-		return
-	}
+func (r *emlxRun) recordFile(ctx context.Context, mboxIdx int, mboxPath, file string, outcome emlxOutcome, err error) {
 	r.cp.MessagesProcessed++
 	r.summary.MessagesProcessed++
 	if err != nil {
+		r.nameFileFailure(ctx, file, err)
 		err = fmt.Errorf("occurrence %q: %w", file, err)
 		if isEmlxRetryable(err) {
 			r.reportSoft("EMLX file remains pending", err)
@@ -310,6 +360,7 @@ func (r *emlxRun) importFile(ctx context.Context, chunk *emlxChunk, i, mboxIdx i
 	}
 	r.summary.PartialFiles += outcome.partial
 	r.summary.AttachmentsRestored += outcome.restored
+	r.summary.AttachmentsUnresolved += outcome.unresolved
 	switch outcome.kind {
 	case emlxOutcomeUnchanged:
 		r.summary.FilesUnchanged++

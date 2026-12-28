@@ -252,8 +252,9 @@ from step 2:
 msgvault deduplicate --undo dedup-2026-05-03-1
 ```
 
-Undo restores the rows hidden by that batch and cancels any pending
-remote-deletion manifest the batch staged. It does not reverse every
+Undo restores the rows hidden by that batch and cancels any
+remote-deletion manifest the batch staged that is pending or has failed
+messages to retry. It does not reverse every
 side effect — for the precise guarantees, see the spec.
 
 **4. Hard-delete locally (rung 03 — opt-in, irreversible).** Only run

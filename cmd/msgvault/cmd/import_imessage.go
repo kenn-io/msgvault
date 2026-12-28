@@ -16,7 +16,9 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
@@ -72,8 +74,12 @@ Examples:
 	RunE:    runImportImessage,
 }
 
-// validateImessageFlags rejects a bad --max-media-mb before the store opens.
-func validateImessageFlags(cmd *cobra.Command, _ []string) error {
+// validateImessageFlags rejects blank date filters and a bad --max-media-mb
+// before the store opens.
+func validateImessageFlags(cmd *cobra.Command, args []string) error {
+	if err := refuseBlankFlags("after", "before")(cmd, args); err != nil {
+		return err
+	}
 	if importImessageMaxMediaMB < 0 {
 		return usageErr(cmd, errors.New("--max-media-mb must be non-negative"))
 	}
@@ -100,7 +106,7 @@ func runImportImessage(cmd *cobra.Command, args []string) error {
 		return errors.New("configuration is unavailable")
 	}
 	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
+		return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 	}
 
 	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
@@ -227,12 +233,12 @@ func finishImessageImport(ctx context.Context, s *store.Store, state *invocation
 		// A date clear also leaves the message ID unchanged, so it must re-export
 		// messages.parquet as well as the affected conversation datasets, while
 		// still keeping committed email message_records.
-		if _, err := buildCacheFullKeepingMailRecords(
+		if _, err := cachebuild.BuildFullKeepingMailRecords(
 			ctx,
 			dbPath,
 			cfg.AnalyticsDir(),
 			"iMessage post-import updates",
-			analyticsBuilderOverrides(cfg.Analytics),
+			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
 		); err != nil {
 			return fmt.Errorf("refresh analytics cache: %w", err)
 		}
@@ -518,7 +524,7 @@ func printImessageSummary(
 
 // unavailableAttachmentHint names the usual causes of unreadable attachment files.
 func unavailableAttachmentHint() string {
-	return "file missing or unreadable; check Full Disk Access" + messagesRootHint()
+	return "file missing or unreadable" + messagesRootHint() + "; if unreadable " + fileutil.FullDiskAccessHint
 }
 
 // messagesRootHint points at --messages-root when a custom database is read without one.

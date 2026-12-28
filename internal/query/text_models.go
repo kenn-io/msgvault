@@ -80,6 +80,39 @@ type TextFilter struct {
 	SortDirection  SortDirection
 }
 
+// TextDrill holds the filters set by opening grouped rows. Grouped rows and
+// stats take it so their counts match the conversation list.
+type TextDrill struct {
+	ContactPhone string
+	ContactName  string
+	SourceType   string
+	Label        string
+	TimePeriod   string
+}
+
+// Drill returns the filter's grouped-row filters.
+func (f TextFilter) Drill() TextDrill {
+	return TextDrill{
+		ContactPhone: f.ContactPhone,
+		ContactName:  f.ContactName,
+		SourceType:   f.SourceType,
+		Label:        f.Label,
+		TimePeriod:   f.TimeRange.Period,
+	}
+}
+
+// Filter returns the drill as a TextFilter. The engines infer the time
+// granularity from the period.
+func (d TextDrill) Filter() TextFilter {
+	return TextFilter{
+		ContactPhone: d.ContactPhone,
+		ContactName:  d.ContactName,
+		SourceType:   d.SourceType,
+		Label:        d.Label,
+		TimeRange:    TimeRange{Period: d.TimePeriod},
+	}
+}
+
 // TextAggregateOptions configures a text aggregate query.
 type TextAggregateOptions struct {
 	SourceID        *int64
@@ -93,6 +126,7 @@ type TextAggregateOptions struct {
 	// granularity, since TimeYear is the enum zero value.
 	TimeGranularitySet bool
 	SearchQuery        string
+	Drill              TextDrill
 }
 
 // HasTimeGranularity reports whether a text aggregate request explicitly
@@ -114,12 +148,13 @@ func (opts TextAggregateOptions) EffectiveTimeGranularity() TimeGranularity {
 type TextStatsOptions struct {
 	SourceID    *int64
 	SearchQuery string
+	Drill       TextDrill
 }
 
 const (
-	messageTypeSMS               = "sms"
+	MessageTypeSMS               = "sms"
 	messageTypeRCS               = "rcs"
-	messageTypeIMessage          = "imessage"
+	MessageTypeIMessage          = "imessage"
 	messageTypeWhatsApp          = "whatsapp"
 	messageTypeMeetingTranscript = "meeting_transcript"
 )
@@ -157,15 +192,15 @@ func IsTextMessageType(mt string) bool {
 // caller-chosen types beyond this list. The search --message-type flag names
 // these as examples when it rejects a malformed type.
 var KnownMessageTypes = []string{
-	messageTypeEmail,
+	MessageTypeEmail,
 	"google_chat",
-	messageTypeCalendar,
+	MessageTypeCalendar,
 	messageTypeMeetingTranscript,
-	messageTypeSMS,
+	MessageTypeSMS,
 	"mms",
 	messageTypeRCS,
 	messageTypeWhatsApp,
-	messageTypeIMessage,
+	MessageTypeIMessage,
 	"teams",
 	"discord",
 	"fbmessenger",

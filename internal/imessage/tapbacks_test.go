@@ -229,7 +229,8 @@ func TestImportTapbacksExplicitOwnerChanges(t *testing.T) {
 	for _, owner := range []string{"a@example.test", "b@example.test", "", "b@example.test"} {
 		f.importChat(t, f.client(t, WithOwnerHandle(owner)))
 		if owner == "" {
-			owner = "me@imessage.local"
+			// Without --me the confirmed first handle stays the owner.
+			owner = "a@example.test"
 		}
 		f.assertTapbacks(t, peer, tapbackResult{owner, "love"})
 	}

@@ -184,11 +184,7 @@ func TestEmailPushSourceGuardRejectsRetirementAndReplacement(t *testing.T) {
 			case "same-id-replacement":
 				_, _, err = st.RemoveSourceSerialized(t.Context(), src.ID)
 				requirements.NoError(err)
-				replacement, e := st.GetOrCreateSource(sourceTypeIMAP, src.Identifier)
-				requirements.NoError(e)
-				if !st.IsPostgreSQL() {
-					assertions.Equal(src.ID, replacement.ID)
-				}
+				testutil.InsertSourceWithID(t, st, src.ID, src.SourceType, src.Identifier)
 			case "identifier", "replacement":
 				requirements.NoError(st.UpdateSourceIdentifier(t.Context(), src.ID, "imap://renamed@example.test"))
 				if change == "replacement" {

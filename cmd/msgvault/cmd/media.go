@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
@@ -24,7 +23,7 @@ func newMediaCmd(open func(context.Context) (*daemonclient.Client, func(), error
 	search := &cobra.Command{Use: "search <query>", Short: "Find transcript and document text in visible messages", Args: cobra.MinimumNArgs(1), RunE: func(command *cobra.Command, args []string) (result error) {
 		request.Query = strings.Join(args, " ")
 		if request.Limit < 1 || (command.Flags().Changed("person") && request.PersonID <= 0) {
-			return errors.New("limit and explicit --person must be positive")
+			return usageErr(command, errors.New("limit and explicit --person must be positive"))
 		}
 		request.Directions = make([]personscope.Direction, len(directions))
 		for i, direction := range directions {
@@ -48,7 +47,7 @@ func newMediaCmd(open func(context.Context) (*daemonclient.Client, func(), error
 		if jsonOutput {
 			return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), response, json.Deterministic(true))
 		}
-		writer := tabwriter.NewWriter(command.OutOrStdout(), 0, 4, 2, ' ', 0)
+		writer := newTableWriter(command.OutOrStdout())
 		_, _ = fmt.Fprintln(writer, "MESSAGE\tCONVERSATION\tATTACHMENT\tORIGIN\tTIMING MS\tEXCERPT")
 		for _, result := range response.Results {
 			timing := ""

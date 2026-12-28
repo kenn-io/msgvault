@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"path/filepath"
 	"testing"
 
@@ -19,10 +18,9 @@ import (
 // the no-op path is what turns that into the write conflict the caller's
 // expected revision promised.
 //
-// The interleaving is forced through the write body's transaction seam rather
-// than raced: the wrapping transaction pins its read snapshot, a second handle
-// then replaces the resource, and only after that does the production write
-// body run inside the pinned transaction.
+// The interleaving is forced rather than raced: the transaction reads the
+// resource and so pins its snapshot, a second handle then replaces the
+// resource, and only after that does the update run in the pinned transaction.
 func TestVCardResourceNoOpWriteRejectsReplacementCommittedAfterRead(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -54,44 +52,37 @@ func TestVCardResourceNoOpWriteRejectsReplacementCommittedAfterRead(t *testing.T
 	)
 	require.NoError(err)
 	replacement.SourceRef, replacement.SourceResourceUID = "book", "noop-cas"
-	replaced := false
-	pinnedThenReplaced := func(ctx context.Context, fn func(tx *loggedTx) error) error {
-		return first.withTxContext(ctx, func(tx *loggedTx) error {
-			var count int
-			if err := tx.QueryRowContext(ctx,
-				`SELECT COUNT(*) FROM vcard_resource_envelopes`,
-			).Scan(&count); err != nil {
-				return err
-			}
-			if !replaced {
-				replaced = true
-				expected := created.Revision
-				if _, err := second.PutVCardResourceEnvelopeContext(ctx,
-					VCardResourceEnvelopeInput{
-						PersonID: person.ID, ExpectedRevision: &expected,
-						ProjectionFingerprint: "replaced", Envelope: replacement,
-					}); err != nil {
-					return err
-				}
-			}
-			return fn(tx)
-		})
-	}
-
-	// Identical to what the pinned snapshot still shows, so the write body
-	// takes the no-op path; the same composition putVCardResourceEnvelopeContext
-	// uses, with only the transaction runner swapped.
+	// Identical to what the pinned snapshot still shows, so the update takes
+	// the no-op path.
 	input := VCardResourceEnvelopeInput{
 		PersonID: person.ID, ExpectedRevision: &created.Revision,
 		ProjectionFingerprint: "same", Envelope: created.ResourceEnvelope,
 	}
 	envelope, err := prepareVCardEnvelope(input.Envelope)
 	require.NoError(err)
+	replaced := false
 	_, err = retryContendedWrite(ctx, first, "write vCard resource envelope",
-		func() (*VCardResourceEnvelopeRecord, error) {
-			return first.writeVCardResourceEnvelopeOnce(
-				ctx, pinnedThenReplaced, input, envelope, "",
-			)
+		func() (record *VCardResourceEnvelopeRecord, err error) {
+			err = first.withTxContext(ctx, func(tx *loggedTx) error {
+				current, err := first.findVCardResourceEnvelopeTx(ctx, tx, "book", "noop-cas")
+				if err != nil {
+					return err
+				}
+				if !replaced {
+					replaced = true
+					expected := created.Revision
+					if _, err := second.PutVCardResourceEnvelopeContext(ctx,
+						VCardResourceEnvelopeInput{
+							PersonID: person.ID, ExpectedRevision: &expected,
+							ProjectionFingerprint: "replaced", Envelope: replacement,
+						}); err != nil {
+						return err
+					}
+				}
+				record, err = first.updateVCardResourceEnvelopeTx(ctx, tx, input, envelope, current)
+				return err
+			})
+			return record, err
 		})
 	require.ErrorIs(err, ErrVCardResourceWriteConflict,
 		"a no-op write must not report success at a revision another writer replaced")

@@ -150,6 +150,7 @@ func TestMCPDelegatedDraftToolsUseAgentGrant(t *testing.T) {
 		}
 		assert.NotContains(names, "draft_send_as")
 		assert.NotContains(names, "calendar_create")
+		session = mcpDraftTestSession(mcpDraftAgentContext(t, server, fixture.source.ID, []string{"draft.create", "message.read"}), t)
 		result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: mcpserver.ToolDraftReply, Arguments: map[string]any{"message_id": fixture.parentID, "from": testutil.IMAPTestUsername, "body": "reply body"}})
 		require.NoError(err)
 		assert.False(result.IsError)

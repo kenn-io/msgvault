@@ -181,14 +181,29 @@ function tokenize(value: string): string[] {
 }
 
 /**
+ * Replaces each comment with a space. A regular expression reads to the end
+ * again for every comment that never closes.
+ */
+function stripComments(style: string): string {
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const open = style.indexOf('/*', from);
+    const close = open === -1 ? -1 : style.indexOf('*/', open + 2);
+    if (close === -1) return out + style.slice(from);
+    out += `${style.slice(from, open)} `;
+    from = close + 2;
+  }
+}
+
+/**
  * Filters a sender-controlled `style` attribute down to allowlisted,
  * provably-inert declarations and re-serializes them. Returns an empty string
  * when nothing survives.
  */
 export function sanitizeInlineStyle(style: string): string {
   const kept: string[] = [];
-  const withoutComments = style.replace(/\/\*[\s\S]*?\*\//g, ' ');
-  for (const declaration of withoutComments.split(';')) {
+  for (const declaration of stripComments(style).split(';')) {
     const colon = declaration.indexOf(':');
     if (colon === -1) continue;
     const property = declaration.slice(0, colon).trim().toLowerCase();

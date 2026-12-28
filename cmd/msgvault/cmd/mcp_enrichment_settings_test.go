@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -31,7 +33,7 @@ endpoint = "https://provider.example/search"
 api_key_env = "TEST_ENRICHMENT_API_KEY"
 mode = "people"
 allowed_identifiers = ["name"]
-target_keys = ["attribute:bio"]
+target_keys = ["` + store.AttributeUniversalIDLocation + `"]
 retention_posture = "zero_retention"
 training_posture = "no_training"
 refresh_interval = "24h"
@@ -98,7 +100,7 @@ func TestEnrichmentPolicyNativeReplacement(t *testing.T) {
 	cfg, err := config.Load(path, directory)
 	require.NoError(err)
 	cfg.Data.DataDir = directory
-	backend := sourceOperationFixture(t, api.NewServer(cfg, nil, nil, slog.New(slog.DiscardHandler)))
+	backend := sourceOperationFixture(t, api.NewServer(cfg, &storeAPIAdapter{store: storetest.New(t).Store}, nil, slog.New(slog.DiscardHandler)))
 	result, handled, err := backend.executeEnrichmentOperation(t.Context(), "get_enrichment_policy", nil)
 	require.NoError(err)
 	require.True(handled)
@@ -133,7 +135,7 @@ func TestEnrichmentPolicyNativeReplacement(t *testing.T) {
 	assert.Equal("TEST_ENRICHMENT_API_KEY", native.APIKeyEnv)
 	assert.Empty(native.PollEndpoint)
 	assert.Equal(1, native.NumResults)
-	assert.Equal([]string{"attribute:bio"}, native.TargetKeys)
+	assert.Equal([]string{store.AttributeUniversalIDLocation}, native.TargetKeys)
 	assert.Equal(int64(7), native.MaxRequestsPerRun)
 	assert.Equal("zero_retention", native.RetentionPosture)
 	assert.Equal("no_training", native.TrainingPosture)

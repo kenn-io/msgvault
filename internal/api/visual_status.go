@@ -123,15 +123,28 @@ func (s *Server) handleVisualRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVisualBuild(w http.ResponseWriter, r *http.Request) {
-	var request visualBuildRequest
+	var request struct {
+		Consent *bool `json:"consent"`
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-	if err := json.UnmarshalRead(r.Body, &request); err != nil || !request.Consent {
-		writeError(w, http.StatusBadRequest, "visual_consent_required", "Explicit hosted-processing consent is required")
+	if err := json.UnmarshalRead(r.Body, &request); err != nil || request.Consent == nil {
+		writeError(w, http.StatusBadRequest, "visual_consent_required", "Set consent to true or false")
 		return
 	}
 	s.vectorMu.RLock()
 	build, statusFn := s.visualBuild, s.visualStatus
 	s.vectorMu.RUnlock()
+	if !*request.Consent && statusFn != nil {
+		status, err := statusFn(r.Context(), false)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "visual_status_failed", err.Error())
+			return
+		}
+		if !status.Local {
+			writeError(w, http.StatusBadRequest, "visual_consent_required", "This build sends attachments, and for Voyage part of the message text, to a hosted provider. To confirm, run msgvault multimodal build --yes or start the build in the web app.")
+			return
+		}
+	}
 	s.runVisualOperation(w, r, build, statusFn, visualOperationBuild, nil, "visual_build_failed")
 }
 
@@ -157,13 +170,10 @@ func (s *Server) handleVisualRetry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runVisualOperation(
-	w http.ResponseWriter,
-	r *http.Request,
+	w http.ResponseWriter, r *http.Request,
 	run func(context.Context, operations.PassScope) error,
 	statusFn func(context.Context, bool) (visual.Status, error),
-	action visualOperationAction,
-	target *visualRetryRequest,
-	errorCode string,
+	action visualOperationAction, target *visualRetryRequest, errorCode string,
 ) {
 	if run == nil || statusFn == nil {
 		writeError(w, http.StatusServiceUnavailable, "visual_search_not_ready", "Visual attachment search is not initialized")
@@ -193,6 +203,10 @@ func (s *Server) runVisualOperation(
 		return
 	}
 	if err := run(r.Context(), scope); err != nil {
+		if errors.Is(err, visual.ErrSearchNotReady) {
+			writeError(w, http.StatusServiceUnavailable, visual.BuildNotReadyCode(err), err.Error())
+			return
+		}
 		writeError(w, http.StatusBadGateway, errorCode, err.Error())
 		return
 	}

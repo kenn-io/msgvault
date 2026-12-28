@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -52,7 +54,7 @@ func newRootCommand() *cobra.Command {
 
 			// Help-only groups and command discovery read no runtime state,
 			// so they need neither config nor the delegated capability gate.
-			if isHelpOnlyGroup(cmd) || isCLIDiscoveryCommand(cmd) || (cmd == importCmd && len(args) == 0) {
+			if isHelpOnlyGroup(cmd) || isCLIDiscoveryCommand(cmd) || cmd == importCmd {
 				cmd.SilenceUsage = true
 				return nil
 			}
@@ -350,6 +352,7 @@ func sanitizeArgs(args []string) []string {
 	redactNext := false
 	sensitive := map[string]bool{
 		"--password":       true,
+		"--key-file":       true,
 		"--token":          true,
 		"--client-secret":  true,
 		"--access-token":   true,
@@ -385,7 +388,8 @@ func sanitizeArgs(args []string) []string {
 // Installs a panic recovery and closes the log file handler on
 // return so every run ends cleanly in the log.
 func ExecuteContext(ctx context.Context) error {
-	if isDaemonCLISubprocess() && os.Getenv(daemonCLIImportCancelEnv) == "1" {
+	stopPipe := isDaemonCLISubprocess() && os.Getenv(daemonCLIImportCancelEnv) == "1"
+	if stopPipe {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
@@ -399,7 +403,11 @@ func ExecuteContext(ctx context.Context) error {
 		ctx = withInvocation(ctx, inv)
 	}
 	inv.rawArgs = os.Args[1:]
-	return executeAndRestart(ctx, rootCmd)
+	err := executeAndRestart(ctx, rootCmd)
+	if stopPipe && ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
+		return errors.Join(err, ErrSyncInterrupted)
+	}
+	return err
 }
 
 // A requested restart must finish starting its replacement after shutdown cancels ctx.
@@ -407,7 +415,7 @@ func executeAndRestart(ctx context.Context, root *cobra.Command) error {
 	err := executeRootContext(ctx, root)
 	if restart, ok := errors.AsType[*restartError](err); ok {
 		args := append([]string(nil), os.Args...)
-		env := withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone)
+		env := withStartupCacheBuildIntent(os.Environ(), daemonanalytics.IntentNone)
 		env = append(env, restartPortEnv+"="+strconv.Itoa(restart.port))
 		return reexecServe(context.WithoutCancel(ctx), args, env)
 	}
@@ -487,8 +495,10 @@ func executeRootContext(ctx context.Context, root *cobra.Command) (result error)
 		} else {
 			diagnostic := classifyCLIError(command, err)
 			_, mailInterrupted := errors.AsType[*mailImportInterruptedError](err)
-			if errors.Is(err, context.Canceled) && (mailInterrupted || (ctx.Err() == context.Canceled && !isMailImportCommand([]string{command.Name()}))) {
+			// A canceled request can also carry an independent import failure.
+			if (mailInterrupted || ctx.Err() == context.Canceled) && importer.OnlyErrorsOf(err, context.Canceled) {
 				diagnostic.Kind, diagnostic.Code, diagnostic.ExitCode = "interrupted", "interrupted", ExitCodeInterrupted
+				diagnostic.Message, diagnostic.Hint = "Interrupted", ""
 			}
 			jsonMode := cliJSONRequested(command, inv.rawArgs)
 			// Log the exit outcome before the terminal diagnostic so log
@@ -499,7 +509,9 @@ func executeRootContext(ctx context.Context, root *cobra.Command) (result error)
 				)
 			}
 			exitLogged = true
-			renderCLIError(command.ErrOrStderr(), diagnostic, jsonMode)
+			if !mailInterrupted || jsonMode {
+				renderCLIError(command.ErrOrStderr(), diagnostic, jsonMode)
+			}
 			err = diagnostic
 		}
 	}
@@ -557,6 +569,10 @@ func silenceUsageInRunE(cmd *cobra.Command) {
 					Hint() string
 				}](err); ok {
 					return err
+				}
+				// A group has no use line of its own to show.
+				if isHelpOnlyGroup(command) {
+					return usageErr(command, err)
 				}
 				return withHint(usageErr(command, err), "usage: "+command.UseLine()+"; "+commandHelpHint(command))
 			}

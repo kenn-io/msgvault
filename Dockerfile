@@ -30,9 +30,13 @@ WORKDIR /src
 # Fall back to the module's source repo on any proxy error, not just 404/410.
 ENV GOPROXY=https://proxy.golang.org|direct
 
-# Download dependencies first (layer caching)
+# Reuse bounded Go compiler/module caches across candidate builds. These
+# mounts are build-only and do not become part of the runtime image.
+ARG TARGETARCH
+ARG GO_BUILD_PROCS=2
+ENV GOMAXPROCS=${GO_BUILD_PROCS} GOGC=35 GOMEMLIMIT=6GiB GOFLAGS=-p=1
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=locked go mod download
 
 # Copy source and build
 COPY . .
@@ -48,7 +52,9 @@ ARG BUILD_DATE=unknown
 # Note: Module path must match go.mod (go.kenn.io/msgvault)
 # posthog.projectKey is the public PostHog ingest key for anonymous telemetry;
 # builds without it send no telemetry.
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=locked \
+    --mount=type=cache,id=msgvault-build-${TARGETARCH},target=/root/.cache/go-build,sharing=locked \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false \
         -o /msgvault-codex-bridge ./cmd/msgvault-codex-bridge \
     && bridge_digest=$(sha256sum /msgvault-codex-bridge | cut -d' ' -f1) \
     && CGO_ENABLED=1 go build \

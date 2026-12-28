@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Typeahead, type TypeaheadOption } from '@kenn-io/kit-ui';
+  import { foldText, Typeahead, type TypeaheadOption } from '@kenn-io/kit-ui';
   import type { Snippet } from 'svelte';
   import InlineNotice from './InlineNotice.svelte';
 
@@ -17,8 +17,8 @@
   let query = $state('');
   const id = $props.id();
   const manageID = `${id}-manage`;
-  const needle = $derived(query.trim().toLowerCase());
-  const matches = $derived(onmanage && needle ? options.filter(option => option.label.toLowerCase().includes(needle)) : options);
+  const needle = $derived(foldText(query.trim()));
+  const matches = $derived(onmanage && needle ? options.filter(option => foldText(option.label).includes(needle)) : options);
   const listed = $derived(onmanage ? [...matches, { name: manageID, label: manageLabel }] : options);
 </script>
 

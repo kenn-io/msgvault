@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -49,10 +50,9 @@ func TestAttachVector_RejectsUnusableEmbeddingConfig(t *testing.T) {
 	testCtx := withTestConfig(t, c)
 	_ = testCtx
 
-	ev := &evaluator{ctx: testCtx}
-	cleanup, err := ev.attachVector(testCtx, f.Store)
+	ev, err := openEvalVector(testCtx, f.Store)
 	require.Error(err, "an unsupported api_format must not fall back to the OpenAI-compatible client")
-	assert.Nil(cleanup)
+	assert.Nil(ev)
 	assert.Contains(err.Error(), "api_format")
 	assert.Contains(err.Error(), `"voyage"`)
 
@@ -92,7 +92,7 @@ func TestAttachVector_EmbedsQueriesThroughConfiguredAPIFormat(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
-	s := seedRankingDivergenceArchiveIn(t, dataDir)
+	s := evaltest.RankingArchive(t, dataDir)
 	rec, endpoint := embedTestServer(t, `{"data":[{"index":0,"data":[{"index":0,"embedding":[0.25,0.5,0.75]}]}]}`)
 
 	c := evalVectorConfig(t, vector.APIFormatVoyageContextual, "voyage-context-4")
@@ -102,19 +102,18 @@ func TestAttachVector_EmbedsQueriesThroughConfiguredAPIFormat(t *testing.T) {
 	ctx := withTestConfig(t, c)
 	seedActiveGeneration(t, dataDir, c.DatabaseDSN(), s.DB(), c.Vector)
 
-	ev := &evaluator{ctx: ctx, diag: &runDiagnostics{}}
-	cleanup, err := ev.attachVector(ctx, s)
+	ev, err := openEvalVector(ctx, s)
 	require.NoError(err, "attachVector")
-	defer cleanup()
+	defer ev.Close()
 
-	vec, err := ev.heng.EmbedQuery(ctx, "lease renewal")
+	vec, err := ev.Engine.EmbedQuery(ctx, "lease renewal")
 	require.NoError(err, "EmbedQuery")
 	assert.Equal([]float32{0.25, 0.5, 0.75}, vec)
 
 	path, body := rec.seen()
 	assert.Equal("/v1/contextualizedembeddings", path, "queries must go to the contextual endpoint")
 	assert.Equal("query", body["input_type"], "queries must carry the query role, not the document role")
-	assert.Equal("voyage-contextual", ev.prov.APIFormat, "the run reports the format that produced its scores")
+	assert.Equal("voyage-contextual", ev.Provenance.APIFormat, "the run reports the format that produced its scores")
 }
 
 func TestAttachVectorFiltersColdCandidatesBeforeEvalRanking(t *testing.T) {
@@ -156,11 +155,10 @@ func TestAttachVectorFiltersColdCandidatesBeforeEvalRanking(t *testing.T) {
 	require.NoError(t, backend.Close())
 	require.NoError(t, s.SetConversationPolicyOverride(ctx, source.ID, "cold-room", conversationpolicy.Cold))
 
-	ev := &evaluator{ctx: ctx, diag: &runDiagnostics{}}
-	cleanup, err := ev.attachVector(ctx, s)
+	ev, err := openEvalVector(ctx, s)
 	require.NoError(t, err)
-	defer cleanup()
-	hits, _, err := ev.heng.Search(ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "synthetic query", Limit: 1})
+	defer ev.Close()
+	hits, _, err := ev.Engine.Search(ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "synthetic query", Limit: 1})
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, fullMessage, hits[0].MessageID, "retained cold vectors must not rank ahead of eligible eval results")
@@ -177,8 +175,7 @@ func TestAttachVector_RejectsContextualModelMismatch(t *testing.T) {
 	testCtx := withTestConfig(t, evalVectorConfig(t, vector.APIFormatVoyageContextual, "voyage-large-4"))
 	_ = testCtx
 
-	ev := &evaluator{ctx: testCtx}
-	_, err := ev.attachVector(testCtx, f.Store)
+	_, err := openEvalVector(testCtx, f.Store)
 	require.Error(err)
 	assert.Contains(err.Error(), "voyage-large-4")
 }
@@ -186,7 +183,7 @@ func TestAttachVector_RejectsContextualModelMismatch(t *testing.T) {
 func TestAttachVector_HonorsSQLiteAcceleratorMode(t *testing.T) {
 	req := require.New(t)
 	dataDir := t.TempDir()
-	s := seedRankingDivergenceArchiveIn(t, dataDir)
+	s := evaltest.RankingArchive(t, dataDir)
 	_, endpoint := embedTestServer(t, `{"data":[{"index":0,"embedding":[1,0,0,0]}]}`)
 	c := evalVectorConfig(t, vector.APIFormatOpenAI, "test-model")
 	c.Data.DataDir = dataDir
@@ -228,11 +225,10 @@ func TestAttachVector_HonorsSQLiteAcceleratorMode(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			require := require.New(t)
 			c.Vector.Search.SQLiteAccelerator = tc.mode
-			ev := &evaluator{ctx: ctx, diag: &runDiagnostics{}}
-			cleanup, err := ev.attachVector(ctx, s)
+			ev, err := openEvalVector(ctx, s)
 			require.NoError(err)
-			defer cleanup()
-			hits, meta, err := ev.heng.Search(ctx, hybrid.SearchRequest{
+			defer ev.Close()
+			hits, meta, err := ev.Engine.Search(ctx, hybrid.SearchRequest{
 				Mode: hybrid.ModeVector, FreeText: "lease renewal", Limit: 1,
 			})
 			require.NoError(err)

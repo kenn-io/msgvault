@@ -142,13 +142,22 @@ func (c *Client) SearchVisualAttachmentsFiltered(ctx context.Context, options Vi
 // VisualStatusWithCoverage fetches visual status with the per-format coverage
 // scan, which re-reads every candidate blob; the daemon serializes it.
 func (c *Client) VisualStatusWithCoverage(ctx context.Context) (*visual.Status, error) {
+	return c.visualStatus(ctx, func(_ context.Context, req *http.Request) error {
+		query := req.URL.Query()
+		query.Set("coverage", "1")
+		req.URL.RawQuery = query.Encode()
+		return nil
+	})
+}
+
+// VisualStatus fetches visual progress without the coverage scan.
+func (c *Client) VisualStatus(ctx context.Context) (*visual.Status, error) {
+	return c.visualStatus(ctx)
+}
+
+func (c *Client) visualStatus(ctx context.Context, editors ...apiclient.RequestEditorFn) (*visual.Status, error) {
 	response, err := APIResponse(c, func(client *apiclient.Client) (*generated.GetVisualAttachmentStatusResp, error) {
-		return client.GetVisualAttachmentStatusWithResponse(ctx, func(_ context.Context, req *http.Request) error {
-			query := req.URL.Query()
-			query.Set("coverage", "1")
-			req.URL.RawQuery = query.Encode()
-			return nil
-		})
+		return client.GetVisualAttachmentStatusWithResponse(ctx, editors...)
 	})
 	if err != nil {
 		return nil, err
@@ -174,9 +183,9 @@ func (c *Client) RunVisualBuildPass(ctx context.Context) (*visual.Status, error)
 	return &status, nil
 }
 
-func (c *Client) ConsentVisualBuildPass(ctx context.Context) (*visual.Status, error) {
+func (c *Client) StartVisualBuildPass(ctx context.Context, consent bool) (*visual.Status, error) {
 	response, err := APIResponse(c, func(client *apiclient.Client) (*generated.StartVisualAttachmentBuildResp, error) {
-		return client.StartVisualAttachmentBuildWithResponse(ctx, &generated.StartVisualAttachmentBuildRequestOptions{Body: &generated.StartVisualAttachmentBuildBody{Consent: true}})
+		return client.StartVisualAttachmentBuildWithResponse(ctx, &generated.StartVisualAttachmentBuildRequestOptions{Body: &generated.StartVisualAttachmentBuildBody{Consent: consent}})
 	})
 	if err != nil {
 		return nil, err

@@ -24,7 +24,7 @@ func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 	requirements.NoError(err)
 	ids := []int64{}
 	rooms := []int64{}
-	for _, tier := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold} {
+	for _, tier := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold, conversationpolicy.Stub, conversationpolicy.Skip} {
 		room, err := s.EnsureConversation(t.Context(), source.ID, string(tier), string(tier))
 		requirements.NoError(err)
 		requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, string(tier), tier))
@@ -56,6 +56,10 @@ func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 	scopedRows, err = e.SearchFast(t.Context(), search.Parse("subject:needle include:cold"), coldScope, 10, 0)
 	requirements.NoError(err)
 	assertions.Len(scopedRows, 1)
+	grouped, err := e.SearchFastConversations(t.Context(), search.Parse("subject:needle include:cold"), coldScope, 10, 0)
+	requirements.NoError(err)
+	requirements.Len(grouped.Conversations, 1)
+	assertions.Equal(ids[1], grouped.Conversations[0].ID)
 	coldRows, err := e.ListConversationMessages(t.Context(), rooms[1], query.TextFilter{})
 	requirements.NoError(err)
 	assertions.Len(coldRows, 1)
@@ -97,7 +101,7 @@ func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 		if include {
 			page, err = e.SearchFast(t.Context(), q, query.MessageFilter{}, 1, 1)
 			requirements.NoError(err)
-			assertions.Equal(coldSearchIDs(rows[1:]), coldSearchIDs(page))
+			assertions.Equal(coldSearchIDs(rows[1:2]), coldSearchIDs(page))
 		}
 		enriched, err := e.SearchFastWithStats(t.Context(), q, text, query.MessageFilter{}, query.ViewSenders, 10, 0)
 		requirements.NoError(err)
@@ -108,23 +112,23 @@ func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 		requirements.NoError(err)
 		assertions.Equal(int64(len(want)), count)
 	}
-	d, err := query.NewDuckDBEngine(t.Context(), "", "", s.DB(), query.DuckDBOptions{DisableSQLiteScanner: true, Threads: 2})
+	d, err := query.NewDuckDBEngine(t.Context(), "", "", s.DB(), query.DuckDBOptions{Threads: 2})
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, d.Close()) })
 	coldQuery := search.Parse("subject:needle include:cold")
 	delegated, err := d.Search(t.Context(), coldQuery, 10, 0)
 	requirements.NoError(err)
-	assertions.Len(delegated, 2)
+	assertions.Len(delegated, len(ids))
 	delegated, err = d.SearchFast(t.Context(), coldQuery, query.MessageFilter{}, 10, 0)
 	requirements.NoError(err)
-	assertions.Len(delegated, 2)
+	assertions.Len(delegated, len(ids))
 	delegatedCount, err := d.SearchFastCount(t.Context(), coldQuery, query.MessageFilter{})
 	requirements.NoError(err)
-	assertions.Equal(int64(2), delegatedCount)
+	assertions.Equal(int64(len(ids)), delegatedCount)
 	delegatedStats, err := d.SearchFastWithStats(t.Context(), coldQuery, "subject:needle include:cold", query.MessageFilter{}, query.ViewNoStats, 10, 0)
 	requirements.NoError(err)
-	assertions.Len(delegatedStats.Messages, 2)
-	assertions.Equal(int64(2), delegatedStats.TotalCount)
+	assertions.Len(delegatedStats.Messages, len(ids))
+	assertions.Equal(int64(len(ids)), delegatedStats.TotalCount)
 	hydrated, err := e.GetMessageSummariesByIDs(t.Context(), ids)
 	requirements.NoError(err)
 	assertions.Len(hydrated, 1)

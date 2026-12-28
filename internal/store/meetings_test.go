@@ -3,9 +3,11 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -135,4 +137,16 @@ func (f *meetingQueryFixture) persistMessage(
 	id, err := f.store.PersistMessage(data)
 	require.NoError(t, err)
 	return id
+}
+
+func TestMeetingLinkKeyWithUnreadableTimeMatchesNothing(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "archive.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.InitSchema())
+	budget, unexpandable := 100, []CalendarUnexpandable(nil)
+	key := meetingLinkKey{"ical_uid", "", "event@example.test", "10000-01-01T09:59:59Z"}
+	matches, err := st.meetingOccurrencesForKeys(t.Context(), []meetingLinkKey{key}, &budget, &unexpandable)
+	require.NoError(t, err)
+	assert.Empty(t, matches[key])
 }

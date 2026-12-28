@@ -27,6 +27,10 @@ const (
 
 type apiTimestamp time.Time
 
+// bareDate is the zone of a time Granola sent as a date with no time of day.
+// It has UTC's offset.
+var bareDate = time.FixedZone("date", 0)
+
 func (t *apiTimestamp) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		*t = apiTimestamp(time.Time{})
@@ -38,7 +42,7 @@ func (t *apiTimestamp) UnmarshalJSON(data []byte) error {
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
-		parsed, err = time.Parse(time.DateOnly, value)
+		parsed, err = time.ParseInLocation(time.DateOnly, value, bareDate)
 	}
 	if err != nil {
 		return fmt.Errorf("parse Granola timestamp %q: %w", value, err)

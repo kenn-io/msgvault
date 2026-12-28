@@ -193,11 +193,12 @@ type PersonSplitResult struct {
 // PersonMergeResult is the committed survivor and its durable operation
 // record. ReviewCandidates is empty unless single-cardinality facts conflicted.
 type PersonMergeResult struct {
-	Person           Person                       `json:"person"`
-	Merge            PersonMerge                  `json:"merge"`
-	ReviewCandidates []PersonMergeReviewCandidate `json:"review_candidates"`
-	IdentityRevision int64                        `json:"identity_revision"`
-	CacheState       string                       `json:"cache_state" enum:"ready,stale"`
+	CardDAVPublishOptOut bool                         `json:"carddav_publish_opt_out,omitzero"`
+	Person               Person                       `json:"person"`
+	Merge                PersonMerge                  `json:"merge"`
+	ReviewCandidates     []PersonMergeReviewCandidate `json:"review_candidates"`
+	IdentityRevision     int64                        `json:"identity_revision"`
+	CacheState           string                       `json:"cache_state" enum:"ready,stale"`
 }
 
 type PersonMergeParticipant struct {
@@ -360,6 +361,11 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 
+		cleanCards, err := s.cleanCardDAVResourcesTx(ctx, tx, 0, survivor.ID, absorbed.ID)
+		if err != nil {
+			return err
+		}
+
 		restrictedMailboxes, err := s.endAbsorbedDeliveryPoliciesTx(ctx, tx, absorbed, request.Actor)
 		if err != nil {
 			return err
@@ -370,7 +376,7 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 		for _, person := range []*Person{survivor, absorbed} {
-			if err := confirmCardDAVParticipantBindingsTx(ctx, tx, person.ID, person.ParticipantIDs); err != nil {
+			if err := confirmPersonMembersTx(ctx, tx, person.ID, person.ParticipantIDs); err != nil {
 				return err
 			}
 		}
@@ -400,6 +406,9 @@ func (s *Store) mergePersonsOnce(
 		if err := s.moveCorePersonProfileTx(
 			ctx, tx, mergeID, survivor.ID, absorbed.ID, survivor.VCardUID,
 		); err != nil {
+			return err
+		}
+		if err := s.linkMergedParticipantsTx(ctx, tx, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
 			return err
 		}
 		projectionIDs := []int64{}
@@ -435,6 +444,9 @@ func (s *Store) mergePersonsOnce(
 			`UPDATE person_participants SET person_id = ? WHERE person_id = ?`,
 			survivor.ID, absorbed.ID); err != nil {
 			return fmt.Errorf("rebind absorbed person participants: %w", err)
+		}
+		if err := copyCardDAVPublishOptOutsTx(ctx, tx, absorbed.ID, survivor.ID); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE carddav_resources SET person_id = ?, owns_display_name = FALSE WHERE person_id = ?`,
@@ -507,6 +519,9 @@ func (s *Store) mergePersonsOnce(
 		if err := s.invalidateInferenceExportChangesTx(ctx, tx, inferenceBefore); err != nil {
 			return err
 		}
+		if err := s.refreshCardDAVLocalHashesTx(ctx, tx, cleanCards); err != nil {
+			return err
+		}
 		if err := s.recordPersonMergePostRowsTx(
 			ctx, tx, mergeID, absorbed.ID, snapshot,
 		); err != nil {
@@ -537,6 +552,31 @@ func (s *Store) mergePersonsOnce(
 		return nil, err
 	}
 	return result, nil
+}
+
+func (s *Store) linkMergedParticipantsTx(ctx context.Context, tx *loggedTx, survivor, absorbed []int64) error {
+	for _, a := range survivor {
+		for _, b := range absorbed {
+			if err := s.linkSeparateParticipantsTx(ctx, tx, a, b); err != nil {
+				return fmt.Errorf("link merged participants: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// linkSeparateParticipantsTx keeps the links loop-free, so removing one always separates its two sides.
+func (s *Store) linkSeparateParticipantsTx(ctx context.Context, tx *loggedTx, a, b int64) error {
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, a, b)
+	if err != nil {
+		return err
+	}
+	if _, connected := componentOf(a, edges)[b]; connected {
+		return nil
+	}
+	lo, hi := normalizeEdge(a, b)
+	_, err = tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)`, lo, hi)
+	return err
 }
 
 func (s *Store) markAbsorbedPersonFactPinEventsDeletedTx(
@@ -2307,8 +2347,17 @@ func (s *Store) personMergeResultTx(
 	if err != nil {
 		return nil, err
 	}
+	var optedOut bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM carddav_publication_optouts o
+		JOIN carddav_address_books b ON b.id = o.address_book_id
+		WHERE o.person_id = ? AND b.is_write_target = TRUE
+	)`, person.ID).Scan(&optedOut); err != nil {
+		return nil, fmt.Errorf("read merged person's CardDAV opt-out: %w", err)
+	}
 	return &PersonMergeResult{
-		Person: *person, Merge: *merge, ReviewCandidates: candidates,
+		CardDAVPublishOptOut: optedOut,
+		Person:               *person, Merge: *merge, ReviewCandidates: candidates,
 	}, nil
 }
 

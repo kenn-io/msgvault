@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -221,6 +222,7 @@ func TestGetSettingsIsSelfDescribingAndIncludesSafeCatalog(t *testing.T) {
 		"slack.enabled", "slack.schedule", "slack.channels", "slack.exclude_channels",
 		"slack.dms", "slack.group_dms",
 		"telegram.enabled", "telegram.schedule", "telegram.chats", "telegram.exclude_chats", "telegram.channels",
+		"telegram.media", "telegram.max_media_mb",
 		"inline.enabled", "inline.schedule", "inline.media", "inline.media_scope", "inline.media_max_participants", "inline.max_media_mb",
 		"slack.media", "slack.media_scope", "slack.media_max_participants", "slack.max_media_mb",
 		"discord.media", "discord.media_scope", "discord.media_max_participants", "discord.max_media_mb",
@@ -481,6 +483,8 @@ func TestPatchSettingsPersistsSafeScalarAndAttachmentPolicies(t *testing.T) {
 		{"key": "telegram.chats", "value": map[string]any{"strings": []string{"user123", "chat456"}}},
 		{"key": "telegram.exclude_chats", "value": map[string]any{"strings": []string{"channel789"}}},
 		{"key": "telegram.channels", "value": map[string]any{"boolean": true}},
+		{"key": "telegram.media", "value": map[string]any{"boolean": true}},
+		{"key": "telegram.max_media_mb", "value": map[string]any{"integer": 30}},
 		{"key": "inline.enabled", "value": map[string]any{"boolean": true}},
 		{"key": "inline.schedule", "value": map[string]any{"string": "*/15 * * * *"}},
 		{"key": "inline.media", "value": map[string]any{"boolean": false}},
@@ -530,6 +534,8 @@ func TestPatchSettingsPersistsSafeScalarAndAttachmentPolicies(t *testing.T) {
 	assertions.Equal([]string{"user123", "chat456"}, loaded.Telegram.Chats)
 	assertions.Equal([]string{"channel789"}, loaded.Telegram.ExcludeChats)
 	assertions.True(loaded.Telegram.Channels)
+	assertions.True(loaded.Telegram.MediaEnabled())
+	assertions.Equal(30, loaded.Telegram.MaxMediaMB)
 	assertions.Equal("none", loaded.Slack.MediaScope)
 	assertions.Equal(90, loaded.Slack.MaxMediaMB)
 	assertions.True(loaded.Inline.Enabled)
@@ -607,7 +613,7 @@ suppression_key_env = "SUPPRESSION_KEY"
 name = "exa-primary"
 kind = "exa"
 enabled = false
-api_key_env = "EXA_KEY"
+api_key_env = "EXA_API_KEY"
 allowed_identifiers = ["name", "email"]
 target_keys = ["attribute:bio"]
 retention_posture = "zero_retention"
@@ -631,16 +637,16 @@ max_requests_per_run = 5
 max_requests_per_day = 50
 `)
 
+	srv.store = storetest.New(t).Store
 	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 	requirements.Equal(http.StatusOK, get.Code, get.Body.String())
-	resp := performSettingsRequest(t, srv, http.MethodPut,
-		"/api/v1/settings/person-enrichment/providers/exa-primary", []byte(`{
+	body := []byte(`{
 "kind":"exa",
 "enabled":true,
 "endpoint":"https://api.exa.ai/search",
 "mode":"people",
 "allowed_identifiers":["name","email"],
-"target_keys":["attribute:bio"],
+"target_keys":["attribute:location"],
 "allow_sensitive_targets":false,
 "retention_posture":"zero_retention",
 "training_posture":"no_training",
@@ -649,7 +655,21 @@ max_requests_per_day = 50
 "max_retries":5,
 "max_requests_per_run":20,
 "max_requests_per_day":100
-}`), get.Header().Get("ETag"), "")
+}`)
+	put := func(body []byte) *httptest.ResponseRecorder {
+		return performSettingsRequest(t, srv, http.MethodPut, "/api/v1/settings/person-enrichment/providers/exa-primary", body, get.Header().Get("ETag"), "")
+	}
+	before, err := os.ReadFile(path)
+	requirements.NoError(err)
+	empty := put(bytes.ReplaceAll(body, []byte(`"attribute:location"`), nil))
+	requirements.Equal(http.StatusUnprocessableEntity, empty.Code)
+	assertions.Contains(empty.Body.String(), "fields for the provider to fill in")
+	invalid := put(body)
+	requirements.Equal(http.StatusUnprocessableEntity, invalid.Code, invalid.Body.String())
+	after, err := os.ReadFile(path)
+	requirements.NoError(err)
+	assertions.Equal(before, after)
+	resp := put(bytes.ReplaceAll(body, []byte("attribute:location"), []byte(store.AttributeUniversalIDLocation)))
 	requirements.Equal(http.StatusOK, resp.Code, resp.Body.String())
 	loaded, err := config.Load(path, "")
 	requirements.NoError(err)
@@ -659,6 +679,10 @@ max_requests_per_day = 50
 	assertions.Equal(int64(20), loaded.People.Enrichment.Providers[0].MaxRequestsPerRun)
 	assertions.Equal("sixtyfour-primary", loaded.People.Enrichment.Providers[1].Name)
 	assertions.Equal(int64(50), loaded.People.Enrichment.Providers[1].MaxRequestsPerDay)
+	get = performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	duplicate := performSettingsRequest(t, srv, http.MethodPut, "/api/v1/settings/person-enrichment/providers/exa-copy", bytes.ReplaceAll(body, []byte("attribute:location"), []byte(store.AttributeUniversalIDLocation)), get.Header().Get("ETag"), "")
+	requirements.Equal(http.StatusUnprocessableEntity, duplicate.Code)
+	assertions.Contains(duplicate.Body.String(), "exa-primary")
 }
 
 func TestPatchSettingsFirstEnrichmentEnableGeneratesPrivateSuppressionKey(t *testing.T) {
@@ -1473,7 +1497,7 @@ func TestPatchSettingsEndpointChangeWithoutStoredCredentialAddsNoKey(t *testing.
 	assertions.NotContains(string(got), "api_key")
 }
 
-func TestPatchSettingsRetainsEmbeddingsAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
+func TestPatchSettingsClearsEmbeddingsAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
@@ -1487,17 +1511,17 @@ func TestPatchSettingsRetainsEmbeddingsAPIKeyEnvWhenEndpointOriginChanges(t *tes
 	got, err := os.ReadFile(path)
 	requirements.NoError(err)
 	assertions.Contains(string(got), "endpoint = \"https://elsewhere.example.net/v1\"")
-	assertions.Contains(string(got), "api_key_env = \"MSGVAULT_EMBED_API_KEY\"")
+	assertions.NotContains(string(got), "MSGVAULT_EMBED_API_KEY", "only the host may send this key to another server")
 
 	var body SettingsResponse
 	requirements.NoError(json.Unmarshal(resp.Body.Bytes(), &body))
 	byKey := settingsByKey(body.Settings)
 	requirements.NotNil(byKey["vector.embeddings.api_key_env"].Value)
 	requirements.NotNil(byKey["vector.embeddings.api_key_env"].Value.String)
-	assertions.Equal("MSGVAULT_EMBED_API_KEY", *byKey["vector.embeddings.api_key_env"].Value.String)
+	assertions.Empty(*byKey["vector.embeddings.api_key_env"].Value.String)
 }
 
-func TestPatchSettingsRetainsMultimodalAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
+func TestPatchSettingsClearsMultimodalAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -1512,14 +1536,60 @@ func TestPatchSettingsRetainsMultimodalAPIKeyEnvWhenEndpointOriginChanges(t *tes
 	got, err := os.ReadFile(path)
 	requirements.NoError(err)
 	assertions.Contains(string(got), `endpoint = "https://voyage.example.test/v1"`)
-	assertions.Contains(string(got), `api_key_env = "SYNTHETIC_VOYAGE_KEY"`)
+	assertions.NotContains(string(got), "SYNTHETIC_VOYAGE_KEY")
 
 	var body SettingsResponse
 	requirements.NoError(json.Unmarshal(resp.Body.Bytes(), &body))
 	keySetting := settingsByKey(body.Settings)["vector.multimodal.api_key_env"]
 	requirements.NotNil(keySetting.Value)
 	requirements.NotNil(keySetting.Value.String)
-	assertions.Equal("SYNTHETIC_VOYAGE_KEY", *keySetting.Value.String)
+	assertions.Empty(*keySetting.Value.String)
+}
+
+func TestPatchSettingsKeepsAPIKeyEnvOnTheSameServer(t *testing.T) {
+	t.Parallel()
+	srv, path := newSettingsTestServer(t,
+		"[vector.embeddings]\nendpoint = \"https://embed.example.com/v1\"\napi_key_env = \"MSGVAULT_EMBED_API_KEY\"\n")
+	for _, endpoint := range []string{"https://embed.example.com/v2", "https://embed.example.com:443/v2"} {
+		resp := patchSettings(t, srv,
+			`{"updates":[{"key":"vector.embeddings.endpoint","value":{"string":"`+endpoint+`"}}]}`)
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Contains(t, string(got), `api_key_env = "MSGVAULT_EMBED_API_KEY"`)
+	}
+}
+
+func TestEnrichmentProviderKeepsAnEnvironmentKeyOnItsServer(t *testing.T) {
+	const body = `{"kind":"exa","enabled":false,"endpoint":%q,"mode":"people",` +
+		`"allowed_identifiers":["name"],"target_keys":["attribute:bio"],"allow_sensitive_targets":false,` +
+		`"retention_posture":"zero_retention","training_posture":"no_training","refresh_interval":"24h",` +
+		`"request_timeout":"1m","max_retries":5,"max_requests_per_run":20,"max_requests_per_day":100}`
+	for _, tc := range []struct {
+		name, key, endpoint string
+		want                int
+	}{
+		{"another server", "secret", "https://elsewhere.example/search", http.StatusConflict},
+		{"same server", "secret", "https://api.exa.ai:443/v2/search", http.StatusOK},
+		{"no key in the environment", "", "https://elsewhere.example/search", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("EXA_API_KEY", tc.key)
+			srv, path := newSettingsTestServer(t, "")
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+			resp := performSettingsRequest(t, srv, http.MethodPut, "/api/v1/settings/person-enrichment/providers/new",
+				fmt.Appendf(nil, body, tc.endpoint), get.Header().Get("ETag"), "")
+			require.Equal(t, tc.want, resp.Code, resp.Body.String())
+			if tc.want == http.StatusConflict {
+				assert.Contains(t, resp.Body.String(), "EXA_API_KEY")
+				after, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			}
+		})
+	}
 }
 
 func TestPatchSettingsEditableChangeSucceedsWhileReadOnlySettingIsConfigured(t *testing.T) {
@@ -2060,6 +2130,81 @@ func TestPatchSettingsCredentialConflictCanFollowCommittedSlackPolicy(t *testing
 	assertions.Equal("rotated-secret", value)
 }
 
+func TestPutPersonEnrichmentProviderKeepsOneEnabledWhileLookupsAreOn(t *testing.T) {
+	t.Parallel()
+	srv, _ := newSettingsTestServer(t, `[people.enrichment]
+enabled = true
+suppression_key_env = "SUPPRESSION_KEY"
+
+[[people.enrichment.providers]]
+name = "exa-primary"
+kind = "exa"
+enabled = true
+max_requests_per_day = 0
+`)
+	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	off := performSettingsRequest(t, srv, http.MethodPut,
+		"/api/v1/settings/person-enrichment/providers/exa-primary",
+		[]byte(`{"kind":"exa","enabled":false,"endpoint":"https://api.exa.example/search","mode":"people","allowed_identifiers":["name"],`+
+			`"target_keys":["attribute:bio"],"retention_posture":"zero_retention",`+
+			`"training_posture":"no_training","refresh_interval":"24h","request_timeout":"1m",`+
+			`"max_retries":5,"max_requests_per_run":10,"max_requests_per_day":100}`),
+		get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusUnprocessableEntity, off.Code, off.Body.String())
+}
+
+func TestPatchSettingsKeepsBrokenProviderCredential(t *testing.T) {
+	t.Parallel()
+	const initial = `[people.enrichment]
+enabled = false
+
+[[people.enrichment.providers]]
+name = "broken-provider"
+kind = "exa"
+enabled = true
+endpoint = "https://first.example/search"
+allowed_identifiers = ["name"]
+target_keys = ["attribute:bio"]
+retention_posture = "zero_retention"
+training_posture = "no_training"
+refresh_interval = "24h"
+max_requests_per_run = 10
+max_requests_per_day = 100
+`
+	edits := map[string]string{
+		"invalid setting":    initial + `poll_endpoint = "https://first.example/jobs"` + "\n",
+		"unreadable address": strings.Replace(initial, "https://", "", 1),
+		"duplicate name": strings.Replace(initial, "[[people.enrichment.providers]]", `[[people.enrichment.providers]]
+name = "broken-provider"
+endpoint = "https://second.example/search"
+
+[[people.enrichment.providers]]`, 1),
+	}
+	for name, broken := range edits {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requirements := require.New(t)
+			srv, path := newSettingsTestServer(t, initial)
+			get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+			requirements.Equal(http.StatusOK, get.Code, get.Body.String())
+			id := providercredentials.PersonEnrichmentID("broken-provider")
+			stored := performSettingsRequest(t, srv, http.MethodPut,
+				"/api/v1/settings/provider-credentials/"+url.PathEscape(id),
+				[]byte(`{"value":"broken-provider-secret"}`), get.Header().Get("Credential-Etag"), "")
+			requirements.Equal(http.StatusOK, stored.Code, stored.Body.String())
+			requirements.NoError(os.WriteFile(path, []byte(broken), 0o600))
+
+			unrelated := patchSettings(t, srv,
+				`{"updates":[{"key":"log.level","value":{"string":"debug"}}]}`)
+			requirements.Equal(http.StatusOK, unrelated.Code, unrelated.Body.String())
+			kept, err := providercredentials.Read(srv.cfg.TokensDir())
+			requirements.NoError(err)
+			requirements.True(kept.Stored(id))
+		})
+	}
+}
+
 func TestPatchSettingsRemovesStaleNamedProviderCredentialsAfterHostEdit(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
@@ -2462,6 +2607,40 @@ func TestSettingsPatchPreservesConversationPolicy(t *testing.T) {
 	}
 }
 
+func TestPatchSettingsConnectionNeedsKey(t *testing.T) {
+	set := func(service, endpoint string) string {
+		return fmt.Sprintf(`{"key":"integrations.%[1]s.enabled","value":{"boolean":true}},{"key":"integrations.%[1]s.endpoint","value":{"string":%[2]q}}`, service, endpoint)
+	}
+	const loopback = "http://127.0.0.1:9106"
+	const savedKata = "[integrations.kata]\nenabled = true\nendpoint = 'http://127.0.0.1:9106'\n"
+	for _, tc := range []struct{ name, config, updates, message string }{
+		{"Kata without key", "", set("kata", loopback), taskclient.KeyRequiredMessage},
+		{"tasks without key", "", set("tasks", loopback), taskclient.KeyRequiredMessage},
+		{"Kata key cleared", savedKata + "api_key = 'saved'\n", `{"key":"integrations.kata.api_key","secret":{"action":"clear"}}`, taskclient.KeyRequiredMessage},
+		{"new address drops saved key", savedKata + "api_key = 'saved'\n", `{"key":"integrations.kata.endpoint","value":{"string":"http://127.0.0.1:9107"}}`, taskclient.KeyRequiredMessage},
+		{"Kata with key", "", set("kata", loopback) + `,{"key":"integrations.kata.api_key","secret":{"action":"set","value":"new"}}`, ""},
+		{"Kata over HTTPS", "", set("kata", "https://kata.example.com"), ""},
+		{"turning off", savedKata, `{"key":"integrations.kata.enabled","value":{"boolean":false}}`, ""},
+		{"unrelated change", savedKata, `{"key":"web.theme","value":{"string":"dark"}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, path := newSettingsTestServer(t, tc.config)
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			resp := patchSettings(t, srv, `{"updates":[`+tc.updates+`]}`)
+			if tc.message == "" {
+				require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+				return
+			}
+			require.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+			assert.Contains(t, resp.Body.String(), tc.message)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
 func TestPatchSettingsLocalKata(t *testing.T) {
 	for _, tc := range []struct {
 		name, config, patch string
@@ -2473,9 +2652,6 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 		{"unrelated change", "[integrations.kata]\nenabled = true\n", `{"updates":[{"key":"web.theme","value":{"string":"dark"}}]}`, false, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.available && runtime.GOOS == "windows" {
-				t.Skip("local discovery is unavailable on Windows")
-			}
 			home := t.TempDir()
 			t.Setenv("KATA_HOME", home)
 			t.Setenv("KATA_DSN", "")
@@ -2493,8 +2669,41 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 			resp := patchSettings(t, srv, tc.patch)
 			require.Equal(t, tc.wantStatus, resp.Code, resp.Body.String())
 			if tc.wantStatus == http.StatusUnprocessableEntity {
-				assert.Contains(t, resp.Body.String(), taskclient.LocalKataMessage())
+				assert.Contains(t, resp.Body.String(), taskclient.NoLocalKataMessage)
 			}
 		})
 	}
+}
+
+func TestSettingsInvalidProviderName(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, `[[people.enrichment.providers]]
+name = "suppression"
+kind = "exa"
+enabled = true
+endpoint = "https://api.exa.ai/search"
+`)
+	resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, resp.Code)
+	assert.Contains(t, resp.Body.String(), `"notice":`)
+}
+
+func TestSettingsReadsInvalidEnabledProvider(t *testing.T) {
+	t.Parallel()
+	srv, _ := newSettingsTestServer(t, `[people.enrichment]
+enabled = true
+[[people.enrichment.providers]]
+name = "exa-primary"
+kind = "exa"
+enabled = true
+endpoint = "https://provider.example/search?token=example-credential"
+`)
+	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	assert.NotContains(t, get.Body.String(), "example-credential")
+	var settings SettingsResponse
+	require.NoError(t, json.Unmarshal(get.Body.Bytes(), &settings))
+	require.Len(t, settings.PersonEnrichmentProviders, 1)
+	provider := settings.PersonEnrichmentProviders[0]
+	assert.Empty(t, provider.Endpoint)
+	assert.Nil(t, provider.Credential)
 }

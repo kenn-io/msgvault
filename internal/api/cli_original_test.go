@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -145,7 +146,7 @@ func TestHandleCLIMessageOriginalByteLimit(t *testing.T) {
 
 func TestHandleCLIMessageOriginalUnsupportedBackend(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	engine, err := query.NewDuckDBEngine(t.Context(), "", "", nil)
+	engine, err := analytics.Open(t.Context(), "", "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
 	srv := NewServerWithOptions(ServerOptions{

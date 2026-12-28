@@ -393,6 +393,13 @@ func (s *Store) applyPersonSweepWithAligner(
 			if briefErr != nil {
 				return briefErr
 			}
+			if slices.ContainsFunc(briefEvidence, func(item preparedBriefEvidence) bool {
+				return strings.HasPrefix(item.input.SourceVersion, briefEmailVersionPrefix)
+			}) {
+				if err := s.recordBriefEmailSupportTx(ctx, tx, brief.ID, brief.GenerationID, brief.GeneratedAt, nil); err != nil {
+					return err
+				}
+			}
 			result.Mutations.BriefVersion = brief.Version
 			result.Mutations.BriefEvidenceRowsInserted = len(briefIDs)
 			if err := personSweepApplyStage(ctx, "brief"); err != nil {
@@ -1001,6 +1008,7 @@ func preparePersonSweepBriefEvidence(
 	if aligner == nil {
 		return nil, errors.New("apply person sweep brief: archive evidence aligner is required")
 	}
+	ctx = request.Brief.EvidenceContext(ctx)
 	mandatory := make(map[string]bool)
 	for _, memory := range request.Brief.Boundary.EventMemory {
 		for _, ref := range memory.Sources {
@@ -1009,6 +1017,13 @@ func preparePersonSweepBriefEvidence(
 				return nil, err
 			}
 			mandatory[encoded] = true
+		}
+	}
+	// Never publish prose from email whose authentication changed while
+	// the provider was running, even for an ordinary (non-event) citation.
+	for _, input := range request.Brief.Evidence {
+		if strings.HasPrefix(input.SourceVersion, briefEmailVersionFamily) {
+			mandatory[input.SourceRef] = true
 		}
 	}
 	// A source can have multiple cited versions; every one must still align.

@@ -111,7 +111,8 @@ func newProductionPersonSweepWorker(
 		Config: sweepConfig, Store: st, Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st,
 		Runner: runner, Catalog: st, Brief: st, Archive: st,
-		Clock: time.Now, NewID: uuid.NewString,
+		SenderAuthPins: cfg.SenderAuth.Pins(),
+		Clock:          time.Now, NewID: uuid.NewString,
 		WorkerID: peopleSweepJobName + "-" + uuid.NewString(),
 	}, nil
 }
@@ -130,5 +131,5 @@ func newProductionStructuredRunner(
 	credentials := peoplesweep.NewCredentialResolver(
 		peoplesweep.NewStoredCredentials(cfg.TokensDir()), os.LookupEnv,
 	)
-	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials)
+	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials, peoplesweep.WithSharedOffer(config.SharedOfferReader(cfg.ConfigFilePath())))
 }

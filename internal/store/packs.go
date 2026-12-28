@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/msgvault/internal/store/packdb"
 )
 
 // PackIndexEntry mirrors one kit pack.Entry for a packed attachment blob.
@@ -476,13 +477,6 @@ func (s *Store) GetAttachmentPackEntry(ctx context.Context, blobHash string) (*P
 	return &entry, nil
 }
 
-const attachmentReferencedHashesSQL = `
-	SELECT LOWER(content_hash) FROM attachments
-	WHERE content_hash IS NOT NULL AND content_hash != ''
-	UNION
-	SELECT LOWER(thumbnail_hash) FROM attachments
-	WHERE thumbnail_hash IS NOT NULL AND thumbnail_hash != ''`
-
 const resolveAttachmentBlobSQL = `
 	WITH requested(blob_hash) AS (VALUES (CAST(? AS TEXT)))
 	SELECT CASE WHEN (
@@ -602,7 +596,7 @@ func (s *Store) PruneUnreferencedPackIndex(ctx context.Context) (int64, error) {
 
 const pruneUnreferencedPackIndexSQL = `
 	DELETE FROM attachment_pack_index
-	WHERE blob_hash NOT IN (` + attachmentReferencedHashesSQL + `
+	WHERE blob_hash NOT IN (` + packdb.ReferencedHashesSQL + `
 	)`
 
 // ListAttachmentPackEntriesContext returns the live blob index rows owned by one

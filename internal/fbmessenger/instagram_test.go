@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,10 +23,19 @@ func instagramTestShard(t *testing.T, root, thread string, records ...map[string
 
 func instagramTestShardAt(t *testing.T, root, threadPath string, records ...map[string]any) {
 	t.Helper()
+	instagramShardWithParticipants(t, root, threadPath, []string{"Nova Example", "Mira Example"}, records...)
+}
+
+func instagramShardWithParticipants(t *testing.T, root, threadPath string, names []string, records ...map[string]any) {
+	t.Helper()
+	var participants []map[string]string
+	for _, name := range names {
+		participants = append(participants, map[string]string{"name": name})
+	}
 	dir := filepath.Join(root, "your_instagram_activity", "messages", threadPath)
 	require.NoError(t, os.MkdirAll(dir, 0700))
 	payload := map[string]any{
-		"participants": []map[string]string{{"name": "Nova Example"}, {"name": "Mira Example"}},
+		"participants": participants,
 		"title":        "Mira Example",
 		"thread_path":  threadPath,
 		"messages":     records,
@@ -143,9 +154,11 @@ func TestImportInstagramFixtureAndReplay(t *testing.T) {
 		assert.Equal(int64(1), total, term)
 	}
 
-	// Rebuilding FTS preserves conversation-title search for Instagram messages.
-	_, err = st.RebuildFTSContext(t.Context(), nil)
-	require.NoError(err)
+	// Rebuilding FTS preserves sender and conversation-title search for Instagram messages.
+	// Lumen is in no conversation title, so only the sender entry can match.
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Lumen Example")
+	assert.NotEmpty(before["Lumen Example"])
+	assert.Equal(before, after)
 	_, total, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{"circle"}}, 0, 10)
 	require.NoError(err)
 	assert.Equal(int64(1), total)
@@ -212,6 +225,9 @@ func TestImportInstagramMediaRecoveryAndContainment(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, summary.MediaMissing)
 	assert.Equal(rejected, summary.MediaRejected)
+	count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.EqualValues(rejected, count)
+	assert.Len(items, rejected)
 	assert.Equal(1, summary.AttachmentsStored)
 
 	// Supplying the missing media later fills the slot without modifying already-stored media.
@@ -262,7 +278,7 @@ func TestImportInstagramLimitAndGroupRetention(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_type FROM conversations`).Scan(&convType))
 	assert.Equal("group_chat", convType)
 
-	lumenEmail := instagramAddress("example", "Lumen Example").Email
+	lumenEmail := instagramAddress("example", "", "Lumen Example").Email
 	var savedLumenTo int
 	require.NoError(st.DB().QueryRowContext(
 		t.Context(),
@@ -288,7 +304,7 @@ func TestImportInstagramLimitAndGroupRetention(t *testing.T) {
 		"one",
 	).Scan(&toCountAfterSenderless))
 	assert.Equal(2, toCountAfterSenderless)
-	novaEmail := instagramAddress("example", "Nova Example").Email
+	novaEmail := instagramAddress("example", "", "Nova Example").Email
 	var novaAsTo int
 	require.NoError(st.DB().QueryRowContext(
 		t.Context(),
@@ -312,7 +328,9 @@ func TestImportInstagramFailedShardsAndSkippedBadThread(t *testing.T) {
 	require.NoError(os.WriteFile(filepath.Join(badDir, "message_2.json"), []byte(`{"thread_path":"inbox/two","messages":[]}`), 0600))
 
 	// Good thread with one valid shard, one corrupt shard, one missing-messages shard, and one unsupported sibling.
-	instagramTestShard(t, root, "b_good", instagramTestRecord("valid", 1730500000123))
+	record := instagramTestRecord("valid", 1730500000123)
+	record["photos"] = []map[string]string{{"uri": ""}, {"uri": "your_instagram_activity/messages/inbox/b_good"}}
+	instagramTestShard(t, root, "b_good", record)
 	goodDir := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "b_good")
 	require.NoError(os.WriteFile(filepath.Join(goodDir, "message_2.json"), []byte(`{"messages":[`), 0600))
 	require.NoError(os.WriteFile(filepath.Join(goodDir, "message_3.json"), []byte(`{"title":"No messages"}`), 0600))
@@ -331,6 +349,16 @@ func TestImportInstagramFailedShardsAndSkippedBadThread(t *testing.T) {
 	require.ErrorIs(summary.FailedFiles[0].Err, ErrCorruptJSON)
 	assert.Equal("your_instagram_activity/messages/inbox/b_good/message_3.json", summary.FailedFiles[1].Path)
 	require.ErrorContains(summary.FailedFiles[1].Err, "missing messages array")
+	count, messages := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.EqualValues(6, count)
+	assert.ElementsMatch([]string{
+		"your_instagram_activity/messages/inbox/a_bad: conversation paths conflict between message files",
+		"your_instagram_activity/messages/inbox/b_good/message_final.json: expected message_<N>.json",
+		"your_instagram_activity/messages/inbox/b_good/message_1.json: attachment has no path",
+		"your_instagram_activity/messages/inbox/b_good: not a regular file",
+		summary.FailedFiles[0].Path + ": " + summary.FailedFiles[0].Err.Error(),
+		summary.FailedFiles[1].Path + ": missing messages array",
+	}, messages)
 }
 
 func TestImportInstagramReplayPreservesPriorSender(t *testing.T) {
@@ -654,4 +682,140 @@ func TestImportInstagramAnsweredCallReplayUpdatesInPlace(t *testing.T) {
 	_, total, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{"missed"}}, 0, 10)
 	require.NoError(err)
 	assert.Zero(total)
+}
+
+func TestImportInstagramDeletedAccounts(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "example", SelfName: "Nova Example"}
+	const deleted = "Instagram User"
+	const mira = "Mira Example"
+	threads := map[string][]string{
+		"first": {opts.SelfName, deleted},
+		"group": {opts.SelfName, deleted, mira},
+		// The deleted account reacted before leaving the group.
+		"actor": {opts.SelfName, mira, "Lumen Example"},
+	}
+	for thread, names := range threads {
+		in := instagramTestRecord(thread, 1700000000000)
+		in["sender_name"] = names[1]
+		out := instagramTestRecord("reply", 1700000001000)
+		out["sender_name"] = opts.SelfName
+		out["reactions"] = []map[string]string{{"actor": deleted, "reaction": "✨"}}
+		in["reactions"] = []map[string]string{{"actor": opts.SelfName, "reaction": "👍"}}
+		instagramShardWithParticipants(t, opts.RootDir, "inbox/"+thread, names, in, out)
+	}
+	first, err := ImportInstagram(ctx, st, opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 6, first.MessagesAdded)
+	address := func(thread, name string) string { return instagramAddress(opts.Account, "inbox/"+thread, name).Email }
+	check := func() {
+		t.Helper()
+		for thread, names := range threads {
+			kind := "direct_chat"
+			if len(names) == 3 {
+				kind = "group_chat"
+			}
+			email := address(thread, names[1])
+			_, total, err := st.SearchMessagesQueryContext(ctx, &search.Query{FromAddrs: []string{email}}, 0, 10)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, total, thread)
+			var convID int64
+			var gotKind string
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT id, conversation_type FROM conversations WHERE source_conversation_id=?`), "inbox/"+thread).Scan(&convID, &gotKind))
+			assert.Equal(t, kind, gotKind)
+			var members string
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT string_agg(p.email_address, ',')
+				FROM conversation_participants cp JOIN participants p ON cp.participant_id=p.id
+				WHERE cp.conversation_id=?`), convID).Scan(&members))
+			self := address(thread, opts.SelfName)
+			expected := []string{self, email}
+			extra := ""
+			if len(names) == 3 {
+				extra = address(thread, names[2])
+				expected = append(expected, extra)
+			}
+			assert.ElementsMatch(t, expected, strings.Split(members, ","))
+			var count, correct int
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT count(*), count(CASE WHEN
+				(s.email_address=? AND mr.email_address=?) OR (s.email_address=? AND mr.email_address=?) OR mr.email_address=NULLIF(?, '') THEN 1 END)
+				FROM messages m JOIN participants s ON s.id=m.sender_id JOIN message_recipients mr ON mr.message_id=m.id
+				WHERE m.conversation_id=? AND mr.recipient_type='to'`), email, self, self, email, extra, convID).Scan(&count, &correct))
+			assert.Equal(t, 2*(len(names)-1), count)
+			assert.Equal(t, count, correct)
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT count(*), count(CASE WHEN r.created_at=m.sent_at AND
+				((p.email_address=? AND r.reaction_value='✨') OR (p.email_address=? AND r.reaction_value='👍')) THEN 1 END)
+				FROM reactions r JOIN messages m ON m.id=r.message_id JOIN participants p ON p.id=r.participant_id WHERE m.conversation_id=?`), address(thread, deleted), self, convID).Scan(&count, &correct))
+			assert.Equal(t, 2, count)
+			assert.Equal(t, count, correct)
+		}
+	}
+	check()
+	// Recreate the shared participant references written by older imports.
+	const old = "543a06ac113ccd29bcda4b6d5963172876e076cf12415f69abc7c54a71ec1cfc@instagram.messages"
+	shared, err := st.EnsureParticipantContext(ctx, old, deleted, "instagram.messages")
+	require.NoError(t, err)
+	for thread := range threads {
+		email := address(thread, deleted)
+		id, err := st.EmailParticipantContext(ctx, email)
+		require.NoError(t, err)
+		require.NotZero(t, id)
+		for _, query := range []string{
+			"UPDATE messages SET sender_id=? WHERE sender_id=?",
+			"UPDATE conversation_participants SET participant_id=? WHERE participant_id=?",
+			"UPDATE reactions SET participant_id=? WHERE participant_id=?",
+		} {
+			_, err = st.DB().ExecContext(ctx, st.Rebind(query), shared, id)
+			require.NoError(t, err)
+		}
+		_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE message_recipients SET participant_id=?, email_address=? WHERE participant_id=?"), shared, old, id)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(ctx, st.Rebind("DELETE FROM participants WHERE id=?"), id)
+		require.NoError(t, err)
+	}
+	instagramShardWithParticipants(t, opts.RootDir, "inbox/group", nil, []map[string]any{}...)
+	replay, err := ImportInstagram(ctx, st, opts)
+	require.NoError(t, err)
+	assert.Zero(t, replay.MessagesAdded)
+	assert.EqualValues(t, 4, replay.MessagesSkipped)
+	check()
+
+	// An older import adds the shared member, recipient, and reaction back alongside the repaired ones.
+	id, err := st.EmailParticipantContext(ctx, address("first", deleted))
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO conversation_participants (conversation_id, participant_id)
+		SELECT conversation_id, ? FROM conversation_participants WHERE participant_id=?`), shared, id)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address)
+		SELECT message_id, ?, 'to', ? FROM message_recipients WHERE participant_id=? AND recipient_type='to'`), shared, old, id)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at)
+		SELECT message_id, ?, reaction_type, reaction_value, created_at FROM reactions WHERE participant_id=?`), shared, id)
+	require.NoError(t, err)
+	replay, err = ImportInstagram(ctx, st, opts)
+	require.NoError(t, err)
+	assert.Zero(t, replay.Errors)
+	assert.Zero(t, replay.MessagesAdded)
+	check()
+}
+
+func TestImportInstagramFailedCopyKeepsMessages(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	record := instagramTestRecord("photo", 1730500000123)
+	record["photos"] = []map[string]string{{"uri": "photo.jpg"}}
+	instagramTestShard(t, root, "circle", record, instagramTestRecord("later", 1730500001123))
+	file := filepath.Join(root, "photo.jpg")
+	require.NoError(t, os.WriteFile(file, []byte("photo"), 0600))
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	summary, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: root, Account: "example", SelfName: "Nova Example", AttachmentsDir: file, Logger: logger})
+	require.NoError(t, err)
+	assert.Contains(t, logs.String(), `level=WARN msg="instagram: store media failed" uri=photo.jpg err=`)
+	assert.EqualValues(t, 2, summary.MessagesAdded)
+	assert.Zero(t, summary.AttachmentsStored)
+	count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.EqualValues(t, 1, count)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0], "photo.jpg: ")
+	assert.NotContains(t, items[0], root)
 }

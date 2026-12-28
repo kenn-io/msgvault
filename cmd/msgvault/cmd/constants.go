@@ -32,25 +32,6 @@ const (
 	sourceTypeAppleMessages  = "apple_messages"
 )
 
-// Analytics dataset / SQLite table names: the Parquet subdirectory under
-// analytics/, the source table in build-cache and repair-encoding queries,
-// and the entity label in stats output. JSON response fields and CLI flag
-// names that happen to share these strings use their own literals/constants,
-// so renaming a storage entity cannot silently change an external contract.
-const (
-	tableMessages                 = "messages"
-	tableLabels                   = "labels"
-	tableAttachments              = "attachments"
-	tableMessageRecords           = "message_records"
-	tablePersonDisplayNames       = "person_display_names"
-	tableParticipants             = "participants"
-	tableParticipantIdentifiers   = "participant_identifiers"
-	tableConversations            = "conversations"
-	tableConversationParticipants = "conversation_participants"
-	tableOwnerParticipants        = "owner_participants"
-	tableParticipantClusters      = "participant_clusters"
-)
-
 // flagJSON is the name of the boolean --json output flag. It is kept distinct
 // from outputFormatJSON (the value accepted by --format) so the flag name and
 // the format value can change independently.
