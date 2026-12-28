@@ -505,7 +505,11 @@ func (s *Store) appendSweepEvidenceTx(ctx context.Context, tx *loggedTx, out *pe
 		if item.Input.SourceClass == personfacts.EvidenceArchive {
 			ref := refs[i]
 			cited := citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID}
-			e.ExcerptRemoved = ref.MessageID == 0 || !slices.Contains(visible[ref.MessageID], cited)
+			matches, err := s.matchesCitation(ctx, tx.callerTransaction(), ref.MessageID, visible[ref.MessageID], cited)
+			if err != nil {
+				return err
+			}
+			e.ExcerptRemoved = ref.MessageID == 0 || !matches
 		}
 		if !e.ExcerptRemoved {
 			if err := hydrateLatestPersonFactStatusTx(ctx, tx, &item); err != nil {

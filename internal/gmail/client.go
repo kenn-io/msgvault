@@ -166,7 +166,7 @@ func (c *Client) requestWithRetryBudget(ctx context.Context, op Operation, metho
 	// (oauth.refreshHTTPTimeout per call) instead of sharing this deadline.
 	// Any other TokenSource keeps its own refresh behavior.
 	timeout := defaultTimeout
-	if op == OpMessagesGetRaw || op == OpDraftsGet {
+	if op == OpMessagesGetRaw || op == OpDraftsGet || op == OpDraftsCreate || op == OpDraftsUpdate {
 		timeout = rawRequestTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)

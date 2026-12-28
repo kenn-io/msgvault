@@ -166,11 +166,15 @@ func (s *Store) loadPersonSweepUnresolvedClaimsTx(
 		if len(claim.EvidenceIDs) == 0 {
 			return nil, errors.New("unresolved person sweep claim has no evidence")
 		}
-		evidence, err := listPersonFactClaimEvidenceTx(ctx, tx, personID, claim.ID)
-		if err != nil {
-			return nil, err
+		var scopedEvidence int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*)
+			FROM person_fact_claim_evidence ce
+			JOIN person_fact_evidence e ON e.id = ce.evidence_id
+			WHERE ce.claim_id = ? AND e.person_id = ?`, claim.ID, personID).Scan(&scopedEvidence); err != nil {
+			return nil, fmt.Errorf("validate unresolved person sweep claim evidence: %w", err)
 		}
-		if len(evidence) != len(claim.EvidenceIDs) {
+		if scopedEvidence != len(claim.EvidenceIDs) {
 			return nil, errors.New("unresolved person sweep claim evidence failed identity validation")
 		}
 

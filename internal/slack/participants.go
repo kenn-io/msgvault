@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +41,9 @@ type participantResolver struct {
 	// shared lock blocks, so a page's participants are resolved before it
 	// opens and read from here inside it.
 	page map[string]int64
+	// pageFields holds the stored search fields of those participants, so a
+	// page's messages do not each query them.
+	pageFields map[int64]store.ParticipantFTSFields
 	// resolving collects a page's participants while resolvePage runs. A
 	// later resolution can fold an earlier participant into another one, so
 	// reported merges repoint the entries already collected.
@@ -196,17 +201,20 @@ func (r *participantResolver) displayName(userID string) string {
 	return ""
 }
 
+// email returns a person's profile address ("" for bots and when unknown).
+func (r *participantResolver) email(userID string) string {
+	if u := r.users[userID]; !u.IsBot && strings.Contains(u.Profile.Email, "@") {
+		return u.Profile.Email
+	}
+	return ""
+}
+
 // resolveID uses fetched directory metadata only after live room admission.
 func (r *participantResolver) resolveID(ctx context.Context, userID string, room int64) (int64, error) {
 	if userID == "" {
 		return 0, nil
 	}
-	u := r.users[userID]
-	email := ""
-	if !u.IsBot && strings.Contains(u.Profile.Email, "@") {
-		email = u.Profile.Email
-	}
-	return r.resolveIdentity(ctx, room, userID, u.DisplayName(), email)
+	return r.resolveIdentity(ctx, room, userID, r.displayName(userID), r.email(userID))
 }
 
 func (r *participantResolver) resolveBot(ctx context.Context, botID, username string, room int64) (int64, error) {
@@ -248,6 +256,29 @@ func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, k
 	return result.ParticipantID, nil
 }
 
+// searchFields returns the stored search fields of the given participants,
+// from the page being written when it holds them.
+func (r *participantResolver) searchFields(ctx context.Context, ids []int64) (map[int64]store.ParticipantFTSFields, error) {
+	fields := make(map[int64]store.ParticipantFTSFields, len(ids))
+	var missing []int64
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		if f, ok := r.pageFields[id]; ok && r.page != nil {
+			fields[id] = f
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	loaded, err := r.store.ParticipantFTSFieldsContext(ctx, missing)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(fields, loaded)
+	return fields, nil
+}
+
 // resolvePage resolves every participant a page's messages (and optional extra
 // user IDs such as direct-chat recipients) name, before the page transaction
 // opens, and serves them to that page's writes.
@@ -279,10 +310,7 @@ func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs 
 		}
 		seen[uid] = struct{}{}
 		u := r.users[uid]
-		email := ""
-		if !u.IsBot && strings.Contains(u.Profile.Email, "@") {
-			email = u.Profile.Email
-		}
+		email := r.email(uid)
 		name := u.DisplayName()
 		pending = append(pending, pendingParticipant{
 			key:   uid,
@@ -327,9 +355,16 @@ func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs 
 	for _, uid := range extraUserIDs {
 		addUser(uid)
 	}
-	if len(pending) == 0 {
-		r.page = r.resolving
+	publish := func() error {
+		fields, err := r.store.ParticipantFTSFieldsContext(ctx, slices.Collect(maps.Values(r.resolving)))
+		if err != nil {
+			return err
+		}
+		r.page, r.pageFields = r.resolving, fields
 		return nil
+	}
+	if len(pending) == 0 {
+		return publish()
 	}
 
 	inputs := make([]store.ConversationParticipantIdentity, len(pending))
@@ -353,8 +388,7 @@ func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs 
 			}
 			r.resolving[p.key] = pid
 		}
-		r.page = r.resolving
-		return nil
+		return publish()
 	}
 	if !errors.Is(err, store.ErrConversationPolicyStale) && !errors.Is(err, store.ErrPersonBindingConflict) {
 		return err
@@ -368,6 +402,5 @@ func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs 
 		}
 		r.resolving[p.key] = pid
 	}
-	r.page = r.resolving
-	return nil
+	return publish()
 }

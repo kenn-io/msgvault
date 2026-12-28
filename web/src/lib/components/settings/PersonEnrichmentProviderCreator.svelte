@@ -11,6 +11,8 @@
   type ProviderUpdate = GeneratedPersonEnrichmentProviderUpdate;
   type SettingsDocument = GeneratedSettingsResponse;
   let {
+    locationKey,
+    fieldsReady,
     client,
     kind,
     existingNames,
@@ -20,6 +22,8 @@
     onSaved,
     onConflict,
   }: {
+    locationKey: string;
+    fieldsReady: boolean;
     client: APIClient;
     kind: ProviderKind;
     existingNames: string[];
@@ -92,7 +96,7 @@
       kind: providerKind,
       enabled: false,
       allowed_identifiers: providerKind === 'exa' ? ['public_profile_url'] : ['name', 'current_company'],
-      target_keys: ['attribute:location'],
+      target_keys: locationKey ? [locationKey] : [],
       allow_sensitive_targets: false,
       retention_posture: '',
       training_posture: '',
@@ -154,7 +158,7 @@
         type="submit"
         tone="info"
         surface="solid"
-        disabled={configSaving}
+        disabled={configSaving || !fieldsReady}
         label={saving ? 'Adding…' : `Add ${providerLabel}`}
       />
     </div>
@@ -162,6 +166,7 @@
 {:else}
   <Button
     size="sm"
+    disabled={!fieldsReady}
     label={`Add ${providerLabel}`}
     onclick={() => {
       expanded = true;

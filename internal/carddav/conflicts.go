@@ -276,7 +276,7 @@ func (s *Service) recordPublicationConflict(
 	localHash := pending.LocalHash
 	localTombstone := pending.PendingOperation == store.CardDAVMutationDelete
 	if !localTombstone && mapping.PersonID != nil {
-		snapshot, err := s.store.LoadPersonVCardSnapshotContext(ctx, *mapping.PersonID)
+		snapshot, err := s.store.LoadCardDAVPersonSnapshotContext(ctx, *mapping.PersonID, mapping.AddressBookID, mapping.Href)
 		if err != nil {
 			return err
 		}
@@ -289,14 +289,11 @@ func (s *Service) recordPublicationConflict(
 			if !ok {
 				return store.ErrCardDAVStalePlan
 			}
-			person, err := s.store.GetPersonContext(ctx, *mapping.PersonID)
+			envelope, err := s.renderMappingEnvelope(ctx, snapshot, book, mapping)
 			if err != nil {
 				return err
 			}
-			localBody, localHash, err = s.renderPublicationCard(ctx, *person, book, mapping)
-			if err != nil {
-				return err
-			}
+			localBody, localHash = envelope.StoredBody, snapshot.Fingerprint
 		}
 	}
 	capture := store.CardDAVConflictCapture{
@@ -341,9 +338,10 @@ func (s *Service) prepareMappingConflict(
 	}
 	localTombstone := mapping.PersonID == nil || (existingConflict != nil && existingConflict.LocalTombstone)
 	localHash := mapping.LocalHash
-	var localBody []byte
+	var snapshot *store.PersonVCardSnapshot
 	if mapping.PersonID != nil && !localTombstone {
-		snapshot, err := s.store.LoadPersonVCardSnapshotContext(ctx, *mapping.PersonID)
+		var err error
+		snapshot, err = s.store.LoadCardDAVPersonSnapshotContext(ctx, *mapping.PersonID, mapping.AddressBookID, mapping.Href)
 		if err != nil {
 			return store.CardDAVConflictCapture{}, false, err
 		}
@@ -365,17 +363,14 @@ func (s *Service) prepareMappingConflict(
 		return store.CardDAVConflictCapture{}, false, nil
 	}
 	var localEnvelope vcard.ResourceEnvelope
-	if mapping.PersonID != nil && !localTombstone {
-		person, err := s.store.GetPersonContext(ctx, *mapping.PersonID)
+	if snapshot != nil {
+		var err error
+		localEnvelope, err = s.renderMappingEnvelope(ctx, snapshot, book, &mapping)
 		if err != nil {
 			return store.CardDAVConflictCapture{}, false, err
 		}
-		localEnvelope, localHash, err = s.renderPublicationEnvelope(ctx, *person, book, &mapping)
-		if err != nil {
-			return store.CardDAVConflictCapture{}, false, err
-		}
-		localBody = localEnvelope.StoredBody
 	}
+	localBody := localEnvelope.StoredBody
 	if !unresolved && !localTombstone && !remoteTombstone {
 		localSemanticHash, err := SemanticHash(localBody)
 		if err != nil {
@@ -455,6 +450,17 @@ func (s *Service) resolveConflictKeepLocal(
 			_, err = s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now())
 			return err
 		}
+		if !tombstone && remote.RemoteETag != conflict.RemoteETag {
+			if _, err := s.store.RecordCardDAVConflictContext(operationCtx, store.CardDAVConflictCapture{
+				AddressBookID: conflict.AddressBookID, Href: conflict.Href, ExpectedMappingRevision: conflict.MappingRevision,
+				BaseLocalHash: conflict.BaseLocalHash, LocalHash: conflict.BaseLocalHash, LocalTombstone: true,
+				BaseRemoteHash: conflict.BaseRemoteHash, BaseRemoteETag: conflict.BaseRemoteETag,
+				RemoteETag: remote.RemoteETag, RemoteBody: remote.RemoteBody,
+			}); err != nil {
+				return err
+			}
+			return store.ErrCardDAVConflictStale
+		}
 		if !tombstone {
 			pending, prepareErr := s.store.PrepareCardDAVConflictLocalTombstoneContext(
 				operationCtx, conflict.ID, conflict.MappingRevision, expectedRevision, remote)
@@ -474,7 +480,7 @@ func (s *Service) resolveConflictKeepLocal(
 		_, err = s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now())
 		return err
 	}
-	if conflict.ApprovedConflictRevision != nil && (tombstone != conflict.RemoteTombstone || remote.RemoteETag != conflict.RemoteETag) {
+	if conflict.RemoteChanged(remote.RemoteETag, tombstone) {
 		source, err := s.store.LoadCardDAVConflictReviewSourceContext(operationCtx, conflict.ID)
 		if err != nil {
 			return err
@@ -493,6 +499,9 @@ func (s *Service) resolveConflictKeepLocal(
 				if _, err := s.store.RecordCardDAVConflictContext(operationCtx, capture); err != nil {
 					return err
 				}
+			}
+			if conflict.ApprovedConflictRevision == nil {
+				return store.ErrCardDAVConflictStale
 			}
 			return store.ErrCardDAVReviewStale
 		}

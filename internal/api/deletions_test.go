@@ -651,6 +651,10 @@ func TestListDeletions(t *testing.T) {
 			CreatedBy: "api", Description: "old mail", GmailIDs: []string{"gm-1", "gm-2"},
 			Filters: deletion.Filters{Account: "work@example.com"},
 		}},
+		deletion.StatusFailed: {{
+			ID: "retry", Status: deletion.StatusFailed, CreatedAt: now.Add(-time.Hour), GmailIDs: []string{"gm-4"},
+			Execution: &deletion.Execution{CompletedAt: &now, Failed: 1, FailedIDs: []string{"gm-4"}},
+		}},
 		deletion.StatusCancelled: {{
 			ID: "batch-2", Status: deletion.StatusCancelled, CreatedAt: now.Add(time.Hour),
 			CreatedBy: "tui", Description: "cancelled batch", GmailIDs: []string{"gm-3"},
@@ -665,7 +669,10 @@ func TestListDeletions(t *testing.T) {
 	require.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
 	var resp ListDeletionsResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
-	require.Len(resp.Manifests, 2)
+	require.Len(resp.Manifests, 3)
+	assert.Nil(resp.Manifests[1].Succeeded)
+	require.NotNil(resp.Manifests[2].Succeeded)
+	assert.Equal(0, *resp.Manifests[2].Succeeded)
 	assert.Equal("batch-2", resp.Manifests[0].ID, "newest first")
 	assert.Equal("personal@example.com", resp.Manifests[0].Account)
 	assert.Equal("work@example.com", resp.Manifests[1].Account)
@@ -729,19 +736,23 @@ func deleteDeletion(ctx context.Context, srv *Server, id string) *httptest.Respo
 
 func TestCancelDeletion(t *testing.T) {
 	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
+	for _, status := range []deletion.Status{deletion.StatusPending, deletion.StatusFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
 
-	st := &deletionMockStore{getStatus: deletion.StatusPending}
-	srv := newDeletionTestServer(t, st, &querytest.MockEngine{})
+			st := &deletionMockStore{getStatus: status}
+			srv := newDeletionTestServer(t, st, &querytest.MockEngine{})
 
-	w := deleteDeletion(t.Context(), srv, "batch-1")
-	require.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
-	var resp CancelDeletionResponse
-	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
-	assert.Equal("batch-1", resp.ID)
-	assert.Equal("cancelled", resp.Status)
-	assert.Equal([]string{"batch-1"}, st.cancelled)
+			w := deleteDeletion(t.Context(), srv, "batch-1")
+			require.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
+			var resp CancelDeletionResponse
+			require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
+			assert.Equal("batch-1", resp.ID)
+			assert.Equal("cancelled", resp.Status)
+			assert.Equal([]string{"batch-1"}, st.cancelled)
+		})
+	}
 }
 
 func TestCancelDeletionNotFound(t *testing.T) {
@@ -757,7 +768,7 @@ func TestCancelDeletionNotFound(t *testing.T) {
 
 func TestCancelDeletionNotCancellable(t *testing.T) {
 	t.Parallel()
-	for _, status := range []deletion.Status{deletion.StatusCompleted, deletion.StatusFailed, deletion.StatusCancelled} {
+	for _, status := range []deletion.Status{deletion.StatusCompleted, deletion.StatusCancelled} {
 		st := &deletionMockStore{getStatus: status}
 		srv := newDeletionTestServer(t, st, &querytest.MockEngine{})
 

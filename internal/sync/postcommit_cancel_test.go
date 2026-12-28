@@ -14,13 +14,15 @@ import (
 func TestFullSyncCanceledAfterMessageCommitFinishesAttachmentAndSearch(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	env := newTestEnv(t)
-	env.Mock.Profile.MessagesTotal = 1
+	env.Mock.Profile.MessagesTotal = 2
 	env.Mock.Profile.HistoryID = 12345
 	env.Mock.AddMessage("msg-cancel-after-commit", testemail.NewMessage().
 		Subject("Cancel after commit").
 		Body("postcommitsyncneedle body.").
 		WithAttachment("report.bin", "application/octet-stream", []byte("attachment bytes")).
 		Bytes(), []string{"INBOX"})
+	env.Mock.AddMessage("next", testemail.NewMessage().Subject("Still buffered").Bytes(), []string{"INBOX"})
+	env.Mock.MessagePages = [][]string{{"msg-cancel-after-commit", "next"}}
 	withAttachmentsDir(t, env)
 
 	db := env.Store.DB()
@@ -36,6 +38,14 @@ func TestFullSyncCanceledAfterMessageCommitFinishesAttachmentAndSearch(t *testin
 	_, err := env.Syncer.Full(ctx, testEmail)
 	require.ErrorIs(err, context.Canceled, "sync surfaces the cancellation")
 	require.True(canceled(), "cancellation landed after the message commit")
+
+	source, err := env.Store.GetSourceByTypeAndIdentifier(t.Context(), "gmail", testEmail)
+	require.NoError(err)
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(err)
+	assert.EqualValues(1, run.MessagesAdded)
+	assert.Zero(run.MessagesProcessed)
+	assert.Zero(run.ErrorsCount, "unprocessed messages are not failed downloads")
 
 	var messageID int64
 	var hasAttachments bool

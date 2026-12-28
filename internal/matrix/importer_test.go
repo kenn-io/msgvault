@@ -61,6 +61,9 @@ func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	count, err := st.CountMessagesForSource(source.ID)
 	require.NoError(err)
 	assert.Equal(int64(5), count)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Member")
+	assert.NotEmpty(before["Member"])
+	assert.Equal(before, after)
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$one", "$delete-me", "$encrypted", "$reply", "$image", "$orphan-reply"})
 	require.NoError(err)
 	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$one"])
@@ -1071,6 +1074,7 @@ func TestMessageBodyFormattedText(t *testing.T) {
 	for _, tc := range []struct{ html, want string }{
 		{`<a href="https://matrix.to/#/@bob:example.org">@bob</a> <img data-mx-emoticon alt=":wave:"><pre>  hi</pre>`, "@bob (https://matrix.to/#/@bob:example.org) :wave:\n  hi"},
 		{`thanks <img data-mx-emoticon src="mxc://example.org/id" alt=":blobcat:">`, "thanks :blobcat:"},
+		{"one\u200b\u200ftwo", "one\u200b\u200ftwo"},
 		{`<img alt=':blobcat:' data-mx-emoticon="" />`, ":blobcat:"},
 		{`<img alt="photo">a   <b>word</b>`, "a word"},
 		{`<title><b>x</b></title>`, "x"},
@@ -2059,6 +2063,11 @@ func TestImporterSkipsPollEditWithoutTarget(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), sum.EventsSkipped)
 	assert.Zero(t, sum.MessagesAdded)
+}
+
+func TestJoinedNamePreservesDirectionMarks(t *testing.T) {
+	member := &event.MemberEventContent{Membership: event.MembershipJoin, Displayname: "Ann\u200f\nLee"}
+	assert.Equal(t, "Ann\u200f Lee", joinedName(member))
 }
 
 func TestCurrentMemberWithoutDisplayName(t *testing.T) {

@@ -182,6 +182,12 @@ func TestPersonEnrichmentManualRunCompletedIdempotencyRejectsDifferentPerson(t *
 		Outcome: "suppressed", PersonRevision: f.person.Revision,
 		PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64),
 	}))
+	extra, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+		RunID: run.ID, Owner: "manual-target-worker", ProviderName: f.profiles[0].Name, ProfileFingerprint: f.profiles[0].Fingerprint,
+		Now: f.now.Add(time.Minute), LeaseDuration: time.Minute,
+	})
+	requirements.NoError(err)
+	requirements.Nil(extra, "a manual run must leave other tracked people queued")
 	requirements.NoError(f.store.CompleteRun(t.Context(), run.ID, personenrichment.RunCompletion{
 		State: "succeeded", CompletedAt: f.now.Add(time.Minute),
 	}))
@@ -503,7 +509,7 @@ func TestPersonEnrichmentTriggerCoalescingKeepsSelectedKindAndGenerationPaired(t
 					require.NoError(f.store.EnqueuePersonEnrichmentContext(t.Context(), input))
 				}
 				run, _, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-					Kind: "manual", RequestedBy: string(first) + "-then-" + string(second), RequestedAt: f.now,
+					Kind: "scheduled", RequestedBy: string(first) + "-then-" + string(second), RequestedAt: f.now,
 				})
 				require.NoError(err)
 				lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
@@ -913,7 +919,7 @@ func TestPersonEnrichmentTriggerConsentGrantAndRevocationCancelPendingWork(t *te
 	assert.Equal("consent:"+formatEnrichmentTriggerID(consent.ID), rows[0].TriggerGeneration)
 
 	run, _, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "consent-revoke", RequestedAt: f.now,
+		Kind: "scheduled", RequestedBy: "consent-revoke", RequestedAt: f.now,
 	})
 	require.NoError(err)
 	lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
@@ -1196,7 +1202,7 @@ func TestOrganizationIdentityChangesInvalidateEnrichment(t *testing.T) {
 func TestCardDAVProjectionRetirementInvalidatesEnrichment(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
+	st, account, book := storetest.NewCardDAVStore(t)
 	input := remoteResource(book.CanonicalURL+"retired.vcf", "remote-retired",
 		"Retired Person", "retired@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{

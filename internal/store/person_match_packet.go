@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/personmatch"
 )
 
@@ -120,12 +121,11 @@ func (s *PersonMatchPairSummaries) addIdentifier(left bool, kind, value, service
 }
 
 func boundedIdentityField(value string, maxRunes int, truncated *bool) string {
-	runes := []rune(value)
-	if len(runes) > maxRunes {
-		runes = runes[:maxRunes]
+	prefix := textcut.PrefixRunes(value, maxRunes)
+	if len(prefix) < len(value) {
 		*truncated = true
 	}
-	return string(runes)
+	return prefix
 }
 
 func scorableIdentifierType(kind string) bool {

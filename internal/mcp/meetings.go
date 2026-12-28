@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -36,14 +37,14 @@ type MeetingBackend interface {
 	GetMeetingMetrics(ctx context.Context, request generated.GetMeetingMetricsBody) (*meetingcontent.Metrics, error)
 }
 
-func (h *handlers) getMeetingContext(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getMeetingContext(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	messageIDs, err := positiveInt64ArrayArg(args, "message_ids")
+	messageIDs, err := contract.PositiveInt64ArrayArg(args, "message_ids")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if len(messageIDs) == 0 {
-		return toolErrorResult("message_ids must contain at least one meeting message ID"), nil
+		return contract.ErrorResult("message_ids must contain at least one meeting message ID"), nil
 	}
 	body := generated.GetMeetingContextBody{MessageIds: &messageIDs}
 	if value, ok := args["format"].(string); ok && value != "" {
@@ -56,23 +57,23 @@ func (h *handlers) getMeetingContext(ctx context.Context, req toolRequest) (*too
 	if raw, found := args["max_bytes"]; found {
 		value, ok := raw.(float64)
 		if !ok || value != math.Trunc(value) || value < meetingMinMaxBytes || value > meetingMaxMaxBytes {
-			return toolErrorResult("max_bytes must be an integer between 4096 and 1048576"), nil
+			return contract.ErrorResult("max_bytes must be an integer between 4096 and 1048576"), nil
 		}
 		maxBytes := int64(value)
 		body.MaxBytes = &maxBytes
 	}
 	result, err := h.meetings.GetMeetingContext(ctx, body)
 	if err != nil {
-		return nil, newInternalError("get meeting context", err)
+		return nil, contract.NewInternalError("get meeting context", err)
 	}
-	return jsonResult(result)
+	return contract.JSONResult(result)
 }
 
-func (h *handlers) listMeetingActionItems(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) listMeetingActionItems(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	scope, err := meetingScopeFromArgs(args)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	body := generated.ListMeetingActionItemsBody{Scope: scope}
 	if value, ok := args["assignee_email"].(string); ok && value != "" {
@@ -82,47 +83,47 @@ func (h *handlers) listMeetingActionItems(ctx context.Context, req toolRequest) 
 		status := generated.MeetingActionsRequestStatus(value)
 		body.Status = &status
 	}
-	if value, ok := args[toolArgQuery].(string); ok && value != "" {
+	if value, ok := args[contract.ArgQuery].(string); ok && value != "" {
 		if !validateMeetingTextArg(value, 256) {
-			return toolErrorResult("query must be at most 256 characters"), nil
+			return contract.ErrorResult("query must be at most 256 characters"), nil
 		}
 		body.Query = &value
 	}
-	if raw, found := args[toolArgLimit]; found {
+	if raw, found := args[contract.ArgLimit]; found {
 		value, ok := raw.(float64)
 		if !ok || value != math.Trunc(value) || value < 1 || value > meetingMaxActionLimit {
-			return toolErrorResult("limit must be an integer between 1 and 200"), nil
+			return contract.ErrorResult("limit must be an integer between 1 and 200"), nil
 		}
 		limit := int64(value)
 		body.Limit = &limit
 	}
-	if value, ok := args[toolArgCursor].(string); ok && value != "" {
+	if value, ok := args[contract.ArgCursor].(string); ok && value != "" {
 		body.Cursor = &value
 	}
 	result, err := h.meetings.ListMeetingActionItems(ctx, body)
 	if err != nil {
-		return nil, newInternalError("list meeting action items", err)
+		return nil, contract.NewInternalError("list meeting action items", err)
 	}
-	return jsonResult(result)
+	return contract.JSONResult(result)
 }
 
-func (h *handlers) getMeetingMetrics(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getMeetingMetrics(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	scope, err := meetingScopeFromArgs(req.GetArguments())
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	result, err := h.meetings.GetMeetingMetrics(ctx, generated.GetMeetingMetricsBody{Scope: scope})
 	if err != nil {
-		return nil, newInternalError("get meeting metrics", err)
+		return nil, contract.NewInternalError("get meeting metrics", err)
 	}
-	return jsonResult(result)
+	return contract.JSONResult(result)
 }
 
 func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, error) {
 	scope := &generated.MeetingScopeRequest{}
 	present := false
 	if _, found := args["message_ids"]; found {
-		ids, err := positiveInt64ArrayArg(args, "message_ids")
+		ids, err := contract.PositiveInt64ArrayArg(args, "message_ids")
 		if err != nil {
 			return nil, err
 		}
@@ -135,7 +136,7 @@ func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, 
 		if _, found := args[key]; !found {
 			continue
 		}
-		ids, err := positiveInt64ArrayArg(args, key)
+		ids, err := contract.PositiveInt64ArrayArg(args, key)
 		if err != nil {
 			return nil, err
 		}
@@ -146,7 +147,7 @@ func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, 
 		present = true
 	}
 	if _, found := args["domains"]; found {
-		domains, err := stringArrayArg(args, "domains")
+		domains, err := contract.StringArrayArg(args, "domains")
 		if err != nil {
 			return nil, err
 		}
@@ -156,11 +157,11 @@ func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, 
 		scope.Domains = domains
 		present = true
 	}
-	personID, err := positiveInt64Arg(args, toolArgPersonID)
+	personID, err := contract.PositiveInt64Arg(args, contract.ArgPersonID)
 	if err != nil {
 		return nil, err
 	}
-	participantID, err := positiveInt64Arg(args, toolArgParticipantID)
+	participantID, err := contract.PositiveInt64Arg(args, contract.ArgParticipantID)
 	if err != nil {
 		return nil, err
 	}
@@ -178,11 +179,11 @@ func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, 
 	if scope.PersonID != nil && scope.ParticipantID != nil {
 		return nil, errors.New("person_id and participant_id are mutually exclusive")
 	}
-	after, err := meetingTimestampArg(args, toolArgAfter)
+	after, err := meetingTimestampArg(args, contract.ArgAfter)
 	if err != nil {
 		return nil, err
 	}
-	before, err := meetingTimestampArg(args, toolArgBefore)
+	before, err := meetingTimestampArg(args, contract.ArgBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -228,9 +229,9 @@ func listMeetingActionItemsDefinition(_ *handlers) toolDefinition {
 	query := stringSchema("Literal case-insensitive title or description substring")
 	maxQuery := 256
 	query.MaxLength = &maxQuery
-	properties[toolArgQuery] = query
-	properties[toolArgLimit] = boundedIntegerWithDefault("Maximum action rows", 1, meetingMaxActionLimit, meetingDefaultActionLimit)
-	properties[toolArgCursor] = stringSchema("Opaque continuation cursor")
+	properties[contract.ArgQuery] = query
+	properties[contract.ArgLimit] = boundedIntegerWithDefault("Maximum action rows", 1, meetingMaxActionLimit, meetingDefaultActionLimit)
+	properties[contract.ArgCursor] = stringSchema("Opaque continuation cursor")
 	definition := readDefinition(
 		ToolListMeetingActionItems,
 		"List archived source-reported meeting action evidence with provenance and scope coverage.",
@@ -256,17 +257,17 @@ func getMeetingMetricsDefinition(_ *handlers) toolDefinition {
 
 func meetingScopeSchemaProperties() map[string]*jsonschema.Schema {
 	return map[string]*jsonschema.Schema{
-		"message_ids":     meetingIDArraySchema("Exact meeting message IDs; an explicit empty array matches none", false),
-		"source_ids":      meetingNonEmptyIDArraySchema("Exact source IDs"),
-		"participant_ids": meetingNonEmptyIDArraySchema("Exact observed participant IDs"),
-		toolArgPersonID:   safeIDSchema("Durable person ID; mutually exclusive with participant IDs"),
-		toolArgParticipantID: safeIDSchema(
+		"message_ids":        meetingIDArraySchema("Exact meeting message IDs; an explicit empty array matches none", false),
+		"source_ids":         meetingNonEmptyIDArraySchema("Exact source IDs"),
+		"participant_ids":    meetingNonEmptyIDArraySchema("Exact observed participant IDs"),
+		contract.ArgPersonID: safeIDSchema("Durable person ID; mutually exclusive with participant IDs"),
+		contract.ArgParticipantID: safeIDSchema(
 			"Observed participant reference resolved through its durable person when bound; mutually exclusive with participant_ids",
 		),
-		"domains":     meetingStringArraySchema("Exact case-insensitive participant domains"),
-		toolArgAfter:  meetingTimestampSchema("Meetings on or after this RFC3339 timestamp"),
-		toolArgBefore: meetingTimestampSchema("Meetings before this RFC3339 timestamp"),
-		"deletion":    stringSchema("Archived source deletion state", "any", "active", "deleted"),
+		"domains":          meetingStringArraySchema("Exact case-insensitive participant domains"),
+		contract.ArgAfter:  meetingTimestampSchema("Meetings on or after this RFC3339 timestamp"),
+		contract.ArgBefore: meetingTimestampSchema("Meetings before this RFC3339 timestamp"),
+		"deletion":         stringSchema("Archived source deletion state", "any", "active", "deleted"),
 	}
 }
 
@@ -324,19 +325,19 @@ func validateMeetingTextArg(value string, limit int) bool {
 	return utf8.RuneCountInString(strings.TrimSpace(value)) <= limit
 }
 
-func (h *handlers) getMeetingRecord(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getMeetingRecord(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	ref, _ := req.GetArguments()["ref"].(string)
 	if ref == "" {
-		return toolErrorResult("ref is required"), nil
+		return contract.ErrorResult("ref is required"), nil
 	}
 	record, err := h.meetings.MeetingRecord(ctx, ref)
 	if err != nil {
 		if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok && apiErr.Status >= 400 && apiErr.Status < 500 {
-			return toolErrorResult(apiErr.Code + ": " + apiErr.Message), nil
+			return contract.ErrorResult(apiErr.Code + ": " + apiErr.Message), nil
 		}
-		return nil, newInternalError("get meeting record", err)
+		return nil, contract.NewInternalError("get meeting record", err)
 	}
-	return jsonResult(record)
+	return contract.JSONResult(record)
 }
 
 func getMeetingRecordDefinition() toolDefinition {
@@ -351,33 +352,33 @@ type meetingDecisionBackend interface {
 	DecideMeetingLink(ctx context.Context, left, right, decision string) (store.MeetingLinkDecisionResult, error)
 }
 
-func (h *handlers) decideMeetingLink(ctx context.Context, req toolRequest, decision string) (*toolResult, error) {
+func (h *handlers) decideMeetingLink(ctx context.Context, req contract.Request, decision string) (*contract.Result, error) {
 	left, _ := req.GetArguments()["left"].(string)
 	right, _ := req.GetArguments()["right"].(string)
 	if left == "" || right == "" {
-		return toolErrorResult("left and right are required"), nil
+		return contract.ErrorResult("left and right are required"), nil
 	}
 	backend, ok := h.meetings.(meetingDecisionBackend)
 	if !ok {
-		return toolErrorResult("meeting decisions are unavailable"), nil
+		return contract.ErrorResult("meeting decisions are unavailable"), nil
 	}
 	result, err := backend.DecideMeetingLink(ctx, left, right, decision)
 	if err != nil {
 		if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok && apiErr.Status >= 400 && apiErr.Status < 500 {
-			return toolErrorResult(apiErr.Code + ": " + apiErr.Message), nil
+			return contract.ErrorResult(apiErr.Code + ": " + apiErr.Message), nil
 		}
-		return nil, newInternalError("decide meeting link", err)
+		return nil, contract.NewInternalError("decide meeting link", err)
 	}
-	return jsonResult(result)
+	return contract.JSONResult(result)
 }
 
-func (h *handlers) linkMeeting(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) linkMeeting(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	return h.decideMeetingLink(ctx, req, "link")
 }
-func (h *handlers) unlinkMeeting(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) unlinkMeeting(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	return h.decideMeetingLink(ctx, req, "unlink")
 }
-func (h *handlers) resetMeetingLink(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) resetMeetingLink(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	return h.decideMeetingLink(ctx, req, "clear")
 }
 
@@ -393,31 +394,31 @@ type meetingSuggestionBackend interface {
 	SuggestMeetingLinks(ctx context.Context, ref string, limit int) (store.MeetingSuggestionPage, error)
 }
 
-func (h *handlers) suggestMeetingLinks(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) suggestMeetingLinks(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	ref, _ := req.GetArguments()["ref"].(string)
 	if ref == "" {
-		return toolErrorResult("ref is required"), nil
+		return contract.ErrorResult("ref is required"), nil
 	}
 	limit := 0
 	if raw, found := req.GetArguments()["limit"]; found {
 		value, ok := raw.(float64)
 		if !ok || value != math.Trunc(value) || value < 1 || value > 100 {
-			return toolErrorResult("limit must be an integer between 1 and 100"), nil
+			return contract.ErrorResult("limit must be an integer between 1 and 100"), nil
 		}
 		limit = int(value)
 	}
 	backend, ok := h.meetings.(meetingSuggestionBackend)
 	if !ok {
-		return toolErrorResult("meeting suggestions are unavailable"), nil
+		return contract.ErrorResult("meeting suggestions are unavailable"), nil
 	}
 	page, err := backend.SuggestMeetingLinks(ctx, ref, limit)
 	if err != nil {
 		if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok && apiErr.Status >= 400 && apiErr.Status < 500 {
-			return toolErrorResult(apiErr.Code + ": " + apiErr.Message), nil
+			return contract.ErrorResult(apiErr.Code + ": " + apiErr.Message), nil
 		}
-		return nil, newInternalError("suggest meeting links", err)
+		return nil, contract.NewInternalError("suggest meeting links", err)
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }
 
 func suggestMeetingLinksDefinition() toolDefinition {

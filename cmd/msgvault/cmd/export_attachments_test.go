@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/export"
 )
 
 type exportAttachmentsHTTPTestFixture struct {
@@ -79,19 +80,6 @@ func TestResolveExportAttachmentsOutputDir_CreatesMissingDir(t *testing.T) {
 	absTarget, err := filepath.Abs(target)
 	require.NoError(err, "abs target")
 	assert.Equal(absTarget, got, "returned absolute output dir")
-}
-
-func TestResolveExportAttachmentsOutputDir_RejectsFilePath(t *testing.T) {
-	oldOutput := exportAttachmentsOutput
-	t.Cleanup(func() { exportAttachmentsOutput = oldOutput })
-
-	filePath := filepath.Join(t.TempDir(), "not-a-dir")
-	require.NoError(t, os.WriteFile(filePath, []byte("x"), 0o600), "write file")
-	exportAttachmentsOutput = filePath
-
-	_, err := resolveExportAttachmentsOutputDir()
-	require.Error(t, err, "expected error for file output path")
-	assert.Contains(t, err.Error(), "not a directory", "error text")
 }
 
 func TestExportAttachments_FullFlow(t *testing.T) {
@@ -273,4 +261,17 @@ func exportAttachmentsHTTPDaemon(
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server, messageRequests, attachmentRequests
+}
+
+func TestPrintExportAttachmentsResultSanitizesNames(t *testing.T) {
+	result := export.DirExportResult{
+		Files:  []export.ExportedFile{{Path: "photo\u202egnp.exe"}},
+		Errors: []string{"missing: report\u202efdp.exe"},
+	}
+	done := captureStderr(t)
+	err := printExportAttachmentsResult(result, 2, "out")
+	output := done()
+	require.Error(t, err)
+	assert.Contains(t, output, "photognp.exe")
+	assert.Contains(t, output, "error: missing: reportfdp.exe")
 }

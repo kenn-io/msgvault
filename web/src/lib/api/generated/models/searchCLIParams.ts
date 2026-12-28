@@ -8,6 +8,10 @@ export type SearchCLIParams = {
    */
   include_snippet?: boolean;
   /**
+   * Group results by conversation
+   */
+  group_by?: string;
+  /**
    * Search query; full text accepts standalone pipe-separated OR alternatives
    */
   q: string;
@@ -23,6 +27,10 @@ export type SearchCLIParams = {
    * Message type filter; repeat or comma-separate for multiple values
    */
   message_type?: string;
+  /**
+   * Order matches by date (default) or relevance
+   */
+  sort?: string;
   /**
    * Source deletion scope: active (default), deleted, or any
    */

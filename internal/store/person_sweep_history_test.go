@@ -552,7 +552,7 @@ func assertPersonSweepRunStillRunning(t *testing.T, f personSweepBudgetFixture) 
 }
 
 func TestPersonSweepShowWithheldEvidence(t *testing.T) {
-	for _, scenario := range []string{"removed", "merged cold", "deleted upstream", "deleted locally", "unknown ref"} {
+	for _, scenario := range []string{"removed", "merged twice", "merged cold", "deleted upstream", "deleted locally", "unknown ref"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, worker, _ := newProjectionFreshnessSweep(t)
 			ctx := t.Context()
@@ -590,6 +590,31 @@ func TestPersonSweepShowWithheldEvidence(t *testing.T) {
 				runFreshnessSweep(t, worker, f.alicePersonID)
 				got := check(false)
 				assert.Empty(t, got.EvidenceStatusEvents, "later support events belong to another generation")
+				return
+			case "merged twice":
+				var destinations [2]int64
+				for i := range destinations {
+					dest, err := st.GetOrCreateSource("slack", fmt.Sprintf("sweep-destination-%d", i))
+					require.NoError(t, err)
+					destinations[i] = dest.ID
+				}
+				_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: f.sourceID, IntoSourceID: destinations[0]})
+				require.NoError(t, err)
+				// A sweep between the merges cites the account in the middle.
+				var id int64
+				var stored string
+				require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id, source_ref FROM person_fact_evidence WHERE source_class='archive'`).Scan(&id, &stored))
+				ref, err := peoplesweep.DecodePersonSweepEvidenceRef(stored)
+				require.NoError(t, err)
+				ref.SourceMessageID = fmt.Sprintf("msgvault-archive:%d:%d", f.sourceID, ref.MessageID)
+				ref.SourceID = destinations[0]
+				stored, err = peoplesweep.EncodePersonSweepEvidenceRef(ref)
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE person_fact_evidence SET source_ref=? WHERE id=?`), stored, id)
+				require.NoError(t, err)
+				_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: destinations[0], IntoSourceID: destinations[1]})
+				require.NoError(t, err)
+				check(true)
 				return
 			case "merged cold":
 				dest, err := st.GetOrCreateSource("slack", "sweep-destination")

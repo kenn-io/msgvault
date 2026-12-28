@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -121,7 +122,7 @@ func TestSQLiteInstantDatePredicateUsesExpressionIndex(t *testing.T) {
 		WithSentAt(time.Date(2024, 1, 15, 16, 0, 0, 0, time.UTC)).
 		Create(t, f.Store)
 
-	predicate := (query.SQLiteQueryDialect{}).DateComparison("m.sent_at", ">=")
+	predicate := (querydialect.SQLite{}).DateComparison("m.sent_at", ">=")
 	rows, err := f.Store.DB().QueryContext(t.Context(),
 		"EXPLAIN QUERY PLAN SELECT m.id FROM messages m WHERE "+predicate,
 		"2024-01-15 15:30:00",

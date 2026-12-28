@@ -193,7 +193,7 @@ x86-64-v3 instructions (AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE) on Windows and
 Linux AMD64. `internal/cpucheck` stops msgvault with a message on CPUs without
 them. Two CI jobs check this under emulation:
 
-- The Windows job runs the built `msgvault.exe` under Intel SDE as a Core 2
+- The `build-windows` job runs the built `msgvault.exe` under Intel SDE as a Core 2
   and as a Sandy Bridge CPU, and checks the message and exit code.
 - A Linux job runs the AMD64 executable under QEMU as a Core 2 (Penryn) and
   as a Sandy Bridge, and checks the same. It then runs the standalone check
@@ -413,10 +413,10 @@ file; a missing file keeps round-robin assignment. Unlisted tests get the median
 recorded duration, and removed tests are ignored. Each successful shard line
 reports its summed top-level test-seconds. Refresh
 `internal/store/testdata/shard-weights-postgres.txt` from a recent successful
-main run's `test-postgres-sharded (store)` job with:
+main run's three `test-postgres-sharded (store-*)` jobs with:
 
 ```bash
-gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
+for job in <job-id> <job-id> <job-id>; do gh run view -R kenn-io/msgvault --job "$job" --log; done | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 ```
 
 Make targets, shard scripts, and CI's whole-package test steps run Go tests in
@@ -443,11 +443,16 @@ looks for breakage between separately green pull requests:
 
 - `checks`: Linux lint, API contract, generated artifact, and vulnerability checks.
 - The Linux SQLite test suite: `test` and the three `test-sharded` jobs.
-- `frontend` and `web-e2e`.
+- `frontend`, `web-browser`, and `web-e2e`.
 - `release-linux-smoke` and `standalone-linux-runtime` for amd64 only.
-- `test-postgres-sharded (store)`, which runs the PostgreSQL schema, migration,
+- `test-postgres-sharded (store-1)` to `(store-3)`, which run the PostgreSQL schema, migration,
   and upgrade tests. The SQLite suite covers the same tests on SQLite, including
   `TestSchemaVersionContract`.
+
+Pull requests split the slowest jobs across runners with `TEST_PART=<index>/<count>`,
+which `make test-unsharded`, `make test-pg-shipped-unsharded`, and
+`scripts/test-package-shards.sh` read. The jobs that save the shared Go caches
+run whole on `main`, because each trims its cache to the packages it built.
 
 Windows, arm64, pgvector, and the other PostgreSQL jobs skip merge groups. The
 PostgreSQL CLI and API shards, the follow-up checks for the PostgreSQL library
@@ -540,10 +545,10 @@ cache once in an empty scratch directory, then reuse it:
 
 ```bash
 explore_bench_root=$(mktemp -d)
-go test -tags 'fts5 sqlite_vec' ./internal/query -run '^$' \
+go test -tags 'fts5 sqlite_vec' ./internal/query/analytics -run '^$' \
   -bench '^BenchmarkExploreScaleBuild$' -benchtime=1x \
   -args -relationship-bench-root="$explore_bench_root"
-go test -tags 'fts5 sqlite_vec' ./internal/query -run '^$' \
+go test -tags 'fts5 sqlite_vec' ./internal/query/analytics -run '^$' \
   -bench '^BenchmarkExploreScaleQueries$' -benchtime=4x \
   -args -relationship-bench-root="$explore_bench_root"
 ```
@@ -707,13 +712,33 @@ ignored.
 
 ## API schema version maintenance
 
-When the HTTP API contract changes, bump `APISchemaVersion` in `internal/api/openapi.go`.
-Handler changes absent from the generated documents also need a bump.
-Add the marker path the test prints under `internal/api/testdata/api-version-contracts/`, with a
-one-line summary. Replace `<summary-sha256>` with `printf '%s' 'Your summary' | sha256sum | cut -d ' ' -f 1`.
+Leave `APISchemaVersion` in `internal/api/openapi.go` alone for an additive change: a new route,
+optional parameter, or response field, or a behavior change that keeps what existing routes and
+fields mean. A newer CLI can then connect to an older server that reports the same version but
+lacks the addition, so a new command fails there and a new parameter is ignored.
+
+Bump the version only when:
+
+- **The change breaks existing clients: take the next major.** Examples are a removed or renamed
+  route or field, a new required input, a changed type, or a change in what an existing route or
+  field means, even if the schema stays the same. Only a major bump makes an older CLI
+  refuse the newer server.
+- **The change is additive, but an older server would widen results or actions: take the next
+  minor.** For example, an older server that ignores a new filter returns or changes more than the
+  user asked for. The CLI then refuses servers that report an older version.
+
+CI detects neither a missing major bump for a breaking change nor a missing minor bump for a change
+an older server would widen results or actions for, such as a new filter. Review must check both.
+
+With each bump, add the marker path the test prints under `internal/api/testdata/api-version-contracts/`,
+with a one-line summary. Replace `<summary-sha256>` with `printf '%s' 'Your summary' | sha256sum | cut -d ' ' -f 1`.
 The suffix identifies the marker; the test does not check it against the summary.
-Keep every base marker. Replace a branch-only marker after changing its contract; if the version
-is used on the base, take the next minor and move feature minimums introduced by your change.
+If the API changes again before the bump lands, rename the new marker to match the digest the test prints.
+Keep every base marker, even when the API changes under the same version.
+If another change has taken your version on the base, take
+the next one of the same kind, even if the test suggests the next minor, and move feature minimums
+introduced by your change.
+
 The contract test skips locally when the base is unavailable and fails in CI.
 If the main branch is on `upstream`, fetch it and set the base before testing:
 

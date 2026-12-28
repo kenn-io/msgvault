@@ -207,6 +207,30 @@ func TestParse_InvalidPartContentTypePreservesNameParameter(t *testing.T) {
 	assert.Equal([]byte("synthetic pdf bytes"), msg.Attachments[0].Content)
 }
 
+func TestParse_PreservesContentIDAsWritten(t *testing.T) {
+	for _, tc := range []struct{ name, header, want string }{
+		{"plain", "<image-1@x.example>", "image-1@x.example"},
+		{"plus", "<part1.abc+def@x.example>", "part1.abc+def@x.example"},
+		{"percent escape", "<part1%20abc@x.example>", "part1%20abc@x.example"},
+		{"surrounding whitespace", " \t<image-1@x.example> \t", "image-1@x.example"},
+		{"without brackets", "part1.abc+def@x.example", "part1.abc+def@x.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte("MIME-Version: 1.0\r\n" +
+				"Content-Type: multipart/related; boundary=outer\r\n\r\n" +
+				"--outer\r\nContent-Type: text/html\r\n\r\n<p>body</p>\r\n" +
+				"--outer\r\nContent-Type: image/png\r\n" +
+				"Content-Disposition: inline\r\n" +
+				"Content-ID: " + tc.header + "\r\n\r\npng\r\n" +
+				"--outer--\r\n")
+
+			msg := mustParse(t, raw)
+			require.Len(t, msg.Attachments, 1)
+			assert.Equal(t, tc.want, msg.Attachments[0].ContentID)
+		})
+	}
+}
+
 func TestParse_InvalidPartContentTypePreservesContentIDAsInline(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -503,8 +527,8 @@ func TestToUTC(t *testing.T) {
 	})
 
 	// Test with named timezone: should keep same time values but mark as UTC
-	t.Run("named timezone keeps same values as UTC", func(t *testing.T) {
-		// Create a time at 15:04:05 with some location
+	t.Run("unknown named timezone keeps same values as UTC", func(t *testing.T) {
+		// Create a time at 15:04:05 with a non-RFC-5322 zone name
 		loc := time.FixedZone("test", -7*60*60)
 		input := time.Date(2006, 1, 2, 15, 4, 5, 0, loc)
 
@@ -512,7 +536,7 @@ func TestToUTC(t *testing.T) {
 
 		// Should be 15:04:05 UTC (same wall-clock time, different instant)
 		want := time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)
-		assert.True(t, got.Equal(want), "toUTC() with named timezone = %v, want %v", got, want)
+		assert.True(t, got.Equal(want), "toUTC() with unknown named timezone = %v, want %v", got, want)
 		assert.Equal(t, time.UTC, got.Location(), "toUTC() location")
 	})
 }
@@ -559,25 +583,38 @@ func TestParseDate(t *testing.T) {
 		{"ISO 8601 UTC", "2006-01-02T15:04:05Z",
 			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
 
-		// Named timezone handling - time values kept as-is, marked UTC
-		// Named TZ offsets are platform-dependent, so we treat them as UTC
+		// RFC 5322 section 4.3 named zones apply fixed offsets regardless of host timezone
 		{"minute precision EST in summer", "2 Jul 2026 23:30 EST",
-			time.Date(2026, 7, 2, 23, 30, 0, 0, time.UTC)},
+			time.Date(2026, 7, 3, 4, 30, 0, 0, time.UTC)},
 		{"minute precision EDT in winter", "Fri, 02 Jan 2026 23:30 EDT",
-			time.Date(2026, 1, 2, 23, 30, 0, 0, time.UTC)},
-		{"RFC1123 named zone MST", "Mon, 2 Jan 2006 15:04:05 MST",
-			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
-		{"single-digit day named zone", "Mon, 2 Jan 2006 15:04:05 PST",
-			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
-		{"no weekday named zone", "02 Jan 2006 15:04:05 EST",
-			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
-		{"UnixDate format", "Mon Jan  2 15:04:05 MST 2006",
-			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
-		// Verify named TZ works regardless of system timezone (was broken on CST systems)
-		{"RFC1123 named zone EST", "Mon, 02 Jan 2006 15:04:05 EST",
-			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
+			time.Date(2026, 1, 3, 3, 30, 0, 0, time.UTC)},
+		{"RFC1123 named zone EDT", "Mon, 10 Mar 2025 10:00:00 EDT",
+			time.Date(2025, 3, 10, 14, 0, 0, 0, time.UTC)},
+		{"RFC1123 named zone EST", "Mon, 10 Mar 2025 10:00:00 EST",
+			time.Date(2025, 3, 10, 15, 0, 0, 0, time.UTC)},
+		{"lowercase named zone est", "Mon, 10 Mar 2025 10:00:00 est",
+			time.Date(2025, 3, 10, 15, 0, 0, 0, time.UTC)},
+		{"RFC1123 named zone CDT", "Mon, 10 Mar 2025 10:00:00 CDT",
+			time.Date(2025, 3, 10, 15, 0, 0, 0, time.UTC)},
 		{"RFC1123 named zone CST", "Mon, 02 Jan 2006 15:04:05 CST",
-			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
+			time.Date(2006, 1, 2, 21, 4, 5, 0, time.UTC)},
+		{"RFC1123 named zone MDT", "Mon, 10 Mar 2025 10:00:00 MDT",
+			time.Date(2025, 3, 10, 16, 0, 0, 0, time.UTC)},
+		{"RFC1123 named zone MST", "Mon, 2 Jan 2006 15:04:05 MST",
+			time.Date(2006, 1, 2, 22, 4, 5, 0, time.UTC)},
+		{"RFC1123 named zone PDT", "Mon, 10 Mar 2025 10:00:00 PDT",
+			time.Date(2025, 3, 10, 17, 0, 0, 0, time.UTC)},
+		{"single-digit day named zone PST", "Mon, 2 Jan 2006 15:04:05 PST",
+			time.Date(2006, 1, 2, 23, 4, 5, 0, time.UTC)},
+		{"no weekday named zone EST", "02 Jan 2006 15:04:05 EST",
+			time.Date(2006, 1, 2, 20, 4, 5, 0, time.UTC)},
+		{"UnixDate format MST", "Mon Jan  2 15:04:05 MST 2006",
+			time.Date(2006, 1, 2, 22, 4, 5, 0, time.UTC)},
+		{"RFC1123 GMT", "Mon, 10 Mar 2025 10:00:00 GMT",
+			time.Date(2025, 3, 10, 10, 0, 0, 0, time.UTC)},
+		// Non-RFC-5322 named zones remain wall-clock UTC
+		{"non-RFC5322 named zone IST", "Mon, 10 Mar 2025 10:00:00 IST",
+			time.Date(2025, 3, 10, 10, 0, 0, 0, time.UTC)},
 
 		// No timezone at all - treated like named TZ (no offset to convert)
 		{"SQL-like no tz", "2006-01-02 15:04:05",
@@ -1058,4 +1095,11 @@ func TestParseReturnedMessageWithoutDisposition(t *testing.T) {
 	assert.Equal(t, []byte(returned), file.Content)
 	assert.Empty(t, file.Disposition)
 	assert.False(t, file.IsInline)
+}
+
+func TestVisibleText(t *testing.T) {
+	assert.Equal(t, "<https://example.org>", VisibleText("<https://example.org>"))
+	for _, tag := range []string{"mark", "sub", "sup", "small", "big", "strike", "ins"} {
+		assert.True(t, HasHTMLTag("<"+tag+">station</"+tag+">"), tag)
+	}
 }

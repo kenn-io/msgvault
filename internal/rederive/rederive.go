@@ -84,11 +84,12 @@ func Lookup(sourceType string) (Func, string, bool) {
 }
 
 func passes(sourceType, identifier string, retry bool) []entry {
+	ics := entry{fn: icsText, version: "ics-text-v2"}
 	email := entry{fn: emailPass(LedgerKey(sourceType, identifier, emailVersion), retry), version: emailVersion}
 	if fn, version, ok := Lookup(sourceType); ok {
-		return []entry{{fn: fn, version: version}, email}
+		return []entry{{fn: fn, version: version}, email, ics}
 	}
-	return []entry{email}
+	return []entry{email, ics}
 }
 
 // SourceTypes lists every registered source type, sorted for stable output.
@@ -205,4 +206,31 @@ func Pending(ctx context.Context, s *store.Store, sourceType, identifier string)
 		}
 	}
 	return false, nil
+}
+
+func icsText(ctx context.Context, s *store.Store, sourceID int64, _ func(string)) (*Summary, error) {
+	sum := &Summary{unchanged: true}
+	rows, err := s.ScanArchivedICSForRepairContext(ctx, sourceID, 0, 100)
+	if err != nil || len(rows) == 0 {
+		return sum, err
+	}
+	zone, err := s.CalendarZoneContext(ctx, sourceID)
+	for err == nil && len(rows) > 0 {
+		for _, row := range rows {
+			sum.MessagesScanned++
+			changed, bad, err := s.RepairICSTextContext(ctx, row, zone)
+			if err != nil {
+				return sum, err
+			}
+			if bad {
+				sum.Undecodable++
+			}
+			if changed {
+				sum.BodiesRewritten++
+				sum.unchanged = false
+			}
+		}
+		rows, err = s.ScanArchivedICSForRepairContext(ctx, sourceID, rows[len(rows)-1].MessageID, 100)
+	}
+	return sum, err
 }

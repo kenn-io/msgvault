@@ -235,6 +235,14 @@ func (s *Store) appendPersonSweepChangeTx(
 // trigger on this hot path because even an inert trigger forces a statement
 // journal for every message insert.
 func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error {
+	var tracking bool
+	if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM person_tracking)`).Scan(&tracking); err != nil {
+		return fmt.Errorf("check person tracking for inserted message: %w", err)
+	}
+	if !tracking {
+		return nil
+	}
+
 	recipientRole := personSweepRecipientRolePredicate("mr.recipient_type")
 	roster := personSweepRosterPredicateSQL("pp.person_id")
 	scope := fmt.Sprintf(`

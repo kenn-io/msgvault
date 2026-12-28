@@ -13,7 +13,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/chatwoot"
@@ -119,7 +119,7 @@ func TestProviderFailureReasons(t *testing.T) {
 			return err
 		}},
 		{"beeper", 401, "", "auth", func(ctx context.Context, url string) error {
-			_, err := beeper.NewClient(url, func(context.Context) (string, error) { return "synthetic", nil }, 1000).ListAccounts(ctx)
+			_, err := desktop.NewClient(url, func(context.Context) (string, error) { return "synthetic", nil }, 1000).ListAccounts(ctx)
 			return err
 		}},
 		{"chatwoot", 401, "", "auth", func(ctx context.Context, url string) error {

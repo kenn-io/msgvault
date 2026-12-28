@@ -40,6 +40,18 @@ func IngestRawMessage(
 	return ingestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil, "", rules)
 }
 
+// IngestRawMessageWithSentState saves the provider’s send state with the MIME it describes.
+func IngestRawMessageWithSentState(
+	ctx context.Context, st *store.Store,
+	sourceID int64, identifier, attachmentsDir string,
+	labelIDs []int64, sourceMsgID, rawHash string,
+	raw []byte, fallbackDate time.Time,
+	log *slog.Logger, rules []mime.RelayedSenderRule,
+	sent sql.NullBool,
+) error {
+	return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil, "", false, false, rules, sent)
+}
+
 type rawMessageIngestFunc func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error
 
 func rawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderRule) rawMessageIngestFunc {
@@ -50,7 +62,7 @@ func rawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 
 func strictRawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderRule) rawMessageIngestFunc {
 	return func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
-		return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, images, "", true, true, rules)
+		return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, images, "", true, true, rules, sql.NullBool{})
 	}
 }
 
@@ -74,6 +86,25 @@ func OnlyErrorsOf(err, target error) bool {
 		return OnlyErrorsOf(wrapped, target)
 	}
 	return errors.Is(err, target)
+}
+
+// messageSenderID returns the participant saved as a message's sender.
+func messageSenderID(ctx context.Context, st *store.Store, parsed *mime.Message,
+	participants map[string]int64, relayType, relayValue string,
+) (sql.NullInt64, error) {
+	if relayType != "" {
+		id, err := st.EnsureParticipantByIdentifierContext(ctx, relayType, relayValue, strings.TrimSpace(parsed.From[0].Name))
+		if err != nil {
+			return sql.NullInt64{}, fmt.Errorf("ensure relay author: %w", err)
+		}
+		return sql.NullInt64{Int64: id, Valid: true}, nil
+	}
+	if len(parsed.From) > 0 && parsed.From[0].Email != "" {
+		if id, ok := participants[parsed.From[0].Email]; ok {
+			return sql.NullInt64{Int64: id, Valid: true}, nil
+		}
+	}
+	return sql.NullInt64{}, nil
 }
 
 // failureKind returns kind, extended with the content an earlier failure
@@ -124,7 +155,7 @@ func ingestRawMessage(
 	log *slog.Logger, images *remoteimage.Fetcher, threadID string, rules []mime.RelayedSenderRule,
 ) error {
 	return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs,
-		sourceMsgID, rawHash, raw, fallbackDate, log, images, threadID, false, false, rules)
+		sourceMsgID, rawHash, raw, fallbackDate, log, images, threadID, false, false, rules, sql.NullBool{})
 }
 
 // ingestRawMessageWithCompletion reports, when strict, attachment storage and
@@ -136,12 +167,13 @@ func ingestRawMessage(
 func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	sourceID int64, identifier, attachmentsDir string, labelIDs []int64,
 	sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
-	log *slog.Logger, images *remoteimage.Fetcher, threadID string, strict, requireImages bool, rules []mime.RelayedSenderRule,
+	log *slog.Logger, images *remoteimage.Fetcher, threadID string, strict, requireImages bool, rules []mime.RelayedSenderRule, sent sql.NullBool,
 ) error {
 	parsed, data, err := prepareRawMessage(ctx, st, sourceID, identifier, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, threadID, strict, rules)
 	if err != nil {
 		return err
 	}
+	data.Message.IsSent = sent
 	messageID, err := st.PersistMessageContext(ctx, data)
 	if err != nil {
 		return err
@@ -187,19 +219,9 @@ func prepareRawMessage(ctx context.Context, st *store.Store,
 		return nil, nil, fmt.Errorf("ensure participants: %w", err)
 	}
 
-	var senderID sql.NullInt64
-	if relayType != "" {
-		id, err := st.EnsureParticipantByIdentifierContext(ctx, relayType, relayValue, strings.TrimSpace(parsed.From[0].Name))
-		if err != nil {
-			return nil, nil, fmt.Errorf("ensure relay author: %w", err)
-		}
-		senderID = sql.NullInt64{Int64: id, Valid: true}
-	}
-
-	if relayType == "" && len(parsed.From) > 0 && parsed.From[0].Email != "" {
-		if id, ok := participantMap[parsed.From[0].Email]; ok {
-			senderID = sql.NullInt64{Int64: id, Valid: true}
-		}
+	senderID, err := messageSenderID(ctx, st, parsed, participantMap, relayType, relayValue)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	isFromMe := isOwnerAuthored(parsed, identifier)
@@ -324,6 +346,30 @@ func emailFTSDoc(parsed *mime.Message, subject, body string) *store.FTSDoc {
 	}
 }
 
+func isImportCancellation(ctx context.Context, err error) bool {
+	return ctx.Err() == context.Canceled && OnlyErrorsOf(err, context.Canceled)
+}
+
+func warnImageFailures(ctx context.Context, log *slog.Logger, messageID int64, failures []error) {
+	for _, err := range failures {
+		if !isImportCancellation(ctx, err) {
+			log.Warn("failed to archive remote image", "message", messageID, "error", err)
+		}
+	}
+}
+
+// archiveSavedImages archives a saved message's remote images and returns an
+// error if trying again could save more. An image that can never be saved does
+// not keep the message unfinished.
+func archiveSavedImages(ctx context.Context, st *store.Store, attachmentsDir string, messageID int64, bodyHTML string, log *slog.Logger, images *remoteimage.Fetcher) error {
+	result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
+	warnImageFailures(ctx, log, messageID, result.Errors)
+	if !result.Retry {
+		return nil
+	}
+	return &remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))}
+}
+
 func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, attachmentsDir string, messageID int64, parsed *mime.Message, subject, bodyText, bodyHTML string, log *slog.Logger, images *remoteimage.Fetcher, strict, requireImages bool) error {
 	var completionErr error
 	incomplete := func(err error) {
@@ -380,14 +426,10 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 	}
 
 	if images != nil {
-		result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
-		for _, imageErr := range result.Errors {
-			log.Warn("failed to archive remote image", "message", messageID, "error", imageErr)
-		}
+		err := archiveSavedImages(ctx, st, attachmentsDir, messageID, bodyHTML, log, images)
 		// Without attachment storage, images are opted out along with attachments.
-		// An image that can never be saved does not keep the message unfinished.
-		if requireImages && attachmentsDir != "" && result.Retry {
-			incomplete(&remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
+		if requireImages && attachmentsDir != "" {
+			incomplete(err)
 		}
 	}
 

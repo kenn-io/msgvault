@@ -248,6 +248,8 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 		perms = append(perms, p)
 	}
 
+	endings := s.agentGrants.Endings()
+
 	// Resolve source IDs to live SourceRefs
 	resolver, ok := s.store.(agentGrantSourceResolver)
 	if !ok {
@@ -358,6 +360,11 @@ func (s *Server) handleIssueAgentToken(w http.ResponseWriter, r *http.Request) {
 	_, secret, g, err := s.agentGrants.Issue(req.Label, perms, sources, expires)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if s.agentGrants.Endings() != endings {
+		s.agentGrants.Revoke(g.ID)
+		writeError(w, http.StatusConflict, "accounts_changed", "Accounts were merged while the token was issued. Check the accounts and issue it again")
 		return
 	}
 

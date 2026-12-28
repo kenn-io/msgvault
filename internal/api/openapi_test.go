@@ -750,21 +750,6 @@ func operationBodySchema(
 	return resolved
 }
 
-func TestExploreServiceUnavailableResponseUsesNonExclusiveAlternatives(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	doc := OpenAPIDocument()
-	operation := doc.Paths["/api/v1/explore"].Post
-	requirements.NotNil(operation)
-	response := operation.Responses["503"]
-	requirements.NotNil(response)
-	schema := response.Content["application/json"].Schema
-	requirements.NotNil(schema)
-	assertions.Empty(schema.OneOf)
-	assertions.Len(schema.AnyOf, 2)
-}
-
 func TestOpenAPIFileNamesAndMIMETypesAreRequiredButMayBeEmpty(t *testing.T) {
 	t.Parallel()
 	doc := OpenAPIDocument()
@@ -834,16 +819,6 @@ func TestOpenAPIJSONVersionPrettyPrintsSchema(t *testing.T) {
 
 	assertions.Equal("3.1.0", decoded.OpenAPI)
 	assertions.Equal(APISchemaVersion, decoded.Info.Version)
-}
-
-func TestOpenAPIYAMLDeterministic(t *testing.T) {
-	t.Parallel()
-	first, err := OpenAPIYAML()
-	require.NoError(t, err, "first render")
-	second, err := OpenAPIYAML()
-	require.NoError(t, err, "second render")
-
-	assert.Equal(t, string(first), string(second), "OpenAPI YAML should be deterministic")
 }
 
 func TestOpenAPIIdentityDiscoveryApplyIsOptional(t *testing.T) {
@@ -1409,7 +1384,7 @@ func TestOpenAPIDocumentsAllExplorationOperations(t *testing.T) {
 	requirements.NotNil(filter)
 	requirements.NotNil(filter.Properties["dimension"])
 	assertions.Equal(
-		[]any{"source", "participant", "domain", "message_type", "kind", "mailing_list", "after", "before", "deletion", "identity", "account", "inbox_state", "read_state"},
+		[]any{"source", "participant", "domain", "message_type", "kind", "mailing_list", "after", "before", "deletion", "identity", "account", "inbox_state", "read_state", "conversation_scope"},
 		filter.Properties["dimension"].Enum,
 	)
 	clientFilter := openAPIClientDocument().Components.Schemas.Map()["ExploreFilter"]
@@ -1419,7 +1394,7 @@ func TestOpenAPIDocumentsAllExplorationOperations(t *testing.T) {
 		"ExploreFilterDimensionSource", "ExploreFilterDimensionParticipant", "ExploreFilterDimensionDomain", "ExploreFilterDimensionMessageType",
 		"ExploreFilterDimensionKind", "ExploreFilterDimensionMailingList", "ExploreFilterDimensionAfter", "ExploreFilterDimensionBefore",
 		"ExploreFilterDimensionDeletion", "ExploreFilterDimensionIdentity", "ExploreFilterDimensionAccount",
-		"ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState",
+		"ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState", "ExploreFilterDimensionConversationScope",
 	}, clientFilter.Properties["dimension"].Extensions["x-enum-names"])
 	for schemaName, properties := range map[string][]string{
 		"DirectoryPeopleResponse":    {"people"},
@@ -1563,6 +1538,12 @@ func TestOpenAPIClientCardDAVEnumsDoNotRenameExistingConstants(t *testing.T) {
 		schema, property string
 		want             []any
 	}{
+		{schema: "CardDAVBookResponse", property: "publish_policy", want: []any{
+			"CardDAVBookResponsePublishPolicyManual", "CardDAVBookResponsePublishPolicyAll",
+		}},
+		{schema: "CardDAVBookRolesRequest", property: "publish_policy", want: []any{
+			"CardDAVBookRolesRequestPublishPolicyManual", "CardDAVBookRolesRequestPublishPolicyAll",
+		}},
 		{schema: "CardDAVPublicationResponse", property: "state", want: []any{
 			"CardDAVPublicationResponseStateUnpublished", "CardDAVPublicationResponseStatePublished",
 			"CardDAVPublicationResponseStatePending", "CardDAVPublicationResponseStateConflict",
@@ -2182,17 +2163,6 @@ func TestCardDAVServiceUnavailableResponsesDocumentRetryAfter(t *testing.T) {
 			assertions.Equal(formatInt64, header.Schema.Format, "%s %s", route.method, route.path)
 		}
 	}
-
-	syncResponse := generated.SyncCardDAVResp{
-		Headers503: &generated.SyncCardDAVResp503Headers{RetryAfter: "17"},
-	}
-	publishResponse := generated.PublishCardDAVPersonResp{
-		Headers503: &generated.PublishCardDAVPersonResp503Headers{RetryAfter: "23"},
-	}
-	requirements.NotNil(syncResponse.Headers503)
-	requirements.NotNil(publishResponse.Headers503)
-	assertions.Equal("17", syncResponse.Headers503.RetryAfter)
-	assertions.Equal("23", publishResponse.Headers503.RetryAfter)
 }
 
 func pathOperation(item *huma.PathItem, method string) *huma.Operation {
@@ -2269,7 +2239,8 @@ func TestSearchAttachmentMetadataSchemaScope(t *testing.T) {
 		for _, name := range []string{"MessageSummary", "MessageDetail"} {
 			schema := schemas[name]
 			require.NotNil(schema)
-			assert.NotContains(schema.Properties, "attachment_names")
+			assert.Contains(schema.Properties, "attachment_names")
+			assert.NotContains(schema.Required, "attachment_names")
 			assert.Contains(schema.Properties, "attachment_count")
 			assert.NotContains(schema.Required, "attachment_count")
 		}

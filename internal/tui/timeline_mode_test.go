@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/timeline"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type timelineModeBackend struct {
@@ -84,7 +85,7 @@ func TestTimelineViewRendersSharedMarkdownAndSanitizesControlSequences(t *testin
 	m.timelineState.result.Days[0].Bursts[0].Burst.Snippet = timeline.UntrustedText{Text: "Project update\x1b]52;c;unsafe\x07"}
 	m.rebuildTimelineRows()
 	view := m.renderView()
-	plain := stripANSI(view)
+	plain := tuitest.StripANSI(view)
 	assert.Contains(plain, "[Timeline]")
 	assert.Contains(plain, "Project update")
 	assert.NotContains(view, "\x1b]52;")
@@ -131,7 +132,7 @@ func timelineRelationshipFixture(history int) *timeline.Timeline {
 }
 
 func timelineBodyLines(m Model) []string {
-	lines := strings.Split(stripANSI(m.renderView()), "\n")
+	lines := strings.Split(tuitest.StripANSI(m.renderView()), "\n")
 	return lines[2 : len(lines)-1]
 }
 
@@ -154,7 +155,7 @@ func TestTimelineViewStylesMarkdownAndKeepsEntrySelectionExact(t *testing.T) {
 	m.rebuildTimelineRows()
 	m.loading = false
 
-	lines := strings.Split(stripANSI(m.renderView()), "\n")
+	lines := strings.Split(tuitest.StripANSI(m.renderView()), "\n")
 	require.Len(lines, m.height)
 	assert.Contains(lines[1], "Timeline — Example Contact (UTC)")
 	assert.Contains(lines[1], "1/4")
@@ -190,16 +191,16 @@ func TestTimelineViewStylesMarkdownAndKeepsEntrySelectionExact(t *testing.T) {
 	resized, ok := narrow.(Model)
 	require.True(ok)
 	assert.Contains(timelineSelectedLine(t, resized), "17:30 [email]", "the second history item stays selected")
-	for line := range strings.SplitSeq(stripANSI(resized.renderView()), "\n") {
+	for line := range strings.SplitSeq(tuitest.StripANSI(resized.renderView()), "\n") {
 		assert.LessOrEqual(lipgloss.Width(line), resized.width)
 	}
-	assert.Equal("↑/↓ │ [/] │ a │ w │ Enter │ Esc │ ?", strings.TrimSpace(stripANSI(resized.timelineFooterView())))
+	assert.Equal("↑/↓ │ [/] │ a │ w │ Enter │ Esc │ ?", strings.TrimSpace(tuitest.StripANSI(resized.timelineFooterView())))
 
 	// Between the narrow and full layouts, optional keys drop out whole.
 	medium, _ := m.handleWindowSize(tea.WindowSizeMsg{Width: 72, Height: 40})
 	mediumModel, ok := medium.(Model)
 	require.True(ok)
-	footer := strings.TrimSpace(stripANSI(mediumModel.timelineFooterView()))
+	footer := strings.TrimSpace(tuitest.StripANSI(mediumModel.timelineFooterView()))
 	assert.Equal("↑/k │ ↓/j │ [/] day │ a around │ w person │ Enter │ Esc back │ ? help", footer)
 }
 
@@ -273,7 +274,7 @@ func TestTimelineViewFitsTerminalHeightWithPopulatedLinesAndStatus(t *testing.T)
 			if tc.reader == timelineReaderMessage {
 				m.messageDetail = nil
 			}
-			plain := stripANSI(m.renderView())
+			plain := tuitest.StripANSI(m.renderView())
 			renderedLines := strings.Split(plain, "\n")
 			assert.Len(renderedLines, m.height, "the view fills the terminal exactly")
 			assert.Contains(renderedLines[0], "[Timeline]")
@@ -405,7 +406,7 @@ func TestTimelineKeysReportWhenTheyCannotAct(t *testing.T) {
 			assert.False(updated.timelineState.loading)
 			assert.Empty(backend.requests)
 			assert.Equal(m.timelineState.request, updated.timelineState.request)
-			lines := strings.Split(stripANSI(updated.renderView()), "\n")
+			lines := strings.Split(tuitest.StripANSI(updated.renderView()), "\n")
 			assert.Contains(lines[len(lines)-2], tc.notice)
 		})
 	}
@@ -605,7 +606,7 @@ func TestTimelineReadersPreserveOtherModesAndOpenExactTargets(t *testing.T) {
 		detail:     &query.MessageDetail{ID: 9007199254740993, Subject: "Timeline reader"},
 	})
 	require.NotNil(loaded.messageDetail)
-	assert.Contains(stripANSI(loaded.renderView()), "Timeline reader")
+	assert.Contains(tuitest.StripANSI(loaded.renderView()), "Timeline reader")
 
 	back, _ := sendKey(t, loaded, keyEsc())
 	assert.Equal(timelineReaderNone, back.timelineState.reader)
@@ -650,7 +651,7 @@ func TestTimelineMeetingReaderOpensTranscriptAndFallsBackToEventMessage(t *testi
 		assert.Equal(timelineReaderMeeting, opened.timelineState.reader)
 		loaded := sendMsg(t, opened, cmd())
 		require.NotNil(loaded.timelineState.meeting.detail)
-		assert.Contains(stripANSI(loaded.renderView()), "needle in transcript")
+		assert.Contains(tuitest.StripANSI(loaded.renderView()), "needle in transcript")
 
 		searching, _ := sendKey(t, loaded, key('/'))
 		assert.True(searching.timelineState.meeting.detailSearchActive)
@@ -689,7 +690,7 @@ func TestTimelineMeetingReaderOpensTranscriptAndFallsBackToEventMessage(t *testi
 		assert.Equal(int64(42), opened.timelineState.readerID)
 		loaded := sendMsg(t, opened, cmd())
 		require.NotNil(loaded.messageDetail)
-		assert.Contains(stripANSI(loaded.renderView()), "Archived calendar invite")
+		assert.Contains(tuitest.StripANSI(loaded.renderView()), "Archived calendar invite")
 	})
 }
 
@@ -706,7 +707,7 @@ func TestTimelineRefreshFailureRestoresResultAndHistoryCapsAtTwenty(t *testing.T
 		require.True(ok)
 		msg.result, msg.err = nil, errors.New("daemon temporarily unavailable")
 		refreshed = sendMsg(t, refreshed, msg)
-		assert.Contains(stripANSI(refreshed.renderView()), "daemon temporarily unavailable")
+		assert.Contains(tuitest.StripANSI(refreshed.renderView()), "daemon temporarily unavailable")
 		restored, _ := sendKey(t, refreshed, keyEsc())
 		require.NoError(restored.timelineState.err)
 		assert.Same(original, restored.timelineState.result)
@@ -721,7 +722,7 @@ func TestTimelineRefreshFailureRestoresResultAndHistoryCapsAtTwenty(t *testing.T
 		cmd := m.startTimelineRequest(timeline.Request{Mode: timeline.ModeDay}, false)
 		require.NotNil(cmd)
 		m, _ = sendKey(t, m, keyEsc())
-		assert.Contains(strings.ToLower(stripANSI(m.renderView())), "cancelled")
+		assert.Contains(strings.ToLower(tuitest.StripANSI(m.renderView())), "cancelled")
 		retry, cmd := sendKey(t, m, key('r'))
 		defer retry.cancelTimelineRequest()
 		require.NotNil(cmd)

@@ -762,7 +762,8 @@ func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 			}
 			masked, err := run(agentgrant.PermissionMessageRead, api.CLIRunDraftGetCommand, created.DraftID)
 			require.NoError(err)
-			assert.NotContains(masked, "482913")
+			// The random draft ID can contain the code's digits.
+			assert.NotContains(strings.ReplaceAll(masked, created.DraftID, ""), "482913")
 			assert.Contains(masked, created.DraftID)
 			shown, err := run(agentgrant.PermissionVerificationRead, api.CLIRunDraftGetCommand, created.DraftID)
 			require.NoError(err)
@@ -832,6 +833,25 @@ func TestRunCLIReplyDraftPublishesRemoteAndLocalRows(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Contains(string(raw), "In-Reply-To: <parent@example.com>")
 	assertions.Contains(string(raw), "reply body")
+}
+
+func TestDraftReplyFollowsUpOnlyOnSentMail(t *testing.T) {
+	for label, want := range map[string]string{"": "team@example.com", store.LabelSystemRoleSent: "friend@example.com"} {
+		requirements := require.New(t)
+		fixture := newDraftReplyFixture(t)
+		raw := "From: " + testutil.IMAPTestUsername + "\r\nTo: friend@example.com\r\nReply-To: team@example.com\r\n\r\nbody"
+		_, err := fixture.store.DB().ExecContext(t.Context(), fixture.store.Rebind("UPDATE message_raw SET raw_data = ?, compression = 'none' WHERE message_id = ?"), []byte(raw), fixture.parentID)
+		requirements.NoError(err)
+		if label != "" {
+			ids, err := fixture.store.EnsureLabelsBatch(t.Context(), fixture.source.ID, map[string]store.LabelInfo{"Sent": {Name: "Sent", Type: "system", SystemRole: label}})
+			requirements.NoError(err)
+			requirements.NoError(fixture.store.AddMessageLabels(t.Context(), fixture.parentID, []int64{ids["Sent"]}))
+		}
+		events, err := fixture.run(t, fixture.grantedAdapter(), "--body", "reply", "--json")
+		requirements.NoError(err, label)
+		requirements.Len(events, 1)
+		assert.Contains(t, events[0].Data, want, label)
+	}
 }
 
 func TestRunCLIReplyDraftDeniesBeforeConnecting(t *testing.T) {
@@ -1322,4 +1342,33 @@ func TestDraftReplyIncomingSenderCrossSource(t *testing.T) {
 	target, _, _, err := adapter.resolveDraftTarget(t.Context(), &id, "", fixture.source.ID, true, testutil.IMAPTestUsername, grant, true)
 	requirementsForTest.NoError(err)
 	assertionsForTest.Contains(string(target.raw), "Subject: Imported")
+
+	require.NoError(t, fixture.store.AddAccountIdentity(parentSource.ID, "sender@example.test", "manual"))
+	_, _, selves, err := adapter.resolveDraftTarget(t.Context(), &id, "", fixture.source.ID, true, testutil.IMAPTestUsername, nil, true)
+	require.NoError(t, err)
+	assert.Contains(t, selves, "sender@example.test")
+}
+
+func TestIMAPDraftSentName(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	adapter := f.grantedAdapter()
+	owner := testutil.IMAPTestUsername
+	id, err := f.store.EnsureParticipant(owner, "", "example.com")
+	require.NoError(t, err)
+	conversation, err := f.store.EnsureConversation(t.Context(), f.source.ID, "sent", "Sent")
+	require.NoError(t, err)
+	for i, name := range []string{"Ann\tLee", "Ann\tLee", "Other", "Spoof", "Spoof", "Spoof"} {
+		m := &store.Message{ConversationID: conversation, SourceID: f.source.ID, SourceMessageID: fmt.Sprintf("INBOX|%d", 100+i), MessageType: store.MessageTypeEmail, SenderID: sql.NullInt64{Int64: id, Valid: true}}
+		var metadata *sql.NullString
+		if i < 3 {
+			metadata = &sql.NullString{String: `{"imap_content_origin":"sent"}`, Valid: true}
+		}
+		_, err = f.store.PersistMessage(&store.MessagePersistData{Message: m, Metadata: metadata, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{id}, EmailAddresses: []string{owner}, DisplayNames: []string{name}}}})
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct{ from, want string }{{owner, "Ann Lee"}, {"Explicit <" + owner + ">", "Explicit"}} {
+		_, from, _, err := adapter.resolveDraftTarget(t.Context(), &f.parentID, "", f.source.ID, true, tc.from, nil, true)
+		require.NoError(t, err)
+		assert.Contains(t, from, tc.want)
+	}
 }

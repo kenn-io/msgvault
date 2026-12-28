@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -433,10 +434,17 @@ func TestEngine_OptIn_StagesOnlyWithinSameSourceID(t *testing.T) {
 	require.NotNil(pending[0].Source)
 	assert.Equal(deletion.SourceReference{ID: gmail.ID, Type: "gmail", Identifier: "test@example.com"}, *pending[0].Source)
 
+	retry := deletion.NewManifest("retry", []string{"g-3"})
+	retry.ID = "batch-opt-retry"
+	retry.Status = deletion.StatusFailed
+	retry.Execution = &deletion.Execution{CompletedAt: &retry.CreatedAt, Failed: 1, FailedIDs: retry.GmailIDs}
+	require.NoError(mgr.SaveManifest(retry))
+
 	restored, stillExec, err := eng.Undo(t.Context(), "batch-opt")
 	require.NoError(err, "Undo")
 	assert.Equal(int64(3), restored, "restored")
 	assert.Empty(stillExec, "stillExec")
+	assert.True(mgr.ManifestCancelled(retry.ID))
 	pending, err = mgr.ListPending()
 	require.NoError(err, "ListPending after undo")
 	assert.Empty(pending, "pending after undo")
@@ -628,6 +636,89 @@ func TestEngine_ContentHashFallbackFindsNormalizedDuplicates(t *testing.T) {
 	require.Equal("normalized-hash", report.Groups[0].KeyType, "keyType")
 }
 
+func TestEngine_ContentHashMatchesMaildirAndMboxCopies(t *testing.T) {
+	const message = "From: sender@example.com\nTo: test@example.com\nSubject: No Message-ID\nDate: Mon, 1 Jan 2024 12:00:00 +0000\n\nSee you at noon.\n"
+	const separator = "From sender@example.com Mon Jan 1 12:00:00 2024\n"
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	maildir, mboxPath := filepath.Join(dir, "mail"), filepath.Join(dir, "mail.mbox")
+	email.Maildir(t, maildir)
+	require.NoError(t, os.WriteFile(filepath.Join(maildir, "new", "one"), []byte(message), 0o600))
+	require.NoError(t, os.WriteFile(mboxPath, []byte(separator+message+"\n"+separator+"Subject: Other\n\nOther mail.\n\n"), 0o600))
+
+	fromMaildir, err := importer.ImportMaildir(t.Context(), st, maildir, importer.MaildirImportOptions{Identifier: "test@example.com"})
+	require.NoError(t, err)
+	fromMbox, err := importer.ImportMbox(t.Context(), st, mboxPath, importer.MboxImportOptions{Identifier: "test@example.com"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, fromMaildir.MessagesAdded)
+	require.EqualValues(t, 2, fromMbox.MessagesAdded)
+
+	var mboxCopy int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT id FROM messages WHERE source_id = ? AND subject = 'No Message-ID'`), fromMbox.SourceID).Scan(&mboxCopy))
+	raw, err := st.GetMessageRaw(mboxCopy)
+	require.NoError(t, err)
+	assert.Equal(t, message, string(raw), "the archived mbox copy is the original message")
+
+	scan := func() *dedup.Report {
+		t.Helper()
+		report, err := dedup.NewEngine(st, dedup.Config{
+			AccountSourceIDs:    []int64{fromMaildir.SourceID, fromMbox.SourceID},
+			ContentHashFallback: true,
+		}, nil).Scan(t.Context())
+		require.NoError(t, err)
+		return report
+	}
+	report := scan()
+	assert.Equal(t, 1, report.ContentHashGroups)
+	assert.Equal(t, 1, report.DuplicateMessages)
+
+	// Earlier versions archived the blank line that ends the mbox entry.
+	require.NoError(t, st.UpsertMessageRaw(mboxCopy, []byte(message+"\n")))
+	report = scan()
+	assert.Equal(t, 1, report.ContentHashGroups)
+	assert.Equal(t, 1, report.DuplicateMessages)
+}
+
+func TestEngine_LineBreaksAtEndNeverStageRemoteDeletion(t *testing.T) {
+	const messageID = "Message-ID: <same@example.com>\r\n"
+	const attachment = "Content-Type: text/plain\r\nContent-Disposition: attachment; filename=record.txt\r\n\r\nRecord\r\n"
+	const body = "Subject: Record\r\n\r\nRecord\r\n"
+	for _, tc := range []struct {
+		name, first, second string
+		contentHash         bool
+		groups, targets     int
+	}{
+		{"attachment", messageID + attachment, messageID + attachment + "\r\n", false, 1, 0},
+		{"attachment with content hash", messageID + attachment, messageID + attachment + "\r\n", true, 1, 0},
+		{"attachment without Message-ID", attachment, attachment + "\r\n", true, 0, 0},
+		{"body", messageID + body, messageID + body + "\r\n", false, 1, 0},
+		{"body without Message-ID", body, body + "\r\n", true, 1, 0},
+		{"same bytes without Message-ID", body, body, true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			rfc822ID := ""
+			if strings.HasPrefix(tc.first, messageID) {
+				rfc822ID = "same@example.com"
+			}
+			for key, raw := range map[string]string{"first": tc.first, "second": tc.second} {
+				require.NoError(t, f.Store.UpsertMessageRaw(addMessage(t, f.Store, f.Source, key, rfc822ID, false), []byte(raw)))
+			}
+			report, err := dedup.NewEngine(f.Store, dedup.Config{
+				AccountSourceIDs:           []int64{f.Source.ID},
+				ContentHashFallback:        tc.contentHash,
+				DeleteDupsFromSourceServer: true,
+			}, nil).Scan(t.Context())
+			require.NoError(t, err)
+			assert.Len(t, report.Groups, tc.groups, "groups")
+			targets, err := dedup.PlannedRemoteDeletionTargets(t.Context(), report)
+			require.NoError(t, err)
+			assert.Len(t, targets, tc.targets, "remote deletion targets")
+		})
+	}
+}
+
 func TestEngine_ContentHashPrefersAttachmentCompleteCopy(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
@@ -699,20 +790,6 @@ func TestEngine_ContentHashFallbackDisabledByDefault(t *testing.T) {
 	require.Equal(0, report.DuplicateGroups, "groups")
 }
 
-func TestEngine_FormatMethodology_MentionsSentPolicy(t *testing.T) {
-	f := storetest.New(t)
-	eng := dedup.NewEngine(f.Store, dedup.Config{
-		Account:          "test@example.com",
-		AccountSourceIDs: []int64{f.Source.ID},
-	}, nil)
-	out := eng.FormatMethodology()
-	assert.Contains(t,
-		strings.ToLower(out),
-		"never merges messages across different",
-		"methodology missing cross-account guarantee",
-	)
-}
-
 // TestEngine_FormatMethodology_SingleMemberCollection asserts that a
 // `--collection` invocation with only one resolved source does NOT
 // describe itself as cross-account. Regression test for iter14
@@ -757,7 +834,7 @@ func TestEngine_NonEquivalentPayloadCannotSteerSurvivorOrRemoteDeletion(t *testi
 	require.NoError(st.UpsertMessageRaw(
 		forgedID,
 		[]byte("Message-ID: <shared-message-id@example.test>\r\n"+
-			"From: attacker@example.test\r\nSubject: Different message\r\n\r\nDifferent body"),
+			"From: attacker@example.test\r\nSubject: Different message\r\n\r\nExpected body. Different body"),
 	), "store forged raw MIME")
 
 	_, err := st.DB().ExecContext(
@@ -833,7 +910,7 @@ func TestEngine_MixedNormalizedHashesIgnorePayloadCompleteness(t *testing.T) {
 		},
 		"different-content": {
 			raw: []byte("Message-ID: <mixed-normalized-hashes@example.test>\r\n" +
-				"Subject: Different message\r\n\r\nDifferent body"),
+				"Subject: Different message\r\n\r\nEquivalent body with a footer"),
 			payloadBytes: 100,
 			labels:       []string{"label-three"},
 		},

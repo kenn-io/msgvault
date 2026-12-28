@@ -58,16 +58,15 @@ func (p PostgreSQL) connectionURL(extensionSchema, currentPath string) (string, 
 	}
 	path := currentPath
 	if p.Schema != "" {
-		path = pgx.Identifier{p.Schema}.Sanitize()
+		// A later schema must not replace built-in functions, so pg_catalog comes
+		// before the extension schema, where other roles may create functions.
+		path = pgx.Identifier{p.Schema}.Sanitize() + ",pg_catalog"
 	}
 	if extensionSchema != "" && extensionSchema != p.Schema {
 		if path != "" {
 			path += ","
 		}
 		path += pgx.Identifier{extensionSchema}.Sanitize()
-	}
-	if p.Schema != "" {
-		path += ",pg_catalog"
 	}
 	if !store.IsPostgresURL(p.URL) {
 		quoted := strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(path)

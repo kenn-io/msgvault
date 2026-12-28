@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -23,7 +24,7 @@ import (
 // TestRunServeServesHealthWhileVectorInitBlocked verifies the daemon starts
 // serving the HTTP API — with /health reporting vector status "initializing"
 // — before the expensive vector backend setup completes. The vector init
-// seam is overridden to block until daemon shutdown, so a passing test
+// seam is overridden to block until the health checks finish, so a passing test
 // proves the API listener comes up independently of vector maintenance.
 func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	cfg := testConfigValue()
@@ -46,7 +47,7 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	t.Cleanup(func() { cfg = oldCfg })
 
 	// An existing archive starts with sampled statistics. Startup maintenance
-	// must repair them even while vector initialization remains blocked. The
+	// must repair them after vector initialization releases the operation gate. The
 	// fixture holds more rows than the sample limit, so only a full ANALYZE
 	// can replace the sampled statistics.
 	t.Cleanup(store.OverrideSampledAnalysisLimitForTest(100))
@@ -68,13 +69,19 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	require.NotEqual("400 400", stat)
 	sampled := stat
 
-	// The seam blocks until the daemon shuts down (ctx cancelled), so
-	// health is polled while vector init is guaranteed still pending. It
-	// only returns once ctx is done, so ctx.Err() is always non-nil and
-	// the seam never yields (nil, nil).
+	vectorStarted := make(chan struct{})
+	releaseVector := make(chan struct{})
+	// Hold the operation gate until health has answered. If initialization
+	// acquires it first, maintenance must wait for this simulated work to end.
 	overrideSetupVectorFeatures(t, func(ctx context.Context, _ *store.Store, _ string, _ bool) (*vectorFeatures, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
+		close(vectorStarted)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-releaseVector:
+			// This test needs no backend to publish after the health checks.
+			return nil, errors.New("vector initialization released by test")
+		}
 	})
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -99,6 +106,11 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 		}
 	})
 
+	select {
+	case <-vectorStarted:
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow("vector initialization did not start")
+	}
 	// Health must answer 200 while the vector init seam is still blocked.
 	port := waitForServeHealth(t, cfg.Data.DataDir, errCh)
 
@@ -127,6 +139,7 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	require.NotNil(health.Vector)
 	assert.Equal("initializing", health.Vector.Status)
 
+	close(releaseVector)
 	require.Eventually(func() bool {
 		return s.DB().QueryRowContext(t.Context(), "SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'").Scan(&stat) == nil && stat != sampled
 	}, serveLifecycleTestTimeout, 25*time.Millisecond, "daemon startup must replace sampled message statistics")

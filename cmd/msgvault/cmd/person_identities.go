@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -64,7 +63,7 @@ func writePersonIdentities(cmd *cobra.Command, page *generated.PersonIdentitiesR
 		}
 		return nil
 	}
-	writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	writer := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(writer, "KIND\tVALUE\tDRAFTS")
 	for _, identity := range page.Identities {
 		drafts := "unsupported"

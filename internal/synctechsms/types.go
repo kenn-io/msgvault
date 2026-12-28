@@ -6,6 +6,7 @@ import (
 )
 
 const (
+	DefaultMaxAttachmentBytes = 25 << 20
 	AdapterName               = "synctech-sms"
 	SourceType                = "synctech_sms"
 	ParticipantIdentifierType = "synctech_sms"
@@ -165,6 +166,8 @@ type ImportOptions struct {
 	IncludeCalls       bool
 	IncludeAttachments bool
 	NoResume           bool
+	// NoDefaultIdentity skips recording OwnerPhone as this source's own identity.
+	NoDefaultIdentity bool
 }
 
 type ImportSummary struct {
@@ -176,5 +179,7 @@ type ImportSummary struct {
 	MMSImported         int
 	CallsImported       int
 	AttachmentsImported int
+	AttachmentsTooLarge int
+	UnpairedSurrogates  int
 	MessageIDs          []int64
 }

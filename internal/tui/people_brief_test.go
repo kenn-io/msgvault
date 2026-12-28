@@ -18,6 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/tui/contactform"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type fakePeopleBriefBackend struct {
@@ -141,7 +143,7 @@ func testPersonBrief() *peoplebrowser.PersonBrief {
 // peopleBriefModel opens a promoted contact on the Overview tab with the brief
 // already loaded, which is the state every reading test starts from.
 func peopleBriefModel(backend peoplebrowser.Backend, brief *peoplebrowser.PersonBrief) Model {
-	contact := testPerson(7, "Brief Person")
+	contact := tuitest.Person(7, "Brief Person")
 	contact.Profile = &query.PersonProfile{ID: 51, Revision: 2}
 	model := peopleModel(backend)
 	model.mode = modePeople
@@ -172,12 +174,12 @@ func TestPeopleOverviewLoadsAndRendersTheBriefUnderTheContactState(t *testing.T)
 	})
 	model = asModel(t, updated)
 	require.NotNil(load)
-	loaded := runPeopleCommandMessage[peopleBriefLoadedMsg](t, load)
+	loaded := tuitest.CommandMessage[peopleBriefLoadedMsg](t, load)
 	assert.Equal([]int64{51}, backend.briefRequests)
 	model = sendMsg(t, model, loaded)
 	require.NotNil(model.peopleState.brief)
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Last time we talked")
 	assert.Contains(view, "Brief v2, 2026-08-29")
 	assert.Contains(view, "they were preparing for a role change")
@@ -205,7 +207,7 @@ func TestPeopleOverviewBriefReportsAbsentFailedAndUnpromotedStates(t *testing.T)
 	t.Run("no version yet", func(t *testing.T) {
 		backend := &fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}}
 		model := peopleBriefModel(backend, nil)
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Last time we talked")
 		assert.Contains(t, view, "No brief yet")
 	})
@@ -221,9 +223,9 @@ func TestPeopleOverviewBriefReportsAbsentFailedAndUnpromotedStates(t *testing.T)
 		model.peopleState.briefLoaded = false
 		model.peopleState.briefLoading = true
 		load := model.loadPeopleBrief(51)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, load))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, load))
 		require.Error(model.peopleState.briefErr)
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(view, "Brief is unavailable")
 
 		model, _ = sendKey(t, model, key('r'))
@@ -237,7 +239,7 @@ func TestPeopleOverviewBriefReportsAbsentFailedAndUnpromotedStates(t *testing.T)
 		contact := *model.peopleState.contact
 		contact.Profile = nil
 		model.peopleState.contact = &contact
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Promote with p to see the brief")
 		assert.NotContains(t, view, "Brief v2")
 	})
@@ -255,7 +257,7 @@ func TestPeopleBriefStructuredViewFallsBackToWholeBriefEvidence(t *testing.T) {
 	model.height = 50
 	model.pageSize = 45
 	model, _ = sendKey(t, model, key('b'))
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(t, view, "Whole brief evidence")
 	assert.Contains(t, view, "2026-06-04 (unsupported)")
 	assert.Equal(t, 1, strings.Count(view, "2026-06-04"), "whole-brief evidence is not attributed to individual items")
@@ -272,7 +274,7 @@ func TestPeopleBriefStructuredViewListsItemsWithEvidenceDates(t *testing.T) {
 
 	model, _ = sendKey(t, model, key('b'))
 	assert.True(model.peopleState.briefStructured)
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	for _, heading := range []string{
 		"Last interaction", "Highlights", "Follow-ups", "Appreciations", "Uncertainties",
 	} {
@@ -293,12 +295,12 @@ func TestPeopleBriefStructuredViewListsItemsWithEvidenceDates(t *testing.T) {
 
 	model, cmd := sendKey(t, model, key('n'))
 	assert.Nil(cmd)
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay,
+	assert.Equal(contactform.None, model.peopleState.form.Overlay,
 		"overview keys do not act on a surface the structured view has replaced")
 
 	model, _ = sendKey(t, model, keyEsc())
 	assert.False(model.peopleState.briefStructured)
-	assert.Contains(stripANSI(model.renderView()), "Contact overview")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Contact overview")
 	assert.Equal(peopleLevelContact, model.peopleState.level, "Esc leaves the contact open")
 }
 
@@ -315,7 +317,7 @@ func TestPeopleBriefStructuredViewShowsABriefMadeOfTheLastInteractionAlone(t *te
 	model := peopleBriefModel(backend, brief)
 
 	model, _ = sendKey(t, model, key('b'))
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Last interaction")
 	assert.Contains(view, "they were preparing for a role change")
 	assert.Contains(view, "2026-08-29", "the interaction cites its evidence date")
@@ -341,17 +343,17 @@ func TestPeopleBriefCommandsRunAgainstTheDaemon(t *testing.T) {
 	require.Len(backend.enrollRequests, 1)
 	assert.Equal(briefEnrollmentCall{personID: 51, enrolled: true, track: true},
 		backend.enrollRequests[0], "the palette enrolls and adds the tracking row it requires")
-	assert.Contains(stripANSI(model.renderView()), "enrolled")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "enrolled")
 
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
 	assert.Equal([]int64{51}, backend.generateRequests)
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "attempt-1")
 	assert.Contains(view, "version 3")
 
 	backend.run = &peoplebrowser.PersonBriefRun{RunID: "run-2", AttemptID: "attempt-2", BriefFailureClass: "budget"}
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
-	assert.Contains(stripANSI(model.renderView()), "budget")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "budget")
 
 	// After the rejection the daemon has no current version, so the re-read
 	// answers nil. The overview must fall back to the no-brief state rather
@@ -361,13 +363,13 @@ func TestPeopleBriefCommandsRunAgainstTheDaemon(t *testing.T) {
 	model = typePeopleBriefCommand(t, model, "brief reject wrong thread")
 	model, command := sendKey(t, model, keyEnter())
 	require.NotNil(command)
-	updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, command))
+	updated, reload := model.Update(tuitest.CommandMessage[peopleBriefCommandMsg](t, command))
 	model = asModel(t, updated)
 	assert.Equal([]string{"wrong thread"}, backend.rejectRequests)
-	assert.Contains(stripANSI(model.renderView()), "rejected")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "rejected")
 	require.NotNil(reload, "a rejection re-reads the brief from the daemon")
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, reload))
-	view = stripANSI(model.renderView())
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, reload))
+	view = tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "No brief yet")
 	assert.Contains(view, "Brief v2 rejected.", "the notice still names the rejected version")
 	assert.NotContains(view, "Brief v2, 2026-08-29", "but the version line is gone")
@@ -383,19 +385,19 @@ func TestPeopleBriefCommandOverlayRefusesUnknownAndFailedCommands(t *testing.T) 
 	model := peopleBriefModel(backend, testPersonBrief())
 
 	model, _ = sendKey(t, model, key(':'))
-	require.Equal(t, peopleOverlayBriefCommand, model.peopleState.form.overlay)
+	require.Equal(t, contactform.BriefCommand, model.peopleState.form.Overlay)
 	model = typePeopleBriefCommand(t, model, "brief summarise")
 	model, cmd := sendKey(t, model, keyEnter())
 	assert.Nil(cmd, "an unknown command never reaches the daemon")
-	assert.Equal(peopleOverlayBriefCommand, model.peopleState.form.overlay)
-	assert.Contains(stripANSI(model.renderView()), "brief enroll")
+	assert.Equal(contactform.BriefCommand, model.peopleState.form.Overlay)
+	assert.Contains(tuitest.StripANSI(model.renderView()), "brief enroll")
 	assert.Empty(backend.generateRequests)
 
 	model, _ = sendKey(t, model, keyEsc())
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
-	assert.Contains(stripANSI(model.renderView()), "provider budget exhausted")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "provider budget exhausted")
 }
 
 // TestPeopleBriefCommandReportsARefusedGenerationInPlainWords covers the gates
@@ -533,15 +535,15 @@ func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T
 			model = runPeopleBriefCommandForTest(t, model, "brief generate")
 
 			line, _ := model.peopleContactStatus()
-			plain := stripANSI(line)
+			plain := tuitest.StripANSI(line)
 			assert.True(strings.HasPrefix(plain, test.prefix), plain)
 			assert.Equal(!test.noHint, strings.HasSuffix(plain, hint), plain)
 			assert.Equal(test.ellipsis, strings.HasSuffix(plain, "… "+hint), plain)
 			assert.Equal(test.ellipsis, strings.Contains(plain, "…"), plain)
-			assert.Equal(!test.noHint, strings.Contains(line, model.styles.flash.Render(hint)))
+			assert.Equal(!test.noHint, strings.Contains(line, model.styles.Flash.Render(hint)))
 			rendered := model.renderInfoLine(line, false)
 			assert.Equal(80, lipgloss.Width(rendered))
-			final := strings.TrimSpace(stripANSI(rendered))
+			final := strings.TrimSpace(tuitest.StripANSI(rendered))
 			assert.True(strings.HasPrefix(final, test.prefix), final)
 			assert.Equal(!test.noHint, strings.HasSuffix(final, hint), final)
 		})
@@ -583,7 +585,7 @@ func TestPeopleOverviewRetryRestartsTheBriefAndTheNotesTogether(t *testing.T) {
 		var retry tea.Cmd
 		model, retry = sendKey(t, model, key('r'))
 		require.NotNil(retry, "r restarts the Overview loads")
-		for _, msg := range runBatchCommand(t, retry) {
+		for _, msg := range tuitest.RunBatch(t, retry) {
 			model = sendMsg(t, model, msg)
 		}
 	}
@@ -592,7 +594,7 @@ func TestPeopleOverviewRetryRestartsTheBriefAndTheNotesTogether(t *testing.T) {
 	assert.Equal([]int64{51, 51}, backend.attributeRequests,
 		"a brief that keeps failing does not block the notes reload")
 	require.Error(model.peopleState.briefErr)
-	assert.Contains(stripANSI(model.renderView()), "Brief is unavailable")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Brief is unavailable")
 }
 
 func TestPeopleTabSwitchSettlesAnInFlightBriefRequest(t *testing.T) {
@@ -626,7 +628,7 @@ func TestPeopleTabSwitchSettlesAnInFlightBriefRequest(t *testing.T) {
 		assert.Equal(peopleTabAttributes, model.peopleState.tab)
 		assert.False(model.peopleState.briefLoading)
 		assert.False(model.loading, "the spinner stops when the tab settles the brief read")
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, pending))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, pending))
 		assert.False(model.loading, "the dropped answer does not re-arm the spinner")
 	})
 
@@ -642,7 +644,7 @@ func TestPeopleTabSwitchSettlesAnInFlightBriefRequest(t *testing.T) {
 		assert.Equal(peopleTabAttributes, model.peopleState.tab)
 		assert.False(model.peopleState.briefCommandRunning)
 		assert.False(model.loading, "a stranded command flag would never heal on its own")
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, pending))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefCommandMsg](t, pending))
 		assert.False(model.loading)
 	})
 }
@@ -665,24 +667,24 @@ func TestPeoplePromotionStartsTheBriefLoad(t *testing.T) {
 
 	model, promote := sendKey(t, model, key('p'))
 	require.NotNil(promote)
-	updated, loads := model.Update(runPeopleCommandMessage[peoplePromotedMsg](t, promote))
+	updated, loads := model.Update(tuitest.CommandMessage[peoplePromotedMsg](t, promote))
 	model = asModel(t, updated)
 	require.NotNil(model.peopleState.contact.Profile)
 	require.NotNil(loads, "promotion starts the loads the new person ID unlocked")
-	for _, msg := range runBatchCommand(t, loads) {
+	for _, msg := range tuitest.RunBatch(t, loads) {
 		model = sendMsg(t, model, msg)
 	}
 
 	assert.Equal([]int64{51}, backend.briefRequests,
 		"promotion is the first moment the contact has a person ID to read a brief for")
-	assert.NotContains(stripANSI(model.renderView()), "The brief has not loaded")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "The brief has not loaded")
 }
 
 func TestPeopleBriefSurfacesAreAbsentWithoutABriefBackend(t *testing.T) {
 	assert := assert.New(t)
 	model := peopleBriefModel(&fakePeopleBackend{}, nil)
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.NotContains(view, "Last time we talked")
 
 	model, cmd := sendKey(t, model, key('b'))
@@ -691,13 +693,13 @@ func TestPeopleBriefSurfacesAreAbsentWithoutABriefBackend(t *testing.T) {
 
 	model, cmd = sendKey(t, model, key(':'))
 	assert.Nil(cmd)
-	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
+	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 }
 
 func TestPeopleHelpListsTheBriefKeys(t *testing.T) {
 	model := peopleBriefModel(&fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}}, testPersonBrief())
 	model, _ = sendKey(t, model, key('?'))
-	help := stripANSI(model.renderView())
+	help := tuitest.StripANSI(model.renderView())
 	assert.Contains(t, help, "Brief structured view")
 	assert.Contains(t, help, "Brief commands")
 }
@@ -716,12 +718,12 @@ func typePeopleBriefCommand(t *testing.T, model Model, command string) Model {
 func runPeopleBriefCommandForTest(t *testing.T, model Model, command string) Model {
 	t.Helper()
 	model, _ = sendKey(t, model, key(':'))
-	require.Equal(t, peopleOverlayBriefCommand, model.peopleState.form.overlay)
+	require.Equal(t, contactform.BriefCommand, model.peopleState.form.Overlay)
 	model = typePeopleBriefCommand(t, model, command)
 	var cmd tea.Cmd
 	model, cmd = sendKey(t, model, keyEnter())
 	require.NotNil(t, cmd, "a valid brief command runs against the daemon")
-	return sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+	return sendMsg(t, model, tuitest.CommandMessage[peopleBriefCommandMsg](t, cmd))
 }
 
 // briefOverviewBackend serves every Overview lane at once — brief reads, brief
@@ -773,14 +775,14 @@ func TestPeopleOverviewRetrySettlesTheLoadsItsRequestIDSupersedes(t *testing.T) 
 		model := briefOverviewModel(backend, testPersonBrief())
 		model.peopleState.attributesLoading = true
 		superseded := model.loadPeopleAttributes(51, peopleTabOverview)
-		model.peopleState.relationshipErr = errors.New("load relationship: calendar unavailable")
+		model.peopleState.relationship.Err = errors.New("load relationship: calendar unavailable")
 		model.loading = true
 
 		model, retry := sendKey(t, model, key('r'))
 		require.NotNil(retry, "a failed calendar still retries")
 
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, superseded))
-		for _, msg := range runBatchCommand(t, retry) {
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, superseded))
+		for _, msg := range tuitest.RunBatch(t, retry) {
 			model = sendMsg(t, model, msg)
 		}
 		assert.False(model.peopleState.attributesLoading)
@@ -788,7 +790,7 @@ func TestPeopleOverviewRetrySettlesTheLoadsItsRequestIDSupersedes(t *testing.T) 
 		assert.Equal([]int64{51, 51}, backend.attributeRequests,
 			"the retry restarts the notes load its own bump superseded")
 		assert.True(model.peopleState.attributesLoaded)
-		assert.NoError(model.peopleState.relationshipErr)
+		assert.NoError(model.peopleState.relationship.Err)
 	})
 
 	t.Run("notes retry settles an in-flight brief read", func(t *testing.T) {
@@ -808,9 +810,9 @@ func TestPeopleOverviewRetrySettlesTheLoadsItsRequestIDSupersedes(t *testing.T) 
 		assert.False(model.peopleState.briefLoading,
 			"the fresh request ID drops the brief answer, so its flag settles here")
 
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, pending))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, pending))
 		assert.False(model.peopleState.briefLoading, "the dropped answer does not re-arm the flag")
-		for _, msg := range runBatchCommand(t, retry) {
+		for _, msg := range tuitest.RunBatch(t, retry) {
 			model = sendMsg(t, model, msg)
 		}
 		assert.False(model.loading, "the spinner stops once the retried notes load settles")
@@ -833,7 +835,7 @@ func TestPeopleBriefCommandSettlesAnInFlightNotesLoad(t *testing.T) {
 	model.loading = true
 
 	model, _ = sendKey(t, model, key(':'))
-	require.Equal(peopleOverlayBriefCommand, model.peopleState.form.overlay)
+	require.Equal(contactform.BriefCommand, model.peopleState.form.Overlay)
 	model = typePeopleBriefCommand(t, model, "brief generate")
 	model, command := sendKey(t, model, keyEnter())
 	require.NotNil(command, "a valid brief command runs against the daemon")
@@ -841,13 +843,13 @@ func TestPeopleBriefCommandSettlesAnInFlightNotesLoad(t *testing.T) {
 		"the command's fresh request ID settles the notes load it superseded")
 	assert.True(model.peopleState.briefCommandRunning)
 
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, superseded))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, superseded))
 	assert.True(model.loading, "the running command still holds the spinner")
 
-	updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, command))
+	updated, reload := model.Update(tuitest.CommandMessage[peopleBriefCommandMsg](t, command))
 	model = asModel(t, updated)
 	require.NotNil(reload, "a completed mutation re-reads the current version")
-	for _, msg := range runBatchCommand(t, reload) {
+	for _, msg := range tuitest.RunBatch(t, reload) {
 		model = sendMsg(t, model, msg)
 	}
 	assert.False(model.peopleState.briefCommandRunning)

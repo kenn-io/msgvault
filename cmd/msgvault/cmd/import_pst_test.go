@@ -314,13 +314,8 @@ func TestPrintPstSummary(t *testing.T) {
 		{name: "interrupted", summary: importer.PstImportSummary{MessagesAdded: 2, NotImported: []string{"a"}, NeedsImages: true}, cancelled: true, header: "Import interrupted. Run again to resume.", withErrors: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			if tc.cancelled {
-				cancel()
-			}
-			defer cancel()
 			var out bytes.Buffer
-			printPstSummary(ctx, &out, "a.pst", &tc.summary, false)
+			printPstSummary(tc.cancelled, &out, "a.pst", &tc.summary, false)
 			lines := strings.Split(out.String(), "\n")
 			assert.Equal(t, tc.header, lines[0], "header")
 			assert.Equal(t, fmt.Sprintf("Result: added=2 with_errors=%t file=a.pst", tc.withErrors), lines[1], "Result line")
@@ -346,4 +341,29 @@ func TestImportPstMissingFileIsNotFound(t *testing.T) {
 	require.Error(err)
 	assert.True(strings.HasPrefix(err.Error(), `file not found: "Outlook.pst": `), err.Error())
 	assert.Contains(err.Error(), filepath.Join(home, "Downlods", "Outlook.pst"))
+}
+
+type cancelOnPstSummary struct {
+	cancel context.CancelFunc
+}
+
+func (w cancelOnPstSummary) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("Import complete")) {
+		w.cancel()
+	}
+	return len(p), nil
+}
+
+func TestImportPstCancelDuringSummary(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportPstState(t))
+	ctx, cancel := context.WithCancel(withStoreResolverConfig(t, lifecycleTestConfig(t.TempDir())))
+	defer cancel()
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(ctx)
+	cmd.SetOut(cancelOnPstSummary{cancel})
+	cmd.SetErr(io.Discard)
+	err := importPstCmd.RunE(cmd, []string{"archive@example.com", "../../../internal/pst/testdata/support.pst"})
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.NoError(t, err)
 }

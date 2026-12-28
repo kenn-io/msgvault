@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -45,7 +46,7 @@ func TestAccountScopesOnLiveEngine(t *testing.T) {
 
 	engine := query.NewSQLiteEngine(st.DB())
 	if st.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(st.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(st.DB(), querydialect.PostgreSQL{})
 	}
 	source := f.Source.ID
 	listed := func(scopes ...search.AccountScope) []int64 {

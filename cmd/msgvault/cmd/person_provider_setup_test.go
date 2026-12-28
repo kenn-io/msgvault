@@ -861,6 +861,27 @@ func TestPersonProviderAddRejectsInvalidSnapshotCapsBeforeSecretOrProvider(t *te
 	assert.Zero(writes)
 }
 
+func TestPersonProviderSetWithdrawnSharedOffer(t *testing.T) {
+	path, loaded := providerSetupConfigFile(t)
+	before, err := config.ReadConfigFile(path)
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(path, before.ETag, []config.TableEdit{{
+		Path:   []string{"people", "sweep", "providers", "default"},
+		Values: map[string]any{"preset_id": "shared", "supplier_label": "App", "endpoint": "http://127.0.0.1:1234/v1"},
+	}})
+	require.NoError(t, err)
+	t.Setenv("DEFAULT_KEY", providerSetupSecretCanary)
+	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
+	deps.setup.sharedOffer = config.SharedOfferReader(path)
+	deps.newChecker = defaultPersonProviderCommandDeps().newChecker
+	deps.setup.negotiate = func(context.Context, peoplesweep.ProviderConfig, peoplesweep.Credential) (peoplesweep.NegotiatedCapabilities, error) {
+		return peoplesweep.NegotiatedCapabilities{}, errors.New("unexpected negotiation with withdrawn provider")
+	}
+
+	_, err = executePersonProviderCommand(t, deps, "set", "default", "--model", "updated-model", "--yes")
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+}
+
 func TestPersonProviderSetUpdatesExistingProfile(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/msgraph"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/msginspect"
@@ -79,7 +80,7 @@ func fakeChatGraph(t *testing.T, addMessage *atomic.Bool) *httptest.Server {
 			}
 			_, _ = w.Write([]byte(`{"value":[
 			  {"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z",
-			   "from":{"user":{"id":"alice@outlook.com","displayName":"Alice","userIdentityType":"emailUser"}},
+			   "from":{"user":{"id":"alice@example.org","displayName":"Marina","userIdentityType":"emailUser"}},
 			   "body":{"contentType":"text","content":"hello world"}}` + added + `
 			]}`))
 		default:
@@ -101,10 +102,61 @@ func TestImportChatsEndToEnd(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, sum.ChatsProcessed)
 	assert.EqualValues(1, sum.MessagesAdded)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Marina", "alice@example.org")
+	assert.Len(before, 2, "every sender term matches after import")
+	assert.Equal(before, after)
 
 	var cnt int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='teams'`).Scan(&cnt))
 	assert.Equal(1, cnt)
+}
+
+func TestImportNamesUntitledChatsWithSignInAlias(t *testing.T) {
+	var onlySelf atomic.Bool
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = io.WriteString(w, `{"value":[{"id":"group","chatType":"group"},{"id":"named","chatType":"group","topic":"Project"},{"id":"direct","chatType":"oneOnOne"}]}`)
+		case r.URL.Path == "/chats/direct/members":
+			_, _ = io.WriteString(w, `{"value":[
+				{"userId":"user-0","tenantId":"home","displayName":"Me"},
+				{"userId":"guest","tenantId":"external","email":"alias@example.com"}
+			]}`)
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			if onlySelf.Load() {
+				_, _ = io.WriteString(w, `{"value":[{"userId":"user-0","displayName":"Me"}]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"value":[
+				{"userId":"user-0","email":"primary@example.com","displayName":"Me"},
+				{"userId":"user-1","displayName":"Priya Nair"},
+				{"userId":"user-2","displayName":"Ana Gomez"},
+				{"userId":"user-3","displayName":"Priya Nair"}
+			]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, `{"value":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "alias@example.com"})
+	require.NoError(t, err)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"group", "named", "direct"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"group": "Ana Gomez, Priya Nair, Priya Nair", "named": "Project", "direct": ""}, titles)
+
+	onlySelf.Store(true)
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "alias@example.com"})
+	require.NoError(t, err)
+	updated, err := st.ConversationTitlesBatchContext(t.Context(), sum.SourceID, []string{"group"})
+	require.NoError(t, err)
+	assert.Equal(t, titles["group"], updated["group"])
 }
 
 func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
@@ -1002,12 +1054,59 @@ func TestHostedFetchPath(t *testing.T) {
 	gotTest := hostedFetchPath("http://127.0.0.1:1234", "http://127.0.0.1:1234/v1.0/chats/19:x@thread.v2/messages/m1/hostedContents/abc/$value")
 	assert.Equal("/v1.0/chats/19:x@thread.v2/messages/m1/hostedContents/abc/$value", gotTest)
 
-	// Query string is preserved.
-	gotQ := hostedFetchPath("https://graph.microsoft.com/v1.0", hosted+"?foo=bar")
-	assert.Equal("/chats/19:x@thread.v2/messages/m1/hostedContents/abc/$value?foo=bar", gotQ)
+	for _, path := range []string{
+		"/teams/t/channels/19:c@thread.tacv2/messages/1/hostedContents/abc==/$value",
+		"/teams/t/channels/19:c@thread.tacv2/messages/1/replies/2/hostedContents/abc/$value",
+	} {
+		assert.True(isHostedImagePath(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path)), path)
+	}
 
-	malicious := "https://graph.microsoft.com/v1.0https://attacker.example/hostedContents/1/$value"
-	assert.Empty(hostedFetchPath("https://graph.microsoft.com/v1.0", malicious))
+	// Another person writes the text, so it must not choose what is requested.
+	for _, path := range []string{
+		"/me/chats?x=/hostedContents/1/$value",
+		"/me%3Fx=/hostedContents/1/$value",
+		"/me/hostedContents/1/$value",
+		"/chats/a/messages/b/members/hostedContents/1/$value",
+		"/chats/a/messages/../hostedContents/1/$value",
+		"/chats/%252e%252e/messages/b/hostedContents/1/$value",
+		"/chats/a/messages/b/hostedContents/1/$value?x=1",
+	} {
+		assert.False(isHostedImagePath(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path)), path)
+	}
+	assert.Empty(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0https://attacker.example/hostedContents/1/$value"))
+}
+
+func TestInlineImagesRequestOnlyImages(t *testing.T) {
+	const image = "/v1.0/chats/c/messages/m/hostedContents/1/$value"
+	var requested []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = append(requested, r.URL.RequestURI())
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("PNGDATA"))
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("teams", "me@example.com")
+	require.NoError(t, err)
+	convID, err := st.EnsureConversationWithType(src.ID, "c", "oneOnOne", "DM")
+	require.NoError(t, err)
+	msgID, err := st.UpsertMessage(&store.Message{ConversationID: convID, SourceID: src.ID, SourceMessageID: "m", MessageType: "teams"})
+	require.NoError(t, err)
+	// An earlier version stored the answer to this link.
+	const stored = "/me/chats?old=/hostedContents/1/$value"
+	require.NoError(t, st.ReplaceMessageInlineAttachments(t.Context(), msgID, []store.AttachmentRef{{
+		StoragePath: "aa/aa", ContentHash: "aa", Size: 1, SourceAttachmentID: "teams:inline:" + stored, State: attachmentpolicy.StateStored,
+	}}, false))
+	body := srv.URL + "/v1.0" + stored + " " + srv.URL + `/v1.0/me/chats?x=/hostedContents/1/$value <img src="` + srv.URL + image + `">`
+	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited)
+	sum := &ImportSummary{}
+	NewImporter(st, client).downloadInlineImages(t.Context(), msgID, body, ImportOptions{AttachmentsDir: t.TempDir()}, sum)
+	assert.Equal(t, []string{image}, requested)
+	assert.EqualValues(t, 1, sum.InlineImagesCopied, "the real image is still stored")
+	attachments, err := st.MessageTeamsInlineAttachments(t.Context(), msgID)
+	require.NoError(t, err)
+	assert.Len(t, attachments, 2)
+	assert.Equal(t, "aa", attachments["teams:inline:"+stored].ContentHash, "an archived attachment is kept")
 }
 
 // fakeLimitChatGraph returns a fake Graph server that serves a single chat
@@ -2426,6 +2525,7 @@ func TestImportMigratesLegacyRawMessageID(t *testing.T) {
 		MessageType:     "teams",
 	})
 	require.NoError(err)
+	require.NoError(st.MarkMessageDeletedContext(t.Context(), src.ID, "m1"))
 
 	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err = imp.Import(t.Context(), ImportOptions{
@@ -2444,12 +2544,14 @@ func TestImportMigratesLegacyRawMessageID(t *testing.T) {
 	assert.Equal(1, rowCount)
 
 	var gotID int64
+	var deleted bool
 	require.NoError(st.DB().QueryRowContext(
 		t.Context(),
-		st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`),
+		st.Rebind(`SELECT id, deleted_from_source_at IS NOT NULL FROM messages WHERE source_message_id = ?`),
 		chatSourceMessageID("19:x@thread.v2", "m1"),
-	).Scan(&gotID))
+	).Scan(&gotID, &deleted))
 	assert.Equal(legacyID, gotID)
+	assert.False(deleted)
 
 	var rawCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = 'm1'`).Scan(&rawCount))
@@ -3373,6 +3475,9 @@ func TestSyncImportsSelfChat(t *testing.T) {
 
 	src, err := st.GetOrCreateSource("teams", "me@example.com")
 	require.NoError(err)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), src.ID, []string{SelfChatID})
+	require.NoError(err)
+	assert.Equal("Notes to self", titles[SelfChatID])
 	sourceMessageID := chatSourceMessageID(SelfChatID, "n1")
 	msgs, err := st.MessageExistsBatch(src.ID, []string{sourceMessageID})
 	require.NoError(err)
@@ -3710,9 +3815,11 @@ func TestChannelReplyLinkCancellationRelinksOnResume(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	opts := ImportOptions{Email: "me@example.com", IncludeChannels: true}
 
+	opts.Progress = func(message string) { assert.NotContains(t, message, "link reply") }
 	_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(ctx, opts)
 	require.ErrorIs(err, context.Canceled)
 
+	opts.Progress = nil
 	_, err = NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(t.Context(), opts)
 	require.NoError(err)
 
@@ -4203,7 +4310,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			}
 			if tc.failMark {
 				assert.Contains(t, joinedProgress, "channel Team / A: reconcile messages:")
-				assert.Contains(t, joinedProgress, "deletion blocked")
+				assert.Contains(t, joinedProgress, "update blocked")
 				assert.EqualValues(t, 1, sum.Errors)
 				assert.EqualValues(t, 2, sum.ChannelsProcessed)
 			}
@@ -4234,7 +4341,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					}
 				} else {
 					assert.Contains(t, items[0].ErrorMessage, "channel Team / A: reconcile messages:")
-					assert.Contains(t, items[0].ErrorMessage, "deletion blocked")
+					assert.Contains(t, items[0].ErrorMessage, "update blocked")
 				}
 			}
 			assert.Equal(t, serverURL+tc.wantLink, state.ChannelDelta("team1/chanA"))
@@ -4246,13 +4353,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				assert.Zero(t, sum.Errors)
 			}
 			if tc.failMark {
-				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_deletion`+func() string {
-					if st.IsPostgreSQL() {
-						return ` ON messages`
-					}
-					return ""
-				}())
-				require.NoError(t, err)
+				dropFailingTeamsUpdateTrigger(t, st)
 			}
 			if tc.refuseReply || tc.failMark || tc.failRoot || tc.failPrime || tc.limit > 0 {
 				stage = 2
@@ -4365,9 +4466,14 @@ func installFailingTeamsDeletionTrigger(t *testing.T, st *store.Store, callOnly 
 	if len(callOnly) > 0 && callOnly[0] {
 		predicate += " AND NEW.source_message_id LIKE 'call:%'"
 	}
-	query := `CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages WHEN ` + predicate + ` BEGIN SELECT RAISE(FAIL, 'deletion blocked'); END;`
+	installFailingTeamsUpdateTrigger(t, st, "deleted_from_source_at", predicate)
+}
+
+func installFailingTeamsUpdateTrigger(t *testing.T, st *store.Store, column, predicate string) {
+	t.Helper()
+	query := `CREATE TRIGGER fail_teams_update BEFORE UPDATE OF ` + column + ` ON messages WHEN ` + predicate + ` BEGIN SELECT RAISE(FAIL, 'update blocked'); END;`
 	if st.IsPostgreSQL() {
-		query = `CREATE FUNCTION fail_teams_deletion() RETURNS trigger AS $$ BEGIN IF ` + predicate + ` THEN RAISE EXCEPTION 'deletion blocked'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages FOR EACH ROW EXECUTE FUNCTION fail_teams_deletion();`
+		query = `CREATE FUNCTION fail_teams_update() RETURNS trigger AS $$ BEGIN IF ` + predicate + ` THEN RAISE EXCEPTION 'update blocked'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_update BEFORE UPDATE OF ` + column + ` ON messages FOR EACH ROW EXECUTE FUNCTION fail_teams_update();`
 	}
 	_, err := st.DB().ExecContext(t.Context(), query)
 	require.NoError(t, err)
@@ -4481,19 +4587,24 @@ func (f *teamsDeletionFixture) messageID() string {
 
 func (f *teamsDeletionFixture) deleted(t *testing.T) bool {
 	t.Helper()
+	return f.deletionTime(t).Valid
+}
+
+func (f *teamsDeletionFixture) deletionTime(t *testing.T) sql.NullTime {
+	t.Helper()
 	var deleted sql.NullTime
 	err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), f.messageID()).Scan(&deleted)
 	require.NoError(t, err)
-	return deleted.Valid
+	return deleted
 }
 
-func (f *teamsDeletionFixture) unblockDeletion(t *testing.T) {
+func dropFailingTeamsUpdateTrigger(t *testing.T, st *store.Store) {
 	t.Helper()
-	query := `DROP TRIGGER fail_teams_deletion`
-	if f.st.IsPostgreSQL() {
+	query := `DROP TRIGGER fail_teams_update`
+	if st.IsPostgreSQL() {
 		query += ` ON messages`
 	}
-	_, err := f.st.DB().ExecContext(t.Context(), query)
+	_, err := st.DB().ExecContext(t.Context(), query)
 	require.NoError(t, err)
 }
 
@@ -4520,14 +4631,14 @@ func TestTeamsRetriesFailedDeletion(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, items, 1)
 			assert.Equal(t, f.messageID(), items[0].SourceMessageID)
-			assert.Contains(t, items[0].ErrorMessage, "deletion blocked")
+			assert.Contains(t, items[0].ErrorMessage, "update blocked")
 			if tc.full {
 				assert.Empty(t, f.position(t))
 			} else {
 				assert.Equal(t, initial, f.position(t))
 			}
 			assert.False(t, f.deleted(t))
-			f.unblockDeletion(t)
+			dropFailingTeamsUpdateTrigger(t, f.st)
 			_, err = f.imp.Import(t.Context(), f.opts)
 			require.NoError(t, err)
 			assert.NotEqual(t, initial, f.position(t))
@@ -4553,13 +4664,13 @@ func TestDeletionFailureReportWriteFails(t *testing.T) {
 			_, err = f.imp.Import(t.Context(), f.opts)
 			require.Error(t, err)
 			require.ErrorContains(t, err, f.messageID())
-			require.ErrorContains(t, err, "deletion blocked")
+			require.ErrorContains(t, err, "update blocked")
 			require.ErrorContains(t, err, "item blocked")
 			run, err := f.st.GetLatestSync(f.sourceID)
 			require.NoError(t, err)
 			assert.Equal(t, store.SyncStatusFailed, run.Status)
 			assert.Contains(t, run.ErrorMessage.String, f.messageID())
-			assert.Contains(t, run.ErrorMessage.String, "deletion blocked")
+			assert.Contains(t, run.ErrorMessage.String, "update blocked")
 			assert.Contains(t, run.ErrorMessage.String, "item blocked")
 		})
 	}
@@ -4593,7 +4704,7 @@ func TestTeamsRetriesDeletionAfterInterruptedFullSync(t *testing.T) {
 			sum, err := f.imp.Import(ctx, full)
 			require.ErrorIs(t, err, context.Canceled)
 			assert.GreaterOrEqual(t, sum.Errors, int64(1))
-			f.unblockDeletion(t)
+			dropFailingTeamsUpdateTrigger(t, f.st)
 			_, err = f.imp.Import(t.Context(), f.opts)
 			require.NoError(t, err)
 			assert.True(t, f.deleted(t), "an interrupted full sync must retry the missed deletion")
@@ -4722,7 +4833,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 	}
 	type thread struct{ id, modified, reply string }
 	a, b, c, d := thread{"a", stamp(4), ""}, thread{"b", stamp(3), ""}, thread{"c", stamp(2), ""}, thread{"d", stamp(1), ""}
-	for _, scenario := range []string{"new and old threads", "limited", "retry", "page failure", "upgrade", "concurrent replies"} {
+	for _, scenario := range []string{"new and old threads", "limited", "retry", "page failure", "upgrade", "concurrent replies", "link failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			var phase atomic.Int32
@@ -4731,6 +4842,9 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			var runs [][]thread
 			var deltaRoot string
 			switch scenario {
+			case "link failure":
+				runs = [][]thread{{a, b, c, d}, {{"a", stamp(7), ""}, {"b", stamp(6), ""}, {"c", stamp(2), stamp(5)}, d}}
+				deltaRoot = strings.Join([]string{message("c", "", stamp(2)), message("rc", "c", stamp(5)), message("rc2", "c", stamp(5)), message("sibling", "c", stamp(5))}, ",")
 			case "new and old threads", "limited":
 				runs = [][]thread{{a, b, c, d}, {{"new", stamp(5), stamp(7)}, {"d", stamp(1), stamp(6)}, a, b, c}}
 				deltaRoot = strings.Replace(message("new", "", stamp(6)), `"content":"new"`, `"content":"edited"`, 1)
@@ -4759,7 +4873,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"value":[{"id":"chanA","displayName":"General","membershipType":"standard"}]}`)
 				case strings.HasSuffix(r.URL.Path, "/messages/delta"), r.URL.Path == "/delta":
 					root := ""
-					if n == 1 {
+					if n == 1 || (scenario == "link failure" && r.URL.Query().Get("n") == "0") {
 						root = deltaRoot
 					}
 					_, _ = io.WriteString(w, fmt.Sprintf(`{"value":[%s],"@odata.deltaLink":"%s/delta?n=%d"}`, root, base, n)) //nolint:gosec // test server writes its own fixtures
@@ -4848,7 +4962,41 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			}
 			first := run(0, 4, 4)
 			assert.Equal(t, stamp(4), first.ChannelReplyCursor(key))
+			parent := func(id string) sql.NullString {
+				t.Helper()
+				var result sql.NullString
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r LEFT JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", id)).Scan(&result))
+				return result
+			}
 			switch scenario {
+			case "link failure":
+				// Once the cursor advances to day 7, the scan stops at B, before C.
+				installFailingTeamsUpdateTrigger(t, st, "reply_to_message_id", "NEW.reply_to_message_id IS NOT NULL AND NEW.source_message_id IN ('channel:team1:chanA:rc', 'channel:team1:chanA:rc2')")
+				want := sql.NullString{String: channelSourceMessageID("team1", "chanA", "c"), Valid: true}
+				failed := run(1, 3, 4)
+				assert.False(t, parent("rc").Valid)
+				assert.False(t, parent("rc2").Valid)
+				assert.Equal(t, want, parent("sibling"))
+				assert.Equal(t, first.ChannelDelta(key), failed.ChannelDelta(key))
+				assert.Equal(t, first.ChannelReplyCursor(key), failed.ChannelReplyCursor(key))
+				last, err := st.GetLastSuccessfulSync(src.ID)
+				require.NoError(t, err)
+				items, err := st.ListSyncRunItemsContext(t.Context(), last.ID, store.SyncRunItemStatusError, 10)
+				require.NoError(t, err)
+				if assert.Len(t, items, 1) {
+					assert.Equal(t, key, items[0].SourceMessageID)
+					assert.Equal(t, "link reply", items[0].Phase)
+					assert.Contains(t, items[0].ErrorMessage, "General")
+					assert.Contains(t, items[0].ErrorMessage, "database could not save the link")
+					assert.NotContains(t, items[0].ErrorMessage, "update blocked")
+				}
+				dropFailingTeamsUpdateTrigger(t, st)
+				retried := run(2, 0, 4)
+				assert.Equal(t, want, parent("rc"))
+				assert.Equal(t, want, parent("rc2"))
+				assert.Equal(t, want, parent("sibling"))
+				assert.Equal(t, srv.URL+"/delta?n=2", retried.ChannelDelta(key))
+				assert.Equal(t, stamp(7), retried.ChannelReplyCursor(key))
 			case "limited":
 				limited := run(1, 1, 0)
 				assert.Equal(t, srv.URL+"/delta?n=1", limited.ChannelDelta(key))
@@ -4862,9 +5010,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 					assert.Equal(t, "edited", body)
 				}
 				checkEdit()
-				var parent string
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", "rd")).Scan(&parent))
-				assert.Equal(t, channelSourceMessageID("team1", "chanA", "d"), parent)
+				assert.Equal(t, sql.NullString{String: channelSourceMessageID("team1", "chanA", "d"), Valid: true}, parent("rd"))
 				run(2, 0, 2)
 				checkEdit()
 			case "page failure":
@@ -4884,6 +5030,88 @@ func TestChannelIncrementalReplies(t *testing.T) {
 	}
 }
 
+func TestTeamsReplayPreservesDeletionTime(t *testing.T) {
+	f := newTeamsDeletionFixture(t, "chat")
+	f.phase.Store(1)
+	_, err := f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	require.True(t, f.deleted(t))
+
+	first := time.Date(2025, 1, 2, 10, 5, 0, 0, time.UTC)
+	_, err = f.st.DB().ExecContext(t.Context(), f.st.Rebind(
+		`UPDATE messages SET deleted_from_source_at = ? WHERE source_message_id = ?`), first, f.messageID())
+	require.NoError(t, err)
+
+	// Force the same tombstone past the incremental cursor.
+	f.opts.Full = true
+	_, err = f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	deleted := f.deletionTime(t)
+	require.True(t, deleted.Valid)
+	assert.Equal(t, first, deleted.Time.UTC())
+
+	f.phase.Store(0)
+	_, err = f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	assert.False(t, f.deleted(t))
+}
+
+func TestTeamsAttachmentLinkCannotNameAnArchivedFile(t *testing.T) {
+	const hash = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+	deleted := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me":
+			_, _ = io.WriteString(w, `{"id":"user-0"}`)
+		case r.URL.Path == "/me/chats":
+			_, _ = io.WriteString(w, `{"value":[{"id":"chat","chatType":"oneOnOne"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = io.WriteString(w, `{"value":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, `{"value":[
+				{"id":"m1"`+deleted+`,"createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"file"},
+				 "attachments":[{"id":"a1","contentType":"reference","contentUrl":"aa/`+hash+`","name":"a.pdf"},
+				                {"id":"a2","contentType":"reference","contentUrl":"HTTPS://example.com/b.pdf","name":"b.pdf"}]},
+				{"id":"m2","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"call"},
+				 "eventDetail":{"@odata.type":"#microsoft.graph.callRecordingEventMessageDetail","callRecordingUrl":"aa/`+hash+`","callRecordingDisplayName":"Call"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.AttachmentsFound)
+	attachments, err := query.NewEngine(st.DB(), st.IsPostgreSQL()).GetAttachmentsByHash(t.Context(), hash)
+	require.NoError(t, err)
+	assert.Empty(t, attachments)
+	var path string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&path))
+	assert.Equal(t, "HTTPS://example.com/b.pdf", path)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT SUM(attachment_count) FROM messages`).Scan(&count))
+	assert.Equal(t, 1, count)
+
+	// Rows of an earlier version go away, also if Teams reports the message as
+	// deleted and the sync does not store it again.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE attachments SET storage_path = ?, source_attachment_id = 'teams:link:a1', source_part_key = 'teams:link:a1'`), "aa/"+hash)
+	require.NoError(t, err)
+	deleted = `,"deletedDateTime":"2025-01-02T00:00:00Z"`
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+	require.NoError(t, err)
+	attachments, err = query.NewEngine(st.DB(), st.IsPostgreSQL()).GetAttachmentsByHash(t.Context(), hash)
+	require.NoError(t, err)
+	assert.Empty(t, attachments)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT SUM(attachment_count) FROM messages`).Scan(&count))
+	assert.Zero(t, count)
+}
+
 // signedIn answers the request for the signed-in user with user-0, and leaves the rest to next.
 func signedIn(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -4893,4 +5121,35 @@ func signedIn(next http.HandlerFunc) http.Handler {
 		}
 		next(w, r)
 	})
+}
+
+func TestImportChatsNamesAnUntitledMeetingCallByLocalDate(t *testing.T) {
+	require := require.New(t)
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[{"id":"19:meeting@thread.v2","chatType":"meeting"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[{"id":"m1","messageType":"systemEventMessage",
+				"createdDateTime":"2026-11-20T12:30:00Z","lastModifiedDateTime":"2026-11-20T12:30:00Z",
+				"body":{"contentType":"html","content":"<systemEventMessage/>"},
+				"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-1","callDuration":"PT30M","callParticipants":[]}}]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).WithLocation(time.FixedZone("east", 14*3600))
+	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+	require.NoError(err)
+	var subject string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT subject FROM messages WHERE message_type = 'meeting_transcript'`).Scan(&subject))
+	assert.Equal(t, "Meeting on "+time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC).In(time.FixedZone("east", 14*3600)).Format(time.DateOnly), subject)
 }

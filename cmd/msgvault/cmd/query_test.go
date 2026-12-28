@@ -96,12 +96,13 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 		startupAttempts int32
 		fresh           bool
 		outcome         string
+		pending         []string
 		wantErr         string
 	}{
 		{name: "cancel during startup", startupAttempts: 1, outcome: "startup canceled"},
 		{name: "missing engine", startupAttempts: 1, outcome: "unavailable", wantErr: api.ErrSQLQueryEngineUnavailable.Error()},
-		{name: "plain query", startupAttempts: 2, outcome: "published"},
-		{name: "fresh query", fresh: true, startupAttempts: 2, outcome: "published"},
+		{name: "plain query", startupAttempts: 2, outcome: "published", pending: []string{"queued", "running"}},
+		{name: "fresh query", fresh: true, startupAttempts: 1, outcome: "published"},
 		{name: "failed build", fresh: true, outcome: "failed", wantErr: "synthetic build failure"},
 		{name: "missing job", outcome: "missing", wantErr: "Analytics cache build not found"},
 		{name: "canceled request", fresh: true, outcome: "canceled"},
@@ -146,7 +147,7 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 					return
 				}
 				assert.False(req.Fresh, "retry must read the completed publication")
-				assert.GreaterOrEqual(polls.Load(), int32(3), "query must wait for publication")
+				assert.Equal(int32(len(test.pending)+1), polls.Load(), "query must wait for publication")
 				_, _ = w.Write([]byte(`{"columns":["id"],"rows":[[9007199254740993]],"row_count":1}`))
 			})
 			mux.HandleFunc("GET /api/v1/cache-builds/synthetic-job", func(w http.ResponseWriter, r *http.Request) {
@@ -163,11 +164,8 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 					<-r.Context().Done()
 				default:
 					status := "published"
-					switch poll {
-					case 1:
-						status = "queued"
-					case 2:
-						status = "running"
+					if int(poll) <= len(test.pending) {
+						status = test.pending[poll-1]
 					}
 					assert.NoError(json.NewEncoder(w).Encode(map[string]string{
 						"job_id": "synthetic-job", "status": status,
@@ -222,6 +220,66 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 					assert.Equal(1, bytes.Count(stderr.Bytes(), []byte(startup)))
 				}
 			}
+		})
+	}
+}
+
+func TestQueryCommandPrintsDuckDBDecimals(t *testing.T) {
+	engine, err := query.NewDuckDBEngine(t.Context(), "", "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
+
+	dataDir := t.TempDir()
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+	srv := api.NewServerWithOptions(api.ServerOptions{
+		Config: cfg, Engine: engine, Logger: slog.New(slog.DiscardHandler),
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+		Service: daemonService, Version: Version,
+	}))
+	mux.Handle("/", srv.Router())
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	writeStatsHTTPDaemonRuntime(t, dataDir, server)
+
+	savedFormat, savedFresh := queryFormat, queryFresh
+	t.Cleanup(func() { queryFormat, queryFresh = savedFormat, savedFresh })
+	queryFresh = false
+
+	const sql = `SELECT 1.5 AS literal, MIN(amount) AS low, SUM(amount) AS total
+		FROM (VALUES (12.30::DECIMAL(22,4)), (-0.05), (900719925474099301.25)) t(amount)`
+	for format, want := range map[string]string{
+		"csv": "literal,low,total\n1.5,-0.05,900719925474099313.5\n",
+		"table": "literal  low    total               \n" +
+			"-------  -----  --------------------\n" +
+			"1.5      -0.05  900719925474099313.5\n(1 rows)\n",
+		"json": `{
+  "columns": [
+    "literal",
+    "low",
+    "total"
+  ],
+  "rows": [
+    [
+      1.5,
+      -0.05,
+      900719925474099313.5
+    ]
+  ],
+  "row_count": 1
+}
+`,
+	} {
+		t.Run(format, func(t *testing.T) {
+			queryFormat = format
+			var stdout bytes.Buffer
+			cmd := &cobra.Command{Use: "query", Args: queryCmd.Args, RunE: queryCmd.RunE}
+			cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true}))
+			cmd.SetOut(&stdout)
+			cmd.SetArgs([]string{sql})
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, want, stdout.String())
 		})
 	}
 }
@@ -349,4 +407,15 @@ func queryHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server, queryRequests
+}
+
+func TestWriteTableAlignsWideValues(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, writeTable(&out, []string{"name", "n"}, [][]any{{"山田太郎", 2}, {"Ann", 10}}))
+
+	assert.Equal(t, "name      n \n"+
+		"--------  --\n"+
+		"山田太郎  2 \n"+
+		"Ann       10\n"+
+		"(2 rows)\n", out.String())
 }

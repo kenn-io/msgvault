@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-24"
 title: Calendars
 description: Archive Google Calendar, Microsoft 365, and CalDAV calendar events alongside your email, with full-text and semantic search over meetings, organizers, and attendees.
 ---
@@ -20,7 +20,7 @@ events if you opt in to write consent and source permissions.
 
 You can list archived events across Google Calendar, Microsoft 365/Outlook.com,
 and CalDAV calendar syncs, imported iCalendar files, and invitations extracted from archived
-email. To import an iCalendar
+email. Those in Gmail, Outlook, or server-marked Drafts folders appear only when sent. To import an iCalendar
 file, run `msgvault import-ics calendar.ics --identifier personal-calendar`;
 see the [import reference](../cli-reference.md#import-ics) for details.
 
@@ -28,6 +28,9 @@ see the [import reference](../cli-reference.md#import-ics) for details.
 msgvault calendar events --from 2027-03-01 --to 2027-04-01
 msgvault calendar events --from 2027-03-01 --to 2027-04-01 --json
 ```
+
+JSON output includes the type Google Calendar gives an event as `event_type`,
+such as `workingLocation` or `focusTime`.
 
 Repeating events expand into individual occurrences. Edited occurrences appear
 at their new times, cancelled occurrences show `cancelled`, and a deleted
@@ -151,6 +154,11 @@ events marked deleted.
   month, as in Outlook.
 - Cancelled occurrences of a series do not appear, because Graph reports only
   their dates.
+- When Outlook names a time zone msgvault doesn't know, a repeating event uses
+  the mailbox's time zone, or UTC if that is unknown too. Its dates and times are
+  then only approximate: meetings may be an hour or a day off, and cancelled ones
+  may still show. The event's text starts this warning with "Time zone unknown".
+  All-day events keep their dates.
 - Meeting rooms keep the `room` attendee role and do not become contacts.
 
 **Options.**
@@ -311,8 +319,16 @@ msgvault calendar delete team EVENT_ID --account person@example.com
 
 Guest notifications default to `sendUpdates=none`, which suppresses
 notifications without preventing guest or invitation state from changing. Pass
-`--send-updates all` or `externalOnly` to send notifications. Guest changes,
-RSVPs, and edits, deletes, or moves of events with guests require
+`--send-updates all` or `externalOnly` to send notifications. If you set the
+[delivery policy](../cli-reference.md#person-delivery-policies) to `off` or
+`draft_only`, msgvault refuses the entire write, including a dry run.
+The default `draft_only` doesn't block notifications. You can still write
+without notifying guests with `--send-updates none`.
+Set either rule on the Gmail source to block guest notifications from every
+calendar on that Google account, even before the first calendar sync.
+Set it on a calendar source to block notifications from just that calendar.
+
+Guest changes, RSVPs, and edits, deletes, or moves of events with guests require
 `invite_calendars` as well as `write_calendars`. For `--scope all`, guests that
 only single occurrences have count as well. Moving an event also checks
 roles and permissions on both calendars. The `respond` command changes only the
@@ -333,6 +349,25 @@ targeting a series ID, or pass an instance ID to select that occurrence
 directly. Use `--scope all` to target the series master. Passing
 `--scope future --original-start ...` truncates the original series and creates
 a replacement when updating, or only truncates it when deleting.
+
+To change the time of a whole series, pick any of its meetings and give the new
+time on that meeting's date. Every meeting gets the new time and length, and the
+series keeps its first date. For example, this moves a weekly 09:00 meeting to
+10:00 from its first meeting on:
+
+```bash
+msgvault calendar update team INSTANCE_ID --account you@example.com --scope all \
+  --from 2027-03-15T10:00 --to 2027-03-15T11:00 --tz Europe/London --dry-run
+```
+
+You can also give the date of the first meeting. If you picked a later meeting,
+any other date is refused. Dates are compared in the time zone of the series,
+even if you pass another `--tz`. To move the series to other dates, pass the
+series ID without `--original-start`; `--from` then sets the start of the series.
+
+If you pass another `--tz` with a time near midnight, a clock change between the
+two meetings can put the picked one a day before or after the date you gave. The
+first meeting still keeps its date. Check the planned start with `--dry-run`.
 
 With future scope:
 
@@ -428,10 +463,19 @@ You can search calendar events like any other message. Pass
 ```bash
 # Keyword search across event summaries, locations, descriptions, and attendees
 msgvault search "standup" --message-type calendar_event
-
-# Everything on a calendar within a date range
-msgvault search "after:2024-01-01 before:2024-04-01" --message-type calendar_event
 ```
+
+To see everything that takes place in a date range, list the events instead:
+
+```bash
+msgvault calendar events --from 2027-03-01 --to 2027-04-01
+```
+
+`after:` and `before:` in a search match only the date an event starts, and a
+repeating event only by its first date. A search for March misses a weekly class
+that began in January, and a search for March 3 misses a trip from March 2 to
+March 5. `calendar events` lists both. See
+[List archived events](#list-archived-events).
 
 When [vector search](/docs/usage/vector-search/) is enabled, synced events
 become eligible for embedding and show up in semantic searches with

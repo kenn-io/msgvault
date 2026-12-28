@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/syncstatus"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -27,7 +31,7 @@ const (
 	// SyncTypeWebhook marks a run that applied pushed changes between polling
 	// syncs. It does not cover the source, so it says nothing about whether
 	// polling works.
-	SyncTypeWebhook = "webhook"
+	SyncTypeWebhook = syncstatus.SyncTypeWebhook
 
 	SyncRunItemStatusError    = "error"
 	SyncRunItemStatusSkipped  = "skipped"
@@ -412,6 +416,7 @@ func scanSyncRun(sc scanner) (*SyncRun, error) {
 
 // SyncRun represents a sync operation in progress or completed.
 type SyncRun struct {
+	SyncType           string
 	ID                 int64
 	SourceID           int64
 	StartedAt          time.Time
@@ -902,7 +907,7 @@ func (s *Store) getSyncOperation(operationID string) (*SyncOperation, error) {
 	rows, err := s.db.Query(`
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after
+		       error_message, cursor_before, cursor_after, COALESCE(sync_type, '')
 		FROM sync_runs
 		WHERE operation_id = ?
 		ORDER BY id
@@ -918,7 +923,7 @@ func (s *Store) getSyncOperation(operationID string) (*SyncOperation, error) {
 		if err := rows.Scan(
 			&run.ID, &run.SourceID, &startedAt, &run.CompletedAt, &run.Status,
 			&run.MessagesProcessed, &run.MessagesAdded, &run.MessagesUpdated, &run.ErrorsCount,
-			&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter,
+			&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter, &run.SyncType,
 		); err != nil {
 			return nil, err
 		}
@@ -943,6 +948,23 @@ func (s *Store) recoverSyncSourceIfUnowned(ctx context.Context, sourceID int64) 
 		return false, err
 	}
 	return true, execution.Release()
+}
+
+// SyncOperationPause distinguishes a daemon yield from a history recovery pause.
+const SyncOperationPause = "paused for a waiting change"
+
+func (r *SyncRun) PausedForChange() bool {
+	return r.Status == SyncStatusPaused && r.ErrorMessage.Valid && r.ErrorMessage.String == SyncOperationPause
+}
+
+// PauseSyncOperationRuns closes runs left open by a stopped child without
+// losing their checkpoints or releasing the operation's source reservation.
+func (s *Store) PauseSyncOperationRuns(ctx context.Context, operationID string) error {
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+		UPDATE sync_runs SET status = 'paused', completed_at = %s, error_message = ?
+		WHERE operation_id = ? AND status IN ('running', 'failed', 'paused')
+	`, s.dialect.Now()), SyncOperationPause, operationID)
+	return err
 }
 
 // FinishSyncOperation records the first terminal result for an operation.
@@ -1043,6 +1065,24 @@ func (s *Store) UpdateSyncCheckpointContext(ctx context.Context, syncID int64, c
 	return write(boundQuerier{ctx: ctx, q: s.db})
 }
 
+// UpdateSyncMessagesAdded records a run's added count without advancing the
+// rest of its checkpoint.
+func (s *Store) UpdateSyncMessagesAdded(syncID, added int64) error {
+	const query = `UPDATE sync_runs SET messages_added = ? WHERE id = ?`
+	if s.syncGeneration == nil {
+		_, err := s.db.Exec(query, added, syncID)
+		return err
+	}
+	if syncID != s.syncGeneration.runID {
+		return fmt.Errorf("count sync run %d through scoped run %d: %w",
+			syncID, s.syncGeneration.runID, ErrSyncRunSuperseded)
+	}
+	return s.withTx(func(tx *loggedTx) error {
+		_, err := tx.Exec(query, added, syncID)
+		return err
+	})
+}
+
 // PinSyncHandoffCursorContext records the history cursor a resumable recovery
 // must catch up from after its full enumeration. Completion replaces cursor_after
 // with the final published cursor, which can be newer than this baseline.
@@ -1064,6 +1104,38 @@ func (s *Store) PinSyncHandoffCursorContext(ctx context.Context, syncID int64, c
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		return write(boundQuerier{ctx: ctx, q: tx})
 	})
+}
+
+// ImportError identifies an item left out of a local import.
+type ImportError struct {
+	Name string
+	Err  error
+}
+
+func (f ImportError) Error() string {
+	message := f.Err.Error()
+	if e, ok := errors.AsType[*os.PathError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
+	} else if e, ok := errors.AsType[*os.LinkError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
+	}
+	if f.Name == "" {
+		return message
+	}
+	return f.Name + ": " + message
+}
+
+// RecordImportFailuresContext saves display-only failures outside mail retry phases.
+func (s *Store) RecordImportFailuresContext(ctx context.Context, syncID int64, failures []ImportError) error {
+	for _, failure := range failures {
+		if err := s.RecordSyncRunItemContext(ctx, SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: uuid.NewString(), Phase: "import",
+			Status: SyncRunItemStatusError, ErrorKind: "import_error", ErrorMessage: textutil.SanitizeTerminal(failure.Error()),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RecordSyncRunItem records a per-item outcome. Gmail also uses acquisition
@@ -1147,10 +1219,10 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		args = append(args, status)
 	}
 	if status == SyncRunItemStatusError {
-		// Recognize the synthetic marker text without hiding genuine
-		// failures, even if a later attempt repaired the files.
-		// A PST import's pending save ("#saving") is no failure once it settles.
-		query += ` AND NOT (
+		// Hide settled synthetic markers and PST "#saving" entries, not genuine
+		// failures, even if repaired. A saved SyncTech message with a file left
+		// out isn't a failure either; Sources lists it as unresolved.
+		query += ` AND COALESCE(error_kind, '') <> '` + SynctechAttachmentsTooLarge + `' AND NOT (
 			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
 			  AND COALESCE(error_message, '') = ?
 			  OR source_message_id LIKE '%#saving')
@@ -1369,7 +1441,11 @@ func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, 
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
-	return completionStore.finalizeSyncExecution(syncID, err)
+	result := completionStore.finalizeSyncExecution(syncID, err)
+	if err == nil {
+		completionStore.AttachSavedContacts(ctx)
+	}
+	return result
 }
 
 // CompleteSyncAndUpdateSourceCursor atomically publishes a source cursor and
@@ -1474,7 +1550,11 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
-	return completionStore.finalizeSyncExecution(syncID, err)
+	result := completionStore.finalizeSyncExecution(syncID, err)
+	if err == nil {
+		completionStore.AttachSavedContacts(ctx)
+	}
+	return result
 }
 
 // clearSupersededSyncCursors performs best-effort maintenance after the terminal record is durable.

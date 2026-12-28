@@ -27,10 +27,14 @@ func TestValidateGmailSendAsRequiresPrimaryOrAccepted(t *testing.T) {
 		{Email: "accepted@example.com", VerificationStatus: "accepted"},
 		{Email: "primary@example.com", Primary: true, VerificationStatus: "pending"},
 	}
-	requirements.NoError(validateGmailSendAs(entries, "ACCEPTED@example.com"))
-	requirements.NoError(validateGmailSendAs(entries, "primary@example.com"))
-	requirements.ErrorContains(validateGmailSendAs(entries, "pending@example.com"), "invalid_from")
-	requirements.ErrorContains(validateGmailSendAs(entries, "missing@example.com"), "invalid_from")
+	_, err := validateGmailSendAs(entries, "ACCEPTED@example.com")
+	requirements.NoError(err)
+	_, err = validateGmailSendAs(entries, "primary@example.com")
+	requirements.NoError(err)
+	_, err = validateGmailSendAs(entries, "pending@example.com")
+	requirements.ErrorContains(err, "invalid_from")
+	_, err = validateGmailSendAs(entries, "missing@example.com")
+	requirements.ErrorContains(err, "invalid_from")
 }
 
 func TestParseDraftSendAsArgs(t *testing.T) {

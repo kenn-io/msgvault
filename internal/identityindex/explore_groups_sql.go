@@ -1,5 +1,7 @@
 package identityindex
 
+import "strconv"
+
 // ExploreGroupMembershipSQL deduplicates narrow numeric entry/group pairs before joining entry payload.
 // Sparse direct edges avoid expanding every message by its conversation roster;
 // roster membership is added once per logical entry instead. Chat speakers still
@@ -109,10 +111,41 @@ classified AS (
 	return "(" + group("participant", "person_id") + ") UNION ALL (" + group("domain", "group_value") + ")"
 }
 
+// maxExpandedDomainRows bounds the domain member rows of one conversation. With
+// one row for each domain and message, a thread with many recipient domains
+// could need more rows than the disk can hold.
+var maxExpandedDomainRows = 1_000_000
+
+// DomainQuery is a query that reads the domain member rows. The filter and the
+// overview do not count the same addresses.
+type DomainQuery int
+
+const (
+	DomainFilter DomainQuery = iota
+	DomainOverview
+	domainQueryCount
+)
+
+// kinds returns the row kinds of a query: rows with a message ID, and rows with
+// the ID of a conversation whose messages all belong to the domain.
+func (q DomainQuery) kinds() (message, conversation string) {
+	return strconv.Itoa(int(q)) + "::UTINYINT", strconv.Itoa(int(q+domainQueryCount)) + "::UTINYINT"
+}
+
+// DomainMessagesSQL selects the IDs of the messages of a domain. value is an
+// expression with a parameter, and it is used twice.
+func DomainMessagesSQL(query DomainQuery, members, messages, value string) string {
+	message, conversation := query.kinds()
+	return `SELECT id FROM ` + members + ` WHERE kind = ` + message + ` AND domain = ` + value + `
+ UNION ALL
+ SELECT id FROM ` + messages + ` WHERE conversation_id IN (
+  SELECT id FROM ` + members + ` WHERE kind = ` + conversation + ` AND domain = ` + value + `)`
+}
+
 // buildDomainMembersSQL indexes the values compared by domain filters and
 // overview narrowing, retaining their different case handling.
-// Roster domains expand to one row per message per kind, so a chat with D
-// domains and M messages produces about 2*D*M rows.
+// The domains of a conversation expand to one row per message per kind, up to
+// maxExpandedDomainRows. A larger conversation has one row per domain per kind.
 func (b builder) buildDomainMembersSQL() string {
 	stats := b.statsRelations()
 	base := func(name string) string { return readParquetRelation([]string{b.base(name)}, false) }
@@ -123,6 +156,8 @@ func (b builder) buildDomainMembersSQL() string {
 	activity := readParquetRelation(activityPaths, true)
 	relay := RelayAddressSubquery("m.id", stats.recipients)
 	senderDomain := "lower(" + RelaySenderDomainExpr(relay, "p.domain") + ")"
+	filterMessage, filterConversation := DomainFilter.kinds()
+	overviewMessage, overviewConversation := DomainOverview.kinds()
 	return `WITH roster_domains AS (
  SELECT COALESCE(p.domain, '') AS domain, cp.conversation_id
  FROM ` + base("conversation_participants") + ` cp JOIN ` + stats.participants + ` p ON p.id = cp.participant_id
@@ -130,22 +165,31 @@ func (b builder) buildDomainMembersSQL() string {
 ), activity_domains AS (
  SELECT participant_domain AS domain, conversation_id FROM ` + activity + ` WHERE is_direct
  GROUP BY domain, conversation_id
-), roster_messages AS (
- SELECT r.domain, m.id FROM roster_domains r JOIN ` + stats.messages + ` m ON m.conversation_id = r.conversation_id
+), conversation_domains AS (
+ SELECT domain, conversation_id, ` + filterMessage + ` AS message_kind, ` + filterConversation + ` AS conversation_kind FROM roster_domains
+ UNION ALL
+ SELECT domain, conversation_id, ` + overviewMessage + `, ` + overviewConversation + ` FROM activity_domains
+ UNION ALL
+ SELECT lower(domain), conversation_id, ` + overviewMessage + `, ` + overviewConversation + ` FROM roster_domains
+), sizes AS (
+ SELECT d.conversation_id, d.domains * m.messages > ` + strconv.Itoa(maxExpandedDomainRows) + ` AS is_large
+ FROM (SELECT conversation_id, COUNT(*) AS domains FROM conversation_domains GROUP BY conversation_id) d
+ JOIN (SELECT conversation_id, COUNT(*) AS messages FROM ` + stats.messages + ` GROUP BY conversation_id) m USING (conversation_id)
 ), members AS (
- SELECT ` + senderDomain + ` AS domain, 0::UTINYINT AS kind, m.id::BIGINT AS id
+ SELECT ` + senderDomain + ` AS domain, ` + filterMessage + ` AS kind, m.id::BIGINT AS id
  FROM ` + stats.messages + ` m LEFT JOIN ` + stats.participants + ` p ON p.id = m.sender_id
  UNION ALL
- SELECT COALESCE(` + SenderDomainExpr("r", "p") + `, ''), 0::UTINYINT, r.message_id::BIGINT
+ SELECT COALESCE(` + SenderDomainExpr("r", "p") + `, ''), ` + filterMessage + `, r.message_id::BIGINT
  FROM ` + stats.recipients + ` r JOIN ` + stats.participants + ` p ON p.id = r.participant_id
  UNION ALL
- SELECT domain, 0::UTINYINT, id::BIGINT FROM roster_messages
+ SELECT participant_domain, ` + overviewMessage + `, message_id::BIGINT FROM ` + activity + ` WHERE is_direct
  UNION ALL
- SELECT participant_domain, 1::UTINYINT, message_id::BIGINT FROM ` + activity + ` WHERE is_direct
+ SELECT d.domain, d.message_kind, m.id::BIGINT FROM conversation_domains d
+ JOIN sizes s ON s.conversation_id = d.conversation_id AND NOT s.is_large
+ JOIN ` + stats.messages + ` m ON m.conversation_id = d.conversation_id
  UNION ALL
- SELECT a.domain, 1::UTINYINT, m.id::BIGINT FROM activity_domains a JOIN ` + stats.messages + ` m ON m.conversation_id = a.conversation_id
- UNION ALL
- SELECT lower(domain), 1::UTINYINT, id::BIGINT FROM roster_messages
+ SELECT d.domain, d.conversation_kind, d.conversation_id::BIGINT FROM conversation_domains d
+ JOIN sizes s ON s.conversation_id = d.conversation_id AND s.is_large
  ) SELECT domain::VARCHAR AS domain, kind::UTINYINT AS kind, id::BIGINT AS id
  FROM members WHERE domain <> '' AND id IS NOT NULL GROUP BY domain, kind, id ORDER BY domain, kind, id`
 }

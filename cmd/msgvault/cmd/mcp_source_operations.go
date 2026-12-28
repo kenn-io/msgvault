@@ -355,7 +355,7 @@ func (b *daemonMCPOperations) sourceOperationDisclosure(ctx context.Context, nam
 		return "", true, err
 	}
 	if current == nil || current.IsError {
-		return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+		return "", true, busyOrRefusal(current, operationContextUnavailable)
 	}
 	if current.ETag != expected {
 		return "", true, &mcpserver.OperationRefusalError{Code: conflictCode}

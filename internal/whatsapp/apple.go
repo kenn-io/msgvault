@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -31,6 +31,7 @@ type appleMessage struct {
 	RowID          int64               `json:"row_id"`
 	ChatRowID      int64               `json:"chat_row_id"`
 	StanzaID       string              `json:"stanza_id"`
+	reusedID       string              // the archive ID, if another message has StanzaID
 	FromMe         int                 `json:"from_me"`
 	MessageDate    appleTimestampValue `json:"message_date"`
 	Text           sql.NullString      `json:"text"`
@@ -178,9 +179,7 @@ func (imp *Importer) importApple(
 	}
 
 	participantIDs := make(map[string]int64)
-	selfParticipantID, err := ensureAppleParticipant(
-		ctx, imp.store, source.ID, opts.Phone, opts.DisplayName, participantIDs, summary,
-	)
+	selfParticipantID, err := ensureAppleSelf(ctx, imp.store, source.ID, opts, participantIDs, summary)
 	if err != nil {
 		return nil, fmt.Errorf("ensure self participant: %w", err)
 	}
@@ -247,6 +246,7 @@ func (imp *Importer) importApple(
 	var totalAdded int64
 	pendingPushNames := make(map[string]string)
 	var replies []appleReply
+	shared := make(sharedIDs)
 
 	for _, chat := range chats {
 		if err := ctx.Err(); err != nil {
@@ -409,9 +409,6 @@ func (imp *Importer) importApple(
 						pendingPushNames[senderPhone] = pushName
 					}
 				}
-				if sourceMessage.FromMe != 0 {
-					senderPhone = opts.Phone
-				}
 				if senderID.Valid {
 					if err := imp.store.EnsureConversationParticipantContext(
 						ctx,
@@ -434,15 +431,29 @@ func (imp *Importer) importApple(
 					RawMIME:        rawJSON,
 					RawFormat:      appleRawFormat,
 					PreserveLabels: true,
-					FTS: &store.FTSDoc{
-						Body:     sourceMessage.Text.String,
-						FromAddr: senderPhone,
-					},
+					IndexStoredFTS: true,
 				}
 				existing, exists := stored[sourceMessage.StanzaID]
+				if exists && !SameMessage(existing, &message) {
+					owner := existing
+					message.SourceMessageID = ReusedMessageID(sourceMessage.StanzaID, message.SentAt.Time)
+					own, err := imp.store.StoredMessagesContext(ctx, source.ID, appleRawFormat, []string{message.SourceMessageID})
+					if err != nil {
+						return summary, fmt.Errorf("load stored Apple message: %w", err)
+					}
+					existing, exists = own[message.SourceMessageID]
+					stored[message.SourceMessageID] = existing
+					shared.add(sourceMessage.StanzaID, owner)
+					if exists {
+						shared.add(sourceMessage.StanzaID, existing)
+					}
+					if sourceMessage.QuotedStanzaID != "" {
+						quotedMessages[len(quotedMessages)-1].reusedID = message.SourceMessageID
+					}
+				}
 				if exists && existing.Matches(data.Message, data.RawMIME) {
-					unchanged, err := imp.store.MessageContentMatchesContext(
-						ctx, existing.ID, data.BodyText, *data.FTS,
+					unchanged, err := imp.store.StoredMessageContentMatchesContext(
+						ctx, existing.ID, data.BodyText,
 					)
 					if err != nil {
 						return summary, fmt.Errorf("compare stored Apple message: %w", err)
@@ -456,9 +467,12 @@ func (imp *Importer) importApple(
 				if err != nil {
 					return summary, fmt.Errorf("persist Apple message: %w", err)
 				}
-				existing.ID = messageID
-				existing.Raw = rawJSON
-				stored[sourceMessage.StanzaID] = existing
+				saved := storedIdentity(messageID, &message)
+				saved.Raw, saved.ReplyToMessageID = rawJSON, existing.ReplyToMessageID
+				stored[message.SourceMessageID] = saved
+				if message.SourceMessageID != sourceMessage.StanzaID {
+					shared.add(sourceMessage.StanzaID, saved)
+				}
 				if exists {
 					summary.MessagesUpdated++
 				} else {
@@ -496,7 +510,7 @@ func (imp *Importer) importApple(
 		}
 		imp.progress.OnChatComplete(canonicalChatJID, chatAdded)
 	}
-	unresolvedChats, err := imp.linkAppleReplies(ctx, source.ID, replies)
+	unresolvedChats, err := imp.linkAppleReplies(ctx, source.ID, replies, shared)
 	if err != nil {
 		return summary, err
 	}
@@ -847,10 +861,17 @@ func ensureAppleParticipant(
 ) (int64, error) {
 	participantID, cached := participantIDs[phone]
 	if !cached || displayName != "" {
+		var named bool
 		var err error
-		participantID, err = s.EnsureParticipantByPhone(ctx, phone, displayName, "whatsapp")
+		participantID, named, err = s.EnsureNamedParticipantByPhone(ctx, phone, displayName, "whatsapp")
 		if err != nil {
 			return 0, fmt.Errorf("ensure Apple participant: %w", err)
+		}
+		if named {
+			// Messages stored before the name was known are indexed without it.
+			if err := s.RefreshPhoneSenderFTSContext(ctx, phone, "whatsapp"); err != nil {
+				return 0, fmt.Errorf("index Apple messages by sender name: %w", err)
+			}
 		}
 	}
 	if strings.TrimSpace(displayName) != "" {
@@ -869,6 +890,17 @@ func ensureAppleParticipant(
 		summary.Participants++
 	}
 	return participantID, nil
+}
+
+func ensureAppleSelf(
+	ctx context.Context, s *store.Store, sourceID int64, opts ImportOptions,
+	participantIDs map[string]int64, summary *ImportSummary,
+) (int64, error) {
+	id, err := ensureAppleParticipant(ctx, s, sourceID, opts.Phone, opts.DisplayName, participantIDs, summary)
+	if err != nil {
+		return 0, err
+	}
+	return observeOwnPhone(ctx, s, sourceID, id, opts.Phone)
 }
 
 // mapAppleMessage derives a stored message from an Apple row. Bump
@@ -945,11 +977,7 @@ func appleMessageSnippet(text sql.NullString) sql.NullString {
 	if !text.Valid || text.String == "" {
 		return sql.NullString{}
 	}
-	snippet := text.String
-	if utf8.RuneCountInString(snippet) > 100 {
-		snippet = string([]rune(snippet)[:100])
-	}
-	return sql.NullString{String: snippet, Valid: true}
+	return sql.NullString{String: textcut.PrefixRunes(text.String, 100), Valid: true}
 }
 
 func isImportableAppleChat(jid string) bool {

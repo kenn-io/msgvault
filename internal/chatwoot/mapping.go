@@ -156,15 +156,6 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID int64, c Conve
 	if json.Unmarshal(m.ContentAttributes["email"], &email) == nil && email.Subject != "" {
 		subject = email.Subject
 	}
-	var toEmails, ccEmails []string
-	for _, recipient := range recipients {
-		switch recipient.Type {
-		case "to":
-			toEmails = append(toEmails, recipient.EmailAddresses...)
-		case "cc":
-			ccEmails = append(ccEmails, recipient.EmailAddresses...)
-		}
-	}
 	data := &store.MessagePersistData{
 		Message: &store.Message{SourceID: sourceID, SourceMessageID: sourceMessageID, MessageType: SourceType,
 			SentAt:   sql.NullTime{Time: time.Unix(m.CreatedAt, 0).UTC(), Valid: m.CreatedAt > 0},
@@ -172,7 +163,7 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID int64, c Conve
 			Subject: sql.NullString{String: subject, Valid: true}, Snippet: sql.NullString{String: meetingarchive.Snippet(body), Valid: body != ""}, SizeEstimate: int64(len(body)), PreserveAttachmentStats: true},
 		Conversation: &store.ConversationPersistData{SourceConversationID: strconv.FormatInt(c.ID, 10), ConversationType: "direct_chat", Title: title, Participants: members, PreserveExistingParticipants: true},
 		Metadata:     &meta, BodyText: sql.NullString{String: body, Valid: body != ""}, RawMIME: raw, RawFormat: "chatwoot_json", Recipients: recipients, PreserveLabels: true,
-		FTS: &store.FTSDoc{Subject: subject, Body: body, FromAddr: envelopeEmail(sender, c.Meta.Channel), ToAddrs: strings.Join(toEmails, " "), CcAddrs: strings.Join(ccEmails, " ")},
+		IndexStoredFTS: true,
 	}
 	var messageID int64
 	unchanged := false
@@ -189,7 +180,7 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID int64, c Conve
 			row.InternalDate == message.InternalDate &&
 			row.Snippet == message.Snippet && row.SizeEstimate == message.SizeEstimate &&
 			meetingarchive.JSONEvidenceEqual(row.Raw, data.RawMIME) && meetingarchive.JSONEvidenceEqual([]byte(previous.Metadata.String), encoded) {
-			unchanged, err = imp.store.MessageContentMatchesContext(ctx, row.ID, data.BodyText, *data.FTS)
+			unchanged, err = imp.store.StoredMessageContentMatchesContext(ctx, row.ID, data.BodyText)
 			if err != nil {
 				return 0, err
 			}

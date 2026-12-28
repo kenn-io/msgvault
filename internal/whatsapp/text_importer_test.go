@@ -222,10 +222,41 @@ func TestTextImportMediaCompletion(t *testing.T) {
 	stored, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, storagePath))
 	require.NoError(err)
 	assert.Equal("fictional pressed flower", string(stored))
+	media := opts.MediaDir
 	opts.MediaDir = ""
 	s, err = importTextForTest(t.Context(), imp, p, opts)
 	require.NoError(err)
 	assert.Equal(1, s.MediaStored)
+	require.NoError(os.Remove(filepath.Join(opts.AttachmentsDir, storagePath)))
+	opts.MediaDir = media
+	s, err = importTextForTest(t.Context(), imp, p, opts)
+	require.NoError(err)
+	assert.Equal(1, s.MediaMissing)
+	count, items := testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(1, count)
+	assert.Equal([]string{"flower.txt: differs from the archived file, which is missing"}, items)
+}
+
+func TestTextImportIPhoneDocument(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := textOptions()
+	opts.MediaDir = t.TempDir()
+	opts.AttachmentsDir = t.TempDir()
+	require.NoError(os.WriteFile(filepath.Join(opts.MediaDir, "00000010-Invoice.pdf"), []byte("fictional invoice"), 0600))
+	text := "\u200e[13/06/2026, 10:00:00] Ann: \u200eInvoice.pdf • \u200e2 pages \u200e<attached: 00000010-Invoice.pdf> \u200e<This message was edited>\r\n" +
+		"\u200e[13/06/2026, 10:01:00] Ann: \u200eMenu.pdf • \u200e1 page \u200e<attached: 00000011-Menu.pdf>\r\n" +
+		"\u200e[13/06/2026, 10:02:00] Ann: \u200eMap.pdf \u200e<attached: 00000012-Map.pdf> trailing\r\n" +
+		"[13/06/2026, 10:03:00] Ann: I typed <attached: 00000010-Invoice.pdf>\r\n" +
+		"\u200e[13/06/2026, 10:04:00] Ann: \u200ePlan.pdf \u200e<attached 00000013-Plan.pdf>\r\n"
+	s, err := importTextForTest(t.Context(), NewImporter(st, nil), textFile(t, text), opts)
+	require.NoError(err)
+	assert.Equal(1, s.MediaStored)
+	assert.Equal(1, s.MediaMissing)
+	assert.Equal(2, s.MediaSkipped, "unreadable export markers are counted")
+	var filename string
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT filename FROM attachments").Scan(&filename))
+	assert.Equal("00000010-Invoice.pdf", filename)
 }
 
 func TestTextImportMediaContainment(t *testing.T) {
@@ -239,18 +270,30 @@ func TestTextImportMediaContainment(t *testing.T) {
 	require.NoError(os.WriteFile(outside, []byte("fictional"), 0600))
 	require.NoError(os.Symlink(outside, filepath.Join(opts.MediaDir, "escape.txt")))
 	require.NoError(os.Mkdir(filepath.Join(opts.MediaDir, "directory"), 0700))
+	require.NoError(os.WriteFile(filepath.Join(opts.MediaDir, "photo.jpg"), []byte("photo"), 0600))
 	text := "13/6/26, 10:00 - Mira: <attached: ../outside.txt>\n13/6/26, 10:01 - Mira: <attached: dir\\outside.txt>\n13/6/26, 10:02 - Mira: <attached: escape.txt>\n13/6/26, 10:03 - Mira: <attached: directory>\n"
+	text += "13/6/26, 10:04 - Mira: <attached: photo.jpg>\n13/6/26, 10:05 - Mira: <attached: absent.jpg>\n"
 	s, err := importTextForTest(t.Context(), imp, textFile(t, text), opts)
 	require.NoError(err)
 	assert.Equal(4, s.MediaSkipped)
-	assert.Zero(textCount(t, st, "attachments"))
+	assert.Equal(1, s.MediaMissing)
+	assert.Equal(1, s.MediaStored)
+	count, items := testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(4, count)
+	require.Len(items, 4)
+	assert.Contains(items, "../outside.txt: invalid export path")
+	assert.Contains(items, "directory: not a regular file")
+	assert.Equal(1, textCount(t, st, "attachments"))
 	large, err := os.Create(filepath.Join(opts.MediaDir, "large.txt"))
 	require.NoError(err)
-	require.NoError(large.Truncate((100 << 20) + 1))
+	require.NoError(large.Truncate((100 << 20) + 1)) //nolint:kennlint // benchtest: sparse file above the size limit
 	require.NoError(large.Close())
-	s, err = importTextForTest(t.Context(), imp, textFile(t, "13/6/26, 10:04 - Mira: large.txt (file attached)"), opts)
+	s, err = importTextForTest(t.Context(), imp, textFile(t, "13/6/26, 10:06 - Mira: large.txt (file attached)"), opts)
 	require.NoError(err)
 	assert.Equal(1, s.MediaOversized)
+	count, items = testutil.LatestImportErrors(t, st, s.SourceID)
+	assert.EqualValues(1, count)
+	assert.Equal([]string{"large.txt: exceeds 100 MiB"}, items)
 }
 
 func TestTextImportPartialCancelAndRetry(t *testing.T) {
@@ -296,11 +339,16 @@ func TestTextImportPartialAttachmentFailureAndRetry(t *testing.T) {
 	imp := NewImporter(st, nil)
 	opts := textOptions()
 	opts.MediaDir = t.TempDir()
-	opts.AttachmentsDir = t.TempDir()
 	require.NoError(os.WriteFile(filepath.Join(opts.MediaDir, "note.txt"), []byte("fictional"), 0600))
-	_, err := st.DB().ExecContext(t.Context(), "CREATE TRIGGER reject_text_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(FAIL, 'synthetic attachment failure'); END")
-	require.NoError(err)
 	p := textFile(t, "13/6/26, 10:00 - Mira: <attached: note.txt>")
+	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
+	require.NoError(os.WriteFile(opts.AttachmentsDir, nil, 0600))
+	_, err := importTextForTest(t.Context(), imp, p, opts)
+	require.ErrorContains(err, "create attachments dir")
+
+	opts.AttachmentsDir = t.TempDir()
+	_, err = st.DB().ExecContext(t.Context(), "CREATE TRIGGER reject_text_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(FAIL, 'synthetic attachment failure'); END")
+	require.NoError(err)
 	_, err = importTextForTest(t.Context(), imp, p, opts)
 	require.ErrorContains(err, "synthetic attachment failure")
 	assert.Equal(1, textCount(t, st, "messages"))
@@ -462,4 +510,51 @@ func TestTextImportNoticesAfterContactSave(t *testing.T) {
 	s, err := importTextForTest(t.Context(), imp, textFile(t, saved), textOptions())
 	require.NoError(t, err)
 	assert.Zero(t, s.Added)
+}
+
+func TestTextImportSenderSearchSurvivesFTSRebuild(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := textOptions()
+	opts.Me = "Orla"
+	_, err := importTextForTest(t.Context(), NewImporter(st, nil),
+		textFile(t, "13/6/26, 10:00 - Bobbert: asters\n13/6/26, 10:01 - Orla: water\n"), opts)
+	require.NoError(t, err)
+	terms := []string{"Bobbert", "Orla", opts.Phone}
+	before, after := testutil.SearchAroundFTSRebuild(t, st, terms...)
+	for _, term := range terms {
+		assert.Len(t, before[term], 1, "%s after import", term)
+	}
+	assert.Equal(t, before, after)
+}
+
+func TestTextImportKeepsOwnerLabelSearchableWhenOwnerIsNamed(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := textOptions()
+	opts.Me = "Orla"
+	_, err := st.EnsureParticipantByPhone(t.Context(), opts.Phone, "Alice", "whatsapp")
+	require.NoError(err)
+	_, err = importTextForTest(t.Context(), NewImporter(st, nil),
+		textFile(t, "13/6/26, 10:00 - Bobbert: asters\n13/6/26, 10:01 - Orla: water\n"), opts)
+	require.NoError(err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Orla", opts.Phone)
+	assert.Len(before["Orla"], 1)
+	assert.Equal(before["Orla"], before[opts.Phone])
+	assert.Equal(before, after)
+}
+
+func TestTextImportRenamedContactKeepsOriginalSenderSearchable(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	const phone = "+44 7700 900123"
+	old := "13/6/26, 10:00 - " + phone + ": drive\n13/6/26, 10:01 - " + phone + ": station\n"
+	saved := strings.ReplaceAll(old, phone, "Priya") + "13/6/26, 10:02 - Priya: later\n"
+	for _, body := range []string{old, saved} {
+		_, err := importTextForTest(t.Context(), imp, textFile(t, body), textOptions())
+		require.NoError(err)
+	}
+	before, after := testutil.SearchAroundFTSRebuild(t, st, phone)
+	assert.Len(before[phone], 3, "the message sent after the rename joins the original sender")
+	assert.Equal(before, after)
 }

@@ -417,6 +417,10 @@ func TestImportUpdatesEditedMessageOnReimport(t *testing.T) {
 	assert.EqualValues(1, total)
 	require.Len(revised, 1)
 	assert.Contains(revised[0].Labels, "Keep")
+
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Sender", "Owner")
+	assert.Equal(map[string][]string{"Sender": {"user2:1"}}, before, "an edit keeps the archived sender")
+	assert.Equal(before, after)
 }
 
 func writeChatExport(t *testing.T, root string, messages ...string) {
@@ -885,6 +889,9 @@ func TestImportParticipantNameBackfill(t *testing.T) {
 			var name string
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT p.display_name FROM participants p JOIN participant_identifiers pi ON pi.participant_id = p.id WHERE pi.identifier_type = 'telegram' AND pi.identifier_value = ?"), sender).Scan(&name))
 			assert.Equal("Example Sender", name)
+			before, after := testutil.SearchAroundFTSRebuild(t, st, "Sender")
+			assert.Equal([]string{"user2:1", "user2:2"}, before["Sender"], "the export names the sender only once")
+			assert.Equal(before, after)
 		})
 	}
 }
@@ -907,7 +914,7 @@ func TestImportSearchMatchesRebuiltIndex(t *testing.T) {
 		for _, tc := range []struct {
 			term string
 			want int64
-		}{{"Chatneedle", 0}, {"Senderneedle", 0}, {"Bodyneedle", 1}} {
+		}{{"Chatneedle", 0}, {"Senderneedle", 1}, {"Bodyneedle", 1}} {
 			_, total, err := st.SearchMessages(tc.term, 0, 100)
 			require.NoError(err)
 			assert.Equal(tc.want, total, "term %s, rebuilt %t", tc.term, rebuilt)

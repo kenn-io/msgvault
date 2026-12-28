@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -28,7 +29,7 @@ func (w afterArchiveUpgrade) BeginWorkContext(ctx context.Context) (func(), bool
 	return w.work.BeginWorkContext(ctx)
 }
 
-func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, writeReady func() bool, gate *api.SerialOperationGate, release func(), idle *api.IdleTracker, pending, failed *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
+func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, writeReady func() bool, gate *api.SerialOperationGate, release func(), idle *idletrack.Tracker, pending, failed *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -34,6 +34,9 @@ func messagingConversation(t *testing.T, st *store.Store, account, chat, kind st
 	require.NoError(t, st.EnsureConversationParticipant(id, peer, "member"))
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), src.ID)
 	require.NoError(t, err)
+	// An approval covers only the chats that were archived before it.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`), time.Now().Add(-time.Hour).UTC(), id)
+	require.NoError(t, err)
 	route := store.MessagingRouteEvidence{ChatID: chat, AccountID: account, Network: "whatsapp", ProviderType: "single", ObservedAt: time.Now().UTC(), MembershipComplete: true, ParticipantIDs: []int64{peer}, SelfParticipantIDs: []int64{}, MemberChatIDs: []string{}}
 	writeMessagingEvidence(t, st, id, route)
 	return src.ID, id
@@ -226,14 +229,12 @@ func TestMessagingRoutesUIDAliasesAndErrors(t *testing.T) {
 	f := storetest.New(t)
 	person, peer := messagingPerson(t, f.Store, "alias-peer")
 	messagingConversation(t, f.Store, "account", "!chat:example.test", "direct_chat", peer)
-	_, err := f.Store.RetirePersonUIDAliasContext(t.Context(), "retired-synthetic", &person.ID, "merge")
-	requirements.NoError(err)
+	testutil.InsertPersonUIDAlias(t, f.Store, "retired-synthetic", &person.ID, "merge")
 	page, err := f.Store.GetPersonMessagingRoutesContext(t.Context(), store.PersonMessagingRouteQuery{PersonUID: "retired-synthetic"})
 	requirements.NoError(err)
 	assertions.Equal(person.VCardUID, page.PersonUID)
 	assertions.Equal("merge", page.AliasReason)
-	_, err = f.Store.RetirePersonUIDAliasContext(t.Context(), "gone-synthetic", nil, "deleted")
-	requirements.NoError(err)
+	testutil.InsertPersonUIDAlias(t, f.Store, "gone-synthetic", nil, "deleted")
 	_, err = f.Store.GetPersonMessagingRoutesContext(t.Context(), store.PersonMessagingRouteQuery{PersonUID: "gone-synthetic"})
 	requirements.ErrorIs(err, store.ErrPersonUIDGone)
 	_, err = f.Store.GetPersonMessagingRoutesContext(t.Context(), store.PersonMessagingRouteQuery{PersonUID: "missing-synthetic"})
