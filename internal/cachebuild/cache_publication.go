@@ -325,7 +325,7 @@ func syncDestinationParents(moves []cachePublishMove, analyticsDir string, flush
 	for dir := range directories {
 		flushes.Go(func() error { return atomicfile.SyncDir(dir) })
 	}
-	return flushes.Wait()
+	return WrapError(flushes.Wait(), "sync published cache datasets")
 }
 
 func publishCache(
@@ -367,14 +367,11 @@ func publishCacheWithBeforeMarker(
 	flushes.SetLimit(flushLimit)
 	for _, move := range moves {
 		flushes.Go(func() error {
-			if err := syncStagedMoveContents(move.source); err != nil {
-				return fmt.Errorf("sync staged cache dataset %s: %w", move.dataset, err)
-			}
-			return nil
+			return WrapError(syncStagedMoveContents(move.source), move.dataset)
 		})
 	}
 	if err := flushes.Wait(); err != nil {
-		return err
+		return fmt.Errorf("sync staged cache dataset: %w", err)
 	}
 	var state cachepub.CacheSyncState
 	if err := json.Unmarshal(stateData, &state); err != nil {
@@ -437,7 +434,7 @@ func publishCacheWithBeforeMarker(
 		}
 	}
 	if err := syncDestinationParents(moves, analyticsDir, flushLimit); err != nil {
-		return fmt.Errorf("sync published cache datasets: %w", err)
+		return err
 	}
 	if beforeMarker != nil {
 		if err := beforeMarker(); err != nil {
