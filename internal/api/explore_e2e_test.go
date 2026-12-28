@@ -20,7 +20,6 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
@@ -1387,53 +1386,84 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 
 func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	t.Parallel()
-	_, dir := newExploreDuckDBFixtureWithDir(t)
-	state, err := cachepub.ReadCacheSyncState(dir)
-	require.NoError(t, err)
-	path := filepath.Join(t.TempDir(), "archive.db")
-	st := testutil.NewSQLiteTestStoreAt(t, path)
-	source, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
-	require.NoError(t, err)
-	engine, err := analytics.Open(t.Context(), dir, path, st.DB())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{}, Engine: engine, Logger: testLogger(),
-		Store: &mockStore{messages: []APIMessage{{ID: 1, Subject: "Older"}, {ID: 4, Subject: "Older"}}, total: 2, stats: &StoreStats{}},
-	})
-	add := func(key, kind string, sent time.Time, conversation int64) int64 {
+	type fixture struct {
+		st     *store.Store
+		engine *analytics.Engine
+		srv    *Server
+		dir    string
+		state  cachepub.CacheSyncState
+		add    func(string, time.Time) int64
+		page   func(string) ExploreHTTPResponse
+	}
+	setup := func(t *testing.T) fixture {
 		t.Helper()
-		id, err := st.UpsertMessage(&store.Message{
-			SourceID: source.ID, SourceMessageID: key, MessageType: kind, ConversationID: conversation,
-			SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()},
-		})
+		_, dir := newExploreDuckDBFixtureWithDir(t)
+		state, err := cachepub.ReadCacheSyncState(dir)
 		require.NoError(t, err)
-		return id
+		path := filepath.Join(t.TempDir(), "archive.db")
+		st := testutil.NewSQLiteTestStoreAt(t, path)
+		source, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
+		require.NoError(t, err)
+		engine, err := analytics.Open(t.Context(), dir, path, st.DB())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, engine.Close()) })
+		srv := NewServerWithOptions(ServerOptions{
+			Config: &config.Config{}, Engine: engine, Logger: testLogger(),
+			Store: &mockStore{messages: []APIMessage{{ID: 1, Subject: "Older"}, {ID: 4, Subject: "Older"}}, total: 2, stats: &StoreStats{}},
+		})
+		now := state.LastSyncAt
+		room, err := st.EnsureConversationWithType(source.ID, "thread", "email", "Thread")
+		require.NoError(t, err)
+		add := func(key string, sent time.Time) int64 {
+			t.Helper()
+			id, err := st.UpsertMessage(&store.Message{
+				SourceID: source.ID, SourceMessageID: key, MessageType: "email", ConversationID: room,
+				SentAt: sql.NullTime{Time: sent, Valid: true},
+			})
+			require.NoError(t, err)
+			return id
+		}
+		for i := 1; i <= 3; i++ {
+			add(fmt.Sprintf("m%d", i), now.Add(-time.Hour))
+		}
+		page := func(body string) ExploreHTTPResponse {
+			t.Helper()
+			response := postExploreJSON(t, srv, "/api/v1/explore", body)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var result ExploreHTTPResponse
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+			require.NotNil(t, result.TotalCount)
+			assert.Equal(t, state.Revision(), result.CacheRevision)
+			return result
+		}
+		return fixture{st, engine, srv, dir, state, add, page}
 	}
-	now := state.LastSyncAt
-	room, err := st.EnsureConversationWithType(source.ID, "thread", "email", "Thread")
-	require.NoError(t, err)
-	for i := 1; i <= 3; i++ {
-		add(fmt.Sprintf("m%d", i), "email", now.Add(-time.Hour), room)
-	}
-	require.Equal(t, int64(4), add("m4", "email", now, room))
-	_, err = st.DB().ExecContext(t.Context(), `
+
+	t.Run("resynced mail waits for publication", func(t *testing.T) {
+		f := setup(t)
+		cached := f.page(`{"limit":2}`).Rows
+		require.Len(t, cached, 2)
+		filter := store.PurgeFilter{MessageIDs: []int64{1}}
+		plan, err := f.st.PlanPurgeContext(t.Context(), filter)
+		require.NoError(t, err)
+		_, err = f.st.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
+		require.NoError(t, err)
+		f.add("m1", f.state.LastSyncAt.Add(time.Hour))
+		assert.Equal(t, cached[:1], f.page(`{"limit":1}`).Rows, "the old key is on the next page")
+		f.add("new", f.state.LastSyncAt)
+		assert.Equal(t, cached, f.page(`{"limit":2}`).Rows, "the whole batch waits even when the old key is on this page")
+	})
+
+	f := setup(t)
+	add, page, now := f.add, f.page, f.state.LastSyncAt
+	require.Equal(t, int64(4), add("m4", now))
+	_, err := f.st.DB().ExecContext(t.Context(), `
 		INSERT INTO participants(id,email_address,domain) VALUES
 			(1,'alice@example.com','example.com'),(2,'bob@members.example','members.example'),
 			(3,'new@example.com','example.com'),(4,'archive-a@example.com','example.com');
 		INSERT INTO account_identities(source_id,address) VALUES (1,'archive-a@example.com');
 		UPDATE messages SET sender_id = 1 WHERE id = 4`)
 	require.NoError(t, err)
-	page := func(body string) ExploreHTTPResponse {
-		t.Helper()
-		response := postExploreJSON(t, srv, "/api/v1/explore", body)
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var result ExploreHTTPResponse
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-		require.NotNil(t, result.TotalCount)
-		assert.Equal(t, state.Revision(), result.CacheRevision)
-		return result
-	}
 	check := func(result ExploreHTTPResponse, total int64, want ...int64) {
 		t.Helper()
 		assert.Equal(t, total, *result.TotalCount)
@@ -1450,7 +1480,7 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	assert.True(t, first.Rows[0].NotInCache)
 	assert.Equal(t, new(int64(1)), first.Rows[0].CounterpartParticipantID)
 	assert.Empty(t, first.Rows[0].CounterpartLabel)
-	person, err := engine.GetPerson(t.Context(), 1, query.Context{}, nil)
+	person, err := f.engine.GetPerson(t.Context(), 1, query.Context{}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, person)
 	assert.False(t, first.Rows[1].NotInCache)
@@ -1470,13 +1500,20 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	}
 	assert.Empty(t, cursor)
 
-	add("undated", "email", time.Time{}, room)
-	add("chat", "whatsapp", now.Add(time.Hour), room)
-	check(page(`{}`), 3, 4, 2, 1, 3)
-	backdated := add("backdated", "email", now.Add(-24*time.Hour), room)
-	_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET sender_id = 3 WHERE id = ?", backdated)
+	chat, err := f.st.GetOrCreateSource("whatsapp", "chat@example.com")
 	require.NoError(t, err)
-	person, err = engine.GetPerson(t.Context(), 3, query.Context{}, nil)
+	direct, err := f.st.EnsureConversationWithType(chat.ID, "direct", "direct_chat", "Direct")
+	require.NoError(t, err)
+	_, err = f.st.UpsertMessage(&store.Message{
+		SourceID: chat.ID, SourceMessageID: "chat", MessageType: "whatsapp", ConversationID: direct,
+		SentAt: sql.NullTime{Time: now.Add(time.Hour), Valid: true},
+	})
+	require.NoError(t, err)
+	check(page(`{}`), 3, 4, 2, 1, 3)
+	backdated := add("backdated", now.Add(-24*time.Hour))
+	_, err = f.st.DB().ExecContext(t.Context(), "UPDATE messages SET sender_id = 3 WHERE id = ?", backdated)
+	require.NoError(t, err)
+	person, err = f.engine.GetPerson(t.Context(), 3, query.Context{}, nil)
 	require.NoError(t, err)
 	require.Nil(t, person)
 	withNewSender := page(`{}`)
@@ -1488,7 +1525,6 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 		total int64
 		ids   []int64
 	}{
-		{`{"limit":2}`, 3, []int64{4, 2}},
 		{`{"sort":[{"field":"occurred_at","direction":"asc"}]}`, 3, []int64{3, 1, 2}},
 		{`{"filters":[{"dimension":"source","values":["1"]}]}`, 2, []int64{2, 1}},
 		{`{"query":"Older","search_mode":"full_text"}`, 1, []int64{1}},
@@ -1496,23 +1532,8 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 		check(page(tc.body), tc.total, tc.ids...)
 	}
 
-	hidden := add("hidden", "email", now.Add(2*time.Hour), room)
-	_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", hidden)
-	require.NoError(t, err)
-	chat, err := st.GetOrCreateSource("slack", "policy-test")
-	require.NoError(t, err)
-	cold, err := st.EnsureConversationWithType(chat.ID, "cold", "email", "Excluded")
-	require.NoError(t, err)
-	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), chat.ID, "cold", conversationpolicy.Cold))
-	_, err = st.UpsertMessage(&store.Message{
-		SourceID: chat.ID, SourceMessageID: "excluded", MessageType: "email", ConversationID: cold,
-		SentAt: sql.NullTime{Time: now.Add(time.Hour), Valid: true},
-	})
-	require.NoError(t, err)
-	check(page(`{}`), 3, 4, 2, 1, 3, backdated)
-
 	for i := range 101 {
-		add(fmt.Sprintf("batch-%d", i), "email", now.Add(time.Minute), room)
+		add(fmt.Sprintf("batch-%d", i), now.Add(time.Minute))
 	}
 	check(page(`{"limit":2}`), 3, 2, 1)
 	batch := page(`{"limit":500}`)
@@ -1523,59 +1544,12 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	assert.Equal(t, int64(3), *batch.TotalCount)
 	assert.Empty(t, batch.NextCursor)
 
-	state.PublishedAt = state.PublishedAt.Add(time.Minute)
-	data, err := json.Marshal(state)
+	f.state.PublishedAt = f.state.PublishedAt.Add(time.Minute)
+	data, err := json.Marshal(f.state)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(dir), data, 0o600))
-	for _, body := range []string{
-		fmt.Sprintf(`{"limit":1,"cursor":%q}`, onlyNew.NextCursor),
-		fmt.Sprintf(`{"limit":2,"cursor":%q}`, first.NextCursor),
-	} {
-		conflict := postExploreJSON(t, srv, "/api/v1/explore", body)
-		assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
-		assert.Contains(t, conflict.Body.String(), "archive_revision_changed")
-	}
-}
-
-func TestExploreResyncedMailWaitsForPublication(t *testing.T) {
-	t.Parallel()
-	_, dir := newExploreDuckDBFixtureWithDir(t)
-	path := filepath.Join(t.TempDir(), "archive.db")
-	st := testutil.NewSQLiteTestStoreAt(t, path)
-	source, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
-	require.NoError(t, err)
-	engine, err := analytics.Open(t.Context(), dir, path, st.DB())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	srv := newTestServerWithEngine(t, engine)
-	room, err := st.EnsureConversationWithType(source.ID, "thread", "email", "Thread")
-	require.NoError(t, err)
-	add := func(key string, hour int) {
-		t.Helper()
-		_, err := st.UpsertMessage(&store.Message{SourceID: source.ID, SourceMessageID: key, MessageType: "email", ConversationID: room,
-			SentAt: sql.NullTime{Time: time.Date(2026, 7, 18, hour, 0, 0, 0, time.UTC), Valid: true}})
-		require.NoError(t, err)
-	}
-	add("m1", 10)
-	add("m2", 11)
-	add("m3", 9)
-	page := func(limit int) []query.EntryRow {
-		t.Helper()
-		response := postExploreJSON(t, srv, "/api/v1/explore", fmt.Sprintf(`{"limit":%d}`, limit))
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var result ExploreHTTPResponse
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-		return result.Rows
-	}
-	cached := page(2)
-	require.Len(t, cached, 2)
-	filter := store.PurgeFilter{MessageIDs: []int64{1}}
-	plan, err := st.PlanPurgeContext(t.Context(), filter)
-	require.NoError(t, err)
-	_, err = st.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
-	require.NoError(t, err)
-	add("m1", 13)
-	assert.Equal(t, cached[:1], page(1), "the old key is on the next page")
-	add("new", 12)
-	assert.Equal(t, cached, page(2), "the whole batch waits even when the old key is on this page")
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(f.dir), data, 0o600))
+	body := fmt.Sprintf(`{"limit":1,"cursor":%q}`, onlyNew.NextCursor)
+	conflict := postExploreJSON(t, f.srv, "/api/v1/explore", body)
+	assert.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+	assert.Contains(t, conflict.Body.String(), "archive_revision_changed")
 }

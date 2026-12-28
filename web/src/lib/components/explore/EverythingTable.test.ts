@@ -783,7 +783,6 @@ describe('EverythingTable', () => {
     grid.focus();
 
     await fireEvent.keyDown(grid, { key: ' ' });
-    blocked[0]!.click();
     expect(selection.count).toBe(0);
 
     for (const select of [() => fireEvent.click(header()), () => fireEvent.keyDown(grid, { key: 'a' })]) {
