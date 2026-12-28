@@ -36,6 +36,9 @@ type Importer struct {
 	opts         ImportOptions
 	syncID       int64
 	countedLarge map[string]bool
+	// damagedWarnings holds the source IDs of messages that Sources lists for a
+	// damaged attachment.
+	damagedWarnings map[string]bool
 	// recordedNames holds the contact names this import already recorded, so
 	// a reimport of unchanged records writes each name once, not per record.
 	recordedNames map[recordedName]struct{}
@@ -112,17 +115,28 @@ func (i *Importer) ImportPathIntoSource(ctx context.Context, sourceID int64, pat
 	}
 	files, err := DiscoverBackupFiles(path)
 	if err != nil {
-		return ImportSummary{}, err
+		return ImportSummary{}, &backupFileError{err}
 	}
 	return i.ImportFilesIntoSource(ctx, sourceID, files)
 }
 
 // ImportFilesIntoSource imports already-discovered backup files into an
-// existing source without owning sync lifecycle.
+// existing source without owning sync lifecycle. It reports a file it cannot
+// read after importing the others.
 func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, files []BackupFile) (summary ImportSummary, err error) {
 	summary.FilesSeen = len(files)
 	if i.opts.IncludeAttachments && i.opts.IncludeMMS && i.countedLarge == nil {
 		i.countedLarge = make(map[string]bool)
+		items, err := i.store.ListUnresolvedSyncItemErrors(ctx, sourceID)
+		if err != nil {
+			return summary, err
+		}
+		i.damagedWarnings = make(map[string]bool)
+		for _, item := range items {
+			if item.ErrorKind == store.SynctechAttachmentsDamaged {
+				i.damagedWarnings[item.SourceMessageID] = true
+			}
+		}
 	}
 	if err := i.repairUnknownNames(ctx, sourceID); err != nil {
 		return summary, fmt.Errorf("repair unknown contact names: %w", err)
@@ -135,25 +149,42 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 	}()
 	i.recordedNames = make(map[recordedName]struct{})
 	batch := &recordBatch{summary: &summary, keys: make(map[string]bool)}
+	var unreadable []error
 	for _, file := range files {
 		rc, err := file.Opener()
 		if err != nil {
-			return summary, fmt.Errorf("open backup file %s: %w", file.Name, err)
+			unreadable = append(unreadable, fmt.Errorf("open backup file %s: %w", file.Name, err))
+			continue
 		}
 		reader := newSurrogateReader(rc)
-		err = parseEach(reader, func(record Record) error {
-			return i.importRecord(ctx, sourceID, record, batch)
+		var recordErr error
+		readErr := parseEach(reader, func(record Record) error {
+			recordErr = i.importRecord(ctx, sourceID, record, batch)
+			return recordErr
 		})
 		summary.UnpairedSurrogates += reader.unpaired
 		_ = rc.Close()
-		err = errors.Join(err, batch.flush(ctx, i.store))
-		if err != nil {
+		if err := errors.Join(recordErr, batch.flush(ctx, i.store)); err != nil {
 			return summary, fmt.Errorf("import backup file %s: %w", file.Name, err)
+		}
+		if readErr != nil {
+			unreadable = append(unreadable, fmt.Errorf("import backup file %s: %w", file.Name, readErr))
+			continue
 		}
 		summary.FilesImported++
 	}
+	if len(unreadable) > 0 {
+		return summary, &backupFileError{errors.Join(unreadable...)}
+	}
 	return summary, nil
 }
+
+// backupFileError is a failure of single backup files. Other files can still
+// be imported, unlike after an archive failure or a cancellation.
+type backupFileError struct{ err error }
+
+func (e *backupFileError) Error() string { return e.err.Error() }
+func (e *backupFileError) Unwrap() error { return e.err }
 
 type recordBatch struct {
 	summary  *ImportSummary
@@ -252,13 +283,24 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS, bat
 		return nil, false, err
 	}
 	name := contactName(sms.Address, sms.ContactName.String)
-	remoteID, err := i.participantID(ctx, sms.Address, name)
-	if err != nil {
-		return nil, false, err
+	// A draft can have no number yet. As for MMS, the text then has only the
+	// owner, and a received one has no sender.
+	var remoteID int64
+	if hasNumber(sms) {
+		remoteID, err = i.participantID(ctx, sms.Address, name)
+		if err != nil {
+			return nil, false, err
+		}
+	} else {
+		name = ""
 	}
 	ownerID, err := i.participantID(ctx, i.opts.OwnerPhone, "Me")
 	if err != nil {
 		return nil, false, err
+	}
+	members := []int64{ownerID}
+	if remoteID != 0 {
+		members = append(members, remoteID)
 	}
 	// Unsent texts are owner-authored and stay on the owner's side.
 	fromMe := SMSFromOwner(sms.Type)
@@ -266,7 +308,7 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS, bat
 	recipientIDs := []int64{ownerID}
 	if fromMe {
 		senderID = ownerID
-		recipientIDs = []int64{remoteID}
+		recipientIDs = uniqueInt64s([]int64{remoteID})
 	}
 	recipients := textRecipientSets(senderID, recipientIDs)
 	expected := textMessage(sourceID, msgID, "sms", senderID, fromMe, !SMSUnsent(sms.Type), sms.Timestamp, sms.Body, sms.Body, 0)
@@ -286,15 +328,14 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS, bat
 		// this source's name evidence.
 		return nil, isNew, i.recordNativeContactName(ctx, sourceID, expected.ConversationID, remoteID, name)
 	}
-	convID, err := i.ensureConversation(ctx, sourceID, textConversationKey([]int64{ownerID, remoteID}), name)
+	convID, err := i.ensureConversation(ctx, sourceID, textConversationKey(members), name)
 	if err != nil {
 		return nil, false, err
 	}
-	if err := i.store.EnsureConversationParticipantContext(ctx, convID, remoteID, "member"); err != nil {
-		return nil, false, err
-	}
-	if err := i.store.EnsureConversationParticipantContext(ctx, convID, ownerID, "member"); err != nil {
-		return nil, false, err
+	for _, id := range members {
+		if err := i.store.EnsureConversationParticipantContext(ctx, convID, id, "member"); err != nil {
+			return nil, false, err
+		}
 	}
 	expected.ConversationID = convID
 	// Record the name before the message, so a cancellation after the
@@ -322,7 +363,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 		// the IDs earlier imports gave them.
 		srcIDPart = mmsPartsText(mms, true)
 	}
-	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
+	msgID := stableID("mms", srcIDPart, recordTime(mms.Timestamp, mms.RawAttrs), sortedKey(participantIDs))
 	var preloaded *store.StoredMessage
 	if mms.MessageID.String == "" {
 		msgID, preloaded, err = i.resolveMMSKey(ctx, sourceID, mms, srcIDPart, participantIDs, senderID, ownerID, batch)
@@ -401,7 +442,7 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 	keySender := cmp.Or(senderID, ownerID)
 	senderKey := strconv.FormatInt(keySender, 10)
 	ids := func(text string) []string {
-		parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(participantIDs)}
+		parts := []string{"mms", text, recordTime(mms.Timestamp, mms.RawAttrs), sortedKey(participantIDs)}
 		return []string{stableID(parts...), stableID(append(parts, senderKey)...)}
 	}
 	keys := ids(text)
@@ -426,7 +467,7 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 
 func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call, batch *recordBatch) (*store.MessagePersistData, bool, error) {
 	remoteAddress := callParticipantAddress(call)
-	msgID := stableID("call", remoteAddress, call.Timestamp.String(), fmt.Sprint(call.Type), strconv.Itoa(call.DurationSeconds))
+	msgID := stableID("call", remoteAddress, recordTime(call.Timestamp, call.RawAttrs), fmt.Sprint(call.Type), strconv.Itoa(call.DurationSeconds))
 	if batch.keys[msgID] {
 		if err := batch.flush(ctx, i.store); err != nil {
 			return nil, false, err
@@ -610,16 +651,27 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 		if err != nil {
 			return false, err
 		}
+		if i.damagedWarnings[expected.SourceMessageID] && !slices.ContainsFunc(refs, isUnavailable) {
+			return false, nil // An earlier import saved the files but not that they recovered.
+		}
 		blobs, err := attachmentstore.New(packcatalog.New(i.store), i.opts.AttachmentsDir)
 		if err != nil {
 			return false, err
 		}
 		defer func() { _ = blobs.Close() }()
 		for index, part := range mms.Parts {
-			if len(part.Data) == 0 {
+			if len(part.Data) == 0 && !part.Damaged {
 				continue
 			}
 			identity := i.mmsAttachmentIdentity(part, index)
+			if part.Damaged {
+				if !slices.ContainsFunc(refs, func(ref store.AttachmentRef) bool {
+					return ref.SourcePartKey == identity.SourcePartKey && (ref.ContentHash != "" || isUnavailable(ref))
+				}) {
+					return false, nil
+				}
+				continue
+			}
 			skipped := i.tooLarge(part)
 			if !skipped {
 				hash := sha256.Sum256(part.Data)
@@ -805,7 +857,7 @@ func countImportableAttachments(mms MMS, include bool) int {
 	}
 	count := 0
 	for _, part := range mms.Parts {
-		if len(part.Data) > 0 {
+		if len(part.Data) > 0 || part.Damaged {
 			count++
 		}
 	}
@@ -946,12 +998,44 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 	if err := i.store.DB().QueryRowContext(ctx, i.store.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`), sourceID, sourceMessageID).Scan(&messageID); err != nil {
 		return 0, fmt.Errorf("lookup MMS message for attachments: %w", err)
 	}
+	refs, err := i.store.MessageMIMEAttachmentsContext(ctx, messageID)
+	if err != nil {
+		return 0, err
+	}
+	stored := make(map[string]bool)
+	for _, ref := range refs {
+		stored[ref.SourcePartKey] = ref.ContentHash != ""
+	}
+	var damaged []store.AttachmentWrite
+	for idx, part := range mms.Parts {
+		identity := i.mmsAttachmentIdentity(part, idx)
+		if part.Damaged && !stored[identity.SourcePartKey] {
+			identity.Role = store.AttachmentRoleStandalone
+			identity.RoleSource = store.AttachmentRoleSourceImporterSemantics
+			identity.State, identity.SkipReason = attachmentpolicy.StateUnavailable, attachmentpolicy.SkipSourceUnavailable
+			damaged = append(damaged, identity)
+		}
+	}
+	kind := ""
 	if slices.ContainsFunc(mms.Parts, i.tooLarge) {
+		kind = store.SynctechAttachmentsTooLarge
+	} else if len(damaged) > 0 {
+		kind = store.SynctechAttachmentsDamaged
+	}
+	if kind != "" {
 		if err := i.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 			SyncRunID: i.syncID, SourceMessageID: sourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusError,
-			ErrorKind: store.SynctechAttachmentsTooLarge, ErrorMessage: i.attachmentLabel(mms),
+			ErrorKind: kind, ErrorMessage: i.attachmentLabel(mms),
 		}); err != nil {
 			return 0, err
+		}
+		i.damagedWarnings[sourceMessageID] = kind == store.SynctechAttachmentsDamaged
+	}
+	// Mark these before saving other files, which can fail. The intact file has
+	// the same key, so it later replaces the mark.
+	for _, identity := range damaged {
+		if err := i.store.UpsertAttachmentRecord(ctx, messageID, identity); err != nil {
+			return 0, fmt.Errorf("mark damaged attachment: %w", err)
 		}
 	}
 	count := 0
@@ -1008,5 +1092,21 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 		}
 		count++
 	}
+	if kind == "" && i.damagedWarnings[sourceMessageID] {
+		refs, err := i.store.MessageMIMEAttachmentsContext(ctx, messageID)
+		if err != nil || slices.ContainsFunc(refs, isUnavailable) {
+			return count, err
+		}
+		if err := i.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: i.syncID, SourceMessageID: sourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusResolved,
+		}); err != nil {
+			return count, err
+		}
+		delete(i.damagedWarnings, sourceMessageID)
+	}
 	return count, nil
+}
+
+func isUnavailable(ref store.AttachmentRef) bool {
+	return ref.State == attachmentpolicy.StateUnavailable
 }
