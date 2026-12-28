@@ -26,7 +26,7 @@ func TestEmailTextRepairSchedulerResumesWithoutExtendingIdleTimeout(t *testing.T
 		require := require.New(t)
 		cfg := testConfigValue()
 		cfg.Analytics.AutoBuildCache = false
-		timeout := 100 * time.Millisecond
+		timeout := 2 * time.Minute
 		fired := make(chan struct{})
 		idle := idletrack.New(timeout, func() { close(fired) })
 		sched, media := newServeSchedulers(nil, testDiscardLogger(), idle, nil, nil)
@@ -47,7 +47,8 @@ func TestEmailTextRepairSchedulerResumesWithoutExtendingIdleTimeout(t *testing.T
 		go idle.Run(t.Context())
 		synctest.Wait()
 		time.Sleep(timeout / 4)
-		require.NoError(sched.TriggerJob(emailTextRepairJobName))
+		startSyncScheduler(sched, testDiscardLogger())
+		synctest.Wait()
 		body, err = f.Store.GetMessageBodyText(t.Context(), first)
 		require.NoError(err)
 		assert.Equal(t, "after checkpoint", body)

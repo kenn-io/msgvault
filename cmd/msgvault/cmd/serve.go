@@ -217,6 +217,14 @@ func newServeSchedulers(
 	return sched, media
 }
 
+func startSyncScheduler(sched *scheduler.Scheduler, logger *slog.Logger) {
+	sched.Start()
+	// An auto-started daemon can exit before the first five-minute tick.
+	if _, err := sched.StartJob(emailTextRepairJobName, false); err != nil {
+		logger.Error("failed to start email text repair", "error", err)
+	}
+}
+
 type serveRuntimeOperationGate interface {
 	Holder() (string, time.Time, bool)
 	StartDrain()
@@ -1213,7 +1221,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 
 	// Start the schedulers
-	sched.Start()
+	startSyncScheduler(sched, logger)
 	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, beeperWakeupWindow, logger)
 	defer beeperEvents.Stop()
 	startSQLiteMaintenanceJob(sched, s, logger)

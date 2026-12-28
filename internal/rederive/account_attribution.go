@@ -3,7 +3,6 @@ package rederive
 import (
 	"context"
 	"log/slog"
-	"math"
 	"slices"
 	"time"
 
@@ -34,8 +33,8 @@ func syncEmailPass(ctx context.Context, s *store.Store, src *store.Source) (bool
 	if err != nil || current || retry {
 		return retry, err
 	}
-	item, err := s.ScanArchivedEmailContext(ctx, src.ID, 0, math.MaxInt64)
-	return item == nil && err == nil, err
+	has, err := s.HasMessagesForSource(ctx, src.ID)
+	return err == nil && !has, err
 }
 
 // HealEmailText resumes a stale full walk. Sync owns failed-row retries.
