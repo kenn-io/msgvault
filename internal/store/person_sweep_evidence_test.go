@@ -757,6 +757,26 @@ func TestPersonSweepExclusions(t *testing.T) {
 		})
 	}
 
+	t.Run("Maildir draft flag", func(t *testing.T) {
+		source, err := f.store.GetOrCreateSource("maildir", "alice-maildir")
+		require.NoError(t, err)
+		flagged := f
+		flagged.sourceID = source.ID
+		flagged.conversationID, err = f.store.EnsureConversationWithType(source.ID, "alice-maildir-thread", "", "Synthetic thread")
+		require.NoError(t, err)
+		id := flagged.insertMessage(t, "flagged later", "email", f.aliceID, time.Now().UTC())
+		addSweepBody(t, f, id, "Synthetic message")
+		items, err := f.store.HydratePersonSweepMessages(t.Context(), f.alicePersonID, []int64{id}, 0)
+		require.NoError(t, err)
+		assert.Len(t, items, 1)
+
+		labels, err := f.store.EnsureLabelsBatch(t.Context(), source.ID, map[string]store.LabelInfo{"DRAFT": {Name: "DRAFT", Type: "system"}})
+		require.NoError(t, err)
+		require.NoError(t, f.store.AddMessageLabels(t.Context(), id, []int64{labels["DRAFT"]}))
+		_, err = f.store.HydratePersonSweepMessages(t.Context(), f.alicePersonID, []int64{id}, 0)
+		require.ErrorIs(t, err, peoplesweep.ErrPersonSweepMessageUnavailable)
+	})
+
 	t.Run("list mail the tiers count", func(t *testing.T) {
 		id := mail.insertMessage(t, "counted list", "email", f.aliceID, time.Now().UTC())
 		addSweepBody(t, f, id, "Synthetic message")

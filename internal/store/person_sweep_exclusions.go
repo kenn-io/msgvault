@@ -22,7 +22,7 @@ func (s *Store) personSweepEligibleSQL(ctx context.Context) (string, []any) {
 func (s *Store) personSweepExcludedSQL(ctx context.Context) (string, []any) {
 	tiers := peoplesweep.SweepTiers(ctx)
 	predicate := s.activityUnsentSQL() + `
-		OR (COALESCE(m.draft_authored,FALSE) AND NOT ` + SentConfirmedSQL(s.dialect, "", "m", "src") + `)`
+		OR ((COALESCE(m.draft_authored,FALSE) OR ` + maildirDraftSQL + `) AND NOT ` + SentConfirmedSQL(s.dialect, "", "m", "src") + `)`
 	if tiers.ExcludeListMessages {
 		predicate += ` OR COALESCE(m.list_id,'') <> ''`
 	}
