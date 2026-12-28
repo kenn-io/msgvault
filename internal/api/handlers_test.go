@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/attachmentstore"
@@ -277,7 +278,7 @@ func TestHandleCLIStatsAccountLookupErrorReturnsInternal(t *testing.T) {
 
 	assert.Equal(http.StatusInternalServerError, w.Code, "status: %s", w.Body.String())
 
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode error response")
 	assert.Equal("internal_error", resp.Error, "error code")
 	assert.Equal("Failed to resolve CLI scope", resp.Message, "error message")
@@ -385,7 +386,7 @@ func testMarkedCLIStatsCancellationInterruptsStore(t *testing.T, target string, 
 	}
 
 	require.Equal(http.StatusServiceUnavailable, resp.Code, "status (body: %s)", resp.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&errResp), "decode error response")
 	assert.Equal("query_canceled", errResp.Error, "error code")
 }
@@ -450,7 +451,7 @@ func TestHandleCLICreateDeletionManifestRejectsTraversalID(t *testing.T) {
 	require.Equal(http.StatusBadRequest, resp.Code, "status: %s", resp.Body.String())
 	assert.False(saveCalled, "save must not run for an invalid manifest ID")
 
-	var decoded ErrorResponse
+	var decoded apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(resp.Body.Bytes(), &decoded), "decode error response")
 	assert.Equal("invalid_manifest_id", decoded.Error, "error code")
 }
@@ -1790,7 +1791,7 @@ func TestHandleCLIDeduplicatePlanRequestErrorUsesAPIEnvelope(t *testing.T) {
 	assert.Contains(resp.Header().Get("Content-Type"), "application/json", "content type")
 	assert.NotContains(resp.Header().Get("Content-Type"), "application/problem+json", "problem details must not leak")
 
-	var out ErrorResponse
+	var out apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&out), "decode error response")
 	assert.Equal("deduplicate_plan_failed", out.Error, "error code")
 	assert.Equal(`no account found for "missing@example.com"`, out.Message, "error message")
@@ -1822,7 +1823,7 @@ func TestHandleCLIDeduplicatePlanInvalidCollectionUsesAPIEnvelope(t *testing.T) 
 	assert.Equal(http.StatusBadRequest, resp.Code, "status: %s", resp.Body.String())
 	assert.Contains(resp.Header().Get("Content-Type"), "application/json", "content type")
 
-	var out ErrorResponse
+	var out apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&out), "decode error response")
 	assert.Equal("deduplicate_plan_failed", out.Error, "error code")
 	assert.Equal(`--collection "calendars" has no member accounts`, out.Message, "error message")
@@ -2170,7 +2171,7 @@ func TestHandleCLIIdentityAddPreservesErrorEnvelope(t *testing.T) {
 	assert.Contains(resp.Header().Get("Content-Type"), "application/json", "content type")
 	assert.NotContains(resp.Header().Get("Content-Type"), "application/problem+json", "problem details must not leak")
 
-	var out ErrorResponse
+	var out apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&out), "decode error response")
 	assert.Equal("invalid_identity", out.Error, "error code")
 	assert.Equal("account or source ID is required", out.Message, "error message")
@@ -2199,7 +2200,7 @@ func TestHandleCLIIdentityAddMissingAccountUsesNotFoundCode(t *testing.T) {
 	srv.Router().ServeHTTP(resp, req)
 
 	assert.Equal(http.StatusBadRequest, resp.Code, "add error status: %s", resp.Body.String())
-	var out ErrorResponse
+	var out apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(resp.Body).Decode(&out), "decode error response")
 	assert.Equal("identity_not_found", out.Error, "error code")
 	assert.Contains(out.Message, `no account found for "missing@example.com"`, "error message")
@@ -3530,7 +3531,7 @@ func TestHandleCLIMessageRawMissingMessageUsesStableErrorCode(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	assert.Equal(http.StatusNotFound, w.Code, "status")
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode response")
 	assert.Equal("message_not_found", resp.Error, "error code")
 }
@@ -3571,7 +3572,7 @@ func TestHandleCLIMessageRawMissingRawUsesStableErrorCode(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	assert.Equal(http.StatusNotFound, w.Code, "status")
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode response")
 	assert.Equal("raw_message_not_found", resp.Error, "error code")
 }
@@ -5060,7 +5061,7 @@ func TestHandleSearchInvalidOperatorValueReturns400(t *testing.T) {
 			assert.Equal(int32(0), st.searchMessagesCalls.Load(), "SearchMessages must not run")
 			assert.Equal(int32(0), st.searchMessagesQueryCalls.Load(), "SearchMessagesQuery must not run")
 
-			var resp ErrorResponse
+			var resp apiwire.ErrorResponse
 			require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode error body")
 			assert.Equal("invalid_query", resp.Error, "error code")
 			assert.Contains(resp.Message, tc.wantValue, "message names bad value")
@@ -5105,7 +5106,7 @@ func TestHandleSearchAccountLookupErrorReturnsInternal(t *testing.T) {
 
 	assert.Equal(http.StatusInternalServerError, w.Code, "status: %s", w.Body.String())
 
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode error response")
 	assert.Equal("internal_error", resp.Error, "error code")
 	assert.Equal("Failed to resolve CLI scope", resp.Message, "error message")
@@ -5212,7 +5213,7 @@ func TestErrorResponseShape(t *testing.T) {
 
 	srv.Router().ServeHTTP(w, req)
 
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode error response")
 
 	assert.NotEmpty(t, resp.Error, "expected error code in response")
@@ -5481,7 +5482,7 @@ func TestHandleUploadTokenInvalidJSON(t *testing.T) {
 
 	assert.Equal(http.StatusBadRequest, w.Code, "status")
 
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "failed to decode error response")
 	assert.Equal("invalid_json", resp.Error, "error")
 }
@@ -5513,7 +5514,7 @@ func TestHandleUploadTokenMissingRefreshToken(t *testing.T) {
 
 	assert.Equal(http.StatusBadRequest, w.Code, "status")
 
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "failed to decode error response")
 	assert.Equal("invalid_token", resp.Error, "error")
 }
@@ -5690,7 +5691,7 @@ func TestHandleAddAccountInvalidCron(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
 
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "decode")
 	assert.Equal(t, "invalid_schedule", resp.Error, "error")
 }
@@ -5829,7 +5830,7 @@ func TestHandleAggregatesCacheUnavailable(t *testing.T) {
 		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?view_type=senders", nil))
 
 	assert.Equal(http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 	assert.Equal("analytical_cache_unavailable", resp.Error)
 	assert.Equal("The committed analytical cache is unavailable", resp.Message)
@@ -6426,7 +6427,7 @@ func TestHandleTotalStatsRejectsInvalidSearchQueryBeforeEngine(t *testing.T) {
 	w := doGet(t.Context(), srv, "/api/v1/stats/total?search_query="+url.QueryEscape("needle before:not-a-date"))
 
 	require.Equal(http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp))
 	assert.Equal("invalid_query", resp.Error)
 	assert.Contains(resp.Message, "before")
@@ -6481,7 +6482,7 @@ func TestHandleFastSearchReportsCacheEncodingError(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	assert.Equal(http.StatusInternalServerError, w.Code)
-	var got ErrorResponse
+	var got apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &got))
 	assert.Equal("cache_encoding_error", got.Error)
 	assert.NotContains(got.Message, "msgvault repair-encoding")
@@ -6752,7 +6753,7 @@ func TestFastDeepSearchRejectInvalidOperatorValue(t *testing.T) {
 			srv.Router().ServeHTTP(w, req)
 
 			require.Equal(http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
-			var resp ErrorResponse
+			var resp apiwire.ErrorResponse
 			require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode error")
 			assert.Equal("invalid_query", resp.Error, "error code")
 			assert.False(searchRan, "deep search engine must not run")
@@ -6792,7 +6793,7 @@ func TestFastDeepSearchContextErrorReturns503(t *testing.T) {
 			srv.Router().ServeHTTP(w, req)
 
 			require.Equal(http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-			var resp ErrorResponse
+			var resp apiwire.ErrorResponse
 			require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode error")
 			assert.Equal(tc.wantErr, resp.Error, "error code")
 		})
@@ -6875,7 +6876,7 @@ func TestTextRevisionMissingCapabilityReturnsServiceUnavailable(t *testing.T) {
 		response := httptest.NewRecorder()
 		srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
-		var body ErrorResponse
+		var body apiwire.ErrorResponse
 		require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
 		assert.Equal(t, "text_snapshot_unavailable", body.Error)
 	}
@@ -6929,7 +6930,7 @@ func TestTextEndpointsRejectInvalidTimePeriod(t *testing.T) {
 		response := httptest.NewRecorder()
 		srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		require.Equal(t, http.StatusBadRequest, response.Code, path)
-		var errResp ErrorResponse
+		var errResp apiwire.ErrorResponse
 		require.NoError(t, json.NewDecoder(response.Body).Decode(&errResp))
 		assert.Equal(t, "invalid_time_period", errResp.Error, path)
 	}
@@ -6993,7 +6994,7 @@ func TestTextEndpointsContextErrorReturns503(t *testing.T) {
 				srv.Router().ServeHTTP(w, req)
 
 				require.Equal(http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-				var resp ErrorResponse
+				var resp apiwire.ErrorResponse
 				require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode error")
 				assert.Equal(tc.wantErr, resp.Error, "error code")
 			})
@@ -7323,7 +7324,7 @@ func TestHandleDeepSearchBodyReadinessErrorIsActionable(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode error")
 	assert.Equal("body_search_index_unavailable", resp.Error, "error code")
 	assert.Contains(resp.Message, "rebuild-fts", "actionable rebuild guidance")
@@ -7532,7 +7533,7 @@ func TestParseCLISyncRequestCacheOverrides(t *testing.T) {
 		"/api/v1/cli/sync-full?build-cache=true&no-build-cache=true", nil)
 	_, apiErr = parseCLISyncRequest(conflict, true)
 	require.NotNil(apiErr)
-	assert.Equal(http.StatusBadRequest, apiErr.status)
+	assert.Equal(http.StatusBadRequest, apiErr.GetStatus())
 }
 
 func TestHandleSearch_FTSModeUnchanged(t *testing.T) {
@@ -7569,7 +7570,7 @@ func TestHandleSearch_HybridModeNotConfigured(t *testing.T) {
 
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
 
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
 	assert.Equal(t, "vector_not_enabled", errResp.Error, "error")
 }
@@ -7613,7 +7614,7 @@ func TestHandleSearch_HybridErrIndexBuilding(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "decode")
 	assert.Equal(t, "index_building", errResp.Error, "error")
 }
@@ -7632,7 +7633,7 @@ func TestHandleSearch_HybridErrNotEnabled(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "decode")
 	assert.Equal(t, "vector_not_enabled", errResp.Error, "error")
 }
@@ -7701,7 +7702,7 @@ func TestHandleSearch_HybridEmbeddingTimeoutReturnsStructuredError(t *testing.T)
 		srv.Router().ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-		var errResp ErrorResponse
+		var errResp apiwire.ErrorResponse
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "decode")
 		assert.Equal(t, "embedding_timeout", errResp.Error,
 			"error (timeout handling may have preempted with a bare 504)")
@@ -7741,7 +7742,7 @@ func TestHandleSearch_HybridFilterOnlyReturnsBadRequest(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "decode")
 	assert.Equal(t, "missing_free_text", errResp.Error, "error")
 }
@@ -7889,7 +7890,7 @@ func TestHandleSearch_FTSRejectsStructuredSemanticFilters(t *testing.T) {
 			srv.Router().ServeHTTP(w, req)
 
 			require.Equal(http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
-			var errResp ErrorResponse
+			var errResp apiwire.ErrorResponse
 			require.NoError(json.NewDecoder(w.Body).Decode(&errResp), "decode")
 			assert.Equal("unsupported_filter_mode", errResp.Error, "error")
 			assert.Contains(errResp.Message, strings.SplitN(filter, "=", 2)[0], "parameter name")
@@ -7907,7 +7908,7 @@ func TestHandleSearch_DefaultFTSRejectsStructuredSemanticFilter(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "decode")
 	assert.Equal(t, "unsupported_filter_mode", errResp.Error, "error")
 }
@@ -7936,7 +7937,7 @@ func TestHandleSearch_VectorRejectsInvalidTimePeriod(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&errResp), "decode")
 	assert.Equal("invalid_time_period", errResp.Error, "error")
 	assert.Contains(errResp.Message, "YYYY, YYYY-MM, or YYYY-MM-DD", "accepted formats")
@@ -8400,7 +8401,7 @@ func TestHandleSimilarSearchRejectsInvalidHasAttachment(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&errResp), "decode error response")
 	assert.Equal("invalid_has_attachment", errResp.Error, "error")
 	assert.Contains(errResp.Message, "has_attachment", "message names parameter")
@@ -8424,7 +8425,7 @@ func TestHandleStats_ContextErrorReturns503(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-	var resp ErrorResponse
+	var resp apiwire.ErrorResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
 	assert.Equal("query_timeout", resp.Error, "error code")
 }
@@ -8467,7 +8468,7 @@ func TestSearchReportsHydrationErrors(t *testing.T) {
 				srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 
 				require.Equal(t, tc.status, w.Code, w.Body.String())
-				var resp ErrorResponse
+				var resp apiwire.ErrorResponse
 				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 				assert.Equal(t, tc.code, resp.Error)
 			})
@@ -8615,7 +8616,7 @@ func TestHandleSearch_HybridModePaginationUnsupported(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "status (body: %s)", w.Body.String())
 
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
 	assert.Equal(t, "pagination_unsupported", errResp.Error, "error")
 }
@@ -8687,7 +8688,7 @@ func TestHandleQuery_DuckDBInitializing503(t *testing.T) {
 			srv.Router().ServeHTTP(w, req)
 
 			assert.Equal(http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-			var errResp ErrorResponse
+			var errResp apiwire.ErrorResponse
 			require.NoError(json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
 			assert.Equal("engine_unavailable", errResp.Error, "error")
 			assert.Equal(AnalyticsInitializingMessage, errResp.Message)
@@ -9995,7 +9996,7 @@ func TestHybridSearchAttachmentMetadataJSON(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			writeJSON(w, http.StatusOK, hybridSearchItem{AttachmentCount: tc.count, AttachmentNames: tc.names})
+			apiwire.WriteJSON(w, http.StatusOK, hybridSearchItem{AttachmentCount: tc.count, AttachmentNames: tc.names})
 			var got map[string]any
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 			assert.InDelta(t, float64(*tc.count), got["attachment_count"], 0)

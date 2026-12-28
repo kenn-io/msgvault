@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -581,7 +582,7 @@ func TestActivityOpenAPIContract(t *testing.T) {
 			}
 			require.NotNil(operation)
 			assert.Equal(test.operationID, operation.OperationID)
-			assert.Equal([]map[string][]string{{apiKeySecurityScheme: {}}},
+			assert.Equal([]map[string][]string{{apiwire.APIKeySecurityScheme: {}}},
 				operation.Security)
 
 			actualParameters := make([]string, 0, len(operation.Parameters))

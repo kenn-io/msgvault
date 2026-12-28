@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -101,49 +102,49 @@ func registerAttributeDefinitionRoutes(api huma.API) {
 	list := rawAPIV1Operation("listAttributeDefinitions", http.MethodGet,
 		"/attribute-definitions", "List portable attribute definitions")
 	list.Parameters = append(list.Parameters,
-		queryStringParam("object_type", "Filter by object type", false),
-		queryBooleanParam("include_hidden", "Include deactivated definitions"))
-	list.Responses = jsonResponsesFor[AttributeDefinitionsResponse](api)
-	addErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, withServer((*Server).handleListAttributeDefinitions))
+		apiwire.QueryStringParam("object_type", "Filter by object type", false),
+		apiwire.QueryBooleanParam("include_hidden", "Include deactivated definitions"))
+	list.Responses = apiwire.JSONResponsesFor[AttributeDefinitionsResponse](api)
+	apiwire.AddErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListAttributeDefinitions))
 
 	create := rawAPIV1Operation("createAttributeDefinition", http.MethodPost,
 		"/attribute-definitions", "Create a user attribute definition")
-	create.RequestBody = jsonRequestBodyFor[CreateAttributeDefinitionRequest](api)
-	create.Responses = jsonResponsesFor[store.AttributeDefinition](api, http.StatusCreated)
-	addAttributeDefinitionETagHeader(create.Responses[httpStatusKey(http.StatusCreated)])
-	addErrorResponses(api, create.Responses, http.StatusBadRequest,
+	create.RequestBody = apiwire.JSONRequestBodyFor[CreateAttributeDefinitionRequest](api)
+	create.Responses = apiwire.JSONResponsesFor[store.AttributeDefinition](api, http.StatusCreated)
+	addAttributeDefinitionETagHeader(create.Responses[apiwire.HTTPStatusKey(http.StatusCreated)])
+	apiwire.AddErrorResponses(api, create.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, withServer((*Server).handleCreateAttributeDefinition))
+	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreateAttributeDefinition))
 
 	get := rawAPIV1Operation("getAttributeDefinition", http.MethodGet,
 		"/attribute-definitions/{id}", "Get one attribute definition")
 	addAttributeDefinitionIDParameter(&get)
-	get.Responses = jsonResponsesFor[store.AttributeDefinition](api)
-	addAttributeDefinitionETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, withServer((*Server).handleGetAttributeDefinition))
+	get.Responses = apiwire.JSONResponsesFor[store.AttributeDefinition](api)
+	addAttributeDefinitionETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetAttributeDefinition))
 
 	patch := rawAPIV1Operation("patchAttributeDefinition", http.MethodPatch,
 		"/attribute-definitions/{id}", "Update mutable attribute definition fields")
 	addAttributeDefinitionIDParameter(&patch)
 	addAttributeDefinitionIfMatchParameter(&patch)
-	patch.RequestBody = jsonRequestBodyFor[PatchAttributeDefinitionRequest](api)
-	patch.Responses = jsonResponsesFor[store.AttributeDefinition](api)
-	addAttributeDefinitionETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict,
+	patch.RequestBody = apiwire.JSONRequestBodyFor[PatchAttributeDefinitionRequest](api)
+	patch.Responses = apiwire.JSONResponsesFor[store.AttributeDefinition](api)
+	addAttributeDefinitionETagHeader(patch.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchAttributeDefinition))
+	apiwire.RegisterRawRoute(api, patch, withServer((*Server).handlePatchAttributeDefinition))
 
 	remove := rawAPIV1Operation("deleteAttributeDefinition", http.MethodDelete,
 		"/attribute-definitions/{id}", "Delete a user attribute definition")
 	addAttributeDefinitionIDParameter(&remove)
 	addAttributeDefinitionIfMatchParameter(&remove)
-	remove.Responses = rawHumaResponses(http.StatusNoContent)
-	remove.Responses["default"] = errorResponseFor(api)
-	addErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict,
+	remove.Responses = apiwire.RawHumaResponses(http.StatusNoContent)
+	remove.Responses["default"] = apiwire.ErrorResponseFor(api)
+	apiwire.AddErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, remove, withServer((*Server).handleDeleteAttributeDefinition))
+	apiwire.RegisterRawRoute(api, remove, withServer((*Server).handleDeleteAttributeDefinition))
 }
 
 func (s *Server) handleListAttributeDefinitions(w http.ResponseWriter, r *http.Request) {
@@ -155,15 +156,15 @@ func (s *Server) handleListAttributeDefinitions(w http.ResponseWriter, r *http.R
 	if raw := strings.TrimSpace(r.URL.Query().Get("object_type")); raw != "" {
 		if raw != string(store.AttributeObjectPerson) &&
 			raw != string(store.AttributeObjectOrganization) {
-			writeError(w, http.StatusBadRequest, "invalid_object_type",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_object_type",
 				"object_type must be person or organization")
 			return
 		}
 		filter.ObjectType = store.AttributeObjectType(raw)
 	}
-	includeHidden, _, err := queryBool(r, "include_hidden")
+	includeHidden, _, err := apiwire.QueryBool(r, "include_hidden")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	filter.IncludeHidden = includeHidden
@@ -173,7 +174,7 @@ func (s *Server) handleListAttributeDefinitions(w http.ResponseWriter, r *http.R
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, AttributeDefinitionsResponse{Definitions: listed})
+	apiwire.WriteJSON(w, http.StatusOK, AttributeDefinitionsResponse{Definitions: listed})
 }
 
 func (s *Server) handleCreateAttributeDefinition(w http.ResponseWriter, r *http.Request) {
@@ -282,51 +283,51 @@ func (s *Server) attributeDefinitionStore(
 ) (AttributeDefinitionStore, bool) {
 	definitions, ok := s.store.(AttributeDefinitionStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "attributes_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "attributes_unavailable",
 			"Attribute definitions are unavailable")
 	}
 	return definitions, ok
 }
 
 func (s *Server) writeAttributeError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	var valueConflict *store.AttributeValueConflictError
 	switch {
 	case errors.Is(err, store.ErrAttributeUniquenessUnsupported):
-		writeError(w, http.StatusBadRequest, "attribute_uniqueness_unsupported", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "attribute_uniqueness_unsupported", err.Error())
 	case errors.Is(err, store.ErrAttributeDefinitionInvalid):
-		writeError(w, http.StatusBadRequest, "attribute_invalid", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "attribute_invalid", err.Error())
 	case errors.Is(err, store.ErrAttributeValueInvalid):
-		writeError(w, http.StatusBadRequest, "attribute_value_invalid", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "attribute_value_invalid", err.Error())
 	case errors.Is(err, store.ErrAttributeDefinitionNotFound):
-		writeError(w, http.StatusNotFound, "attribute_definition_not_found",
+		apiwire.WriteError(w, http.StatusNotFound, "attribute_definition_not_found",
 			"Attribute definition not found")
 	case errors.Is(err, store.ErrAttributeValueNotFound):
-		writeError(w, http.StatusNotFound, "attribute_value_not_found", "Attribute value not found")
+		apiwire.WriteError(w, http.StatusNotFound, "attribute_value_not_found", "Attribute value not found")
 	case errors.Is(err, store.ErrPersonNotFound):
-		writeError(w, http.StatusNotFound, "person_profile_not_found", "Person profile not found")
+		apiwire.WriteError(w, http.StatusNotFound, "person_profile_not_found", "Person profile not found")
 	case errors.Is(err, store.ErrAttributeDefinitionSlugConflict):
-		writeError(w, http.StatusConflict, "attribute_definition_slug_conflict",
+		apiwire.WriteError(w, http.StatusConflict, "attribute_definition_slug_conflict",
 			"An attribute definition with that slug already exists")
 	case errors.Is(err, store.ErrAttributeDefinitionUniversalIDConflict):
-		writeError(w, http.StatusConflict, "attribute_definition_universal_id_conflict",
+		apiwire.WriteError(w, http.StatusConflict, "attribute_definition_universal_id_conflict",
 			"An attribute definition with that universal identifier already exists")
 	case errors.Is(err, store.ErrAttributeDefinitionRevisionConflict):
-		writeError(w, http.StatusConflict, "attribute_definition_revision_conflict",
+		apiwire.WriteError(w, http.StatusConflict, "attribute_definition_revision_conflict",
 			"Attribute definition changed; reload and retry")
 	case errors.Is(err, store.ErrAttributeDefinitionNotDeletable):
-		writeError(w, http.StatusConflict, "attribute_definition_not_deletable",
+		apiwire.WriteError(w, http.StatusConflict, "attribute_definition_not_deletable",
 			"This attribute definition cannot be deleted")
 	case errors.Is(err, store.ErrAttributeDefinitionHasValues):
-		writeError(w, http.StatusConflict, "attribute_definition_has_values",
+		apiwire.WriteError(w, http.StatusConflict, "attribute_definition_has_values",
 			"This attribute definition still has stored values, including "+
 				"superseded history; definitions with recorded values cannot be deleted")
 	case errors.Is(err, store.ErrAttributeDefinitionNotWritable):
-		writeError(w, http.StatusConflict, "attribute_definition_not_writable", err.Error())
+		apiwire.WriteError(w, http.StatusConflict, "attribute_definition_not_writable", err.Error())
 	case errors.Is(err, store.ErrAttributeDefinitionInactive):
-		writeError(w, http.StatusConflict, "attribute_definition_inactive", err.Error())
+		apiwire.WriteError(w, http.StatusConflict, "attribute_definition_inactive", err.Error())
 	case errors.As(err, &valueConflict):
 		response := PersonAttributeConflictResponse{
 			Error:        "attribute_value_conflict",
@@ -337,13 +338,13 @@ func (s *Server) writeAttributeError(w http.ResponseWriter, err error) {
 			currentValueID := valueConflict.CurrentValue.ID
 			response.CurrentValueID = &currentValueID
 		}
-		writeJSON(w, http.StatusConflict, response)
+		apiwire.WriteJSON(w, http.StatusConflict, response)
 	case errors.Is(err, store.ErrAttributeValueConflict):
-		writeError(w, http.StatusConflict, "attribute_value_conflict",
+		apiwire.WriteError(w, http.StatusConflict, "attribute_value_conflict",
 			"Attribute value changed; reload and retry")
 	default:
 		s.logger.Error("attribute operation failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "attribute_failed",
+		apiwire.WriteError(w, http.StatusInternalServerError, "attribute_failed",
 			"Attribute operation failed")
 	}
 }
@@ -351,9 +352,9 @@ func (s *Server) writeAttributeError(w http.ResponseWriter, err error) {
 func writeAttributeDefinition(
 	w http.ResponseWriter, status int, definition *store.AttributeDefinition,
 ) {
-	w.Header().Set(etagHeaderName, attributeDefinitionETag(*definition))
+	w.Header().Set(apiwire.ETagHeaderName, attributeDefinitionETag(*definition))
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, status, definition)
+	apiwire.WriteJSON(w, status, definition)
 }
 
 func attributeDefinitionETag(definition store.AttributeDefinition) string {
@@ -362,14 +363,14 @@ func attributeDefinitionETag(definition store.AttributeDefinition) string {
 
 func addAttributeDefinitionIDParameter(operation *huma.Operation) {
 	operation.Parameters = append(operation.Parameters, &huma.Param{
-		Name: "id", In: pathKey, Required: true, Description: "Attribute definition ID",
-		Schema: &huma.Schema{Type: huma.TypeInteger, Format: formatInt64},
+		Name: "id", In: apiwire.PathKey, Required: true, Description: "Attribute definition ID",
+		Schema: &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64},
 	})
 }
 
 func addAttributeDefinitionIfMatchParameter(operation *huma.Operation) {
 	operation.Parameters = append(operation.Parameters, &huma.Param{
-		Name: ifMatchHeaderName, In: headerParamLocation, Required: true,
+		Name: apiwire.IfMatchHeaderName, In: apiwire.HeaderParamLocation, Required: true,
 		Description: "Strong ETag returned by the latest definition read",
 		Schema:      &huma.Schema{Type: huma.TypeString},
 	})
@@ -377,7 +378,7 @@ func addAttributeDefinitionIfMatchParameter(operation *huma.Operation) {
 
 func addAttributeDefinitionETagHeader(response *huma.Response) {
 	response.Headers = map[string]*huma.Param{
-		etagHeaderName: {
+		apiwire.ETagHeaderName: {
 			Description: "Strong attribute definition revision tag",
 			Schema:      &huma.Schema{Type: huma.TypeString},
 		},
@@ -387,7 +388,7 @@ func addAttributeDefinitionETagHeader(response *huma.Response) {
 func attributeDefinitionID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_attribute_definition_id",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_attribute_definition_id",
 			"Attribute definition ID must be a positive integer")
 		return 0, false
 	}
@@ -397,28 +398,28 @@ func attributeDefinitionID(w http.ResponseWriter, r *http.Request) (int64, bool)
 func attributeDefinitionIfMatch(
 	w http.ResponseWriter, r *http.Request, id int64,
 ) (int64, bool) {
-	values := r.Header.Values(ifMatchHeaderName)
+	values := r.Header.Values(apiwire.IfMatchHeaderName)
 	if len(values) == 0 || (len(values) == 1 && strings.TrimSpace(values[0]) == "") {
-		writeError(w, http.StatusPreconditionRequired, "if_match_required",
+		apiwire.WriteError(w, http.StatusPreconditionRequired, "if_match_required",
 			"If-Match is required")
 		return 0, false
 	}
 	if len(values) != 1 {
-		writeError(w, http.StatusBadRequest, "invalid_if_match",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_if_match",
 			"If-Match must contain exactly one revision tag")
 		return 0, false
 	}
 	prefix := fmt.Sprintf(`"attribute-definition-%d-r`, id)
 	value := strings.TrimSpace(values[0])
 	if !strings.HasPrefix(value, prefix) || !strings.HasSuffix(value, `"`) {
-		writeError(w, http.StatusBadRequest, "invalid_if_match",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_if_match",
 			"If-Match is not an attribute definition revision tag")
 		return 0, false
 	}
 	revision, err := strconv.ParseInt(
 		strings.TrimSuffix(strings.TrimPrefix(value, prefix), `"`), 10, 64)
 	if err != nil || revision <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_if_match",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_if_match",
 			"If-Match is not an attribute definition revision tag")
 		return 0, false
 	}
@@ -435,18 +436,18 @@ func decodeAttributeRequestFields(
 ) (map[string]jsontext.Value, bool) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid attribute request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid attribute request")
 		return nil, false
 	}
 	var fields map[string]jsontext.Value
 	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
-		writeError(w, http.StatusBadRequest, "bad_request",
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request",
 			"Attribute request must be a JSON object")
 		return nil, false
 	}
 	for key := range attributeReservedRequestKeys {
 		if _, present := fields[key]; present {
-			writeError(w, http.StatusBadRequest, "attribute_uniqueness_unsupported",
+			apiwire.WriteError(w, http.StatusBadRequest, "attribute_uniqueness_unsupported",
 				store.ErrAttributeUniquenessUnsupported.Error())
 			return nil, false
 		}
@@ -454,12 +455,12 @@ func decodeAttributeRequestFields(
 	decoder := jsontext.NewDecoder(bytes.NewReader(body), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(decoder, target); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request",
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request",
 			"Invalid attribute request: "+err.Error())
 		return nil, false
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request",
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request",
 			"Attribute request must contain one JSON object")
 		return nil, false
 	}

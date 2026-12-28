@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
@@ -332,7 +333,7 @@ func parseOperationRunsQuery(
 ) (operationRunsQuery, error) {
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return operationRunsQuery{}, newParamError("query", "operation history query is malformed")
+		return operationRunsQuery{}, apiwire.NewParamError("query", "operation history query is malformed")
 	}
 	allowed := map[string]struct{}{
 		"kind": {}, "lane": {}, "state": {}, "started_from": {}, "started_before": {},
@@ -345,11 +346,11 @@ func parseOperationRunsQuery(
 	slices.Sort(keys)
 	for _, key := range keys {
 		if _, ok := allowed[key]; !ok {
-			return operationRunsQuery{}, newParamError("query",
+			return operationRunsQuery{}, apiwire.NewParamError("query",
 				fmt.Sprintf("unknown operation history query parameter %q", key))
 		}
 		if len(values[key]) != 1 {
-			return operationRunsQuery{}, newParamError(key,
+			return operationRunsQuery{}, apiwire.NewParamError(key,
 				fmt.Sprintf("query parameter %q must appear exactly once", key))
 		}
 	}
@@ -358,23 +359,23 @@ func parseOperationRunsQuery(
 	if raw, present := operationSingleQueryValue(values, "kind"); present {
 		filter.Kind = operations.Kind(raw)
 		if err := filter.Kind.Validate(); err != nil {
-			return operationRunsQuery{}, enumParamError("kind", raw, operationKindValues())
+			return operationRunsQuery{}, apiwire.EnumParamError("kind", raw, operationKindValues())
 		}
 	}
 	if raw, present := operationSingleQueryValue(values, "lane"); present {
 		filter.Lane = operations.Lane(raw)
 		if err := filter.Lane.Validate(); err != nil {
-			return operationRunsQuery{}, enumParamError("lane", raw, operationLaneValues())
+			return operationRunsQuery{}, apiwire.EnumParamError("lane", raw, operationLaneValues())
 		}
 	}
 	if raw, present := operationSingleQueryValue(values, "state"); present {
 		filter.State = operations.State(raw)
 		if err := filter.State.Validate(); err != nil {
-			return operationRunsQuery{}, enumParamError("state", raw, operationStateValues())
+			return operationRunsQuery{}, apiwire.EnumParamError("state", raw, operationStateValues())
 		}
 	}
 	if err := filter.validate(); err != nil {
-		return operationRunsQuery{}, newParamError("lane", err.Error())
+		return operationRunsQuery{}, apiwire.NewParamError("lane", err.Error())
 	}
 	if raw, present := operationSingleQueryValue(values, "started_from"); present {
 		filter.StartedFrom, err = parseCanonicalOperationTime("started_from", raw)
@@ -389,14 +390,14 @@ func parseOperationRunsQuery(
 		}
 	}
 	if err := filter.validate(); err != nil {
-		return operationRunsQuery{}, newParamError("started_before", err.Error())
+		return operationRunsQuery{}, apiwire.NewParamError("started_before", err.Error())
 	}
 
 	limit := operationRunsDefaultLimit
 	if raw, present := operationSingleQueryValue(values, "limit"); present {
 		limit, err = strconv.Atoi(raw)
 		if err != nil || limit < 1 || limit > 100 {
-			return operationRunsQuery{}, newParamError("limit",
+			return operationRunsQuery{}, apiwire.NewParamError("limit",
 				"query parameter \"limit\" must be an integer between 1 and 100")
 		}
 	}
@@ -424,7 +425,7 @@ func parseOperationRunsQuery(
 		if query.Position != nil {
 			return operationRunsQuery{}, invalidOperationCursor(err)
 		}
-		return operationRunsQuery{}, newParamError("query", err.Error())
+		return operationRunsQuery{}, apiwire.NewParamError("query", err.Error())
 	}
 	return operationRunsQuery{Query: query, filter: filter, cursor: cursor}, nil
 }
@@ -432,7 +433,7 @@ func parseOperationRunsQuery(
 func parseCanonicalOperationTime(name, raw string) (*time.Time, error) {
 	parsed, err := time.Parse(time.RFC3339, raw)
 	if err != nil || parsed.Location() != time.UTC || parsed.Format(time.RFC3339Nano) != raw {
-		return nil, newParamError(name,
+		return nil, apiwire.NewParamError(name,
 			fmt.Sprintf("query parameter %q must be canonical UTC RFC 3339", name))
 	}
 	return &parsed, nil
@@ -590,10 +591,10 @@ func (s *Server) handleOperationRuns(w http.ResponseWriter, r *http.Request) {
 	parsed, err := parseOperationRunsQuery(r, codec, archiveUID)
 	if err != nil {
 		if errors.Is(err, errInvalidOperationCursor) {
-			writeError(w, http.StatusBadRequest, "invalid_cursor", "Operation history cursor is invalid")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_cursor", "Operation history cursor is invalid")
 			return
 		}
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	snapshot, err := s.operationHistoryReader.ListRuns(r.Context(), parsed.Query)
@@ -602,12 +603,12 @@ func (s *Server) handleOperationRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateOperationHistorySnapshot(snapshot, parsed.Query, parsed.filter); err != nil {
-		writeError(w, http.StatusInternalServerError, "operation_history_failed",
+		apiwire.WriteError(w, http.StatusInternalServerError, "operation_history_failed",
 			"Operation history could not be read")
 		return
 	}
 	if parsed.cursor != nil && !operationCursorMatchesSnapshot(*parsed.cursor, snapshot) {
-		writeError(w, http.StatusConflict, "operation_history_conflict",
+		apiwire.WriteError(w, http.StatusConflict, "operation_history_conflict",
 			"Operation history changed while it was being read")
 		return
 	}
@@ -627,7 +628,7 @@ func (s *Server) handleOperationRuns(w http.ResponseWriter, r *http.Request) {
 	for _, run := range runs {
 		summary, projectErr := operationRunSummary(r.Context(), codec, run, archiveUID)
 		if projectErr != nil {
-			writeError(w, http.StatusInternalServerError, "operation_history_failed",
+			apiwire.WriteError(w, http.StatusInternalServerError, "operation_history_failed",
 				"Operation history could not be read")
 			return
 		}
@@ -641,12 +642,12 @@ func (s *Server) handleOperationRuns(w http.ResponseWriter, r *http.Request) {
 			UnavailableKinds:   snapshot.UnavailableKinds,
 		}, parsed.filter, archiveUID)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "operation_history_failed",
+			apiwire.WriteError(w, http.StatusInternalServerError, "operation_history_failed",
 				"Operation history could not be read")
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func validateOperationHistorySnapshot(
@@ -721,7 +722,7 @@ func (s *Server) handleOperationStatus(w http.ResponseWriter, r *http.Request) {
 			definition.Kind, lane.Configured, lane.HistoryAvailability, lane.Active != nil, visualActions)
 		response.Lanes = append(response.Lanes, lane)
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) projectOperationLaneHistory(ctx context.Context, lane *OperationLaneStatus) {
@@ -934,7 +935,7 @@ func (s *Server) handleOperationRunDetail(w http.ResponseWriter, r *http.Request
 	}
 	id, err := codec.decodeRunReference(r.Context(), r.PathValue("id"), archiveUID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_operation_run_id",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_operation_run_id",
 			"Operation run ID is invalid")
 		return
 	}
@@ -942,7 +943,7 @@ func (s *Server) handleOperationRunDetail(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrOperationRunNotFound):
-			writeError(w, http.StatusNotFound, "operation_run_not_found", "Operation run was not found")
+			apiwire.WriteError(w, http.StatusNotFound, "operation_run_not_found", "Operation run was not found")
 		case errors.Is(err, store.ErrOperationHistoryUnavailable):
 			writeOperationHistoryUnavailable(w)
 		default:
@@ -952,7 +953,7 @@ func (s *Server) handleOperationRunDetail(w http.ResponseWriter, r *http.Request
 	}
 	summary, err := operationRunSummary(r.Context(), codec, run, archiveUID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "operation_history_failed",
+		apiwire.WriteError(w, http.StatusInternalServerError, "operation_history_failed",
 			"Operation history could not be read")
 		return
 	}
@@ -982,7 +983,7 @@ func (s *Server) handleOperationRunDetail(w http.ResponseWriter, r *http.Request
 	}
 	detail.SupportedActions = operationSupportedActions(
 		run.ID.Kind(), configured, historyAvailability, hasActive, visualActions)
-	writeJSON(w, http.StatusOK, detail)
+	apiwire.WriteJSON(w, http.StatusOK, detail)
 }
 
 func (s *Server) operationHistoryTokenCodec(w http.ResponseWriter) (operationTokenCodec, bool) {
@@ -1013,13 +1014,13 @@ func (s *Server) writeOperationHistoryReaderError(w http.ResponseWriter, err err
 	case errors.Is(err, store.ErrOperationHistoryUnavailable):
 		writeOperationHistoryUnavailable(w)
 	default:
-		writeError(w, http.StatusInternalServerError, "operation_history_failed",
+		apiwire.WriteError(w, http.StatusInternalServerError, "operation_history_failed",
 			"Operation history could not be read")
 	}
 }
 
 func writeOperationHistoryUnavailable(w http.ResponseWriter) {
-	writeError(w, http.StatusServiceUnavailable, "operation_history_unavailable",
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "operation_history_unavailable",
 		"Operation history is unavailable")
 }
 
@@ -1212,5 +1213,5 @@ func invalidOperationRunReference(cause error) error {
 
 func invalidOperationCursor(cause error) error {
 	return errors.Join(errInvalidOperationCursor,
-		newParamError("cursor", fmt.Sprintf("operation history cursor is invalid: %v", cause)))
+		apiwire.NewParamError("cursor", fmt.Sprintf("operation history cursor is invalid: %v", cause)))
 }

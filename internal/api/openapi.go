@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/kit/humaschema"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -547,7 +548,7 @@ func hardenSettingsSchemas(doc *huma.OpenAPI) {
 		value.AdditionalProperties = nil
 		value.OneOf = []*huma.Schema{
 			settingsValueArm("string", &huma.Schema{Type: huma.TypeString}),
-			settingsValueArm("integer", &huma.Schema{Type: huma.TypeInteger, Format: formatInt64}),
+			settingsValueArm("integer", &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64}),
 			settingsValueArm("number", &huma.Schema{Type: huma.TypeNumber, Format: "double"}),
 			settingsValueArm("boolean", &huma.Schema{Type: huma.TypeBoolean}),
 			settingsValueArm("strings", &huma.Schema{
@@ -880,7 +881,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				property.Extensions = map[string]any{}
 			}
 			property.Extensions["x-go-type"] = "jsontext.Value"
-			property.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
+			property.Extensions["x-go-type-import"] = map[string]any{apiwire.PathKey: "encoding/json/jsontext"}
 		}
 		for _, propertyName := range []string{"rejected_at", "superseded_at"} {
 			nullableSchemaProperty(brief, propertyName)
@@ -894,7 +895,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				details.Extensions = map[string]any{}
 			}
 			details.Extensions["x-go-type"] = "jsontext.Value"
-			details.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
+			details.Extensions["x-go-type-import"] = map[string]any{apiwire.PathKey: "encoding/json/jsontext"}
 		}
 	}
 	nullableSchemaProperty(schemas["PersonBriefEnrollment"], "enabled_at")
@@ -903,7 +904,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		state := view.Properties["canonical_state"]
 		state.Extensions = map[string]any{
 			"x-go-type":        "jsontext.Value",
-			"x-go-type-import": map[string]any{pathKey: "encoding/json/jsontext"},
+			"x-go-type-import": map[string]any{apiwire.PathKey: "encoding/json/jsontext"},
 		}
 	}
 	if response := schemas["PersonMergeSnapshotResponse"]; response != nil {
@@ -912,7 +913,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				snapshot.Extensions = map[string]any{}
 			}
 			snapshot.Extensions["x-go-type"] = "jsontext.Value"
-			snapshot.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
+			snapshot.Extensions["x-go-type-import"] = map[string]any{apiwire.PathKey: "encoding/json/jsontext"}
 		}
 	}
 	if manifest := schemas["Manifest"]; manifest != nil {
@@ -921,7 +922,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				rawFilter.Extensions = map[string]any{}
 			}
 			rawFilter.Extensions["x-go-type"] = "jsontext.Value"
-			rawFilter.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
+			rawFilter.Extensions["x-go-type-import"] = map[string]any{apiwire.PathKey: "encoding/json/jsontext"}
 		}
 	}
 	if open := schemas["TimelineOpen"]; open != nil {
@@ -931,7 +932,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			}
 			args.AdditionalProperties = true
 			args.Extensions["x-go-type"] = "map[string]jsontext.Value"
-			args.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
+			args.Extensions["x-go-type-import"] = map[string]any{apiwire.PathKey: "encoding/json/jsontext"}
 		}
 	}
 	for schemaName, properties := range map[string][]string{

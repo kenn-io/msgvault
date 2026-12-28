@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -57,18 +58,18 @@ func (s *Server) googleContactsManager(w http.ResponseWriter, r *http.Request, r
 		req.Connection = config.DefaultCardDAVConnection
 	}
 	if err := config.ValidateCardDAVConnectionName(req.Connection); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
 		return req, nil, false
 	}
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	if address, err := mail.ParseAddress(req.Email); err != nil || address.Address != req.Email {
-		writeError(w, http.StatusBadRequest, "bad_request", "Provide a Google account email")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Provide a Google account email")
 		return req, nil, false
 	}
 	cfg := s.cardDAV.cfg.ReloadMailClients()
 	secrets, err := cfg.OAuth.CredentialsFor(req.OAuthApp)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "oauth_not_configured", "Configure the selected Google OAuth app's client_secrets before connecting")
+		apiwire.WriteError(w, http.StatusBadRequest, "oauth_not_configured", "Configure the selected Google OAuth app's client_secrets before connecting")
 		return req, nil, false
 	}
 	mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(r.Context(), secrets, cfg.TokensDir(), cfg.OAuth.Tokens, req.OAuthApp, req.Email, s.logger)
@@ -77,7 +78,7 @@ func (s *Server) googleContactsManager(w http.ResponseWriter, r *http.Request, r
 			return req, nil, false
 		}
 		if errors.Is(err, oauth.ErrClientConfig) {
-			writeError(w, http.StatusBadRequest, "oauth_not_configured", "Unable to load the selected Google OAuth app")
+			apiwire.WriteError(w, http.StatusBadRequest, "oauth_not_configured", "Unable to load the selected Google OAuth app")
 			return req, nil, false
 		}
 		writeGoogleSignInUnavailable(w, 0)
@@ -88,7 +89,7 @@ func (s *Server) googleContactsManager(w http.ResponseWriter, r *http.Request, r
 
 func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil || s.cardDAV.cfg == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
 	}
 	var req CardDAVGoogleAuthorizeRequest
@@ -97,7 +98,7 @@ func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Req
 	}
 	redirect, err := url.Parse(req.RedirectURI)
 	if err != nil || redirect.Scheme+"://"+redirect.Host != r.Header.Get("Origin") || redirect.Path != "/" || redirect.RawQuery != "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "Provide this Web UI's root URL as the OAuth callback")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Provide this Web UI's root URL as the OAuth callback")
 		return
 	}
 	signIn, mgr, ok := s.googleContactsManager(w, r, CardDAVGoogleSignInRequest{Connection: req.Connection, Email: req.Email, OAuthApp: req.OAuthApp})
@@ -114,7 +115,7 @@ func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "oauth_configuration", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "oauth_configuration", err.Error())
 		return
 	}
 	c := s.cardDAV
@@ -132,18 +133,18 @@ func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Req
 		}
 	}
 	if len(c.googleAuthorizations) >= 16 {
-		writeError(w, http.StatusServiceUnavailable, "oauth_busy", "Too many pending sign-ins. Wait ten minutes and try again")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "oauth_busy", "Too many pending sign-ins. Wait ten minutes and try again")
 		return
 	}
 	c.googleAuthorizations[flow.State] = cardDAVGoogleAuthorization{connection: req.Connection, email: req.Email, oauthApp: req.OAuthApp, flow: flow, expires: time.Now().Add(10 * time.Minute)}
-	writeJSON(w, http.StatusOK, CardDAVGoogleAuthorizeResponse{Connection: req.Connection, URL: flow.URL, State: flow.State})
+	apiwire.WriteJSON(w, http.StatusOK, CardDAVGoogleAuthorizeResponse{Connection: req.Connection, URL: flow.URL, State: flow.State})
 }
 
 // handleGoogleCardDAVSignIn streams the consent URL, then the result, so the
 // page can hand sign-in to the system browser when it cannot be a callback.
 func (s *Server) handleGoogleCardDAVSignIn(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil || s.cardDAV.cfg == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
 	}
 	var req CardDAVGoogleSignInRequest
@@ -208,7 +209,7 @@ func (c *CardDAVController) takeGoogleAuthorizationEntry(state string) (cardDAVG
 
 func (s *Server) handleGoogleCardDAVCallback(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
 	}
 	var req CardDAVGoogleCallbackRequest
@@ -217,7 +218,7 @@ func (s *Server) handleGoogleCardDAVCallback(w http.ResponseWriter, r *http.Requ
 	}
 	entry, err := s.cardDAV.takeGoogleAuthorizationEntry(req.State)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "oauth_expired", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "oauth_expired", err.Error())
 		return
 	}
 	if err := entry.flow.Complete(r.Context(), req.State, req.Code); err != nil {
@@ -226,18 +227,18 @@ func (s *Server) handleGoogleCardDAVCallback(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if errors.Is(err, oauth.ErrTokenChanged) {
-			writeError(w, http.StatusBadRequest, "oauth_changed", oauth.ErrTokenChanged.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "oauth_changed", oauth.ErrTokenChanged.Error())
 			return
 		}
-		writeError(w, http.StatusBadRequest, "oauth_failed", "Google authorization failed. Select the requested account and grant all requested permissions, then try again")
+		apiwire.WriteError(w, http.StatusBadRequest, "oauth_failed", "Google authorization failed. Select the requested account and grant all requested permissions, then try again")
 		return
 	}
 	if err := s.cardDAV.reconcileGoogleSchedules(r.Context(), entry); err != nil {
 		s.logger.Error("reconcile CardDAV schedule after Google authorization", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "carddav_schedule_failed", "Google Contacts authorized, but scheduling failed. Save the CardDAV account to retry")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_schedule_failed", "Google Contacts authorized, but scheduling failed. Save the CardDAV account to retry")
 		return
 	}
-	writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "ok", Message: "Google Contacts authorized"})
+	apiwire.WriteJSON(w, http.StatusOK, StatusMessageResponse{Status: "ok", Message: "Google Contacts authorized"})
 }
 
 func writeGoogleSignInUnavailable(w http.ResponseWriter, retryAfter time.Duration) {
@@ -245,5 +246,5 @@ func writeGoogleSignInUnavailable(w http.ResponseWriter, retryAfter time.Duratio
 		seconds := max(int64(1), int64((retryAfter+time.Second-1)/time.Second))
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	}
-	writeError(w, http.StatusServiceUnavailable, "oauth_unavailable", "Google authorization is temporarily unavailable. Start sign-in again to retry")
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "oauth_unavailable", "Google authorization is temporarily unavailable. Start sign-in again to retry")
 }

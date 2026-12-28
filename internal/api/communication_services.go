@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -41,24 +42,24 @@ func registerCommunicationServiceRoutes(api huma.API) {
 	)
 	list.Description = "Lists the small open service catalog without pagination, including aliases and normalization policy."
 	list.Parameters = append(list.Parameters, &huma.Param{
-		Name: "include_inactive", In: queryParamLocation,
+		Name: "include_inactive", In: apiwire.QueryParamLocation,
 		Description: "Include inactive catalog entries",
 		Schema:      &huma.Schema{Type: huma.TypeBoolean, Default: false},
 	})
-	list.Responses = jsonResponsesFor[CommunicationServicesResponse](api)
-	addErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, withServer((*Server).handleListCommunicationServices))
+	list.Responses = apiwire.JSONResponsesFor[CommunicationServicesResponse](api)
+	apiwire.AddErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListCommunicationServices))
 
 	create := rawAPIV1Operation(
 		"createCommunicationService", http.MethodPost, "/communication-services",
 		"Register a communication service",
 	)
 	create.Description = "Registers an unknown or custom service without a schema migration. Re-registering a slug is idempotent."
-	create.RequestBody = jsonRequestBodyFor[CreateCommunicationServiceRequest](api)
-	create.Responses = jsonResponsesFor[store.CommunicationService](api)
-	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusConflict,
+	create.RequestBody = apiwire.JSONRequestBodyFor[CreateCommunicationServiceRequest](api)
+	create.Responses = apiwire.JSONResponsesFor[store.CommunicationService](api)
+	apiwire.AddErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, withServer((*Server).handleCreateCommunicationService))
+	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreateCommunicationService))
 }
 
 func (s *Server) handleListCommunicationServices(w http.ResponseWriter, r *http.Request) {
@@ -66,9 +67,9 @@ func (s *Server) handleListCommunicationServices(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	includeInactive, _, err := queryBool(r, "include_inactive")
+	includeInactive, _, err := apiwire.QueryBool(r, "include_inactive")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	services, err := servicesStore.ListCommunicationServicesContext(
@@ -79,7 +80,7 @@ func (s *Server) handleListCommunicationServices(w http.ResponseWriter, r *http.
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, CommunicationServicesResponse{Services: services})
+	apiwire.WriteJSON(w, http.StatusOK, CommunicationServicesResponse{Services: services})
 }
 
 func (s *Server) handleCreateCommunicationService(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +110,7 @@ func (s *Server) handleCreateCommunicationService(w http.ResponseWriter, r *http
 		s.writeCommunicationServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, service)
+	apiwire.WriteJSON(w, http.StatusOK, service)
 }
 
 func (s *Server) communicationServiceStore(
@@ -117,7 +118,7 @@ func (s *Server) communicationServiceStore(
 ) (CommunicationServiceStore, bool) {
 	services, ok := s.store.(CommunicationServiceStore)
 	if !ok {
-		writeError(
+		apiwire.WriteError(
 			w, http.StatusServiceUnavailable, "communication_services_unavailable",
 			"Communication services are unavailable",
 		)
@@ -126,20 +127,20 @@ func (s *Server) communicationServiceStore(
 }
 
 func (s *Server) writeCommunicationServiceError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	switch {
 	case errors.Is(err, store.ErrInvalidServiceSlug),
 		errors.Is(err, store.ErrInvalidScopePolicy),
 		errors.Is(err, store.ErrInvalidNormalization):
-		writeError(w, http.StatusBadRequest, "invalid_communication_service", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_communication_service", err.Error())
 	case errors.Is(err, store.ErrServiceAliasConflict):
-		writeError(w, http.StatusConflict, "service_alias_conflict", err.Error())
+		apiwire.WriteError(w, http.StatusConflict, "service_alias_conflict", err.Error())
 	case errors.Is(err, store.ErrServiceNotFound):
-		writeError(w, http.StatusNotFound, "communication_service_not_found", err.Error())
+		apiwire.WriteError(w, http.StatusNotFound, "communication_service_not_found", err.Error())
 	default:
 		s.logger.Error("communication service operation failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "communication_service_failed", "Communication service operation failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "communication_service_failed", "Communication service operation failed")
 	}
 }

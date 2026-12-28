@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -13,7 +14,7 @@ type messageMarksReader interface {
 }
 
 func fillMessageMarks[T any](s *Server, w http.ResponseWriter, r *http.Request, rows []T, id func(*T) int64, apply func(*T, store.MessageMarks)) bool {
-	return fillMessageMarksWithHandler(s, w, r, rows, id, apply, s.writeIfContextError)
+	return fillMessageMarksWithHandler(s, w, r, rows, id, apply, apiwire.WriteIfContextError)
 }
 
 func fillMessageMarksWithHandler[T any](s *Server, w http.ResponseWriter, r *http.Request, rows []T, id func(*T) int64, apply func(*T, store.MessageMarks), handleContextError func(http.ResponseWriter, error) bool) bool {
@@ -30,7 +31,7 @@ func fillMessageMarksWithHandler[T any](s *Server, w http.ResponseWriter, r *htt
 	marks, err := reader.LoadMessageMarks(r.Context(), ids)
 	if err != nil {
 		if !handleContextError(w, err) {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message metadata")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message metadata")
 		}
 		return false
 	}

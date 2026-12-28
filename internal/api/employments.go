@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vcardmap"
 )
@@ -79,75 +80,75 @@ type EmploymentsResponse struct {
 
 func registerEmploymentRoutes(api huma.API) {
 	create := rawAPIV1Operation("createEmployment", http.MethodPost, "/employments", "Create an employment record")
-	create.RequestBody = jsonRequestBodyFor[EmploymentBody](api)
-	create.Responses = jsonResponsesFor[store.Employment](api, http.StatusCreated)
-	addEmploymentETagHeader(create.Responses[httpStatusKey(http.StatusCreated)])
-	addEmploymentLocationHeader(create.Responses[httpStatusKey(http.StatusCreated)])
-	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, withServer((*Server).handleCreateEmployment))
+	create.RequestBody = apiwire.JSONRequestBodyFor[EmploymentBody](api)
+	create.Responses = apiwire.JSONResponsesFor[store.Employment](api, http.StatusCreated)
+	addEmploymentETagHeader(create.Responses[apiwire.HTTPStatusKey(http.StatusCreated)])
+	addEmploymentLocationHeader(create.Responses[apiwire.HTTPStatusKey(http.StatusCreated)])
+	apiwire.AddErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreateEmployment))
 
 	get := rawAPIV1Operation("getEmployment", http.MethodGet, "/employments/{id}", "Get an employment record")
 	addEmploymentIDParameter(&get)
-	get.Responses = jsonResponsesFor[store.Employment](api)
-	addEmploymentETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, withServer((*Server).handleGetEmployment))
+	get.Responses = apiwire.JSONResponsesFor[store.Employment](api)
+	addEmploymentETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetEmployment))
 
 	patch := rawAPIV1Operation("patchEmployment", http.MethodPatch, "/employments/{id}", "Replace an employment record's mutable fields")
 	addEmploymentIDParameter(&patch)
 	addEmploymentIfMatchParameter(&patch)
-	patch.RequestBody = jsonRequestBodyFor[EmploymentBody](api)
-	patch.Responses = jsonResponsesFor[store.Employment](api)
-	addEmploymentETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchEmployment))
+	patch.RequestBody = apiwire.JSONRequestBodyFor[EmploymentBody](api)
+	patch.Responses = apiwire.JSONResponsesFor[store.Employment](api)
+	addEmploymentETagHeader(patch.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, patch, withServer((*Server).handlePatchEmployment))
 
 	remove := rawAPIV1Operation("deleteEmployment", http.MethodDelete, "/employments/{id}", "Delete an employment record")
 	addEmploymentIDParameter(&remove)
 	addEmploymentIfMatchParameter(&remove)
-	remove.Responses = rawHumaResponses(http.StatusNoContent)
-	remove.Responses["default"] = errorResponseFor(api)
-	addErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, remove, withServer((*Server).handleDeleteEmployment))
+	remove.Responses = apiwire.RawHumaResponses(http.StatusNoContent)
+	remove.Responses["default"] = apiwire.ErrorResponseFor(api)
+	apiwire.AddErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, remove, withServer((*Server).handleDeleteEmployment))
 
 	end := rawAPIV1Operation("endEmployment", http.MethodPost, "/employments/{id}/end", "End an employment record")
 	addEmploymentIDParameter(&end)
 	addEmploymentIfMatchParameter(&end)
-	end.RequestBody = jsonRequestBodyFor[EndEmploymentBody](api)
-	end.Responses = jsonResponsesFor[store.Employment](api)
-	addEmploymentETagHeader(end.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, end.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, end, withServer((*Server).handleEndEmployment))
+	end.RequestBody = apiwire.JSONRequestBodyFor[EndEmploymentBody](api)
+	end.Responses = apiwire.JSONResponsesFor[store.Employment](api)
+	addEmploymentETagHeader(end.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, end.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, end, withServer((*Server).handleEndEmployment))
 
 	primary := rawAPIV1Operation("setPrimaryEmployment", http.MethodPost, "/employments/{id}/primary", "Set the primary current employment")
 	addEmploymentIDParameter(&primary)
 	addEmploymentIfMatchParameter(&primary)
-	primary.Responses = jsonResponsesFor[store.Employment](api)
-	addEmploymentETagHeader(primary.Responses[httpStatusKey(http.StatusOK)])
-	addErrorResponses(api, primary.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, primary, withServer((*Server).handleSetPrimaryEmployment))
+	primary.Responses = apiwire.JSONResponsesFor[store.Employment](api)
+	addEmploymentETagHeader(primary.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.AddErrorResponses(api, primary.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, primary, withServer((*Server).handleSetPrimaryEmployment))
 
 	personEmployments := rawAPIV1Operation("listPersonEmployments", http.MethodGet, "/people/{id}/employments", "List a person's employment history")
-	personEmployments.Parameters = append(personEmployments.Parameters, pathIntegerParam("Person ID"))
+	personEmployments.Parameters = append(personEmployments.Parameters, apiwire.PathIntegerParam("Person ID"))
 	personEmployments.Parameters = append(personEmployments.Parameters, employmentListParameters()...)
-	personEmployments.Responses = jsonResponsesFor[EmploymentsResponse](api)
-	addErrorResponses(api, personEmployments.Responses, http.StatusBadRequest,
+	personEmployments.Responses = apiwire.JSONResponsesFor[EmploymentsResponse](api)
+	apiwire.AddErrorResponses(api, personEmployments.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, personEmployments, withServer((*Server).handleListPersonEmployments))
+	apiwire.RegisterRawRoute(api, personEmployments, withServer((*Server).handleListPersonEmployments))
 
 	organizationEmployments := rawAPIV1Operation("listOrganizationEmployments", http.MethodGet, "/organizations/{id}/employments", "List an organization's employment records")
 	addOrganizationIDParameter(&organizationEmployments)
 	organizationEmployments.Parameters = append(organizationEmployments.Parameters, employmentListParameters()...)
-	organizationEmployments.Responses = jsonResponsesFor[EmploymentsResponse](api)
-	addErrorResponses(api, organizationEmployments.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, organizationEmployments, withServer((*Server).handleListOrganizationEmployments))
+	organizationEmployments.Responses = apiwire.JSONResponsesFor[EmploymentsResponse](api)
+	apiwire.AddErrorResponses(api, organizationEmployments.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, organizationEmployments, withServer((*Server).handleListOrganizationEmployments))
 }
 
 func employmentListParameters() []*huma.Param {
 	return []*huma.Param{
-		queryBooleanParam("current_only", "Only current employments"),
-		queryIntegerParam("limit", "Maximum results"),
-		queryIntegerParam("offset", "Results to skip"),
+		apiwire.QueryBooleanParam("current_only", "Only current employments"),
+		apiwire.QueryIntegerParam("limit", "Maximum results"),
+		apiwire.QueryIntegerParam("offset", "Results to skip"),
 	}
 }
 
@@ -360,35 +361,35 @@ func (s *Server) handleListOrganizationEmployments(w http.ResponseWriter, r *htt
 
 func (s *Server) employmentFilter(w http.ResponseWriter, r *http.Request, filter store.EmploymentFilter) (store.EmploymentFilter, bool) {
 	filter.Limit = store.DefaultEmploymentPageSize
-	limit, present, err := queryInt(r, "limit")
+	limit, present, err := apiwire.QueryInt(r, "limit")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return filter, false
 	}
 	if present {
 		if limit < 0 {
-			s.rejectBadParam(w, newParamError("limit", "limit must not be negative"))
+			apiwire.RejectBadParam(w, apiwire.NewParamError("limit", "limit must not be negative"))
 			return filter, false
 		}
 		if limit > 0 {
 			filter.Limit = min(limit, store.MaxEmploymentPageSize)
 		}
 	}
-	offset, present, err := queryInt(r, "offset")
+	offset, present, err := apiwire.QueryInt(r, "offset")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return filter, false
 	}
 	if present {
 		if offset < 0 {
-			s.rejectBadParam(w, newParamError("offset", "offset must not be negative"))
+			apiwire.RejectBadParam(w, apiwire.NewParamError("offset", "offset must not be negative"))
 			return filter, false
 		}
 		filter.Offset = offset
 	}
-	currentOnly, _, err := queryBool(r, "current_only")
+	currentOnly, _, err := apiwire.QueryBool(r, "current_only")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return filter, false
 	}
 	filter.CurrentOnly = currentOnly
@@ -437,49 +438,49 @@ func employmentProjectionResponse(projection store.EmploymentProjection) *Employ
 func (s *Server) employmentStore(w http.ResponseWriter) (EmploymentStore, bool) {
 	employments, ok := s.store.(EmploymentStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "employments_unavailable", "Employments are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "employments_unavailable", "Employments are unavailable")
 	}
 	return employments, ok
 }
 
 func (s *Server) writeEmploymentError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	switch {
 	case errors.Is(err, store.ErrEmploymentNotFound):
-		writeError(w, http.StatusNotFound, "employment_not_found", "Employment not found")
+		apiwire.WriteError(w, http.StatusNotFound, "employment_not_found", "Employment not found")
 	case errors.Is(err, store.ErrEmploymentRevisionConflict):
-		writeError(w, http.StatusConflict, "employment_revision_conflict", "Employment changed; reload and retry")
+		apiwire.WriteError(w, http.StatusConflict, "employment_revision_conflict", "Employment changed; reload and retry")
 	case errors.Is(err, store.ErrEmploymentPrimaryConflict):
-		writeError(w, http.StatusConflict, "employment_primary_conflict", "Person already has a primary current employment")
+		apiwire.WriteError(w, http.StatusConflict, "employment_primary_conflict", "Person already has a primary current employment")
 	case errors.Is(err, store.ErrEmploymentDuplicateActive):
-		writeError(w, http.StatusConflict, "employment_duplicate_active", "Person already has this current employment")
+		apiwire.WriteError(w, http.StatusConflict, "employment_duplicate_active", "Person already has this current employment")
 	case errors.Is(err, store.ErrEmploymentInvalid):
-		writeError(w, http.StatusBadRequest, "invalid_employment", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_employment", err.Error())
 	case errors.Is(err, store.ErrInvalidPartialDate):
-		writeError(w, http.StatusBadRequest, "invalid_partial_date", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_partial_date", err.Error())
 	case errors.Is(err, store.ErrInvalidProvenance):
-		writeError(w, http.StatusBadRequest, "invalid_source", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_source", err.Error())
 	case errors.Is(err, store.ErrPersonNotFound):
-		writeError(w, http.StatusBadRequest, "invalid_person_id", "Person ID is invalid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_person_id", "Person ID is invalid")
 	case errors.Is(err, store.ErrOrganizationNotFound):
-		writeError(w, http.StatusBadRequest, "invalid_organization_id", "Organization ID is invalid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_organization_id", "Organization ID is invalid")
 	case errors.Is(err, store.ErrOrganizationInvalid):
-		writeError(w, http.StatusBadRequest, "invalid_organization", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_organization", err.Error())
 	default:
 		s.logger.Error("employment operation failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "employment_failed", "Employment operation failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "employment_failed", "Employment operation failed")
 	}
 }
 
 func writeEmployment(w http.ResponseWriter, status int, employment *store.Employment) {
-	w.Header().Set(etagHeaderName, employmentETag(*employment))
+	w.Header().Set(apiwire.ETagHeaderName, employmentETag(*employment))
 	w.Header().Set("Cache-Control", "no-store")
 	if status == http.StatusCreated {
 		w.Header().Set("Location", employmentsPath+"/"+strconv.FormatInt(employment.ID, 10))
 	}
-	writeJSON(w, status, employment)
+	apiwire.WriteJSON(w, status, employment)
 }
 
 func writeEmployments(w http.ResponseWriter, response EmploymentsResponse) {
@@ -487,19 +488,19 @@ func writeEmployments(w http.ResponseWriter, response EmploymentsResponse) {
 		response.Employments = make([]store.Employment, 0)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func addEmploymentIDParameter(operation *huma.Operation) {
-	operation.Parameters = append(operation.Parameters, pathIntegerParam("Employment ID"))
+	operation.Parameters = append(operation.Parameters, apiwire.PathIntegerParam("Employment ID"))
 }
 
 func addEmploymentIfMatchParameter(operation *huma.Operation) {
-	operation.Parameters = append(operation.Parameters, &huma.Param{Name: ifMatchHeaderName, In: headerParamLocation, Required: true, Description: "Strong ETag returned by the latest employment read", Schema: &huma.Schema{Type: huma.TypeString}})
+	operation.Parameters = append(operation.Parameters, &huma.Param{Name: apiwire.IfMatchHeaderName, In: apiwire.HeaderParamLocation, Required: true, Description: "Strong ETag returned by the latest employment read", Schema: &huma.Schema{Type: huma.TypeString}})
 }
 
 func addEmploymentETagHeader(response *huma.Response) {
-	response.Headers = map[string]*huma.Param{etagHeaderName: {Description: "Strong employment revision tag for optimistic concurrency", Schema: &huma.Schema{Type: huma.TypeString}}}
+	response.Headers = map[string]*huma.Param{apiwire.ETagHeaderName: {Description: "Strong employment revision tag for optimistic concurrency", Schema: &huma.Schema{Type: huma.TypeString}}}
 }
 
 func addEmploymentLocationHeader(response *huma.Response) {
@@ -509,7 +510,7 @@ func addEmploymentLocationHeader(response *huma.Response) {
 func employmentID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_employment_id", "Employment ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_employment_id", "Employment ID must be a positive integer")
 		return 0, false
 	}
 	return id, true
@@ -520,24 +521,24 @@ func employmentETag(employment store.Employment) string {
 }
 
 func employmentIfMatch(w http.ResponseWriter, r *http.Request, id int64) (int64, bool) {
-	values := r.Header.Values(ifMatchHeaderName)
+	values := r.Header.Values(apiwire.IfMatchHeaderName)
 	if len(values) == 0 || (len(values) == 1 && strings.TrimSpace(values[0]) == "") {
-		writeError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
+		apiwire.WriteError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
 		return 0, false
 	}
 	if len(values) != 1 {
-		writeError(w, http.StatusBadRequest, "invalid_if_match", "If-Match must contain exactly one revision tag")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_if_match", "If-Match must contain exactly one revision tag")
 		return 0, false
 	}
 	prefix := fmt.Sprintf(`"employment-%d-r`, id)
 	value := strings.TrimSpace(values[0])
 	if !strings.HasPrefix(value, prefix) || !strings.HasSuffix(value, `"`) {
-		writeError(w, http.StatusBadRequest, "invalid_if_match", "If-Match is not an employment revision tag")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_if_match", "If-Match is not an employment revision tag")
 		return 0, false
 	}
 	revision, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(value, prefix), `"`), 10, 64)
 	if err != nil || revision <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_if_match", "If-Match is not an employment revision tag")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_if_match", "If-Match is not an employment revision tag")
 		return 0, false
 	}
 	return revision, true

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/mediasubmit"
@@ -290,21 +291,21 @@ func (reader *MessageRecordingReader) undeliveredTranscriptState(o store.Message
 func (s *Server) handleListMessageRecordings(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_id", "Message ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", "Message ID must be a positive integer")
 		return
 	}
 	if s.messageRecordings == nil {
-		writeJSON(w, http.StatusOK, MessageRecordingsResponse{MessageID: id, Recordings: []MessageRecording{}})
+		apiwire.WriteJSON(w, http.StatusOK, MessageRecordingsResponse{MessageID: id, Recordings: []MessageRecording{}})
 		return
 	}
 	recordings, err := s.messageRecordings.list(r.Context(), id, s.logger)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("list message recordings", "id", id, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Could not read message recordings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not read message recordings")
 		return
 	}
-	writeJSON(w, http.StatusOK, MessageRecordingsResponse{MessageID: id, Recordings: recordings})
+	apiwire.WriteJSON(w, http.StatusOK, MessageRecordingsResponse{MessageID: id, Recordings: recordings})
 }

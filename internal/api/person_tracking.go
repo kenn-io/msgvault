@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -30,18 +31,18 @@ func registerPersonTrackingRoutes(api huma.API) {
 	get := rawAPIV1Operation("getPersonTracking", http.MethodGet,
 		"/people/{id}/tracking", "Get a person's tracking state")
 	addPersonIDParameter(&get)
-	get.Responses = jsonResponsesFor[store.PersonTracking](api)
-	addErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, withServer((*Server).handleGetPersonTracking))
+	get.Responses = apiwire.JSONResponsesFor[store.PersonTracking](api)
+	apiwire.AddErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetPersonTracking))
 
 	set := rawAPIV1Operation("setPersonTracking", http.MethodPut,
 		"/people/{id}/tracking", "Replace a person's tracking state")
 	addPersonIDParameter(&set)
-	set.RequestBody = jsonRequestBodyFor[PutPersonTrackingRequest](api)
-	set.Responses = jsonResponsesFor[store.PersonTracking](api)
-	addErrorResponses(api, set.Responses, http.StatusBadRequest,
+	set.RequestBody = apiwire.JSONRequestBodyFor[PutPersonTrackingRequest](api)
+	set.Responses = apiwire.JSONResponsesFor[store.PersonTracking](api)
+	apiwire.AddErrorResponses(api, set.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, set, withServer((*Server).handleSetPersonTracking))
+	apiwire.RegisterRawRoute(api, set, withServer((*Server).handleSetPersonTracking))
 }
 
 func (s *Server) handleGetPersonTracking(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +60,7 @@ func (s *Server) handleGetPersonTracking(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, state)
+	apiwire.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) handleSetPersonTracking(w http.ResponseWriter, r *http.Request) {
@@ -78,11 +79,11 @@ func (s *Server) handleSetPersonTracking(w http.ResponseWriter, r *http.Request)
 	}
 	rawTracked, present := fields["tracked"]
 	if !present {
-		writeError(w, http.StatusBadRequest, "bad_request", "tracked is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "tracked is required")
 		return
 	}
 	if bytes.Equal(bytes.TrimSpace(rawTracked), []byte("null")) {
-		writeError(w, http.StatusBadRequest, "bad_request", "tracked must be a boolean")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "tracked must be a boolean")
 		return
 	}
 	state, err := tracking.SetPersonTrackingContext(r.Context(), personID, request.Tracked)
@@ -91,13 +92,13 @@ func (s *Server) handleSetPersonTracking(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, state)
+	apiwire.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) personTrackingStore(w http.ResponseWriter) (PersonTrackingStore, bool) {
 	tracking, ok := s.store.(PersonTrackingStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable,
+		apiwire.WriteError(w, http.StatusServiceUnavailable,
 			"tracking_unavailable", "Person tracking is unavailable")
 	}
 	return tracking, ok

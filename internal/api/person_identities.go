@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
 
 // PersonIdentityStore lists the archived participant identities currently
@@ -33,15 +35,15 @@ func registerPersonIdentityRoutes(api huma.API) {
 		"supported draft recipients; phone numbers and chat identifiers are not. " +
 		"Curated contact points and postal addresses are not listed."
 	addPersonIDParameter(&list)
-	list.Responses = jsonResponsesFor[PersonIdentitiesResponse](api)
-	addErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, withServer((*Server).handleListPersonIdentities))
+	list.Responses = apiwire.JSONResponsesFor[PersonIdentitiesResponse](api)
+	apiwire.AddErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListPersonIdentities))
 }
 
 func (s *Server) handleListPersonIdentities(w http.ResponseWriter, r *http.Request) {
 	identities, ok := s.store.(PersonIdentityStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "persons_unavailable", "Person profiles are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "persons_unavailable", "Person profiles are unavailable")
 		return
 	}
 	id, ok := personProfileID(w, r)
@@ -54,5 +56,5 @@ func (s *Server) handleListPersonIdentities(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, PersonIdentitiesResponse{PersonID: id, Identities: rows})
+	apiwire.WriteJSON(w, http.StatusOK, PersonIdentitiesResponse{PersonID: id, Identities: rows})
 }

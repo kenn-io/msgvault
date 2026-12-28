@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personmatchworker"
 	"go.kenn.io/msgvault/internal/store"
@@ -417,7 +418,7 @@ func TestPersonMatchScoringBusyMutationsReportOperationInProgress(t *testing.T) 
 	} {
 		response := personRequest(t, srv, http.MethodPost, tc.path, tc.body, "")
 		require.Equal(http.StatusServiceUnavailable, response.Code, "%s: %s", tc.path, response.Body.String())
-		var got ErrorResponse
+		var got apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(response.Body.Bytes(), &got))
 		assert.Equal("operation_in_progress", got.Error)
 		assert.Contains(got.Message, "fixture archive work")

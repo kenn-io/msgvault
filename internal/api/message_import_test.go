@@ -12,6 +12,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/messageimport"
 )
@@ -79,9 +80,9 @@ func messageImportRequest(ctx context.Context, body string) *http.Request {
 	return req
 }
 
-func decodeErrorResponse(t *testing.T, resp *httptest.ResponseRecorder) ErrorResponse {
+func decodeErrorResponse(t *testing.T, resp *httptest.ResponseRecorder) apiwire.ErrorResponse {
 	t.Helper()
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	return body
 }

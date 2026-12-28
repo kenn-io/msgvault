@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
@@ -794,7 +795,7 @@ func TestBackupFreezeReturnsBusyWhenIdentityRefreshIgnoresCancel(t *testing.T) {
 		freezeResp := httptest.NewRecorder()
 		srv.Router().ServeHTTP(freezeResp, loopbackRequest(t.Context(), backupFreezeBeginPath, nil))
 		require.Equal(http.StatusServiceUnavailable, freezeResp.Code, freezeResp.Body.String())
-		var apiErr ErrorResponse
+		var apiErr apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(freezeResp.Body.Bytes(), &apiErr))
 		assert.Equal("backup_readers_busy", apiErr.Error)
 

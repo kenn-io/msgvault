@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -26,7 +27,7 @@ func doGet(ctx context.Context, srv *Server, target string) *httptest.ResponseRe
 
 // decodeErrorEnvelope decodes a response body as the standard error envelope and
 // asserts it carries error+message and no huma $schema field.
-func decodeErrorEnvelope(t *testing.T, w *httptest.ResponseRecorder) ErrorResponse {
+func decodeErrorEnvelope(t *testing.T, w *httptest.ResponseRecorder) apiwire.ErrorResponse {
 	t.Helper()
 	assert.Contains(t, w.Header().Get("Content-Type"), "application/json",
 		"error responses must be JSON")
@@ -37,7 +38,7 @@ func decodeErrorEnvelope(t *testing.T, w *httptest.ResponseRecorder) ErrorRespon
 	_, hasSchema := raw["$schema"]
 	assert.False(t, hasSchema, "error envelope must not carry $schema: %s", w.Body.String())
 
-	var env ErrorResponse
+	var env apiwire.ErrorResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env), "decode error envelope")
 	assert.NotEmpty(t, env.Error, "error code present")
 	assert.NotEmpty(t, env.Message, "error message present")

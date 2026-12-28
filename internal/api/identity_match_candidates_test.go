@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -393,7 +394,7 @@ func TestIdentityMatchStateConflictErrorsUseStableAPICodes(t *testing.T) {
 			srv.writeIdentityMatchError(response, test.err)
 
 			requirements.Equal(http.StatusConflict, response.Code, response.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assertions.Equal(test.wantCode, body.Error)
 		})

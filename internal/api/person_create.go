@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -20,19 +21,19 @@ func registerStandalonePersonRoute(api huma.API) {
 	op.Description = "Creates a durable profile with a new vCard UID and user-curated contact data. " +
 		"With if_exists=return, returns a single matching person without updating it; otherwise refuses existing contacts. " +
 		"A title requires an organization. Does not publish to CardDAV."
-	op.RequestBody = jsonRequestBodyFor[store.PersonCreateInput](api)
-	op.Responses = jsonResponsesFor[store.Person](api, http.StatusCreated, http.StatusOK)
-	addPersonETagHeader(op.Responses[httpStatusKey(http.StatusOK)])
-	addPersonETagHeader(op.Responses[httpStatusKey(http.StatusCreated)])
-	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
-	op.Responses[httpStatusKey(http.StatusConflict)] = jsonResponsesFor[PersonCreateErrorResponse](api, http.StatusConflict)[httpStatusKey(http.StatusConflict)]
-	registerRawHumaRoute(api, op, withServer((*Server).handleCreateStandalonePerson))
+	op.RequestBody = apiwire.JSONRequestBodyFor[store.PersonCreateInput](api)
+	op.Responses = apiwire.JSONResponsesFor[store.Person](api, http.StatusCreated, http.StatusOK)
+	addPersonETagHeader(op.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	addPersonETagHeader(op.Responses[apiwire.HTTPStatusKey(http.StatusCreated)])
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
+	op.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = apiwire.JSONResponsesFor[PersonCreateErrorResponse](api, http.StatusConflict)[apiwire.HTTPStatusKey(http.StatusConflict)]
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleCreateStandalonePerson))
 }
 
 func (s *Server) handleCreateStandalonePerson(w http.ResponseWriter, r *http.Request) {
 	creator, ok := s.store.(StandalonePersonStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "person_profiles_unavailable", "Person creation is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_profiles_unavailable", "Person creation is unavailable")
 		return
 	}
 	var input store.PersonCreateInput
@@ -44,13 +45,13 @@ func (s *Server) handleCreateStandalonePerson(w http.ResponseWriter, r *http.Req
 	var participant *store.PersonMatchesParticipantError
 	switch {
 	case errors.Is(err, store.ErrPersonCreateInvalid):
-		writeError(w, http.StatusBadRequest, "invalid_person", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_person", err.Error())
 	case errors.As(err, &ambiguous):
-		writeJSON(w, http.StatusConflict, PersonCreateErrorResponse{Error: store.PersonCreateCodeAmbiguous, Message: err.Error(), Details: ambiguous})
+		apiwire.WriteJSON(w, http.StatusConflict, PersonCreateErrorResponse{Error: store.PersonCreateCodeAmbiguous, Message: err.Error(), Details: ambiguous})
 	case errors.As(err, &participant):
-		writeJSON(w, http.StatusConflict, PersonCreateErrorResponse{Error: store.PersonCreateCodeMatchesParticipant, Message: err.Error(), Details: participant})
+		apiwire.WriteJSON(w, http.StatusConflict, PersonCreateErrorResponse{Error: store.PersonCreateCodeMatchesParticipant, Message: err.Error(), Details: participant})
 	case errors.Is(err, store.ErrPersonContactExists):
-		writeError(w, http.StatusConflict, "person_contact_exists", err.Error())
+		apiwire.WriteError(w, http.StatusConflict, "person_contact_exists", err.Error())
 	case err != nil:
 		s.writePersonError(w, err)
 	default:

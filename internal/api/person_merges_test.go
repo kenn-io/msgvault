@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -303,19 +304,19 @@ func TestPersonMergeOpenAPIContract(t *testing.T) {
 	assert.True(requiredHeaderParameter(merge, "Idempotency-Key"))
 	assert.Contains(merge.Parameters[1].Description, "Exactly two")
 	assert.Equal("#/components/schemas/MergePersonRequest",
-		merge.RequestBody.Content[applicationJSONMediaType].Schema.Ref)
+		merge.RequestBody.Content[apiwire.JSONMediaType].Schema.Ref)
 	assert.Equal("#/components/schemas/PersonMergeResult",
-		merge.Responses[httpStatusKey(http.StatusOK)].Content[applicationJSONMediaType].Schema.Ref)
-	require.Contains(merge.Responses[httpStatusKey(http.StatusOK)].Headers, etagHeaderName)
+		merge.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Content[apiwire.JSONMediaType].Schema.Ref)
+	require.Contains(merge.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Headers, apiwire.ETagHeaderName)
 	split := document.Paths["/api/v1/people/{id}/split"].Post
 	assert.True(requiredHeaderParameter(split, "If-Match"))
 	assert.True(requiredHeaderParameter(split, "Idempotency-Key"))
 	assert.Equal("#/components/schemas/SplitPersonRequest",
-		split.RequestBody.Content[applicationJSONMediaType].Schema.Ref)
+		split.RequestBody.Content[apiwire.JSONMediaType].Schema.Ref)
 	assert.Equal("#/components/schemas/PersonSplitResult",
-		split.Responses[httpStatusKey(http.StatusOK)].Content[applicationJSONMediaType].Schema.Ref)
-	require.Contains(split.Responses[httpStatusKey(http.StatusOK)].Headers, etagHeaderName)
-	require.Contains(split.Responses[httpStatusKey(http.StatusOK)].Headers,
+		split.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Content[apiwire.JSONMediaType].Schema.Ref)
+	require.Contains(split.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Headers, apiwire.ETagHeaderName)
+	require.Contains(split.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Headers,
 		newPersonETagOpenAPIHeaderName)
 	clientDocument := openAPIClientDocument()
 	for schemaName, properties := range map[string][]string{
@@ -338,15 +339,15 @@ func TestPersonMergeOpenAPIContract(t *testing.T) {
 	for path, wantRef := range expectedResponses {
 		operation := document.Paths[path].Get
 		assert.Equal(wantRef,
-			operation.Responses[httpStatusKey(http.StatusOK)].Content[applicationJSONMediaType].Schema.Ref)
+			operation.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Content[apiwire.JSONMediaType].Schema.Ref)
 	}
 	snapshot := document.Paths["/api/v1/person-merges/{merge_id}/snapshot"].Get
-	require.Contains(snapshot.Responses[httpStatusKey(http.StatusOK)].Headers, "Cache-Control")
+	require.Contains(snapshot.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Headers, "Cache-Control")
 	decision := document.Paths["/api/v1/person-merge-candidates/{candidate_id}/decision"].Post
 	assert.Equal("#/components/schemas/DecidePersonMergeCandidateRequest",
-		decision.RequestBody.Content[applicationJSONMediaType].Schema.Ref)
+		decision.RequestBody.Content[apiwire.JSONMediaType].Schema.Ref)
 	assert.Equal("#/components/schemas/PersonMergeReviewCandidate",
-		decision.Responses[httpStatusKey(http.StatusOK)].Content[applicationJSONMediaType].Schema.Ref)
+		decision.Responses[apiwire.HTTPStatusKey(http.StatusOK)].Content[apiwire.JSONMediaType].Schema.Ref)
 }
 
 func TestPersonMergeRequiredOpenAPIContract(t *testing.T) {
@@ -359,9 +360,9 @@ func TestPersonMergeRequiredOpenAPIContract(t *testing.T) {
 	}
 	for _, operation := range operations {
 		require.NotNil(operation)
-		conflict := operation.Responses[httpStatusKey(http.StatusConflict)]
+		conflict := operation.Responses[apiwire.HTTPStatusKey(http.StatusConflict)]
 		require.NotNil(conflict)
-		media := conflict.Content[applicationJSONMediaType]
+		media := conflict.Content[apiwire.JSONMediaType]
 		require.NotNil(media)
 		require.Empty(media.Schema.OneOf)
 		require.Len(media.Schema.AnyOf, 2)
@@ -411,7 +412,7 @@ func TestPersonMergeHTTPErrorMapping(t *testing.T) {
 			response := httptest.NewRecorder()
 			srv.writePersonMergeError(response, test.err)
 			assert.Equal(test.wantStatus, response.Code)
-			var apiErr ErrorResponse
+			var apiErr apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &apiErr))
 			assert.Equal(test.wantCode, apiErr.Error)
 			assert.NotContains(response.Body.String(), "private driver detail")
@@ -434,7 +435,7 @@ func TestPersonMergeHTTPSnapshotRejectsHashMismatch(t *testing.T) {
 	response := personMergeAPIRequest(t, srv, http.MethodGet,
 		"/api/v1/person-merges/1/snapshot", nil, nil)
 	assert.Equal(http.StatusInternalServerError, response.Code)
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &apiErr))
 	assert.Equal("person_merge_snapshot_corrupt", apiErr.Error)
 	assert.NotContains(response.Body.String(), `{"version":1}`)

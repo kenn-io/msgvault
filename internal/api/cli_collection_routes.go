@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/collectionops"
 )
 
@@ -30,7 +31,7 @@ type cliCollectionMutationOutput struct {
 }
 
 func registerCLICollectionHumaRoutes(api huma.API) {
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "createCLICollection",
 		Method:           http.MethodPost,
 		Path:             "/cli/collections",
@@ -47,7 +48,7 @@ func registerCLICollectionHumaRoutes(api huma.API) {
 		return &cliCollectionMutationOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID: "renameCLICollection",
 		Method:      http.MethodPatch,
 		Path:        "/cli/collections",
@@ -62,7 +63,7 @@ func registerCLICollectionHumaRoutes(api huma.API) {
 		return &cliCollectionMutationOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "addCLICollectionSources",
 		Method:           http.MethodPatch,
 		Path:             "/cli/collections/{name}/sources",
@@ -79,7 +80,7 @@ func registerCLICollectionHumaRoutes(api huma.API) {
 		return &cliCollectionMutationOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "removeCLICollectionSources",
 		Method:           http.MethodDelete,
 		Path:             "/cli/collections/{name}/sources",
@@ -96,7 +97,7 @@ func registerCLICollectionHumaRoutes(api huma.API) {
 		return &cliCollectionMutationOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID: "deleteCLICollection",
 		Method:      http.MethodDelete,
 		Path:        "/cli/collections/{name}",

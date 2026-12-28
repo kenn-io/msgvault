@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
@@ -242,7 +243,7 @@ func TestTaskMessageLookupErrorClassification(t *testing.T) {
 				resp := httptest.NewRecorder()
 				srv.Router().ServeHTTP(resp, req)
 				assert.Equal(tc.wantCode, resp.Code, resp.Body.String())
-				var got ErrorResponse
+				var got apiwire.ErrorResponse
 				require.NoError(json.Unmarshal(resp.Body.Bytes(), &got))
 				assert.Equal(tc.wantError, got.Error)
 			}
