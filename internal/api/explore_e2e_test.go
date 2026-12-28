@@ -1417,6 +1417,13 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 		add(fmt.Sprintf("m%d", i), "email", now.Add(-time.Hour), room)
 	}
 	require.Equal(t, int64(4), add("m4", "email", now, room))
+	_, err = st.DB().ExecContext(t.Context(), `
+		INSERT INTO participants(id,email_address,domain) VALUES
+			(1,'alice@example.com','example.com'),(2,'bob@members.example','members.example'),
+			(3,'new@example.com','example.com'),(4,'archive-a@example.com','example.com');
+		INSERT INTO account_identities(source_id,address) VALUES (1,'archive-a@example.com');
+		UPDATE messages SET sender_id = 1 WHERE id = 4`)
+	require.NoError(t, err)
 	page := func(body string) ExploreHTTPResponse {
 		t.Helper()
 		response := postExploreJSON(t, srv, "/api/v1/explore", body)
@@ -1441,6 +1448,11 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	check(first, 3, 4, 2)
 	require.Len(t, first.Rows, 2)
 	assert.True(t, first.Rows[0].NotInCache)
+	assert.Equal(t, new(int64(1)), first.Rows[0].CounterpartParticipantID)
+	assert.Empty(t, first.Rows[0].CounterpartLabel)
+	person, err := engine.GetPerson(t.Context(), 1, query.Context{}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, person)
 	assert.False(t, first.Rows[1].NotInCache)
 	assert.Equal(t, first.Rows, page(`{"limit":2}`).Rows)
 	next := page(fmt.Sprintf(`{"limit":2,"cursor":%q}`, first.NextCursor))
@@ -1462,6 +1474,15 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	add("chat", "whatsapp", now.Add(time.Hour), room)
 	check(page(`{}`), 3, 4, 2, 1, 3)
 	backdated := add("backdated", "email", now.Add(-24*time.Hour), room)
+	_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET sender_id = 3 WHERE id = ?", backdated)
+	require.NoError(t, err)
+	person, err = engine.GetPerson(t.Context(), 3, query.Context{}, nil)
+	require.NoError(t, err)
+	require.Nil(t, person)
+	withNewSender := page(`{}`)
+	check(withNewSender, 3, 4, 2, 1, 3, backdated)
+	require.Len(t, withNewSender.Rows, 5)
+	assert.Nil(t, withNewSender.Rows[4].CounterpartParticipantID, "a new sender has no cached profile to open")
 	for _, tc := range []struct {
 		body  string
 		total int64

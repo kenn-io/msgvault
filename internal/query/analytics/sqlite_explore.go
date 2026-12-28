@@ -133,6 +133,10 @@ func (e *LiveExploreEngine) ArchiveEmpty(ctx context.Context) (bool, error) {
 
 // Explore lists current archive rows while auto mode has no analytical cache.
 func (e *LiveExploreEngine) Explore(ctx context.Context, request query.ExploreRequest) (*query.ExploreResponse, error) {
+	return e.explore(ctx, request, false)
+}
+
+func (e *LiveExploreEngine) explore(ctx context.Context, request query.ExploreRequest, withPeople bool) (*query.ExploreResponse, error) {
 	if needsLocalDateFilter(request.Context) {
 		if _, _, err := validateRelationshipTimezone(request.Context.Timezone); err != nil {
 			return nil, err
@@ -303,9 +307,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request query.ExploreRe
 			row.DeletedFromSource = st.deletedFromSource
 		}
 		if p, ok := participants[row.Key]; ok {
-			row.ParticipantIDs = p.ids
-			row.ParticipantLabels = p.labels
-			row.CounterpartLabel = p.counterpartLabel
+			p.apply(row, withPeople)
 		}
 	}
 	return response, nil
@@ -331,8 +333,18 @@ type liveExploreEntryStats struct {
 type liveExploreEntryParticipants struct {
 	ids              []int64
 	labels           []string
-	counterpartFound bool
+	counterpartID    *int64
 	counterpartLabel string
+}
+
+func (p *liveExploreEntryParticipants) apply(row *query.EntryRow, withPeople bool) {
+	row.ParticipantIDs = p.ids
+	row.ParticipantLabels = p.labels
+	if row.Kind == query.EntryConversation {
+		row.CounterpartLabel = p.counterpartLabel
+	} else if withPeople {
+		row.CounterpartParticipantID = p.counterpartID
+	}
 }
 
 func buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols string, values []string, materialized bool) string {
@@ -414,11 +426,11 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
   ` + store.OwnerParticipantIDsSQL() + `
  ), entry_owners(entry_key, id) AS (
   SELECT p.entry_key, owners.id FROM page_keys p CROSS JOIN owners
-  WHERE p.entry_kind = 'conversation'
   UNION
   SELECT p.entry_key, m.sender_id
-  FROM page_keys p JOIN messages m ON m.conversation_id = p.page_conversation_id
-  WHERE p.entry_kind = 'conversation' AND m.is_from_me AND m.sender_id IS NOT NULL
+  FROM page_keys p JOIN messages m ON (p.entry_kind = 'conversation' AND m.conversation_id = p.page_conversation_id)
+    OR (p.entry_kind <> 'conversation' AND m.id = p.anchor_id)
+  WHERE m.is_from_me AND m.sender_id IS NOT NULL
  ), owner_cluster(entry_key, id) AS (
   SELECT entry_key, id FROM entry_owners
   UNION
@@ -459,8 +471,8 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 				label = string([]rune(label))
 			}
 			entry.labels = append(entry.labels, label)
-			if !entry.counterpartFound && ownerKnown && !isOwner {
-				entry.counterpartFound = true
+			if entry.counterpartID == nil && ownerKnown && !isOwner {
+				entry.counterpartID = &participantID
 				entry.counterpartLabel = label
 			}
 		}

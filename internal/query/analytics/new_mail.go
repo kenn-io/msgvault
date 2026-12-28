@@ -29,22 +29,67 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 	if err != nil || len(ids) == 0 || len(ids) > limit {
 		return 0, err
 	}
-	fresh, err := e.live.Explore(ctx, query.ExploreRequest{
+	fresh, err := e.live.explore(ctx, query.ExploreRequest{
 		Context: query.Context{Kinds: []query.EntryKind{query.EntryEmail}},
 		Search:  query.SearchSpec{Mode: query.SearchFullText, CandidateMessageIDs: ids, LexicalIndexRevision: revision},
 		Page:    query.PageSpec{Limit: limit},
-	})
+	}, true)
 	if err != nil {
 		return 0, err
 	}
 
+	if err := e.keepCachedCounterparts(ctx, fresh.Rows); err != nil {
+		return 0, err
+	}
+	return mergeNewMail(page, fresh.Rows, limit), nil
+}
+
+// Open person reads the published cache. A first-time sender may not have
+// a profile there yet, even though the archive already knows their ID.
+func (e *Engine) keepCachedCounterparts(ctx context.Context, rows []query.EntryRow) error {
+	var ids []int64
+	for _, row := range rows {
+		if id := row.CounterpartParticipantID; id != nil {
+			ids = append(ids, *id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	release, err := e.AcquireCacheRead(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	people, err := e.DB().QueryContext(ctx, "SELECT id FROM participants WHERE id IN (SELECT UNNEST(?::BIGINT[]))", ids)
+	if err != nil {
+		return err
+	}
+	defer people.Close()
+	known := make(map[int64]bool, len(ids))
+	for people.Next() {
+		var id int64
+		if err := people.Scan(&id); err != nil {
+			return err
+		}
+		known[id] = true
+	}
+	for i, row := range rows {
+		if id := row.CounterpartParticipantID; id != nil && !known[*id] {
+			rows[i].CounterpartParticipantID = nil
+		}
+	}
+	return people.Err()
+}
+
+func mergeNewMail(page *query.ExploreResponse, fresh []query.EntryRow, limit int) int {
 	// A purge and resync can give the same provider key a new archive ID.
 	cached := make(map[string]bool, len(page.Rows))
 	for _, row := range page.Rows {
 		cached[row.Key] = true
 	}
 	rows := slices.Clone(page.Rows)
-	for _, row := range fresh.Rows {
+	for _, row := range fresh {
 		if !cached[row.Key] {
 			row.NotInCache = true
 			rows = append(rows, row)
@@ -61,7 +106,7 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 			added++
 		}
 	}
-	return added, nil
+	return added
 }
 
 func (e *LiveExploreEngine) newMailIDs(ctx context.Context, after int64, limit int) ([]int64, error) {
