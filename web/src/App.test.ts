@@ -3,6 +3,7 @@ import { getHealth as generatedGetHealth } from './lib/api/generated/api/api';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
+import { appearance } from './lib/theme/preferences.svelte';
 import { createAPIClient } from './lib/api/client';
 import { createSessionController } from './lib/api/session.svelte';
 import { SEARCH_MODE_PREFERENCE_KEY, searchModePreference } from './lib/search/modes';
@@ -308,8 +309,10 @@ describe('application foundation', () => {
   });
   it('shows the saved appearance before login and loads browser defaults once after it', async () => {
     window.history.replaceState(null, '', '/');
-    localStorage.setItem('msgvault.appearance.theme', 'dark');
-    localStorage.setItem('msgvault.appearance.density', 'comfortable');
+    appearance.setTheme('dark');
+    appearance.setDensity('comfortable');
+    document.documentElement.className = '';
+    document.documentElement.removeAttribute('data-density');
     let settingsRequests = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);

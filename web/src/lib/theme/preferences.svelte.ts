@@ -72,7 +72,9 @@ export class RowGeometry {
   }
 }
 
-let savedDensity = $state.raw(densitySetting());
+const savedDensity = new Setting<DensityPreference>(DENSITY_STORAGE_KEY, 'compact', {
+  parse: (text) => (text === 'compact' || text === 'comfortable' ? text : undefined)
+}, { onExternalChange: applyDensity });
 
 /** This browser's theme and density, which every control reads and sets. */
 export const appearance = {
@@ -94,15 +96,8 @@ export const appearance = {
 /** Applies the saved appearance and follows other tabs' changes until the returned function runs. */
 export function startAppearance(): () => void {
   initTheme({ storageKey: THEME_STORAGE_KEY });
-  savedDensity = densitySetting();
   applyDensity();
   return cleanupTheme;
-}
-
-function densitySetting(): Setting<DensityPreference> {
-  return new Setting<DensityPreference>(DENSITY_STORAGE_KEY, 'compact', {
-    parse: (text) => (text === 'compact' || text === 'comfortable' ? text : undefined)
-  }, { onExternalChange: applyDensity });
 }
 
 function applyDensity(): void {

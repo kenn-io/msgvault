@@ -1,11 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  appearance,
-  rebaseVirtualScroll,
-  startAppearance,
-  tableViewportHeight
-} from './preferences.svelte';
+import { rebaseVirtualScroll, tableViewportHeight } from './preferences.svelte';
 
 function otherTabSets(key: string, value: string): void {
   localStorage.setItem(key, value);
@@ -14,6 +9,15 @@ function otherTabSets(key: string, value: string): void {
 
 describe('appearance preferences', () => {
   let stop: (() => void) | undefined;
+
+  /** Loads the module afresh, as a page load does, and starts it. */
+  async function visit() {
+    stop?.();
+    vi.resetModules();
+    const { appearance, startAppearance } = await import('./preferences.svelte');
+    stop = startAppearance();
+    return appearance;
+  }
 
   afterEach(() => {
     stop?.();
@@ -24,30 +28,30 @@ describe('appearance preferences', () => {
     localStorage.clear();
   });
 
-  it('starts from the system theme and compact density', () => {
-    stop = startAppearance();
+  it('starts from the system theme and compact density', async () => {
+    const appearance = await visit();
 
     expect([appearance.theme, appearance.density]).toEqual(['system', 'compact']);
     expect(document.documentElement.dataset.density).toBe('compact');
   });
 
-  it('keeps a pick in the browser for the next visit', () => {
-    stop = startAppearance();
-    appearance.setTheme('dark');
-    appearance.setDensity('comfortable');
-    stop();
+  it('keeps a pick in the browser for the next visit', async () => {
+    const first = await visit();
+    first.setTheme('dark');
+    first.setDensity('comfortable');
+    stop?.();
     document.documentElement.className = '';
     document.documentElement.removeAttribute('data-density');
 
-    stop = startAppearance();
+    const appearance = await visit();
 
     expect([appearance.theme, appearance.density]).toEqual(['dark', 'comfortable']);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(document.documentElement.dataset.density).toBe('comfortable');
   });
 
-  it('follows a pick made in another tab', () => {
-    stop = startAppearance();
+  it('follows a pick made in another tab', async () => {
+    const appearance = await visit();
 
     otherTabSets('msgvault.appearance.theme', 'dark');
     otherTabSets('msgvault.appearance.density', 'comfortable');
@@ -57,21 +61,21 @@ describe('appearance preferences', () => {
     expect(document.documentElement.dataset.density).toBe('comfortable');
   });
 
-  it('ignores stored values it does not offer', () => {
+  it('ignores stored values it does not offer', async () => {
     localStorage.setItem('msgvault.appearance.theme', 'sepia');
     localStorage.setItem('msgvault.appearance.density', 'spacious');
 
-    stop = startAppearance();
+    const appearance = await visit();
 
     expect([appearance.theme, appearance.density]).toEqual(['system', 'compact']);
   });
 
-  it('still applies picks when the browser blocks storage', () => {
+  it('still applies picks when the browser blocks storage', async () => {
     const denied = (): never => { throw new DOMException('The operation is insecure.', 'SecurityError'); };
     vi.stubGlobal('localStorage', {
       getItem: denied, setItem: denied, removeItem: denied, clear: () => undefined, key: denied, length: 0
     });
-    stop = startAppearance();
+    const appearance = await visit();
 
     appearance.setTheme('dark');
     appearance.setDensity('comfortable');
@@ -80,7 +84,7 @@ describe('appearance preferences', () => {
     expect(document.documentElement.dataset.density).toBe('comfortable');
   });
 
-  it('tracks system dark mode while system is selected and stops after disposal', () => {
+  it('tracks system dark mode while system is selected and stops after disposal', async () => {
     let listener: ((event: MediaQueryListEvent) => void) | undefined;
     const media = {
       matches: true,
@@ -88,14 +92,14 @@ describe('appearance preferences', () => {
       removeEventListener: vi.fn()
     } as unknown as MediaQueryList;
     vi.stubGlobal('matchMedia', vi.fn(() => media));
-    const dispose = startAppearance();
+    await visit();
     expect(document.documentElement.classList.contains('dark')).toBe(true);
 
     Object.defineProperty(media, 'matches', { value: false });
     listener?.({ matches: false } as MediaQueryListEvent);
     expect(document.documentElement.classList.contains('dark')).toBe(false);
 
-    dispose();
+    stop?.();
     expect(media.removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
   });
 

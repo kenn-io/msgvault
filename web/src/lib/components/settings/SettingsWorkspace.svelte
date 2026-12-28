@@ -645,8 +645,13 @@
   {/if}
 {/snippet}
 
-<!-- One setting: a switch, a key, or a labelled field. -->
-{#snippet control(setting: SettingState)}
+<!-- One setting: a switch, a key, or a labelled field. A setting kept outside
+     config.toml passes its own value and onchange. -->
+{#snippet control(
+  setting: SettingState,
+  value: unknown = currentValue(setting),
+  onchange: (value: unknown) => void = (next) => setDraft(setting.key, next),
+)}
   {@const text = rowLabel(setting)}
   {@const on = Boolean(currentValue(setting))}
   {@const locked = sharedLocked(setting)}
@@ -714,9 +719,9 @@
           <SettingField
             {setting}
             label={text}
-            value={currentValue(setting)}
+            {value}
             optionLabels={OPTION_LABELS[setting.key]}
-            onchange={(value) => setDraft(setting.key, value)}
+            {onchange}
           />
         {/if}
       </div>
@@ -725,15 +730,6 @@
     {#if isFieldDirty(setting.key)}<span class="kit-sr-only"> (unsaved)</span>{/if}
   </div>
   </fieldset>
-{/snippet}
-
-{#snippet browserControl(field: SettingState, value: string, onchange: (value: unknown) => void)}
-  <div class="setting">
-    <span class="setting__label">{field.label}</span>
-    <div class="setting__control">
-      <SettingField setting={field} label={field.label} {value} {onchange} />
-    </div>
-  </div>
 {/snippet}
 
 {#snippet featureStatus(rows: typeof features)}
@@ -837,8 +833,8 @@
             {#if activeId === 'browser'}
               <div class="rows">
                 <div class="fields">
-                  {@render browserControl(THEME_FIELD, appearance.theme, (value) => appearance.setTheme(value as ThemePreference))}
-                  {@render browserControl(DENSITY_FIELD, appearance.density, (value) => appearance.setDensity(value as DensityPreference))}
+                  {@render control(THEME_FIELD, appearance.theme, (value) => appearance.setTheme(value as ThemePreference))}
+                  {@render control(DENSITY_FIELD, appearance.density, (value) => appearance.setDensity(value as DensityPreference))}
                 </div>
                 {@render blocks(layout.blocks)}
               </div>

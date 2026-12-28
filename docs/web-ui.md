@@ -43,8 +43,9 @@ Across the top bar, you have global search and **Display**. **Display** sets
 the theme and density, and on the ungrouped Messages table it also offers
 **Columns**. **Reader position** appears when the results area is at least 960
 pixels wide. Your browser remembers the theme and density, and you can also
-change them under **Appearance** in
-[Settings](#settings-and-restart-behavior).
+change them under **Appearance** in [Settings](#settings-and-restart-behavior).
+The pick is remembered per web address, and the default port changes when the
+daemon restarts, so set a fixed `server.api_port` to keep it across restarts.
 
 Global search works from every workspace. Press `/` outside a text field to
 focus the search box. In Messages and Files, results update as you type, and
@@ -976,8 +977,8 @@ rejects the stale edit; reload before saving again.
 
 The theme and density under **Appearance** apply at once, without **Save
 changes**, and are kept in this browser rather than in `config.toml`. A saved
-default search mode does not change the search you already have open, and tabs you open later in this browser without a
-mode in their link use it.
+default search mode does not change the search you already have open, and tabs
+you open later in this browser without a mode in their link use it.
 
 Host-managed values, such as the listener address and the server API key
 (`server.api_key`), show their current value under **Set in config.toml**.
