@@ -1,4 +1,4 @@
-package store_test
+package identitytest
 
 import (
 	"database/sql"

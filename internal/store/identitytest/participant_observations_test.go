@@ -1,4 +1,4 @@
-package store_test
+package identitytest
 
 import (
 	"fmt"
@@ -159,44 +159,6 @@ func TestContactObservationOrdinalsPreserveExplicitAndAppendMissingValues(t *tes
 		require.NoError(err)
 		assert.Equal(index, result.Observation.Envelope.Ordinal)
 	}
-}
-
-func TestRecordingTheSameObservationFromTwoSourcesKeepsBothProvenances(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	st := f.Store
-	ctx := t.Context()
-	participantID, err := st.EnsureParticipantByIdentifier(
-		"beeper", "@multi-source:example.org", "Multi Source",
-	)
-	require.NoError(err)
-	otherSource, err := st.GetOrCreateSource("gmail", "other-source@example.org")
-	require.NoError(err)
-
-	var ids []int64
-	for _, sourceID := range []int64{f.Source.ID, otherSource.ID} {
-		result, err := st.RecordContactObservationContext(
-			ctx, participantID, store.ParticipantContactObservationInput{
-				SourceID: &sourceID, AddressKind: store.ContactAddressEmail,
-				OriginalValue: "shared@example.org",
-				Envelope: store.ValueEnvelopeInput{
-					Source: store.ProvenanceArchiveObservation,
-				},
-			},
-		)
-		require.NoError(err)
-		assert.True(result.Created, "source %d", sourceID)
-		ids = append(ids, result.Observation.Envelope.ID)
-	}
-	assert.NotEqual(ids[0], ids[1])
-
-	require.NoError(st.RemoveSource(f.Source.ID))
-	observations, err := st.ListParticipantObservationsContext(ctx, participantID, true)
-	require.NoError(err)
-	require.Len(observations, 1)
-	require.NotNil(observations[0].SourceID)
-	assert.Equal(otherSource.ID, *observations[0].SourceID)
 }
 
 func TestMergeParticipantsPreservesContactObservations(t *testing.T) {

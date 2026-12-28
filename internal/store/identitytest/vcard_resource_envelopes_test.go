@@ -1,4 +1,4 @@
-package store_test
+package identitytest
 
 import (
 	"fmt"
@@ -22,7 +22,7 @@ func TestVCardResourceEnvelopeRoundTripsExactBodyAndMetadata(t *testing.T) {
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\n" +
 		"item1.EMAIL;TYPE=home;X-KEEP=one:alice@example.com\r\n" +
 		"item1.X-ABLABEL:Home\r\nEND:VCARD\r\n")
-	envelope := parseStoreEnvelope(t, raw, "book", "source-1")
+	envelope := storetest.ParseEnvelope(t, raw, "book", "source-1")
 	envelope.CanonicalPersonUID = person.VCardUID
 
 	created, err := st.PutVCardResourceEnvelopeContext(
@@ -67,8 +67,8 @@ func TestVCardResourceUpdatePersistsBodyTreeMappingsAndResidue(t *testing.T) {
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\n" +
 		"EMAIL;X-KEEP=opaque:old@example.com\r\n" +
 		"X-VENDOR;X-FUTURE=yes:keep\r\nEND:VCARD\r\n")
-	envelope := parseStoreEnvelope(t, raw, "book", "mapped")
-	email := findStoreProperty(t, envelope.PropertyTree, "EMAIL")
+	envelope := storetest.ParseEnvelope(t, raw, "book", "mapped")
+	email := storetest.FindProperty(t, envelope.PropertyTree, "EMAIL")
 	envelope.NativeMappings = []vcard.NativeMapping{{
 		Identity: email.Identity, SourceRef: "book",
 		Table: "person_contact_points", RowID: 10, Field: "original_value",
@@ -127,7 +127,7 @@ func TestVCardResourceNoOpDoesNotAdvanceRevision(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
-	envelope := parseStoreEnvelope(t,
+	envelope := storetest.ParseEnvelope(t,
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
 		"book", "noop",
 	)
@@ -177,7 +177,7 @@ func TestVCardResourceUpdateRejectsPersonReassignment(t *testing.T) {
 	created, err := st.PutVCardResourceEnvelopeContext(
 		t.Context(), store.VCardResourceEnvelopeInput{
 			PersonID: originalOwner.ID,
-			Envelope: parseStoreEnvelope(t,
+			Envelope: storetest.ParseEnvelope(t,
 				[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Owner\r\nEND:VCARD\r\n"),
 				"book", "owned-resource",
 			),
@@ -210,7 +210,7 @@ func TestVCardResourceIdentityAndHrefAreScopedBySource(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n")
-	first := parseStoreEnvelope(t, raw, "book-a", "shared-uid")
+	first := storetest.ParseEnvelope(t, raw, "book-a", "shared-uid")
 	first.Href = "/people/alice.vcf"
 	_, err := st.PutVCardResourceEnvelopeContext(
 		t.Context(), store.VCardResourceEnvelopeInput{
@@ -219,7 +219,7 @@ func TestVCardResourceIdentityAndHrefAreScopedBySource(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	secondSource := parseStoreEnvelope(t, raw, "book-b", "shared-uid")
+	secondSource := storetest.ParseEnvelope(t, raw, "book-b", "shared-uid")
 	secondSource.Href = first.Href
 	_, err = st.PutVCardResourceEnvelopeContext(
 		t.Context(), store.VCardResourceEnvelopeInput{
@@ -228,7 +228,7 @@ func TestVCardResourceIdentityAndHrefAreScopedBySource(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	duplicateHref := parseStoreEnvelope(t, raw, "book-a", "different-uid")
+	duplicateHref := storetest.ParseEnvelope(t, raw, "book-a", "different-uid")
 	duplicateHref.Href = first.Href
 	_, err = st.PutVCardResourceEnvelopeContext(
 		t.Context(), store.VCardResourceEnvelopeInput{
@@ -251,7 +251,7 @@ func TestVCardResourceRejectsStaleWriterAcrossHandles(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = second.Close() })
 
-	envelope := parseStoreEnvelope(t,
+	envelope := storetest.ParseEnvelope(t,
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Initial\r\nEND:VCARD\r\n"),
 		"book", "cas",
 	)
@@ -270,7 +270,7 @@ func TestVCardResourceRejectsStaleWriterAcrossHandles(t *testing.T) {
 	)
 	require.NoError(err)
 
-	firstPrepared := replaceStoreFormattedName(
+	firstPrepared := storetest.ReplaceFormattedName(
 		t, firstRead.ResourceEnvelope, "First",
 	)
 	winner, err := first.PutVCardResourceEnvelopeContext(
@@ -280,7 +280,7 @@ func TestVCardResourceRejectsStaleWriterAcrossHandles(t *testing.T) {
 		},
 	)
 	require.NoError(err)
-	secondPrepared := replaceStoreFormattedName(
+	secondPrepared := storetest.ReplaceFormattedName(
 		t, secondRead.ResourceEnvelope, "Stale",
 	)
 	_, err = second.PutVCardResourceEnvelopeContext(
@@ -310,7 +310,7 @@ func TestVCardResourcePreservesInitialRawBytesOnReplacement(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	initialRaw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Initial\r\nEND:VCARD\r\n")
-	initial := parseStoreEnvelope(t, initialRaw, "book", "replace")
+	initial := storetest.ParseEnvelope(t, initialRaw, "book", "replace")
 	created, err := st.PutVCardResourceEnvelopeContext(
 		t.Context(), store.VCardResourceEnvelopeInput{
 			PersonID: person.ID, Envelope: initial,
@@ -319,7 +319,7 @@ func TestVCardResourcePreservesInitialRawBytesOnReplacement(t *testing.T) {
 	require.NoError(err)
 
 	replacementRaw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Replacement\r\nEND:VCARD\r\n")
-	replacement := parseStoreEnvelope(t, replacementRaw, "book", "replace")
+	replacement := storetest.ParseEnvelope(t, replacementRaw, "book", "replace")
 	updated, err := st.PutVCardResourceEnvelopeContext(
 		t.Context(), store.VCardResourceEnvelopeInput{
 			PersonID: person.ID, ExpectedRevision: &created.Revision,
@@ -342,7 +342,7 @@ func TestCanonicalAndSourceUIDNamespacesRemainSeparate(t *testing.T) {
 	)
 	require.ErrorIs(err, store.ErrPersonNotFound)
 
-	envelope := parseStoreEnvelope(t,
+	envelope := storetest.ParseEnvelope(t,
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
 		"book", "retired-canonical",
 	)
@@ -363,7 +363,7 @@ func TestCanonicalAndSourceUIDNamespacesRemainSeparate(t *testing.T) {
 func TestVCardResourceReadRejectsCorruptHash(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
-	envelope := parseStoreEnvelope(t,
+	envelope := storetest.ParseEnvelope(t,
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
 		"book", "corrupt",
 	)
@@ -385,50 +385,6 @@ func TestVCardResourceReadRejectsCorruptHash(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrVCardResourceInvalid)
 }
 
-func parseStoreEnvelope(
-	t *testing.T, raw []byte, sourceRef, sourceUID string,
-) vcard.ResourceEnvelope {
-	t.Helper()
-	envelope, err := vcard.ParseResourceEnvelope(raw)
-	require.NoError(t, err)
-	envelope.SourceRef = sourceRef
-	envelope.SourceResourceUID = sourceUID
-	return envelope
-}
-
-func findStoreProperty(
-	t *testing.T, properties []vcard.PropertyOccurrence, name string,
-) vcard.PropertyOccurrence {
-	t.Helper()
-	for _, property := range properties {
-		if property.Property.Name == name {
-			return property
-		}
-	}
-	require.FailNow(t, "property not found", name)
-	return vcard.PropertyOccurrence{}
-}
-
-func replaceStoreFormattedName(
-	t *testing.T,
-	envelope vcard.ResourceEnvelope,
-	value string,
-) vcard.ResourceEnvelope {
-	t.Helper()
-	current := findStoreProperty(t, envelope.PropertyTree, "FN")
-	replacement, err := vcard.NewProperty(
-		current.Property.Group, current.Property.OriginalName, value,
-	)
-	require.NoError(t, err)
-	merged, err := envelope.MergeProperties([]vcard.PropertyEdit{{
-		Identity: current.Identity, Property: replacement,
-	}})
-	require.NoError(t, err)
-	prepared, err := merged.PrepareCanonicalRender()
-	require.NoError(t, err)
-	return prepared
-}
-
 // TestVCardResourceWritesRetrySQLiteSnapshotContention pins the SQLite half of
 // the write path's concurrency story. Envelope writes are deferred read-then-
 // write transactions: by the time one asks for the WAL writer lock it already
@@ -443,7 +399,7 @@ func TestVCardResourceWritesRetrySQLiteSnapshotContention(t *testing.T) {
 	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	created, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
 		PersonID: person.ID,
-		Envelope: parseStoreEnvelope(t,
+		Envelope: storetest.ParseEnvelope(t,
 			[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
 			"book", "contended"),
 	})
@@ -483,7 +439,7 @@ func TestVCardResourceWritesRetrySQLiteSnapshotContention(t *testing.T) {
 		body := fmt.Appendf(nil, "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice %d\r\nEND:VCARD\r\n", i)
 		record, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
 			PersonID: person.ID, ExpectedRevision: &revision,
-			Envelope: parseStoreEnvelope(t, body, "book", "contended"),
+			Envelope: storetest.ParseEnvelope(t, body, "book", "contended"),
 		})
 		require.NoError(err, "put %d must absorb SQLite snapshot contention", i)
 		revision = record.Revision

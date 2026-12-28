@@ -1748,13 +1748,13 @@ func TestSplitPersonMerge_ExactReversalAdvancesMovedRowRevision(t *testing.T) {
 	})
 	require.NoError(err)
 	rawVCard := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Revision\r\nEND:VCARD\r\n")
-	envelope := parseStoreEnvelope(t, rawVCard, "split-revision-book", "split-revision-card")
+	envelope := storetest.ParseEnvelope(t, rawVCard, "split-revision-book", "split-revision-card")
 	envelope.CanonicalPersonUID = absorbed.VCardUID
 	originalEnvelope, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
 		PersonID: absorbed.ID, Envelope: envelope,
 	})
 	require.NoError(err)
-	survivorEnvelope := parseStoreEnvelope(t,
+	survivorEnvelope := storetest.ParseEnvelope(t,
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Survivor\r\nEND:VCARD\r\n"),
 		"split-revision-book", "split-revision-survivor-card")
 	survivorEnvelope.CanonicalPersonUID = survivor.VCardUID
@@ -2903,7 +2903,7 @@ func TestSplitPersonMerge_PartialRejectsAcceptedCandidateAcrossBoundary(t *testi
 	_, _, err = f.store.AcceptIdentityMatchCandidateContext(
 		ctx, candidate.ID, "system", nil)
 	require.NoError(err)
-	lo, hi := normalizeEdgeForTest(selected, retained)
+	lo, hi := storetest.NormalizeEdge(selected, retained)
 	var linkOwner int64
 	require.NoError(f.store.DB().QueryRowContext(ctx, f.store.Rebind(`
 		SELECT identity_match_candidate_id FROM participant_links

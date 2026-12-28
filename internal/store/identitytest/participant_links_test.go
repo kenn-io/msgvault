@@ -1,4 +1,4 @@
-package store_test
+package identitytest
 
 import (
 	"database/sql"
@@ -189,8 +189,8 @@ func TestClusterEdgesFiltersToTheRequestedComponent(t *testing.T) {
 	_, err = f.Store.LinkParticipants(d, e)
 	require.NoError(err)
 
-	loA, hiA := normalizeEdgeForTest(a, b)
-	loB, hiB := normalizeEdgeForTest(b, c)
+	loA, hiA := storetest.NormalizeEdge(a, b)
+	loB, hiB := storetest.NormalizeEdge(b, c)
 	edges, err := f.Store.ClusterEdges(a)
 	require.NoError(err)
 	assert.ElementsMatch([]store.LinkEdge{{A: loA, B: hiA}, {A: loB, B: hiB}}, edges,
@@ -281,22 +281,12 @@ func TestClusterMembersAndEdgesWithinMultiComponentGraph(t *testing.T) {
 	require.NoError(err)
 	assert.Equal([]int64{a, b, c}, members, "ClusterMembers must return only b's own component, sorted")
 
-	loAB, hiAB := normalizeEdgeForTest(a, b)
-	loBC, hiBC := normalizeEdgeForTest(b, c)
+	loAB, hiAB := storetest.NormalizeEdge(a, b)
+	loBC, hiBC := storetest.NormalizeEdge(b, c)
 	edges, err := f.Store.ClusterEdges(b)
 	require.NoError(err)
 	assert.ElementsMatch([]store.LinkEdge{{A: loAB, B: hiAB}, {A: loBC, B: hiBC}}, edges,
 		"ClusterEdges must return only b's own component edges")
-}
-
-// normalizeEdgeForTest mirrors the unexported normalizeEdge in
-// participant_links.go (participant_a < participant_b), since this test is
-// in package store_test and cannot call it directly.
-func normalizeEdgeForTest(a, b int64) (int64, int64) {
-	if a > b {
-		return b, a
-	}
-	return a, b
 }
 
 // TestMergeParticipantsRewritesLinkEdges covers the simple case: the loser
