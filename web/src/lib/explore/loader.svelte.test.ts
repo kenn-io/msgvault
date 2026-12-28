@@ -578,11 +578,11 @@ describe('ExploreLoader', () => {
     expect(loader.pageError).toBe('');
   });
 
-  it('keeps the loaded copy of a row a later page repeats', async ({ onTestFinished }) => {
+  it('keeps a repeated row where it loaded, selectable once a later page brings the cached copy', async ({ onTestFinished }) => {
     window.history.replaceState(null, '', '/');
     const state = new ExploreState(window);
     const fetchFn = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(exploreResponse({ rows: [entry(1)], total_count: 2, next_cursor: 'cursor-1' })))
+      .mockResolvedValueOnce(Response.json(exploreResponse({ rows: [{ ...entry(1), not_in_cache: true }], total_count: 2, next_cursor: 'cursor-1' })))
       .mockResolvedValueOnce(Response.json(exploreResponse({
         rows: [{ ...entry(1), occurred_at: '2026-07-01T12:00:00Z' }, entry(2)], total_count: 2
       })));
@@ -592,9 +592,9 @@ describe('ExploreLoader', () => {
 
     await loader.loadMore();
 
-    expect(loader.rows.map((row) => [row.key, row.occurred_at])).toEqual([
-      ['message:1', '2026-07-18T12:00:00Z'],
-      ['message:2', '2026-07-18T12:00:00Z']
+    expect(loader.rows.map((row) => [row.key, row.occurred_at, Boolean(row.not_in_cache)])).toEqual([
+      ['message:1', '2026-07-18T12:00:00Z', false],
+      ['message:2', '2026-07-18T12:00:00Z', false]
     ]);
   });
 

@@ -59,6 +59,13 @@ function samePageAuthority(
     next.candidateSnapshotId === first.candidateSnapshotId;
 }
 
+/** A repeated entry keeps its first copy's date and place, since new mail listed
+ * ahead of the cache can come back older. The cached copy makes it selectable. */
+function mergeRepeat(loaded: EntryRow | undefined, next: EntryRow): EntryRow {
+  if (!loaded) return next;
+  return loaded.not_in_cache && !next.not_in_cache ? { ...loaded, not_in_cache: false } : loaded;
+}
+
 /** What a failed load can report: the HTTP status, or that the server never
  * answered. `explained` means the server's message says what went wrong and
  * can stand as the title; a 500's cannot. */
@@ -373,9 +380,8 @@ export class ExploreLoader {
       const followingCursor = loaded.result.nextCursor;
       if (this.pageKind === 'entries') {
         const entryResult = loaded.result as ExploreResult;
-        // Keep the first copy: new mail listed ahead of the cache can return on a later page with an older date.
         const merged = new Map(this.rows.map((row) => [row.key, row]));
-        for (const row of entryResult.rows) if (!merged.has(row.key)) merged.set(row.key, row);
+        for (const row of entryResult.rows) merged.set(row.key, mergeRepeat(merged.get(row.key), row));
         this.rows = [...merged.values()];
         this.nextCursor = followingCursor;
         this.result = { ...entryResult, rows: this.rows, nextCursor: followingCursor };
