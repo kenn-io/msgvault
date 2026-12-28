@@ -226,6 +226,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/sourceops \
 	./internal/store \
 	./internal/store/conversationtest \
+	./internal/store/directorytest \
 	./internal/store/icalendartest \
 	./internal/store/messagetest \
 	./internal/store/sourcetest \

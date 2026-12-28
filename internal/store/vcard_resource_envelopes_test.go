@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -17,7 +18,7 @@ func TestVCardResourceEnvelopeRoundTripsExactBodyAndMetadata(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\n" +
 		"item1.EMAIL;TYPE=home;X-KEEP=one:alice@example.com\r\n" +
 		"item1.X-ABLABEL:Home\r\nEND:VCARD\r\n")
@@ -62,7 +63,7 @@ func TestVCardResourceUpdatePersistsBodyTreeMappingsAndResidue(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\n" +
 		"EMAIL;X-KEEP=opaque:old@example.com\r\n" +
 		"X-VENDOR;X-FUTURE=yes:keep\r\nEND:VCARD\r\n")
@@ -125,7 +126,7 @@ func TestVCardResourceNoOpDoesNotAdvanceRevision(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	envelope := parseStoreEnvelope(t,
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
 		"book", "noop",
@@ -171,8 +172,8 @@ func TestVCardResourceUpdateRejectsPersonReassignment(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	originalOwner := createEnvelopePerson(t, st, "original-owner@example.com")
-	otherPerson := createEnvelopePerson(t, st, "other-person@example.com")
+	originalOwner := storetest.CreateEnvelopePerson(t, st, "original-owner@example.com")
+	otherPerson := storetest.CreateEnvelopePerson(t, st, "other-person@example.com")
 	created, err := st.PutVCardResourceEnvelopeContext(
 		t.Context(), store.VCardResourceEnvelopeInput{
 			PersonID: originalOwner.ID,
@@ -207,7 +208,7 @@ func TestVCardResourceUpdateRejectsPersonReassignment(t *testing.T) {
 
 func TestVCardResourceIdentityAndHrefAreScopedBySource(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n")
 	first := parseStoreEnvelope(t, raw, "book-a", "shared-uid")
 	first.Href = "/people/alice.vcf"
@@ -245,7 +246,7 @@ func TestVCardResourceRejectsStaleWriterAcrossHandles(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = first.Close() })
 	require.NoError(first.InitSchema())
-	person := createEnvelopePerson(t, first, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, first, "alice@example.com")
 	second, err := store.OpenForTest(t.Context(), dbPath)
 	require.NoError(err)
 	t.Cleanup(func() { _ = second.Close() })
@@ -307,7 +308,7 @@ func TestVCardResourcePreservesInitialRawBytesOnReplacement(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	initialRaw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Initial\r\nEND:VCARD\r\n")
 	initial := parseStoreEnvelope(t, initialRaw, "book", "replace")
 	created, err := st.PutVCardResourceEnvelopeContext(
@@ -334,7 +335,7 @@ func TestCanonicalAndSourceUIDNamespacesRemainSeparate(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	testutil.InsertPersonUIDAlias(t, st, "retired-canonical", &person.ID, "merge")
 	_, err := st.ResolvePersonByVCardUIDContext(
 		t.Context(), "retired-canonical",
@@ -361,7 +362,7 @@ func TestCanonicalAndSourceUIDNamespacesRemainSeparate(t *testing.T) {
 
 func TestVCardResourceReadRejectsCorruptHash(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	envelope := parseStoreEnvelope(t,
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"),
 		"book", "corrupt",
@@ -382,17 +383,6 @@ func TestVCardResourceReadRejectsCorruptHash(t *testing.T) {
 		t.Context(), "book", "corrupt",
 	)
 	require.ErrorIs(t, err, store.ErrVCardResourceInvalid)
-}
-
-func createEnvelopePerson(
-	t *testing.T, st *store.Store, email string,
-) *store.Person {
-	t.Helper()
-	participantID, err := st.EnsureParticipant(email, "Test User", "example.com")
-	require.NoError(t, err)
-	person, _, err := st.CreatePersonFromParticipant(participantID)
-	require.NoError(t, err)
-	return person
 }
 
 func parseStoreEnvelope(
@@ -450,7 +440,7 @@ func TestVCardResourceWritesRetrySQLiteSnapshotContention(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewSQLiteTestStore(t)
 	ctx := t.Context()
-	person := createEnvelopePerson(t, st, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	created, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
 		PersonID: person.ID,
 		Envelope: parseStoreEnvelope(t,

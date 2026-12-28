@@ -88,7 +88,7 @@ func TestPostgreSQLParticipantBatchSerializesWithMerge(t *testing.T) {
 	mergeDone := make(chan error, 1)
 	go func() { mergeDone <- st.MergeParticipants(absorbedID, survivorID) }()
 	require.Eventually(func() bool {
-		return postgreSQLWaitingLockCount(t, st) >= 1
+		return storetest.PostgreSQLWaitingLockCount(t, st) >= 1
 	}, 5*time.Second, 10*time.Millisecond, "merge did not reach its update barrier")
 
 	batchDone := make(chan error, 1)
@@ -100,7 +100,7 @@ func TestPostgreSQLParticipantBatchSerializesWithMerge(t *testing.T) {
 		batchDone <- batchErr
 	}()
 	require.Eventually(func() bool {
-		return postgreSQLWaitingLockCount(t, st) >= 2
+		return storetest.PostgreSQLWaitingLockCount(t, st) >= 2
 	}, 5*time.Second, 10*time.Millisecond, "batch did not reach the opposing lock order")
 
 	_, err = barrier.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", advisoryKey)

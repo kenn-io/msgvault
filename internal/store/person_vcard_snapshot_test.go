@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestPersonVCardSnapshotLoadsAllProjectionInputsDeterministically(t *testing.T) {
@@ -15,8 +16,8 @@ func TestPersonVCardSnapshotLoadsAllProjectionInputsDeterministically(t *testing
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
-	person := createEnvelopePerson(t, st, "alice@example.com")
-	counterpart := createEnvelopePerson(t, st, "bob@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
+	counterpart := storetest.CreateEnvelopePerson(t, st, "bob@example.com")
 	_, err := st.AddPersonNameContext(ctx, person.ID, store.PersonNameInput{
 		NameKind: store.PersonNameFormatted, Formatted: new("Alice Example"),
 		OriginalValue: "Alice Example",
@@ -29,7 +30,7 @@ func TestPersonVCardSnapshotLoadsAllProjectionInputsDeterministically(t *testing
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(err)
-	definitionInput := personTextDefinition("favorite_genre")
+	definitionInput := storetest.PersonTextDefinition("favorite_genre")
 	definitionInput.UniversalID = "test-vcard-favorite-genre"
 	definitionInput.VCardProperty = new("X-FAVORITE-GENRE")
 	definition, err := st.CreateAttributeDefinitionContext(ctx, definitionInput)
@@ -112,7 +113,7 @@ func TestPersonNotesSnapshotCarriesVCardDefinitionAndValue(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	person := createEnvelopePerson(t, st, "notes@example.test")
+	person := storetest.CreateEnvelopePerson(t, st, "notes@example.test")
 	note := "line one\nline two"
 	written, err := st.SetPersonAttributeValueContext(t.Context(),
 		store.PersonAttributeValueInput{
@@ -142,7 +143,7 @@ func TestPersonVCardSnapshotRetainsEmploymentsBeyondOnePage(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
-	person := createEnvelopePerson(t, st, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
 	organization, err := st.CreateOrganizationContext(ctx, store.OrganizationInput{
 		Name: "Example Org", Kind: store.OrganizationKindCompany,
 	})

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // vcardProjectionFixture is one person with a value in every table the vCard
@@ -32,8 +33,8 @@ func newVCardProjectionFixture(t *testing.T) *vcardProjectionFixture {
 	st := testutil.NewTestStore(t)
 	fixture := &vcardProjectionFixture{
 		store:       st,
-		person:      createEnvelopePerson(t, st, "alice@example.com"),
-		counterpart: createEnvelopePerson(t, st, "bob@example.com"),
+		person:      storetest.CreateEnvelopePerson(t, st, "alice@example.com"),
+		counterpart: storetest.CreateEnvelopePerson(t, st, "bob@example.com"),
 	}
 
 	var err error
@@ -51,7 +52,7 @@ func newVCardProjectionFixture(t *testing.T) *vcardProjectionFixture {
 		})
 	require.NoError(err)
 
-	definitionInput := personTextDefinition("projection_revision_probe")
+	definitionInput := storetest.PersonTextDefinition("projection_revision_probe")
 	definitionInput.UniversalID = "test-vcard-projection-revision-probe"
 	definitionInput.VCardProperty = new("X-PROJECTION-PROBE")
 	fixture.definition, err = st.CreateAttributeDefinitionContext(ctx, definitionInput)
@@ -366,7 +367,7 @@ func TestPersonVCardProjectionRevisionAdvancesOnEveryProjectingWrite(t *testing.
 		name: "relationship add",
 		mutate: func(t *testing.T, f *vcardProjectionFixture) {
 			t.Helper()
-			third := createEnvelopePerson(t, f.store, "carol@example.com")
+			third := storetest.CreateEnvelopePerson(t, f.store, "carol@example.com")
 			_, err := f.store.AddPersonRelationshipContext(
 				t.Context(), store.PersonRelationshipInput{
 					SourcePersonID: f.person.ID, TargetPersonID: third.ID,
@@ -425,7 +426,7 @@ func TestPersonVCardProjectionRevisionAdvancesOnEveryProjectingWrite(t *testing.
 		name: "attribute definition created",
 		mutate: func(t *testing.T, f *vcardProjectionFixture) {
 			t.Helper()
-			input := personTextDefinition("another_projection_probe")
+			input := storetest.PersonTextDefinition("another_projection_probe")
 			input.UniversalID = "test-vcard-another-projection-probe"
 			input.VCardProperty = new("X-ANOTHER-PROBE")
 			_, err := f.store.CreateAttributeDefinitionContext(t.Context(), input)
@@ -445,7 +446,7 @@ func TestPersonVCardProjectionRevisionAdvancesOnEveryProjectingWrite(t *testing.
 		sameContent: true,
 		mutate: func(t *testing.T, f *vcardProjectionFixture) {
 			t.Helper()
-			input := personTextDefinition("disposable_projection_probe")
+			input := storetest.PersonTextDefinition("disposable_projection_probe")
 			input.UniversalID = "test-vcard-disposable-projection-probe"
 			input.VCardProperty = new("X-DISPOSABLE-PROBE")
 			disposable, err := f.store.CreateAttributeDefinitionContext(t.Context(), input)
@@ -499,7 +500,7 @@ func TestPersonVCardProjectionRevisionSkipsNonProjectingCatalogWrites(t *testing
 	require := require.New(t)
 	fixture := newVCardProjectionFixture(t)
 	ctx := t.Context()
-	stranger := createEnvelopePerson(t, fixture.store, "dana@example.com")
+	stranger := storetest.CreateEnvelopePerson(t, fixture.store, "dana@example.com")
 	strangerSnapshot := func() *store.PersonVCardSnapshot {
 		snapshot, err := fixture.store.LoadPersonVCardSnapshotContext(ctx, stranger.ID)
 		require.NoError(err)
@@ -520,7 +521,7 @@ func TestPersonVCardProjectionRevisionSkipsNonProjectingCatalogWrites(t *testing
 	assert.Equal(before.Fingerprint, after.Fingerprint,
 		"a presentation-only definition edit must not change the fingerprint")
 
-	unmapped := personTextDefinition("unmapped_probe")
+	unmapped := storetest.PersonTextDefinition("unmapped_probe")
 	unmapped.UniversalID = "test-vcard-unmapped-probe"
 	_, err = fixture.store.CreateAttributeDefinitionContext(ctx, unmapped)
 	require.NoError(err)
@@ -647,8 +648,8 @@ func TestPersonVCardProjectionRevisionAdvancesForDeletedCounterparts(t *testing.
 			require := require.New(t)
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
-			deleted := createEnvelopePerson(t, st, "alice@example.com")
-			survivor := createEnvelopePerson(t, st, "bob@example.com")
+			deleted := storetest.CreateEnvelopePerson(t, st, "alice@example.com")
+			survivor := storetest.CreateEnvelopePerson(t, st, "bob@example.com")
 			testCase.relate(t, st, deleted, survivor)
 
 			before, err := st.LoadPersonVCardSnapshotContext(ctx, survivor.ID)
@@ -675,7 +676,7 @@ func TestPersonVCardProjectionRevisionIgnoresUnrelatedPeople(t *testing.T) {
 	require := require.New(t)
 	fixture := newVCardProjectionFixture(t)
 	ctx := t.Context()
-	stranger := createEnvelopePerson(t, fixture.store, "dana@example.com")
+	stranger := storetest.CreateEnvelopePerson(t, fixture.store, "dana@example.com")
 
 	before, err := fixture.store.LoadPersonVCardSnapshotContext(ctx, stranger.ID)
 	require.NoError(err)

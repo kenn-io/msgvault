@@ -3,8 +3,9 @@ package store_test
 import (
 	"bytes"
 	"fmt"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
+
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -300,7 +301,7 @@ func TestCardDAVResourceMoveCarriesRelationshipAndOrganizationProvenance(t *test
 	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, oldHref)
 	require.NoError(err)
 	require.NotNil(mapping.PersonID)
-	related := createEnvelopePerson(t, st, "bob@example.test")
+	related := storetest.CreateEnvelopePerson(t, st, "bob@example.test")
 	sourceRef := fmt.Sprintf("carddav:%d", book.ID)
 	resolution, err := st.ResolveRelatedValueContext(t.Context(), store.RelatedImport{
 		PersonID: *mapping.PersonID, RawValue: related.VCardUID, RawType: "agent",

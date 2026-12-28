@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestCardDAVMultipleAccountSchema(t *testing.T) {
@@ -339,7 +340,7 @@ func TestCardDAVPublishPolicyUpgrade(t *testing.T) {
 			_, before, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
 			require.NoError(t, err)
 			// Before policies, unpublishing left just the local person.
-			person := mustPromotedPerson(ctx, t, st, "removed@example.test", "Removed")
+			person := storetest.MustPromotedPerson(ctx, t, st, "removed@example.test", "Removed")
 			// Preserve the completed multi-account migration in the ledger.
 			for _, stmt := range []string{
 				`DROP TABLE carddav_publication_optouts`,
