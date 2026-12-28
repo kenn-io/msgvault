@@ -6682,7 +6682,8 @@ If any of `MSGVAULT_REMOTE_URL`, `MSGVAULT_REMOTE_ALLOW_INSECURE`,
 `MSGVAULT_REMOTE_API_KEY`, `MSGVAULT_REMOTE_API_KEY_FILE`, or
 `MSGVAULT_REMOTE_API_KEY_ENV` is set when you run setup, even to an empty
 string, setup saves all five names in the Codex entry. If none is set, it saves
-none of them. Setup also saves the name of the variable that holds your key:
+none of them. `MSGVAULT_REMOTE_ALLOW_INSECURE` must be true or false; setup
+stops if it's empty. Setup also saves the name of the variable that holds your key:
 the one `MSGVAULT_REMOTE_API_KEY_ENV` names, and the one `api_key_env` names in
 the `[remote]` section of config.toml, whether or not any `MSGVAULT_REMOTE_*`
 variable is set. Setup saves names, never values. Codex passes each saved
@@ -6696,7 +6697,7 @@ variables. Configure the server and key in the
 Use `api_key` or `api_key_file` there. With `api_key_env`, Codex still needs
 the shell variable that holds the key.
 
-If any variable that setup would forward is set, even to an empty string,
+If any variable that setup would forward is set,
 `--print` explains why it can't print a Codex command: `codex mcp add` can't forward variables
 by name. Run `msgvault agent setup --agent codex` to install the entry.
 `--check` reports missing names in an existing entry as outdated. When the
