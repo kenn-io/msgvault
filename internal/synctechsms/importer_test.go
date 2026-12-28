@@ -907,6 +907,39 @@ func TestImporterKeepsRecordsWithDifferentInvalidDatesApart(t *testing.T) {
 	}
 }
 
+func TestImporterKeepsDamageWarningUntilTheFileIsSaved(t *testing.T) {
+	const backup = `<smses><mms date="1717214460000" msg_box="1" m_id="one"><parts><part ct="image/png" cl="good.png" data="YQ==" /><part ct="image/png" cl="broken.png" data="DATA" /></parts><addrs><addr address="+15551234567" type="137" /></addrs></mms></smses>`
+	f := storetest.New(t)
+	dir := t.TempDir()
+	path, attachments := filepath.Join(dir, "messages.xml"), filepath.Join(dir, "attachments")
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachments, IncludeMMS: true, IncludeAttachments: true})
+	src, err := f.Store.GetOrCreateSource(SourceType, imp.opts.OwnerPhone)
+	require.NoError(t, err)
+	run := func(data string) error {
+		writeFile(t, path, strings.Replace(backup, "DATA", data, 1))
+		_, err := imp.ImportPath(t.Context(), path)
+		return err
+	}
+	warnings := func() int {
+		items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+		require.NoError(t, err)
+		return len(items)
+	}
+
+	// A file in place of the folder makes each save fail.
+	writeFile(t, attachments, "")
+	require.Error(t, run("%%%"))
+	assert.Equal(t, 1, warnings())
+	require.Error(t, run("Yg=="))
+	assert.Equal(t, 1, warnings(), "a failed save recovers nothing")
+
+	require.NoError(t, os.Remove(attachments))
+	require.NoError(t, run("null"))
+	assert.Equal(t, 1, warnings(), "a backup without the file recovers nothing")
+	require.NoError(t, run("Yg=="))
+	assert.Zero(t, warnings())
+}
+
 func TestImporterDamagedAttachmentAndLaterBackups(t *testing.T) {
 	const backup = `<smses><mms date="1717214460000" msg_box="1" m_id="one"><parts><part ct="image/png" cl="photo.png" data="DATA" /></parts><addrs><addr address="+15551234567" type="137" /></addrs></mms></smses>`
 	damaged, intact := strings.Replace(backup, "DATA", "%%%", 1), strings.Replace(backup, "DATA", "YQ==", 1)

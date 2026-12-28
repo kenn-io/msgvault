@@ -36,6 +36,9 @@ type Importer struct {
 	opts         ImportOptions
 	syncID       int64
 	countedLarge map[string]bool
+	// damagedWarnings holds the source IDs of messages that Sources lists for a
+	// damaged attachment.
+	damagedWarnings map[string]bool
 	// recordedNames holds the contact names this import already recorded, so
 	// a reimport of unchanged records writes each name once, not per record.
 	recordedNames map[recordedName]struct{}
@@ -124,6 +127,16 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 	summary.FilesSeen = len(files)
 	if i.opts.IncludeAttachments && i.opts.IncludeMMS && i.countedLarge == nil {
 		i.countedLarge = make(map[string]bool)
+		items, err := i.store.ListUnresolvedSyncItemErrors(ctx, sourceID)
+		if err != nil {
+			return summary, err
+		}
+		i.damagedWarnings = make(map[string]bool)
+		for _, item := range items {
+			if item.ErrorKind == store.SynctechAttachmentsDamaged {
+				i.damagedWarnings[item.SourceMessageID] = true
+			}
+		}
 	}
 	if err := i.repairUnknownNames(ctx, sourceID); err != nil {
 		return summary, fmt.Errorf("repair unknown contact names: %w", err)
@@ -638,6 +651,9 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 		if err != nil {
 			return false, err
 		}
+		if i.damagedWarnings[expected.SourceMessageID] && !slices.ContainsFunc(refs, isUnavailable) {
+			return false, nil // An earlier import saved the files but not that they recovered.
+		}
 		blobs, err := attachmentstore.New(packcatalog.New(i.store), i.opts.AttachmentsDir)
 		if err != nil {
 			return false, err
@@ -650,7 +666,7 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			identity := i.mmsAttachmentIdentity(part, index)
 			if part.Damaged {
 				if !slices.ContainsFunc(refs, func(ref store.AttachmentRef) bool {
-					return ref.SourcePartKey == identity.SourcePartKey && (ref.ContentHash != "" || ref.State == attachmentpolicy.StateUnavailable)
+					return ref.SourcePartKey == identity.SourcePartKey && (ref.ContentHash != "" || isUnavailable(ref))
 				}) {
 					return false, nil
 				}
@@ -987,49 +1003,49 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 		return 0, err
 	}
 	stored := make(map[string]bool)
-	placeholder := false
 	for _, ref := range refs {
 		stored[ref.SourcePartKey] = ref.ContentHash != ""
-		placeholder = placeholder || ref.State == attachmentpolicy.StateUnavailable
 	}
-	item := store.SyncRunItem{
-		SyncRunID: i.syncID, SourceMessageID: sourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusError,
-		ErrorMessage: i.attachmentLabel(mms),
-	}
-	if slices.ContainsFunc(mms.Parts, i.tooLarge) {
-		item.ErrorKind = store.SynctechAttachmentsTooLarge
-	}
+	var damaged []store.AttachmentWrite
 	for idx, part := range mms.Parts {
-		if item.ErrorKind == "" && part.Damaged && !stored[i.mmsAttachmentIdentity(part, idx).SourcePartKey] {
-			item.ErrorKind = store.SynctechAttachmentsDamaged
+		identity := i.mmsAttachmentIdentity(part, idx)
+		if part.Damaged && !stored[identity.SourcePartKey] {
+			identity.Role = store.AttachmentRoleStandalone
+			identity.RoleSource = store.AttachmentRoleSourceImporterSemantics
+			identity.State, identity.SkipReason = attachmentpolicy.StateUnavailable, attachmentpolicy.SkipSourceUnavailable
+			damaged = append(damaged, identity)
 		}
 	}
-	if item.ErrorKind == "" {
-		// This backup has every file that an earlier one had damaged.
-		item.Status, item.ErrorMessage = store.SyncRunItemStatusResolved, ""
+	kind := ""
+	if slices.ContainsFunc(mms.Parts, i.tooLarge) {
+		kind = store.SynctechAttachmentsTooLarge
+	} else if len(damaged) > 0 {
+		kind = store.SynctechAttachmentsDamaged
 	}
-	if item.ErrorKind != "" || placeholder {
-		if err := i.store.RecordSyncRunItemContext(ctx, item); err != nil {
+	if kind != "" {
+		if err := i.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: i.syncID, SourceMessageID: sourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusError,
+			ErrorKind: kind, ErrorMessage: i.attachmentLabel(mms),
+		}); err != nil {
 			return 0, err
+		}
+		i.damagedWarnings[sourceMessageID] = kind == store.SynctechAttachmentsDamaged
+	}
+	// Mark these before saving other files, which can fail. The intact file has
+	// the same key, so it later replaces the mark.
+	for _, identity := range damaged {
+		if err := i.store.UpsertAttachmentRecord(ctx, messageID, identity); err != nil {
+			return 0, fmt.Errorf("mark damaged attachment: %w", err)
 		}
 	}
 	count := 0
 	for idx, part := range mms.Parts {
-		if len(part.Data) == 0 && !part.Damaged {
+		if len(part.Data) == 0 {
 			continue
 		}
 		identity := i.mmsAttachmentIdentity(part, idx)
 		identity.Role = store.AttachmentRoleStandalone
 		identity.RoleSource = store.AttachmentRoleSourceImporterSemantics
-		if part.Damaged {
-			// The intact file has the same key, so it replaces this record, and
-			// a file from an earlier backup stays.
-			identity.State, identity.SkipReason = attachmentpolicy.StateUnavailable, attachmentpolicy.SkipSourceUnavailable
-			if err := i.store.UpsertAttachmentRecordPreservingStored(ctx, messageID, identity); err != nil {
-				return count, fmt.Errorf("mark damaged attachment: %w", err)
-			}
-			continue
-		}
 		if i.tooLarge(part) {
 			identity.State, identity.SkipReason = attachmentpolicy.StateSkipped, attachmentpolicy.SkipSizeCap
 			if err := i.store.UpsertAttachmentRecord(ctx, messageID, identity); err != nil {
@@ -1076,5 +1092,21 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 		}
 		count++
 	}
+	if kind == "" && i.damagedWarnings[sourceMessageID] {
+		refs, err := i.store.MessageMIMEAttachmentsContext(ctx, messageID)
+		if err != nil || slices.ContainsFunc(refs, isUnavailable) {
+			return count, err
+		}
+		if err := i.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: i.syncID, SourceMessageID: sourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusResolved,
+		}); err != nil {
+			return count, err
+		}
+		delete(i.damagedWarnings, sourceMessageID)
+	}
 	return count, nil
+}
+
+func isUnavailable(ref store.AttachmentRef) bool {
+	return ref.State == attachmentpolicy.StateUnavailable
 }
