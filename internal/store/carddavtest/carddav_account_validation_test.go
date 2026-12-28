@@ -1,4 +1,4 @@
-package store_test
+package carddavtest
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
 func legacyCardDAVValidationStore(t *testing.T) *store.Store {
@@ -15,9 +16,9 @@ func legacyCardDAVValidationStore(t *testing.T) *store.Store {
 	st := testutil.NewSQLiteTestStore(t)
 	// Restoration assertions must use the connection that performed the rebuild.
 	st.DB().SetMaxOpenConns(1)
-	_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), cardDAVConcurrentInput("person", "personal"))
+	_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), carddavfixture.ConcurrentInput("person", "personal"))
 	require.NoError(t, err)
-	recreateLegacyCardDAVAccount(t, st)
+	carddavfixture.RecreateLegacyCardDAVAccount(t, st)
 	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = 'carddav_multiple_accounts_v1'`)
 	require.NoError(t, err)
 	return st

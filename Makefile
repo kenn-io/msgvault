@@ -225,6 +225,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/carddavtest \
 	./internal/store/conversationtest \
 	./internal/store/directorytest \
 	./internal/store/icalendartest \
@@ -246,6 +247,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
+	./internal/testutil/carddavfixture \
 	./internal/testutil/imaptest \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \

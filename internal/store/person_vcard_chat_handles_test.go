@@ -10,6 +10,8 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vcardmap"
 )
 
@@ -39,16 +41,6 @@ func commitChatHandleCreate(t *testing.T, st *store.Store, pending *store.CardDA
 	}))
 }
 
-func observedChatUsername(t *testing.T, st *store.Store, pid int64, service, username string) int64 {
-	t.Helper()
-	result, err := st.RecordContactObservationContext(t.Context(), pid, store.ParticipantContactObservationInput{
-		AddressKind: store.ContactAddressUsername, ServiceSlug: &service, OriginalValue: username,
-		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
-	})
-	require.NoError(t, err)
-	return result.Observation.Envelope.ID
-}
-
 func chatObservationRef(provider string) string {
 	for _, user := range []string{"@alice:bridge.example", "@other:bridge.example"} {
 		if provider == beeperidentity.Fallback("observation-account", user) {
@@ -67,7 +59,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	require.NoError(t, err)
 	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
 	require.NoError(t, err)
-	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, carddavfixture.RoleDiscovery())
 	require.NoError(t, err)
 	snapshot := func() *store.PersonVCardSnapshot {
 		t.Helper()
@@ -167,10 +159,10 @@ func TestChatHandleEvidence(t *testing.T) {
 	assert.Equal(t, before.Fingerprint, snapshot().Fingerprint)
 
 	// A curated social profile hides the matching handle only on cards that render it.
-	telegramID := observedChatUsername(t, st, pid, "telegram", "alice")
+	telegramID := storetest.ObservedChatUsername(t, st, pid, "telegram", "alice")
 	_, err = st.LinkParticipants(pid, second)
 	require.NoError(t, err)
-	observedChatUsername(t, st, second, "telegram", "@ALICE")
+	storetest.ObservedChatUsername(t, st, second, "telegram", "@ALICE")
 	for _, kind := range []store.ContactAddressKind{store.ContactAddressUsername, store.ContactAddressSocial} {
 		_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
 			AddressKind: kind, ServiceSlug: new("telegram"), OriginalValue: "Alice",
@@ -185,7 +177,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	assert.Equal(t, telegramID, v3.ChatHandles[0].ObservationID)
 
 	// A stored v4 card keeps its version when discovery goes back to the v3 default.
-	discovery := cardDAVRoleDiscovery()
+	discovery := carddavfixture.RoleDiscovery()
 	discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
 	_, _, err = st.ReplaceCardDAVDiscoveryContext(ctx, discovery)
 	require.NoError(t, err)
@@ -195,7 +187,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	pending, err := st.PrepareCardDAVPublicationContext(ctx, plan)
 	require.NoError(t, err)
 	commitChatHandleCreate(t, st, pending, person.VCardUID)
-	_, _, err = st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+	_, _, err = st.ReplaceCardDAVDiscoveryContext(ctx, carddavfixture.RoleDiscovery())
 	require.NoError(t, err)
 	off = snapshot()
 	roles.ChatHandles = new(true)
@@ -210,7 +202,7 @@ func TestChatHandleEvidence(t *testing.T) {
 		require.NoError(t, err)
 		_, err = st.LinkParticipants(pid, peer)
 		require.NoError(t, err)
-		observed := observedChatUsername(t, st, peer, "signal", name)
+		observed := storetest.ObservedChatUsername(t, st, peer, "signal", name)
 		_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE participant_contact_observations SET normalization = ?, normalized_value = ? WHERE id = ?"),
 			store.NormalizationPhoneE164, "+1234567", observed)
 		require.NoError(t, err)
@@ -232,7 +224,7 @@ func TestChatHandleEvidence(t *testing.T) {
 func TestChatHandleHiddenOnlyByPublishedLink(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	discovery := cardDAVRoleDiscovery()
+	discovery := carddavfixture.RoleDiscovery()
 	discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, discovery)
 	require.NoError(t, err)
@@ -243,7 +235,7 @@ func TestChatHandleHiddenOnlyByPublishedLink(t *testing.T) {
 	require.NoError(t, err)
 	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
 	require.NoError(t, err)
-	observedChatUsername(t, st, pid, "telegram", "alice")
+	storetest.ObservedChatUsername(t, st, pid, "telegram", "alice")
 	handles := func() []string {
 		t.Helper()
 		snapshot, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID, "")
@@ -271,7 +263,7 @@ func TestChatHandleHiddenOnlyByPublishedLink(t *testing.T) {
 func TestChatHandleConsentFollowsWriteTarget(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	discovery := cardDAVRoleDiscovery()
+	discovery := carddavfixture.RoleDiscovery()
 	discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, discovery)
 	require.NoError(t, err)
@@ -311,7 +303,7 @@ func TestChatHandleConsentFollowsWriteTarget(t *testing.T) {
 	require.NoError(t, err)
 	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
 	require.NoError(t, err)
-	observedChatUsername(t, st, pid, "telegram", "alice")
+	storetest.ObservedChatUsername(t, st, pid, "telegram", "alice")
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, bookID, optIn, nil))
 	plan := chatHandleCreatePlan(t, st, person.ID)
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, bookID, optOut, nil))
@@ -338,7 +330,7 @@ func TestChatHandleMergeAndPurge(t *testing.T) {
 	require.NoError(t, err)
 	person, _, err := st.CreatePersonFromParticipantContext(ctx, survivor)
 	require.NoError(t, err)
-	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, carddavfixture.RoleDiscovery())
 	require.NoError(t, err)
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{
 		IsWriteTarget: true, IsSubscribed: true, ChatHandles: new(true),

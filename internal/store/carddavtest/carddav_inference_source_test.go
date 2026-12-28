@@ -1,30 +1,25 @@
-package store_test
+package carddavtest
 
 import (
 	"fmt"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"testing"
 	"time"
+
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
-
-func inferenceReviewPerson(t *testing.T, st *store.Store) int64 {
-	t.Helper()
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('review-person', 'Review Person') RETURNING id`).Scan(&id))
-	return id
-}
 
 func TestCardDAVReviewSourceUnpublishedTarget(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st, account, book := storetest.NewCardDAVStore(t)
-	id := inferenceReviewPerson(t, st)
+	id := carddavfixture.InferenceReviewPerson(t, st)
 	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
 	require.NoError(err)
 	assert.Equal(book, source.Book)
@@ -42,7 +37,7 @@ func TestCardDAVReviewSourceUnpublishedTarget(t *testing.T) {
 
 func TestCardDAVReviewSourceMissingAccount(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	id := inferenceReviewPerson(t, st)
+	id := carddavfixture.InferenceReviewPerson(t, st)
 	_, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
 	require.ErrorIs(t, err, store.ErrCardDAVNoWriteTarget)
 	_, err = st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id+1)
@@ -52,7 +47,7 @@ func TestCardDAVReviewSourceMissingAccount(t *testing.T) {
 func TestCardDAVReviewSourceMappedEnvelopeAndConflict(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, account, book, mapping := seededCardDAVConflictMapping(t)
+	st, account, book, mapping := carddavfixture.SeededConflictMapping(t)
 	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), *mapping.PersonID)
 	require.NoError(err)
 	require.NotNil(source.Resource)
@@ -62,7 +57,7 @@ func TestCardDAVReviewSourceMappedEnvelopeAndConflict(t *testing.T) {
 	assert.Equal(account.ConnectionGeneration, source.ConnectionGeneration)
 	assert.Equal(book.ID, source.Book.ID)
 	assert.Nil(source.Conflict)
-	conflict, err := st.RecordCardDAVConflictContext(t.Context(), conflictCapture(mapping))
+	conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavfixture.ConflictCapture(mapping))
 	require.NoError(err)
 	source, err = st.LoadCardDAVPublicationReviewSourceContext(t.Context(), *mapping.PersonID)
 	require.NoError(err)
@@ -78,7 +73,7 @@ func TestCardDAVReviewSourcePendingRetainsCapturedTarget(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st, _, book := storetest.NewCardDAVStore(t)
-	id := inferenceReviewPerson(t, st)
+	id := carddavfixture.InferenceReviewPerson(t, st)
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), id)
 	require.NoError(err)
 	pending, err := st.PrepareCardDAVPublicationContext(t.Context(), store.CardDAVPublicationPlan{
@@ -99,7 +94,7 @@ func TestCardDAVReviewSourcePendingRetainsCapturedTarget(t *testing.T) {
 func TestCardDAVReviewSourcePropagatesBrokenOptionalRecords(t *testing.T) {
 	for _, broken := range []string{"resource", "envelope", "conflict", "missing envelope"} {
 		t.Run(broken, func(t *testing.T) {
-			st, _, book, mapping := seededCardDAVConflictMapping(t)
+			st, _, book, mapping := carddavfixture.SeededConflictMapping(t)
 			var err error
 			switch broken {
 			case "resource":
@@ -127,12 +122,12 @@ func TestCardDAVInferenceApprovalClearedWhenDiscoveryDeletesBook(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st, account, book := storetest.NewCardDAVStore(t)
-			id := inferenceReviewPerson(t, st)
+			id := carddavfixture.InferenceReviewPerson(t, st)
 			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_carddav_inference_state
  (person_id,inference_revision,approved_revision,approved_connection_generation,approved_address_book_id)
  VALUES (?,7,7,?,?)`), id, account.ConnectionGeneration, book.ID)
 			require.NoError(err)
-			input := cardDAVRediscoveryForBook(account, book)
+			input := carddavfixture.RediscoveryForBook(account, book)
 			if identityChange {
 				input.Username = "replacement"
 			} else {
@@ -153,7 +148,7 @@ func TestCardDAVInferenceApprovalClearedWhenDiscoveryDeletesBook(t *testing.T) {
 			assert.Nil(bookID)
 			// Reuse the canonical book URL under discovery without inheriting approval.
 			if !identityChange {
-				input = cardDAVRediscoveryForBook(account, book)
+				input = carddavfixture.RediscoveryForBook(account, book)
 			}
 			_, books, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 			require.NoError(err)
@@ -199,7 +194,7 @@ func TestCardDAVReviewSourceRejectsPublicationMissingCapturedBook(t *testing.T) 
 func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 	ctx := t.Context()
 	st, _, _ := storetest.NewCardDAVStore(t)
-	owner := inferenceReviewPerson(t, st)
+	owner := carddavfixture.InferenceReviewPerson(t, st)
 	// A different person's automatic binding also holds a service identifier.
 	work, err := st.EnsureParticipant("work@example.test", "Ana Example", "example.test")
 	require.NoError(t, err)

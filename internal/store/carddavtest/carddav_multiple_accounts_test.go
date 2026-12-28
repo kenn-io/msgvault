@@ -1,4 +1,4 @@
-package store_test
+package carddavtest
 
 import (
 	"testing"
@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
 func TestCardDAVMultipleAccountDiscoveryAndFences(t *testing.T) {
@@ -15,8 +16,8 @@ func TestCardDAVMultipleAccountDiscoveryAndFences(t *testing.T) {
 			assertions := assert.New(t)
 			require := require.New(t)
 
-			st := cardDAVMultiBackendStore(t, backend)
-			input := cardDAVConcurrentInput("personal@example.com", "shared")
+			st := carddavfixture.MultiBackendStore(t, backend)
+			input := carddavfixture.ConcurrentInput("personal@example.com", "shared")
 			input.Books[0].CanCreate = new(true)
 			personal, personalBooks, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 			require.NoError(err)
@@ -38,9 +39,9 @@ func TestCardDAVMultipleAccountDiscoveryAndFences(t *testing.T) {
 			assertions.Len(accounts, 2)
 			plan := store.CardDAVSyncPlan{AddressBookID: workBooks[0].ID,
 				ConnectionGeneration: work.ConnectionGeneration, SyncRevision: workBooks[0].SyncRevision,
-				Upserts: []store.CardDAVRemoteResource{remoteResource(workBooks[0].CanonicalURL+"person.vcf", "work-person", "Work Example", "work-person@example.com", `"one"`)}}
+				Upserts: []store.CardDAVRemoteResource{carddavfixture.RemoteResource(workBooks[0].CanonicalURL+"person.vcf", "work-person", "Work Example", "work-person@example.com", `"one"`)}}
 			// Changing another connection's fence must not invalidate this plan.
-			defaultInput := cardDAVConcurrentInput("personal@example.com", "shared")
+			defaultInput := carddavfixture.ConcurrentInput("personal@example.com", "shared")
 			defaultInput.Books[0].CanCreate, defaultInput.CredentialsChanged = new(true), true
 			_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), defaultInput)
 			require.NoError(err)
@@ -69,12 +70,12 @@ func TestCardDAVMultipleAccountOwnershipBlockers(t *testing.T) {
 			assertions := assert.New(t)
 			require := require.New(t)
 
-			st := cardDAVMultiBackendStore(t, backend)
-			input := cardDAVConcurrentInput("personal@example.com", "shared")
+			st := carddavfixture.MultiBackendStore(t, backend)
+			input := carddavfixture.ConcurrentInput("personal@example.com", "shared")
 			input.Books[0].CanCreate = new(true)
 			account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 			require.NoError(err)
-			resource := remoteResource(books[0].CanonicalURL+"person.vcf", "personal-person", "Personal Example", "personal-person@example.com", `"one"`)
+			resource := carddavfixture.RemoteResource(books[0].CanonicalURL+"person.vcf", "personal-person", "Personal Example", "personal-person@example.com", `"one"`)
 			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: books[0].ID,
 				ConnectionGeneration: account.ConnectionGeneration, SyncRevision: books[0].SyncRevision,
 				Upserts: []store.CardDAVRemoteResource{resource}})
@@ -110,8 +111,8 @@ func TestCardDAVMultipleAccountRunsAndRetry(t *testing.T) {
 			assertions := assert.New(t)
 			require := require.New(t)
 
-			st := cardDAVMultiBackendStore(t, backend)
-			input := cardDAVConcurrentInput("personal@example.com", "shared")
+			st := carddavfixture.MultiBackendStore(t, backend)
+			input := carddavfixture.ConcurrentInput("personal@example.com", "shared")
 			_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 			require.NoError(err)
 			input.ConnectionName, input.Username = "work", "work@example.com"
@@ -146,8 +147,8 @@ func TestCardDAVMultipleAccountUnboundIntentRouting(t *testing.T) {
 			assertions := assert.New(t)
 			require := require.New(t)
 
-			st := cardDAVMultiBackendStore(t, backend)
-			input := cardDAVConcurrentInput("personal@example.com", "shared")
+			st := carddavfixture.MultiBackendStore(t, backend)
+			input := carddavfixture.ConcurrentInput("personal@example.com", "shared")
 			input.Books[0].CanCreate = new(true)
 			_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 			require.NoError(err)

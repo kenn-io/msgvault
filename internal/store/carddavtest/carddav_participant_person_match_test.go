@@ -1,17 +1,19 @@
-package store_test
+package carddavtest
 
 import (
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strings"
 	"testing"
+
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
 func phoneCard(book store.CardDAVAddressBook, uid, tel string) store.CardDAVRemoteResource {
-	card := remoteResource(book.CanonicalURL+uid+".vcf", uid, "Alex Example", "unused@example.test", "one")
+	card := carddavfixture.RemoteResource(book.CanonicalURL+uid+".vcf", uid, "Alex Example", "unused@example.test", "one")
 	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Alex Example\r\nTEL;TYPE=cell:" + tel + "\r\nEND:VCARD\r\n")
 	card.Emails, card.Phones = nil, []string{tel}
 	return card
@@ -79,7 +81,7 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 			return id
 		},
 		card: func(book store.CardDAVAddressBook) store.CardDAVRemoteResource {
-			return remoteResource(book.CanonicalURL+"imessage.vcf", "imessage-card", "Alex Example", "Alex@Example.test", "one")
+			return carddavfixture.RemoteResource(book.CanonicalURL+"imessage.vcf", "imessage-card", "Alex Example", "Alex@Example.test", "one")
 		},
 	}, {
 		name: "participant email",
@@ -90,7 +92,7 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 			return id
 		},
 		card: func(book store.CardDAVAddressBook) store.CardDAVRemoteResource {
-			return remoteResource(book.CanonicalURL+"email.vcf", "email-card", "Alex Example", "ALEX@example.test", "one")
+			return carddavfixture.RemoteResource(book.CanonicalURL+"email.vcf", "email-card", "Alex Example", "ALEX@example.test", "one")
 		},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,7 +104,7 @@ func TestCardDAVImportBindsCardToPersonHoldingAddressAsParticipant(t *testing.T)
 			require.NoError(err)
 			card := tc.card(book)
 
-			applyParticipantBindingCards(t, st, account, book, card)
+			carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 
 			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
 			require.NoError(err)
@@ -154,7 +156,7 @@ func TestCardDAVImportKeepsExistingPersonName(t *testing.T) {
 	archived := archivedPhonePerson(t, st, new("Alex Local"))
 	card := phoneCard(book, "named-card", "+12025550100")
 
-	applyParticipantBindingCards(t, st, account, book, card)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 
 	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
 	require.NoError(err)
@@ -178,7 +180,7 @@ func TestCardDAVLookupOnlyCardDoesNotNameExistingPerson(t *testing.T) {
 	archived := archivedPhonePerson(t, st, nil)
 	card := phoneCard(book, "lookup-card", "+12025550100")
 
-	applyParticipantBindingCards(t, st, account, book, card)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 
 	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
 	require.NoError(err)
@@ -197,7 +199,7 @@ func TestCardDAVAdoptedNameOwnership(t *testing.T) {
 		st, account, book := storetest.NewCardDAVStore(t)
 		archived := archivedPhonePerson(t, st, nil)
 		card := phoneCard(book, "adopted-card", "+12025550100")
-		applyParticipantBindingCards(t, st, account, book, card)
+		carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 		books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 		require.NoError(err)
 
@@ -219,7 +221,7 @@ func TestCardDAVAdoptedNameOwnership(t *testing.T) {
 		st, account, book := storetest.NewCardDAVStore(t)
 		archived := archivedPhonePerson(t, st, nil)
 		card := phoneCard(book, "renamed-card", "+12025550100")
-		applyParticipantBindingCards(t, st, account, book, card)
+		carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 		person, err := st.GetPersonContext(t.Context(), archived.ID)
 		require.NoError(err)
 
@@ -247,7 +249,7 @@ func TestCardDAVImportMatchingTwoParticipantPeopleCreatesReviewCandidates(t *tes
 	require.NoError(err)
 	card := phoneCard(book, "shared-phone", "+12025550100")
 
-	applyParticipantBindingCards(t, st, account, book, card)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 
 	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
 	require.NoError(err)
@@ -273,17 +275,17 @@ func TestCardDAVImportIgnoresParticipantPersonAlreadyHoldingAnotherCard(t *testi
 	require := require.New(t)
 	st, account, book := storetest.NewCardDAVStore(t)
 	first := phoneCard(book, "first-card", "+12025550100")
-	applyParticipantBindingCards(t, st, account, book, first)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, first)
 	_, err := st.EnsureParticipantByPhone(t.Context(), "+12025550100", "", "imessage")
 	require.NoError(err)
-	applyParticipantBindingCards(t, st, account, book)
-	firstPerson := bindingCardPerson(t, st, book, first.Href)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book)
+	firstPerson := carddavfixture.BindingCardPerson(t, st, book, first.Href)
 	require.Len(firstPerson.ParticipantIDs, 1)
 
 	second := phoneCard(book, "second-card", "+12025550100")
-	applyParticipantBindingCards(t, st, account, book, second)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, second)
 
-	secondPerson := bindingCardPerson(t, st, book, second.Href)
+	secondPerson := carddavfixture.BindingCardPerson(t, st, book, second.Href)
 	assert.NotEqual(firstPerson.ID, secondPerson.ID)
 }
 
@@ -298,11 +300,11 @@ func TestCardDAVImportBindsOnlyFirstCardInPlanToParticipantPerson(t *testing.T) 
 	first := phoneCard(book, "first-card", "+12025550100")
 	second := phoneCard(book, "second-card", "+12025550100")
 
-	applyParticipantBindingCards(t, st, account, book, first, second)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, first, second)
 
 	people := map[int64]bool{}
 	for _, card := range []store.CardDAVRemoteResource{first, second} {
-		people[bindingCardPerson(t, st, book, card.Href).ID] = true
+		people[carddavfixture.BindingCardPerson(t, st, book, card.Href).ID] = true
 	}
 	assert.Len(people, 2)
 	assert.True(people[archived.ID])
@@ -320,7 +322,7 @@ func TestCardDAVImportKeepsRejectedParticipantPersonExcluded(t *testing.T) {
 		require.NoError(err)
 	}
 	card := phoneCard(book, "shared-card", "+12025550199")
-	applyParticipantBindingCards(t, st, account, book, card)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 	candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
 	require.NoError(err)
 	require.Len(candidates, 2)
@@ -332,7 +334,7 @@ func TestCardDAVImportKeepsRejectedParticipantPersonExcluded(t *testing.T) {
 	require.NoError(st.DeletePersonContext(t.Context(), other.ID, other.Revision))
 
 	card.RemoteETag = "two"
-	applyParticipantBindingCards(t, st, account, book, card)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 
 	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
 	require.NoError(err)
@@ -364,7 +366,7 @@ func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
 			card := phoneCard(book, "accepted-card", "+12025550199")
 			card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:" + tc.version + "\r\nUID:accepted-card\r\n" +
 				tc.fullNames + "\r\nTEL:+12025550199\r\nEND:VCARD\r\n")
-			applyParticipantBindingCards(t, st, account, book, card)
+			carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 			candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
 			require.NoError(err)
 			require.Len(candidates, 2)
@@ -416,7 +418,7 @@ func TestCardDAVAcceptRejectsCandidateWithStaleParticipantEvidence(t *testing.T)
 				people[alias] = person.ID
 			}
 			card := phoneCard(book, "stale-card", "+12025550199")
-			applyParticipantBindingCards(t, st, account, book, card)
+			carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 			candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
 			require.NoError(err)
 			require.Len(candidates, 2)
@@ -434,8 +436,8 @@ func TestCardDAVAcceptRejectsCandidateWithStaleParticipantEvidence(t *testing.T)
 					WHERE identifier_type = 'whatsapp' AND identifier_value = ?`), "+12025550199")
 				require.NoError(err)
 			} else {
-				applyParticipantBindingCards(t, st, account, book, phoneCard(book, "other-card", "+12025550100"))
-				other := bindingCardPerson(t, st, book, book.CanonicalURL+"other-card.vcf")
+				carddavfixture.ApplyParticipantBindingCards(t, st, account, book, phoneCard(book, "other-card", "+12025550100"))
+				other := carddavfixture.BindingCardPerson(t, st, book, book.CanonicalURL+"other-card.vcf")
 				require.Equal(people["whatsapp"], other.ID)
 			}
 
@@ -472,7 +474,7 @@ func TestCardDAVImportContactPointAndParticipantPeopleAreAmbiguous(t *testing.T)
 	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:mixed-card\r\nFN:Alex Example\r\nEMAIL:alex@example.test\r\nTEL:+12025550100\r\nEND:VCARD\r\n")
 	card.Emails = []string{"alex@example.test"}
 
-	applyParticipantBindingCards(t, st, account, book, card)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 
 	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
 	require.NoError(err)
@@ -495,11 +497,11 @@ func TestCardDAVAdoptionDecodesLegacyContactValues(t *testing.T) {
 	require.NoError(err)
 	archived, _, err := st.CreatePersonFromParticipant(participant)
 	require.NoError(err)
-	card := remoteResource(book.CanonicalURL+"legacy.vcf", "legacy-card", "Alex Example", "alex@example.test", "one")
+	card := carddavfixture.RemoteResource(book.CanonicalURL+"legacy.vcf", "legacy-card", "Alex Example", "alex@example.test", "one")
 	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:legacy-card\r\nFN:Alex Example\r\n" +
 		"EMAIL;ENCODING=QUOTED-PRINTABLE:alex=40example.test\r\nEND:VCARD\r\n")
 
-	applyParticipantBindingCards(t, st, account, book, card)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 
 	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
 	require.NoError(err)
