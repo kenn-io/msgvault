@@ -77,11 +77,11 @@ func addCodexEnvironment(server *agentmcp.Server) error {
 	}) {
 		server.EnvVars = remote
 	}
-	cfg, err := config.LoadClientWithOverrides("", "", config.RuntimeOverrides{})
-	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+	keyNames := []string{os.Getenv("MSGVAULT_REMOTE_API_KEY_ENV")}
+	if cfg, err := config.LoadClientWithOverrides("", "", config.RuntimeOverrides{}); err == nil {
+		keyNames = append(keyNames, cfg.Remote.APIKeyEnv)
 	}
-	for _, name := range []string{os.Getenv("MSGVAULT_REMOTE_API_KEY_ENV"), cfg.Remote.APIKeyEnv} {
+	for _, name := range keyNames {
 		if name != "" && !slices.Contains(server.EnvVars, name) {
 			server.EnvVars = append(server.EnvVars, name)
 		}

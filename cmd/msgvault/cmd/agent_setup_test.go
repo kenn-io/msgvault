@@ -41,13 +41,16 @@ func TestAgentSetupOnlyCodexRecordsEnvironment(t *testing.T) {
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		name, value string
-		want        map[string]string
-		keySource   string
+		name, value               string
+		want                      map[string]string
+		keySource                 string
+		brokenConfig, invalidBool bool
 	}{
 		{name: "default"},
 		{name: "relative", value: "mail", want: map[string]string{"MSGVAULT_HOME": filepath.Join(cwd, "mail")}, keySource: "env"},
 		{name: "tilde", value: "~/my mail", want: map[string]string{"MSGVAULT_HOME": filepath.Join(home, "my mail")}, keySource: "env"},
+		{name: "broken config", keySource: "env", brokenConfig: true},
+		{name: "invalid boolean", keySource: "env", invalidBool: true},
 		{name: "remote key from config", keySource: "config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,6 +59,15 @@ func TestAgentSetupOnlyCodexRecordsEnvironment(t *testing.T) {
 			codex := t.TempDir()
 			t.Setenv("CODEX_HOME", codex)
 			t.Setenv("MSGVAULT_HOME", tc.value)
+			if tc.brokenConfig {
+				dir := t.TempDir()
+				t.Setenv("MSGVAULT_HOME", dir)
+				tc.want = map[string]string{"MSGVAULT_HOME": dir}
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[remote"), 0o600))
+			}
+			if tc.invalidBool {
+				t.Setenv("MSGVAULT_REMOTE_ALLOW_INSECURE", "invalid")
+			}
 			var wantVars []string
 			if tc.keySource != "" {
 				t.Setenv("MSGVAULT_REMOTE_URL", "https://archive.example.com")
