@@ -2257,7 +2257,9 @@ func TestVoyageDisclosureListsAttachmentsOnlyWhenVoyageIndexesThem(t *testing.T)
 		t.Run(provider, func(t *testing.T) {
 			plan := &setupProvidersPlan{Lanes: []setupLanePlan{{Lane: laneVisualSearch, Action: planActionKeep, Provider: provider}}}
 
-			assert.Equal(t, sends, strings.Contains(gateDisclosure(gateVoyage, plan), "attachment bytes"))
+			disclosure := gateDisclosure(gateVoyage, plan)
+			assert.Equal(t, sends, strings.Contains(disclosure, "image and video attachments"))
+			assert.Equal(t, sends, strings.Contains(disclosure, "photos in email bodies"))
 		})
 	}
 }
