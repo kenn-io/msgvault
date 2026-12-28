@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/idletrack"
 	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -71,12 +74,10 @@ func TestEmailTextRepairSchedulerYieldsToSync(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
 		f := storetest.New(t)
-		// Keep the repair waiting on the database while it holds the operation gate.
-		f.Store.DB().SetMaxOpenConns(1)
-		conn, err := f.Store.DB().Conn(t.Context())
-		require.NoError(err)
-		defer func() { require.NoError(conn.Close()) }()
-
+		id := f.CreateMessage("archived")
+		require.NoError(f.Store.UpsertMessageRaw(id, []byte("Subject: archived\r\n\r\nrepaired")))
+		cfg := testConfigValue()
+		cfg.Analytics.AutoBuildCache = false
 		gate := api.NewSerialOperationGate()
 		started := false
 		sched, media := newServeSchedulers(func(context.Context, string) error {
@@ -85,17 +86,33 @@ func TestEmailTextRepairSchedulerYieldsToSync(t *testing.T) {
 		}, testDiscardLogger(), nil, gate, nil)
 		t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
 		require.NoError(sched.AddAccount(f.Source.Identifier, "0 0 1 1 *"))
-		require.NoError(registerEmailTextRepairJob(sched, f.Store, testInvocationWithConfig(testConfigValue())))
+		require.NoError(registerEmailTextRepairJob(sched, f.Store, testInvocationWithConfig(cfg)))
+		// Model a backlog that uses the entire first turn and its follow-up.
+		sched.WithRunWrapper(func(run func(context.Context) error) func(context.Context) error {
+			return func(ctx context.Context) error {
+				err := run(ctx)
+				if err == nil && (jobctx.HasProgress(ctx) || jobctx.Continuation(ctx)) {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return err
+			}
+		})
+		srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Scheduler: sched, Logger: testDiscardLogger(), OperationGate: gate})
+		t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 		startSyncScheduler(sched, testDiscardLogger())
 		synctest.Wait()
 		label, _, held := gate.Holder()
 		require.True(held)
 		require.Equal(emailTextRepairJobName, label)
-		require.NoError(sched.TriggerSync(f.Source.Identifier, true))
+		resp := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sync/"+f.Source.Identifier+"?source_type=gmail", nil)
+		go srv.Router().ServeHTTP(resp, req)
 		synctest.Wait()
-		require.False(started)
-		time.Sleep(6 * time.Second)
+		require.True(gate.HasRequestWaiters())
+		time.Sleep(3 * time.Second)
 		synctest.Wait()
-		assert.True(t, started, "sync should start within a few seconds of the request")
+		assert.True(t, started, "Sync now should start within a few seconds even with a repair follow-up")
+		assert.Equal(t, http.StatusAccepted, resp.Code)
 	})
 }
