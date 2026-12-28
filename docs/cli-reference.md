@@ -6664,7 +6664,8 @@ Run `msgvault agent setup` to install skills and connect the MCP server for Clau
 for structured output, or `--print` to print manual MCP commands.
 
 Setup registers `msgvault mcp`. Only the Codex entry records the absolute path
-of `MSGVAULT_HOME` when you set it and lists remote variables to forward.
+of `MSGVAULT_HOME` when you set it and lists remote variables to forward, as
+described below.
 
 After you move the folder, set `MSGVAULT_HOME` to its new path and run
 `msgvault agent setup` again. With the new path set, `msgvault agent setup --check`
@@ -6677,12 +6678,17 @@ the default folder, run setup once with the variable set to it:
 MSGVAULT_HOME=~/.msgvault msgvault agent setup
 ```
 
-Codex passes these variables to msgvault when they're set in the environment
-where you start Codex: `MSGVAULT_REMOTE_URL`, `MSGVAULT_REMOTE_ALLOW_INSECURE`,
-`MSGVAULT_REMOTE_API_KEY`, `MSGVAULT_REMOTE_API_KEY_FILE`, and
-`MSGVAULT_REMOTE_API_KEY_ENV`. Setup saves their names, never their values.
-If you use `MSGVAULT_REMOTE_API_KEY_ENV`, set it when you run setup so Codex
-also forwards the variable it names. Run setup again if that name changes.
+If any of `MSGVAULT_REMOTE_URL`, `MSGVAULT_REMOTE_ALLOW_INSECURE`,
+`MSGVAULT_REMOTE_API_KEY`, `MSGVAULT_REMOTE_API_KEY_FILE`, or
+`MSGVAULT_REMOTE_API_KEY_ENV` is set when you run setup, even to an empty
+string, setup saves all five names in the Codex entry. If none is set, it saves
+none of them. Setup also saves the name of the variable that holds your key:
+the one `MSGVAULT_REMOTE_API_KEY_ENV` names, and the one `api_key_env` names in
+the `[remote]` section of config.toml, whether or not any `MSGVAULT_REMOTE_*`
+variable is set. Setup saves names, never values. Codex passes each saved
+variable to msgvault when it's set in the environment where you start Codex.
+Run setup again if you start using these variables or a key variable's name
+changes. Setup fails if it can't load config.toml.
 
 When you open Codex from a desktop icon, it doesn't inherit your shell
 variables. Configure the server and key in the
@@ -6690,8 +6696,8 @@ variables. Configure the server and key in the
 Use `api_key` or `api_key_file` there. With `api_key_env`, Codex still needs
 the shell variable that holds the key.
 
-If any listed variable is set, even to an empty string, `--print` explains
-why it can't print a Codex command: `codex mcp add` can't forward variables
+If any variable that setup would forward is set, even to an empty string,
+`--print` explains why it can't print a Codex command: `codex mcp add` can't forward variables
 by name. Run `msgvault agent setup --agent codex` to install the entry.
 `--check` reports missing names in an existing entry as outdated. When the
 entry matches, it asks Codex to start the server and list its tools.

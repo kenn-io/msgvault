@@ -20,22 +20,8 @@ var agentCmd = &cobra.Command{Use: "agent", Short: "Set up agents"}
 func agentSetupItems(agent string) ([]agentsetup.Item, error) {
 	server := agentmcp.Server{Command: "msgvault", Args: []string{"mcp"}}
 	if agent == "codex" {
-		server.EnvVars = []string{
-			"MSGVAULT_REMOTE_URL",
-			"MSGVAULT_REMOTE_ALLOW_INSECURE",
-			"MSGVAULT_REMOTE_API_KEY",
-			"MSGVAULT_REMOTE_API_KEY_FILE",
-			"MSGVAULT_REMOTE_API_KEY_ENV",
-		}
-		if name := os.Getenv("MSGVAULT_REMOTE_API_KEY_ENV"); name != "" && !slices.Contains(server.EnvVars, name) {
-			server.EnvVars = append(server.EnvVars, name)
-		}
-		if os.Getenv("MSGVAULT_HOME") != "" {
-			dir, err := filepath.Abs(config.DefaultHome())
-			if err != nil {
-				return nil, fmt.Errorf("resolve MSGVAULT_HOME: %w", err)
-			}
-			server.Env = map[string]string{"MSGVAULT_HOME": dir}
+		if err := addCodexEnvironment(&server); err != nil {
+			return nil, err
 		}
 	}
 	mcp := agentsetup.MCP(agent, "msgvault", server)
@@ -73,6 +59,41 @@ func agentSetupItems(agent string) ([]agentsetup.Item, error) {
 		return status, nil
 	}}
 	return []agentsetup.Item{item, mcp}, nil
+}
+
+// addCodexEnvironment records what Codex needs to open the same archive as this
+// shell, because Codex doesn't pass its environment on to MCP servers.
+func addCodexEnvironment(server *agentmcp.Server) error {
+	remote := []string{
+		"MSGVAULT_REMOTE_URL",
+		"MSGVAULT_REMOTE_ALLOW_INSECURE",
+		"MSGVAULT_REMOTE_API_KEY",
+		"MSGVAULT_REMOTE_API_KEY_FILE",
+		"MSGVAULT_REMOTE_API_KEY_ENV",
+	}
+	if slices.ContainsFunc(remote, func(name string) bool {
+		_, ok := os.LookupEnv(name)
+		return ok
+	}) {
+		server.EnvVars = remote
+	}
+	cfg, err := config.LoadClientWithOverrides("", "", config.RuntimeOverrides{})
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	for _, name := range []string{os.Getenv("MSGVAULT_REMOTE_API_KEY_ENV"), cfg.Remote.APIKeyEnv} {
+		if name != "" && !slices.Contains(server.EnvVars, name) {
+			server.EnvVars = append(server.EnvVars, name)
+		}
+	}
+	if os.Getenv("MSGVAULT_HOME") != "" {
+		dir, err := filepath.Abs(config.DefaultHome())
+		if err != nil {
+			return fmt.Errorf("resolve MSGVAULT_HOME: %w", err)
+		}
+		server.Env = map[string]string{"MSGVAULT_HOME": dir}
+	}
+	return nil
 }
 
 func checkAgentSetup(ctx context.Context) (agentsetup.Report, error) {
