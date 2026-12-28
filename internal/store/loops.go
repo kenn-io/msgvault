@@ -213,14 +213,20 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		args = append(args, q.ConversationID)
 	}
 	if q.PersonID > 0 {
-		// Unary + makes SQLite search this conversation before checking the sender.
-		query += ` AND EXISTS (SELECT 1 FROM person_participants pp WHERE pp.person_id = ? AND (
-			EXISTS (SELECT 1 FROM messages pm WHERE pm.conversation_id = c.id AND +pm.sender_id = pp.participant_id)
-			OR EXISTS (SELECT 1 FROM message_recipients pr JOIN messages pm ON pm.id = pr.message_id
-				WHERE pm.conversation_id = c.id AND pr.participant_id = pp.participant_id)
-			OR EXISTS (SELECT 1 FROM conversation_participants cp
-				WHERE cp.conversation_id = c.id AND cp.participant_id = pp.participant_id)))`
-		args = append(args, q.PersonID)
+		// Start from the person's own messages and memberships, so the cost
+		// follows that person and not every conversation in the archive. CROSS
+		// JOIN keeps SQLite in that order without ANALYZE statistics.
+		// PostgreSQL treats CROSS JOIN plus WHERE as an ordinary inner join.
+		query += ` AND m.conversation_id IN (
+			SELECT pm.conversation_id FROM person_participants pp CROSS JOIN messages pm
+				WHERE pp.person_id = ? AND pm.sender_id = pp.participant_id
+			UNION
+			SELECT pm.conversation_id FROM person_participants pp CROSS JOIN message_recipients pr CROSS JOIN messages pm
+				WHERE pp.person_id = ? AND pr.participant_id = pp.participant_id AND pm.id = pr.message_id
+			UNION
+			SELECT cp.conversation_id FROM person_participants pp CROSS JOIN conversation_participants cp
+				WHERE pp.person_id = ? AND cp.participant_id = pp.participant_id)`
+		args = append(args, q.PersonID, q.PersonID, q.PersonID)
 	}
 	query += ` GROUP BY m.conversation_id, c.source_id, src.source_type, c.conversation_type`
 	query += ` HAVING c.conversation_type = 'direct_chat' OR COUNT(e.facts) < COUNT(*)`
