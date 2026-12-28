@@ -10,19 +10,19 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func FilenameReady(t testing.TB, s *store.Store) store.FilenameDiscoveryStatus {
-	t.Helper()
+func FilenameReady(tb testing.TB, s *store.Store) store.FilenameDiscoveryStatus {
+	tb.Helper()
 	// This is a fixture drain of bounded calls, never a production drain loop.
 	for range 100 {
-		batch, err := s.FilenameDiscoveryBatchContext(t.Context())
-		require.NoError(t, err)
-		assert.LessOrEqual(t, batch.Processed, 500)
+		batch, err := s.FilenameDiscoveryBatchContext(tb.Context())
+		require.NoError(tb, err)
+		assert.LessOrEqual(tb, batch.Processed, 500)
 		if batch.Status.Phase == "ready" {
 			return batch.Status
 		}
-		require.True(t, batch.More)
+		require.True(tb, batch.More)
 	}
-	require.FailNow(t, "fixture never became ready within 100 bounded calls")
+	require.FailNow(tb, "fixture never became ready within 100 bounded calls")
 	return store.FilenameDiscoveryStatus{}
 }
 
