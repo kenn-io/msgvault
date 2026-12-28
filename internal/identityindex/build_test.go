@@ -1290,6 +1290,5 @@ func TestConversationParticipantsFingerprintParallelSort(t *testing.T) {
 	defer rows.Close()
 	want, err := FingerprintConversationParticipants(rows)
 	require.NoError(t, err)
-	require.NoError(t, rows.Err())
 	assert.Equal(t, want, got)
 }

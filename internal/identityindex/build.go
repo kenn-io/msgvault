@@ -652,21 +652,15 @@ func FingerprintDuckDB(
 	query string,
 	args ...any,
 ) (result string, err error) {
-	var preserve bool
-	if err := db.QueryRowContext(ctx, "SELECT current_setting('preserve_insertion_order')").Scan(&preserve); err != nil {
-		return "", fmt.Errorf("read DuckDB ordering: %w", err)
+	if _, err := db.ExecContext(ctx, "SET preserve_insertion_order = true"); err != nil {
+		return "", fmt.Errorf("preserve fingerprint order: %w", err)
 	}
-	if !preserve {
-		if _, err := db.ExecContext(ctx, "SET preserve_insertion_order = true"); err != nil {
-			return "", fmt.Errorf("preserve fingerprint order: %w", err)
+	defer func() {
+		// Restore the build policy even if the query was canceled.
+		if _, restoreErr := db.ExecContext(context.WithoutCancel(ctx), "SET preserve_insertion_order = false"); restoreErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore DuckDB ordering: %w", restoreErr))
 		}
-		defer func() {
-			// Restore the build policy even if the query was canceled.
-			if _, restoreErr := db.ExecContext(context.WithoutCancel(ctx), "SET preserve_insertion_order = false"); restoreErr != nil {
-				err = errors.Join(err, fmt.Errorf("restore DuckDB ordering: %w", restoreErr))
-			}
-		}()
-	}
+	}()
 
 	//nolint:rowserrcheck // The fingerprint function consumes the rows and checks rows.Err.
 	rows, err := db.QueryContext(ctx, query, args...)
