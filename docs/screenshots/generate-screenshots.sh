@@ -33,12 +33,14 @@ wait_stable() {
     done
 }
 
-# Helper: capture current tmux pane to SVG via freeze
+# Helper: capture current tmux pane to SVG via freeze, optionally editing the
+# text with a sed expression first
 capture() {
     local name="$1"
+    local edit="${2:-}"
     local output_path="$OUTPUT_DIR/${name}.svg"
     wait_stable
-    tmux capture-pane -pet "$SESSION" | freeze -o "$output_path" --language ansi -c "$FREEZE_CFG"
+    tmux capture-pane -pet "$SESSION" | sed -E "$edit" | freeze -o "$output_path" --language ansi -c "$FREEZE_CFG"
     sed -i "s/font-family=\"Liberation Mono\"/font-family=\"$SVG_FONT_FAMILY\"/g" "$output_path"
     echo "  captured $name.svg"
 }
@@ -328,7 +330,9 @@ sleep 0.5
 send "msgvault stats" Enter
 wait_until "Size:"
 wait_until '^\$[[:space:]]*$'
-capture "stats"
+# The daemon's background work keeps changing the demo database's size, so show
+# a fixed one.
+capture "stats" 's/^(  Size: +)[0-9.]+ [KMG]B/\132.00 MB/'
 
 # 9. list-senders
 send "clear" Enter
