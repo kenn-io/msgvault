@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -18,20 +18,20 @@ type deliveryPolicyStore interface {
 	ClearDeliveryPolicyContext(ctx context.Context, write store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error)
 }
 
-func registerDeliveryPolicyRoutes(api huma.API) {
-	read := rawAPIV1Operation("getDeliveryPolicy", http.MethodPost, "/people/delivery-policy/read", "Inspect a delivery policy")
+func (resolve Routes) RegisterDeliveryPolicyRoutes(api huma.API) {
+	read := apiwire.NewOperation("getDeliveryPolicy", http.MethodPost, "/people/delivery-policy/read", "Inspect a delivery policy")
 	read.Description = "Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude account rules. Pass that revision as expected_revision on a write."
 	read.RequestBody = apiwire.JSONRequestBodyFor[store.DeliveryPolicyQuery](api)
 	read.Responses = apiwire.JSONResponsesFor[store.DeliveryPolicyState](api)
 	apiwire.AddErrorResponses(api, read.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, read, withServer((*Server).handleDeliveryPolicyRead))
+	apiwire.RegisterRawRoute(api, read, resolve.bind((*Handler).handleDeliveryPolicyRead))
 
-	write := rawAPIV1Operation("writeDeliveryPolicy", http.MethodPost, "/people/delivery-policy/write", "Set or clear a delivery policy")
+	write := apiwire.NewOperation("writeDeliveryPolicy", http.MethodPost, "/people/delivery-policy/write", "Set or clear a delivery policy")
 	write.Description = "Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes."
 	write.RequestBody = apiwire.JSONRequestBodyFor[store.DeliveryPolicyWrite](api)
 	write.Responses = apiwire.JSONResponsesFor[store.DeliveryPolicyReceipt](api)
 	apiwire.AddErrorResponses(api, write.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, write, withServer((*Server).handleDeliveryPolicyWrite))
+	apiwire.RegisterRawRoute(api, write, resolve.bind((*Handler).handleDeliveryPolicyWrite))
 }
 
 func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target any) bool {
@@ -46,8 +46,8 @@ func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target 
 	return true
 }
 
-func (s *Server) handleDeliveryPolicyRead(w http.ResponseWriter, r *http.Request) {
-	policies, ok := s.store.(deliveryPolicyStore)
+func (s *Handler) handleDeliveryPolicyRead(w http.ResponseWriter, r *http.Request) {
+	policies, ok := s.Store.(deliveryPolicyStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "delivery_policy_unavailable", "Delivery policy storage unavailable")
 		return
@@ -64,8 +64,8 @@ func (s *Server) handleDeliveryPolicyRead(w http.ResponseWriter, r *http.Request
 	apiwire.WriteJSON(w, http.StatusOK, state)
 }
 
-func (s *Server) handleDeliveryPolicyWrite(w http.ResponseWriter, r *http.Request) {
-	policies, ok := s.store.(deliveryPolicyStore)
+func (s *Handler) handleDeliveryPolicyWrite(w http.ResponseWriter, r *http.Request) {
+	policies, ok := s.Store.(deliveryPolicyStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "delivery_policy_unavailable", "Delivery policy storage unavailable")
 		return
@@ -90,7 +90,7 @@ func (s *Server) handleDeliveryPolicyWrite(w http.ResponseWriter, r *http.Reques
 	apiwire.WriteJSON(w, http.StatusOK, receipt)
 }
 
-func (s *Server) writeDeliveryPolicyError(w http.ResponseWriter, err error) {
+func (s *Handler) writeDeliveryPolicyError(w http.ResponseWriter, err error) {
 	status := http.StatusServiceUnavailable
 	switch {
 	case errors.Is(err, store.ErrDeliveryPolicyInvalid):

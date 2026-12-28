@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
@@ -15,6 +16,7 @@ import (
 // servers continue to return the route's feature-unavailable response.
 type Handler struct {
 	Store                any
+	ClockNow             func() time.Time
 	Config               *config.Config
 	Logger               *slog.Logger
 	RefreshIdentityCache func(context.Context) string

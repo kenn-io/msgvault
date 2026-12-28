@@ -3228,10 +3228,12 @@ func viewTypeString(v query.ViewType) string {
 	}
 }
 
+const messageSortDate = "date"
+
 // Accepted values for enum query parameters, surfaced in 400 messages.
 var (
 	aggregateSortFields = []string{"count", "size", "attachment_size", nameKey}
-	messageSortFields   = []string{activityDateField, "size", "subject"}
+	messageSortFields   = []string{messageSortDate, "size", "subject"}
 	textSortFields      = []string{"last_message", "count", "name"}
 	sortDirections      = []string{"asc", apiSortDirectionDesc}
 	timeGranularities   = []string{"year", "month", "day"}
@@ -3519,7 +3521,7 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	// Sorting
 	if v := r.URL.Query().Get("sort"); v != "" {
 		switch strings.ToLower(v) {
-		case activityDateField:
+		case messageSortDate:
 			filter.Sorting.Field = query.MessageSortByDate
 		case "size":
 			filter.Sorting.Field = query.MessageSortBySize
