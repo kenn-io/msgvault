@@ -1287,8 +1287,9 @@ func TestConversationParticipantsFingerprintParallelSort(t *testing.T) {
 	require.NoError(t, err)
 	rows, err := db.QueryContext(ctx, "SELECT i // 100, i % 100 FROM range(250000) r(i) ORDER BY i")
 	require.NoError(t, err)
-	defer rows.Close()
+	defer func() { require.NoError(t, rows.Close()) }()
 	want, err := FingerprintConversationParticipants(rows)
 	require.NoError(t, err)
+	require.NoError(t, rows.Err())
 	assert.Equal(t, want, got)
 }
