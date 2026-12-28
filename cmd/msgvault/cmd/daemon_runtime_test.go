@@ -89,7 +89,7 @@ func TestWriteDaemonRuntimePublishesKitRecord(t *testing.T) {
 	assert.Equal(strconv.Itoa(8123), rec.Metadata[runtimePort], "port metadata")
 	assert.Equal(strconv.Itoa(daemonAPIVersion), rec.Metadata[runtimeAPIVersion], "api version metadata")
 	assert.Equal(api.APISchemaVersion, rec.Metadata[runtimeAPISchemaVersion], "api schema metadata")
-	assert.ErrorContains(compareAPISchemas(rec.Metadata[runtimeAPISchemaVersion], "6.0.0"), "incompatible", "older CLIs only request consent for attachment uploads")
+	require.ErrorContains(compareAPISchemas(rec.Metadata[runtimeAPISchemaVersion], "6.0.0"), "incompatible", "older CLIs only request consent for attachment uploads")
 	assert.Equal(daemonAPIKeyFingerprint("test-api-key"), rec.Metadata[runtimeAuthFingerprint], "api key fingerprint metadata")
 	assert.Equal(shutdownToken, rec.Metadata[runtimeShutdownToken], "shutdown token metadata")
 	assert.Equal(daemonStartupPhaseInitial, rec.Metadata[runtimeStartupPhase], "startup phase metadata")
