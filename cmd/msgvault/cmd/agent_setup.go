@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/agentmcp"
@@ -18,12 +19,24 @@ var agentCmd = &cobra.Command{Use: "agent", Short: "Set up agents"}
 
 func agentSetupItems(agent string) ([]agentsetup.Item, error) {
 	server := agentmcp.Server{Command: "msgvault", Args: []string{"mcp"}}
-	if agent == "codex" && os.Getenv("MSGVAULT_HOME") != "" {
-		dir, err := filepath.Abs(config.DefaultHome())
-		if err != nil {
-			return nil, fmt.Errorf("resolve MSGVAULT_HOME: %w", err)
+	if agent == "codex" {
+		server.EnvVars = []string{
+			"MSGVAULT_REMOTE_URL",
+			"MSGVAULT_REMOTE_ALLOW_INSECURE",
+			"MSGVAULT_REMOTE_API_KEY",
+			"MSGVAULT_REMOTE_API_KEY_FILE",
+			"MSGVAULT_REMOTE_API_KEY_ENV",
 		}
-		server.Env = map[string]string{"MSGVAULT_HOME": dir}
+		if name := os.Getenv("MSGVAULT_REMOTE_API_KEY_ENV"); name != "" && !slices.Contains(server.EnvVars, name) {
+			server.EnvVars = append(server.EnvVars, name)
+		}
+		if os.Getenv("MSGVAULT_HOME") != "" {
+			dir, err := filepath.Abs(config.DefaultHome())
+			if err != nil {
+				return nil, fmt.Errorf("resolve MSGVAULT_HOME: %w", err)
+			}
+			server.Env = map[string]string{"MSGVAULT_HOME": dir}
+		}
 	}
 	mcp := agentsetup.MCP(agent, "msgvault", server)
 	home, err := os.UserHomeDir()

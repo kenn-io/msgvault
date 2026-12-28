@@ -6663,10 +6663,8 @@ Run `msgvault agent setup` to install skills and connect the MCP server for Clau
 `--agent claude,codex` to choose agents, `--check` to check readiness, `--json`
 for structured output, or `--print` to print manual MCP commands.
 
-Setup registers `msgvault mcp`, and the agent starts it with its own
-environment. Claude Code passes `MSGVAULT_HOME` on, so setup records nothing for
-it. Codex doesn't, so if `MSGVAULT_HOME` is set when you run setup, setup records
-that folder in the Codex entry.
+Setup registers `msgvault mcp`. Only the Codex entry records the absolute path
+of `MSGVAULT_HOME` when you set it and lists remote variables to forward.
 
 After you move the folder, set `MSGVAULT_HOME` to its new path and run
 `msgvault agent setup` again. With the new path set, `msgvault agent setup --check`
@@ -6678,6 +6676,23 @@ the default folder, run setup once with the variable set to it:
 ```bash
 MSGVAULT_HOME=~/.msgvault msgvault agent setup
 ```
+
+Codex passes these variables to msgvault when they're set in the environment
+where you start Codex: `MSGVAULT_REMOTE_URL`, `MSGVAULT_REMOTE_ALLOW_INSECURE`,
+`MSGVAULT_REMOTE_API_KEY`, `MSGVAULT_REMOTE_API_KEY_FILE`, and
+`MSGVAULT_REMOTE_API_KEY_ENV`. Setup saves their names, never their values.
+If you use `MSGVAULT_REMOTE_API_KEY_ENV`, set it when you run setup so Codex
+also forwards the variable it names. Run setup again if that name changes.
+
+When you open Codex from a desktop icon, it doesn't inherit your shell
+variables. Configure the server and key in the
+[`[remote]` section of config.toml](configuration.md#remote) instead.
+
+If any listed variable is set, even to an empty string, `--print` explains
+why it can't print a Codex command: `codex mcp add` can't forward variables
+by name. Run `msgvault agent setup --agent codex` to install the entry.
+`--check` reports missing names in an existing entry as outdated. When the
+entry matches, it asks Codex to start the server and list its tools.
 
 ## skills
 

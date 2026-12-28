@@ -1,6 +1,6 @@
 ### Bug fixes
 
-- Codex now opens the right archive when you keep it in a custom folder.
-  `msgvault agent setup` records the `MSGVAULT_HOME` folder for Codex; before,
-  Codex could open the default folder instead. If you use `MSGVAULT_HOME`, run
-  setup again with it set, and again whenever you move the folder.
+- Codex could open the default archive instead of your custom folder or remote
+  server. Run `msgvault agent setup` again with your shell variables set.
+  Setup saves the absolute `MSGVAULT_HOME` path and the names of remote
+  variables to forward, without saving the key.
