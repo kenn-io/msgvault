@@ -1186,6 +1186,26 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 	}
 }
 
+func TestLocalEmbeddingsStartRespectsDisableDuringModelInspection(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.start(t)
+	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	f.controller.choice = func() (bool, error) { return true, nil }
+	path := f.cfg.ConfigFilePath()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	inspected := false
+	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		inspected = true
+		return embedlocal.Status{}, os.WriteFile(path, append(content, "\n[vector]\nenabled = false\n"...), 0o600)
+	}
+
+	assert.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	require.True(t, inspected)
+	assert.True(t, f.handle.vf == nil || !f.handle.vf.Cfg.Enabled, "startup published search after it was disabled")
+	assert.Zero(t, f.inputs.Load())
+}
+
 func TestLocalEmbeddingsStartRespectsExplicitVectorEnabled(t *testing.T) {
 	patchConfig := func(t *testing.T, f *localActivationFixture, snippet string, prepend bool) {
 		t.Helper()

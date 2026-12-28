@@ -340,14 +340,14 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		loaded = &liveConfig
 	} else {
 		loaded, err = c.state.cfg.ReloadConfigFile(snapshot)
-		if err == nil && retry && !loaded.Vector.Enabled {
-			retry = false
-		}
-		if err == nil && !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
-			err = loaded.Vector.Embeddings.Validate() // Keep a saved custom model instead of replacing it with Nomic.
-		}
-		if err != nil {
+		if err != nil || startup && loaded.Vector.ExplicitlyDisabled() {
 			return err
+		}
+		retry = retry && loaded.Vector.Enabled
+		if !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
+			if err := loaded.Vector.Embeddings.Validate(); err != nil { // Keep a saved custom model instead of replacing it with Nomic.
+				return err
+			}
 		}
 	}
 	if !startup && !retry && named == nil && !store.IsPostgresURL(c.dbPath) && !loaded.Vector.TextProviderConfigured() {
