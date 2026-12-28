@@ -81,7 +81,7 @@ func (e *Engine) keepCachedCounterparts(ctx context.Context, rows []query.EntryR
 	if err != nil {
 		return err
 	}
-	defer people.Close()
+	defer func() { _ = people.Close() }()
 	known := make(map[int64]bool, len(ids))
 	for people.Next() {
 		var id int64
@@ -127,7 +127,7 @@ func (e *LiveExploreEngine) newMailIDs(ctx context.Context, after int64, limit i
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var id int64
