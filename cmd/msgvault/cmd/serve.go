@@ -74,6 +74,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
@@ -519,14 +520,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Create and configure scheduler
 	state.syncFailures = &telemetry.SyncFailures{Capture: telemetryReporter.Capture}
-	state.syncAttempts = newSyncAttempts(ctx, s, cfg, logger)
+	state.syncAttempts = syncattempt.New(ctx, s, cfg, logger)
 	// The monitor loads its baseline in the background, so a long sync
 	// history never holds up the listener. Stop it before the store closes.
 	syncAlertsCtx, stopSyncAlerts := context.WithCancel(ctx)
 	syncAlertsDone := make(chan struct{})
 	go func() {
 		defer close(syncAlertsDone)
-		state.syncAttempts.monitor.Run(syncAlertsCtx, syncAlertInterval)
+		state.syncAttempts.Monitor.Run(syncAlertsCtx, syncattempt.RefreshInterval)
 	}()
 	defer func() {
 		stopSyncAlerts()
@@ -546,7 +547,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	var mediaSched *scheduler.Scheduler
 	sched, mediaSched = newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
-	sched.WithRunWrapper(state.syncAttempts.wrap)
+	sched.WithRunWrapper(state.syncAttempts.Wrap)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
 		return scheduledSyncPreemptible(ctx, s, identifier, logger)
 	})
@@ -1355,8 +1356,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 		TelemetryCapture:              telemetry.CaptureHandler(telemetryReporter, cfg.Data.DataDir),
 		MessageRecordings:             messageRecordings,
 		DocbankAttachments:            docbankAttachments,
-		SyncAlerts:                    state.syncAttempts.monitor.Snapshot,
-		OnSourceLifecycleChanged:      state.syncAttempts.monitor.Poke,
+		SyncAlerts:                    state.syncAttempts.Monitor.Snapshot,
+		OnSourceLifecycleChanged:      state.syncAttempts.Monitor.Poke,
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
 		client, serviceAccount, err := newDaemonGmailClient(

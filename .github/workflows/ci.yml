@@ -1577,6 +1577,10 @@ jobs:
           SHARD_TIMEOUT: ${{ startsWith(matrix.name, 'store') && '30m' || matrix.name == 'cli' && '18m' || '8m' }}
         run: scripts/test-package-shards.sh "$SHARD_PACKAGE" 4 "fts5 sqlite_vec" "$SHARD_TIMEOUT" "postgres-sharded-${{ matrix.name }}"
 
+      - name: Test scheduled sync attempts (PostgreSQL)
+        if: github.event_name == 'merge_group' && matrix.name == 'store-2'
+        run: make test-pg-packages PKGS="./internal/scheduler/syncattempt" TEST_TIMEOUT=18m
+
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
       - name: Test packages beside the store (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
