@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/muesli"
 )
 
@@ -31,9 +32,9 @@ func registerMuesliRecordingRoute(api huma.API) {
 		"audio/wav": {Schema: &huma.Schema{Type: huma.TypeString, Format: "binary"}},
 		"audio/mp4": {Schema: &huma.Schema{Type: huma.TypeString, Format: "binary"}},
 	}}
-	op.Responses = jsonResponsesFor[muesli.RemoteResult](api, http.StatusOK)
+	op.Responses = apiwire.JSONResponsesFor[muesli.RemoteResult](api, http.StatusOK)
 	op.Errors = []int{400, 401, 403, 404, 413, 415, 422, 500, 503}
-	registerRawHumaRoute(api, op, withServer((*Server).handleMuesliRecording))
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleMuesliRecording))
 }
 
 func (s *Server) handleMuesliRecording(w http.ResponseWriter, r *http.Request) {

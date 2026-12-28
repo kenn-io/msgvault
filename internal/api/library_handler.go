@@ -6,6 +6,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
@@ -78,7 +79,7 @@ func libraryMiddleware(ctx huma.Context, next func(huma.Context)) {
 		return
 	}
 	if sourcescope.Restricted(r.Context()) && !sourceScopedOperation(r, operation) {
-		writeError(w, http.StatusForbidden, "unsupported_source_scope", "This operation does not support source authorization")
+		apiwire.WriteError(w, http.StatusForbidden, "unsupported_source_scope", "This operation does not support source authorization")
 		return
 	}
 	// The humago context retains this request pointer. Update it after
@@ -95,13 +96,13 @@ func libraryMiddleware(ctx huma.Context, next func(huma.Context)) {
 		if sourcescope.Restricted(r.Context()) && operation.ID != "getHealth" {
 			begin := s.beginCallerRead
 			if permission, ok := hostScopedCLIReads[operation.ID]; ok {
-				begin = func(r *http.Request) (func(), *apiHTTPError) {
+				begin = func(r *http.Request) (func(), *apiwire.HTTPError) {
 					return s.beginAgentRead(r, operation.ID, nil, permission)
 				}
 			}
 			release, apiErr := begin(r)
 			if apiErr != nil {
-				writeAPIHTTPError(w, apiErr)
+				apiwire.WriteHTTPError(w, apiErr)
 				return
 			}
 			defer release()

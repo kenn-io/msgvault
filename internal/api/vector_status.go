@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -279,7 +280,7 @@ func (s *Server) markVectorIndexStale(ctx context.Context, mismatch error) strin
 
 func (s *Server) writeIndexStale(ctx context.Context, w http.ResponseWriter, err error) {
 	advice := s.MarkVectorIndexStale(ctx, err)
-	writeError(w, http.StatusServiceUnavailable, "index_stale",
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "index_stale",
 		"the vector index does not match configured embedding settings; "+advice)
 }
 
@@ -577,15 +578,15 @@ func (s *Server) writeVectorUnavailable(w http.ResponseWriter) {
 	status, errMsg := s.VectorStatus()
 	switch status {
 	case VectorStatusInitializing:
-		writeError(w, http.StatusServiceUnavailable, "vector_initializing",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_initializing",
 			"vector search is initializing (schema migration or backfill in progress); retry shortly")
 	case VectorStatusError:
-		writeError(w, http.StatusServiceUnavailable, "vector_init_failed",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_init_failed",
 			"vector search failed to initialize: "+errMsg)
 	case VectorStatusStale:
-		writeError(w, http.StatusServiceUnavailable, "index_stale", errMsg)
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "index_stale", errMsg)
 	default:
-		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 			"vector search is not configured on this server")
 	}
 }

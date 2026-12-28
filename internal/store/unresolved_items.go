@@ -16,6 +16,7 @@ const sourceTypeIMAP = "imap"
 // Causes that Sources shows for mail a sync or import left out.
 const (
 	SynctechAttachmentsTooLarge = "synctech_attachments_too_large"
+	SynctechAttachmentsDamaged  = "synctech_attachments_damaged"
 	UnresolvedCauseUnreadable   = "unreadable"
 	UnresolvedCauseTooLarge     = "too_large"
 	// UnresolvedCauseAttachmentsTooLarge counts archived messages missing attachments over the size limit.
@@ -74,7 +75,7 @@ var unresolvedCauses = map[string]string{
 	"mbox_read": UnresolvedCauseUnreadable, "directory_read_error": UnresolvedCauseUnreadable,
 	"mbox_too_large": UnresolvedCauseTooLarge, "directory_too_large": UnresolvedCauseTooLarge,
 	"pst_too_large": UnresolvedCauseTooLarge, "pst_build_failed": UnresolvedCauseUnreadable, "pst_ingest": UnresolvedCauseSave,
-	SynctechAttachmentsTooLarge: UnresolvedCauseAttachmentsTooLarge,
+	SynctechAttachmentsTooLarge: UnresolvedCauseAttachmentsTooLarge, SynctechAttachmentsDamaged: UnresolvedCauseAttachments,
 	"pst_attachments_too_large": UnresolvedCauseAttachmentsTooLarge, "pst_attachments_unreadable": UnresolvedCauseAttachments,
 	"pst_attachments_mixed": UnresolvedCauseAttachments,
 	"pst_folder_unreadable": UnresolvedCauseFolders, "pst_folders_unreadable": UnresolvedCauseFolders, "pst_subfolders_unreadable": UnresolvedCauseFolders, "pst_subfolder_unreadable": UnresolvedCauseFolders,
@@ -263,7 +264,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		switch {
 		case strings.HasPrefix(item.ErrorKind, "directory_"):
 			example = id
-		case item.ErrorKind == SynctechAttachmentsTooLarge, strings.HasPrefix(item.ErrorKind, "mbox_"), strings.HasPrefix(item.ErrorKind, "pst_"):
+		case item.ErrorKind == SynctechAttachmentsTooLarge, item.ErrorKind == SynctechAttachmentsDamaged, strings.HasPrefix(item.ErrorKind, "mbox_"), strings.HasPrefix(item.ErrorKind, "pst_"):
 			example = item.ErrorMessage
 		case isArchived && len(group.Examples) < 3:
 			example = item.SourceMessageID

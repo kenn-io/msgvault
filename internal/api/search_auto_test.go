@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
@@ -1145,7 +1146,7 @@ func TestHandleSearch_AutoFallbackFilterErrorNamesNextStep(t *testing.T) {
 			srv.Router().ServeHTTP(w, req)
 
 			require.Equal(http.StatusBadRequest, w.Code, w.Body.String())
-			var resp ErrorResponse
+			var resp apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
 			assert.Equal("unsupported_filter_mode", resp.Error)
 			for _, want := range tc.want {

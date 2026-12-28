@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/api/directory"
 )
 
 func TestListCommunicationServicesReturnsSeededCatalogWithAliases(t *testing.T) {
@@ -17,7 +19,7 @@ func TestListCommunicationServicesReturnsSeededCatalogWithAliases(t *testing.T) 
 
 	recorder := doRequest(t, server, http.MethodGet, "/api/v1/communication-services", nil, nil)
 	require.Equal(http.StatusOK, recorder.Code, recorder.Body.String())
-	var response CommunicationServicesResponse
+	var response directory.CommunicationServicesResponse
 	require.NoError(json.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
 	assert.GreaterOrEqual(len(response.Services), 24)
 

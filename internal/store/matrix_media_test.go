@@ -277,7 +277,7 @@ func TestMatrixProviderQueriesSkipMergedArchiveOnlyMessages(t *testing.T) {
 	rooms, err := s.ListMatrixRoomIDsContext(t.Context(), archive.ID)
 	req.NoError(err)
 	check.Empty(rooms)
-	legacy, err := s.ListMatrixLegacyMediaMessagesContext(t.Context(), archive.ID, 0, nil, nil, attachmentpolicy.Policy{})
+	legacy, err := s.ListMatrixLegacyMediaMessagesContext(t.Context(), archive.ID, 0, 0, nil, nil, attachmentpolicy.Policy{})
 	req.NoError(err)
 	check.Empty(legacy)
 	retry, err := s.ListMatrixRetryableAttachmentMessagesContext(t.Context(), archive.ID, 0, 100, attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll})

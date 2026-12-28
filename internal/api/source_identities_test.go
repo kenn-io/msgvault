@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -123,7 +124,7 @@ func TestSourceIdentitiesRejectsInvalidAndUnknownSourceIDs(t *testing.T) {
 			response := httptest.NewRecorder()
 			fixture.server.Router().ServeHTTP(response, request)
 			assertions.Equal(test.wantStatus, response.Code, response.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assertions.Equal(test.wantCode, body.Error)
 		})

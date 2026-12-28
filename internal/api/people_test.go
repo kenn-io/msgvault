@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -613,7 +614,7 @@ func TestParticipantDetailUsesParticipantNotFoundError(t *testing.T) {
 		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/participants/7", nil))
 
 	require.Equal(t, http.StatusNotFound, response.Code)
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
 	assert.Equal(t, "participant_not_found", body.Error)
 }
