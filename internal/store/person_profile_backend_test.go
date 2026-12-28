@@ -157,8 +157,8 @@ func TestInitSchemaAddsObservationConflictOriginToExistingCandidateTable(t *test
 
 func TestDirectoryPeoplePageSucceedsOnTheConfiguredBackend(t *testing.T) {
 	st := storetest.New(t).Store
-	alice := createDirectoryPerson(t, st, "Alice Example", "alice@example.test", "friend", "active", "Acme")
-	createDirectoryPerson(t, st, "Alice Other", "other@example.test", "colleague", "active", "Other Co")
+	alice := storetest.CreateDirectoryPerson(t, st, "Alice Example", "alice@example.test", "friend", "active", "Acme")
+	storetest.CreateDirectoryPerson(t, st, "Alice Other", "other@example.test", "colleague", "active", "Other Co")
 
 	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{
 		Query: "alcie", Category: "friend", Organization: "acme", Limit: 1,
@@ -172,9 +172,9 @@ func TestDirectoryPeopleLastContactRangeAndCursorOnTheConfiguredBackend(t *testi
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
-	oldest := createDirectoryPerson(t, st, "Alice Oldest", "last-contact-oldest@sample.test", "friend", "inactive", "Acme")
-	middle := createDirectoryPerson(t, st, "Bob Middle", "last-contact-middle@sample.test", "friend", "inactive", "Acme")
-	newest := createDirectoryPerson(t, st, "Carol Newest", "last-contact-newest@sample.test", "friend", "inactive", "Acme")
+	oldest := storetest.CreateDirectoryPerson(t, st, "Alice Oldest", "last-contact-oldest@sample.test", "friend", "inactive", "Acme")
+	middle := storetest.CreateDirectoryPerson(t, st, "Bob Middle", "last-contact-middle@sample.test", "friend", "inactive", "Acme")
+	newest := storetest.CreateDirectoryPerson(t, st, "Carol Newest", "last-contact-newest@sample.test", "friend", "inactive", "Acme")
 
 	oldestAt := time.Date(2026, time.January, 1, 9, 0, 0, 0, time.UTC)
 	middleAt := oldestAt.Add(24 * time.Hour)
@@ -206,7 +206,7 @@ func TestDirectoryPeopleLastContactRangeAndCursorOnTheConfiguredBackend(t *testi
 	query.Cursor = first.NextCursor
 	second, err := st.DirectoryPeoplePageContext(t.Context(), query)
 	require.NoError(err)
-	assert.Equal([]int64{middle.ID}, directoryPersonIDs(second.People))
+	assert.Equal([]int64{middle.ID}, storetest.DirectoryPersonIDs(second.People))
 	assert.Empty(second.NextCursor)
 
 	query.Sort = store.DirectoryPeopleSortLastContactAsc
@@ -217,7 +217,7 @@ func TestDirectoryPeopleLastContactRangeAndCursorOnTheConfiguredBackend(t *testi
 		LastContactAfter: &middleAt, LastContactBefore: &middleAt,
 	})
 	require.NoError(err)
-	assert.Equal([]int64{middle.ID}, directoryPersonIDs(exact.People))
+	assert.Equal([]int64{middle.ID}, storetest.DirectoryPersonIDs(exact.People))
 }
 
 // Delete keys are only an indexed prefilter: this configured-backend fixture
@@ -226,12 +226,12 @@ func TestDirectoryPeopleFuzzyTokenDistanceOnTheConfiguredBackend(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
-	insert := createDirectoryPerson(t, st, "abc", "insert@sample.test", "friend", "active", "Acme")
-	deleted := createDirectoryPerson(t, st, "abcde", "delete@sample.test", "friend", "active", "Acme")
-	substitute := createDirectoryPerson(t, st, "abxd", "substitute@sample.test", "friend", "active", "Acme")
-	transpose := createDirectoryPerson(t, st, "acbd", "transpose@sample.test", "friend", "active", "Acme")
-	invalid := createDirectoryPerson(t, st, "abcx", "invalid@sample.test", "friend", "active", "Acme")
-	invalidTranspose := createDirectoryPerson(t, st, "abac", "invalid-transpose@sample.test", "friend", "active", "Acme")
+	insert := storetest.CreateDirectoryPerson(t, st, "abc", "insert@sample.test", "friend", "active", "Acme")
+	deleted := storetest.CreateDirectoryPerson(t, st, "abcde", "delete@sample.test", "friend", "active", "Acme")
+	substitute := storetest.CreateDirectoryPerson(t, st, "abxd", "substitute@sample.test", "friend", "active", "Acme")
+	transpose := storetest.CreateDirectoryPerson(t, st, "acbd", "transpose@sample.test", "friend", "active", "Acme")
+	invalid := storetest.CreateDirectoryPerson(t, st, "abcx", "invalid@sample.test", "friend", "active", "Acme")
+	invalidTranspose := storetest.CreateDirectoryPerson(t, st, "abac", "invalid-transpose@sample.test", "friend", "active", "Acme")
 
 	for _, tc := range []struct {
 		query string
@@ -239,14 +239,14 @@ func TestDirectoryPeopleFuzzyTokenDistanceOnTheConfiguredBackend(t *testing.T) {
 	}{{"abcd", insert.ID}, {"abcd", deleted.ID}, {"abcd", substitute.ID}, {"abcd", transpose.ID}} {
 		page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: tc.query})
 		require.NoError(err)
-		assert.Contains(directoryPersonIDs(page.People), tc.want)
+		assert.Contains(storetest.DirectoryPersonIDs(page.People), tc.want)
 	}
 	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "axbc"})
 	require.NoError(err)
-	assert.NotContains(directoryPersonIDs(page.People), invalid.ID)
+	assert.NotContains(storetest.DirectoryPersonIDs(page.People), invalid.ID)
 	page, err = st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "baca"})
 	require.NoError(err)
-	assert.NotContains(directoryPersonIDs(page.People), invalidTranspose.ID)
+	assert.NotContains(storetest.DirectoryPersonIDs(page.People), invalidTranspose.ID)
 }
 
 // False delete-key collisions must not consume a complete public page before
@@ -256,21 +256,21 @@ func TestDirectoryPeopleFuzzyCollisionPagingOnTheConfiguredBackend(t *testing.T)
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
-	exact := createDirectoryPerson(t, st, "axbc", "collision-exact@sample.test", "friend", "active", "Acme")
+	exact := storetest.CreateDirectoryPerson(t, st, "axbc", "collision-exact@sample.test", "friend", "active", "Acme")
 	for index := range 65 {
 		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?)`), fmt.Sprintf("collision-false-%03d", index), "abcx")
 		require.NoError(err)
 	}
-	verified := createDirectoryPerson(t, st, "axbd", "collision-verified@sample.test", "friend", "active", "Acme")
+	verified := storetest.CreateDirectoryPerson(t, st, "axbd", "collision-verified@sample.test", "friend", "active", "Acme")
 
 	first, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "axbc", Limit: 1})
 	require.NoError(err)
-	assert.Equal([]int64{exact.ID}, directoryPersonIDs(first.People))
+	assert.Equal([]int64{exact.ID}, storetest.DirectoryPersonIDs(first.People))
 	require.NotEmpty(first.NextCursor)
 
 	second, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "axbc", Limit: 1, Cursor: first.NextCursor})
 	require.NoError(err)
-	assert.Equal([]int64{verified.ID}, directoryPersonIDs(second.People))
+	assert.Equal([]int64{verified.ID}, storetest.DirectoryPersonIDs(second.People))
 	assert.Empty(second.NextCursor)
 }
 
@@ -279,8 +279,8 @@ func TestDirectoryPeopleFuzzyCollisionPagingOnTheConfiguredBackend(t *testing.T)
 func TestDirectoryProjectionEmploymentMoveOnTheConfiguredBackend(t *testing.T) {
 	require := require.New(t)
 	st := storetest.New(t).Store
-	first := createDirectoryPerson(t, st, "First Person", "move-first@sample.test", "friend", "active", "Shared Org")
-	second := createDirectoryPerson(t, st, "Second Person", "move-second@sample.test", "friend", "active", "Other Org")
+	first := storetest.CreateDirectoryPerson(t, st, "First Person", "move-first@sample.test", "friend", "active", "Shared Org")
+	second := storetest.CreateDirectoryPerson(t, st, "Second Person", "move-second@sample.test", "friend", "active", "Other Org")
 	employments, err := st.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: first.ID, CurrentOnly: true})
 	require.NoError(err)
 	require.Len(employments, 1)
@@ -292,7 +292,7 @@ func TestDirectoryProjectionEmploymentMoveOnTheConfiguredBackend(t *testing.T) {
 
 	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Organization: "shared org"})
 	require.NoError(err)
-	assert.Equal(t, []int64{second.ID}, directoryPersonIDs(page.People))
+	assert.Equal(t, []int64{second.ID}, storetest.DirectoryPersonIDs(page.People))
 }
 
 // Two writers that refresh the same dirty person at the same time must both
@@ -302,7 +302,7 @@ func TestDirectoryProjectionEmploymentMoveOnTheConfiguredBackend(t *testing.T) {
 func TestDirectoryProjectionConcurrentRefreshOnTheConfiguredBackend(t *testing.T) {
 	require := require.New(t)
 	st := storetest.New(t).Store
-	person := createDirectoryPerson(t, st, "Shared Person", "shared@sample.test", "friend", "active", "Shared Org")
+	person := storetest.CreateDirectoryPerson(t, st, "Shared Person", "shared@sample.test", "friend", "active", "Shared Org")
 	ctx := t.Context()
 
 	const workers, rounds = 2, 40
@@ -343,7 +343,7 @@ func TestDirectoryProjectionConcurrentRefreshOnTheConfiguredBackend(t *testing.T
 	assert.Zero(t, dirty)
 	page, err := st.DirectoryPeoplePageContext(ctx, store.DirectoryPeopleQuery{Query: "shared"})
 	require.NoError(err)
-	assert.Equal(t, []int64{person.ID}, directoryPersonIDs(page.People))
+	assert.Equal(t, []int64{person.ID}, storetest.DirectoryPersonIDs(page.People))
 }
 
 func TestFullProfileLifecycleOnConfiguredBackend(t *testing.T) {

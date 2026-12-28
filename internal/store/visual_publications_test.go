@@ -284,7 +284,7 @@ func TestVisualSourceInvalidationIsSynchronous(t *testing.T) {
 		assert := assert.New(t)
 		f := storetest.New(t)
 		generation, owner, attachmentID := publishVisualOwner(t, f, "visual-rollback")
-		before := attachmentChangeCount(t, f)
+		before := storetest.AttachmentChangeCount(t, f)
 
 		tx, err := f.Store.DB().BeginTx(t.Context(), nil)
 		require.NoError(err)
@@ -294,7 +294,7 @@ func TestVisualSourceInvalidationIsSynchronous(t *testing.T) {
 		require.NoError(tx.Rollback())
 
 		assertVisualPublicationState(t, f, generation.ID, owner, store.VisualPublicationCurrent)
-		assert.Equal(before, attachmentChangeCount(t, f))
+		assert.Equal(before, storetest.AttachmentChangeCount(t, f))
 	})
 }
 

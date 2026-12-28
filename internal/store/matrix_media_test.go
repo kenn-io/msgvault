@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestListMatrixRetryableAttachmentMessagesIncludesDeletedAndFailedAndClampsLimit(t *testing.T) {
@@ -181,7 +182,7 @@ func TestMatrixRetryPagesAdvancePastExcludedRows(t *testing.T) {
 		req.NoError(s.ReplaceMessageMatrixAttachments(t.Context(), messageID, []store.AttachmentRef{ref}))
 	}
 	policy := attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll, MaxParticipants: 20, MaxBytes: 100}
-	logs := captureAttachmentQueryLogs(t)
+	logs := storetest.CaptureQueryLogs(t)
 	items, err := s.ListMatrixRetryableAttachmentMessagesContext(t.Context(), source.ID, 0, 1, policy)
 	req.NoError(err)
 	req.Len(items, 1)
