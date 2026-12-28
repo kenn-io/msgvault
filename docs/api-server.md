@@ -4373,6 +4373,33 @@ The server is built for local use by default:
 !!! warning
     Exposing the server on a network without authentication gives anyone on that network access to your entire email archive. Keep authentication enabled when binding to non-loopback addresses.
 
+### Use an API key on a shared computer
+
+Without an API key, the daemon cannot tell who sends a request from its own
+computer. It blocks web pages of other sites, but it treats other local
+requests as yours. Another user account can then read and change your archive,
+and can use the daemon to read files that only your account can open. The same
+can apply to requests that arrive through a proxy, an SSH tunnel, or a container
+that shares the computer's network.
+
+If any of these apply to you, set an API key. Create a key file that only you
+can read, next to `config.toml`:
+
+```bash
+(umask 077 && openssl rand -hex 32 > server-api-key)
+```
+
+Then add it to `config.toml` and restart the daemon:
+
+```toml
+[server]
+api_key_file = "server-api-key"
+```
+
+msgvault commands that use this `config.toml` find the key themselves. The Web
+UI asks for it when you sign in, and your own scripts must
+[send it](#authentication).
+
 ### Restricted agent reads
 
 Agent requests authenticate with `X-Msgvault-Agent-Token` instead of the owner
