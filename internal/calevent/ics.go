@@ -72,8 +72,7 @@ type ICSComponent struct {
 
 // ICSMessageID is source-local and stable across input ordering and revisions.
 func ICSMessageID(organizer, uid, recurrenceID string) string {
-	b, _ := json.Marshal([]string{organizer, uid, recurrenceID})
-	sum := sha256.Sum256(b)
+	sum := sha256.Sum256([]byte(textutil.JSONStrings(organizer, uid, recurrenceID)))
 	return "calendar-invite:" + hex.EncodeToString(sum[:])
 }
 

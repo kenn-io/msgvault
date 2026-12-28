@@ -120,7 +120,11 @@ func (s *Syncer) incrementalWithRecovery(
 			checkpoint: checkpoint, recoveryPhase: recoveryCatchup, acquisition: acquisition,
 			handoffCursor: source.SyncCursor.String, predecessorID: predecessorID,
 		}
-		checkpoint = state.durableCheckpoint()
+		checkpoint, err = state.durableCheckpoint()
+		if err != nil {
+			s.failStoppedSync(syncID, err)
+			return nil, err
+		}
 		if err := s.store.UpdateSyncCheckpointContext(ctx, syncID, checkpoint); err != nil {
 			s.failStoppedSync(syncID, err)
 			return nil, fmt.Errorf("inherit Gmail catch-up checkpoint: %w", err)

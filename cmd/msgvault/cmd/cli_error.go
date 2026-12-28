@@ -1,8 +1,6 @@
 package cmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -66,7 +65,7 @@ func inputNotFoundErr(path string, err error) error {
 	}
 	// JSON quoting keeps a name with a newline on one line.
 	name := filepath.Base(path)
-	quoted, _ := json.Marshal(name, jsontext.AllowInvalidUTF8(true))
+	quoted := textutil.JSONString(name)
 	return &cliError{Kind: cliNotFoundKind, Code: "file_not_found", Message: fmt.Sprintf("file not found: %s: %s", quoted, err), ExitCode: 4, Err: err}
 }
 

@@ -32,7 +32,8 @@ type fakeAPI struct {
 	cursor              string
 }
 
-func (f *fakeAPI) handler() http.Handler {
+func (f *fakeAPI) handler(t *testing.T) http.Handler {
+	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -82,7 +83,10 @@ func (f *fakeAPI) handler() http.Handler {
 				}
 				summaries = append(summaries, raw)
 			}
-			resp, _ := json.Marshal(map[string]any{"notes": summaries, "hasMore": f.hasMore, "cursor": f.cursor})
+			resp, err := json.Marshal(map[string]any{"notes": summaries, "hasMore": f.hasMore, "cursor": f.cursor})
+			if !assert.NoError(t, err) {
+				return
+			}
 			_, _ = w.Write(resp)
 			return
 		}
@@ -123,7 +127,7 @@ func noteFixtureAt(t *testing.T, id string, updatedAt time.Time) []byte {
 
 func newTestImporter(t *testing.T, api *fakeAPI) (*Importer, *store.Store) {
 	t.Helper()
-	srv := httptest.NewServer(api.handler())
+	srv := httptest.NewServer(api.handler(t))
 	t.Cleanup(srv.Close)
 	st := testutil.NewTestStore(t)
 	return NewImporter(st, NewClient(srv.URL, "grn_testkey")), st

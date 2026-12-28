@@ -1801,7 +1801,7 @@ func TestGetMessage_Success(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/api/v1/messages/42", r.URL.Path, "path")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(generated.MessageDetail{
+		assert.NoError(json.NewEncoder(w).Encode(generated.MessageDetail{
 			ID:               42,
 			ReplyToMessageID: new(int64(41)),
 			RelatedMessageID: new(int64(43)),
@@ -1815,7 +1815,7 @@ func TestGetMessage_Success(t *testing.T) {
 			Attachments: []generated.AttachmentInfo{
 				{Filename: "doc.pdf", MimeType: "application/pdf", SizeBytes: 1024},
 			},
-		})
+		}))
 	}))
 	defer srv.Close()
 
@@ -1897,7 +1897,7 @@ func TestListMessages_ZeroLimit(t *testing.T) {
 			PageSize: 20,
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		assert.NoError(json.NewEncoder(w).Encode(resp))
 	}))
 	defer srv.Close()
 
@@ -1916,7 +1916,7 @@ func TestListMessages_NegativeLimit(t *testing.T) {
 		assert.Equal(t, "20", ps, "page_size should default to 20")
 		resp := generated.MessageListResponse{Total: 0, Page: 1, PageSize: 20}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		assert.NoError(t, json.NewEncoder(w).Encode(resp))
 	}))
 	defer srv.Close()
 
@@ -1981,7 +1981,7 @@ func TestSearchMessages_ZeroLimit(t *testing.T) {
 			PageSize: 20,
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		assert.NoError(json.NewEncoder(w).Encode(resp))
 	}))
 	defer srv.Close()
 
@@ -2060,7 +2060,7 @@ func TestListMessages_PageCalculation(t *testing.T) {
 				assert.Equal(t, tt.wantSize, ps, "page_size")
 				resp := generated.MessageListResponse{Total: 0, Page: 1, PageSize: 20}
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(resp)
+				assert.NoError(t, json.NewEncoder(w).Encode(resp))
 			}))
 			defer srv.Close()
 

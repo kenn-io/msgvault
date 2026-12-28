@@ -78,14 +78,16 @@ func (fake *fakeDocbank) requestCount() int {
 
 // evidence answers with one exact version's transcript evidence.
 func (fake *fakeDocbank) evidence(
-	r recordingSeed, vault, evidenceState, operationState string, transcript map[string]any,
+	t *testing.T, r recordingSeed, vault, evidenceState, operationState string, transcript map[string]any,
 ) {
-	fake.set(r.contentVersionID, evidenceResponse(r, vault, evidenceState, operationState, transcript))
+	t.Helper()
+	fake.set(r.contentVersionID, evidenceResponse(t, r, vault, evidenceState, operationState, transcript))
 }
 
 func evidenceResponse(
-	r recordingSeed, vault, evidenceState, operationState string, transcript map[string]any,
+	t *testing.T, r recordingSeed, vault, evidenceState, operationState string, transcript map[string]any,
 ) func(http.ResponseWriter) {
+	t.Helper()
 	if transcript != nil && transcript["origin"] == "supplied" {
 		if _, ok := transcript["supplied_input_id"]; !ok {
 			transcript["supplied_input_id"] = r.suppliedInputID
@@ -101,7 +103,7 @@ func evidenceResponse(
 			body["transcript"] = transcript
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(body)
+		assert.NoError(t, json.NewEncoder(w).Encode(body))
 	}
 }
 
@@ -343,7 +345,7 @@ func TestMessageRecordingsStates(t *testing.T) {
 	noConsent := rf.server(false)
 
 	supplied := rf.retained(t, "supplied")
-	rf.docbank.evidence(supplied, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
+	rf.docbank.evidence(t, supplied, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
 		map[string]any{"text": "synthetic transcript", "time_span": map[string]any{"start_ms": 0, "end_ms": 1500}, "speaker": "alice"},
 		map[string]any{"text": "no timing"}))
 	recordings := recordingsFor(t, srv, supplied.messageID)
@@ -359,7 +361,7 @@ func TestMessageRecordingsStates(t *testing.T) {
 	assert.Contains(raw, `{"text":"no timing"}`, "absent timing and speaker are omitted")
 
 	generated := rf.retained(t, "generated")
-	rf.docbank.evidence(generated, "vault", "ready", "succeeded", readyEvidence("generated", "partial",
+	rf.docbank.evidence(t, generated, "vault", "ready", "succeeded", readyEvidence("generated", "partial",
 		map[string]any{"text": "synthetic transcript"}))
 	recordings = recordingsFor(t, srv, generated.messageID)
 	require.Len(recordings, 1)
@@ -368,7 +370,7 @@ func TestMessageRecordingsStates(t *testing.T) {
 	assert.True(recordings[0].Transcript.Partial)
 
 	empty := rf.retained(t, "empty")
-	rf.docbank.evidence(empty, "vault", "ready", "succeeded", readyEvidence("supplied", "complete"))
+	rf.docbank.evidence(t, empty, "vault", "ready", "succeeded", readyEvidence("supplied", "complete"))
 	_, _, raw = getRecordings(t, srv, strconv.FormatInt(empty.messageID, 10))
 	assert.Contains(raw, `"units":[]`)
 
@@ -421,7 +423,7 @@ func TestMessageRecordingsStates(t *testing.T) {
 		if vault == "" {
 			vault = "vault"
 		}
-		rf.docbank.evidence(seed, vault, tc.evidenceState, tc.operation, nil)
+		rf.docbank.evidence(t, seed, vault, tc.evidenceState, tc.operation, nil)
 		recordings = recordingsFor(t, srv, seed.messageID)
 		require.Len(recordings, 1, tc.name)
 		assert.Equal(tc.want, recordings[0].State, tc.name)
@@ -543,7 +545,7 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 		t.Cleanup(release)
 		var arrivals atomic.Int32
 		for _, seed := range seeds {
-			ready := evidenceResponse(seed, "vault", "ready", "succeeded", readyEvidence("generated", "complete",
+			ready := evidenceResponse(t, seed, "vault", "ready", "succeeded", readyEvidence("generated", "complete",
 				map[string]any{"text": "synthetic transcript"}))
 			rf.docbank.set(seed.contentVersionID, func(w http.ResponseWriter) {
 				if arrivals.Add(1) == int32(len(seeds)) {
@@ -593,7 +595,7 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 		failing := rf.audio(t, isolatedMessage, "isolated", "-a", "", &store.BeeperMediaResult{VaultUID: "vault"})
 		working := rf.audio(t, isolatedMessage, "isolated", "-b", "delivery-isolated-b", &store.BeeperMediaResult{VaultUID: "vault"})
 		rf.deliver(t, "delivery-isolated-b", "succeeded")
-		rf.docbank.evidence(working, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
+		rf.docbank.evidence(t, working, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
 			map[string]any{"text": "synthetic transcript"}))
 		rf.docbank.set(failing.contentVersionID, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
 		recordings := recordingsFor(t, rf.server(true), isolatedMessage)
@@ -625,7 +627,7 @@ func TestMessageRecordingsVisibility(t *testing.T) {
 
 	survivor := rf.message(t, "survivor")
 	hidden := rf.retained(t, "hidden")
-	ready := evidenceResponse(hidden, "vault", "ready", "succeeded", readyEvidence("generated", "complete",
+	ready := evidenceResponse(t, hidden, "vault", "ready", "succeeded", readyEvidence("generated", "complete",
 		map[string]any{"text": secret}))
 	var mergeErr error
 	rf.docbank.set(hidden.contentVersionID, func(w http.ResponseWriter) {
@@ -659,7 +661,7 @@ func TestMessageRecordingsProviderTranscriptEdit(t *testing.T) {
 		rf.writeRaw(t, r.messageID, sourceMessageID)
 	}
 	supplied := func(r recordingSeed) func(http.ResponseWriter) {
-		return evidenceResponse(r, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
+		return evidenceResponse(t, r, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
 			map[string]any{"text": obsolete}))
 	}
 
@@ -699,7 +701,7 @@ func TestMessageRecordingsProviderTranscriptEdit(t *testing.T) {
 	assert.NotContains(replacementRaw, obsolete)
 
 	rf.deliver(t, "delivery-after", "succeeded")
-	rf.docbank.evidence(after, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
+	rf.docbank.evidence(t, after, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
 		map[string]any{"text": replacement}))
 	recordings = recordingsFor(t, srv, before.messageID)
 	require.Len(recordings, 1)
@@ -724,7 +726,7 @@ func TestMessageRecordingsProviderTranscriptEdit(t *testing.T) {
 	rf.deliver(t, "delivery-pair-a", "succeeded")
 	second := rf.audio(t, pairMessage, "pair", "-b", "", &store.BeeperMediaResult{VaultUID: "vault"})
 	rf.docbank.set(first.contentVersionID, supplied(first))
-	respondSecond := evidenceResponse(second, "vault", "pending", "running", nil)
+	respondSecond := evidenceResponse(t, second, "vault", "pending", "running", nil)
 	rf.docbank.set(second.contentVersionID, func(w http.ResponseWriter) {
 		edit(first, "pair")
 		respondSecond(w)
@@ -748,7 +750,7 @@ func TestMessageRecordingsProviderTranscriptEdit(t *testing.T) {
 				transcript = readyEvidence("supplied", "complete", map[string]any{"text": obsolete})
 				transcript["supplied_input_id"] = "other-input"
 			}
-			respond := evidenceResponse(erased, "vault", state, operation, transcript)
+			respond := evidenceResponse(t, erased, "vault", state, operation, transcript)
 			rf.docbank.set(erased.contentVersionID, respond)
 			assert.Equal("processing", recordingsFor(t, srv, erased.messageID)[0].State, "unchanged source: "+name)
 			erase := func() {
@@ -774,7 +776,7 @@ func TestMessageRecordingsProviderTranscriptEdit(t *testing.T) {
 
 	// A generated transcript comes from the audio, which the edit left alone.
 	generated := seed("generated-edit")
-	rf.docbank.evidence(generated, "vault", "ready", "succeeded", readyEvidence("generated", "complete",
+	rf.docbank.evidence(t, generated, "vault", "ready", "succeeded", readyEvidence("generated", "complete",
 		map[string]any{"text": "synthetic generated transcript"}))
 	edit(generated, "generated-edit")
 	recordings = recordingsFor(t, srv, generated.messageID)
@@ -793,7 +795,7 @@ func TestMessageRecordingsExactProviderInput(t *testing.T) {
 	second := rf.audio(t, secondMessage, "second", "", "delivery-second", &store.BeeperMediaResult{
 		VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID,
 	})
-	rf.docbank.evidence(second, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
+	rf.docbank.evidence(t, second, "vault", "ready", "succeeded", readyEvidence("supplied", "complete",
 		map[string]any{"text": "second transcript"}))
 	got := recordingsFor(t, srv, first.messageID)
 	require.Len(got, 1)
@@ -812,7 +814,7 @@ func TestMessageRecordingsExactProviderInput(t *testing.T) {
 	}
 	evidence := readyEvidence("supplied", "complete", map[string]any{"text": "returned text"})
 	evidence["supplied_input_id"] = ""
-	rf.docbank.evidence(first, "vault", "ready", "succeeded", evidence)
+	rf.docbank.evidence(t, first, "vault", "ready", "succeeded", evidence)
 	got = recordingsFor(t, srv, first.messageID)
 	require.Len(got, 1)
 	assert.Equal("unavailable", got[0].State)

@@ -64,8 +64,9 @@ func TestPendingReviewRejectsStaleArtifactWithoutAuthorizing(t *testing.T) {
 			require.NoError(err)
 			source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personID)
 			require.NoError(err)
-			fence := store.CardDAVPendingReviewFence(source)
-			plan := store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: store.CardDAVReviewToken(fence)}
+			fence, err := store.CardDAVPendingReviewFence(source)
+			require.NoError(err)
+			plan := store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: carddavfixture.ReviewToken(t, fence)}
 			switch field {
 			case "body":
 				plan.Body = append(plan.Body, '\n')

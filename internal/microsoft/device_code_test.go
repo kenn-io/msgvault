@@ -41,18 +41,19 @@ func newFakeDeviceCodeServer(t *testing.T, clientID, idToken string) *fakeDevice
 		codes:    map[string]string{},
 		polls:    map[string]int{},
 	}
-	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
 	t.Cleanup(f.Close)
 	return f
 }
 
-func (f *fakeDeviceCodeServer) serve(w http.ResponseWriter, r *http.Request) {
+func (f *fakeDeviceCodeServer) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
 	if err := r.ParseForm(); err != nil {
-		writeOAuthError(w, "invalid_request")
+		writeOAuthError(t, w, "invalid_request")
 		return
 	}
 	if r.Form.Get("client_id") != f.clientID {
-		writeOAuthError(w, "invalid_client")
+		writeOAuthError(t, w, "invalid_client")
 		return
 	}
 	tenant, endpoint, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
@@ -65,7 +66,7 @@ func (f *fakeDeviceCodeServer) serve(w http.ResponseWriter, r *http.Request) {
 		f.codes[code] = r.Form.Get("scope")
 		f.tenants = append(f.tenants, tenant)
 		f.deviceScopes = append(f.deviceScopes, r.Form.Get("scope"))
-		writeJSON(w, map[string]any{
+		writeJSON(t, w, map[string]any{
 			"device_code":      code,
 			"user_code":        "USER-CODE",
 			"verification_uri": "https://login.example.com/device",
@@ -76,16 +77,16 @@ func (f *fakeDeviceCodeServer) serve(w http.ResponseWriter, r *http.Request) {
 		code := r.Form.Get("device_code")
 		scope, ok := f.codes[code]
 		if r.Form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" || !ok {
-			writeOAuthError(w, "invalid_grant")
+			writeOAuthError(t, w, "invalid_grant")
 			return
 		}
 		f.polls[code]++
 		if f.polls[code] == 1 {
-			writeOAuthError(w, "authorization_pending")
+			writeOAuthError(t, w, "authorization_pending")
 			return
 		}
 		f.grantedScopes = append(f.grantedScopes, scope)
-		writeJSON(w, map[string]any{
+		writeJSON(t, w, map[string]any{
 			"access_token":  "access-" + code,
 			"refresh_token": "refresh-" + code,
 			"token_type":    "Bearer",
@@ -98,15 +99,17 @@ func (f *fakeDeviceCodeServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func writeJSON(w http.ResponseWriter, v any) {
+func writeJSON(t *testing.T, w http.ResponseWriter, v any) {
+	t.Helper()
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.MarshalWrite(w, v)
+	assert.NoError(t, json.MarshalWrite(w, v))
 }
 
-func writeOAuthError(w http.ResponseWriter, code string) {
+func writeOAuthError(t *testing.T, w http.ResponseWriter, code string) {
+	t.Helper()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
-	_ = json.MarshalWrite(w, map[string]string{"error": code})
+	assert.NoError(t, json.MarshalWrite(w, map[string]string{"error": code}))
 }
 
 func TestManager_Authorize_DeviceCode(t *testing.T) {

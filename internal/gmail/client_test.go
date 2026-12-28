@@ -253,14 +253,14 @@ func TestGetMessagesRawBatch_LogLevels(t *testing.T) {
 		switch {
 		case strings.Contains(r.URL.Path, "/messages/msg_ok"):
 			raw := base64.RawURLEncoding.EncodeToString([]byte("MIME-Version: 1.0\r\n\r\ntest"))
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 				"id":           "msg_ok",
 				"threadId":     "thread_ok",
 				"labelIds":     []string{"INBOX"},
 				"internalDate": "1704067200000",
 				"sizeEstimate": 100,
 				"raw":          raw,
-			})
+			}))
 		case strings.Contains(r.URL.Path, "/messages/msg_404"):
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write(NewGmailError(404).WithMessage("Not Found").Build())
@@ -352,12 +352,12 @@ func TestGetMessagesRawBatchWithErrorsRetainsRequestedIdentityDuringParallelFetc
 			close(releaseFirst)
 		}
 		raw := base64.RawURLEncoding.EncodeToString([]byte("body-" + id))
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 			"id":           id,
 			"threadId":     "thread-" + id,
 			"internalDate": "1704067200000",
 			"raw":          raw,
-		})
+		}))
 	}))
 	defer srv.Close()
 
@@ -389,9 +389,9 @@ func TestListCompleteMessageSnapshotIncludesSpamAndTrash(t *testing.T) {
 	var query string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.RawQuery
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"messages": []map[string]string{{"id": "message-1", "threadId": "thread-1"}},
-		})
+		}))
 	}))
 	defer srv.Close()
 

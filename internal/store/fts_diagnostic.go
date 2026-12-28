@@ -134,7 +134,10 @@ func (s *Store) DiagnoseFTSContext(ctx context.Context, opts FTSDiagnosticOption
 			cause = ctx.Err()
 		}
 		if !r.Complete {
-			data, _ := json.Marshal(c)
+			data, err := json.Marshal(c)
+			if err != nil {
+				return r, errors.Join(cause, fmt.Errorf("encode FTS diagnostic cursor: %w", err))
+			}
 			r.NextCursor = base64.RawURLEncoding.EncodeToString(data)
 		}
 		if r.Complete && r.Inconclusive == 0 && cause == nil {

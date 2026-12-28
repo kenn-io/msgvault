@@ -29,7 +29,7 @@ func remoteSchemaStub(t *testing.T, health func(w http.ResponseWriter)) (*atomic
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"persons": []any{}})
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"persons": []any{}}))
 	}))
 	t.Cleanup(server.Close)
 	testCtx := withStoreResolverConfig(t, &config.Config{
@@ -44,9 +44,9 @@ func TestOpenRemoteStoreRejectsAPISchemaMajorMismatch(t *testing.T) {
 	require := require.New(t)
 	_, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"status": "ok", "api_schema_version": "1.44.0",
-		})
+		}))
 	})
 
 	_, _, err := OpenHTTPStore(testCtx)
@@ -74,9 +74,9 @@ func TestOpenRemoteStoreSchemaVersions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			healthRequests, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 					"status": "ok", "api_schema_version": tc.version,
-				})
+				}))
 			})
 
 			client, _, err := OpenHTTPStore(testCtx)
@@ -97,7 +97,7 @@ func TestOpenRemoteStoreRejectsDaemonWithoutSchemaVersion(t *testing.T) {
 	require := require.New(t)
 	_, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": "ok"}))
 	})
 
 	_, _, err := OpenHTTPStore(testCtx)
@@ -238,9 +238,9 @@ func TestOpenAgentDelegatedStoreRejectsMismatchedSchema(t *testing.T) {
 	require := require.New(t)
 	_, ctx := agentDelegatedSchemaStub(t, "", func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"status": "ok", "api_schema_version": "1.0.0",
-		})
+		}))
 	})
 
 	_, _, err := openAgentDelegatedStore(ctx, invocationFromContext(ctx))
@@ -282,9 +282,9 @@ func TestOpenAgentDelegatedStoreRequiresDelegatedAuthentication(t *testing.T) {
 			require := require.New(t)
 			healthRequests, ctx := agentDelegatedSchemaStub(t, tc.session, func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 					"status": "ok", "api_schema_version": api.APISchemaVersion,
-				})
+				}))
 			})
 
 			client, info, err := OpenHTTPStore(ctx)

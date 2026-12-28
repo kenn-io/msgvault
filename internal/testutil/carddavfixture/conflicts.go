@@ -192,8 +192,9 @@ func ConflictApprovalPlan(t *testing.T, st *store.Store, id int64) store.CardDAV
 	require.NoError(t, err)
 	metadata, err := vcard.MarshalResourceMetadata(envelope)
 	require.NoError(t, err)
-	fence := store.CardDAVConflictReviewFence(source, envelope.StoredBody)
-	return store.CardDAVConflictLocalApprovalPlan{Fence: fence, Body: envelope.StoredBody, EnvelopeMetadata: metadata, ApprovalToken: store.CardDAVReviewToken(fence)}
+	fence, err := store.CardDAVConflictReviewFence(source, envelope.StoredBody)
+	require.NoError(t, err)
+	return store.CardDAVConflictLocalApprovalPlan{Fence: fence, Body: envelope.StoredBody, EnvelopeMetadata: metadata, ApprovalToken: ReviewToken(t, fence)}
 }
 
 func ApprovedInferenceConflict(t *testing.T) (*store.Store, *store.CardDAVConflict) {
@@ -223,6 +224,15 @@ func ReviewedCurrentPlan(t *testing.T, st *store.Store, personID int64) store.Ca
 	plan := store.CardDAVPublicationPlan{PersonID: personID, Desired: true,
 		AddressBookID: source.Book.ID, Href: source.Book.CanonicalURL + source.Person.VCardUID + ".vcf",
 		OutgoingBody: body, OutgoingSemanticHash: "semantic", LocalHash: source.Snapshot.Fingerprint}
-	fence := store.CardDAVCurrentReviewFence(source, body, plan.Href)
-	return store.CardDAVReviewedPublicationPlan{Publication: plan, Fence: fence, ApprovalToken: store.CardDAVReviewToken(fence)}
+	fence, err := store.CardDAVCurrentReviewFence(source, body, plan.Href)
+	require.NoError(t, err)
+	return store.CardDAVReviewedPublicationPlan{Publication: plan, Fence: fence, ApprovalToken: ReviewToken(t, fence)}
+}
+
+// ReviewToken returns the approval token for fence.
+func ReviewToken(t *testing.T, fence store.CardDAVReviewArtifactFence) string {
+	t.Helper()
+	token, err := store.CardDAVReviewToken(fence)
+	require.NoError(t, err)
+	return token
 }
