@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type sqliteExploreFixture struct {
@@ -138,6 +140,58 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 	live := NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(live.Close()) })
 	return sqliteExploreFixture{live, buildEngine(b), st, path}
+}
+
+func TestNewMailRoomCounterparts(t *testing.T) {
+	t.Parallel()
+	b := parquettest.NewBuilder(t)
+	source := b.AddSource("owner@example.com")
+	room := b.AddParticipant("room@resource.calendar.google.com", "resource.calendar.google.com", "Room")
+	linked := b.AddParticipant("linked@resource.calendar.google.com", "resource.calendar.google.com", "Linked")
+	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
+	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
+	b.LinkCluster(linked, alice)
+	b.AddFrom(b.AddMessage(parquettest.MessageOpt{SourceID: source}), alice, "Alice")
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	engine := buildEngine(b)
+	engine.live = NewLiveExploreEngine(st.DB(), path)
+	_, err := st.GetOrCreateSource("gmail", "owner@example.com")
+	require.NoError(t, err)
+	for _, p := range b.Participants {
+		_, err = st.DB().ExecContext(t.Context(), "INSERT INTO participants(id,email_address,domain,display_name) VALUES (?,?,?,?)", p.ID, p.Email, p.Domain, p.DisplayName)
+		require.NoError(t, err)
+	}
+	_, err = st.DB().ExecContext(t.Context(), "INSERT INTO account_identities(source_id,address) VALUES (?,?)", source, "owner@example.com")
+	require.NoError(t, err)
+	for _, id := range []int64{room, linked} {
+		key := fmt.Sprintf("invite-%d", id)
+		thread, err := st.EnsureConversationWithType(source, key, "email", "Invite")
+		require.NoError(t, err)
+		messageID, err := st.UpsertMessage(&store.Message{
+			SourceID: source, SourceMessageID: key, ConversationID: thread, MessageType: "email",
+			SenderID: sql.NullInt64{Int64: alice, Valid: true}, SentAt: sql.NullTime{Time: time.Now(), Valid: true},
+		})
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), "INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES (?,?,'to'),(?,?,'to')", messageID, id, messageID, owner)
+		require.NoError(t, err)
+	}
+	page, err := engine.Explore(t.Context(), query.ExploreRequest{})
+	require.NoError(t, err)
+	added, err := engine.AddNewMail(t.Context(), page, 10)
+	require.NoError(t, err)
+	require.Equal(t, 2, added)
+	for _, row := range page.Rows {
+		if !row.NotInCache {
+			continue
+		}
+		if slices.Contains(row.ParticipantIDs, room) {
+			assert.Nil(t, row.CounterpartParticipantID)
+			assert.Contains(t, row.ParticipantLabels, "Room")
+		} else {
+			assert.Equal(t, &linked, row.CounterpartParticipantID)
+		}
+	}
 }
 
 func TestSQLiteExploreMatchesCache(t *testing.T) {

@@ -5,8 +5,10 @@ import (
 	"context"
 	"slices"
 
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 // AddNewMail adds saved email to the newest unfiltered page and returns
@@ -68,6 +70,14 @@ func (e *Engine) prepareNewMail(ctx context.Context, rows []query.EntryRow) (boo
 	return true, e.keepCachedCounterparts(ctx, rows)
 }
 
+// Use the same person eligibility as the cached list: a calendar room
+// can open a profile only when it's linked to a person.
+func (e *Engine) cachedCounterpartsSQL() string {
+	clusters := "read_parquet('" + parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetParticipantClusters)) + "')"
+	canon := identityindex.CanonicalParticipantsSQL("participants", clusters)
+	return "SELECT participant_id FROM (" + canon + ") WHERE participant_id IN (SELECT UNNEST(?::BIGINT[]))"
+}
+
 // Open person reads the published cache. A first-time sender may not have
 // a profile there yet, even though the archive already knows their ID.
 func (e *Engine) keepCachedCounterparts(ctx context.Context, rows []query.EntryRow) error {
@@ -77,7 +87,7 @@ func (e *Engine) keepCachedCounterparts(ctx context.Context, rows []query.EntryR
 			ids = append(ids, *id)
 		}
 	}
-	people, err := e.DB().QueryContext(ctx, "SELECT id FROM participants WHERE id IN (SELECT UNNEST(?::BIGINT[]))", ids)
+	people, err := e.DB().QueryContext(ctx, e.cachedCounterpartsSQL(), ids)
 	if err != nil {
 		return err
 	}
