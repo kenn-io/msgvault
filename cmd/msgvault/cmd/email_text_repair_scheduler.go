@@ -16,7 +16,7 @@ func registerEmailTextRepairJob(sched *scheduler.Scheduler, st *store.Store, sta
 		Name:       emailTextRepairJobName,
 		Interval:   5 * time.Minute,
 		Background: true,
-		MaxRuntime: 30 * time.Second,
+		MaxRuntime: 5 * time.Second,
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
 			sources, err := st.ListSourcesContext(ctx, "")
 			if err != nil {
@@ -26,12 +26,7 @@ func registerEmailTextRepairJob(sched *scheduler.Scheduler, st *store.Store, sta
 				if _, _, ok := rederive.Lookup(src.SourceType); ok {
 					continue // These importers run all their own passes.
 				}
-				// Avoid walking chat archives that never ran a repair pass.
-				key, err := st.NextMigrationKeyContext(ctx, rederive.LedgerKey(src.SourceType, src.Identifier, ""), "")
-				if err != nil {
-					return err
-				}
-				if key == "" || !rederive.HealEmailText(ctx, state.logger, st, src) {
+				if !rederive.HealEmailText(ctx, state.logger, st, src) {
 					continue
 				}
 				if ctx.Err() != nil {
