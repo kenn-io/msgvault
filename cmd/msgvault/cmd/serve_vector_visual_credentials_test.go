@@ -94,7 +94,7 @@ func TestSetupVisualConsentMatchesCurrentGenerationAndManifest(t *testing.T) {
 	require.NoError(err)
 	changedFingerprint = c.Vector.MultimodalPolicyFingerprint(changedFingerprint)
 	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: changedFingerprint}
-	require.ErrorContains(requireVisualConsent(t.Context(), vf), "recorded consent does not cover")
+	require.ErrorContains(requireVisualConsent(t.Context(), vf), "changed since you consented")
 	require.NoError(st.ConsentVisualGeneration(t.Context(), generation.ID, changedFingerprint))
 	require.NoError(requireVisualConsent(t.Context(), vf))
 	assert.True(setupConsentFromStore(t.Context(), c, st).Visual, "new policy consent")

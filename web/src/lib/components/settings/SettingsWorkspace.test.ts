@@ -1079,7 +1079,7 @@ it('warns before a hosted visual build and refreshes the Overview row afterward'
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const name = 'Build visual index, Visual search';
-  const description = 'Sends attachments, including photos in email bodies, to your search provider. With Voyage, also sends part of the message text.';
+  const description = 'Sends attachments and photos in email bodies to your search provider. With Voyage, also sends part of the message text.';
   const button = await screen.findByRole('button', { name, description });
   expect(screen.getByText(description)).toBeDefined();
   await fireEvent.click(button);
@@ -1102,11 +1102,11 @@ it('requests a built-in visual build without consent and warns if the provider b
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const description = 'Downloads any missing photo models (about 650\u00a0MB).';
   const button = await screen.findByRole('button', { name: 'Build visual index, Visual search', description });
-  expect(screen.queryByText('Sends attachments, including photos in email bodies, to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
+  expect(screen.queryByText('Sends attachments and photos in email bodies to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
   await fireEvent.click(button);
   await waitFor(() => expect(body).toEqual({ consent: false }));
   await screen.findByText('Your search provider changed. Start again to confirm the upload.');
-  await screen.findByText('Sends attachments, including photos in email bodies, to your search provider. With Voyage, also sends part of the message text.');
+  await screen.findByText('Sends attachments and photos in email bodies to your search provider. With Voyage, also sends part of the message text.');
 });
 
 it('says the photo models are downloading after Build visual index', async () => {
