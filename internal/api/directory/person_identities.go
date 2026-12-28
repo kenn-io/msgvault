@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -28,25 +28,25 @@ type PersonIdentitiesResponse struct {
 	Identities []PersonIdentity `json:"identities"`
 }
 
-func registerPersonIdentityRoutes(api huma.API) {
-	list := rawAPIV1Operation("listPersonIdentities", http.MethodGet, "/people/{id}/identities",
+func (resolve Routes) RegisterPersonIdentityRoutes(api huma.API) {
+	list := apiwire.NewOperation("listPersonIdentities", http.MethodGet, "/people/{id}/identities",
 		"List a durable person's archived identities")
 	list.Description = "Lists the identities of the person's current participants. Email addresses are " +
 		"supported draft recipients; phone numbers and chat identifiers are not. " +
 		"Curated contact points and postal addresses are not listed."
-	addPersonIDParameter(&list)
+	AddPersonIDParameter(&list)
 	list.Responses = apiwire.JSONResponsesFor[PersonIdentitiesResponse](api)
 	apiwire.AddErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListPersonIdentities))
+	apiwire.RegisterRawRoute(api, list, resolve.bind((*Handler).handleListPersonIdentities))
 }
 
-func (s *Server) handleListPersonIdentities(w http.ResponseWriter, r *http.Request) {
-	identities, ok := s.store.(PersonIdentityStore)
+func (s *Handler) handleListPersonIdentities(w http.ResponseWriter, r *http.Request) {
+	identities, ok := s.Store.(PersonIdentityStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "persons_unavailable", "Person profiles are unavailable")
 		return
 	}
-	id, ok := personProfileID(w, r)
+	id, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}

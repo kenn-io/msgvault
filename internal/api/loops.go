@@ -303,7 +303,7 @@ func (s *Server) applyLoopDecision(
 			return
 		}
 	}
-	if body != nil && !decodeEntityRequest(w, r, body, "loop") {
+	if body != nil && !apiwire.DecodeEntityRequest(w, r, body, "loop") {
 		return
 	}
 	decision, err := apply(loopStore, id, questions)

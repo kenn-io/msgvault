@@ -17,6 +17,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -310,7 +311,7 @@ func resolvePersonCard(
 }
 
 func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *personcard.Inputs) error {
-	if emp, ok := s.store.(EmploymentStore); ok {
+	if emp, ok := s.store.(directory.EmploymentStore); ok {
 		proj, found, err := emp.PrimaryCurrentEmploymentContext(ctx, personID)
 		if err != nil {
 			return err
@@ -320,7 +321,7 @@ func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *
 			in.Person.UntrustedText.Title = proj.Title
 		}
 	}
-	if tracking, ok := s.store.(PersonTrackingStore); ok {
+	if tracking, ok := s.store.(directory.PersonTrackingStore); ok {
 		state, err := tracking.GetPersonTrackingContext(ctx, personID)
 		if err != nil && !errors.Is(err, store.ErrPersonNotFound) {
 			return err
@@ -329,7 +330,7 @@ func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *
 			in.Person.Tracked = state.Tracked
 		}
 	}
-	if attrs, ok := s.store.(PersonAttributeStore); ok {
+	if attrs, ok := s.store.(directory.PersonAttributeStore); ok {
 		defs, defErr := attrs.ListAttributeDefinitionsContext(ctx, store.AttributeDefinitionFilter{
 			ObjectType:    store.AttributeObjectPerson,
 			IncludeHidden: true,
@@ -636,8 +637,8 @@ func (s *Server) gatherPersonCardAgenda(ctx context.Context, personID int64, in 
 }
 
 func (s *Server) gatherPersonCardFacts(ctx context.Context, personID int64, in *personcard.Inputs, opts personcard.Options) {
-	attrs, hasAttrs := s.store.(PersonAttributeStore)
-	facts, hasFacts := s.store.(PersonFactStore)
+	attrs, hasAttrs := s.store.(directory.PersonAttributeStore)
+	facts, hasFacts := s.store.(directory.PersonFactStore)
 	if !hasAttrs && !hasFacts {
 		s.recordPersonCardGap(in, "facts_unavailable", nil)
 		return

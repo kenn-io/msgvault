@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -674,7 +675,7 @@ func TestOrganizationCreateOpenAPIDocumentsLocationHeader(t *testing.T) {
 		OpenAPIDocument(),
 		openAPIClientDocument(),
 	} {
-		operation := document.Paths[organizationsPath].Post
+		operation := document.Paths[directory.OrganizationsPath].Post
 		requirements.NotNil(operation)
 		response := operation.Responses[apiwire.HTTPStatusKey(http.StatusCreated)]
 		requirements.NotNil(response)
@@ -724,9 +725,9 @@ func TestOrganizationCreateSchemaOmitsPatchOnlyRetiredState(t *testing.T) {
 		openAPIClientDocument(),
 	} {
 		createSchema := operationBodySchema(
-			t, document, document.Paths[organizationsPath].Post)
+			t, document, document.Paths[directory.OrganizationsPath].Post)
 		patchSchema := operationBodySchema(
-			t, document, document.Paths[organizationsPath+"/{id}"].Patch)
+			t, document, document.Paths[directory.OrganizationsPath+"/{id}"].Patch)
 		requirements.NotContains(createSchema.Properties, "retired")
 		requirements.Contains(patchSchema.Properties, "retired")
 	}

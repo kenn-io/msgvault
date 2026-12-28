@@ -56,7 +56,7 @@ func registerParticipantCompletionRoute(api huma.API) {
 func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var request ParticipantCompletionHTTPRequest
-	if !decodeEntityRequest(w, r, &request, "people completion") {
+	if !apiwire.DecodeEntityRequest(w, r, &request, "people completion") {
 		return
 	}
 	queryText := strings.TrimSpace(request.Query)

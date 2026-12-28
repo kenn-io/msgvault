@@ -31,7 +31,7 @@ func registerMessageArchiveRoute(api huma.API) {
 }
 
 func decodeArchiveChange(w http.ResponseWriter, r *http.Request, change *emailtags.ArchiveChange) bool {
-	fields, ok := decodeEntityRequestFields(w, r, change, "message archive")
+	fields, ok := apiwire.DecodeEntityRequestFields(w, r, change, "message archive")
 	if !ok {
 		return false
 	}

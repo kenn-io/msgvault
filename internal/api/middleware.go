@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
@@ -58,7 +59,7 @@ func defaultCORSAllowedMethods() []string {
 func defaultCORSAllowedHeaders() []string {
 	return []string{
 		"Accept", "Authorization", "Content-Type", apiwire.IfMatchHeaderName,
-		idempotencyKeyHeaderName, "X-API-Key", "X-Request-Id", csrfHeaderName,
+		directory.IdempotencyKeyHeaderName, "X-API-Key", "X-Request-Id", csrfHeaderName,
 	}
 }
 
@@ -68,7 +69,7 @@ func defaultCORSAllowedHeaders() []string {
 // analytics refresh header marks results that a cache change may replace; the
 // engine header names the engine that served them.
 const (
-	corsExposedHeaders         = apiwire.ETagHeaderName + ", " + newPersonETagOpenAPIHeaderName + ", " + archiveUpgradeHeaderName + ", " + analyticsRefreshHeaderName + ", " + analyticsEngineHeaderName
+	corsExposedHeaders         = apiwire.ETagHeaderName + ", " + directory.NewPersonETagOpenAPIHeaderName + ", " + archiveUpgradeHeaderName + ", " + analyticsRefreshHeaderName + ", " + analyticsEngineHeaderName
 	archiveUpgradeHeaderName   = "X-Msgvault-Archive-Upgrade"
 	analyticsRefreshHeaderName = "X-Msgvault-Analytics-Refresh"
 	analyticsEngineHeaderName  = "X-Msgvault-Analytics-Engine"

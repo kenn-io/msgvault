@@ -5,17 +5,17 @@ import (
 	"fmt"
 	"strings"
 
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 )
 
-var _ api.PersonIdentityStore = (*storeAPIAdapter)(nil)
+var _ directory.PersonIdentityStore = (*storeAPIAdapter)(nil)
 
 // ListPersonIdentitiesContext lists the archived participant identities
 // currently bound to the person. Curated contact points and postal addresses
 // are not archived participant identities, so they never appear here.
 func (a *storeAPIAdapter) ListPersonIdentitiesContext(
 	ctx context.Context, personID int64,
-) ([]api.PersonIdentity, error) {
+) ([]directory.PersonIdentity, error) {
 	person, err := a.store.GetPersonContext(ctx, personID)
 	if err != nil {
 		return nil, fmt.Errorf("load person %d: %w", personID, err)
@@ -24,7 +24,7 @@ func (a *storeAPIAdapter) ListPersonIdentitiesContext(
 	if err != nil {
 		return nil, fmt.Errorf("load identities for person %d: %w", personID, err)
 	}
-	rows := make([]api.PersonIdentity, 0)
+	rows := make([]directory.PersonIdentity, 0)
 	supported := make(map[string]bool)
 	unsupported := make(map[[2]string]bool)
 	add := func(kind, value string) {
@@ -37,7 +37,7 @@ func (a *storeAPIAdapter) ListPersonIdentitiesContext(
 					supported[key] = true
 					// String keeps local-part quoting so the listed value parses back as --to.
 					mailbox := address.String()
-					rows = append(rows, api.PersonIdentity{Kind: kind, Value: mailbox[1 : len(mailbox)-1], Supported: true})
+					rows = append(rows, directory.PersonIdentity{Kind: kind, Value: mailbox[1 : len(mailbox)-1], Supported: true})
 				}
 				return
 			}
@@ -49,7 +49,7 @@ func (a *storeAPIAdapter) ListPersonIdentitiesContext(
 		}
 		if !unsupported[key] {
 			unsupported[key] = true
-			rows = append(rows, api.PersonIdentity{Kind: kind, Value: value})
+			rows = append(rows, directory.PersonIdentity{Kind: kind, Value: value})
 		}
 	}
 	for _, member := range identity.Members {

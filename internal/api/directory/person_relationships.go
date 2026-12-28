@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	relationshipTypesPath   = "/api/v1/relationship-types"
-	personRelationshipsPath = "/api/v1/person-relationships"
-	relationshipReviewsPath = "/api/v1/person-relationship-reviews"
+	RelationshipTypesPath   = "/api/v1/relationship-types"
+	PersonRelationshipsPath = "/api/v1/person-relationships"
+	RelationshipReviewsPath = "/api/v1/person-relationship-reviews"
 )
 
 // PersonRelationshipStore is the capability required by the curated person
@@ -81,92 +81,92 @@ type PatchPersonRelationshipRequest struct {
 	Notes   *string `json:"notes,omitzero" nullable:"true"`
 }
 
-func registerPersonRelationshipRoutes(api huma.API) {
-	listTypes := rawAPIV1Operation("listRelationshipTypes", http.MethodGet, "/relationship-types", "List person relationship types")
+func (resolve Routes) RegisterPersonRelationshipRoutes(api huma.API) {
+	listTypes := apiwire.NewOperation("listRelationshipTypes", http.MethodGet, "/relationship-types", "List person relationship types")
 	listTypes.Responses = apiwire.JSONResponsesFor[RelationshipTypesResponse](api)
 	apiwire.AddErrorResponses(api, listTypes.Responses, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, listTypes, withServer((*Server).handleListRelationshipTypes))
+	apiwire.RegisterRawRoute(api, listTypes, resolve.bind((*Handler).handleListRelationshipTypes))
 
-	createType := rawAPIV1Operation("createRelationshipType", http.MethodPost, "/relationship-types", "Create a user-owned relationship type")
+	createType := apiwire.NewOperation("createRelationshipType", http.MethodPost, "/relationship-types", "Create a user-owned relationship type")
 	createType.RequestBody = apiwire.JSONRequestBodyFor[CreateRelationshipTypeRequest](api)
 	createType.Responses = apiwire.JSONResponsesFor[store.RelationshipType](api, http.StatusCreated)
 	addRelationshipTypeHeaders(createType.Responses[apiwire.HTTPStatusKey(http.StatusCreated)], true)
 	apiwire.AddErrorResponses(api, createType.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, createType, withServer((*Server).handleCreateRelationshipType))
+	apiwire.RegisterRawRoute(api, createType, resolve.bind((*Handler).handleCreateRelationshipType))
 
-	getType := rawAPIV1Operation("getRelationshipType", http.MethodGet, "/relationship-types/{id}", "Get a relationship type")
+	getType := apiwire.NewOperation("getRelationshipType", http.MethodGet, "/relationship-types/{id}", "Get a relationship type")
 	addRelationshipIDParameter(&getType, "Relationship type ID")
 	getType.Responses = apiwire.JSONResponsesFor[store.RelationshipType](api)
 	addRelationshipTypeHeaders(getType.Responses[apiwire.HTTPStatusKey(http.StatusOK)], false)
 	apiwire.AddErrorResponses(api, getType.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, getType, withServer((*Server).handleGetRelationshipType))
+	apiwire.RegisterRawRoute(api, getType, resolve.bind((*Handler).handleGetRelationshipType))
 
-	patchType := rawAPIV1Operation("patchRelationshipType", http.MethodPatch, "/relationship-types/{id}", "Update a relationship type")
+	patchType := apiwire.NewOperation("patchRelationshipType", http.MethodPatch, "/relationship-types/{id}", "Update a relationship type")
 	addRelationshipIDParameter(&patchType, "Relationship type ID")
 	addRelationshipIfMatchParameter(&patchType, "relationship type")
 	patchType.RequestBody = apiwire.JSONRequestBodyFor[PatchRelationshipTypeRequest](api)
 	patchType.Responses = apiwire.JSONResponsesFor[store.RelationshipType](api)
 	addRelationshipTypeHeaders(patchType.Responses[apiwire.HTTPStatusKey(http.StatusOK)], false)
 	apiwire.AddErrorResponses(api, patchType.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, patchType, withServer((*Server).handlePatchRelationshipType))
+	apiwire.RegisterRawRoute(api, patchType, resolve.bind((*Handler).handlePatchRelationshipType))
 
-	deleteType := rawAPIV1Operation("deleteRelationshipType", http.MethodDelete, "/relationship-types/{id}", "Delete an unused relationship type")
+	deleteType := apiwire.NewOperation("deleteRelationshipType", http.MethodDelete, "/relationship-types/{id}", "Delete an unused relationship type")
 	addRelationshipIDParameter(&deleteType, "Relationship type ID")
 	addRelationshipIfMatchParameter(&deleteType, "relationship type")
 	deleteType.Responses = apiwire.RawHumaResponses(http.StatusNoContent)
 	deleteType.Responses["default"] = apiwire.ErrorResponseFor(api)
 	apiwire.AddErrorResponses(api, deleteType.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, deleteType, withServer((*Server).handleDeleteRelationshipType))
+	apiwire.RegisterRawRoute(api, deleteType, resolve.bind((*Handler).handleDeleteRelationshipType))
 
-	listForPerson := rawAPIV1Operation("listPersonRelationships", http.MethodGet, "/people/{id}/relationships", "List one person's relationships")
+	listForPerson := apiwire.NewOperation("listPersonRelationships", http.MethodGet, "/people/{id}/relationships", "List one person's relationships")
 	addRelationshipIDParameter(&listForPerson, "Durable person ID")
 	listForPerson.Parameters = append(listForPerson.Parameters, &huma.Param{Name: "include_ended", In: apiwire.QueryParamLocation, Schema: &huma.Schema{Type: huma.TypeBoolean}})
 	listForPerson.Responses = apiwire.JSONResponsesFor[PersonRelationshipsResponse](api)
 	apiwire.AddErrorResponses(api, listForPerson.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, listForPerson, withServer((*Server).handleListPersonRelationships))
+	apiwire.RegisterRawRoute(api, listForPerson, resolve.bind((*Handler).handleListPersonRelationships))
 
-	createEdge := rawAPIV1Operation("createPersonRelationship", http.MethodPost, "/person-relationships", "Declare a relationship between two persons")
+	createEdge := apiwire.NewOperation("createPersonRelationship", http.MethodPost, "/person-relationships", "Declare a relationship between two persons")
 	createEdge.RequestBody = apiwire.JSONRequestBodyFor[CreatePersonRelationshipRequest](api)
 	createEdge.Responses = apiwire.JSONResponsesFor[store.PersonRelationship](api, http.StatusCreated)
 	addPersonRelationshipHeaders(createEdge.Responses[apiwire.HTTPStatusKey(http.StatusCreated)], true)
 	apiwire.AddErrorResponses(api, createEdge.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, createEdge, withServer((*Server).handleCreatePersonRelationship))
+	apiwire.RegisterRawRoute(api, createEdge, resolve.bind((*Handler).handleCreatePersonRelationship))
 
-	getEdge := rawAPIV1Operation("getPersonRelationship", http.MethodGet, "/person-relationships/{id}", "Get one person relationship")
+	getEdge := apiwire.NewOperation("getPersonRelationship", http.MethodGet, "/person-relationships/{id}", "Get one person relationship")
 	addRelationshipIDParameter(&getEdge, "Person relationship ID")
 	getEdge.Responses = apiwire.JSONResponsesFor[store.PersonRelationship](api)
 	addPersonRelationshipHeaders(getEdge.Responses[apiwire.HTTPStatusKey(http.StatusOK)], false)
 	apiwire.AddErrorResponses(api, getEdge.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, getEdge, withServer((*Server).handleGetPersonRelationship))
+	apiwire.RegisterRawRoute(api, getEdge, resolve.bind((*Handler).handleGetPersonRelationship))
 
-	patchEdge := rawAPIV1Operation("patchPersonRelationship", http.MethodPatch, "/person-relationships/{id}", "End a relationship or replace its notes")
+	patchEdge := apiwire.NewOperation("patchPersonRelationship", http.MethodPatch, "/person-relationships/{id}", "End a relationship or replace its notes")
 	addRelationshipIDParameter(&patchEdge, "Person relationship ID")
 	addRelationshipIfMatchParameter(&patchEdge, "person relationship")
 	patchEdge.RequestBody = apiwire.JSONRequestBodyFor[PatchPersonRelationshipRequest](api)
 	patchEdge.Responses = apiwire.JSONResponsesFor[store.PersonRelationship](api)
 	addPersonRelationshipHeaders(patchEdge.Responses[apiwire.HTTPStatusKey(http.StatusOK)], false)
 	apiwire.AddErrorResponses(api, patchEdge.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, patchEdge, withServer((*Server).handlePatchPersonRelationship))
+	apiwire.RegisterRawRoute(api, patchEdge, resolve.bind((*Handler).handlePatchPersonRelationship))
 
-	deleteEdge := rawAPIV1Operation("deletePersonRelationship", http.MethodDelete, "/person-relationships/{id}", "Delete a person relationship")
+	deleteEdge := apiwire.NewOperation("deletePersonRelationship", http.MethodDelete, "/person-relationships/{id}", "Delete a person relationship")
 	addRelationshipIDParameter(&deleteEdge, "Person relationship ID")
 	addRelationshipIfMatchParameter(&deleteEdge, "person relationship")
 	deleteEdge.Responses = apiwire.RawHumaResponses(http.StatusNoContent)
 	deleteEdge.Responses["default"] = apiwire.ErrorResponseFor(api)
 	apiwire.AddErrorResponses(api, deleteEdge.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, deleteEdge, withServer((*Server).handleDeletePersonRelationship))
+	apiwire.RegisterRawRoute(api, deleteEdge, resolve.bind((*Handler).handleDeletePersonRelationship))
 
-	listReviews := rawAPIV1Operation("listPersonRelationshipReviews", http.MethodGet, "/person-relationship-reviews", "List imported RELATED values awaiting review")
+	listReviews := apiwire.NewOperation("listPersonRelationshipReviews", http.MethodGet, "/person-relationship-reviews", "List imported RELATED values awaiting review")
 	listReviews.Parameters = append(listReviews.Parameters,
 		&huma.Param{Name: "status", In: apiwire.QueryParamLocation, Schema: &huma.Schema{Type: huma.TypeString, Enum: []any{"pending", "accepted", "rejected"}}},
 		&huma.Param{Name: "person_id", In: apiwire.QueryParamLocation, Schema: &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64}},
 	)
 	listReviews.Responses = apiwire.JSONResponsesFor[RelationshipReviewsResponse](api)
 	apiwire.AddErrorResponses(api, listReviews.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, listReviews, withServer((*Server).handleListRelationshipReviews))
+	apiwire.RegisterRawRoute(api, listReviews, resolve.bind((*Handler).handleListRelationshipReviews))
 }
 
-func (s *Server) handleListRelationshipTypes(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListRelationshipTypes(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
@@ -180,13 +180,13 @@ func (s *Server) handleListRelationshipTypes(w http.ResponseWriter, r *http.Requ
 	apiwire.WriteJSON(w, http.StatusOK, RelationshipTypesResponse{RelationshipTypes: types})
 }
 
-func (s *Server) handleCreateRelationshipType(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleCreateRelationshipType(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
 	}
 	var request CreateRelationshipTypeRequest
-	if !decodePersonRequest(w, r, &request) {
+	if !DecodePersonRequest(w, r, &request) {
 		return
 	}
 	created, err := relationships.CreateRelationshipTypeContext(r.Context(), store.RelationshipTypeInput{Slug: request.Slug, ForwardLabel: request.ForwardLabel, ReverseLabel: request.ReverseLabel, IsSymmetric: request.IsSymmetric, VCardRelatedType: request.VCardRelatedType, Color: request.Color, Icon: request.Icon, Description: request.Description})
@@ -194,11 +194,11 @@ func (s *Server) handleCreateRelationshipType(w http.ResponseWriter, r *http.Req
 		s.writeRelationshipError(w, err)
 		return
 	}
-	w.Header().Set("Location", relationshipTypesPath+"/"+strconv.FormatInt(created.ID, 10))
+	w.Header().Set("Location", RelationshipTypesPath+"/"+strconv.FormatInt(created.ID, 10))
 	writeRelationshipType(w, http.StatusCreated, created)
 }
 
-func (s *Server) handleGetRelationshipType(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetRelationshipType(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
@@ -215,7 +215,7 @@ func (s *Server) handleGetRelationshipType(w http.ResponseWriter, r *http.Reques
 	writeRelationshipType(w, http.StatusOK, relationshipType)
 }
 
-func (s *Server) handlePatchRelationshipType(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handlePatchRelationshipType(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
@@ -229,7 +229,7 @@ func (s *Server) handlePatchRelationshipType(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var request PatchRelationshipTypeRequest
-	fields, ok := decodePersonRequestFields(w, r, &request)
+	fields, ok := DecodePersonRequestFields(w, r, &request)
 	if !ok {
 		return
 	}
@@ -270,7 +270,7 @@ func (s *Server) handlePatchRelationshipType(w http.ResponseWriter, r *http.Requ
 	writeRelationshipType(w, http.StatusOK, updated)
 }
 
-func (s *Server) handleDeleteRelationshipType(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleDeleteRelationshipType(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
@@ -290,7 +290,7 @@ func (s *Server) handleDeleteRelationshipType(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleListPersonRelationships(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPersonRelationships(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
@@ -312,13 +312,13 @@ func (s *Server) handleListPersonRelationships(w http.ResponseWriter, r *http.Re
 	apiwire.WriteJSON(w, http.StatusOK, PersonRelationshipsResponse{Relationships: views})
 }
 
-func (s *Server) handleCreatePersonRelationship(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleCreatePersonRelationship(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
 	}
 	var request CreatePersonRelationshipRequest
-	if !decodePersonRequest(w, r, &request) {
+	if !DecodePersonRequest(w, r, &request) {
 		return
 	}
 	startDate, ok := relationshipPartialDate(w, "start_date", request.StartDate)
@@ -338,11 +338,11 @@ func (s *Server) handleCreatePersonRelationship(w http.ResponseWriter, r *http.R
 		s.writeRelationshipError(w, err)
 		return
 	}
-	w.Header().Set("Location", personRelationshipsPath+"/"+strconv.FormatInt(created.ID, 10))
+	w.Header().Set("Location", PersonRelationshipsPath+"/"+strconv.FormatInt(created.ID, 10))
 	writePersonRelationship(w, http.StatusCreated, created)
 }
 
-func (s *Server) handleGetPersonRelationship(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonRelationship(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
@@ -359,7 +359,7 @@ func (s *Server) handleGetPersonRelationship(w http.ResponseWriter, r *http.Requ
 	writePersonRelationship(w, http.StatusOK, edge)
 }
 
-func (s *Server) handlePatchPersonRelationship(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handlePatchPersonRelationship(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
@@ -373,7 +373,7 @@ func (s *Server) handlePatchPersonRelationship(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var request PatchPersonRelationshipRequest
-	fields, ok := decodePersonRequestFields(w, r, &request)
+	fields, ok := DecodePersonRequestFields(w, r, &request)
 	if !ok {
 		return
 	}
@@ -402,7 +402,7 @@ func (s *Server) handlePatchPersonRelationship(w http.ResponseWriter, r *http.Re
 	writePersonRelationship(w, http.StatusOK, updated)
 }
 
-func (s *Server) handleDeletePersonRelationship(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleDeletePersonRelationship(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
@@ -422,7 +422,7 @@ func (s *Server) handleDeletePersonRelationship(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleListRelationshipReviews(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListRelationshipReviews(w http.ResponseWriter, r *http.Request) {
 	relationships, ok := s.personRelationshipStore(w)
 	if !ok {
 		return
@@ -454,15 +454,15 @@ func (s *Server) handleListRelationshipReviews(w http.ResponseWriter, r *http.Re
 	apiwire.WriteJSON(w, http.StatusOK, RelationshipReviewsResponse{Reviews: reviews})
 }
 
-func (s *Server) personRelationshipStore(w http.ResponseWriter) (PersonRelationshipStore, bool) {
-	relationships, ok := s.store.(PersonRelationshipStore)
+func (s *Handler) personRelationshipStore(w http.ResponseWriter) (PersonRelationshipStore, bool) {
+	relationships, ok := s.Store.(PersonRelationshipStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_relationships_unavailable", "Person relationships are unavailable")
 	}
 	return relationships, ok
 }
 
-func (s *Server) writeRelationshipError(w http.ResponseWriter, err error) {
+func (s *Handler) writeRelationshipError(w http.ResponseWriter, err error) {
 	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
@@ -492,7 +492,7 @@ func (s *Server) writeRelationshipError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonRelationshipSelf), errors.Is(err, store.ErrPersonRelationshipInterval), errors.Is(err, store.ErrPersonRelationshipInvalid), errors.Is(err, store.ErrRelationshipTypeInvalid), errors.Is(err, store.ErrRelationshipTypeSymmetricLabels), errors.Is(err, store.ErrRelationshipReviewInvalid), errors.Is(err, store.ErrInvalidPartialDate), errors.Is(err, store.ErrConfidenceScope), errors.Is(err, store.ErrInvalidProvenance):
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_relationship", err.Error())
 	default:
-		s.logger.Error("person relationship operation failed", "error", err)
+		s.Logger.Error("person relationship operation failed", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_relationship_failed", "Person relationship operation failed")
 	}
 }

@@ -1,18 +1,23 @@
-package api
+package directory_test
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -24,7 +29,7 @@ func TestOrganizationHTTPCreateGetListPatchAndDelete(t *testing.T) {
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
 
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company","primary_domain":"Example.com"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
@@ -34,11 +39,11 @@ func TestOrganizationHTTPCreateGetListPatchAndDelete(t *testing.T) {
 	assert.Equal("example.com", *created.PrimaryDomain)
 	etag := createdResponse.Header().Get("ETag")
 	assert.Equal(fmt.Sprintf(`"organization-%d-r1"`, created.ID), etag)
-	assert.Equal(fmt.Sprintf("%s/%d", organizationsPath, created.ID), createdResponse.Header().Get("Location"))
+	assert.Equal(fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID), createdResponse.Header().Get("Location"))
 
-	listResponse := organizationRequest(t, srv, http.MethodGet, organizationsPath, nil, "")
+	listResponse := organizationRequest(t, srv, http.MethodGet, directory.OrganizationsPath, nil, "")
 	require.Equal(http.StatusOK, listResponse.Code)
-	var listed OrganizationsResponse
+	var listed directory.OrganizationsResponse
 	require.NoError(json.Unmarshal(listResponse.Body.Bytes(), &listed))
 	require.Len(listed.Organizations, 1)
 	assert.Equal(int64(1), listed.Total)
@@ -46,12 +51,12 @@ func TestOrganizationHTTPCreateGetListPatchAndDelete(t *testing.T) {
 	assert.Equal(0, listed.Offset)
 
 	getResponse := organizationRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID), nil, "")
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID), nil, "")
 	require.Equal(http.StatusOK, getResponse.Code)
 	assert.Equal(etag, getResponse.Header().Get("ETag"))
 
 	patchResponse := organizationRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID),
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID),
 		[]byte(`{"name":"Example Group","kind":"company","description":"Renamed."}`), etag)
 	require.Equal(http.StatusOK, patchResponse.Code)
 	var patched store.Organization
@@ -61,20 +66,20 @@ func TestOrganizationHTTPCreateGetListPatchAndDelete(t *testing.T) {
 	assert.Equal(created.Revision+1, patched.Revision)
 
 	staleResponse := organizationRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID), []byte(`{"name":"Stale"}`), etag)
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID), []byte(`{"name":"Stale"}`), etag)
 	require.Equal(http.StatusConflict, staleResponse.Code)
 	assert.Contains(staleResponse.Body.String(), "organization_revision_conflict")
 
 	missingIfMatch := organizationRequest(t, srv, http.MethodDelete,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID), nil, "")
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID), nil, "")
 	require.Equal(http.StatusPreconditionRequired, missingIfMatch.Code)
 
 	deleteResponse := organizationRequest(t, srv, http.MethodDelete,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID), nil, patchResponse.Header().Get("ETag"))
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID), nil, patchResponse.Header().Get("ETag"))
 	require.Equal(http.StatusNoContent, deleteResponse.Code)
 
 	goneResponse := organizationRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID), nil, "")
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID), nil, "")
 	require.Equal(http.StatusNotFound, goneResponse.Code)
 	assert.Contains(goneResponse.Body.String(), "organization_not_found")
 }
@@ -85,29 +90,29 @@ func TestOrganizationHTTPRejectsInvalidRequests(t *testing.T) {
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
 
-	blankName := organizationRequest(t, srv, http.MethodPost, organizationsPath, []byte(`{"name":"   "}`), "")
+	blankName := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath, []byte(`{"name":"   "}`), "")
 	require.Equal(http.StatusBadRequest, blankName.Code)
 	assert.Contains(blankName.Body.String(), "invalid_organization")
 
-	unknownKind := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	unknownKind := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"conglomerate"}`), "")
 	require.Equal(http.StatusBadRequest, unknownKind.Code)
 	assert.Contains(unknownKind.Body.String(), "invalid_organization")
 
-	unknownField := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	unknownField := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","company":"nope"}`), "")
 	require.Equal(http.StatusBadRequest, unknownField.Code)
 
-	retiredOnCreate := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	retiredOnCreate := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Retired At Birth","retired":true}`), "")
 	require.Equal(http.StatusBadRequest, retiredOnCreate.Code)
 	assert.Contains(retiredOnCreate.Body.String(), `unknown object member name \"retired\"`)
 
-	badID := organizationRequest(t, srv, http.MethodGet, organizationsPath+"/0", nil, "")
+	badID := organizationRequest(t, srv, http.MethodGet, directory.OrganizationsPath+"/0", nil, "")
 	require.Equal(http.StatusBadRequest, badID.Code)
 	assert.Contains(badID.Body.String(), "invalid_organization_id")
 
-	foreignTag := organizationRequest(t, srv, http.MethodDelete, organizationsPath+"/1", nil, `"person-1-r1"`)
+	foreignTag := organizationRequest(t, srv, http.MethodDelete, directory.OrganizationsPath+"/1", nil, `"person-1-r1"`)
 	require.Equal(http.StatusBadRequest, foreignTag.Code)
 	assert.Contains(foreignTag.Body.String(), "invalid_if_match")
 }
@@ -118,14 +123,14 @@ func TestOrganizationHTTPRejectsInvalidProfileValues(t *testing.T) {
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
 
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
 	response := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), []byte(`{
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), []byte(`{
 			"contact_points":[{"contact_kind":"username","original_value":"example","service_slug":"missing-service","source":"user"}]
 		}`), createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusBadRequest, response.Code)
@@ -138,14 +143,14 @@ func TestOrganizationHTTPRejectsUnknownProfileIdentifierKind(t *testing.T) {
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
 
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
 	response := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), []byte(`{
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), []byte(`{
 			"identifiers":[{"identifier_kind":"bogus","identifier_value":"example","source":"user"}]
 		}`), createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusBadRequest, response.Code)
@@ -157,9 +162,9 @@ func TestOrganizationHTTPDeleteWithEmploymentReturnsConflict(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, st := newOrganizationTestServerWithStore(t)
-	person := mustAPIPerson(t, st, "alice@example.com", "alice")
+	person := apitest.MustPerson(t, st, "alice@example.com", "alice")
 
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
@@ -172,12 +177,12 @@ func TestOrganizationHTTPDeleteWithEmploymentReturnsConflict(t *testing.T) {
 	require.NoError(err)
 
 	deleteResponse := organizationRequest(t, srv, http.MethodDelete,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID), nil, createdResponse.Header().Get("ETag"))
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID), nil, createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusConflict, deleteResponse.Code)
 	assert.Contains(deleteResponse.Body.String(), "organization_has_employments")
 
 	retireResponse := organizationRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID),
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID),
 		[]byte(`{"name":"Example Org","kind":"company","retired":true}`), createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, retireResponse.Code)
 	var retired store.Organization
@@ -191,14 +196,14 @@ func TestOrganizationHTTPPatchReplacesFieldsAndLifecycleInOneRevision(t *testing
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
 
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
 	patchedResponse := organizationRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID),
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID),
 		[]byte(`{"name":"Example Group","kind":"company","retired":true}`),
 		createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, patchedResponse.Code)
@@ -215,20 +220,20 @@ func TestOrganizationHTTPPatchWithoutRetiredPreservesLifecycle(t *testing.T) {
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
 
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
 	retireResponse := organizationRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID),
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID),
 		[]byte(`{"name":"Example Org","kind":"company","retired":true}`),
 		createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, retireResponse.Code)
 
 	renameResponse := organizationRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID),
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID),
 		[]byte(`{"name":"Example Group","kind":"company"}`),
 		retireResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, renameResponse.Code)
@@ -255,7 +260,7 @@ func TestOrganizationHTTPPatchRejectsMergedRowWithoutPartialFieldUpdate(t *testi
 	require.NoError(err)
 
 	response := organizationRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", organizationsPath, redirect.ID),
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, redirect.ID),
 		[]byte(`{"name":"Hidden Rewrite","kind":"company","retired":false}`),
 		fmt.Sprintf(`"organization-%d-r%d"`, redirect.ID, redirect.Revision))
 	require.Equal(http.StatusBadRequest, response.Code)
@@ -272,7 +277,7 @@ func TestConcurrentOrganizationHTTPPatchesShareOneRevisionCAS(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 
@@ -287,7 +292,7 @@ func TestConcurrentOrganizationHTTPPatchesShareOneRevisionCAS(t *testing.T) {
 			defer wait.Done()
 			<-start
 			response := organizationRequest(t, srv, http.MethodPatch,
-				organizationsPath+"/1",
+				directory.OrganizationsPath+"/1",
 				fmt.Appendf(nil, `{"name":%q,"kind":"company","retired":true}`, replacement),
 				createdResponse.Header().Get("ETag"))
 			codes[index] = response.Code
@@ -316,13 +321,13 @@ func TestOrganizationHTTPProfileReplacementAndHistory(t *testing.T) {
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
 
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
-	profilePath := fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID)
+	profilePath := fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID)
 	firstResponse := organizationRequest(t, srv, http.MethodPut, profilePath, []byte(`{
 		"names":[{"name":"Example Organisation","name_kind":"alias","source":"user"}],
 		"identifiers":[{"identifier_kind":"domain","identifier_value":"Example.com","source":"user"}],
@@ -345,7 +350,7 @@ func TestOrganizationHTTPProfileReplacementAndHistory(t *testing.T) {
 	require.Len(second.Identifiers, 1)
 
 	historyResponse := organizationRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d/history", organizationsPath, created.ID), nil, "")
+		fmt.Sprintf("%s/%d/history", directory.OrganizationsPath, created.ID), nil, "")
 	require.Equal(http.StatusOK, historyResponse.Code)
 	var history store.OrganizationProfile
 	require.NoError(json.Unmarshal(historyResponse.Body.Bytes(), &history))
@@ -361,15 +366,15 @@ func TestOrganizationHTTPMergeMovesEmploymentAndBumpsBothRevisions(t *testing.T)
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, st := newOrganizationTestServerWithStore(t)
-	person := mustAPIPerson(t, st, "alice@example.com", "alice")
+	person := apitest.MustPerson(t, st, "alice@example.com", "alice")
 
-	survivorResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	survivorResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, survivorResponse.Code)
 	var survivor store.Organization
 	require.NoError(json.Unmarshal(survivorResponse.Body.Bytes(), &survivor))
 
-	losingResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	losingResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org Inc","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, losingResponse.Code)
 	var losing store.Organization
@@ -382,7 +387,7 @@ func TestOrganizationHTTPMergeMovesEmploymentAndBumpsBothRevisions(t *testing.T)
 	require.NoError(err)
 
 	mergeResponse := organizationRequest(t, srv, http.MethodPost,
-		fmt.Sprintf("%s/%d/merge", organizationsPath, survivor.ID),
+		fmt.Sprintf("%s/%d/merge", directory.OrganizationsPath, survivor.ID),
 		fmt.Appendf(nil, `{"losing_organization_id":%d,"losing_revision":%d}`, losing.ID, losing.Revision),
 		survivorResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, mergeResponse.Code)
@@ -396,7 +401,7 @@ func TestOrganizationHTTPMergeMovesEmploymentAndBumpsBothRevisions(t *testing.T)
 	assert.Equal(survivor.ID, moved.OrganizationID)
 
 	selfMerge := organizationRequest(t, srv, http.MethodPost,
-		fmt.Sprintf("%s/%d/merge", organizationsPath, survivor.ID),
+		fmt.Sprintf("%s/%d/merge", directory.OrganizationsPath, survivor.ID),
 		fmt.Appendf(nil, `{"losing_organization_id":%d,"losing_revision":%d}`, survivor.ID, merged.Revision),
 		mergeResponse.Header().Get("ETag"))
 	require.Equal(http.StatusBadRequest, selfMerge.Code)
@@ -410,13 +415,13 @@ func TestOrganizationHTTPAttributesListAndSet(t *testing.T) {
 	srv, st := newOrganizationTestServerWithStore(t)
 	definition := mustAPIOrganizationAttributeDefinition(t, st, "industry_focus")
 
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
-	attributesPath := fmt.Sprintf("%s/%d/attributes", organizationsPath, created.ID)
+	attributesPath := fmt.Sprintf("%s/%d/attributes", directory.OrganizationsPath, created.ID)
 	setResponse := organizationRequest(t, srv, http.MethodPost, attributesPath,
 		[]byte(`{"definition_slug":"industry_focus","value":{"type":"text","text":"archival software"},"source":"user"}`), "")
 	require.Equal(http.StatusCreated, setResponse.Code)
@@ -424,14 +429,14 @@ func TestOrganizationHTTPAttributesListAndSet(t *testing.T) {
 
 	listResponse := organizationRequest(t, srv, http.MethodGet, attributesPath, nil, "")
 	require.Equal(http.StatusOK, listResponse.Code)
-	var listed OrganizationAttributesResponse
+	var listed directory.OrganizationAttributesResponse
 	require.NoError(json.Unmarshal(listResponse.Body.Bytes(), &listed))
 	require.Len(listed.Values, 1)
 
 	historyResponse := organizationRequest(t, srv, http.MethodGet,
 		attributesPath+"?include_superseded=true", nil, "")
 	require.Equal(http.StatusOK, historyResponse.Code)
-	var history OrganizationAttributesResponse
+	var history directory.OrganizationAttributesResponse
 	require.NoError(json.Unmarshal(historyResponse.Body.Bytes(), &history))
 	assert.Len(history.Values, 1)
 }
@@ -442,15 +447,15 @@ func TestOrganizationHTTPAttributeClearSupportsCASOrdinalAndDryRun(t *testing.T)
 	require := require.New(t)
 	srv, st := newOrganizationTestServerWithStore(t)
 	mustAPIOrganizationAttributeDefinition(t, st, "industry_focus")
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
-	path := fmt.Sprintf("%s/%d/attributes/industry_focus", organizationsPath, created.ID)
+	path := fmt.Sprintf("%s/%d/attributes/industry_focus", directory.OrganizationsPath, created.ID)
 	setResponse := organizationRequest(t, srv, http.MethodPost,
-		fmt.Sprintf("%s/%d/attributes", organizationsPath, created.ID),
+		fmt.Sprintf("%s/%d/attributes", directory.OrganizationsPath, created.ID),
 		[]byte(`{"definition_slug":"industry_focus","value":{"type":"text","text":"archival software"},"source":"user"}`), "")
 	require.Equal(http.StatusCreated, setResponse.Code, setResponse.Body.String())
 	var set store.OrganizationAttributeWrite
@@ -488,20 +493,20 @@ func TestOrganizationHTTPProfileAcceptsInlineMediaBeyondGenericRequestLimit(t *t
 	assert := assert.New(t)
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
-	profileBody, err := json.Marshal(OrganizationProfileBody{Media: []OrganizationMediaBody{{
+	profileBody, err := json.Marshal(directory.OrganizationProfileBody{Media: []directory.OrganizationMediaBody{{
 		Source:    string(store.ProvenanceUser),
 		MediaKind: "logo", Data: bytes.Repeat([]byte("x"), 800*1024),
 	}}})
 	require.NoError(err)
 	assert.Greater(len(profileBody), 1<<20, "regression body must exceed the generic decoder limit")
 	response := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), profileBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), profileBody,
 		createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	var profile store.OrganizationProfile
@@ -516,27 +521,27 @@ func TestOrganizationHTTPProfileRejectsTooManyValues(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	srv := newOrganizationTestServer(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	requirements.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	requirements.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
-	categories := make([]OrganizationCategoryBody, store.MaxOrganizationProfileValues+1)
+	categories := make([]directory.OrganizationCategoryBody, store.MaxOrganizationProfileValues+1)
 	for i := range categories {
-		categories[i] = OrganizationCategoryBody{
+		categories[i] = directory.OrganizationCategoryBody{
 			Source:   string(store.ProvenanceUser),
 			Category: fmt.Sprintf("category-%d", i),
 		}
 	}
-	body, err := json.Marshal(OrganizationProfileBody{Categories: categories})
+	body, err := json.Marshal(directory.OrganizationProfileBody{Categories: categories})
 	requirements.NoError(err)
 	response := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), body,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), body,
 		createdResponse.Header().Get("ETag"))
 	requirements.Equal(http.StatusRequestEntityTooLarge, response.Code, response.Body.String())
 
-	apiError := decodeErrorEnvelope(t, response)
+	apiError := apitest.DecodeErrorEnvelope(t, response)
 	assertions.Equal("organization_profile_too_large", apiError.Error)
 }
 
@@ -545,14 +550,14 @@ func TestOrganizationHTTPProfilePutRoundTripsEnvelopeMetadata(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
 	activeFrom := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
-	name := OrganizationNameBody{
+	name := directory.OrganizationNameBody{
 		TypeLabel:  new("work"),
 		TypeTokens: []string{"work", "primary"},
 		Source:     string(store.ProvenanceExtraction),
@@ -561,10 +566,10 @@ func TestOrganizationHTTPProfilePutRoundTripsEnvelopeMetadata(t *testing.T) {
 		ActiveFrom: &activeFrom,
 		Name:       "Example Organisation", NameKind: "alias",
 	}
-	firstBody, err := json.Marshal(OrganizationProfileBody{Names: []OrganizationNameBody{name}})
+	firstBody, err := json.Marshal(directory.OrganizationProfileBody{Names: []directory.OrganizationNameBody{name}})
 	require.NoError(err)
 	firstPut := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), firstBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), firstBody,
 		createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, firstPut.Code, firstPut.Body.String())
 	var firstProfile store.OrganizationProfile
@@ -579,16 +584,16 @@ func TestOrganizationHTTPProfilePutRoundTripsEnvelopeMetadata(t *testing.T) {
 	require.NotNil(envelope.ActiveFrom)
 	assert.True(envelope.ActiveFrom.Equal(activeFrom))
 
-	secondBody, err := json.Marshal(OrganizationProfileBody{
-		Names: []OrganizationNameBody{name},
-		Categories: []OrganizationCategoryBody{{
+	secondBody, err := json.Marshal(directory.OrganizationProfileBody{
+		Names: []directory.OrganizationNameBody{name},
+		Categories: []directory.OrganizationCategoryBody{{
 			Source:   string(store.ProvenanceUser),
 			Category: "vendor",
 		}},
 	})
 	require.NoError(err)
 	secondPut := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), secondBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), secondBody,
 		firstPut.Header().Get("ETag"))
 	require.Equal(http.StatusOK, secondPut.Code, secondPut.Body.String())
 	var secondProfile store.OrganizationProfile
@@ -609,7 +614,7 @@ func TestOrganizationHTTPProfilePutRetainsSourceResourceUID(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, st := newOrganizationTestServerWithStore(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
@@ -628,7 +633,7 @@ func TestOrganizationHTTPProfilePutRetainsSourceResourceUID(t *testing.T) {
 	require.Len(seeded.Names, 1)
 
 	getResponse := organizationRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d", organizationsPath, created.ID), nil, "")
+		fmt.Sprintf("%s/%d", directory.OrganizationsPath, created.ID), nil, "")
 	require.Equal(http.StatusOK, getResponse.Code, getResponse.Body.String())
 	var fetched store.OrganizationProfile
 	require.NoError(json.Unmarshal(getResponse.Body.Bytes(), &fetched))
@@ -644,7 +649,7 @@ func TestOrganizationHTTPProfilePutRetainsSourceResourceUID(t *testing.T) {
 	}}})
 	require.NoError(err)
 	putResponse := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), putBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), putBody,
 		getResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, putResponse.Code, putResponse.Body.String())
 	var replaced store.OrganizationProfile
@@ -661,14 +666,14 @@ func TestOrganizationHTTPProfileMediaContentRoundTrip(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
 	logo := []byte("synthetic-logo-bytes")
-	profileBody, err := json.Marshal(OrganizationProfileBody{Media: []OrganizationMediaBody{
+	profileBody, err := json.Marshal(directory.OrganizationProfileBody{Media: []directory.OrganizationMediaBody{
 		{
 			Source:    string(store.ProvenanceUser),
 			MediaKind: "logo", MediaType: new("image/png"), Data: logo,
@@ -680,7 +685,7 @@ func TestOrganizationHTTPProfileMediaContentRoundTrip(t *testing.T) {
 	}})
 	require.NoError(err)
 	putResponse := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), profileBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), profileBody,
 		createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, putResponse.Code, putResponse.Body.String())
 	var profile store.OrganizationProfile
@@ -699,20 +704,20 @@ func TestOrganizationHTTPProfileMediaContentRoundTrip(t *testing.T) {
 	require.NotZero(uriOnlyID)
 
 	content := organizationRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d/profile/media/%d/content", organizationsPath, created.ID, inlineID),
+		fmt.Sprintf("%s/%d/profile/media/%d/content", directory.OrganizationsPath, created.ID, inlineID),
 		nil, "")
 	require.Equal(http.StatusOK, content.Code, content.Body.String())
 	assert.Equal("image/png", content.Header().Get("Content-Type"))
 	assert.Equal(logo, content.Body.Bytes())
 
 	uriOnly := organizationRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d/profile/media/%d/content", organizationsPath, created.ID, uriOnlyID),
+		fmt.Sprintf("%s/%d/profile/media/%d/content", directory.OrganizationsPath, created.ID, uriOnlyID),
 		nil, "")
 	require.Equal(http.StatusNotFound, uriOnly.Code)
 	assert.Contains(uriOnly.Body.String(), "profile_media_content_unavailable")
 
 	missing := organizationRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d/profile/media/999999/content", organizationsPath, created.ID),
+		fmt.Sprintf("%s/%d/profile/media/999999/content", directory.OrganizationsPath, created.ID),
 		nil, "")
 	require.Equal(http.StatusNotFound, missing.Code)
 	assert.Contains(missing.Body.String(), "profile_media_not_found")
@@ -723,7 +728,7 @@ func TestOrganizationHTTPProfilePutRetainsInlineMediaViaContentHash(t *testing.T
 	assert := assert.New(t)
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
@@ -731,13 +736,13 @@ func TestOrganizationHTTPProfilePutRetainsInlineMediaViaContentHash(t *testing.T
 
 	logo := []byte("synthetic-logo-bytes")
 	uri := "https://example.com/logo.png"
-	firstBody, err := json.Marshal(OrganizationProfileBody{Media: []OrganizationMediaBody{{
+	firstBody, err := json.Marshal(directory.OrganizationProfileBody{Media: []directory.OrganizationMediaBody{{
 		Source:    string(store.ProvenanceUser),
 		MediaKind: "logo", MediaType: new("image/png"), URI: &uri, Data: logo,
 	}}})
 	require.NoError(err)
 	firstPut := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), firstBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), firstBody,
 		createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, firstPut.Code, firstPut.Body.String())
 	var firstProfile store.OrganizationProfile
@@ -749,20 +754,20 @@ func TestOrganizationHTTPProfilePutRetainsInlineMediaViaContentHash(t *testing.T
 
 	// A GET-derived payload has content_hash but no bytes; an unrelated
 	// update re-sending it must keep the stored inline content.
-	secondBody, err := json.Marshal(OrganizationProfileBody{
-		Media: []OrganizationMediaBody{{
+	secondBody, err := json.Marshal(directory.OrganizationProfileBody{
+		Media: []directory.OrganizationMediaBody{{
 			Source:    string(store.ProvenanceUser),
 			MediaKind: "logo", MediaType: new("image/png"), URI: &uri,
 			ContentHash: firstProfile.Media[0].ContentHash,
 		}},
-		Categories: []OrganizationCategoryBody{{
+		Categories: []directory.OrganizationCategoryBody{{
 			Source:   string(store.ProvenanceUser),
 			Category: "vendor",
 		}},
 	})
 	require.NoError(err)
 	secondPut := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), secondBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), secondBody,
 		firstPut.Header().Get("ETag"))
 	require.Equal(http.StatusOK, secondPut.Code, secondPut.Body.String())
 	var secondProfile store.OrganizationProfile
@@ -774,21 +779,21 @@ func TestOrganizationHTTPProfilePutRetainsInlineMediaViaContentHash(t *testing.T
 		"an unrelated update must not strip stored inline media content")
 
 	content := organizationRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d/profile/media/%d/content", organizationsPath, created.ID, mediaID),
+		fmt.Sprintf("%s/%d/profile/media/%d/content", directory.OrganizationsPath, created.ID, mediaID),
 		nil, "")
 	require.Equal(http.StatusOK, content.Code, content.Body.String())
 	assert.Equal(logo, content.Body.Bytes())
 
 	// A retention hash that matches no active row is a client error, not a
 	// silent hash-without-bytes insert.
-	staleBody, err := json.Marshal(OrganizationProfileBody{Media: []OrganizationMediaBody{{
+	staleBody, err := json.Marshal(directory.OrganizationProfileBody{Media: []directory.OrganizationMediaBody{{
 		Source:    string(store.ProvenanceUser),
 		MediaKind: "logo", MediaType: new("image/png"), URI: &uri,
 		ContentHash: new("0000000000000000000000000000000000000000000000000000000000000000"),
 	}}})
 	require.NoError(err)
 	stalePut := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), staleBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), staleBody,
 		secondPut.Header().Get("ETag"))
 	require.Equal(http.StatusBadRequest, stalePut.Code, stalePut.Body.String())
 	assert.Contains(stalePut.Body.String(), "content_hash")
@@ -799,20 +804,20 @@ func TestOrganizationHTTPProfilePutEditsInlineMediaMetadataViaContentHash(t *tes
 	assert := assert.New(t)
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
 	logo := []byte("metadata-edit-logo-bytes")
-	firstBody, err := json.Marshal(OrganizationProfileBody{Media: []OrganizationMediaBody{{
+	firstBody, err := json.Marshal(directory.OrganizationProfileBody{Media: []directory.OrganizationMediaBody{{
 		Source:    string(store.ProvenanceUser),
 		MediaKind: "logo", MediaType: new("image/png"), Data: logo,
 	}}})
 	require.NoError(err)
 	firstPut := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), firstBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), firstBody,
 		createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, firstPut.Code, firstPut.Body.String())
 	var firstProfile store.OrganizationProfile
@@ -823,14 +828,14 @@ func TestOrganizationHTTPProfilePutEditsInlineMediaMetadataViaContentHash(t *tes
 	// Editing the media type with only the retention hash must carry the
 	// stored bytes into the replacement row, not fail for lack of data.
 	uri := "https://example.com/logo.webp"
-	editBody, err := json.Marshal(OrganizationProfileBody{Media: []OrganizationMediaBody{{
+	editBody, err := json.Marshal(directory.OrganizationProfileBody{Media: []directory.OrganizationMediaBody{{
 		Source:    string(store.ProvenanceUser),
 		MediaKind: "logo", MediaType: new("image/webp"), URI: &uri,
 		ContentHash: firstProfile.Media[0].ContentHash,
 	}}})
 	require.NoError(err)
 	editPut := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), editBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), editBody,
 		firstPut.Header().Get("ETag"))
 	require.Equal(http.StatusOK, editPut.Code,
 		"a metadata edit with a retention hash must succeed: %s", editPut.Body.String())
@@ -846,7 +851,7 @@ func TestOrganizationHTTPProfilePutEditsInlineMediaMetadataViaContentHash(t *tes
 
 	content := organizationRequest(t, srv, http.MethodGet,
 		fmt.Sprintf("%s/%d/profile/media/%d/content",
-			organizationsPath, created.ID, edited.Envelope.ID), nil, "")
+			directory.OrganizationsPath, created.ID, edited.Envelope.ID), nil, "")
 	require.Equal(http.StatusOK, content.Code, content.Body.String())
 	assert.Equal(logo, content.Body.Bytes())
 }
@@ -856,20 +861,20 @@ func TestOrganizationHTTPProfilePutRetainsInlineOnlyMediaWithoutURI(t *testing.T
 	assert := assert.New(t)
 	require := require.New(t)
 	srv := newOrganizationTestServer(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 
 	logo := []byte("inline-only-logo-bytes")
-	firstBody, err := json.Marshal(OrganizationProfileBody{Media: []OrganizationMediaBody{{
+	firstBody, err := json.Marshal(directory.OrganizationProfileBody{Media: []directory.OrganizationMediaBody{{
 		Source:    string(store.ProvenanceUser),
 		MediaKind: "logo", MediaType: new("image/png"), Data: logo,
 	}}})
 	require.NoError(err)
 	firstPut := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), firstBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), firstBody,
 		createdResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, firstPut.Code, firstPut.Body.String())
 	var firstProfile store.OrganizationProfile
@@ -879,20 +884,20 @@ func TestOrganizationHTTPProfilePutRetainsInlineOnlyMediaWithoutURI(t *testing.T
 	require.NotNil(firstProfile.Media[0].ContentHash)
 	mediaID := firstProfile.Media[0].Envelope.ID
 
-	secondBody, err := json.Marshal(OrganizationProfileBody{
-		Media: []OrganizationMediaBody{{
+	secondBody, err := json.Marshal(directory.OrganizationProfileBody{
+		Media: []directory.OrganizationMediaBody{{
 			Source:    string(store.ProvenanceUser),
 			MediaKind: "logo", MediaType: new("image/png"),
 			ContentHash: firstProfile.Media[0].ContentHash,
 		}},
-		Categories: []OrganizationCategoryBody{{
+		Categories: []directory.OrganizationCategoryBody{{
 			Source:   string(store.ProvenanceUser),
 			Category: "vendor",
 		}},
 	})
 	require.NoError(err)
 	secondPut := organizationRequest(t, srv, http.MethodPut,
-		fmt.Sprintf("%s/%d/profile", organizationsPath, created.ID), secondBody,
+		fmt.Sprintf("%s/%d/profile", directory.OrganizationsPath, created.ID), secondBody,
 		firstPut.Header().Get("ETag"))
 	require.Equal(http.StatusOK, secondPut.Code,
 		"a GET-derived payload with inline-only media must not be rejected: %s",
@@ -904,7 +909,7 @@ func TestOrganizationHTTPProfilePutRetainsInlineOnlyMediaWithoutURI(t *testing.T
 	assert.True(secondProfile.Media[0].HasData)
 
 	content := organizationRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d/profile/media/%d/content", organizationsPath, created.ID, mediaID),
+		fmt.Sprintf("%s/%d/profile/media/%d/content", directory.OrganizationsPath, created.ID, mediaID),
 		nil, "")
 	require.Equal(http.StatusOK, content.Code, content.Body.String())
 	assert.Equal(logo, content.Body.Bytes())
@@ -915,14 +920,14 @@ func TestOrganizationHTTPAttributeSetForwardsTemporalFields(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, st := newOrganizationTestServerWithStore(t)
-	createdResponse := organizationRequest(t, srv, http.MethodPost, organizationsPath,
+	createdResponse := organizationRequest(t, srv, http.MethodPost, directory.OrganizationsPath,
 		[]byte(`{"name":"Example Org","kind":"company"}`), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Organization
 	require.NoError(json.Unmarshal(createdResponse.Body.Bytes(), &created))
 	mustAPIOrganizationAttributeDefinition(t, st, "temporal_note")
 	mustAPIOrganizationAttributeDefinition(t, st, "historical_note")
-	attributesPath := fmt.Sprintf("%s/%d/attributes", organizationsPath, created.ID)
+	attributesPath := fmt.Sprintf("%s/%d/attributes", directory.OrganizationsPath, created.ID)
 
 	backdated := organizationRequest(t, srv, http.MethodPost, attributesPath,
 		[]byte(`{"definition_slug":"temporal_note","source":"user",
@@ -958,19 +963,19 @@ func TestOrganizationHTTPAttributeSetForwardsTemporalFields(t *testing.T) {
 	assert.True(history[0].ActiveUntil.Equal(time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)))
 }
 
-func newOrganizationTestServer(t *testing.T) *Server {
+func newOrganizationTestServer(t *testing.T) *api.Server {
 	t.Helper()
 	srv, _ := newOrganizationTestServerWithStore(t)
 	return srv
 }
 
-func newOrganizationTestServerWithStore(t *testing.T) (*Server, *store.Store) {
+func newOrganizationTestServerWithStore(t *testing.T) (*api.Server, *store.Store) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	srv := NewServerWithOptions(ServerOptions{
+	srv := api.NewServerWithOptions(api.ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:  st,
-		Logger: testLogger(),
+		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 	})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
@@ -992,16 +997,7 @@ func mustAPIOrganizationAttributeDefinition(t *testing.T, st *store.Store, slug 
 	return definition
 }
 
-func mustAPIPerson(t *testing.T, st *store.Store, email, name string) *store.Person {
-	t.Helper()
-	participantID, err := st.EnsureParticipant(email, name, "example.com")
-	require.NoError(t, err)
-	person, _, err := st.CreatePersonFromParticipant(participantID)
-	require.NoError(t, err)
-	return person
-}
-
-func organizationRequest(t *testing.T, srv *Server, method, path string, body []byte, ifMatch string) *httptest.ResponseRecorder {
+func organizationRequest(t *testing.T, srv *api.Server, method, path string, body []byte, ifMatch string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(body))
 	if body != nil {

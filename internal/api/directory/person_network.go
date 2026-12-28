@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -24,11 +24,11 @@ type PersonNetworkStore interface {
 	GetPersonNetworkContext(ctx context.Context, personID int64, opts store.PersonNetworkOptions) (store.PersonNetwork, error)
 }
 
-func registerPersonNetworkRoutes(api huma.API) {
-	get := rawAPIV1Operation("getPersonNetwork", http.MethodGet, "/people/{id}/network",
+func (resolve Routes) RegisterPersonNetworkRoutes(api huma.API) {
+	get := apiwire.NewOperation("getPersonNetwork", http.MethodGet, "/people/{id}/network",
 		"Get a bounded curated person network")
 	get.Description = "Returns declared person relationships and employments only; archive-derived associations are excluded."
-	addPersonIDParameter(&get)
+	AddPersonIDParameter(&get)
 	depth := apiwire.QueryIntegerParam("depth", "Breadth-first depth (default 1, minimum 1, maximum 3)")
 	minimumDepth := float64(minPersonNetworkDepth)
 	maximumDepth := float64(maxPersonNetworkDepth)
@@ -41,15 +41,15 @@ func registerPersonNetworkRoutes(api huma.API) {
 	)
 	get.Responses = apiwire.JSONResponsesFor[store.PersonNetwork](api)
 	apiwire.AddErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetPersonNetwork))
+	apiwire.RegisterRawRoute(api, get, resolve.bind((*Handler).handleGetPersonNetwork))
 }
 
-func (s *Server) handleGetPersonNetwork(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonNetwork(w http.ResponseWriter, r *http.Request) {
 	networks, ok := s.personNetworkStore(w)
 	if !ok {
 		return
 	}
-	personID, ok := personProfileID(w, r)
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -71,8 +71,8 @@ func (s *Server) handleGetPersonNetwork(w http.ResponseWriter, r *http.Request) 
 	apiwire.WriteJSON(w, http.StatusOK, graph)
 }
 
-func (s *Server) personNetworkStore(w http.ResponseWriter) (PersonNetworkStore, bool) {
-	networks, ok := s.store.(PersonNetworkStore)
+func (s *Handler) personNetworkStore(w http.ResponseWriter) (PersonNetworkStore, bool) {
+	networks, ok := s.Store.(PersonNetworkStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_network_unavailable", "Person network is unavailable")
 	}
@@ -92,7 +92,7 @@ func personNetworkDepth(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return depth, true
 }
 
-func (s *Server) writePersonNetworkError(w http.ResponseWriter, err error) {
+func (s *Handler) writePersonNetworkError(w http.ResponseWriter, err error) {
 	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
@@ -102,7 +102,7 @@ func (s *Server) writePersonNetworkError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonNotFound):
 		apiwire.WriteError(w, http.StatusNotFound, "person_profile_not_found", "Person profile not found")
 	default:
-		s.logger.Error("person network operation failed", "error", err)
+		s.Logger.Error("person network operation failed", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_network_failed", "Person network operation failed")
 	}
 }

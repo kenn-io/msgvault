@@ -13,6 +13,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -376,7 +377,7 @@ func registerIdentityLinkRoutes(api huma.API) {
 		"/identity/links", "Assert two participants are the same person")
 	link.RequestBody = apiwire.JSONRequestBodyFor[IdentityLinkRequest](api)
 	link.Responses = apiwire.JSONResponsesFor[IdentityLinkResponse](api)
-	link.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = personMergeConflictResponseFor(api)
+	link.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = directory.PersonMergeConflictResponseFor(api)
 	apiwire.RegisterRawRoute(api, link, withServer((*Server).handleLinkIdentity))
 	registerAPIV1RawHumaJSONRouteWithRequest[IdentityLinkRequest, IdentityLinkResponse](
 		api, "unlinkIdentityParticipants", http.MethodPost, "/identity/unlinks",
@@ -455,7 +456,7 @@ func (s *Server) handleIdentityLinkMutation(
 	revision, err := mutate(linker, req.ParticipantA, req.ParticipantB)
 	switch {
 	case errors.Is(err, store.ErrPersonBindingConflict):
-		if s.writePersonMergeRequired(w, r, err) {
+		if s.directoryHandler().WritePersonMergeRequired(w, r, err) {
 			return
 		}
 		apiwire.WriteError(w, http.StatusConflict, "person_binding_conflict",

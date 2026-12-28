@@ -196,7 +196,7 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if directoryErr, ok := errors.AsType[*relationshipDirectoryError](err); ok {
-			s.writeDirectoryPeopleError(w, directoryErr.err)
+			s.directoryHandler().WriteDirectoryPeopleError(w, directoryErr.err)
 		} else {
 			s.writeExploreError(r.Context(), w, err)
 		}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/kataevidence"
@@ -100,7 +101,7 @@ func registerKataIssueRoutes(api huma.API) {
 	apiwire.RegisterRawRoute(api, prepare, withServer((*Server).handlePrepareKataEvidence))
 
 	create := rawAPIV1Operation("createKataIssue", http.MethodPost, "/integrations/kata/issues", "Create a Kata issue that quotes exact archive evidence")
-	addIdempotencyKeyParameter(&create)
+	directory.AddIdempotencyKeyParameter(&create)
 	create.RequestBody = apiwire.JSONRequestBodyFor[KataIssueCreateRequest](api)
 	create.Description = "Returns 201 both when it files the issue and when an earlier request under the same Idempotency-Key already did; `replayed` tells them apart."
 	create.Responses = apiwire.JSONResponsesFor[KataIssueResponse](api, http.StatusCreated)
@@ -155,7 +156,7 @@ func (s *Server) handleCreateKataIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireKataIssues(w) {
 		return
 	}
-	key, ok := personOperationIdempotencyKey(w, r)
+	key, ok := directory.PersonOperationIdempotencyKey(w, r)
 	if !ok {
 		return
 	}

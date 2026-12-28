@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/personenrichment"
@@ -636,7 +637,7 @@ func TestOperationRunsRejectsInvalidQueriesAndUnavailableKinds(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			w := doGet(t.Context(), srv, test.target)
 			assert.Equal(t, test.status, w.Code)
-			assert.Equal(t, test.code, decodeErrorEnvelope(t, w).Error)
+			assert.Equal(t, test.code, apitest.DecodeErrorEnvelope(t, w).Error)
 		})
 	}
 }
@@ -651,7 +652,7 @@ func TestOperationRunsRejectsSingleDynamicallyUnavailableKind(t *testing.T) {
 		&operationArchiveStore{mockStore: &mockStore{}, uid: operationTestArchiveUID})
 	w := doGet(t.Context(), srv, "/api/v1/operations/runs?kind=message_embedding")
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
-	assert.Equal(t, "operation_history_unavailable", decodeErrorEnvelope(t, w).Error)
+	assert.Equal(t, "operation_history_unavailable", apitest.DecodeErrorEnvelope(t, w).Error)
 }
 
 func TestOperationRunsRejectsCursorSnapshotDrift(t *testing.T) {
@@ -700,7 +701,7 @@ func TestOperationRunsRejectsCursorSnapshotDrift(t *testing.T) {
 
 			pageTwo := doGet(t.Context(), srv, "/api/v1/operations/runs?limit=1&cursor="+body.NextCursor)
 			assert.Equal(http.StatusConflict, pageTwo.Code)
-			assert.Equal("operation_history_conflict", decodeErrorEnvelope(t, pageTwo).Error)
+			assert.Equal("operation_history_conflict", apitest.DecodeErrorEnvelope(t, pageTwo).Error)
 		})
 	}
 
@@ -724,7 +725,7 @@ func TestOperationRunsRejectsCursorSnapshotDrift(t *testing.T) {
 
 		pageTwo := doGet(t.Context(), srv, "/api/v1/operations/runs?kind=source_sync&limit=1&cursor="+body.NextCursor)
 		assert.Equal(http.StatusConflict, pageTwo.Code)
-		assert.Equal("operation_history_conflict", decodeErrorEnvelope(t, pageTwo).Error)
+		assert.Equal("operation_history_conflict", apitest.DecodeErrorEnvelope(t, pageTwo).Error)
 	})
 }
 
@@ -750,7 +751,7 @@ func TestOperationRunsRejectsCursorDateFilterDrift(t *testing.T) {
 
 	pageTwo := doGet(t.Context(), srv, "/api/v1/operations/runs?kind=source_sync&limit=1&started_from=2026-08-02T00%3A00%3A00Z&cursor="+body.NextCursor)
 	assert.Equal(http.StatusBadRequest, pageTwo.Code)
-	assert.Equal("invalid_cursor", decodeErrorEnvelope(t, pageTwo).Error)
+	assert.Equal("invalid_cursor", apitest.DecodeErrorEnvelope(t, pageTwo).Error)
 }
 
 func TestOperationRunsRejectsBoundCursorAndFailsAtomically(t *testing.T) {
@@ -769,11 +770,11 @@ func TestOperationRunsRejectsBoundCursorAndFailsAtomically(t *testing.T) {
 	srv := newOperationTestServer(reader, archive)
 	w := doGet(t.Context(), srv, "/api/v1/operations/runs?cursor="+cursor+"&kind=source_sync")
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_cursor", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_cursor", apitest.DecodeErrorEnvelope(t, w).Error)
 
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs")
 	assert.Equal(http.StatusInternalServerError, w.Code)
-	assert.Equal("operation_history_failed", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("operation_history_failed", apitest.DecodeErrorEnvelope(t, w).Error)
 	assert.NotContains(w.Body.String(), "runs")
 	assert.NotContains(w.Body.String(), "next_cursor")
 }
@@ -797,17 +798,17 @@ func TestOperationRunDetailUsesOpaqueIdentityAndExactErrors(t *testing.T) {
 
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs/not-a-reference")
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_operation_run_id", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_operation_run_id", apitest.DecodeErrorEnvelope(t, w).Error)
 
 	reader.getErr = store.ErrOperationRunNotFound
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
 	assert.Equal(http.StatusNotFound, w.Code)
-	assert.Equal("operation_run_not_found", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("operation_run_not_found", apitest.DecodeErrorEnvelope(t, w).Error)
 
 	reader.getErr = errors.New("private ordinary reader failure")
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
 	assert.Equal(http.StatusInternalServerError, w.Code)
-	assert.Equal("operation_history_failed", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("operation_history_failed", apitest.DecodeErrorEnvelope(t, w).Error)
 	assert.NotContains(w.Body.String(), "private ordinary reader failure")
 
 	reader.getErr = nil
@@ -816,12 +817,12 @@ func TestOperationRunDetailUsesOpaqueIdentityAndExactErrors(t *testing.T) {
 	})
 	w = doGet(t.Context(), crossArchive, "/api/v1/operations/runs/"+ref)
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_operation_run_id", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_operation_run_id", apitest.DecodeErrorEnvelope(t, w).Error)
 
 	badPair := "1." + base64.RawURLEncoding.EncodeToString([]byte(`{"kind":"person_sweep","id_type":"int64","int_id":17,"archive_uid":"`+operationTestArchiveUID+`"}`))
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs/"+badPair)
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_operation_run_id", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_operation_run_id", apitest.DecodeErrorEnvelope(t, w).Error)
 }
 
 func TestOperationRunDetailAddsOnlyRegistryStatusAndEligibleActions(t *testing.T) {
@@ -1017,7 +1018,7 @@ func TestVisualActionsUnavailableWithoutHistory(t *testing.T) {
 
 				response = doRequest(t, srv.Router(), http.MethodPost, action.path, action.body, nil)
 				assert.Equal(http.StatusServiceUnavailable, response.Code)
-				assert.Equal("operation_history_unavailable", decodeErrorEnvelope(t, response).Error)
+				assert.Equal("operation_history_unavailable", apitest.DecodeErrorEnvelope(t, response).Error)
 				assert.Zero(calls)
 			})
 		}
@@ -1049,7 +1050,7 @@ func TestOperationActionsKeepExistingMutationBoundaries(t *testing.T) {
 	response := httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, request)
 	assert.Equal(http.StatusServiceUnavailable, response.Code)
-	assert.Equal("visual_search_not_ready", decodeErrorEnvelope(t, response).Error)
+	assert.Equal("visual_search_not_ready", apitest.DecodeErrorEnvelope(t, response).Error)
 
 	for _, target := range []string{
 		"/api/v1/operations/runs/opaque/retry",
@@ -1135,7 +1136,7 @@ func TestOperationHistoryAPIDependencyFailures(t *testing.T) {
 			srv := newOperationTestServer(test.reader, test.archive)
 			w := doGet(t.Context(), srv, test.target)
 			assert.Equal(t, test.status, w.Code)
-			env := decodeErrorEnvelope(t, w)
+			env := apitest.DecodeErrorEnvelope(t, w)
 			assert.Equal(t, test.code, env.Error)
 			assert.NotContains(t, strings.ToLower(w.Body.String()), "private")
 		})
@@ -1297,7 +1298,7 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 	})
 	w = doGet(t.Context(), crossArchive, "/api/v1/operations/runs?limit=1&cursor="+firstCursor)
 	assert.Equal(http.StatusBadRequest, w.Code)
-	assert.Equal("invalid_cursor", decodeErrorEnvelope(t, w).Error)
+	assert.Equal("invalid_cursor", apitest.DecodeErrorEnvelope(t, w).Error)
 }
 
 func operationAPITimestamp(st *store.Store, value time.Time, milliseconds bool) any {

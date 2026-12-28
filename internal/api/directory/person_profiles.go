@@ -1,13 +1,11 @@
-package api
+package directory
 
 import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,15 +16,9 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/vector"
-	"go.kenn.io/msgvault/internal/vector/personsearch"
 )
 
-const (
-	peoplePath               = "/api/v1/people"
-	defaultPersonSearchLimit = 20
-	maximumPersonSearchLimit = 100
-)
+const PeoplePath = "/api/v1/people"
 
 // PersonProfileStore is the feature-local capability for durable curated
 // people. The daemon adapter passes these calls directly to *store.Store.
@@ -77,54 +69,23 @@ type DirectoryPeopleResponse struct {
 	NextCursor      string                          `json:"next_cursor,omitempty"`
 }
 
-// PersonSearchEngine is the semantic people service consumed by the HTTP
-// route. Production installs the concrete personsearch engine with the vector
-// subsystem; tests can supply a focused service double.
-type PersonSearchEngine interface {
-	Search(ctx context.Context, query string, limit int, organizationID int64) ([]personsearch.Result, error)
-}
-
-type PersonSearchRequest struct {
-	Query          string `json:"query" minLength:"1"`
-	OrganizationID int64  `json:"organization_id,omitzero" minimum:"0"`
-	Limit          int    `json:"limit,omitzero" minimum:"0" maximum:"100" default:"20"`
-}
-
-type PersonSearchResult struct {
-	Person store.Person `json:"person"`
-	Score  float64      `json:"score"`
-}
-
-type PersonSearchResponse struct {
-	Results []PersonSearchResult `json:"results"`
-}
-
-func registerPersonProfileRoutes(api huma.API) {
-	registerStandalonePersonRoute(api)
-	search := rawAPIV1Operation("searchPeople", http.MethodPost, "/people/search",
-		"Search durable people semantically")
-	search.Description = "Ranks supported current searchable non-sensitive profile fields, excluding private Notes and observations. Sends query text to the configured embedding provider under separate people consent. Optional organization_id restricts results to current employment at an active canonical organization. Ranking is not exhaustive."
-	search.RequestBody = apiwire.JSONRequestBodyFor[PersonSearchRequest](api)
-	search.Responses = apiwire.JSONResponsesFor[PersonSearchResponse](api)
-	apiwire.AddErrorResponses(api, search.Responses, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, search, withServer((*Server).handleSemanticPersonSearch))
-
-	list := rawAPIV1Operation("listPeople", http.MethodGet, "/people", "List durable person profiles")
+func (resolve Routes) RegisterPersonProfileRoutes(api huma.API) {
+	list := apiwire.NewOperation("listPeople", http.MethodGet, "/people", "List durable person profiles")
 	list.Description = "Durable people are curated profiles; /api/v1/participants exposes observed analytical groupings. " +
 		"The listing is deliberately unpaginated: persons exist only through explicit promotion, so the set stays small."
 	list.Responses = apiwire.JSONResponsesFor[PeopleResponse](api)
 	apiwire.AddErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListPeople))
+	apiwire.RegisterRawRoute(api, list, resolve.bind((*Handler).handleListPeople))
 
-	directory := rawAPIV1Operation("listDirectoryPeople", http.MethodGet, "/people/directory",
+	directory := apiwire.NewOperation("listDirectoryPeople", http.MethodGet, "/people/directory",
 		"Query durable people for the Directory")
 	directory.Description = "Returns one stable, non-sensitive page of promoted durable people."
 	addDirectoryPeopleParameters(&directory)
 	directory.Responses = apiwire.JSONResponsesFor[DirectoryPeopleResponse](api)
 	apiwire.AddErrorResponses(api, directory.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, directory, withServer((*Server).handleDirectoryPeople))
+	apiwire.RegisterRawRoute(api, directory, resolve.bind((*Handler).handleDirectoryPeople))
 
-	create := rawAPIV1Operation("createPerson", http.MethodPost, "/people", "Promote a participant cluster to a durable person")
+	create := apiwire.NewOperation("createPerson", http.MethodPost, "/people", "Promote a participant cluster to a durable person")
 	create.Description = "Returns 201 when a new person is created, or 200 when the cluster is already " +
 		"represented by a person (idempotent re-promotion, which also binds any unbound cluster members). " +
 		"New profiles default to the first nonblank observed cluster name by participant ID. " +
@@ -135,16 +96,16 @@ func registerPersonProfileRoutes(api huma.API) {
 	addPersonETagHeader(create.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
 	addPersonETagHeader(create.Responses[apiwire.HTTPStatusKey(http.StatusCreated)])
 	apiwire.AddErrorResponses(api, create.Responses, http.StatusConflict, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreatePerson))
+	apiwire.RegisterRawRoute(api, create, resolve.bind((*Handler).handleCreatePerson))
 
-	get := rawAPIV1Operation("getPersonProfile", http.MethodGet, "/people/{id}", "Get a durable person profile")
-	addPersonIDParameter(&get)
+	get := apiwire.NewOperation("getPersonProfile", http.MethodGet, "/people/{id}", "Get a durable person profile")
+	AddPersonIDParameter(&get)
 	get.Responses = apiwire.JSONResponsesFor[store.Person](api)
 	addPersonETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
 	apiwire.AddErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetPersonProfile))
+	apiwire.RegisterRawRoute(api, get, resolve.bind((*Handler).handleGetPersonProfile))
 
-	getByUID := rawAPIV1Operation("getPersonByUID", http.MethodGet,
+	getByUID := apiwire.NewOperation("getPersonByUID", http.MethodGet,
 		"/people/by-uid", "Look up a durable person by vCard or CardDAV UID")
 	getByUID.Description = "Resolves the person's current vCard UID, a retired UID that still aliases the person, " +
 		"or the UID of a CardDAV resource mapped to the person. Returns a conflict when one remote UID maps to " +
@@ -153,129 +114,38 @@ func registerPersonProfileRoutes(api huma.API) {
 	getByUID.Responses = apiwire.JSONResponsesFor[store.Person](api)
 	apiwire.AddErrorResponses(api, getByUID.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusConflict, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, getByUID, withServer((*Server).handleGetPersonByUID))
+	apiwire.RegisterRawRoute(api, getByUID, resolve.bind((*Handler).handleGetPersonByUID))
 
-	patch := rawAPIV1Operation("patchPerson", http.MethodPatch, "/people/{id}", "Update a durable person's display name")
-	addPersonIDParameter(&patch)
+	patch := apiwire.NewOperation("patchPerson", http.MethodPatch, "/people/{id}", "Update a durable person's display name")
+	AddPersonIDParameter(&patch)
 	addPersonIfMatchParameter(&patch)
 	patch.RequestBody = apiwire.JSONRequestBodyFor[PatchPersonRequest](api)
 	patch.Responses = apiwire.JSONResponsesFor[store.Person](api)
 	addPersonETagHeader(patch.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
 	apiwire.AddErrorResponses(api, patch.Responses, http.StatusConflict, http.StatusNotFound,
 		http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, patch, withServer((*Server).handlePatchPerson))
+	apiwire.RegisterRawRoute(api, patch, resolve.bind((*Handler).handlePatchPerson))
 
-	remove := rawAPIV1Operation("deletePerson", http.MethodDelete, "/people/{id}", "Delete a durable person profile")
+	remove := apiwire.NewOperation("deletePerson", http.MethodDelete, "/people/{id}", "Delete a durable person profile")
 	remove.Description = "Deletion is permanent: the person's participant bindings are removed and its vCard UID " +
 		"is retired forever. Re-promoting the same cluster afterwards creates a new person with a new UID."
-	addPersonIDParameter(&remove)
+	AddPersonIDParameter(&remove)
 	addPersonIfMatchParameter(&remove)
 	remove.Responses = apiwire.RawHumaResponses(http.StatusNoContent)
 	remove.Responses["default"] = apiwire.ErrorResponseFor(api)
 	apiwire.AddErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusUnauthorized,
 		http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired,
 		http.StatusInternalServerError, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, remove, withServer((*Server).handleDeletePerson))
+	apiwire.RegisterRawRoute(api, remove, resolve.bind((*Handler).handleDeletePerson))
 }
 
-func (s *Server) handleSemanticPersonSearch(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	var request PersonSearchRequest
-	if !decodePersonRequest(w, r, &request) {
-		return
-	}
-	request.Query = strings.TrimSpace(request.Query)
-	if request.Query == "" {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", "query must contain non-whitespace text")
-		return
-	}
-	if request.OrganizationID < 0 {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_organization_id", "organization_id must not be negative")
-		return
-	}
-	if request.Limit < 0 || request.Limit > maximumPersonSearchLimit {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", "limit must be between 0 and 100")
-		return
-	}
-	if request.Limit == 0 {
-		request.Limit = defaultPersonSearchLimit
-	}
-
-	if !s.vectorSearchPreflight(r.Context(), w) {
-		return
-	}
-	status, _ := s.VectorStatus()
-	if status != VectorStatusReady {
-		s.writeVectorUnavailable(w)
-		return
-	}
-	engine := s.personSearchComponent()
-	if engine == nil {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled",
-			"Semantic person search is not configured on this server")
-		return
-	}
-	results, err := engine.Search(r.Context(), request.Query, request.Limit, request.OrganizationID)
-	if err != nil {
-		s.writePersonSearchError(r.Context(), w, err)
-		return
-	}
-	response := PersonSearchResponse{Results: make([]PersonSearchResult, len(results))}
-	for i, result := range results {
-		response.Results[i] = PersonSearchResult{Person: result.Person, Score: result.Score}
-	}
-	apiwire.WriteJSON(w, http.StatusOK, response)
-}
-
-func (s *Server) writePersonSearchError(ctx context.Context, w http.ResponseWriter, err error) {
-	if apiwire.WriteIfContextError(w, err) {
-		return
-	}
-	switch {
-	case errors.Is(err, vector.ErrSemanticPersonEmbeddingsDisabled):
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_embeddings_disabled",
-			"Semantic person search requires [vector.people] enabled = true")
-	case errors.Is(err, vector.ErrSemanticPersonEmbeddingConsentRequired):
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_embedding_consent_required",
-			"Semantic person search requires active exact consent; run `msgvault person provider consent --semantic-embeddings` to review and grant the current policy")
-	case errors.Is(err, vector.ErrSemanticPersonEmbeddingPolicyUnavailable):
-		s.logger.Error("semantic person embedding policy unavailable", "error", err)
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_embedding_policy_unavailable",
-			"Semantic person search cannot verify the current semantic person embedding policy or exact consent; check the live configuration and consent store")
-	case errors.Is(err, vector.ErrNotEnabled):
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
-	case errors.Is(err, vector.ErrSemanticPersonEmbeddingRuntimeStale):
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "index_stale", "The vector index does not match configured embedding settings")
-	case errors.Is(err, vector.ErrIndexStale):
-		s.writeIndexStale(ctx, w, err)
-	case errors.Is(err, personsearch.ErrPersonCoverageIncomplete):
-		var coverageErr *personsearch.CoverageIncompleteError
-		if errors.As(err, &coverageErr) && coverageErr.Rejected > 0 {
-			apiwire.WriteError(w, http.StatusServiceUnavailable, "index_building", fmt.Sprintf(
-				"The semantic person index has %d terminally rejected curated person profile record(s); run `msgvault embeddings resume --backstop` first to reconcile current profiles; if terminal rejections remain, correct or edit the affected current profiles so their source revisions change, then rerun the command",
-				coverageErr.Rejected))
-			return
-		}
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "index_building",
-			"The semantic person index is incomplete; run `msgvault embeddings resume --backstop` to embed curated person profiles")
-	case errors.Is(err, vector.ErrIndexBuilding):
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "index_building", "The vector index is still being built")
-	case errors.Is(err, vector.ErrEmbeddingTimeout):
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "embedding_timeout", "The embedding endpoint did not respond in time")
-	default:
-		s.logger.Error("semantic person search failed", "error", err)
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "semantic_search_unavailable",
-			"Semantic person search could not resolve candidates")
-	}
-}
-
-func (s *Server) handleCreatePerson(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleCreatePerson(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
 	}
 	var request CreatePersonRequest
-	if !decodePersonRequest(w, r, &request) {
+	if !DecodePersonRequest(w, r, &request) {
 		return
 	}
 	if request.ParticipantID <= 0 {
@@ -296,12 +166,12 @@ func (s *Server) handleCreatePerson(w http.ResponseWriter, r *http.Request) {
 	writePerson(w, status, person)
 }
 
-func (s *Server) handleDeletePerson(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleDeletePerson(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
 	}
-	id, ok := personProfileID(w, r)
+	id, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -316,12 +186,12 @@ func (s *Server) handleDeletePerson(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleGetPersonProfile(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonProfile(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
 	}
-	id, ok := personProfileID(w, r)
+	id, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -330,11 +200,11 @@ func (s *Server) handleGetPersonProfile(w http.ResponseWriter, r *http.Request) 
 		s.writePersonError(w, err)
 		return
 	}
-	s.fillPersonSenderCeiling(r.Context(), person)
+	s.FillSenderCeiling(r.Context(), person)
 	writePerson(w, http.StatusOK, person)
 }
 
-func (s *Server) handleGetPersonByUID(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleGetPersonByUID(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
@@ -349,11 +219,11 @@ func (s *Server) handleGetPersonByUID(w http.ResponseWriter, r *http.Request) {
 		s.writePersonError(w, err)
 		return
 	}
-	s.fillPersonSenderCeiling(r.Context(), person)
+	s.FillSenderCeiling(r.Context(), person)
 	writePerson(w, http.StatusOK, person)
 }
 
-func (s *Server) handleListPeople(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPeople(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
@@ -367,7 +237,7 @@ func (s *Server) handleListPeople(w http.ResponseWriter, r *http.Request) {
 	apiwire.WriteJSON(w, http.StatusOK, PeopleResponse{People: persons})
 }
 
-func (s *Server) handleDirectoryPeople(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleDirectoryPeople(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	query, err := directoryPeopleQuery(r.URL.Query())
 	if err != nil {
@@ -380,7 +250,7 @@ func (s *Server) handleDirectoryPeople(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := profiles.DirectoryPeoplePageContext(r.Context(), query)
 	if err != nil {
-		s.writeDirectoryPeopleError(w, err)
+		s.WriteDirectoryPeopleError(w, err)
 		return
 	}
 	apiwire.WriteJSON(w, http.StatusOK, DirectoryPeopleResponse{People: page.People, NextCursor: page.NextCursor, CadencePresets: page.CadencePresets, CadenceCoverage: page.CadenceCoverage})
@@ -444,7 +314,7 @@ func directoryPeopleQuery(values url.Values) (store.DirectoryPeopleQuery, error)
 	return query, nil
 }
 
-func (s *Server) writeDirectoryPeopleError(w http.ResponseWriter, err error) {
+func (s *Handler) WriteDirectoryPeopleError(w http.ResponseWriter, err error) {
 	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
@@ -457,17 +327,17 @@ func (s *Server) writeDirectoryPeopleError(w http.ResponseWriter, err error) {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "directory_projection_stale",
 			"Directory data is refreshing; retry shortly")
 	default:
-		s.logger.Error("directory people query failed", "error", err)
+		s.Logger.Error("directory people query failed", "error", err)
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "directory_unavailable", "Directory is unavailable")
 	}
 }
 
-func (s *Server) handlePatchPerson(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handlePatchPerson(w http.ResponseWriter, r *http.Request) {
 	profiles, ok := s.personProfileStore(w)
 	if !ok {
 		return
 	}
-	id, ok := personProfileID(w, r)
+	id, ok := PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -476,7 +346,7 @@ func (s *Server) handlePatchPerson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request PatchPersonRequest
-	fields, ok := decodePersonRequestFields(w, r, &request)
+	fields, ok := DecodePersonRequestFields(w, r, &request)
 	if !ok {
 		return
 	}
@@ -496,19 +366,19 @@ func (s *Server) handlePatchPerson(w http.ResponseWriter, r *http.Request) {
 	}
 	// The rename has committed. Refresh the cache before subsequent people
 	// queries, while retaining the mutation result if refresh fails.
-	s.refreshIdentityCacheState(r.Context())
+	s.RefreshIdentityCache(r.Context())
 	writePerson(w, http.StatusOK, person)
 }
 
-func (s *Server) personProfileStore(w http.ResponseWriter) (PersonProfileStore, bool) {
-	profiles, ok := s.store.(PersonProfileStore)
+func (s *Handler) personProfileStore(w http.ResponseWriter) (PersonProfileStore, bool) {
+	profiles, ok := s.Store.(PersonProfileStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "persons_unavailable", "Person profiles are unavailable")
 	}
 	return profiles, ok
 }
 
-func (s *Server) writePersonError(w http.ResponseWriter, err error) {
+func (s *Handler) writePersonError(w http.ResponseWriter, err error) {
 	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
@@ -538,21 +408,21 @@ func (s *Server) writePersonError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrInvalidPersonNameText):
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_profile_value", err.Error())
 	default:
-		s.logger.Error("person profile operation failed", "error", err)
+		s.Logger.Error("person profile operation failed", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_profile_failed", "Person profile operation failed")
 	}
 }
 
 func writePerson(w http.ResponseWriter, status int, person *store.Person) {
-	w.Header().Set(apiwire.ETagHeaderName, personETag(*person))
+	w.Header().Set(apiwire.ETagHeaderName, PersonETag(*person))
 	w.Header().Set("Cache-Control", "no-store")
 	if status == http.StatusCreated {
-		w.Header().Set("Location", peoplePath+"/"+strconv.FormatInt(person.ID, 10))
+		w.Header().Set("Location", PeoplePath+"/"+strconv.FormatInt(person.ID, 10))
 	}
 	apiwire.WriteJSON(w, status, person)
 }
 
-func addPersonIDParameter(operation *huma.Operation) {
+func AddPersonIDParameter(operation *huma.Operation) {
 	operation.Parameters = append(operation.Parameters, &huma.Param{
 		Name: "id", In: apiwire.PathKey, Required: true, Description: "Durable person ID",
 		Schema: &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64},
@@ -617,7 +487,7 @@ func addPersonETagHeader(response *huma.Response) {
 	}
 }
 
-func personProfileID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+func PersonProfileID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_person_id", "Person ID must be a positive integer")
@@ -626,7 +496,7 @@ func personProfileID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return id, true
 }
 
-func personETag(person store.Person) string {
+func PersonETag(person store.Person) string {
 	return personRevisionETag(person.ID, person.Revision)
 }
 
@@ -658,54 +528,12 @@ func personIfMatch(w http.ResponseWriter, r *http.Request, id int64) (int64, boo
 	return revision, true
 }
 
-func decodePersonRequest(w http.ResponseWriter, r *http.Request, target any) bool {
-	return decodeEntityRequest(w, r, target, "person")
+func DecodePersonRequest(w http.ResponseWriter, r *http.Request, target any) bool {
+	return apiwire.DecodeEntityRequest(w, r, target, "person")
 }
 
-func decodePersonRequestFields(
+func DecodePersonRequestFields(
 	w http.ResponseWriter, r *http.Request, target any,
 ) (map[string]jsontext.Value, bool) {
-	return decodeEntityRequestFields(w, r, target, "person")
-}
-
-// decodeEntityRequest decodes a strict single-object JSON body, labelling
-// errors with the entity kind so an organization request never reports a
-// person decoding failure.
-func decodeEntityRequest(w http.ResponseWriter, r *http.Request, target any, entity string) bool {
-	_, ok := decodeEntityRequestFields(w, r, target, entity)
-	return ok
-}
-
-func decodeEntityRequestFields(
-	w http.ResponseWriter, r *http.Request, target any, entity string,
-) (map[string]jsontext.Value, bool) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil {
-		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid "+entity+" request")
-		return nil, false
-	}
-	decoder := jsontext.NewDecoder(bytes.NewReader(body), json.RejectUnknownMembers(true))
-
-	if err := json.UnmarshalDecode(decoder, target); err != nil {
-		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid "+entity+" request: "+err.Error())
-		return nil, false
-	}
-	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		apiwire.WriteError(w, http.StatusBadRequest, "bad_request",
-			capitalizeASCII(entity)+" request must contain one JSON object")
-		return nil, false
-	}
-	var fields map[string]jsontext.Value
-	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
-		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid "+entity+" request")
-		return nil, false
-	}
-	return fields, true
-}
-
-func capitalizeASCII(s string) string {
-	if s == "" || s[0] < 'a' || s[0] > 'z' {
-		return s
-	}
-	return string(s[0]-'a'+'A') + s[1:]
+	return apiwire.DecodeEntityRequestFields(w, r, target, "person")
 }

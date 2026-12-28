@@ -13,6 +13,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -132,7 +133,7 @@ type PutPersonBriefEnrollmentRequest struct {
 func registerPersonBriefRoutes(api huma.API) {
 	current := rawAPIV1Operation("getPersonBrief", http.MethodGet,
 		"/people/{id}/brief", "Get a person's current brief version")
-	addPersonIDParameter(&current)
+	directory.AddPersonIDParameter(&current)
 	current.Responses = apiwire.JSONResponsesFor[PersonBrief](api)
 	apiwire.AddErrorResponses(api, current.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
@@ -140,7 +141,7 @@ func registerPersonBriefRoutes(api huma.API) {
 
 	versions := rawAPIV1Operation("listPersonBriefVersions", http.MethodGet,
 		"/people/{id}/brief/versions", "List a person's brief version history")
-	addPersonIDParameter(&versions)
+	directory.AddPersonIDParameter(&versions)
 	before := apiwire.QueryIntegerParam("before_version", "Only versions older than this one")
 	minimum := float64(1)
 	before.Schema.Minimum = &minimum
@@ -153,7 +154,7 @@ func registerPersonBriefRoutes(api huma.API) {
 
 	reject := rawAPIV1Operation("rejectPersonBrief", http.MethodPost,
 		"/people/{id}/brief/reject", "Reject a person's current brief version")
-	addPersonIDParameter(&reject)
+	directory.AddPersonIDParameter(&reject)
 	reject.RequestBody = apiwire.JSONRequestBodyFor[RejectPersonBriefRequest](api)
 	reject.Responses = apiwire.JSONResponsesFor[PersonBrief](api)
 	apiwire.AddErrorResponses(api, reject.Responses, http.StatusBadRequest,
@@ -162,7 +163,7 @@ func registerPersonBriefRoutes(api huma.API) {
 
 	generate := rawAPIV1Operation("generatePersonBrief", http.MethodPost,
 		"/people/{id}/brief/generate", "Generate a person's brief now")
-	addPersonIDParameter(&generate)
+	directory.AddPersonIDParameter(&generate)
 	generate.Responses = apiwire.JSONResponsesFor[PersonBriefRun](api)
 	apiwire.AddErrorResponses(api, generate.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
@@ -170,7 +171,7 @@ func registerPersonBriefRoutes(api huma.API) {
 
 	getEnrollment := rawAPIV1Operation("getPersonBriefEnrollment", http.MethodGet,
 		"/people/{id}/brief-enrollment", "Get a person's brief enrollment")
-	addPersonIDParameter(&getEnrollment)
+	directory.AddPersonIDParameter(&getEnrollment)
 	getEnrollment.Responses = apiwire.JSONResponsesFor[store.PersonBriefEnrollment](api)
 	apiwire.AddErrorResponses(api, getEnrollment.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
@@ -178,7 +179,7 @@ func registerPersonBriefRoutes(api huma.API) {
 
 	setEnrollment := rawAPIV1Operation("setPersonBriefEnrollment", http.MethodPut,
 		"/people/{id}/brief-enrollment", "Replace a person's brief enrollment")
-	addPersonIDParameter(&setEnrollment)
+	directory.AddPersonIDParameter(&setEnrollment)
 	setEnrollment.RequestBody = apiwire.JSONRequestBodyFor[PutPersonBriefEnrollmentRequest](api)
 	setEnrollment.Responses = apiwire.JSONResponsesFor[store.PersonBriefEnrollment](api)
 	apiwire.AddErrorResponses(api, setEnrollment.Responses, http.StatusBadRequest,
@@ -258,7 +259,7 @@ func (s *Server) handleRejectPersonBrief(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var request RejectPersonBriefRequest
-	fields, ok := decodePersonRequestFields(w, r, &request)
+	fields, ok := directory.DecodePersonRequestFields(w, r, &request)
 	if !ok {
 		return
 	}
@@ -281,7 +282,7 @@ func (s *Server) handleRejectPersonBrief(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleGeneratePersonBrief(w http.ResponseWriter, r *http.Request) {
-	personID, ok := personProfileID(w, r)
+	personID, ok := directory.PersonProfileID(w, r)
 	if !ok {
 		return
 	}
@@ -320,7 +321,7 @@ func (s *Server) handleSetPersonBriefEnrollment(w http.ResponseWriter, r *http.R
 		return
 	}
 	var request PutPersonBriefEnrollmentRequest
-	fields, ok := decodePersonRequestFields(w, r, &request)
+	fields, ok := directory.DecodePersonRequestFields(w, r, &request)
 	if !ok {
 		return
 	}
@@ -352,7 +353,7 @@ func (s *Server) personBriefRequestStore(
 			"Person briefs are unavailable")
 		return nil, 0, false
 	}
-	personID, ok := personProfileID(w, r)
+	personID, ok := directory.PersonProfileID(w, r)
 	if !ok {
 		return nil, 0, false
 	}

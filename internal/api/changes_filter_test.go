@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -156,7 +157,7 @@ type changesFilterTestStore interface {
 	MessageStore
 	ArchiveIdentifier
 	ChangedMessageLister
-	PersonProfileStore
+	directory.PersonProfileStore
 	ClusterLookupStore
 	IdentityLinkStore
 	agentReadSnapshotStore

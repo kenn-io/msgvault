@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
@@ -69,28 +70,28 @@ func registerPersonAgendaRoutes(api huma.API) {
 		"Get Kata person agenda availability", withServer((*Server).handleKataIntegrationStatus))
 
 	list := rawAPIV1Operation("listPersonAgenda", http.MethodGet, "/people/{id}/agenda", "List a person's live Kata agenda")
-	addPersonIDParameter(&list)
+	directory.AddPersonIDParameter(&list)
 	list.Responses = apiwire.JSONResponsesFor[PersonAgendaResult](api)
 	apiwire.AddErrorResponses(api, list.Responses, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
 	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListPersonAgenda))
 
 	create := rawAPIV1Operation("createPersonAgendaItem", http.MethodPost, "/people/{id}/agenda", "Create a live Kata item for a person")
-	addPersonIDParameter(&create)
-	addIdempotencyKeyParameter(&create)
+	directory.AddPersonIDParameter(&create)
+	directory.AddIdempotencyKeyParameter(&create)
 	create.RequestBody = apiwire.JSONRequestBodyFor[PersonAgendaCreateRequest](api)
 	create.Responses = apiwire.JSONResponsesFor[PersonAgendaMutationResponse](api, http.StatusCreated)
 	apiwire.AddErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusPreconditionRequired, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreatePersonAgendaItem))
 
 	link := rawAPIV1Operation("linkPersonAgendaItem", http.MethodPost, "/people/{id}/agenda/links", "Link an existing Kata item to a person")
-	addPersonIDParameter(&link)
+	directory.AddPersonIDParameter(&link)
 	link.RequestBody = apiwire.JSONRequestBodyFor[PersonAgendaLinkRequest](api)
 	link.Responses = apiwire.JSONResponsesFor[PersonAgendaMutationResponse](api, http.StatusCreated)
 	apiwire.AddErrorResponses(api, link.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	apiwire.RegisterRawRoute(api, link, withServer((*Server).handleLinkPersonAgendaItem))
 
 	update := rawAPIV1Operation("updatePersonAgendaItem", http.MethodPatch, "/people/{id}/agenda/{ref}", "Move a linked Kata item to another list")
-	addPersonIDParameter(&update)
+	directory.AddPersonIDParameter(&update)
 	update.Parameters = append(update.Parameters, &huma.Param{Name: "ref", In: apiwire.PathKey, Required: true, Description: "Kata issue ref or canonical UID", Schema: &huma.Schema{Type: huma.TypeString}})
 	update.RequestBody = apiwire.JSONRequestBodyFor[PersonAgendaUpdateRequest](api)
 	update.Responses = apiwire.JSONResponsesFor[PersonAgendaMutationResponse](api)
@@ -98,7 +99,7 @@ func registerPersonAgendaRoutes(api huma.API) {
 	apiwire.RegisterRawRoute(api, update, withServer((*Server).handleUpdatePersonAgendaItem))
 
 	unlink := rawAPIV1Operation("unlinkPersonAgendaItem", http.MethodDelete, "/people/{id}/agenda/{ref}", "Unlink a live Kata item from a person")
-	addPersonIDParameter(&unlink)
+	directory.AddPersonIDParameter(&unlink)
 	unlink.Parameters = append(unlink.Parameters, &huma.Param{Name: "ref", In: apiwire.PathKey, Required: true, Description: "Kata issue ref or canonical UID", Schema: &huma.Schema{Type: huma.TypeString}})
 	unlink.Responses = apiwire.JSONResponsesFor[PersonAgendaMutationResponse](api)
 	apiwire.AddErrorResponses(api, unlink.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
@@ -106,7 +107,7 @@ func registerPersonAgendaRoutes(api huma.API) {
 }
 
 func (s *Server) handleListPersonAgenda(w http.ResponseWriter, r *http.Request) {
-	personID, ok := personProfileID(w, r)
+	personID, ok := directory.PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}
@@ -124,11 +125,11 @@ func (s *Server) handleListPersonAgenda(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleCreatePersonAgendaItem(w http.ResponseWriter, r *http.Request) {
-	personID, ok := personProfileID(w, r)
+	personID, ok := directory.PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}
-	idempotencyKey, ok := personOperationIdempotencyKey(w, r)
+	idempotencyKey, ok := directory.PersonOperationIdempotencyKey(w, r)
 	if !ok {
 		return
 	}
@@ -149,7 +150,7 @@ func (s *Server) handleCreatePersonAgendaItem(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleLinkPersonAgendaItem(w http.ResponseWriter, r *http.Request) {
-	personID, ok := personProfileID(w, r)
+	personID, ok := directory.PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}
@@ -170,7 +171,7 @@ func (s *Server) handleLinkPersonAgendaItem(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleUpdatePersonAgendaItem(w http.ResponseWriter, r *http.Request) {
-	personID, ok := personProfileID(w, r)
+	personID, ok := directory.PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}
@@ -196,7 +197,7 @@ func (s *Server) handleUpdatePersonAgendaItem(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleUnlinkPersonAgendaItem(w http.ResponseWriter, r *http.Request) {
-	personID, ok := personProfileID(w, r)
+	personID, ok := directory.PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}

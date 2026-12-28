@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 	apiclient "go.kenn.io/msgvault/pkg/client"
@@ -357,7 +357,7 @@ func decodeCLIAttributeDefinitionDocument(
 // validation locally so a dry run rejects what the server would reject
 // (conflicts with existing definitions excepted, which need the database).
 func validateCLIAttributeDefinition(cmd *cobra.Command, data []byte) error {
-	var request api.CreateAttributeDefinitionRequest
+	var request directory.CreateAttributeDefinitionRequest
 	if err := json.Unmarshal(data, &request); err != nil {
 		return usageErr(cmd, fmt.Errorf("invalid attribute definition document: %w", err))
 	}

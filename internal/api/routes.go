@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -346,33 +348,38 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchStatusResponse](apiV1, "getMediaSearchStatus", http.MethodGet, "/media/search/status", "Get recording transcript search configuration status", withServer((*Server).handleMediaSearchStatus))
 	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search recording transcripts and mirrored attachment text as visible messages", withServer((*Server).guardedMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
 	registerTelemetryRoutes(apiV1)
-	registerPersonProfileRoutes(apiV1)
-	registerPersonIdentityRoutes(apiV1)
-	registerContactRouteRoutes(apiV1)
+	directoryRoutes := directory.Routes(func(ctx context.Context) *directory.Handler {
+		return servingServer(ctx).directoryHandler()
+	})
+	directoryRoutes.RegisterStandalonePersonRoute(apiV1)
+	registerSemanticPersonSearch(apiV1)
+	directoryRoutes.RegisterPersonProfileRoutes(apiV1)
+	directoryRoutes.RegisterPersonIdentityRoutes(apiV1)
+	directoryRoutes.RegisterContactRouteRoutes(apiV1)
 	registerDeliveryPolicyRoutes(apiV1)
-	registerEmailFamilyRoutes(apiV1)
-	registerPersonNetworkRoutes(apiV1)
-	registerPersonTrackingRoutes(apiV1)
-	registerPersonTierRoutes(apiV1)
+	directoryRoutes.RegisterEmailFamilyRoutes(apiV1)
+	directoryRoutes.RegisterPersonNetworkRoutes(apiV1)
+	directoryRoutes.RegisterPersonTrackingRoutes(apiV1)
+	directoryRoutes.RegisterPersonTierRoutes(apiV1)
 	registerEmailTagRoutes(apiV1)
 	registerMessageArchiveRoute(apiV1)
 	registerPersonAgendaRoutes(apiV1)
 	registerKataIssueRoutes(apiV1)
 	registerPersonBriefRoutes(apiV1)
 	registerPersonCardRoutes(apiV1)
-	registerPersonMergeRoutes(apiV1)
-	registerOrganizationRoutes(apiV1)
-	registerEmploymentRoutes(apiV1)
+	directoryRoutes.RegisterPersonMergeRoutes(apiV1)
+	directoryRoutes.RegisterOrganizationRoutes(apiV1)
+	directoryRoutes.RegisterEmploymentRoutes(apiV1)
 	registerActivityRoutes(apiV1)
 	registerLoopRoutes(apiV1)
-	registerPersonProfileValueRoutes(apiV1)
-	registerCommunicationServiceRoutes(apiV1)
-	registerAttributeDefinitionRoutes(apiV1)
-	registerPersonAttributeRoutes(apiV1)
-	registerPersonFactRoutes(apiV1)
+	directoryRoutes.RegisterPersonProfileValueRoutes(apiV1)
+	directoryRoutes.RegisterCommunicationServiceRoutes(apiV1)
+	directoryRoutes.RegisterAttributeDefinitionRoutes(apiV1)
+	directoryRoutes.RegisterPersonAttributeRoutes(apiV1)
+	directoryRoutes.RegisterPersonFactRoutes(apiV1)
 	registerParticipantRoutes(apiV1)
 	registerRelationshipRoutes(apiV1)
-	registerPersonRelationshipRoutes(apiV1)
+	directoryRoutes.RegisterPersonRelationshipRoutes(apiV1)
 	registerIdentityLinkRoutes(apiV1)
 	registerIdentityMatchRoutes(apiV1)
 	registerPersonMatchScoringRoutes(apiV1)
@@ -839,15 +846,9 @@ func registerRawHumaJSONRoute[T any](api huma.API, op huma.Operation, handler ht
 }
 
 func rawAPIV1Operation(operationID, method, path, summary string) huma.Operation {
-	return apiwire.WithAPIKeySecurity(huma.Operation{
-		OperationID: operationID,
-		Method:      method,
-		Path:        path,
-		Tags:        []string{"API"},
-		Summary:     summary,
-		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusInternalServerError},
-		Parameters:  rawRouteParameters(operationID),
-	})
+	op := apiwire.NewOperation(operationID, method, path, summary)
+	op.Parameters = rawRouteParameters(operationID)
+	return op
 }
 
 func rawRouteParameters(operationID string) []*huma.Param {

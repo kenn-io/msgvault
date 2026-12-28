@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"bytes"
@@ -167,14 +167,14 @@ type SetPersonFactPinRequest struct {
 	Pinned bool `json:"pinned"`
 }
 
-func registerPersonFactRoutes(api huma.API) {
-	catalog := rawAPIV1Operation("listPersonFactTargets", http.MethodGet,
+func (resolve Routes) RegisterPersonFactRoutes(api huma.API) {
+	catalog := apiwire.NewOperation("listPersonFactTargets", http.MethodGet,
 		"/person-fact-targets", "List eligible automatic person fact targets")
 	catalog.Parameters = append(catalog.Parameters,
 		apiwire.QueryBooleanParam("include_sensitive", "Include sensitive targets"))
 	catalog.Responses = apiwire.JSONResponsesFor[personfacts.Catalog](api)
 	apiwire.AddErrorResponses(api, catalog.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, catalog, withServer((*Server).handleListPersonFactTargets))
+	apiwire.RegisterRawRoute(api, catalog, resolve.bind((*Handler).handleListPersonFactTargets))
 
 	evidence := personFactHistoryOperation("listPersonFactEvidence", "/people/{id}/fact-evidence",
 		"List immutable person fact evidence")
@@ -184,11 +184,11 @@ func registerPersonFactRoutes(api huma.API) {
 	evidence.Responses = apiwire.JSONResponsesFor[PersonFactEvidenceResponse](api)
 	apiwire.AddErrorResponses(api, evidence.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, evidence, withServer((*Server).handleListPersonFactEvidence))
+	apiwire.RegisterRawRoute(api, evidence, resolve.bind((*Handler).handleListPersonFactEvidence))
 
-	status := rawAPIV1Operation("listPersonFactEvidenceStatusEvents", http.MethodGet,
+	status := apiwire.NewOperation("listPersonFactEvidenceStatusEvents", http.MethodGet,
 		"/people/{id}/fact-evidence-status-events", "List person fact evidence status history")
-	addPersonIDParameter(&status)
+	AddPersonIDParameter(&status)
 	status.Parameters = append(status.Parameters,
 		apiwire.QueryStringParam("evidence_key", "Restrict to one immutable evidence key", false),
 		apiwire.QueryBooleanParam("supported", "Restrict to supported or unsupported events"),
@@ -197,14 +197,14 @@ func registerPersonFactRoutes(api huma.API) {
 	status.Responses = apiwire.JSONResponsesFor[PersonFactEvidenceStatusEventsResponse](api)
 	apiwire.AddErrorResponses(api, status.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, status, withServer((*Server).handleListPersonFactEvidenceStatusEvents))
+	apiwire.RegisterRawRoute(api, status, resolve.bind((*Handler).handleListPersonFactEvidenceStatusEvents))
 
 	claims := personFactHistoryOperation("listPersonFactClaims", "/people/{id}/fact-claims",
 		"List immutable person fact claims")
 	claims.Responses = apiwire.JSONResponsesFor[PersonFactClaimsResponse](api)
 	apiwire.AddErrorResponses(api, claims.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, claims, withServer((*Server).handleListPersonFactClaims))
+	apiwire.RegisterRawRoute(api, claims, resolve.bind((*Handler).handleListPersonFactClaims))
 
 	decisions := personFactHistoryOperation("listPersonFactDecisions", "/people/{id}/fact-decisions",
 		"List immutable person fact decisions")
@@ -212,26 +212,26 @@ func registerPersonFactRoutes(api huma.API) {
 	decisions.Responses = apiwire.JSONResponsesFor[PersonFactDecisionsResponse](api)
 	apiwire.AddErrorResponses(api, decisions.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, decisions, withServer((*Server).handleListPersonFactDecisions))
+	apiwire.RegisterRawRoute(api, decisions, resolve.bind((*Handler).handleListPersonFactDecisions))
 
-	summary := rawAPIV1Operation("getPersonFactSummary", http.MethodGet,
+	summary := apiwire.NewOperation("getPersonFactSummary", http.MethodGet,
 		"/people/{id}/fact-summary", "Get person fact summary")
-	addPersonIDParameter(&summary)
+	AddPersonIDParameter(&summary)
 	summary.Responses = apiwire.JSONResponsesFor[personfacts.FactSummary](api)
 	apiwire.AddErrorResponses(api, summary.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, summary, withServer((*Server).handlePersonFactSummary))
+	apiwire.RegisterRawRoute(api, summary, resolve.bind((*Handler).handlePersonFactSummary))
 
-	pins := rawAPIV1Operation("listPersonFactPins", http.MethodGet,
+	pins := apiwire.NewOperation("listPersonFactPins", http.MethodGet,
 		"/people/{id}/fact-pins", "List effective person fact pins")
-	addPersonIDParameter(&pins)
+	AddPersonIDParameter(&pins)
 	pins.Responses = apiwire.JSONResponsesFor[PersonFactPinsResponse](api)
 	apiwire.AddErrorResponses(api, pins.Responses, http.StatusBadRequest, http.StatusNotFound,
 		http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, pins, withServer((*Server).handleListPersonFactPins))
+	apiwire.RegisterRawRoute(api, pins, resolve.bind((*Handler).handleListPersonFactPins))
 
-	setPin := rawAPIV1Operation("setPersonFactPin", http.MethodPut,
+	setPin := apiwire.NewOperation("setPersonFactPin", http.MethodPut,
 		"/people/{id}/fact-pins/{kind}/{key}", "Replace an effective person fact pin")
-	addPersonIDParameter(&setPin)
+	AddPersonIDParameter(&setPin)
 	setPin.Parameters = append(setPin.Parameters,
 		&huma.Param{Name: "kind", In: personFactPathParameterLocation, Required: true,
 			Description: "Closed person fact target kind",
@@ -247,12 +247,12 @@ func registerPersonFactRoutes(api huma.API) {
 	setPin.Responses = apiwire.JSONResponsesFor[PersonFactPinWrite](api)
 	apiwire.AddErrorResponses(api, setPin.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, setPin, withServer((*Server).handleSetPersonFactPin))
+	apiwire.RegisterRawRoute(api, setPin, resolve.bind((*Handler).handleSetPersonFactPin))
 }
 
 func personFactHistoryOperation(operationID, path, summary string) huma.Operation {
-	operation := rawAPIV1Operation(operationID, http.MethodGet, path, summary)
-	addPersonIDParameter(&operation)
+	operation := apiwire.NewOperation(operationID, http.MethodGet, path, summary)
+	AddPersonIDParameter(&operation)
 	operation.Parameters = append(operation.Parameters,
 		apiwire.QueryStringParam("target", "Exact target as kind:key:sha256:<64 lowercase hex characters>", false),
 		apiwire.QueryIntegerParam(apiwire.LimitParam, "Maximum rows to return (default 50, max 200)"),
@@ -260,7 +260,7 @@ func personFactHistoryOperation(operationID, path, summary string) huma.Operatio
 	return operation
 }
 
-func (s *Server) handleListPersonFactTargets(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPersonFactTargets(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	facts, ok := s.personFactStore(w)
 	if !ok {
@@ -282,7 +282,7 @@ func (s *Server) handleListPersonFactTargets(w http.ResponseWriter, r *http.Requ
 	apiwire.WriteJSON(w, http.StatusOK, catalog)
 }
 
-func (s *Server) handleListPersonFactEvidence(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPersonFactEvidence(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	facts, personID, ok := s.personFactRequestStore(w, r)
 	if !ok {
@@ -318,7 +318,7 @@ func (s *Server) handleListPersonFactEvidence(w http.ResponseWriter, r *http.Req
 	}
 	writePersonFactDiagnostic(w, response)
 }
-func (s *Server) handleListPersonFactEvidenceStatusEvents(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPersonFactEvidenceStatusEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	facts, personID, ok := s.personFactRequestStore(w, r)
 	if !ok {
@@ -355,7 +355,7 @@ func (s *Server) handleListPersonFactEvidenceStatusEvents(w http.ResponseWriter,
 	writePersonFactDiagnostic(w, response)
 }
 
-func (s *Server) handleListPersonFactClaims(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPersonFactClaims(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	facts, personID, ok := s.personFactRequestStore(w, r)
 	if !ok {
@@ -378,7 +378,7 @@ func (s *Server) handleListPersonFactClaims(w http.ResponseWriter, r *http.Reque
 	writePersonFactDiagnostic(w, response)
 }
 
-func (s *Server) handleListPersonFactDecisions(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPersonFactDecisions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	facts, personID, ok := s.personFactRequestStore(w, r)
 	if !ok {
@@ -401,7 +401,7 @@ func (s *Server) handleListPersonFactDecisions(w http.ResponseWriter, r *http.Re
 	writePersonFactDiagnostic(w, response)
 }
 
-func (s *Server) handlePersonFactSummary(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handlePersonFactSummary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	facts, personID, ok := s.personFactRequestStore(w, r)
 	if !ok {
@@ -415,7 +415,7 @@ func (s *Server) handlePersonFactSummary(w http.ResponseWriter, r *http.Request)
 	writePersonFactDiagnostic(w, summary)
 }
 
-func (s *Server) handleListPersonFactPins(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleListPersonFactPins(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	facts, personID, ok := s.personFactRequestStore(w, r)
 	if !ok {
@@ -432,7 +432,7 @@ func (s *Server) handleListPersonFactPins(w http.ResponseWriter, r *http.Request
 	writePersonFactDiagnostic(w, PersonFactPinsResponse{Pins: rows})
 }
 
-func (s *Server) handleSetPersonFactPin(w http.ResponseWriter, r *http.Request) {
+func (s *Handler) handleSetPersonFactPin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	facts, personID, ok := s.personFactRequestStore(w, r)
 	if !ok {
@@ -451,7 +451,7 @@ func (s *Server) handleSetPersonFactPin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var request SetPersonFactPinRequest
-	fields, ok := decodePersonRequestFields(w, r, &request)
+	fields, ok := DecodePersonRequestFields(w, r, &request)
 	if !ok {
 		return
 	}
@@ -482,7 +482,7 @@ func (s *Server) handleSetPersonFactPin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if write == nil {
-		s.logger.Error("person fact pin returned no result")
+		s.Logger.Error("person fact pin returned no result")
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_fact_failed", "Person fact operation failed")
 		return
 	}
@@ -565,8 +565,8 @@ func personFactCatalogTarget(
 	return personfacts.TargetDescriptor{}, false
 }
 
-func (s *Server) personFactStore(w http.ResponseWriter) (PersonFactStore, bool) {
-	facts, ok := s.store.(PersonFactStore)
+func (s *Handler) personFactStore(w http.ResponseWriter) (PersonFactStore, bool) {
+	facts, ok := s.Store.(PersonFactStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_facts_unavailable",
 			"Person fact diagnostics are unavailable")
@@ -574,14 +574,14 @@ func (s *Server) personFactStore(w http.ResponseWriter) (PersonFactStore, bool) 
 	return facts, ok
 }
 
-func (s *Server) personFactRequestStore(
+func (s *Handler) personFactRequestStore(
 	w http.ResponseWriter, r *http.Request,
 ) (PersonFactStore, int64, bool) {
 	facts, ok := s.personFactStore(w)
 	if !ok {
 		return nil, 0, false
 	}
-	personID, ok := personProfileID(w, r)
+	personID, ok := PersonProfileID(w, r)
 	if !ok {
 		return nil, 0, false
 	}
@@ -592,7 +592,7 @@ func (s *Server) personFactRequestStore(
 	return facts, personID, true
 }
 
-func (s *Server) writePersonFactError(w http.ResponseWriter, err error) {
+func (s *Handler) writePersonFactError(w http.ResponseWriter, err error) {
 	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
@@ -606,7 +606,7 @@ func (s *Server) writePersonFactError(w http.ResponseWriter, err error) {
 		strings.Contains(err.Error(), "target") && strings.Contains(err.Error(), "is not active"):
 		apiwire.WriteError(w, http.StatusConflict, "person_fact_conflict", err.Error())
 	default:
-		s.logger.Error("person fact operation failed", "error", err)
+		s.Logger.Error("person fact operation failed", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_fact_failed", "Person fact operation failed")
 	}
 }

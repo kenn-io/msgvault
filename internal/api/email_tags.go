@@ -58,7 +58,7 @@ func (s *Server) handleMessageTags(w http.ResponseWriter, r *http.Request) {
 	var change *emailtags.MessageTagChange
 	if r.Method == http.MethodPost {
 		change = &emailtags.MessageTagChange{}
-		if !decodeEntityRequest(w, r, change, "message tags") {
+		if !apiwire.DecodeEntityRequest(w, r, change, "message tags") {
 			return
 		}
 		mailbox = change.Mailbox

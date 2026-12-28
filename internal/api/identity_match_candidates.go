@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -106,7 +107,7 @@ func registerIdentityMatchRoutes(api huma.API) {
 		apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusConflict,
 			http.StatusNotFound, http.StatusServiceUnavailable)
 		if action == "accept" {
-			op.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = personMergeConflictResponseFor(api)
+			op.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = directory.PersonMergeConflictResponseFor(api)
 			apiwire.RegisterRawRoute(api, op, withServer((*Server).handleReviewedIdentityMatchAccept))
 		} else {
 			apiwire.RegisterRawRoute(api, op, withServer((*Server).handleReviewedIdentityMatchReject))
@@ -197,7 +198,7 @@ func (s *Server) handleReviewedIdentityMatchDecision(
 	_, revision, err := matches.DecideIdentityMatchReviewedContext(
 		r.Context(), id, request.ReviewToken, decision, request.Notes)
 	if err != nil {
-		if s.writePersonMergeRequired(w, r, err) {
+		if s.directoryHandler().WritePersonMergeRequired(w, r, err) {
 			return
 		}
 		s.writeIdentityMatchError(w, err)

@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
@@ -49,7 +50,7 @@ type agentReadGateTestStore interface {
 	MessageIdentityStore
 	ClusterLookupStore
 	IdentityLinkStore
-	PersonProfileStore
+	directory.PersonProfileStore
 	searchMetadataProvider
 	virtualAccountLister
 	agentReadSnapshotStore
