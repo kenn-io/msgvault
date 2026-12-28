@@ -1,10 +1,9 @@
-package store
+// Package dbschema handles schema identifiers and SQLite table metadata for archive migrations and subset copies.
+package dbschema
 
-import (
-	"strings"
-)
+import "strings"
 
-// quoteIdentifier renders a schema-supplied identifier for interpolation into
+// QuoteIdentifier renders a schema-supplied identifier for interpolation into
 // SQL: it wraps the name in double quotes and doubles any quote inside it,
 // which is how SQL escapes a quote within a quoted identifier and exactly what
 // SQLite's own `%w` formatter does.
@@ -26,15 +25,15 @@ import (
 // archive permanently unopenable — and by the time the refusal lands, earlier
 // ALTER TABLE statements in the same initialisation have already committed.
 // Every name is renderable, so this cannot fail.
-func quoteIdentifier(name string) string {
+func QuoteIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// quoteIdentifiers applies quoteIdentifier to every name.
-func quoteIdentifiers(names []string) []string {
+// QuoteIdentifiers applies QuoteIdentifier to every name.
+func QuoteIdentifiers(names []string) []string {
 	quoted := make([]string, 0, len(names))
 	for _, name := range names {
-		quoted = append(quoted, quoteIdentifier(name))
+		quoted = append(quoted, QuoteIdentifier(name))
 	}
 	return quoted
 }

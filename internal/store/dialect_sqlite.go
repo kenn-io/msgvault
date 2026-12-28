@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
@@ -1878,7 +1879,7 @@ func (d *SQLiteDialect) EnsureActivityProjectionTriggers(q querier) error {
 // text as a column name when it is quoted, so a name can itself be a second
 // statement, and go-sqlite3 executes every statement in a string it is handed.
 // A raw group_concat list therefore made any archive able to run arbitrary SQL
-// at open. quoteIdentifier is the same contract commonColumns applies to the
+// at open. dbschema.QuoteIdentifier is the same contract commonColumns applies to the
 // subset copy's column list: render every name quoted, doubling any quote
 // inside it. commonColumns itself is not reusable here — it takes
 // a *sql.Tx with a second schema ATTACHed and returns the intersection of the
@@ -1909,7 +1910,7 @@ func (d *SQLiteDialect) lastModifiedUpdateOfColumns(q querier) (string, error) {
 		return "", errors.New(
 			"cannot scope the last_modified trigger: messages has no columns")
 	}
-	return strings.Join(quoteIdentifiers(names), ", "), nil
+	return strings.Join(dbschema.QuoteIdentifiers(names), ", "), nil
 }
 
 // contentChangedAtDefaultStamps reports whether messages.content_changed_at

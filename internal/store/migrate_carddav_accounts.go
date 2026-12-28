@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 // prepareCardDAVSyncRunAccountColumn runs before the schema scripts. PostgreSQL
@@ -92,8 +94,8 @@ func (s *Store) upgradeCardDAVAccountsPostgreSQL(ctx context.Context) error {
 			return fmt.Errorf("read CardDAV account foreign keys: %w", err)
 		}
 		for _, foreignKey := range foreignKeys {
-			table := quoteIdentifier(foreignKey.schema) + "." + quoteIdentifier(foreignKey.table)
-			if _, err := tx.ExecContext(ctx, `ALTER TABLE `+table+` DROP CONSTRAINT `+quoteIdentifier(foreignKey.name)); err != nil {
+			table := dbschema.QuoteIdentifier(foreignKey.schema) + "." + dbschema.QuoteIdentifier(foreignKey.table)
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE `+table+` DROP CONSTRAINT `+dbschema.QuoteIdentifier(foreignKey.name)); err != nil {
 				return fmt.Errorf("remove CardDAV account foreign key %s.%s: %w", foreignKey.table, foreignKey.name, err)
 			}
 		}
@@ -120,7 +122,7 @@ func (s *Store) upgradeCardDAVAccountsPostgreSQL(ctx context.Context) error {
 			return err
 		}
 		for _, name := range names {
-			if _, err := tx.ExecContext(ctx, `ALTER TABLE carddav_accounts DROP CONSTRAINT `+quoteIdentifier(name)); err != nil {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE carddav_accounts DROP CONSTRAINT `+dbschema.QuoteIdentifier(name)); err != nil {
 				return fmt.Errorf("remove CardDAV singleton constraint: %w", err)
 			}
 		}
@@ -142,8 +144,8 @@ func (s *Store) upgradeCardDAVAccountsPostgreSQL(ctx context.Context) error {
 			}
 		}
 		for _, foreignKey := range foreignKeys {
-			table := quoteIdentifier(foreignKey.schema) + "." + quoteIdentifier(foreignKey.table)
-			statement := `ALTER TABLE ` + table + ` ADD CONSTRAINT ` + quoteIdentifier(foreignKey.name) + ` ` + foreignKey.definition
+			table := dbschema.QuoteIdentifier(foreignKey.schema) + "." + dbschema.QuoteIdentifier(foreignKey.table)
+			statement := `ALTER TABLE ` + table + ` ADD CONSTRAINT ` + dbschema.QuoteIdentifier(foreignKey.name) + ` ` + foreignKey.definition
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("restore CardDAV account foreign key %s.%s: %w", foreignKey.table, foreignKey.name, err)
 			}

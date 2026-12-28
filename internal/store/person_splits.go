@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
@@ -1395,8 +1396,8 @@ func (s *Store) personSplitSnapshotDependenciesPresentTx(
 		}
 		var present bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+
-			personmerge.QuoteIdentifier(dependency.table)+` WHERE `+
-			personmerge.QuoteIdentifier(dependency.key)+` = ?)`, value).Scan(&present); err != nil {
+			dbschema.QuoteIdentifier(dependency.table)+` WHERE `+
+			dbschema.QuoteIdentifier(dependency.key)+` = ?)`, value).Scan(&present); err != nil {
 			return false, fmt.Errorf("inspect %s split dependency %s: %w",
 				row.TableName, dependency.column, err)
 		}
@@ -1453,8 +1454,8 @@ func (s *Store) personSplitSnapshotColumnDependencyPresentTx(
 	}
 	var present bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+
-		personmerge.QuoteIdentifier(dependency.table)+` WHERE `+
-		personmerge.QuoteIdentifier(dependency.key)+` = ?)`, *column.Value.Integer).Scan(&present); err != nil {
+		dbschema.QuoteIdentifier(dependency.table)+` WHERE `+
+		dbschema.QuoteIdentifier(dependency.key)+` = ?)`, *column.Value.Integer).Scan(&present); err != nil {
 		return false, fmt.Errorf("inspect %s split column dependency %s: %w",
 			row.TableName, dependency.column, err)
 	}
@@ -1690,7 +1691,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 		return err
 	}
 	currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
-		`SELECT * FROM `+personmerge.QuoteIdentifier(row.TableName)+` WHERE `+where,
+		`SELECT * FROM `+dbschema.QuoteIdentifier(row.TableName)+` WHERE `+where,
 		whereArgs, absorbedSnapshotID)
 	if err != nil {
 		return err
@@ -1775,7 +1776,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 		if !restore || (row.TableName == "carddav_resources" && column.Name == "local_hash") {
 			continue
 		}
-		assignments = append(assignments, personmerge.QuoteIdentifier(column.Name)+" = ?")
+		assignments = append(assignments, dbschema.QuoteIdentifier(column.Name)+" = ?")
 		args = append(args, value)
 	}
 	if personSplitRevisionedTable(row.TableName) {
@@ -1786,7 +1787,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 		return nil
 	}
 	args = append(args, whereArgs...)
-	result, err := tx.ExecContext(ctx, `UPDATE `+personmerge.QuoteIdentifier(row.TableName)+
+	result, err := tx.ExecContext(ctx, `UPDATE `+dbschema.QuoteIdentifier(row.TableName)+
 		` SET `+strings.Join(assignments, ", ")+` WHERE `+where, args...)
 	if err != nil {
 		return fmt.Errorf("restore split row %s: %w", row.TableName, err)
@@ -1942,7 +1943,7 @@ func (s *Store) insertPersonSplitSnapshotRowTx(
 		if personSplitRevisionedTable(row.TableName) && column.Name == "updated_at" {
 			continue
 		}
-		columns = append(columns, personmerge.QuoteIdentifier(column.Name))
+		columns = append(columns, dbschema.QuoteIdentifier(column.Name))
 		dependencyPresent, err := s.personSplitSnapshotColumnDependencyPresentTx(
 			ctx, tx, row, column, sourceID, newPersonID,
 			survivorSnapshotID, absorbedSnapshotID,
@@ -1971,7 +1972,7 @@ func (s *Store) insertPersonSplitSnapshotRowTx(
 		}
 		args = append(args, value)
 	}
-	table := personmerge.QuoteIdentifier(row.TableName)
+	table := dbschema.QuoteIdentifier(row.TableName)
 	insert := `INSERT INTO ` + table
 	if s.IsPostgreSQL() && row.TableName != "person_fact_pin_events" {
 		insert += ` (` + strings.Join(columns, ", ") + `) OVERRIDING SYSTEM VALUE`
@@ -2088,7 +2089,7 @@ func (s *Store) rebasePriorPersonMergeRowsAfterSplitTx(
 			return err
 		}
 		currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
-			`SELECT * FROM `+personmerge.QuoteIdentifier(spec.TableName)+` WHERE `+where,
+			`SELECT * FROM `+dbschema.QuoteIdentifier(spec.TableName)+` WHERE `+where,
 			args, absorbedSnapshotID)
 		if err != nil {
 			return err
@@ -2216,7 +2217,7 @@ func (s *Store) personSplitPresenceRowReplacedTx(
 		return false, err
 	}
 	current, err := personmerge.CaptureQuery(ctx, tx, spec,
-		`SELECT * FROM `+personmerge.QuoteIdentifier(journal.tableName)+` WHERE `+where, args, 0)
+		`SELECT * FROM `+dbschema.QuoteIdentifier(journal.tableName)+` WHERE `+where, args, 0)
 	if err != nil {
 		return false, err
 	}
@@ -2301,7 +2302,7 @@ func (s *Store) personSplitRestoredRowLocatorTx(
 		return sql.NullInt64{}, sql.NullString{}, false, err
 	}
 	var present int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM `+personmerge.QuoteIdentifier(spec.TableName)+
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM `+dbschema.QuoteIdentifier(spec.TableName)+
 		` WHERE `+where+` LIMIT 1`, args...).Scan(&present)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sql.NullInt64{}, sql.NullString{}, false, nil
@@ -2384,7 +2385,7 @@ func (s *Store) preparePersonSplitDeduplicatedRowTx(
 		return original, false, err
 	}
 	currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
-		`SELECT * FROM `+personmerge.QuoteIdentifier(journal.tableName)+` WHERE `+where,
+		`SELECT * FROM `+dbschema.QuoteIdentifier(journal.tableName)+` WHERE `+where,
 		args, 0)
 	if err != nil {
 		return original, false, err

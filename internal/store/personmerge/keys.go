@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 var ErrSplitParticipants = errors.New("invalid person split participants")
@@ -14,7 +16,7 @@ func CurrentRowWhere(
 	spec TableSpec, currentRowID sql.NullInt64, currentKey sql.NullString,
 ) (string, []any, error) {
 	if currentRowID.Valid && len(spec.KeyNames()) == 1 {
-		return QuoteIdentifier(spec.KeyNames()[0]) + " = ?",
+		return dbschema.QuoteIdentifier(spec.KeyNames()[0]) + " = ?",
 			[]any{currentRowID.Int64}, nil
 	}
 	if !currentKey.Valid {
@@ -40,17 +42,10 @@ func RowKeyWhere(
 		if column.Name != wanted[index] {
 			return "", nil, fmt.Errorf("%w: split row key column", ErrSnapshotCorrupt)
 		}
-		predicates[index] = QuoteIdentifier(column.Name) + " = ?"
+		predicates[index] = dbschema.QuoteIdentifier(column.Name) + " = ?"
 		args[index] = SQLValue(column.Value)
 	}
 	return strings.Join(predicates, " AND "), args, nil
-}
-
-func QuoteIdentifier(value string) string {
-	// All callers use the closed merge-table registry or schema-derived column
-	// names. Quote them defensively anyway so malformed snapshot data can never
-	// turn validation into a process-wide panic.
-	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
 }
 
 func RowText(row Row, name string) string {

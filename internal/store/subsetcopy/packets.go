@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
@@ -216,7 +217,7 @@ func personMergePacketRowsComplete(ctx context.Context, tx *sql.Tx, mergeID int6
 			return false, err
 		}
 		var exists int
-		err = tx.QueryRowContext(ctx, `SELECT 1 FROM `+personmerge.QuoteIdentifier(row.table)+
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM `+dbschema.QuoteIdentifier(row.table)+
 			` WHERE `+where+` LIMIT 1`, args...).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
@@ -341,7 +342,7 @@ func personMergeSnapshotRowPresent(
 				return false, err
 			}
 			var present int
-			err = tx.QueryRowContext(ctx, `SELECT 1 FROM `+personmerge.QuoteIdentifier(row.TableName)+
+			err = tx.QueryRowContext(ctx, `SELECT 1 FROM `+dbschema.QuoteIdentifier(row.TableName)+
 				` WHERE `+where+` LIMIT 1`, args...).Scan(&present)
 			if err == nil {
 				return true, nil
@@ -509,7 +510,7 @@ func personMergeSnapshotCatalogIDPreserved(
 	ctx context.Context,
 	tx *sql.Tx, table string, sourceID int64,
 ) (bool, error) {
-	identifier := personmerge.QuoteIdentifier(table)
+	identifier := dbschema.QuoteIdentifier(table)
 	var destinationID int64
 	err := tx.QueryRowContext(ctx, `SELECT destination.id
 		FROM src.`+identifier+` source
@@ -538,7 +539,7 @@ func personMergeSnapshotSingleIntegerKey(encoded, name string) (int64, bool, err
 
 func subsetRowIDExists(ctx context.Context, tx *sql.Tx, table string, id int64) (bool, error) {
 	var present int
-	err := tx.QueryRowContext(ctx, `SELECT 1 FROM `+personmerge.QuoteIdentifier(table)+` WHERE id = ? LIMIT 1`, id).Scan(&present)
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM `+dbschema.QuoteIdentifier(table)+` WHERE id = ? LIMIT 1`, id).Scan(&present)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

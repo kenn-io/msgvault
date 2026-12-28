@@ -1,10 +1,11 @@
-package store
+package dbschema
 
 import (
 	"database/sql"
 	"path/filepath"
 	"testing"
 
+	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,8 +24,8 @@ func TestQuoteIdentifierEscapesAnEmbeddedQuote(t *testing.T) {
 		{`x" END; DROP TABLE messages; --`, `"x"" END; DROP TABLE messages; --"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, quoteIdentifier(tc.name),
-				"quoteIdentifier(%q)", tc.name)
+			assert.Equal(t, tc.want, QuoteIdentifier(tc.name),
+				"QuoteIdentifier(%q)", tc.name)
 		})
 	}
 }
@@ -34,8 +35,8 @@ func TestQuoteIdentifierEscapesAnEmbeddedQuote(t *testing.T) {
 func TestQuoteIdentifiersEscapesEveryName(t *testing.T) {
 	assert.Equal(t,
 		[]string{`"id"`, `"we""ird"`, `"subject"`},
-		quoteIdentifiers([]string{`id`, `we"ird`, `subject`}),
-		"quoteIdentifiers")
+		QuoteIdentifiers([]string{`id`, `we"ird`, `subject`}),
+		"QuoteIdentifiers")
 }
 
 // TestQuoteIdentifierRoundTripsThroughSQLite is the half a string comparison
@@ -51,7 +52,7 @@ func TestQuoteIdentifierRoundTripsThroughSQLite(t *testing.T) {
 	require.NoError(err, "open db")
 	defer func() { _ = db.Close() }()
 
-	_, err = db.ExecContext(t.Context(), `CREATE TABLE t (id INTEGER, `+quoteIdentifier(hostile)+` TEXT)`)
+	_, err = db.ExecContext(t.Context(), `CREATE TABLE t (id INTEGER, `+QuoteIdentifier(hostile)+` TEXT)`)
 	require.NoError(err, "create a table whose column name carries a quote and a payload")
 
 	var n int
@@ -71,12 +72,12 @@ func TestQuoteIdentifierRoundTripsThroughSQLite(t *testing.T) {
 
 	_, err = db.ExecContext(
 		t.Context(),
-		`INSERT INTO t (id, `+quoteIdentifier(hostile)+`) VALUES (1, 'value')`)
+		`INSERT INTO t (id, `+QuoteIdentifier(hostile)+`) VALUES (1, 'value')`)
 	require.NoError(err, "write through the escaped identifier")
 	var value string
 	require.NoError(db.QueryRowContext(
 		t.Context(),
-		`SELECT `+quoteIdentifier(hostile)+` FROM t WHERE id = 1`).Scan(&value),
+		`SELECT `+QuoteIdentifier(hostile)+` FROM t WHERE id = 1`).Scan(&value),
 		"read through the escaped identifier")
 	assert.Equal("value", value, "the escaped identifier must name the same column both ways")
 }
