@@ -363,6 +363,7 @@ func (s *Handler) handleGetOrganizationProfileMediaContent(w http.ResponseWriter
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	// #nosec G705 -- Profile media is downloaded as an attachment with MIME sniffing disabled.
 	if _, err := w.Write(data); err != nil {
 		s.Logger.Error("organization profile media write failed", "error", err,
 			"organization_id", id, "media_id", mediaID)

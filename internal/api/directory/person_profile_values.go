@@ -324,6 +324,7 @@ func (s *Handler) handleGetPersonProfileMediaContent(w http.ResponseWriter, r *h
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	// #nosec G705 -- Profile media is downloaded as an attachment with MIME sniffing disabled.
 	if _, err := w.Write(data); err != nil {
 		s.Logger.Error("person profile media write failed", "error", err,
 			"person_id", personID, "media_id", mediaID)

@@ -2,7 +2,8 @@
 package apitest
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"net/http/httptest"
 	"testing"
 
@@ -28,7 +29,7 @@ func DecodeErrorEnvelope(t *testing.T, w *httptest.ResponseRecorder) apiwire.Err
 	assert.Contains(t, w.Header().Get("Content-Type"), "application/json",
 		"error responses must be JSON")
 
-	var raw map[string]json.RawMessage
+	var raw map[string]jsontext.Value
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw),
 		"error body must be JSON object: %s", w.Body.String())
 	_, hasSchema := raw["$schema"]
