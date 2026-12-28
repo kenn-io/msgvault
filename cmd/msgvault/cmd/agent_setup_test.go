@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agentsetup"
@@ -19,6 +20,40 @@ func TestAgentSetup(t *testing.T) {
 	report, err := agentsetup.Run(t.Context(), opts)
 	require.NoError(t, err)
 	require.Len(t, report.Rows, 1)
+}
+
+func TestAgentSetupCodexHome(t *testing.T) {
+	home := t.TempDir()
+	setTestHome(t, home)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("MSGVAULT_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, value string
+		want        map[string]string
+	}{
+		{"default", "", nil},
+		{"relative", "mail", map[string]string{"MSGVAULT_HOME": filepath.Join(cwd, "mail")}},
+		{"tilde", "~/my mail", map[string]string{"MSGVAULT_HOME": filepath.Join(home, "my mail")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			codex := t.TempDir()
+			t.Setenv("CODEX_HOME", codex)
+			t.Setenv("MSGVAULT_HOME", tc.value)
+			opts := agentsetup.Options{Agents: []string{"codex"}, SetupCommand: "msgvault agent setup", Items: agentSetupItems}
+			_, err := agentsetup.Run(t.Context(), opts)
+			require.NoError(t, err)
+			var cfg struct {
+				Servers map[string]struct{ Env map[string]string } `toml:"mcp_servers"`
+			}
+			_, err = toml.DecodeFile(filepath.Join(codex, "config.toml"), &cfg)
+			require.NoError(t, err)
+			require.Contains(t, cfg.Servers, "msgvault")
+			assert.Equal(t, tc.want, cfg.Servers["msgvault"].Env)
+		})
+	}
 }
 
 func TestAgentSetupCustomRootsAndModifiedSkill(t *testing.T) {
