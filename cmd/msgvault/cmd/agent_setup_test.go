@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,7 +23,7 @@ func TestAgentSetup(t *testing.T) {
 	require.Len(t, report.Rows, 1)
 }
 
-func TestAgentSetupCodexHome(t *testing.T) {
+func TestAgentSetupOnlyCodexRecordsHome(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
 	t.Setenv("PATH", t.TempDir())
@@ -39,19 +40,29 @@ func TestAgentSetupCodexHome(t *testing.T) {
 		{"tilde", "~/my mail", map[string]string{"MSGVAULT_HOME": filepath.Join(home, "my mail")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			claude := t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", claude)
 			codex := t.TempDir()
 			t.Setenv("CODEX_HOME", codex)
 			t.Setenv("MSGVAULT_HOME", tc.value)
-			opts := agentsetup.Options{Agents: []string{"codex"}, SetupCommand: "msgvault agent setup", Items: agentSetupItems}
+			opts := agentsetup.Options{Agents: []string{"claude", "codex"}, SetupCommand: "msgvault agent setup", Items: agentSetupItems}
 			_, err := agentsetup.Run(t.Context(), opts)
 			require.NoError(t, err)
-			var cfg struct {
-				Servers map[string]struct{ Env map[string]string } `toml:"mcp_servers"`
+			type config struct {
+				Servers map[string]struct{ Env map[string]string } `toml:"mcp_servers" json:"mcpServers"`
 			}
+			var cfg config
 			_, err = toml.DecodeFile(filepath.Join(codex, "config.toml"), &cfg)
 			require.NoError(t, err)
 			require.Contains(t, cfg.Servers, "msgvault")
 			assert.Equal(t, tc.want, cfg.Servers["msgvault"].Env)
+
+			data, err := os.ReadFile(filepath.Join(claude, ".claude.json"))
+			require.NoError(t, err)
+			var claudeCfg config
+			require.NoError(t, json.Unmarshal(data, &claudeCfg))
+			require.Contains(t, claudeCfg.Servers, "msgvault")
+			assert.Nil(t, claudeCfg.Servers["msgvault"].Env)
 		})
 	}
 }

@@ -18,7 +18,7 @@ var agentCmd = &cobra.Command{Use: "agent", Short: "Set up agents"}
 
 func agentSetupItems(agent string) ([]agentsetup.Item, error) {
 	server := agentmcp.Server{Command: "msgvault", Args: []string{"mcp"}}
-	if os.Getenv("MSGVAULT_HOME") != "" {
+	if agent == "codex" && os.Getenv("MSGVAULT_HOME") != "" {
 		dir, err := filepath.Abs(config.DefaultHome())
 		if err != nil {
 			return nil, fmt.Errorf("resolve MSGVAULT_HOME: %w", err)
