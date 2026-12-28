@@ -1,4 +1,4 @@
-package store_test
+package messagetest
 
 import (
 	"testing"
