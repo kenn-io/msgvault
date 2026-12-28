@@ -7,15 +7,279 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 
 	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
-// PruneMergePackets removes merges and aliases until every remaining packet
+// copyPersonMergePackets copies an audit packet only when the scoped archive
+// contains every live person and participant needed to interpret it. The
+// snapshot can contain all profile and native-card fields from both original
+// people, so packets are limited to the strongest profile-data opt-in; an
+// incomplete packet is less useful than no packet because it falsely promises
+// that the historical merge can still be reversed.
+func copyPersonMergePackets(
+	ctx context.Context,
+	tx *sql.Tx, options Options, result *Result,
+) error {
+	hasMerges, err := SourceTableExists(ctx, tx, "person_merges")
+	if err != nil {
+		return fmt.Errorf("check person merge schema: %w", err)
+	}
+	if !hasMerges {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE selected_person_merges (
+		id INTEGER PRIMARY KEY
+	)`); err != nil {
+		return fmt.Errorf("create selected person merges: %w", err)
+	}
+	if options.IncludeProfiles && options.IncludeVCardResources {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM src.person_merges merge_record
+			WHERE merge_record.current_person_id IN (SELECT id FROM persons)
+			   OR EXISTS (SELECT 1 FROM src.person_splits split_record
+				WHERE split_record.merge_id = merge_record.id
+				  AND (split_record.source_person_id IN (SELECT id FROM persons)
+					OR split_record.new_person_id IN (SELECT id FROM persons)))
+			   OR EXISTS (SELECT 1 FROM src.person_merge_participants lineage
+				JOIN person_participants binding
+				  ON binding.participant_id = lineage.participant_id
+				WHERE lineage.merge_id = merge_record.id)`,
+		).Scan(&result.PersonMergePackets); err != nil {
+			return fmt.Errorf("count scoped person merge packets: %w", err)
+		}
+	}
+	if options.IncludeProfiles && options.IncludeAttributes && options.IncludeVCardResources {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO selected_person_merges (id)
+			SELECT merge_record.id FROM src.person_merges merge_record
+			WHERE (
+				merge_record.current_person_id IN (SELECT id FROM persons)
+				OR EXISTS (SELECT 1 FROM src.person_splits split_record
+					WHERE split_record.merge_id = merge_record.id
+					  AND (split_record.source_person_id IN (SELECT id FROM persons)
+						OR split_record.new_person_id IN (SELECT id FROM persons)))
+				OR EXISTS (SELECT 1 FROM src.person_merge_participants lineage
+					JOIN person_participants binding
+					  ON binding.participant_id = lineage.participant_id
+					WHERE lineage.merge_id = merge_record.id)
+			)
+			  AND NOT EXISTS (
+				SELECT 1 FROM src.person_merge_participants lineage
+				WHERE lineage.merge_id = merge_record.id
+				  AND lineage.participant_id NOT IN (SELECT id FROM participants)
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM src.person_splits split_record
+				WHERE split_record.merge_id = merge_record.id
+				  AND split_record.source_person_id NOT IN (SELECT id FROM persons)
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM src.person_splits split_record
+				WHERE split_record.merge_id = merge_record.id
+				  AND split_record.new_person_id NOT IN (SELECT id FROM persons)
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM src.person_merge_review_candidates candidate
+				WHERE candidate.merge_id = merge_record.id
+				  AND (
+					candidate.survivor_person_id NOT IN (SELECT id FROM persons)
+					OR candidate.definition_id NOT IN (
+						SELECT destination_definition.id
+						FROM src.attribute_definitions source_definition
+						JOIN attribute_definitions destination_definition
+						  ON destination_definition.universal_id = source_definition.universal_id
+						WHERE source_definition.id = candidate.definition_id
+					)
+					OR candidate.survivor_value_id NOT IN (
+						SELECT id FROM person_attribute_values
+					)
+					OR candidate.absorbed_value_id NOT IN (
+						SELECT id FROM person_attribute_values
+					)
+					OR (candidate.resolution_value_id IS NOT NULL
+						AND candidate.resolution_value_id NOT IN (
+							SELECT id FROM person_attribute_values
+						))
+				  )
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM src.person_merge_rows journal
+				JOIN src.person_attribute_values value
+				  ON value.id = journal.original_row_id
+				JOIN src.attribute_definitions source_definition
+				  ON source_definition.id = value.definition_id
+				JOIN attribute_definitions destination_definition
+				  ON destination_definition.universal_id = source_definition.universal_id
+				WHERE journal.merge_id = merge_record.id
+				  AND journal.table_name = 'person_attribute_values'
+				  AND source_definition.id <> destination_definition.id
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM src.person_merge_rows journal
+				WHERE journal.merge_id = merge_record.id
+				  AND journal.table_name = 'daily_note_entry_persons'
+			  )`); err != nil {
+			return fmt.Errorf("select complete person merge packets: %w", err)
+		}
+	}
+	if options.IncludeProfiles && options.IncludeVCardResources {
+		if err := pruneMergePackets(ctx, tx); err != nil {
+			return err
+		}
+	}
+	var selectedPackets int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM selected_person_merges`).Scan(&selectedPackets); err != nil {
+		return fmt.Errorf("count copied person merge packets: %w", err)
+	}
+	result.OmittedPersonMergePackets = result.PersonMergePackets - selectedPackets
+	result.PersonMergePackets = selectedPackets
+	// Operation results retain the identity revision committed in the source
+	// archive. Preserve that archive's current revision whenever a complete
+	// packet crosses the subset boundary, so replayed results never claim a
+	// revision ahead of the destination's cache authority. Keep the larger
+	// value if a future caller ever copies into a pre-populated destination.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
+		SELECT 'identity_revision', source_revision.value
+		FROM src.archive_metadata source_revision
+		WHERE source_revision.key = 'identity_revision'
+		  AND EXISTS (SELECT 1 FROM selected_person_merges)
+		ON CONFLICT(key) DO UPDATE SET value = CASE
+			WHEN CAST(excluded.value AS INTEGER) > CAST(archive_metadata.value AS INTEGER)
+			THEN excluded.value ELSE archive_metadata.value END`); err != nil {
+		return fmt.Errorf("preserve person merge identity revision: %w", err)
+	}
+	if _, err := ByName(ctx, tx, "person_merges",
+		`id IN (SELECT id FROM selected_person_merges)`); err != nil {
+		return fmt.Errorf("copy person merges: %w", err)
+	}
+	if _, err := ByName(ctx, tx, "person_splits",
+		`merge_id IN (SELECT id FROM selected_person_merges)`); err != nil {
+		return fmt.Errorf("copy person splits: %w", err)
+	}
+	if _, err := ByName(ctx, tx, "person_merge_participants",
+		`merge_id IN (SELECT id FROM selected_person_merges)`); err != nil {
+		return fmt.Errorf("copy person merge participants: %w", err)
+	}
+	if _, err := ByName(ctx, tx, "person_merge_rows",
+		`merge_id IN (SELECT id FROM selected_person_merges)`); err != nil {
+		return fmt.Errorf("copy person merge rows: %w", err)
+	}
+	if _, err := ByName(ctx, tx, "person_merge_row_person_refs",
+		`merge_id IN (SELECT id FROM selected_person_merges)`); err != nil {
+		return fmt.Errorf("copy person merge row person references: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO person_merge_review_candidates (
+		id, merge_id, survivor_person_id, definition_id,
+		survivor_value_id, absorbed_value_id, state, resolution_value_id,
+		reviewed_by, reviewed_at, created_at
+	) SELECT
+		candidate.id, candidate.merge_id, candidate.survivor_person_id,
+		destination_definition.id, candidate.survivor_value_id,
+		candidate.absorbed_value_id, candidate.state, candidate.resolution_value_id,
+		candidate.reviewed_by, candidate.reviewed_at, candidate.created_at
+	FROM src.person_merge_review_candidates candidate
+	JOIN src.attribute_definitions source_definition
+	  ON source_definition.id = candidate.definition_id
+	JOIN attribute_definitions destination_definition
+	  ON destination_definition.universal_id = source_definition.universal_id
+	WHERE candidate.merge_id IN (SELECT id FROM selected_person_merges)`); err != nil {
+		return fmt.Errorf("copy person merge review candidates: %w", err)
+	}
+	if selectedPackets > 0 {
+		if err := reservePersonMergePacketIDs(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reservePersonMergePacketIDs(ctx context.Context, tx *sql.Tx) error {
+	autoincrementTables := map[string]struct{}{}
+	tableRows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master
+		WHERE type = 'table' AND instr(upper(sql), 'AUTOINCREMENT') > 0
+		ORDER BY name`)
+	if err != nil {
+		return fmt.Errorf("load subset AUTOINCREMENT tables: %w", err)
+	}
+	defer func() { _ = tableRows.Close() }()
+	for tableRows.Next() {
+		var table string
+		if err := tableRows.Scan(&table); err != nil {
+			return fmt.Errorf("scan subset AUTOINCREMENT table: %w", err)
+		}
+		autoincrementTables[table] = struct{}{}
+	}
+	if err := tableRows.Err(); err != nil {
+		return fmt.Errorf("iterate subset AUTOINCREMENT tables: %w", err)
+	}
+	if err := tableRows.Close(); err != nil {
+		return fmt.Errorf("close subset AUTOINCREMENT tables: %w", err)
+	}
+
+	ceilings := map[string]int64{}
+	var historicalPersonID int64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(person_id) FROM (
+		SELECT survivor_person_id_at_merge AS person_id FROM person_merges
+		UNION ALL SELECT absorbed_person_id FROM person_merges
+		UNION ALL SELECT source_person_id FROM person_splits
+		UNION ALL SELECT new_person_id FROM person_splits
+	)`).Scan(&historicalPersonID); err != nil {
+		return fmt.Errorf("read historical person ID ceiling: %w", err)
+	}
+	ceilings["persons"] = historicalPersonID
+
+	snapshotRows, err := tx.QueryContext(ctx, `SELECT snapshot_blob, snapshot_sha256
+		FROM person_merges ORDER BY id`)
+	if err != nil {
+		return fmt.Errorf("load copied person merge snapshots: %w", err)
+	}
+	defer func() { _ = snapshotRows.Close() }()
+	for snapshotRows.Next() {
+		var blob []byte
+		var sha256 string
+		if err := snapshotRows.Scan(&blob, &sha256); err != nil {
+			return fmt.Errorf("scan copied person merge snapshot: %w", err)
+		}
+		snapshot, err := personmerge.Decode(blob, sha256)
+		if err != nil {
+			return fmt.Errorf("reserve copied person merge snapshot IDs: %w", err)
+		}
+		for _, person := range snapshot.Persons {
+			ceilings["persons"] = max(ceilings["persons"], person.ID)
+		}
+		for _, row := range snapshot.Rows {
+			if _, ok := autoincrementTables[row.TableName]; ok && row.RowID > 0 {
+				ceilings[row.TableName] = max(ceilings[row.TableName], row.RowID)
+			}
+		}
+	}
+	if err := snapshotRows.Err(); err != nil {
+		return fmt.Errorf("iterate copied person merge snapshots: %w", err)
+	}
+	if err := snapshotRows.Close(); err != nil {
+		return fmt.Errorf("close copied person merge snapshots: %w", err)
+	}
+
+	tables := make([]string, 0, len(ceilings))
+	for table := range ceilings {
+		if _, ok := autoincrementTables[table]; ok {
+			tables = append(tables, table)
+		}
+	}
+	sort.Strings(tables)
+	for _, table := range tables {
+		if err := dbschema.AdvanceSQLiteSequence(ctx, tx, table, ceilings[table]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pruneMergePackets removes merges and aliases until every remaining packet
 // can be restored using only the rows selected for the destination archive.
-func PruneMergePackets(ctx context.Context, tx *sql.Tx) error {
+func pruneMergePackets(ctx context.Context, tx *sql.Tx) error {
 	for {
 		var selectedBefore int64
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM selected_person_merges`).Scan(
