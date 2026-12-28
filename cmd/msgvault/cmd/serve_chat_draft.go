@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 // chatDraftOutput reports a local chat draft. Location is always msgvault:
@@ -50,14 +51,15 @@ func chatDraftAuthorizer(grant *agentgrant.Grant, permissions ...agentgrant.Perm
 	}
 }
 
-// redactChatDraft keeps delete access metadata-only and hides reply parent IDs
+// redactChatDraft keeps delete access metadata-only, withholds sign-in codes, and hides reply parent IDs
 // from lifecycle operations that do not authorize the parent message.
 func redactChatDraft(grant *agentgrant.Grant, draft store.ChatDraft) store.ChatDraft {
 	if grant == nil {
 		return draft
 	}
 	selected, ok := grant.MatchingSource(agentgrant.SourceRef{Type: draft.SourceType, Identifier: draft.SourceIdentifier})
-	if !ok || !grant.HasPermission(agentgrant.PermissionDraftEdit) {
+	if !ok || !grant.HasPermission(agentgrant.PermissionDraftEdit) ||
+		!grant.HasPermission(agentgrant.PermissionVerificationRead) && verification.Is(verification.Content{Text: draft.Body}) {
 		draft.Body = ""
 	}
 	if !ok || len(selected.IncomingSenderKeys) > 0 {

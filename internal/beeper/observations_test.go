@@ -9,10 +9,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/bridge"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // newBeeperTestSource creates a synthetic Beeper source for the given
@@ -82,14 +85,14 @@ func observationsOfKinds(
 // the head re-walk terminates immediately.
 func observationChat(
 	accountID, network, senderID string, participants ...map[string]any,
-) *fakeChat {
+) *beepertest.Chat {
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	chat := &fakeChat{
+	chat := &beepertest.Chat{
 		ID:        "!obs-" + accountID + ":beeper.local",
 		AccountID: accountID, Network: network,
 		Title: "Observations", Type: "group",
 		Participants: participants,
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "m1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: senderID,
 		}},
 	}
@@ -102,8 +105,8 @@ func TestImportCapturesEveryObservedAddressForOneParticipant(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id":          "@telegram_alice:beeper.local",
@@ -176,8 +179,8 @@ func TestImportRecordsAUsernameThePhoneServiceRejectsWithoutAService(t *testing.
 	// whatsapp is seeded with normalization phone_e164, which applies to every
 	// address kind, so a non-phone username cannot be normalized for it. The
 	// value must still be captured, just unclassified.
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("whatsapp", "WhatsApp", "@15550100001:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("whatsapp", "WhatsApp", "@15550100001:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id":          "@15550100001:beeper.local",
@@ -230,12 +233,12 @@ func TestProviderIdentityEvidencePreservesExactValueForPhoneService(t *testing.T
 	require.NoError(err, "ensure second participant")
 	cc := captureContext{SourceID: sourceID, AccountID: "whatsapp", Network: "WhatsApp"}
 
-	_, err = captureFullTestObservations(ctx, t, recorder, firstID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, firstID, &wire.User{
 		ID:  "@whatsapp_case_one:beeper.local",
 		Raw: []byte(`{"id":"@whatsapp_case_one:beeper.local","providerID":"NativeCaseID"}`),
 	}, cc)
 	require.NoError(err, "capture first provider identity")
-	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), secondID, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), secondID, &wire.User{
 		ID:  "@whatsapp_case_two:beeper.local",
 		Raw: []byte(`{"id":"@whatsapp_case_two:beeper.local","providerID":"nativecaseid"}`),
 	}, cc)
@@ -276,7 +279,7 @@ func TestObservationDedupKeepsChangedProviderIdentity(t *testing.T) {
 	cc := captureContext{
 		SourceID: sourceID, AccountID: "telegram", Network: "Telegram",
 	}
-	user := &User{
+	user := &wire.User{
 		ID: "@provider-change:beeper.local", Username: "same-user",
 	}
 
@@ -294,7 +297,7 @@ func TestObservationDedupKeepsChangedProviderIdentity(t *testing.T) {
 	require.NotNil(second[0].Observation.ProviderUserID)
 	assert.NotEqual(fallbackID, *second[0].Observation.ProviderUserID)
 	assert.Equal(
-		providerIdentityKey("telegram", "account", "telegram", "native-user-id"),
+		bridge.ProviderIdentityKey("telegram", "account", "telegram", "native-user-id"),
 		*second[0].Observation.ProviderUserID,
 	)
 }
@@ -303,7 +306,7 @@ func TestImportUsesRequestedAccountForObservationIdentityScope(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	sharedProvider := "same-native-id"
 	first := observationChat("hostile-account", "Telegram",
 		"@telegram_account_a:beeper.local", map[string]any{
@@ -319,8 +322,8 @@ func TestImportUsesRequestedAccountForObservationIdentityScope(t *testing.T) {
 		})
 	second.ID = "!hostile-b:beeper.local"
 	second.SearchAccountID = "account-b"
-	f.addChat(first)
-	f.addChat(second)
+	f.AddChat(first)
+	f.AddChat(second)
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 
@@ -352,8 +355,8 @@ func TestImportRegistersUnknownBridgeAndPreservesObservedValues(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("example-bridge", "Example Bridge", "@example-bridge_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("example-bridge", "Example Bridge", "@example-bridge_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id":       "@example-bridge_alice:beeper.local",
@@ -389,8 +392,8 @@ func TestImportClassifiesTheBeeperIdentifierAnchor(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("slack", "Slack", "@slack_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("slack", "Slack", "@slack_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{"id": "@slack_alice:beeper.local", "fullName": "Alice Example"},
 	))
@@ -438,7 +441,7 @@ func TestAnchorClassificationRetriesAfterStoreFailureInTheSameRecorder(t *testin
 		AccountID: "slack",
 		Network:   "Slack",
 	}
-	user := &User{ID: userID, Username: "retry-user"}
+	user := &wire.User{ID: userID, Username: "retry-user"}
 
 	releaseFailure := installAnchorClassificationFailure(t, st)
 	_, err = captureFullTestObservations(ctx, t, recorder, participantID, user, cc)
@@ -516,8 +519,8 @@ func TestImportCaptureIsIdempotentAcrossRuns(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id": "@telegram_alice:beeper.local", "fullName": "Alice Example",
@@ -548,8 +551,8 @@ func TestImportResetsRunLocalObservationDedupe(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id": "@telegram_alice:beeper.local", "fullName": "Alice Example",
@@ -578,12 +581,12 @@ func TestImportResetsRunLocalAnchorClassification(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	userID := "@shared_alice:beeper.local"
 	participant := map[string]any{"id": userID, "fullName": "Alice Example"}
 	self := map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true}
-	f.addChat(observationChat("telegram", "Telegram", userID, self, participant))
-	f.addChat(observationChat("facebook", "Facebook", userID, self, participant))
+	f.AddChat(observationChat("telegram", "Telegram", userID, self, participant))
+	f.AddChat(observationChat("facebook", "Facebook", userID, self, participant))
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 	ctx := t.Context()
@@ -615,8 +618,8 @@ func TestImportUsesParticipantBridgePrefixBeforeOpaqueAccountFallback(t *testing
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(observationChat(
+	f := beepertest.New(t)
+	f.AddChat(observationChat(
 		"acct-opaque-7", "Mystery Bridge", "@mysterybridge_alice:beeper.local",
 		map[string]any{
 			"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true,
@@ -654,8 +657,8 @@ func TestImportUsesEachParticipantsOwnBridgePrefix(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(observationChat(
+	f := beepertest.New(t)
+	f.AddChat(observationChat(
 		"acct-opaque-9", "Mixed Bridge", "@bridge-a_alice:beeper.local",
 		map[string]any{
 			"id": "@bridge-a_alice:beeper.local", "fullName": "Alice Example",
@@ -690,8 +693,8 @@ func TestImportDoesNotGuessChatPrefixWhenParticipantsDisagree(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(observationChat(
+	f := beepertest.New(t)
+	f.AddChat(observationChat(
 		"acct-opaque-10", "Mixed Bridge", "@bridge-a_alice:beeper.local",
 		map[string]any{
 			"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true,
@@ -732,8 +735,8 @@ func TestImportDoesNotUsePrefixConsensusFromIncompleteParticipants(t *testing.T)
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!partial-prefix:beeper.local", AccountID: "acct-partial-prefix",
 		Network: "Mixed Bridge", Title: "Partial Prefix", Type: "group",
 		ParticipantsTruncated: true, ParticipantListingLimit: 2,
@@ -744,7 +747,7 @@ func TestImportDoesNotUsePrefixConsensusFromIncompleteParticipants(t *testing.T)
 		},
 		LastActivity: time.Now().UTC(),
 	})
-	f.setChatGetFailure("!partial-prefix:beeper.local", true)
+	f.SetChatGetFailure("!partial-prefix:beeper.local", true)
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 	ctx := t.Context()
@@ -796,7 +799,7 @@ func TestObservationDedupeKeyIncludesParticipantAndSource(t *testing.T) {
 			if test.differentSource {
 				secondSource = newBeeperTestSource(t, st, "telegram-two")
 			}
-			user := &User{ID: "@telegram_shared:beeper.local", Username: "@shared"}
+			user := &wire.User{ID: "@telegram_shared:beeper.local", Username: "@shared"}
 
 			first, err := captureFullTestObservations(ctx, t, recorder, firstParticipant, user, captureContext{
 				SourceID: firstSource, AccountID: "telegram-one", Network: "Telegram",
@@ -818,8 +821,8 @@ func TestImportCapturesTheSelfParticipant(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_me:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_me:beeper.local",
 		map[string]any{
 			"id": "@telegram_me:beeper.local", "fullName": "Test User",
 			"isSelf": true, "username": "@Owner",
@@ -853,7 +856,7 @@ func TestSkippedInvalidObservationIsDeduplicatedWithinRecorderRun(t *testing.T) 
 		AccountID: "whatsapp",
 		Network:   "WhatsApp",
 	}
-	user := &User{ID: "@invalid_phone:beeper.local", PhoneNumber: "not-a-phone"}
+	user := &wire.User{ID: "@invalid_phone:beeper.local", PhoneNumber: "not-a-phone"}
 
 	first, err := captureFullTestObservations(ctx, t, recorder, participantID, user, cc)
 	requirements.NoError(err, "first capture")
@@ -885,7 +888,7 @@ func TestRenamedUsernameSupersedesTheOldValueOnTheSameAnchor(t *testing.T) {
 	require.NoError(err, "EnsureParticipantByIdentifier")
 	cc := captureContext{SourceID: sourceID, AccountID: "telegram", Network: "Telegram"}
 
-	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &wire.User{
 		ID: "@telegram_alice:beeper.local", FullName: "Alice Example", Username: "@alice_old",
 	}, cc)
 	require.NoError(err, "first capture")
@@ -893,7 +896,7 @@ func TestRenamedUsernameSupersedesTheOldValueOnTheSameAnchor(t *testing.T) {
 	// A later run sees the renamed account. A fresh recorder mirrors a fresh
 	// process, so the run-local dedupe cache cannot mask the behaviour.
 	renamed := newObservationRecorder(st)
-	_, err = captureFullTestObservations(ctx, t, renamed, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, renamed, participantID, &wire.User{
 		ID: "@telegram_alice:beeper.local", FullName: "Alice Example", Username: "@alice_new",
 	}, cc)
 	require.NoError(err, "capture after rename")
@@ -927,15 +930,15 @@ func TestRenamedUsernameDoesNotSupersedeAnotherSource(t *testing.T) {
 	}
 	sharedProvider := []byte(`{"providerID":"tg-shared"}`)
 
-	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), participantID, &wire.User{
 		ID: "@telegram_one:beeper.local", Username: "@alice_old", Raw: sharedProvider,
 	}, firstAccount)
 	require.NoError(err, "capture first account")
-	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), participantID, &wire.User{
 		ID: "@telegram_two:beeper.local", Username: "@alice_other", Raw: sharedProvider,
 	}, secondAccount)
 	require.NoError(err, "capture second account")
-	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), participantID, &wire.User{
 		ID: "@telegram_one:beeper.local", Username: "@alice_new", Raw: sharedProvider,
 	}, firstAccount)
 	require.NoError(err, "rename first account")
@@ -974,13 +977,13 @@ func TestRenamedUsernameSupersessionRetriesAfterPartialWrite(t *testing.T) {
 				SourceID: sourceID, AccountID: "telegram", Network: "Telegram",
 			}
 
-			_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
+			_, err = captureFullTestObservations(ctx, t, recorder, participantID, &wire.User{
 				ID: "@telegram_alice:beeper.local", Username: "@alice_old",
 			}, cc)
 			require.NoError(err, "capture old username")
 
 			releaseFailure := installRenameSupersedeFailure(t, st)
-			renamed := &User{
+			renamed := &wire.User{
 				ID: "@telegram_alice:beeper.local", Username: "@alice_new",
 			}
 			_, err = captureFullTestObservations(ctx, t, recorder, participantID, renamed, cc)
@@ -1031,14 +1034,14 @@ func TestColdRoomUsernameDoesNotSupersedeFullRoomObservation(t *testing.T) {
 		ConversationID: fullRoom, SourceID: sourceID,
 		AccountID: "telegram", Network: "Telegram",
 	}
-	_, err = recorder.capture(ctx, participantID, &User{
+	_, err = recorder.capture(ctx, participantID, &wire.User{
 		ID: userID, Username: "@alice_old",
 	}, fullContext)
 	requirements.NoError(err)
 
 	coldContext := fullContext
 	coldContext.ConversationID = coldRoom
-	results, err := recorder.capture(ctx, participantID, &User{
+	results, err := recorder.capture(ctx, participantID, &wire.User{
 		ID: userID, Username: "@alice_new",
 	}, coldContext)
 	requirements.NoError(err)
@@ -1125,21 +1128,21 @@ func TestMultipleUsernamesAndPhonesCoexistOnOneParticipant(t *testing.T) {
 
 	// The same person seen on two bridged networks, and with a second phone
 	// number on one of them.
-	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &wire.User{
 		ID: "@alice:beeper.local", Username: "@alice_tg", PhoneNumber: "+12025550123",
 	}, captureContext{
 		SourceID:  newBeeperTestSource(t, st, "telegram"),
 		AccountID: "telegram", Network: "Telegram",
 	})
 	require.NoError(err, "telegram capture")
-	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &wire.User{
 		ID: "@alice:beeper.local", Username: "@alice_x",
 	}, captureContext{
 		SourceID:  newBeeperTestSource(t, st, "x"),
 		AccountID: "x", Network: "X",
 	})
 	require.NoError(err, "x capture")
-	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &wire.User{
 		ID: "@alice:beeper.local", Username: "@alice_tg", PhoneNumber: "+12025550199",
 	}, captureContext{
 		SourceID:  newBeeperTestSource(t, st, "telegram"),
@@ -1186,17 +1189,17 @@ func TestRecycledUsernameDoesNotMergePeopleOrEraseHistory(t *testing.T) {
 
 	// Alice held the handle, then renamed away from it.
 	first := newObservationRecorder(st)
-	_, err = captureFullTestObservations(ctx, t, first, alice, &User{
+	_, err = captureFullTestObservations(ctx, t, first, alice, &wire.User{
 		ID: "@telegram_alice:beeper.local", Username: "@shared",
 	}, cc)
 	require.NoError(err, "alice claims the handle")
-	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), alice, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), alice, &wire.User{
 		ID: "@telegram_alice:beeper.local", Username: "@alice_now",
 	}, cc)
 	require.NoError(err, "alice renames away")
 
 	// Someone else picks the handle up.
-	results, err := captureFullTestObservations(ctx, t, newObservationRecorder(st), bob, &User{
+	results, err := captureFullTestObservations(ctx, t, newObservationRecorder(st), bob, &wire.User{
 		ID: "@telegram_bob:beeper.local", Username: "@shared",
 	}, cc)
 	require.NoError(err, "bob reuses the handle")
@@ -1233,12 +1236,12 @@ func TestSameUsernameUnderDifferentStableIDsStaysAConflict(t *testing.T) {
 	require.NoError(err, "ensure bob")
 
 	recorder := newObservationRecorder(st)
-	_, err = captureFullTestObservations(ctx, t, recorder, alice, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, alice, &wire.User{
 		ID: "@telegram_alice:beeper.local", Username: "@shared",
 	}, cc)
 	require.NoError(err, "alice records the handle")
 
-	results, err := captureFullTestObservations(ctx, t, recorder, bob, &User{
+	results, err := captureFullTestObservations(ctx, t, recorder, bob, &wire.User{
 		ID: "@telegram_bob:beeper.local", Username: "@shared",
 	}, cc)
 	require.NoError(err, "bob records the same live handle")
@@ -1295,7 +1298,7 @@ func TestWhatsAppMergeCountsResolvedAddresses(t *testing.T) {
 		})
 	}
 	t.Run("durable identifier", func(t *testing.T) {
-		user := &User{ID: "@garden-reader:beeper.local", FullName: "Reader", PhoneNumber: "+12025550123"}
+		user := &wire.User{ID: "@garden-reader:beeper.local", FullName: "Reader", PhoneNumber: "+12025550123"}
 		again, err := newParticipantResolver(st, "garden").resolveUser(t.Context(), user)
 		require.NoError(t, err)
 		assert.Equal(t, participant, again)
@@ -1306,7 +1309,7 @@ func whatsappMergeFixture(t *testing.T) (*store.Store, int64, int64, int64, erro
 	t.Helper()
 	st, ctx := testutil.NewTestStore(t), t.Context()
 	account := "garden"
-	user := &User{ID: "@garden-reader:beeper.local", FullName: "Reader", PhoneNumber: "+12025550123"}
+	user := &wire.User{ID: "@garden-reader:beeper.local", FullName: "Reader", PhoneNumber: "+12025550123"}
 	participant, err := newParticipantResolver(st, account).resolveUser(ctx, user)
 	if err != nil {
 		return nil, 0, 0, 0, err
@@ -1344,7 +1347,7 @@ func whatsappMergeFixture(t *testing.T) (*store.Store, int64, int64, int64, erro
 
 // Older identity tests exercise full-room behavior; provide exact provenance
 // explicitly rather than treating their account-wide observations as eligible.
-func captureFullTestObservations(ctx context.Context, t *testing.T, recorder *observationRecorder, pid int64, user *User, cc captureContext) ([]*store.RecordContactObservationResult, error) {
+func captureFullTestObservations(ctx context.Context, t *testing.T, recorder *observationRecorder, pid int64, user *wire.User, cc captureContext) ([]*store.RecordContactObservationResult, error) {
 	t.Helper()
 	if cc.ConversationID == 0 && cc.SourceID != 0 {
 		room, err := recorder.store.EnsureConversation(t.Context(), cc.SourceID, "identity-test-room", "Identity fixture")
@@ -1361,4 +1364,51 @@ func fullBeeperObservationRoom(t *testing.T, st *store.Store, sourceID int64) in
 	require.NoError(t, err)
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sourceID, "identity-test-room", conversationpolicy.Full))
 	return room
+}
+
+func TestChatHandleSignalCapture(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
+		BaseURL: "https://contacts.example/dav", Username: "alice",
+		PrincipalURL: "https://contacts.example/alice/", HomeURL: "https://contacts.example/books/",
+		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/personal/", CanCreate: new(true)}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{
+		IsWriteTarget: true, IsSubscribed: true, ChatHandles: new(true),
+	}, nil))
+	for _, u := range []wire.User{
+		{ID: "@alice:bridge.example", Username: "alice.01", Raw: []byte(`{"providerID":"native-alice"}`)},
+		{ID: "@bob:bridge.example", Username: "bobby.02"},
+	} {
+		cc := captureContext{AccountID: "signal", Network: "Signal", SourceID: newBeeperTestSource(t, st, "signal")}
+		pid, err := st.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, beeperidentity.Fallback(cc.AccountID, u.ID), u.Username)
+		require.NoError(t, err)
+		person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+		require.NoError(t, err)
+		cc.ConversationID = fullBeeperObservationRoom(t, st, cc.SourceID)
+		legacy, err := st.RecordContactObservationContext(ctx, pid, recordRequest{
+			ConversationID: cc.ConversationID, SourceID: cc.SourceID, AddressKind: store.ContactAddressUsername,
+			ProviderUserID: bridge.ProviderUserIDScoped("signal", cc.AccountID, nil, nil, &u), OriginalValue: u.Username,
+			ObservedAt: time.Now().UTC(), SourceRef: observationSourceRef(cc.AccountID, u.ID), SourceUserID: u.ID,
+		}.input())
+		require.NoError(t, err)
+		for _, name := range []string{u.Username, "alice12345.67", "bobby12345.67"} {
+			u.Username = name
+			_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), pid, &u, cc)
+			require.NoError(t, err)
+			current, err := st.ListParticipantObservationsContext(ctx, pid, true)
+			require.NoError(t, err)
+			for _, observation := range current {
+				assert.NotEqual(t, legacy.Observation.Envelope.ID, observation.Envelope.ID)
+			}
+			card, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID, "")
+			require.NoError(t, err)
+			if assert.Len(t, card.ChatHandles, 1, u.Username) {
+				assert.Equal(t, "signal", card.ChatHandles[0].Service)
+				assert.Equal(t, u.Username, card.ChatHandles[0].Value)
+			}
+		}
+	}
 }

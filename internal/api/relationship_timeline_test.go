@@ -14,7 +14,9 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -40,7 +42,7 @@ const relationshipTimelineMessagesCols = "id, source_id, source_message_id, conv
 // linkBystander controls whether the bystander is folded into Pat's
 // cluster, simulating "rebuild the cache with a new link": it changes both
 // participant_clusters and IdentityRevision, so CacheRevision changes too
-// (see query.CacheSyncState.Revision), letting a test call this twice
+// (see cachepub.CacheSyncState.Revision), letting a test call this twice
 // against the same analyticsDir to exercise cursor drift detection without
 // tearing down the engine.
 func writeRelationshipTimelineFixture(t *testing.T, analyticsDir string, now time.Time, linkBystander bool) {
@@ -131,25 +133,25 @@ func writeRelationshipTimelineFixture(t *testing.T, analyticsDir string, now tim
 	}
 
 	ensureIdentityCacheFixtureDatasets(t, db, analyticsDir, identityCacheFixtureOptions{})
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(t, err)
-	state, err := json.Marshal(query.CacheSyncState{
-		LastMessageID: 5, LastSyncAt: now, SchemaVersion: query.CacheSchemaVersion,
+	state, err := json.Marshal(cachepub.CacheSyncState{
+		LastMessageID: 5, LastSyncAt: now, SchemaVersion: cachepub.CacheSchemaVersion,
 		PublishedAt: now, DatasetFingerprint: fingerprint, IdentityRevision: identityRevision,
 	})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 }
 
 // newRelationshipTimelineDuckDBFixture builds a fresh engine over a freshly
 // written fixture and returns both, so a test can later call
 // writeRelationshipTimelineFixture again against the same directory to
 // simulate a cache rebuild without recreating the engine.
-func newRelationshipTimelineDuckDBFixture(t *testing.T, now time.Time) (*query.DuckDBEngine, string) {
+func newRelationshipTimelineDuckDBFixture(t *testing.T, now time.Time) (*analytics.Engine, string) {
 	t.Helper()
 	analyticsDir := t.TempDir()
 	writeRelationshipTimelineFixture(t, analyticsDir, now, false)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine, analyticsDir
@@ -231,7 +233,7 @@ func TestRelationshipTimelineResolvesSourceScopedIdentityBeforeAnalyzerWork(t *t
 		]
 	}`)
 	requirements.Equal(http.StatusBadRequest, invalid.Code, invalid.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(invalid.Body.Bytes(), &apiErr))
 	assertions.Equal("invalid_identity_filter", apiErr.Error)
 	assertions.Equal("identity filter is malformed, unconfirmed, or does not match the selected source", apiErr.Message)
@@ -335,10 +337,7 @@ func TestRelationshipTimelineRejectsBadParticipantID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	engine, _ := newRelationshipTimelineDuckDBFixture(t, now)
-	srv := newTestServerWithEngine(t, engine)
-
+	srv := newTestServerWithEngine(t, &querytest.MockEngine{})
 	response := postExploreJSON(t, srv, "/api/v1/relationships/0/timeline", `{}`)
 	require.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 	assert.Contains(response.Body.String(), "invalid_participant_id")

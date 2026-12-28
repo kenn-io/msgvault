@@ -163,6 +163,14 @@ func (s *Store) checkObservationCandidateInputTx(ctx context.Context, tx *logged
 	return nil
 }
 
+// automaticCandidateStaleSQL reports whether a chat-generated candidate has lost
+// its observation pair. CASE keeps PostgreSQL from turning the pair check into
+// a join. Without table statistics, that join pairs all observations in the
+// archive.
+var automaticCandidateStaleSQL = `SELECT EXISTS(SELECT 1 FROM identity_match_candidates c WHERE c.id=?
+    AND EXISTS(SELECT 1 FROM identity_match_candidate_sources cs JOIN sources src ON src.id=cs.source_id WHERE cs.candidate_id=c.id AND src.source_type IN ('beeper','slack','slackdump','discord','teams'))
+    AND CASE WHEN ` + currentCandidateObservationPairSQL + ` THEN FALSE ELSE TRUE END)`
+
 // Existing candidate endpoints and value identify its observation pair; each
 // observation must independently have live exact-room support. The stored
 // source relation selects chat-generated candidates, never supplies support.
@@ -171,9 +179,7 @@ func (s *Store) checkAutomaticObservationCandidateTx(ctx context.Context, tx *lo
 		return nil
 	}
 	var stale bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_match_candidates c WHERE c.id=?
-    AND EXISTS(SELECT 1 FROM identity_match_candidate_sources cs JOIN sources src ON src.id=cs.source_id WHERE cs.candidate_id=c.id AND src.source_type IN ('beeper','slack','slackdump','discord','teams'))
-    AND NOT `+currentCandidateObservationPairSQL+`)`, candidate.ID).Scan(&stale)
+	err := tx.QueryRowContext(ctx, automaticCandidateStaleSQL, candidate.ID).Scan(&stale)
 	if err != nil {
 		return err
 	}
@@ -378,7 +384,7 @@ func FullParticipantValueWhere(id, kind, value string) string {
 func fullParticipantChatValueSupportWhere(id, kind, value string) string {
 	normalizedMatch := `value_observation.normalized_value=LOWER(` + value + `)`
 	if kind != `'email'` {
-		phoneMatch := `value_observation.normalized_value=` + strippedPhoneSQL(value)
+		phoneMatch := `value_observation.normalized_value=` + StrippedPhoneSQL(value)
 		if kind == `'phone'` {
 			normalizedMatch = `(` + normalizedMatch + ` OR ` + phoneMatch + `)`
 		} else {
@@ -633,11 +639,11 @@ func mapInt64Set(values []int64) map[int64]struct{} {
 	return set
 }
 
-// strippedPhoneSQL removes the separators a formatted phone number carries,
+// StrippedPhoneSQL removes the separators a formatted phone number carries,
 // so "+1 (202) 555-0123" compares equal to its E.164 form.
-func strippedPhoneSQL(value string) string {
+func StrippedPhoneSQL(value string) string {
 	stripped := value
-	for _, separator := range []string{" ", "(", ")", "-", "."} {
+	for _, separator := range []string{"(0)", " ", "(", ")", "-", "."} {
 		stripped = "REPLACE(" + stripped + ",'" + separator + "','')"
 	}
 	return stripped

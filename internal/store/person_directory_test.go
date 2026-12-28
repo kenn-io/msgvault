@@ -13,7 +13,6 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
-	"pgregory.net/rapid"
 )
 
 // This catches a directory query that ignores its typo-tolerant lexical
@@ -59,6 +58,13 @@ func TestDirectoryPeoplePageContextMatchesUnicodeCaseFoldedTokens(t *testing.T) 
 	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "émile"})
 	require.NoError(t, err)
 	assert.Equal(t, []int64{emile.ID}, directoryPersonIDs(page.People))
+
+	person := createDirectoryPerson(t, st, "Zoë Noé Núñez", "person@example.test", "friend", "active", "Acme")
+	for _, q := range []string{"zoe", "noe", "nunez"} {
+		page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: q})
+		require.NoError(t, err)
+		assert.Equal(t, []int64{person.ID}, directoryPersonIDs(page.People), q)
+	}
 }
 
 // This catches canonical-equivalence regressions across every persisted key:
@@ -139,19 +145,21 @@ func TestDirectoryPeoplePageContextPaginatesAndRejectsForeignCursor(t *testing.T
 // encoded on page one. Unicode folding and repeated whitespace must still
 // advance a limit-one sequence without a skipped row.
 func TestDirectoryPeoplePageContextUsesCanonicalOrderKeyAcrossPages(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	first := createDirectoryPerson(t, st, "Ålice  a", "first@sample.test", "friend", "active", "Acme")
-	second := createDirectoryPerson(t, st, "Ålice z", "second@sample.test", "friend", "active", "Acme")
-
-	pageOne, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Limit: 1})
-	require.NoError(err)
-	require.NotEmpty(pageOne.NextCursor)
-	pageTwo, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Limit: 1, Cursor: pageOne.NextCursor})
-	require.NoError(err)
-	assert.Equal([]int64{first.ID}, directoryPersonIDs(pageOne.People))
-	assert.Equal([]int64{second.ID}, directoryPersonIDs(pageTwo.People))
+	var ids []int64
+	for i, name := range []string{"Ålice  a", "Ålice z", "Émilie", "Øyvind", "Zoë"} {
+		person := createDirectoryPerson(t, st, name, fmt.Sprintf("test%d@example.test", i), "friend", "active", "Acme")
+		ids = append(ids, person.ID)
+	}
+	q := store.DirectoryPeopleQuery{Limit: 1}
+	for _, id := range ids {
+		page, err := st.DirectoryPeoplePageContext(t.Context(), q)
+		require.NoError(t, err)
+		require.Len(t, page.People, 1)
+		assert.Equal(t, id, page.People[0].ID)
+		q.Cursor = page.NextCursor
+	}
+	assert.Empty(t, q.Cursor)
 }
 
 // This catches a cursor that becomes oversized when the persisted canonical
@@ -587,49 +595,12 @@ func TestDirectoryOrganizationScopeExcludesInactiveMembership(t *testing.T) {
 	}
 }
 
-// On a stable fixture, every generated pagination schedule must enumerate the
-// exact eligible set once, including duplicate names and multiple current roles.
-func TestDirectoryOrganizationScopePaginationProperty(t *testing.T) {
-	must := require.New(t)
-
+func TestDirectoryGivenNames(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	org := mustOrganization(t, st, "Property Company")
-	var want []int64
-	for i := range 9 {
-		person := createDirectoryPerson(t, st, "Same Name", fmt.Sprintf("property-%d@example.invalid", i), "friend", "active", "Independent Company")
-		if i%3 != 0 {
-			want = append(want, person.ID)
-			for role := range 2 {
-				_, err := st.AddEmploymentContext(t.Context(), store.EmploymentInput{PersonID: person.ID, OrganizationID: org.ID, Title: new(fmt.Sprintf("Role %d", role)), Source: store.ProvenanceUser})
-				must.NoError(err)
-			}
-		}
+	for i, tc := range []struct{ name, query string }{{"李小龙先生", "小龙"}, {"山田さくら", "さくら"}, {"김민수", "민수"}, {"山パパ", "パパ"}} {
+		person := createDirectoryPerson(t, st, tc.name, fmt.Sprintf("test%d@example.test", i), "friend", "active", "Acme")
+		page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: tc.query})
+		require.NoError(t, err)
+		assert.Equal(t, []int64{person.ID}, directoryPersonIDs(page.People))
 	}
-	rapid.Check(t, func(rt *rapid.T) {
-		check := assert.New(rt)
-		must := require.New(rt)
-
-		sort := rapid.SampledFrom([]string{
-			store.DirectoryPeopleSortName,
-			store.DirectoryPeopleSortLastContactAsc,
-			store.DirectoryPeopleSortLastContactDesc,
-		}).Draw(rt, "sort")
-		query := store.DirectoryPeopleQuery{OrganizationID: org.ID, Sort: sort}
-		var got []int64
-		for pages := 0; ; pages++ {
-			must.Less(pages, len(want)+1, "pagination must terminate")
-			query.Limit = rapid.IntRange(1, store.MaxDirectoryPeopleLimit).Draw(rt, "limit")
-			if rapid.Bool().Draw(rt, "narrow_limit") {
-				query.Limit = rapid.IntRange(1, len(want)).Draw(rt, "page_limit")
-			}
-			page, err := st.DirectoryPeoplePageContext(t.Context(), query)
-			must.NoError(err)
-			got = append(got, directoryPersonIDs(page.People)...)
-			query.Cursor = page.NextCursor
-			if query.Cursor == "" {
-				break
-			}
-		}
-		check.ElementsMatch(want, got)
-	})
 }

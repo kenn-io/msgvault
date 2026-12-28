@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
@@ -1541,7 +1542,7 @@ func TestMediaSearchDocumentFallbackAndCoverage(t *testing.T) {
 			if scenario == "semantic consent denied" {
 				assert.Equal(http.StatusServiceUnavailable, status, raw)
 				assert.NotContains(raw, "media_search_mode_unavailable")
-				var failure ErrorResponse
+				var failure apiwire.ErrorResponse
 				require.NoError(json.Unmarshal([]byte(raw), &failure))
 				assert.Equal("processing_consent_required", failure.Error)
 				assert.Contains(failure.Message, "Attachment search")

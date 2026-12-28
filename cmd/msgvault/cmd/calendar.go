@@ -77,8 +77,9 @@ func newAddCalendarCmd() *cobra.Command {
 
 func newAddCalendarLocalCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "add-calendar <email>",
-		Short: "Authorize and register Google or Microsoft calendars",
+		Use:     "add-calendar <email>",
+		PreRunE: refuseBlankFlags("calendars", "min-access-role"),
+		Short:   "Authorize and register Google or Microsoft calendars",
 		Long: "Grants read-only Calendar access (calendar.readonly) to an account and " +
 			"registers its calendars for sync. Use --write to also grant calendar.events. " +
 			"Source write_calendars and invite_calendars remain explicit opt-ins. If the account already has a Gmail token, " +
@@ -458,6 +459,7 @@ func newSyncCalendarLocalCmd() *cobra.Command {
 func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuilder) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "sync-calendar <name|email>",
+		PreRunE: refuseBlankFlags("calendar", "after", "before", "min-access-role"),
 		Aliases: []string{"sync-calendar-incremental"},
 		Short:   "Sync Google or Microsoft calendar events",
 		Long: "Syncs calendar events for an account. The first run (or --full) does a full " +
@@ -589,8 +591,8 @@ func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuil
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d cancelled\n",
-				res.CalendarsSynced, res.EventsAdded, res.EventsCancelled)
+			fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d updated, %d cancelled\n",
+				res.CalendarsSynced, res.EventsAdded, res.EventsUpdated, res.EventsCancelled)
 			return rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
 		},
 	}

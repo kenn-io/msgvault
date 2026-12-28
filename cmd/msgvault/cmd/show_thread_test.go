@@ -3,7 +3,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +24,8 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestLoadThreadMessagesBeyondRateLimitBurst(t *testing.T) {
@@ -118,9 +122,9 @@ func TestShowThreadPaginationAndIdentity(t *testing.T) {
 					}
 					assert.NoError(json.NewEncoder(w).Encode(map[string]any{"conversation_id": 7, "total": 2, "offset": tc.offset, "has_more": tc.offset == 0, "messages": messages}))
 				case "/api/v1/cli/message":
-					body := "Synthetic reply\uFFFC"
+					body, messageType := "Synthetic reply\uFFFC", "imessage"
 					if tc.quotedBody {
-						body = "> old reply"
+						body, messageType = "> old reply", "email"
 					}
 					assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 						"id":              tc.detailID,
@@ -128,7 +132,7 @@ func TestShowThreadPaginationAndIdentity(t *testing.T) {
 						"body_text":       body,
 						"snippet":         "stored preview",
 						"from":            []map[string]any{{"email": "alice@example.com", "name": "Alice"}},
-						"message_type":    "imessage",
+						"message_type":    messageType,
 						"has_attachments": true,
 					}))
 				default:
@@ -204,6 +208,87 @@ func TestShowThreadPaginationAndIdentity(t *testing.T) {
 			} else {
 				assert.Empty(page.Messages)
 			}
+		})
+	}
+}
+
+func TestShowThreadStripsQuotesOnlyFromEmail(t *testing.T) {
+	const (
+		quotedLine = "> 50 guests means we need the big hall"
+		quoteReply = "> dinner at 7?\nyes, book the corner table"
+		signature  = "code below\n-- \nselect 1"
+		email      = "Let us book.\n\nOn Fri, Jun 12, 2026, Bo wrote:\n> old email history\n-- \nAnn"
+	)
+	stored := []struct{ messageType, body string }{
+		{"beeper", quotedLine}, {"whatsapp", quoteReply}, {"slack", signature}, {"email", email}, {"", email},
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"default", nil, []string{quotedLine, quoteReply, signature, "Let us book.", "Let us book."}},
+		{"stripping off", []string{"--strip-quoted=false"}, []string{quotedLine, quoteReply, signature, email, email}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/health":
+					assert.NoError(json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": "3.3.0"}))
+				case "/api/v1/cli/message/thread":
+					messages := make([]map[string]any, len(stored))
+					for i := range stored {
+						messages[i] = map[string]any{"id": i + 1}
+					}
+					assert.NoError(json.NewEncoder(w).Encode(map[string]any{"conversation_id": 7, "total": len(stored), "messages": messages}))
+				case "/api/v1/cli/message":
+					id, err := strconv.Atoi(r.URL.Query().Get("id"))
+					assert.NoError(err)
+					message := stored[id-1]
+					assert.NoError(json.NewEncoder(w).Encode(map[string]any{
+						"id": id, "conversation_id": 7, "message_type": message.messageType, "body_text": message.body,
+					}))
+				case "/api/v1/telemetry/events":
+					w.WriteHeader(http.StatusAccepted)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			cfg := &config.Config{}
+			cfg.Remote.URL = srv.URL
+			cfg.Remote.AllowInsecure = true
+			run := func(args ...string) string {
+				root := newTestRootCmd()
+				root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+				root.AddCommand(newShowThreadCmd())
+				root.SetArgs(append([]string{"show-thread", "1"}, args...))
+				var stdout bytes.Buffer
+				root.SetOut(&stdout)
+				require.NoError(root.Execute())
+				return stdout.String()
+			}
+
+			var wantText strings.Builder
+			wantText.WriteString("Thread 7 (5 messages, offset 0)\n")
+			for i, body := range tc.want {
+				wantText.WriteString("\nMessage " + strconv.Itoa(i+1) + " · undated · \n\n" + body + "\n")
+			}
+			assert.Equal(wantText.String(), run(tc.args...))
+
+			var page struct {
+				Messages []struct {
+					BodyText string `json:"body_text"`
+				} `json:"messages"`
+			}
+			require.NoError(json.Unmarshal([]byte(run(append(tc.args, "--json")...)), &page))
+			bodies := make([]string, len(page.Messages))
+			for i, message := range page.Messages {
+				bodies[i] = message.BodyText
+			}
+			assert.Equal(tc.want, bodies)
 		})
 	}
 }
@@ -429,4 +514,84 @@ func TestLoadThreadMessagesBoundedAndOrdered(t *testing.T) {
 		assert.Equal(int64(i+1), msg.ID)
 		assert.Equal("Synthetic reply\n> old reply", msg.BodyText)
 	}
+}
+
+// runShowThread runs show-thread against a daemon serving a real store.
+func runShowThread(t *testing.T, st *store.Store, args ...string) string {
+	t.Helper()
+	cmd, out, _ := emlArchiveCommand(t, st, nil)
+	thread := newShowThreadCmd()
+	thread.SetContext(cmd.Context())
+	thread.SetOut(out)
+	thread.SetErr(&bytes.Buffer{})
+	thread.SetArgs(args)
+	require.NoError(t, thread.Execute())
+	return out.String()
+}
+
+func TestShowThreadNamesRepliesEditsReactionsAndFiles(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("beeper", "+15550100000")
+	require.NoError(err)
+	conv, err := st.EnsureConversation(ctx, source.ID, "chat", "Chat")
+	require.NoError(err)
+	ann, err := st.EnsureParticipantContext(ctx, "ann@example.com", "Ann", "example.com")
+	require.NoError(err)
+	bo, err := st.EnsureParticipantContext(ctx, "bo@example.com", "Bo", "example.com")
+	require.NoError(err)
+
+	minute := 0
+	add := func(sender int64, body string, replyTo int64, edited bool) int64 {
+		minute++
+		key := strconv.Itoa(minute)
+		id, err := st.PersistMessageContext(ctx, &store.MessagePersistData{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conv, SourceMessageID: key, MessageType: "beeper",
+				SenderID:         sql.NullInt64{Int64: sender, Valid: true},
+				SentAt:           sql.NullTime{Time: time.Date(2026, 9, 1, 9, minute, 0, 0, time.UTC), Valid: true},
+				ReplyToMessageID: sql.NullInt64{Int64: replyTo, Valid: replyTo != 0},
+			},
+			BodyText: sql.NullString{String: body, Valid: true},
+			Edited:   edited,
+		})
+		require.NoError(err)
+		return id
+	}
+	price := add(ann, "Is the price right?", 0, false)
+	date := add(ann, "Is Friday still on?", 0, false)
+	add(bo, "no", price, false)
+	yes := add(bo, "yes\n", date, true)
+	require.NoError(st.ReplaceReactionsContext(ctx, yes, []store.ReactionRef{
+		{ParticipantID: ann, Type: "emoji", Value: "👍"}, {ParticipantID: bo, Type: "emoji", Value: "👍"},
+	}))
+	require.NoError(st.UpsertAttachment(ctx, yes, "price.pdf", "application/pdf", "aa/price", "aa-price", 10))
+	require.NoError(st.UpsertAttachment(ctx, yes, "map.png", "image/png", "bb/map", "bb-map", 10))
+	require.NoError(st.MarkMessageDeletedContext(ctx, source.ID, "4"))
+
+	out := runShowThread(t, st, strconv.FormatInt(price, 10))
+	// The daemon prints times in the database's zone, so match after the date.
+	assert.Contains(out, fmt.Sprintf(" · Ann <ann@example.com>\n\nIs the price right?\n\nMessage %d ·", date),
+		"a plain message has no added marks or lines")
+	assert.Contains(out, fmt.Sprintf("Bo <bo@example.com>\n↳ replying to message %d\n\nno\n\n", price))
+	assert.Contains(out, fmt.Sprintf(" · Bo <bo@example.com> · edited · deleted from source\n"+
+		"↳ replying to message %d\n\nyes\nReactions: 👍 👍\nFiles: price.pdf, map.png\n", date))
+}
+
+func TestShowThreadMarksDrafts(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("imap", "owner@example.com")
+	require.NoError(err)
+	conv, err := st.EnsureConversation(ctx, source.ID, "thread", "Quote")
+	require.NoError(err)
+	id, err := st.PersistMessageContext(ctx, &store.MessagePersistData{Message: &store.Message{
+		SourceID: source.ID, ConversationID: conv, SourceMessageID: "unsent", MessageType: "email",
+		IsSent: sql.NullBool{Valid: true},
+	}, BodyText: sql.NullString{String: "Not sent yet", Valid: true}})
+	require.NoError(err)
+
+	assert.Contains(runShowThread(t, st, strconv.FormatInt(id, 10)), "· DRAFT\n\nNot sent yet\n")
 }

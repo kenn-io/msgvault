@@ -220,6 +220,7 @@ type Run struct {
 }
 
 type StartAttempt struct {
+	Recheck        ApplyMutationMetadata
 	ID             string
 	RunID          string
 	PersonID       int64
@@ -443,11 +444,9 @@ type HistoricalCandidateRequest struct {
 	// ThroughSequence bounds the listing by journal position exactly as
 	// ContextRequest.ThroughSequence does.
 	ThroughSequence int64
-	// AuthoredByPerson keeps only messages the person sent on a source that
-	// authenticates its sender, which is exactly the evidence hydration marks
-	// with the person as its own subject. The brief admits nothing else, so a
-	// listing without this filter can spend its whole limit on the owner's
-	// side of a conversation and never reach the person's older messages.
+	// AuthoredByPerson keeps the owner's side out of the candidate limit.
+	// Pinned email sources are candidates only. Hydration still has to
+	// authenticate each message before the person can be its subject.
 	AuthoredByPerson bool
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -292,7 +293,7 @@ func TestPatchPersonProfileRejectsOversizedBody(t *testing.T) {
 	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 
 	response := doRequest(t, server, http.MethodPatch, personProfilePath(personID),
-		bytes.Repeat([]byte(" "), MaxPersonProfilePatchBytes+1),
+		bytes.Repeat([]byte(" "), directory.MaxPersonProfilePatchBytes+1),
 		map[string]string{"If-Match": read.Header().Get("ETag")})
 	assert.Equal(t, http.StatusRequestEntityTooLarge, response.Code, response.Body.String())
 }

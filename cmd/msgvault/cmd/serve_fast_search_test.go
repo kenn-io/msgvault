@@ -5,13 +5,18 @@ import (
 	"encoding/json/v2"
 	"testing"
 
+	"go.kenn.io/msgvault/internal/cachebuild"
+
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -35,14 +40,14 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 			VALUES (1, 1, 1, 'first', 'email', '2024-01-01', 'Cedar'),
 			       (2, 1, 1, 'second', 'email', '2024-01-02', 'Cedar');`)
 	require.NoError(t, err)
-	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err = cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(t, err)
 
-	start := func(mode string) (*daemonclient.Engine, *query.DuckDBEngine) {
+	start := func(mode string) (*daemonclient.Engine, *analytics.Engine) {
 		t.Helper()
 		cfg := *c
 		cfg.Analytics.Engine = mode
-		engine, err := openDaemonDuckDBEngine(ctx, &cfg, st)
+		engine, err := cachebuild.OpenDaemonDuckDBEngine(ctx, &cfg, st)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close()) })
 		daemon := newStoreAPIDaemon(t, &cfg, st, engine)
@@ -70,7 +75,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	check := func(t *testing.T, want ...int64) {
 		t.Helper()
 		{
-			tool := mcpserver.ToolSearchMetadata
+			tool := messages.ToolSearchMetadata
 			result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: tool, Arguments: map[string]any{"query": "cedar"}})
 			require.NoError(t, err)
 			require.False(t, result.IsError, mcpToolResultText(t, result))
@@ -86,7 +91,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 				ids = append(ids, row.ID)
 			}
 			assert.ElementsMatch(t, want, ids)
-			if tool == mcpserver.ToolSearchMetadata {
+			if tool == messages.ToolSearchMetadata {
 				assert.EqualValues(t, len(want), decoded.Total)
 			}
 		}
@@ -109,7 +114,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 
 	checkPublished := func(t *testing.T) {
 		t.Helper()
-		state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+		state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 		require.NoError(t, err)
 		invalid, err := st.CachedMessageFactsInvalidated(ctx, state.LastRelatedChangeSeq)
 		require.NoError(t, err)
@@ -144,7 +149,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 		require.Len(t, targets, 1)
 		assert.EqualValues(t, 1, targets[0].MessageID)
 	})
-	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err = cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(t, err)
 	t.Run("rebuilt", func(t *testing.T) { checkPublished(t); check(t, 1) })
 	restored, err := st.UndoDedup(ctx, "batch")
@@ -152,7 +157,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	require.EqualValues(t, 1, restored)
 	t.Run("restored", func(t *testing.T) { check(t, 2, 1) })
 
-	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err = cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(t, err)
 	t.Run("republished", func(t *testing.T) {
 		checkPublished(t)
@@ -177,7 +182,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 		check(t, 3, 2, 1)
 	})
 	t.Run("source deleted insert", func(t *testing.T) {
-		_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
+		_, err := cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
 		require.NoError(t, err)
 		_, err = st.DB().ExecContext(ctx, `INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type, sent_at, subject, deleted_from_source_at) VALUES (4, 1, 1, 'fourth', 'email', '2024-01-04', 'Maple', '2024-01-05')`)
 		require.NoError(t, err)

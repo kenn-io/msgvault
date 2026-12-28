@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -82,7 +83,7 @@ func (s *Server) conversationWindow(
 }
 
 func conversationBound(r *http.Request, name string) (int, error) {
-	value, present, err := queryInt(r, name)
+	value, present, err := apiwire.QueryInt(r, name)
 	if err != nil {
 		return 0, err
 	}
@@ -90,7 +91,7 @@ func conversationBound(r *http.Request, name string) (int, error) {
 		return defaultConversationBound, nil
 	}
 	if value < 0 || value > maxConversationBound {
-		return 0, newParamError(name,
+		return 0, apiwire.NewParamError(name,
 			fmt.Sprintf("query parameter %q must be between 0 and %d", name, maxConversationBound))
 	}
 	return value, nil
@@ -101,11 +102,11 @@ func conversationBound(r *http.Request, name string) (int, error) {
 // [start, end) range. Either or both may be absent. A present-but-unparseable
 // value, or start >= end when both are present, is a paramError.
 func conversationTimeRange(r *http.Request) (start, end *time.Time, err error) {
-	startValue, startPresent, err := queryDate(r, "start")
+	startValue, startPresent, err := apiwire.QueryDate(r, "start")
 	if err != nil {
 		return nil, nil, err
 	}
-	endValue, endPresent, err := queryDate(r, "end")
+	endValue, endPresent, err := apiwire.QueryDate(r, "end")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -116,7 +117,7 @@ func conversationTimeRange(r *http.Request) (start, end *time.Time, err error) {
 		end = &endValue
 	}
 	if start != nil && end != nil && !start.Before(*end) {
-		return nil, nil, newParamError("end", "query parameter \"end\" must be after \"start\"")
+		return nil, nil, apiwire.NewParamError("end", "query parameter \"end\" must be after \"start\"")
 	}
 	return start, end, nil
 }
@@ -124,65 +125,74 @@ func conversationTimeRange(r *http.Request) (start, end *time.Time, err error) {
 func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 	conversationID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || conversationID <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_id", "Conversation ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", "Conversation ID must be a positive integer")
 		return
 	}
-	anchorID, present, err := queryInt64(r, "anchor")
+	anchorID, present, err := apiwire.QueryInt64(r, "anchor")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if !present || anchorID <= 0 {
-		writeError(w, http.StatusBadRequest, "missing_anchor", "Query parameter 'anchor' is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_anchor", "Query parameter 'anchor' is required")
 		return
 	}
 	before, err := conversationBound(r, "before")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	after, err := conversationBound(r, "after")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	start, end, err := conversationTimeRange(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "conversation_unavailable", "Conversation details are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "conversation_unavailable", "Conversation details are unavailable")
 		return
 	}
 	found, err := s.conversationExists(r.Context(), conversationID)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
-		writeError(w, http.StatusServiceUnavailable, "conversation_unavailable", "Conversation details are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "conversation_unavailable", "Conversation details are unavailable")
 		return
 	}
 	if !found {
-		writeError(w, http.StatusNotFound, "conversation_not_found", "Conversation not found")
+		apiwire.WriteError(w, http.StatusNotFound, "conversation_not_found", "Conversation not found")
 		return
 	}
 	window, err := s.conversationWindow(r.Context(), conversationID, anchorID, before, after, start, end)
 	if err != nil {
 		if errors.Is(err, store.ErrConversationAnchorOutsideRange) {
-			writeError(w, http.StatusBadRequest, "conversation_anchor_outside_range",
+			apiwire.WriteError(w, http.StatusBadRequest, "conversation_anchor_outside_range",
 				"Anchor message is outside the requested time range")
 			return
 		}
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("get conversation", "conversation_id", conversationID, "anchor_id", anchorID, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Could not retrieve conversation")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not retrieve conversation")
 		return
 	}
 	if window == nil || len(window.Messages) == 0 {
-		writeError(w, http.StatusNotFound, "conversation_anchor_not_found", "Anchor message is not in this conversation")
+		apiwire.WriteError(w, http.StatusNotFound, "conversation_anchor_not_found", "Anchor message is not in this conversation")
+		return
+	}
+	if !fillMessageMarks(s, w, r, window.Messages, func(row *store.APIMessage) int64 { return row.ID }, func(row *store.APIMessage, m store.MessageMarks) {
+		row.IsDraft, row.IsEdited, row.Reactions = m.IsDraft, m.IsEdited, m.Reactions
+		row.ReplyToMessageID = m.ReplyToMessageID
+	}) {
+		return
+	}
+	if !maskForeignStoreMessages(s, w, r, window.Messages) {
 		return
 	}
 	messages := make([]MessageDetail, 0, len(window.Messages))
@@ -192,6 +202,7 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 			tabTitle = messageTabTitle(message.ConversationType, message.MessageType, messageVerificationContent(message.Subject, message.Snippet, message.ConversationTitle, message.BodyText, message.BodyHTML, len(message.Attachments), func(i int) string { return message.Attachments[i].Filename }))
 		}
 		detail := MessageDetail{
+			Calendar:         message.Calendar,
 			RelatedMessageID: message.RelatedMessageID,
 			LinkedMessageIDs: message.LinkedMessageIDs,
 			TabTitle:         tabTitle,
@@ -213,7 +224,7 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 		detail.ToParticipants = participants
 		messages = append(messages, detail)
 	}
-	writeJSON(w, http.StatusOK, ConversationResponse{
+	apiwire.WriteJSON(w, http.StatusOK, ConversationResponse{
 		ID:        conversationID,
 		AnchorID:  anchorID,
 		Messages:  messages,

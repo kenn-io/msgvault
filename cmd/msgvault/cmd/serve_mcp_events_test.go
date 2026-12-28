@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -188,7 +189,7 @@ func TestServeMCPEventsHoldsIdleTrackerUntilExpiry(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		fired := make(chan struct{}, 1)
-		tracker := api.NewIdleTracker(20*time.Minute, func() { fired <- struct{}{} })
+		tracker := idletrack.New(20*time.Minute, func() { fired <- struct{}{} })
 
 		svc, err := newServeMCPEventsService(cfg, st, tracker, slog.New(slog.DiscardHandler))
 		require.NoError(t, err)

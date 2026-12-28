@@ -69,6 +69,18 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
 const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
+  it('hides retired sources but keeps imports and history-only sources', async () => {
+    const fetchFn = api([
+      source({ id: 1, display_name: 'Old bridge', retired: true, sync_unavailable_reason: 'source_not_schedulable' }),
+      source({ id: 2, display_name: 'Import', source_type: 'mbox', sync_unavailable_reason: 'source_not_schedulable' }),
+      source({ id: 3, display_name: 'History', source_type: 'beeper', sync_unavailable_reason: 'history_only' }),
+    ]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await screen.findByRole('button', { name: 'Details for Import' });
+    screen.getByRole('button', { name: 'Details for History' });
+    expect(screen.queryByRole('button', { name: 'Details for Old bridge' })).toBeNull();
+  });
+
   describe('mail file import', () => {
     async function startImport(path = '/mail/a.mbox') {
       await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: path } });
@@ -82,18 +94,42 @@ describe('SourcesWorkspace', () => {
         if (url.pathname === '/api/v1/sources/status') return Response.json({ sources: imported ? [source({ source_type: 'mbox' })] : [] });
         if (url.pathname === '/api/v1/cli/run') {
           imported = true;
-          return new Response('{"type":"stdout","data":"Import complete (with errors).\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: bad message\\n"}\n{"type":"failed","error":"exit status 1"}\n');
+          return new Response('{"type":"stdout","data":"Import complete (with errors).\\nResult: added=3 with_errors=true file=a.mbox\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: import completed with 1 error\\n"}\n{"type":"failed","error":"exit status 1"}\n');
         }
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await screen.findByRole('button', { name: 'Details for Archive' });
-      screen.getByText('bad message');
-      screen.getByText(/Added: +3 messages/);
+      screen.getByText('Added 3 new messages from “a.mbox”. The importer reported errors. See Details.');
+      expect(screen.queryByText('exit status 1')).toBeNull();
+      expect(screen.getByText(/Added: +3 messages[^]*Error: import completed with 1 error/).closest('details')?.open).toBe(false);
       expect(screen.queryByLabelText('File location')).toBeNull();
       await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
       expect((await screen.findByLabelText('File location') as HTMLInputElement).value).toBe('/mail/a.mbox');
       expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
+    });
+
+    it('shows an import that completed with errors as an error notice', async () => {
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete (with errors).\\nResult: added=3 with_errors=true file=a.mbox\\n"}\n{"type":"stderr","data":"Error: import completed with 2 errors\\n"}\n{"type":"failed","error":"exit status 1"}\n');
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      const notice = await screen.findByRole('alert');
+      within(notice).getByText('Added 3 new messages from “a.mbox”. The importer reported errors. See Details.');
+    });
+
+    it.each([
+      { cause: 'walk folders: unreadable root folder', events: '{"type":"stderr","data":"Error: walk folders: unreadable root folder\\n"}\n{"type":"failed","error":"exit status 1"}\n' },
+      { cause: 'signal: killed', events: '{"type":"error","error":"signal: killed"}\n' },
+    ])('keeps the reason of another failure as the notice after a summary reporting errors: $cause', async ({ cause, events }) => {
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response(`{"type":"stdout","data":"Import failed.\\nResult: added=0 with_errors=true file=a.pst\\n"}\n${events}`);
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport('/mail/a.pst');
+      await screen.findByText(cause);
+      expect(screen.queryByText(/The importer reported errors/)).toBeNull();
     });
 
     it('keeps an import running when Sources closes and shows it on return', async () => {
@@ -220,7 +256,7 @@ describe('SourcesWorkspace', () => {
     const first = within(summary).getByText("Couldn't read 2 messages from the file. Import this file again to retry.");
     expect(within(first).getByText('mail.mbox, message 4')).toBeDefined();
     expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
-    expect(screen.getByText('1 item failed')).toBeDefined();
+    expect(screen.getByText('1 failed item listed')).toBeDefined();
   });
   it.each([
     { from: { from_imports: true }, retry: 'import the file again' },
@@ -309,7 +345,17 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByRole('region', { name: '1 message not fully imported' })).toBeDefined();
-    expect(screen.getByText('1 item failed')).toBeDefined();
+    expect(screen.getByText('1 failed item listed')).toBeDefined();
+  });
+
+  it('says how many failed items are listed when the run has more errors', async () => {
+    const itemErrors = Array.from({ length: 10 }, (_, index) => ({ source_message_id: `${index}.emlx`, phase: 'ingest', error_kind: 'emlx_file', error_message: `${index}.emlx: empty file`, created_at: '2026-07-19T10:01:00Z' }));
+    const fetchFn = api([source({ source_type: 'apple-mail', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 3, { errors_count: 11, item_errors: itemErrors }) })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const runs = within(await screen.findByRole('region', { name: 'Runs' }));
+    expect(runs.getByText(/11 errors/)).toBeDefined();
+    expect(runs.getByText('10 failed items listed')).toBeDefined();
   });
 
   it('shows a Discord package skip cause and its recorded example', async () => {
@@ -345,6 +391,21 @@ describe('SourcesWorkspace', () => {
     const runs = within(await screen.findByRole('region', { name: 'Runs' }));
     expect(runs.getByText('Failed')).toBeDefined();
     expect(runs.getByText('Partial')).toBeDefined();
+  });
+
+  it('says how to resume a cancelled mail file import', async () => {
+    const imported = (id: number, type: string, status: string, name: string) => source({
+      id, source_type: type, identifier: `reader${id}@example.com`, display_name: name, latest_sync: run(status, 5)
+    });
+    render(SourcesWorkspace, { client: createAPIClient(api([
+      imported(1, 'mbox', 'cancelled', 'Takeout'), imported(2, 'pst', 'cancelled', 'old.pst'),
+      imported(3, 'gmail', 'cancelled', 'Mail'), imported(4, 'mbox', 'completed', 'Done'),
+    ])) });
+    await screen.findByRole('button', { name: 'Details for Takeout' });
+    expect(screen.getAllByText(/^To resume,/).map(line => line.textContent)).toEqual([
+      'To resume, import the cancelled file again with reader1@example.com.',
+      'To resume, import the cancelled file again with reader2@example.com.',
+    ]);
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
@@ -562,10 +623,10 @@ describe('SourcesWorkspace', () => {
     const runs = within(screen.getByRole('region', { name: 'Runs' }));
     const latestRow = runs.getByText('10 processed · 10 added · 1 error').closest('li')!;
     const previousRow = runs.getByText('4 processed · 4 added').closest('li')!;
-    expect(within(latestRow).getByText('1 item failed')).toBeDefined();
-    await fireEvent.click(within(latestRow).getByText('1 item failed'));
+    expect(within(latestRow).getByText('1 failed item listed')).toBeDefined();
+    await fireEvent.click(within(latestRow).getByText('1 failed item listed'));
     expect(within(latestRow).getByText('Malformed MIME header')).toBeDefined();
-    expect(within(previousRow).queryByText('1 item failed')).toBeNull();
+    expect(within(previousRow).queryByText('1 failed item listed')).toBeNull();
   });
 
   it('explains a failed Discord channel without repeating the count or the backend error', async () => {
@@ -702,6 +763,16 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('On')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Edit in Settings › Sources' }));
     expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith('sources');
+  });
+
+  it('says Telegram attachment rules apply to every account', async () => {
+    const settings = [{ key: 'telegram.media', kind: 'boolean', value: { boolean: false } }, { key: 'telegram.max_media_mb', kind: 'integer', value: { integer: 8 } }];
+    const fetchFn = api([source({ source_type: 'telegram_sync', identifier: '1001', display_name: 'Ada' })], url => url.pathname.endsWith('/settings') ? Response.json({ settings }) : undefined);
+    render(SourcesWorkspace, { client: createCaptureClient(fetchFn, []) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Ada' }));
+    await screen.findByText('Off');
+    expect(screen.getByText(/^Rules for all .+ accounts\.$/)).toBeDefined();
+    expect(screen.queryByText(/can override/)).toBeNull();
   });
 
   it('turns Sync now into Retry sync after a contacts sync fails', async () => {

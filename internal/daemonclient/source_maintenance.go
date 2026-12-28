@@ -4,12 +4,11 @@ import (
 	"context"
 
 	"go.kenn.io/msgvault/internal/accountops"
-	"go.kenn.io/msgvault/internal/store"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-func (c *Client) MergeCLIAccounts(ctx context.Context, req accountops.MergeRequest) (*store.SourceMergeResult, error) {
+func (c *Client) MergeCLIAccounts(ctx context.Context, req accountops.MergeRequest) (*accountops.AccountMergeResult, error) {
 	body := generated.MergeCLIAccountsBody{DryRun: req.DryRun}
 	if req.From != "" {
 		body.From = &req.From
@@ -30,11 +29,12 @@ func (c *Client) MergeCLIAccounts(ctx context.Context, req accountops.MergeReque
 		return nil, err
 	}
 	r := resp.JSON200
-	return &store.SourceMergeResult{
+	return &accountops.AccountMergeResult{
 		FromSourceID: r.FromSourceID, IntoSourceID: r.IntoSourceID,
 		MessagesMoved: r.MessagesMoved, DuplicatesHidden: r.DuplicatesHidden,
 		AmbiguousMatches: r.AmbiguousMatches, ConversationsMoved: r.ConversationsMoved,
 		AttachmentsCopied: r.AttachmentsCopied, IdentitiesMerged: r.IdentitiesMerged,
 		CheckpointConflicts: r.CheckpointConflicts, AlreadyMerged: r.AlreadyMerged, DryRun: r.DryRun,
+		AgentTokensEnded: r.AgentTokensEnded,
 	}, nil
 }

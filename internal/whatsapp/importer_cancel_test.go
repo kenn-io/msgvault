@@ -45,4 +45,10 @@ func TestImportCancelAfterLastMessageCommitFailsSync(t *testing.T) {
 		`SELECT COALESCE(SUM(message_count), 0) FROM conversations`).Scan(&counted))
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&stored))
 	assert.Equal(stored, counted, "conversation message counts must cover every committed message")
+
+	// Neither image has a file, even if cancellation prevented recomputation.
+	var marked int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM messages WHERE has_attachments OR attachment_count <> 0`).Scan(&marked))
+	assert.Zero(marked)
 }

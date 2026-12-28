@@ -64,13 +64,7 @@ func (s *Store) FindObservationsByProviderUserIDContext(
 
 // FindObservationsByServiceValueContext returns the current observations of
 // one address kind and service whose normalized value matches, ACROSS every
-// scope.
-//
-// PR 3's FindObservationsByAddressContext takes a ContactPointQuery whose nil
-// ScopeKind/ScopeValue are matched with NULL-safe predicates, so nil there
-// means "scope IS NULL" rather than "any scope". The cross-scope username
-// suggestion in the matcher needs "any scope", so it reads through here
-// instead of relying on an interpretation of that function.
+// scope, for the cross-scope username suggestion in the matcher.
 func (s *Store) FindObservationsByServiceValueContext(
 	ctx context.Context,
 	addressKind ContactAddressKind,

@@ -1,6 +1,7 @@
 package telegramsync
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strconv"
@@ -81,7 +82,7 @@ func mapMessage(msg *tg.Message, dialog Dialog, ownerKey, ownerName string, n na
 		Type:         "message",
 		SentAt:       time.Unix(int64(msg.Date), 0).UTC(),
 		Text:         messageText(msg.Message, msg.Entities),
-		PendingMedia: pendingMedia(msg.Media),
+		PendingMedia: pendingMedia(msg),
 		RawPayload:   append([]byte(nil), buf.Raw()...),
 		RawFormat:    rawPayloadFormat,
 	}
@@ -99,11 +100,9 @@ func mapMessage(msg *tg.Message, dialog Dialog, ownerKey, ownerName string, n na
 			m.ReplyToPeerID = peerKey(reply.ReplyToPeerID)
 		}
 	}
-	if fwd, ok := msg.GetFwdFrom(); ok {
-		m.ForwardedFrom = fwd.FromName
-		if m.ForwardedFrom == "" && fwd.FromID != nil {
-			m.ForwardedFrom = n.of(fwd.FromID)
-		}
+	if fwd, ok := msg.GetFwdFrom(); ok && !fwd.Imported {
+		// Both source fields are optional, but the header still marks a forward.
+		m.ForwardedFrom = cmp.Or(fwd.FromName, n.of(fwd.FromID), peerKey(fwd.FromID), "Unknown")
 	}
 	if msg.EditDate != 0 && !msg.EditHide {
 		m.EditedUnixtime = strconv.Itoa(msg.EditDate)
@@ -111,13 +110,20 @@ func mapMessage(msg *tg.Message, dialog Dialog, ownerKey, ownerName string, n na
 	return m, nil
 }
 
-func pendingMedia(media tg.MessageMediaClass) *telegram.PendingMedia {
+func pendingMedia(msg *tg.Message) *telegram.PendingMedia {
+	pm := mediaSlot(msg.Media)
+	if pm != nil && pm.Filename == "" {
+		pm.Filename = mediaFilename(pm, msg)
+	}
+	return pm
+}
+
+func mediaSlot(media tg.MessageMediaClass) *telegram.PendingMedia {
 	switch m := media.(type) {
 	case *tg.MessageMediaPhoto:
 		return &telegram.PendingMedia{
 			Slot:      "photo",
 			MediaType: "photo",
-			Filename:  "photo",
 			MIMEType:  "image/jpeg",
 		}
 	case *tg.MessageMediaDocument:
@@ -170,7 +176,6 @@ func pendingMedia(media tg.MessageMediaClass) *telegram.PendingMedia {
 		return &telegram.PendingMedia{
 			Slot:      "contact_vcard",
 			MediaType: "contact_vcard",
-			Filename:  "contact_vcard",
 			MIMEType:  "text/vcard",
 		}
 	default:
@@ -209,4 +214,35 @@ func messageText(text string, entities []tg.MessageEntityClass) string {
 	}
 	b.WriteString(string(utf16.Decode(units[start:])))
 	return b.String()
+}
+
+var mediaFilePrefixes = map[string]string{
+	"photo":         "photo",
+	"voice_message": "voice_message",
+	"video_message": "round_video_message",
+	"video_file":    "video",
+	"audio_file":    "audio",
+	"animation":     "animation",
+	"sticker":       "sticker",
+	"contact_vcard": "contact",
+}
+
+var mediaFileExtensions = map[string]string{
+	"image/jpeg":              ".jpg",
+	"image/webp":              ".webp",
+	"video/mp4":               ".mp4",
+	"video/webm":              ".webm",
+	"audio/ogg":               ".ogg",
+	"audio/mpeg":              ".mp3",
+	"text/vcard":              ".vcf",
+	"application/x-tgsticker": ".tgs",
+}
+
+func mediaFilename(pm *telegram.PendingMedia, msg *tg.Message) string {
+	prefix, ok := mediaFilePrefixes[pm.MediaType]
+	if !ok {
+		prefix = "file"
+	}
+	date := time.Unix(int64(msg.Date), 0).UTC().Format("02-01-2006_15-04-05")
+	return prefix + "_" + strconv.Itoa(msg.ID) + "@" + date + mediaFileExtensions[pm.MIMEType]
 }

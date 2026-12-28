@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
@@ -50,6 +51,56 @@ func TestLocalEmbeddingEndpointRestarting(t *testing.T) {
 			want := "http://127.0.0.1:1/v1"
 			if tc.oldEndpoint {
 				want = server.URL + "/v1"
+			}
+			assert.Equal(t, want, endpoint)
+			assert.Equal(t, tc.wantStops, stops)
+		})
+	}
+}
+
+func TestLocalVisualEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		wantStops int
+	}{
+		{name: "server cannot read the photo model", status: http.StatusFailedDependency, wantStops: 1},
+		{name: "server has the photo model", status: http.StatusOK},
+		{name: "server is failing", status: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mux := http.NewServeMux()
+			mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
+			mux.HandleFunc("/v1/", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+			ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+			require.NoError(t, err)
+			_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, ep))
+			require.NoError(t, err)
+			oldStop, oldEndpoint := stopLocalEmbeddingServer, localEmbeddingEndpoint
+			t.Cleanup(func() {
+				stopLocalEmbeddingServer, localEmbeddingEndpoint = oldStop, oldEndpoint
+			})
+			stops := 0
+			stopLocalEmbeddingServer = func(context.Context, string, int) error {
+				stops++
+				return nil
+			}
+			localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) {
+				if stops > 0 {
+					return "http://127.0.0.1:1/v1", nil
+				}
+				return server.URL + "/v1", nil
+			}
+			endpoint, err := localVisualEndpoint(t.Context(), server.Client(), embedlocal.Options{DataDir: dir, Executable: "installed", SkipOllama: true})
+			require.NoError(t, err)
+			want := server.URL + "/v1"
+			if tc.wantStops > 0 {
+				want = "http://127.0.0.1:1/v1"
 			}
 			assert.Equal(t, want, endpoint)
 			assert.Equal(t, tc.wantStops, stops)

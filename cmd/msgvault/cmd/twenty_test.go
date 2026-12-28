@@ -131,7 +131,7 @@ func TestServeTwentySyncNowCompletes(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Vector.Enabled = false
@@ -161,8 +161,8 @@ func TestServeTwentySyncNowCompletes(t *testing.T) {
 			require.FailNow("daemon did not stop")
 		}
 	})
-	waitForServeHealth(t, cfg.Server.APIPort, errCh)
-	baseURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Server.APIPort)
+	port := waitForServeHealth(t, cfg.Data.DataDir, errCh)
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	client := &http.Client{Timeout: serveLifecycleTestTimeout}
 	syncRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, baseURL+"/api/v1/sync/work?source_type=twenty", nil)
 	require.NoError(err)
@@ -222,7 +222,7 @@ func TestTwentyManualMultipleSourcesRefreshesEarlierWritesOnFailure(t *testing.T
 	run, err := st.GetLatestSync(source.ID)
 	require.NoError(err)
 	assert.Equal(int64(1), run.MessagesAdded)
-	require.NoError(st.RemoveSource(source.ID))
+	require.NoError(testutil.RemoveSource(st, source.ID))
 	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), "twenty", "first")
 	require.ErrorIs(err, store.ErrSourceNotFound)
 }

@@ -7,12 +7,19 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/namematch"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 	"maunium.net/go/mautrix"
@@ -29,6 +36,10 @@ const (
 
 var errRelationTargetMissing = errors.New("matrix relation target is not archived yet")
 var errRoomRefused = errors.New("matrix room refused")
+
+// ErrUnknownRoom reports that a configured Matrix room ID in rooms or
+// exclude_rooms does not match any known room or room upgrade.
+var ErrUnknownRoom = errors.New("unknown Matrix room")
 
 // isRoomRefusal reports whether a room request failed with M_FORBIDDEN, or
 // with M_UNKNOWN on HTTP 403, which some homeservers send for refused rooms.
@@ -73,6 +84,25 @@ type SyncState struct {
 	NextBatch                string                `json:"next_batch,omitempty"`
 	Rooms                    map[string]*RoomState `json:"rooms"`
 	Selection                *roomSelection        `json:"selection,omitzero"`
+	// RoomUpgrades maps an older room ID to newer room IDs that replaced it
+	// (from m.room.tombstone replacement_room and m.room.create predecessor).
+	RoomUpgrades map[string][]string `json:"room_upgrades,omitempty"`
+	// ConfirmedUpgrades holds the part of RoomUpgrades that the newer room itself
+	// names. Only these add a room to the archive: an administrator of the older
+	// room can name any room as its replacement.
+	ConfirmedUpgrades map[string][]string `json:"confirmed_upgrades,omitempty"`
+	// KnownRooms records room IDs seen for this account so incremental /sync
+	// responses that omit quiet rooms still recognize valid filter entries.
+	KnownRooms []string `json:"known_rooms,omitempty"`
+	// KnownExcluded records exclude_rooms entries that previously matched a
+	// room, so leaving an excluded room later does not block future syncs.
+	KnownExcluded []string `json:"known_excluded,omitempty"`
+	// CheckedCreate records room IDs whose m.room.create state has already
+	// been inspected, avoiding repeated state lookups on incremental syncs.
+	CheckedCreate []string `json:"checked_create,omitempty"`
+	// RoomUpgradesInitialized records that upgrade discovery has already
+	// inspected joined rooms for configured room filters.
+	RoomUpgradesInitialized bool `json:"room_upgrades_initialized,omitempty"`
 }
 
 type roomSelection struct {
@@ -152,7 +182,10 @@ type ImportOptions struct {
 	SkipKeyBackup  bool
 	Rooms          []string
 	ExcludeRooms   []string
-	Progress       func(string)
+	// SkipRooms lists rooms skipped automatically (such as WhatsApp bridge
+	// portal rooms). Unlike ExcludeRooms, absent entries are ignored.
+	SkipRooms []string
+	Progress  func(string)
 }
 
 type ImportSummary struct {
@@ -170,6 +203,11 @@ type ImportSummary struct {
 	ErrorsCount           int64
 	EventsSkipped         int64
 	RelationsUnresolved   int64
+	// RoomsResolved reports that the room filters were matched with the account's
+	// rooms. EffectiveRooms and EffectiveExcludeRooms are valid only then.
+	RoomsResolved         bool
+	EffectiveRooms        []string
+	EffectiveExcludeRooms []string
 }
 
 type Importer struct {
@@ -198,26 +236,35 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	imp.runtime.backupState = backupState{key: imp.runtime.key, skipBackup: opts.SkipKeyBackup}
 	state := newSyncState()
-	if !opts.Full {
-		var encoded string
-		checkpoint, checkpointErr := imp.store.GetLatestCheckpointedSyncByType(ctx, source.ID, SourceType)
-		if checkpointErr == nil && checkpoint.CursorBefore.Valid {
-			encoded = checkpoint.CursorBefore.String
-		} else if checkpointErr != nil && !errors.Is(checkpointErr, store.ErrSyncRunNotFound) {
-			return nil, checkpointErr
-		} else {
-			prev, prevErr := imp.store.GetLastSuccessfulSyncByType(ctx, source.ID, SourceType)
-			if prevErr == nil && prev.CursorAfter.Valid {
-				encoded = prev.CursorAfter.String
-			} else if prevErr != nil && !errors.Is(prevErr, store.ErrSyncRunNotFound) {
-				return nil, prevErr
-			}
+	var encoded string
+	checkpoint, checkpointErr := imp.store.GetLatestCheckpointedSyncByType(ctx, source.ID, SourceType)
+	if checkpointErr == nil && checkpoint.CursorBefore.Valid {
+		encoded = checkpoint.CursorBefore.String
+	} else if checkpointErr != nil && !errors.Is(checkpointErr, store.ErrSyncRunNotFound) {
+		return nil, checkpointErr
+	} else {
+		prev, prevErr := imp.store.GetLastSuccessfulSyncByType(ctx, source.ID, SourceType)
+		if prevErr == nil && prev.CursorAfter.Valid {
+			encoded = prev.CursorAfter.String
+		} else if prevErr != nil && !errors.Is(prevErr, store.ErrSyncRunNotFound) {
+			return nil, prevErr
 		}
-		if encoded != "" {
-			state, err = loadSyncState(encoded)
-			if err != nil {
-				return nil, err
+	}
+	if encoded != "" {
+		loaded, loadErr := loadSyncState(encoded)
+		if loadErr != nil {
+			if !opts.Full {
+				return nil, loadErr
 			}
+		} else if !opts.Full {
+			state = loaded
+		} else {
+			// Preserve room upgrade history and previously matched exclusions
+			// across --full so multi-hop upgrades and left excluded rooms stay
+			// linked even if intermediate rooms were already left.
+			state.RoomUpgrades = loaded.RoomUpgrades
+			state.ConfirmedUpgrades = loaded.ConfirmedUpgrades
+			state.KnownExcluded = loaded.KnownExcluded
 		}
 	}
 	syncID, err := imp.store.StartSync(source.ID, SourceType)
@@ -234,12 +281,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}()
 
-	selection := roomSelection{Rooms: opts.Rooms, ExcludeRooms: opts.ExcludeRooms}
+	combinedExclude := combinedExcludeRooms(opts)
+	selection := roomSelection{Rooms: opts.Rooms, ExcludeRooms: combinedExclude}
 	var snapshot *mautrix.RespSync
 	if state.NextBatch != "" && state.MediaDiscoveryScope != mediaDiscoveryScope(opts) {
-		filter, needed := selection, true
+		expandedCurrent := expandRoomSelection(selection, state)
+		filter, needed := expandedCurrent, true
 		if state.Selection != nil {
-			filter, needed = newlyIncluded(*state.Selection, selection)
+			filter, needed = newlyIncluded(expandRoomSelection(*state.Selection, state), expandedCurrent)
 		}
 		if needed {
 			snapshot, err = imp.syncRooms(ctx, "", filter)
@@ -252,17 +301,35 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
+	archivedRooms, err := imp.store.ListMatrixRoomIDsContext(ctx, source.ID)
+	if err != nil {
+		return sum, fmt.Errorf("list archived Matrix rooms: %w", err)
+	}
+	effectiveRooms, effectiveExclude, err := imp.resolveRoomSelection(ctx, snapshot, resp, archivedRooms, state, opts)
+	if err != nil {
+		return sum, err
+	}
+	if snapshot, err = imp.fetchReplacements(ctx, snapshot, resp, effectiveRooms, effectiveExclude, archivedRooms, state, opts); err != nil {
+		return sum, err
+	}
+	sum.RoomsResolved = true
+	sum.EffectiveRooms = effectiveRooms
+	sum.EffectiveExcludeRooms = expandRoomUpgrades(opts.ExcludeRooms, state.RoomUpgrades)
+	effectiveOpts := opts
+	effectiveOpts.Rooms = effectiveRooms
+	effectiveOpts.ExcludeRooms = effectiveExclude
+
 	directRooms, err := imp.directRooms(ctx)
 	if err != nil {
 		return sum, err
 	}
-	if err = imp.reclassifyArchivedRooms(ctx, source.ID, directRooms); err != nil {
+	if err = imp.reclassifyArchivedRooms(ctx, source.ID, archivedRooms, directRooms); err != nil {
 		return sum, err
 	}
-	if err = imp.importSyncedRooms(ctx, source.ID, syncID, snapshot, resp, directRooms, state, opts, sum); err != nil {
+	if err = imp.importSyncedRooms(ctx, source.ID, syncID, snapshot, resp, directRooms, state, effectiveOpts, sum); err != nil {
 		return sum, err
 	}
-	recoveryErr := imp.recoverPlaceholders(ctx, source.ID, opts, sum)
+	recoveryErr := imp.recoverPlaceholders(ctx, source.ID, effectiveOpts, sum)
 	if recoveryErr != nil || sum.BackupFailure != nil {
 		sum.ErrorsCount++
 	}
@@ -282,7 +349,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	state.adoptMediaScope(scope)
 	state.Selection = &selection
 	if state.MediaDiscoveryVersion < mediaDiscoveryVersion {
-		complete, discoveryErr := imp.discoverLegacyMedia(ctx, source.ID, state, opts)
+		complete, discoveryErr := imp.discoverLegacyMedia(ctx, source.ID, state, effectiveOpts)
 		if discoveryErr != nil {
 			return sum, discoveryErr
 		}
@@ -294,10 +361,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			return sum, err
 		}
 	}
-	if err = imp.retryArchivedMedia(ctx, source.ID, opts, sum); err != nil {
+	if err = imp.retryArchivedMedia(ctx, source.ID, effectiveOpts, sum); err != nil {
 		return sum, err
 	}
-	sum.AttachmentsPending, sum.AttachmentsFailed, err = scoped.MatrixOutstandingMedia(ctx, source.ID, opts.Rooms, opts.ExcludeRooms)
+	sum.AttachmentsPending, sum.AttachmentsFailed, err = scoped.MatrixOutstandingMedia(ctx, source.ID, effectiveRooms, effectiveExclude)
 	if err != nil {
 		return sum, fmt.Errorf("count outstanding Matrix media: %w", err)
 	}
@@ -379,6 +446,35 @@ func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int
 	return nil
 }
 
+// fetchReplacements adds rooms that replaced a selected room and were never
+// archived. The selection may only now have learned about them, and a quiet room
+// is in neither response.
+func (imp *Importer) fetchReplacements(ctx context.Context, snapshot, resp *mautrix.RespSync, rooms, exclude, archived []string, state *SyncState, opts ImportOptions) (*mautrix.RespSync, error) {
+	if state.NextBatch == "" {
+		return snapshot, nil
+	}
+	var missing []string
+	for _, room := range rooms {
+		roomID := id.RoomID(room)
+		fetched := resp.Rooms.Join[roomID] != nil || snapshot != nil && snapshot.Rooms.Join[roomID] != nil
+		if !fetched && !slices.Contains(opts.Rooms, room) && !slices.Contains(exclude, room) && !slices.Contains(archived, room) && state.Rooms[room] == nil {
+			missing = append(missing, room)
+		}
+	}
+	if len(missing) == 0 {
+		return snapshot, nil
+	}
+	replacements, err := imp.syncRooms(ctx, "", roomSelection{Rooms: missing})
+	if err != nil || snapshot == nil {
+		return replacements, err
+	}
+	if snapshot.Rooms.Join == nil {
+		snapshot.Rooms.Join = map[id.RoomID]*mautrix.SyncJoinedRoom{}
+	}
+	maps.Copy(snapshot.Rooms.Join, replacements.Rooms.Join)
+	return snapshot, nil
+}
+
 func (imp *Importer) syncRooms(ctx context.Context, since string, selection roomSelection) (*mautrix.RespSync, error) {
 	filter := ""
 	if len(selection.Rooms) > 0 || len(selection.ExcludeRooms) > 0 {
@@ -404,11 +500,7 @@ func (imp *Importer) syncRooms(ctx context.Context, since string, selection room
 	return resp, nil
 }
 
-func (imp *Importer) reclassifyArchivedRooms(ctx context.Context, sourceID int64, directRooms map[id.RoomID]bool) error {
-	rooms, err := imp.store.ListMatrixRoomIDsContext(ctx, sourceID)
-	if err != nil {
-		return fmt.Errorf("list archived Matrix rooms: %w", err)
-	}
+func (imp *Importer) reclassifyArchivedRooms(ctx context.Context, sourceID int64, rooms []string, directRooms map[id.RoomID]bool) error {
 	for _, roomID := range rooms {
 		roomType := "group_chat"
 		if directRooms[id.RoomID(roomID)] {
@@ -419,6 +511,409 @@ func (imp *Importer) reclassifyArchivedRooms(ctx context.Context, sourceID int64
 		}
 	}
 	return nil
+}
+
+func combinedExcludeRooms(opts ImportOptions) []string {
+	if len(opts.SkipRooms) == 0 {
+		return opts.ExcludeRooms
+	}
+	out := make([]string, 0, len(opts.ExcludeRooms)+len(opts.SkipRooms))
+	out = append(out, opts.ExcludeRooms...)
+	out = append(out, opts.SkipRooms...)
+	return out
+}
+
+// recordUpgrade notes that newRoom replaced oldRoom. confirmed means that
+// newRoom says so itself.
+func (s *SyncState) recordUpgrade(oldRoom, newRoom string, confirmed bool) {
+	if oldRoom == "" || newRoom == "" || oldRoom == newRoom {
+		return
+	}
+	add := func(upgrades *map[string][]string) {
+		if *upgrades == nil {
+			*upgrades = map[string][]string{}
+		}
+		if !slices.Contains((*upgrades)[oldRoom], newRoom) {
+			(*upgrades)[oldRoom] = append((*upgrades)[oldRoom], newRoom)
+			slices.Sort((*upgrades)[oldRoom])
+		}
+	}
+	add(&s.RoomUpgrades)
+	if confirmed {
+		add(&s.ConfirmedUpgrades)
+	}
+}
+
+func expandRoomUpgrades(rooms []string, upgrades map[string][]string) []string {
+	if len(rooms) == 0 {
+		return nil
+	}
+	if len(upgrades) == 0 {
+		return slices.Clone(rooms)
+	}
+	seen := make(map[string]bool, len(rooms))
+	queue := make([]string, 0, len(rooms))
+	for _, room := range rooms {
+		// An empty entry stays: without it, the list could mean every room.
+		if seen[room] {
+			continue
+		}
+		seen[room] = true
+		queue = append(queue, room)
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, next := range upgrades[cur] {
+			if next != "" && !seen[next] {
+				seen[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	out := slices.Collect(maps.Keys(seen))
+	slices.Sort(out)
+	return out
+}
+
+func expandRoomSelection(sel roomSelection, state *SyncState) roomSelection {
+	return roomSelection{
+		Rooms:        expandRoomUpgrades(sel.Rooms, state.ConfirmedUpgrades),
+		ExcludeRooms: expandRoomUpgrades(sel.ExcludeRooms, state.RoomUpgrades),
+	}
+}
+
+func isEmptyStateKey(evt *event.Event) bool {
+	return evt.StateKey == nil || *evt.StateKey == ""
+}
+
+func collectRoomUpgrades(resp *mautrix.RespSync, upgrades *SyncState, knownRooms, checkedCreate map[string]bool) {
+	if resp == nil {
+		return
+	}
+	scanEvents := func(roomID id.RoomID, events []*event.Event) {
+		for _, evt := range events {
+			if evt == nil || !isEmptyStateKey(evt) {
+				continue
+			}
+			switch evt.Type {
+			case event.StateCreate:
+				checkedCreate[roomID.String()] = true
+				if parseContent(evt) {
+					if pred := evt.Content.AsCreate().Predecessor; pred != nil && pred.RoomID != "" {
+						upgrades.recordUpgrade(pred.RoomID.String(), roomID.String(), true)
+					}
+				}
+			case event.StateTombstone:
+				if parseContent(evt) {
+					if repl := evt.Content.AsTombstone().ReplacementRoom; repl != "" {
+						upgrades.recordUpgrade(roomID.String(), repl.String(), false)
+					}
+				}
+			}
+		}
+	}
+	for roomID, room := range resp.Rooms.Join {
+		knownRooms[roomID.String()] = true
+		if room == nil {
+			continue
+		}
+		scanEvents(roomID, room.State.Events)
+		scanEvents(roomID, room.Timeline.Events)
+	}
+	for roomID, room := range resp.Rooms.Leave {
+		knownRooms[roomID.String()] = true
+		if room == nil {
+			continue
+		}
+		scanEvents(roomID, room.State.Events)
+		scanEvents(roomID, room.Timeline.Events)
+	}
+}
+
+func (imp *Importer) readRoomCreatePredecessor(ctx context.Context, roomID id.RoomID) (predecessor string, checked bool, err error) {
+	var create event.CreateEventContent
+	err = imp.runtime.Client.StateEvent(ctx, roomID, event.StateCreate, "", &create)
+	var httpErr mautrix.HTTPError
+	if errors.Is(err, mautrix.MNotFound) || (errors.As(err, &httpErr) && httpErr.IsStatus(http.StatusNotFound)) || isRoomRefusal(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read Matrix room %s m.room.create: %w", roomID, err)
+	}
+	if create.Predecessor != nil {
+		return create.Predecessor.RoomID.String(), true, nil
+	}
+	return "", true, nil
+}
+
+func (imp *Importer) followPredecessors(ctx context.Context, state *SyncState, checkedCreate map[string]bool) error {
+	// A room can be replaced twice between two syncs, and the account may have
+	// left the rooms before the last one. Ask them for their own predecessors.
+	// A server can refuse that; such a room is not asked again.
+	older := slices.Sorted(maps.Keys(state.RoomUpgrades))
+	for i := 0; i < len(older); i++ {
+		room := older[i]
+		if checkedCreate[room] {
+			continue
+		}
+		checkedCreate[room] = true
+		pred, _, readErr := imp.readRoomCreatePredecessor(ctx, id.RoomID(room))
+		if readErr != nil {
+			return readErr
+		}
+		if pred != "" {
+			state.recordUpgrade(pred, room, true)
+			older = append(older, pred)
+		}
+	}
+	return nil
+}
+
+func roomMatchesKnown(room string, knownRooms map[string]bool, upgrades map[string][]string) bool {
+	if room == "" {
+		return false
+	}
+	for _, candidate := range expandRoomUpgrades([]string{room}, upgrades) {
+		if knownRooms[candidate] {
+			return true
+		}
+	}
+	return false
+}
+
+func (imp *Importer) resolveRoomSelection(
+	ctx context.Context,
+	snapshot, resp *mautrix.RespSync,
+	archivedRooms []string,
+	state *SyncState,
+	opts ImportOptions,
+) (effectiveRooms, effectiveExclude []string, err error) {
+	knownRooms := make(map[string]bool, len(state.KnownRooms)+len(state.Rooms)+len(archivedRooms))
+	for _, r := range state.KnownRooms {
+		if r != "" {
+			knownRooms[r] = true
+		}
+	}
+	for r := range state.Rooms {
+		if r != "" {
+			knownRooms[r] = true
+		}
+	}
+	for _, r := range archivedRooms {
+		if r != "" {
+			knownRooms[r] = true
+		}
+	}
+	for _, r := range opts.SkipRooms {
+		if r != "" {
+			knownRooms[r] = true
+		}
+	}
+	checkedCreate := make(map[string]bool, len(state.CheckedCreate))
+	for _, r := range state.CheckedCreate {
+		if r != "" {
+			checkedCreate[r] = true
+		}
+	}
+
+	collectRoomUpgrades(snapshot, state, knownRooms, checkedCreate)
+	collectRoomUpgrades(resp, state, knownRooms, checkedCreate)
+
+	hasFilters := len(opts.Rooms) > 0 || len(opts.ExcludeRooms) > 0 || len(opts.SkipRooms) > 0
+	if hasFilters {
+		var inspect []id.RoomID
+		for _, syncResp := range []*mautrix.RespSync{snapshot, resp} {
+			if syncResp == nil {
+				continue
+			}
+			for roomID := range syncResp.Rooms.Join {
+				if !checkedCreate[roomID.String()] {
+					inspect = append(inspect, roomID)
+				}
+			}
+		}
+		slices.Sort(inspect)
+		inspect = slices.Compact(inspect)
+		for _, roomID := range inspect {
+			pred, checked, readErr := imp.readRoomCreatePredecessor(ctx, roomID)
+			if readErr != nil {
+				return nil, nil, readErr
+			}
+			if checked {
+				checkedCreate[roomID.String()] = true
+			}
+			if pred != "" {
+				state.recordUpgrade(pred, roomID.String(), true)
+			}
+		}
+	}
+
+	if hasFilters {
+		if err := imp.followPredecessors(ctx, state, checkedCreate); err != nil {
+			return nil, nil, err
+		}
+		if state.NextBatch == "" {
+			state.RoomUpgradesInitialized = true
+		}
+	}
+
+	hasUnmatchedConfigured := func() bool {
+		for _, r := range opts.ExcludeRooms {
+			if !roomMatchesKnown(r, knownRooms, state.RoomUpgrades) && !slices.Contains(state.KnownExcluded, r) {
+				return true
+			}
+		}
+		for _, r := range opts.Rooms {
+			if !roomMatchesKnown(r, knownRooms, state.RoomUpgrades) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Incremental /sync omits quiet joined rooms. If a configured filter entry
+	// is not in knownRooms yet, or saved sync progress predates upgrade
+	// discovery, ask /joined_rooms before validating filters.
+	if hasFilters && state.NextBatch != "" && (!state.RoomUpgradesInitialized || hasUnmatchedConfigured()) {
+		joined, joinedErr := imp.runtime.Client.JoinedRooms(ctx)
+		var httpErr mautrix.HTTPError
+		switch {
+		case joinedErr == nil:
+			var unchecked []id.RoomID
+			for _, roomID := range joined.JoinedRooms {
+				knownRooms[roomID.String()] = true
+				if !checkedCreate[roomID.String()] {
+					unchecked = append(unchecked, roomID)
+				}
+			}
+			if !state.RoomUpgradesInitialized || hasUnmatchedConfigured() {
+				slices.Sort(unchecked)
+				checkedAll := true
+				for _, roomID := range unchecked {
+					pred, checked, readErr := imp.readRoomCreatePredecessor(ctx, roomID)
+					if readErr != nil {
+						return nil, nil, readErr
+					}
+					if checked {
+						checkedCreate[roomID.String()] = true
+					}
+					if pred != "" {
+						state.recordUpgrade(pred, roomID.String(), true)
+						if err := imp.followPredecessors(ctx, state, checkedCreate); err != nil {
+							return nil, nil, err
+						}
+					}
+					if state.RoomUpgradesInitialized && !hasUnmatchedConfigured() {
+						checkedAll = false
+						break
+					}
+				}
+				if checkedAll {
+					state.RoomUpgradesInitialized = true
+				}
+			} else {
+				state.RoomUpgradesInitialized = true
+			}
+		case errors.Is(joinedErr, mautrix.MNotFound) || (errors.As(joinedErr, &httpErr) && httpErr.IsStatus(http.StatusNotFound)):
+			// Minimal mock servers may not serve /joined_rooms.
+		default:
+			return nil, nil, fmt.Errorf("list Matrix joined rooms: %w", joinedErr)
+		}
+	}
+
+	var unknownExclude, unknownInclude []string
+	var nextKnownExcluded []string
+	seenExclude := make(map[string]bool, len(opts.ExcludeRooms))
+	for _, r := range opts.ExcludeRooms {
+		if seenExclude[r] {
+			continue
+		}
+		seenExclude[r] = true
+		if roomMatchesKnown(r, knownRooms, state.RoomUpgrades) || slices.Contains(state.KnownExcluded, r) {
+			nextKnownExcluded = append(nextKnownExcluded, r)
+		} else {
+			unknownExclude = append(unknownExclude, r)
+		}
+	}
+	seenInclude := make(map[string]bool, len(opts.Rooms))
+	for _, r := range opts.Rooms {
+		if seenInclude[r] {
+			continue
+		}
+		seenInclude[r] = true
+		if !roomMatchesKnown(r, knownRooms, state.RoomUpgrades) {
+			unknownInclude = append(unknownInclude, r)
+		}
+	}
+
+	if len(unknownExclude) > 0 || len(unknownInclude) > 0 {
+		available := slices.Collect(maps.Keys(knownRooms))
+		slices.Sort(available)
+		unknown := unknownMatrixRoomsError(unknownExclude, unknownInclude, available)
+		// Accounts share the filters, so the room may belong to another one.
+		severalAccounts, listErr := imp.store.HasSeveralAccounts(ctx, SourceType)
+		if listErr != nil {
+			return nil, nil, fmt.Errorf("list Matrix accounts: %w", listErr)
+		}
+		if !severalAccounts {
+			return nil, nil, unknown
+		}
+		slog.Warn("Matrix room filter matches nothing in this account", "account", opts.UserID, "error", unknown)
+	}
+
+	knownList := slices.Collect(maps.Keys(knownRooms))
+	slices.Sort(knownList)
+	state.KnownRooms = knownList
+	slices.Sort(nextKnownExcluded)
+	state.KnownExcluded = nextKnownExcluded
+	checkedList := slices.Collect(maps.Keys(checkedCreate))
+	slices.Sort(checkedList)
+	state.CheckedCreate = checkedList
+
+	effectiveRooms = expandRoomUpgrades(opts.Rooms, state.ConfirmedUpgrades)
+	effectiveExclude = expandRoomUpgrades(combinedExcludeRooms(opts), state.RoomUpgrades)
+	return effectiveRooms, effectiveExclude, nil
+}
+
+func unknownMatrixRoomsError(unknownExclude, unknownInclude, available []string) error {
+	var parts []string
+	if len(unknownExclude) > 0 {
+		parts = append(parts, formatUnknownMatrixRooms("exclude_rooms", unknownExclude, available))
+	}
+	if len(unknownInclude) > 0 {
+		parts = append(parts, formatUnknownMatrixRooms("rooms", unknownInclude, available))
+	}
+	return fmt.Errorf("%w: %s", ErrUnknownRoom, strings.Join(parts, "; "))
+}
+
+func formatUnknownMatrixRooms(setting string, missing, available []string) string {
+	entries := make([]string, 0, len(missing))
+	for _, roomID := range missing {
+		suggestions := suggestMatrixRoomIDs(roomID, available)
+		if len(suggestions) > 0 {
+			entries = append(entries, fmt.Sprintf("%q (did you mean %s?)", roomID, strings.Join(suggestions, ", ")))
+		} else {
+			entries = append(entries, strconv.Quote(roomID))
+		}
+	}
+	return fmt.Sprintf("in %s: %s", setting, strings.Join(entries, ", "))
+}
+
+func suggestMatrixRoomIDs(want string, available []string) []string {
+	norm := strings.ToLower(strings.TrimSpace(want))
+	if norm == "" {
+		return nil
+	}
+	allowTypo := utf8.RuneCountInString(norm) > 1
+	var suggestions []string
+	for _, candidate := range available {
+		lc := strings.ToLower(candidate)
+		if lc == norm || (allowTypo && namematch.AtMostOne(lc, norm)) {
+			suggestions = append(suggestions, strconv.Quote(candidate))
+		}
+	}
+	return suggestions
 }
 
 func roomIncluded(roomID string, include, exclude []string) bool {
@@ -500,7 +995,7 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	// archived room name with the member list on every incremental run.
 	if title == "" && (rs.PendingTitle != nil || !hadRoomState || opts.Full) {
 		const maxNames = 5
-		title = textutil.SanitizeTerminal(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
+		title = textutil.StripImportControlsLine(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
 		if remaining := len(memberNames) - maxNames; remaining > 0 {
 			title += fmt.Sprintf(" and %d other", remaining)
 			if remaining > 1 {
@@ -884,7 +1379,7 @@ func syncedRoomTitle(room *mautrix.SyncJoinedRoom) (string, bool) {
 			switch evt.Type {
 			case event.StateRoomName:
 				if parseContent(evt) {
-					return strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsRoomName().Name)), true
+					return strings.TrimSpace(textutil.StripImportControlsLine(evt.Content.AsRoomName().Name)), true
 				}
 			case event.StateCanonicalAlias:
 				aliasChanged = true
@@ -909,12 +1404,12 @@ func (imp *Importer) roomTitle(ctx context.Context, roomID id.RoomID) (string, e
 		return "", err
 	}
 	name, _ := content["name"].(string)
-	if title := strings.TrimSpace(textutil.SanitizeTerminal(name)); title != "" {
+	if title := strings.TrimSpace(textutil.StripImportControlsLine(name)); title != "" {
 		return title, nil
 	}
 	content, err = imp.readRoomState(ctx, roomID, event.StateCanonicalAlias)
 	alias, _ := content["alias"].(string)
-	return strings.TrimSpace(textutil.SanitizeTerminal(alias)), err
+	return strings.TrimSpace(textutil.StripImportControlsLine(alias)), err
 }
 
 func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.ConversationParticipantRef, []string, error) {
@@ -948,7 +1443,7 @@ func joinedName(member *event.MemberEventContent) string {
 	if member.Membership != event.MembershipJoin {
 		return ""
 	}
-	return strings.TrimSpace(textutil.SanitizeTerminal(member.Displayname))
+	return strings.TrimSpace(textutil.StripImportControlsLine(member.Displayname))
 }
 
 func (imp *Importer) rememberMember(ctx context.Context, evt *event.Event) error {
@@ -1099,9 +1594,9 @@ func messageBody(content *event.MessageEventContent) string {
 	}
 	if content.MsgType.IsText() {
 		if content.Format == event.FormatHTML && content.FormattedBody != "" {
-			return textutil.SanitizeTerminalMultiline(formattedText(content.FormattedBody))
+			return textutil.StripImportControls(formattedText(content.FormattedBody))
 		}
-		return textutil.SanitizeTerminalMultiline(content.Body)
+		return textutil.StripImportControls(content.Body)
 	}
 	var label string
 	switch content.MsgType {
@@ -1110,7 +1605,7 @@ func messageBody(content *event.MessageEventContent) string {
 		if uri := strings.TrimSpace(content.GeoURI); uri != "" && !slices.Contains(strings.Fields(label), uri) {
 			label = strings.TrimSpace(label + " " + uri)
 		}
-		return textutil.SanitizeTerminalMultiline(label)
+		return textutil.StripImportControls(label)
 	case event.MsgImage:
 		label = "[image]"
 	case event.MsgVideo:
@@ -1120,12 +1615,12 @@ func messageBody(content *event.MessageEventContent) string {
 	case event.MsgFile:
 		label = "[file: " + content.GetFileName() + "]"
 	default:
-		return textutil.SanitizeTerminalMultiline(content.Body)
+		return textutil.StripImportControls(content.Body)
 	}
 	if caption := content.GetCaption(); caption != "" {
 		label += " " + caption
 	}
-	return textutil.SanitizeTerminalMultiline(label)
+	return textutil.StripImportControls(label)
 }
 
 func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64, evt *event.Event, raw []byte, body string, content *event.MessageEventContent, conversation attachmentpolicy.Conversation, opts ImportOptions, sum *ImportSummary) error {
@@ -1175,10 +1670,10 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 	if err != nil {
 		return err
 	}
-	when := time.UnixMilli(evt.Timestamp).UTC()
+	when, dated := eventTime(evt)
 	msg := &store.Message{
 		ConversationID: convID, SourceID: sourceID, SourceMessageID: evt.ID.String(), MessageType: SourceType,
-		SentAt: sql.NullTime{Time: when, Valid: evt.Timestamp > 0}, ReceivedAt: sql.NullTime{Time: when, Valid: evt.Timestamp > 0},
+		SentAt: sql.NullTime{Time: when, Valid: dated}, ReceivedAt: sql.NullTime{Time: when, Valid: dated},
 		SenderID: sql.NullInt64{Int64: senderID, Valid: senderID != 0}, IsFromMe: evt.Sender == imp.runtime.Client.UserID,
 		Snippet: sql.NullString{String: snippet(body), Valid: body != ""}, SizeEstimate: int64(len(body)),
 	}
@@ -1195,7 +1690,7 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 	}
 	messageID, err := imp.store.PersistMatrixMessageContext(ctx, &store.MessagePersistData{
 		Message: msg, BodyText: sql.NullString{String: body, Valid: body != ""}, RawMIME: raw, RawFormat: rawFormat,
-		FTS: &store.FTSDoc{Body: body}, PreserveLabels: true,
+		IndexStoredFTS: true, PreserveLabels: true,
 	}, matrix)
 	if err != nil {
 		return fmt.Errorf("persist Matrix event %s: %w", evt.ID, err)
@@ -1528,18 +2023,35 @@ func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64
 	if err != nil {
 		return err
 	}
+	when, dated := eventTime(evt)
+	if !dated {
+		when = time.Now().UTC()
+	}
 	return imp.store.UpsertReactionWithSourceID(
 		ctx,
-		messageID, participantID, "emoji", relation.Key, evt.ID.String(), time.UnixMilli(evt.Timestamp).UTC(),
+		messageID, participantID, "emoji", reactionValue(relation.Key), evt.ID.String(), when,
 	)
 }
 
+// maxReactionRunes is far above any emoji or bridge shortcode. Reactions are
+// indexed by value, and PostgreSQL refuses an index entry of several kilobytes.
+const maxReactionRunes = 256
+
+func reactionValue(key string) string {
+	return textcut.PrefixRunes(key, maxReactionRunes)
+}
+
+// eventTime returns the time an event claims, and whether to believe it. The
+// sender's server sets it, and a year no calendar can hold would fail every
+// later cache build.
+func eventTime(evt *event.Event) (time.Time, bool) {
+	when := time.UnixMilli(evt.Timestamp).UTC()
+	_, latest := mime.PlausibleDateBounds(time.Now())
+	return when, evt.Timestamp > 0 && !when.After(latest)
+}
+
 func snippet(body string) string {
-	runes := []rune(body)
-	if len(runes) > 100 {
-		return string(runes[:100])
-	}
-	return body
+	return textcut.PrefixRunes(body, 100)
 }
 
 func (imp *Importer) mergedMetadata(ctx context.Context, messageID int64, values map[string]any) ([]byte, error) {

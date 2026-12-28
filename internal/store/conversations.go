@@ -60,6 +60,23 @@ func (s *Store) ConversationExistsContext(ctx context.Context, conversationID in
 	return exists, nil
 }
 
+// SetConversationGroupChat marks an archived conversation as a group.
+func (s *Store) SetConversationGroupChat(ctx context.Context, sourceID, conversationID int64) error {
+	if err := s.requireSyncSource(sourceID); err != nil {
+		return err
+	}
+	write := func(q querier) error {
+		_, err := q.Exec(fmt.Sprintf(`UPDATE conversations SET conversation_type = 'group_chat', updated_at = %s
+			WHERE id = ? AND source_id = ? AND conversation_type <> 'group_chat'`, s.dialect.Now()),
+			conversationID, sourceID)
+		return err
+	}
+	if s.syncGeneration != nil {
+		return s.withTxContext(ctx, func(tx *loggedTx) error { return write(boundQuerier{ctx: ctx, q: tx}) })
+	}
+	return write(boundQuerier{ctx: ctx, q: s.db})
+}
+
 // conversationRangeClause builds the optional time-bound SQL fragment for the
 // conversation window, plus the matching bind args in the order
 // they must appear (start before end). Either bound may be nil to leave that
@@ -267,7 +284,7 @@ func (s *Store) GetConversationWindowContext(
 			m.is_from_me,
 			m.deleted_from_source_at,
 			COALESCE(LENGTH(mb.body_text), 0) + COALESCE(LENGTH(mb.body_html), 0),
-			CASE WHEN m.message_type IN ('chatwoot', 'meeting_transcript') THEN m.metadata ELSE NULL END
+			CASE WHEN m.message_type IN ('chatwoot', 'meeting_transcript', 'calendar_event') THEN m.metadata ELSE NULL END, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id)
 		FROM selected
 		JOIN messages m ON m.id = selected.id
 		LEFT JOIN message_recipients mr ON mr.id = (
@@ -295,9 +312,10 @@ func (s *Store) GetConversationWindowContext(
 	bodySizes := make([]int64, 0, before+after+1)
 	for rows.Next() {
 		var message APIMessage
+		var sender messageSender
 		var sentAt, deletedAt nullableTimestamp
 		var isFromMe sql.NullBool
-		var metadata sql.NullString
+		var metadata, originalDate sql.NullString
 		var bodySize int64
 		var hasIdentityLink bool
 		if err := rows.Scan(
@@ -308,10 +326,10 @@ func (s *Store) GetConversationWindowContext(
 			&message.SourceConversationID, &message.ConversationTitle, &message.ConversationType,
 			&message.Subject,
 			&message.MessageType,
-			&message.From,
-			&message.FromEmail,
-			&message.FromName,
-			&message.FromPhone,
+			&sender.email,
+			&sender.name,
+			&sender.identifier,
+			&sender.phone,
 			&message.FromParticipantID,
 			&hasIdentityLink,
 			&sentAt,
@@ -322,14 +340,18 @@ func (s *Store) GetConversationWindowContext(
 			&isFromMe,
 			&deletedAt,
 			&bodySize,
-			&metadata,
+			&metadata, &originalDate,
 		); err != nil {
 			return nil, fmt.Errorf("scan conversation message: %w", err)
 		}
+		sender.setOn(&message)
 		if !hasIdentityLink && calevent.IsRoomAttendee(message.FromEmail, false) {
 			message.FromParticipantID = 0
 		}
 		message.RelatedMessageID = RelatedMessageCandidate(message.ID, message.MessageType, metadata.String)
+		if message.MessageType == messageTypeCalendarEvent {
+			message.Calendar = ParseCalendarProjection(metadata.String, originalDate.String)
+		}
 		message.IsFromMe = isFromMe.Bool
 		if sentAt.Valid {
 			message.SentAt = sentAt.Time
@@ -957,6 +979,7 @@ func (s *Store) ConversationMetadataBatchContext(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("load conversation metadata batch: %w", err)
 	}
+	keyByRequestedID(s, metadata, sourceConversationIDs)
 	return metadata, nil
 }
 
@@ -977,6 +1000,7 @@ func (s *Store) ConversationTitlesBatchContext(ctx context.Context, sourceID int
 	if err != nil {
 		return nil, fmt.Errorf("load conversation titles batch: %w", err)
 	}
+	keyByRequestedID(s, titles, ids)
 	return titles, nil
 }
 

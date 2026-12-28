@@ -381,8 +381,9 @@ func sourceHasSentFolderSQL(src string) string {
 // outboundEvidenceExistsSQL is true when message m is mail the account wrote:
 // it carries a Sent or Drafts label of its own source, the IMAP \Draft flag,
 // or messages.draft_authored, which keeps a draft snapshot written after its
-// draft evidence is gone. src must be m's source row.
-func outboundEvidenceExistsSQL(m, src string) string {
+// draft evidence is gone. The query must name the source row of m "src".
+func outboundEvidenceExistsSQL(m string) string {
+	const src = "src"
 	return `(` + m + `.draft_authored
 		OR EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 		WHERE ml.message_id = ` + m + `.id AND l.source_id = ` + m + `.source_id
@@ -518,7 +519,7 @@ func (s *Store) refreshAccountAttributionTx(
 		SELECT m.source_id, COALESCE(m.message_type, ''), m.account_address, m.account_path,
 		       src.source_type, COALESCE(src.identifier, ''), src.sync_config
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, id,
+		WHERE m.id = `+bigintParam, id,
 	).Scan(&sourceID, &messageType, &oldAddress, &oldPath, &sourceType, &identifier, &syncConfig)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -587,10 +588,10 @@ func (s *Store) refreshAccountAttributionTx(
 	// written after an edit or delete retires the draft and its evidence.
 	var sent, draft, authored, hasSentFolder bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT `+outboundEvidenceExistsSQL("m", "src")+`, `+draftEvidenceSQL("m", "src")+`, m.draft_authored,
+		SELECT `+outboundEvidenceExistsSQL("m")+`, `+draftEvidenceSQL("m", "src")+`, m.draft_authored,
 		       `+sourceHasSentFolderSQL("src")+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, id,
+		WHERE m.id = `+bigintParam, id,
 	).Scan(&sent, &draft, &authored, &hasSentFolder); err != nil {
 		return malformed, fmt.Errorf("read outbound evidence for message %d: %w", id, err)
 	}
@@ -725,6 +726,10 @@ func (s *Store) calendarAccountAddressTx(
 	return address, nil
 }
 
+type messageHeaderDecodeError struct{ error }
+
+func (e messageHeaderDecodeError) Unwrap() error { return e.error }
+
 // MessageHeaderBlockContext returns a bounded outer MIME header block.
 func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte, error) {
 	prefix, compression, err := s.messageRawHeaderPrefix(ctx, ReadDBContext(ctx, s.db.DB), id)
@@ -736,7 +741,7 @@ func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte
 	}
 	block, err := decodeMessageRawHeaderBounded(prefix, compression, emailattribution.MaxHeaderBytes)
 	if err != nil {
-		return nil, err
+		return nil, messageHeaderDecodeError{err}
 	}
 	return terminateHeaderBlock(block), nil
 }
@@ -802,7 +807,7 @@ func deliveryAddressSet(headers emailattribution.Headers) []deliveryAddress {
 
 func loadDeliveryAddressRowsTx(ctx context.Context, tx *loggedTx, id int64) ([]deliveryAddress, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT kind, address FROM message_delivery_addresses WHERE message_id = ? ORDER BY kind, address`, id)
+		`SELECT kind, address FROM message_delivery_addresses WHERE message_id = `+bigintParam+` ORDER BY kind, address`, id)
 	if err != nil {
 		return nil, fmt.Errorf("read delivery addresses for message %d: %w", id, err)
 	}
@@ -920,9 +925,9 @@ func (s *Store) refreshAccountAttributionIfOutboundChangedTx(
 	var path sql.NullString
 	var outbound, authored bool
 	err := tx.QueryRowContext(ctx, `
-		SELECT m.account_path, `+outboundEvidenceExistsSQL("m", "src")+`, m.draft_authored
+		SELECT m.account_path, `+outboundEvidenceExistsSQL("m")+`, m.draft_authored
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, messageID).Scan(&path, &outbound, &authored)
+		WHERE m.id = `+bigintParam, messageID).Scan(&path, &outbound, &authored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

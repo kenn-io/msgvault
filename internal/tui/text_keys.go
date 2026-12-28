@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"reflect"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -50,7 +51,8 @@ func (m Model) handleTextListKeys(
 ) (tea.Model, tea.Cmd) {
 	// Handle list navigation (text-specific: operates on textState)
 	if m.navigateTextList(msg.String(), m.textRowCount()) {
-		return m, nil
+		cmd := m.maybeLoadMoreTextConversations()
+		return m, cmd
 	}
 
 	switch msg.String() {
@@ -91,6 +93,7 @@ func (m Model) handleTextListKeys(
 	case "t":
 		m.textState.viewType = query.TextViewTime
 		m.textState.level = textLevelAggregate
+		m.textState.aggregateRows = nil
 		m.textState.cursor = 0
 		m.textState.scrollOffset = 0
 		m.loading = true
@@ -258,19 +261,7 @@ func (m Model) handleTextInlineSearchKeys(
 			m.loading = true
 			return m, m.loadTextSearch(queryStr)
 		}
-		// Save current state so Esc can return from search results
-		m.textState.breadcrumbs = append(
-			m.textState.breadcrumbs,
-			textNavSnapshot{
-				level:                m.textState.level,
-				viewType:             m.textState.viewType,
-				cursor:               m.textState.cursor,
-				scrollOffset:         m.textState.scrollOffset,
-				filter:               m.textState.filter,
-				selectedConvID:       m.textState.selectedConvID,
-				globalSearchTimeline: m.textState.globalSearchTimeline,
-			},
-		)
+		m.pushTextSearchStep()
 		m.loading = true
 		cmd := m.loadTextSearch(queryStr)
 		return m, cmd
@@ -291,18 +282,49 @@ func (m Model) handleTextInlineSearchKeys(
 	}
 }
 
+// pushTextSearchStep saves the list a global search leaves, so Esc can return
+// from the results. A search still loading already saved a step for this list,
+// which the new one replaces, even if the cursor has moved since.
+func (m *Model) pushTextSearchStep() {
+	step := textNavSnapshot{
+		level:                m.textState.level,
+		viewType:             m.textState.viewType,
+		cursor:               m.textState.cursor,
+		scrollOffset:         m.textState.scrollOffset,
+		filter:               m.textState.filter,
+		selectedConvID:       m.textState.selectedConvID,
+		globalSearchTimeline: m.textState.globalSearchTimeline,
+	}
+	steps := m.textState.breadcrumbs
+	if last := len(steps) - 1; last >= 0 {
+		top := steps[last]
+		top.cursor, top.scrollOffset = step.cursor, step.scrollOffset
+		if reflect.DeepEqual(top, step) {
+			steps[last] = step
+			return
+		}
+	}
+	m.textState.breadcrumbs = append(m.textState.breadcrumbs, step)
+}
+
 // cycleTextViewType cycles through text view types.
 func (m *Model) cycleTextViewType(forward bool) {
-	if forward {
-		m.textState.viewType++
-		if m.textState.viewType >= query.TextViewTypeCount {
-			m.textState.viewType = 0
-		}
-	} else {
-		if m.textState.viewType == 0 {
-			m.textState.viewType = query.TextViewTypeCount - 1
+	for {
+		if forward {
+			m.textState.viewType++
+			if m.textState.viewType >= query.TextViewTypeCount {
+				m.textState.viewType = 0
+			}
 		} else {
-			m.textState.viewType--
+			if m.textState.viewType == 0 {
+				m.textState.viewType = query.TextViewTypeCount - 1
+			} else {
+				m.textState.viewType--
+			}
+		}
+		// A second label would replace the open one, so skip Labels.
+		if m.textState.viewType != query.TextViewLabels || m.textState.filter.Label == "" {
+			break
 		}
 	}
 	if m.textState.viewType == query.TextViewConversations {
@@ -312,6 +334,7 @@ func (m *Model) cycleTextViewType(forward bool) {
 		m.textState.level = textLevelAggregate
 		m.textState.filter.SortField = query.TextSortByCount
 	}
+	m.textState.aggregateRows = nil
 	m.textState.cursor = 0
 	m.textState.scrollOffset = 0
 }
@@ -460,6 +483,8 @@ func (m Model) textDrillDown() (tea.Model, tea.Cmd) {
 			},
 		)
 		m.textState.selectedConvID = conv.ConversationID
+		// The month narrows the list, not the conversation.
+		m.textState.filter.TimeRange = query.TimeRange{}
 		m.textState.level = textLevelTimeline
 		m.textState.globalSearchTimeline = false
 		m.textState.cursor = 0
@@ -495,7 +520,9 @@ func (m Model) textDrillDown() (tea.Model, tea.Cmd) {
 			m.textState.filter.SourceType = row.Key
 		case query.TextViewLabels:
 			m.textState.filter.Label = row.Key
-		case query.TextViewConversations, query.TextViewTime, query.TextViewTypeCount:
+		case query.TextViewTime:
+			m.textState.filter.TimeRange = query.TimeRange{Period: row.Key}
+		case query.TextViewConversations, query.TextViewTypeCount:
 			// Not an aggregate drill source.
 		}
 		m.textState.level = textLevelDrillConversations
@@ -593,6 +620,13 @@ func (m Model) textGoBack() (tea.Model, tea.Cmd) {
 	m.textState.selectedConvID = snap.selectedConvID
 	m.textState.globalSearchTimeline = snap.globalSearchTimeline
 	m.loading = true
-	cmd := m.loadTextData()
+	var cmd tea.Cmd
+	switch snap.level {
+	case textLevelConversations, textLevelDrillConversations:
+		// Read far enough to fill the screen from the row being returned to.
+		cmd = m.loadTextConversationPages(snap.cursor + m.visibleRows())
+	case textLevelAggregate, textLevelTimeline, textLevelDetail:
+		cmd = m.loadTextData()
+	}
 	return m, cmd
 }

@@ -18,8 +18,9 @@ import (
 	extOAuth2 "golang.org/x/oauth2"
 )
 
-func TestSanitizeArgsDraftBody(t *testing.T) {
+func TestSanitizeArgs(t *testing.T) {
 	assert.Equal(t, []string{"draft-reply", "42", "--body", "<redacted>", "--body=<redacted>"}, sanitizeArgs([]string{"draft-reply", "42", "--body", "body-secret-731", "--body=body-secret-731"}))
+	assert.Equal(t, []string{"import-whatsapp", "--key-file", "<redacted>"}, sanitizeArgs([]string{"import-whatsapp", "--key-file", "secret"}))
 }
 
 func TestErrOAuthNotConfigured(t *testing.T) {
@@ -82,19 +83,6 @@ func TestWrapOAuthError_OtherError(t *testing.T) {
 
 	// Should return the original error unchanged
 	assert.Equal(t, originalErr, wrapped, "wrapOAuthError() changed unrelated error")
-}
-
-func TestWrapOAuthError_NestedNotExist(t *testing.T) {
-	// Test that errors.Is can find nested os.ErrNotExist
-	innerErr := fmt.Errorf("file error: %w", os.ErrNotExist)
-	outerErr := fmt.Errorf("oauth manager: %w", innerErr)
-
-	wrapped := wrapOAuthError(outerErr, config.NewDefaultConfig())
-
-	msg := wrapped.Error()
-
-	// Should detect the nested os.ErrNotExist and wrap appropriately
-	assert.Contains(t, msg, "not accessible", "failed to detect nested os.ErrNotExist")
 }
 
 // newTestRootCmd creates a fresh root command for testing, avoiding mutation

@@ -5,7 +5,9 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 const exploreFilesMaxLimit = 100
@@ -49,7 +51,7 @@ func (s *Server) handleExploreFiles(w http.ResponseWriter, r *http.Request) {
 		request.Limit = exploreFilesMaxLimit
 	}
 	if request.Limit < 1 || request.Limit > exploreFilesMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreFilesMaxLimit))
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreFilesMaxLimit))
 		return
 	}
 	canonical := request
@@ -65,9 +67,10 @@ func (s *Server) handleExploreFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	predicate.query.Search = searchSpec
+	predicate.query.CollectScopeCounts = savedViewScopeCollector(w, request.Cursor, searchSpec)
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	result, err := analyzer.ExploreFiles(r.Context(), query.ExploreFilesRequest{
@@ -80,7 +83,7 @@ func (s *Server) handleExploreFiles(w http.ResponseWriter, r *http.Request) {
 	if request.Cursor != "" {
 		cursor, _ := s.decodeExploreCursor(request.Cursor)
 		if cursor.Revision != result.CacheRevision {
-			writeError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
+			apiwire.WriteError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
 			return
 		}
 	}
@@ -95,5 +98,5 @@ func (s *Server) handleExploreFiles(w http.ResponseWriter, r *http.Request) {
 			SearchRevision: exploreResolvedSearchRevision(searchSpec), Snapshot: snapshotID,
 		})
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }

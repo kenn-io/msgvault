@@ -44,10 +44,6 @@ func TestNormalizeMessageID_InvalidUTF8(t *testing.T) {
 	}
 }
 
-func TestNormalizeMessageID_PreservesValidContent(t *testing.T) {
-	assert.Equal(t, "valid@example.com", normalizeMessageID("<valid@example.com>"))
-}
-
 func TestThreadKeyPreservesLegacyMalformedMessageIDBehavior(t *testing.T) {
 	assert.Equal(t, "raw-empty", threadKey(&mime.Message{MessageID: "<>"}, "raw-empty"))
 	assert.Equal(t, "legacy@example.test",

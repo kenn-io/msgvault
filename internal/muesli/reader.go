@@ -64,7 +64,7 @@ func openQueryOnly(abs string) (*sql.DB, error) {
 		Path:     sqliteURIPath(abs),
 		RawQuery: "mode=ro&_busy_timeout=5000&_query_only=1",
 	}).String()
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sql.Open(sqliteutil.ImportDriverName(), dsn)
 	if err != nil {
 		return nil, err
 	}

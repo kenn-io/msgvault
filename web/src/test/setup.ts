@@ -121,6 +121,13 @@ Object.defineProperty(Element.prototype, 'scrollIntoView', {
   value() {}
 });
 
+// jsdom has no FontFaceSet. kit-ui listens for font-loading events to resize
+// tables and action grids; use a real event target so cleanup works too.
+Object.defineProperty(document, 'fonts', {
+  configurable: true,
+  value: new EventTarget()
+});
+
 // kit-ui's AppSidebar imports Svelte's window.devicePixelRatio binding, which
 // calls matchMedia while the module loads. jsdom does not provide it.
 if (typeof window.matchMedia !== 'function') {

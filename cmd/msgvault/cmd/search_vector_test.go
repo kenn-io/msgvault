@@ -92,7 +92,7 @@ func TestOutputHybridResultsJSONHiddenTextPresent(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	done := captureStdout(t)
 	err := outputHybridResultsJSON(&daemonclient.CLIHybridSearch{Results: []daemonclient.CLIHybridSearchResult{
-		{ID: 1, Message: query.MessageSummary{HiddenTextPresent: true}},
+		{ID: 1, Message: query.MessageSummary{HiddenTextPresent: true, IsDraft: true}},
 		{ID: 2, Message: query.MessageSummary{HiddenTextPresent: false}},
 	}}, false)
 	out := done()
@@ -103,6 +103,8 @@ func TestOutputHybridResultsJSONHiddenTextPresent(t *testing.T) {
 	require.NoError(json.Unmarshal([]byte(out), &result))
 	require.Len(result.Results, 2)
 	assert.Equal(true, result.Results[0]["hidden_text_present"])
+	assert.Equal(true, result.Results[0]["is_draft"])
+	assert.Equal(false, result.Results[1]["is_draft"])
 	assert.Equal(false, result.Results[1]["hidden_text_present"])
 }
 
@@ -253,6 +255,7 @@ func TestSearchCmd_HybridModeUsesConfiguredRemoteHTTP(t *testing.T) {
 	requests := &atomic.Int32{}
 	srv := vectorSearchHTTPDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		assert.Equal("42", r.URL.Query().Get("source_id"))
 		assert.Equal("hybrid", r.URL.Query().Get("mode"), "mode")
 		writeVectorSearchResponse(t, w, "alice@example.com", "", 0)
 	})
@@ -264,7 +267,7 @@ func TestSearchCmd_HybridModeUsesConfiguredRemoteHTTP(t *testing.T) {
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
 	root.AddCommand(searchCmd)
-	root.SetArgs([]string{"search", "--mode", "hybrid", "--explain", "--json", "lunch"})
+	root.SetArgs([]string{"search", "--mode", "hybrid", "--source-id", "42", "--explain", "--json", "lunch"})
 
 	err := root.Execute()
 	out := done()

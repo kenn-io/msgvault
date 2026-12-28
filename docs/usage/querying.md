@@ -49,6 +49,9 @@ msgvault query --format table "SELECT from_email, message_count FROM v_senders L
 | `csv` | Standard CSV with a header row |
 | `table` | Aligned text table with separator line and `(N rows)` footer |
 
+A result can use up to 256 MiB of memory. A larger one ends with an error. Add a
+`LIMIT`, select fewer columns, or split the query, for example by year.
+
 ## Available views
 
 ### Base views

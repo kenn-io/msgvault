@@ -10,8 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/store"
@@ -36,14 +37,14 @@ type MediaSearchStatusResponse struct {
 
 func (s *Server) handleMediaSearchStatus(w http.ResponseWriter, r *http.Request) {
 	reader := s.messageRecordings
-	writeJSON(w, http.StatusOK, MediaSearchStatusResponse{Configured: reader != nil && reader.Client != nil})
+	apiwire.WriteJSON(w, http.StatusOK, MediaSearchStatusResponse{Configured: reader != nil && reader.Client != nil})
 }
 
 type MediaSearchResponse struct {
 	ActualMode             string                      `json:"actual_mode" doc:"Recording mode Docbank ran: lexical, semantic, hybrid, or unavailable when no recording search ran"`
 	Degradations           []string                    `json:"degradations" doc:"Why recording search ran below the requested mode, such as semantic_unconfigured or semantic_unavailable"`
 	Attachments            *MediaAttachmentSearch      `json:"attachments,omitempty"`
-	RecordingsError        *ErrorResponse              `json:"recordings_error,omitempty"`
+	RecordingsError        *apiwire.ErrorResponse      `json:"recordings_error,omitempty"`
 	Coverage               docbankmedia.SearchCoverage `json:"coverage"`
 	PendingOccurrences     int                         `json:"pending_occurrences"`
 	UnavailableOccurrences int                         `json:"unavailable_occurrences"`
@@ -53,25 +54,13 @@ type MediaSearchResponse struct {
 	Results                []MediaSearchResult         `json:"results"`
 }
 
-// participantClusterExpander is implemented by analytics engines that expand
-// Explore participant filters through committed identity clusters.
-type participantClusterExpander interface {
-	ExpandParticipantClusterMembers(ctx context.Context, ids []int64) ([]int64, error)
-}
-
 // participantScope selects participantID's identity cluster with the
 // membership Explore's Person filter matches unless directions narrow it.
 // Engines without committed clusters fall back to the archive's current links.
 func (s *Server) participantScope(
 	ctx context.Context, st *store.Store, participantID int64, directions []personscope.Direction,
 ) (*personscope.Scope, error) {
-	var members []int64
-	var err error
-	if clusters, ok := s.queryEngineForContext(ctx).(participantClusterExpander); ok {
-		members, err = clusters.ExpandParticipantClusterMembers(ctx, []int64{participantID})
-	} else {
-		members, err = st.ClusterMembers(participantID)
-	}
+	members, err := personscope.ExpandMembers(ctx, s.queryEngineForContext(ctx), st, []int64{participantID})
 	if err != nil {
 		return nil, fmt.Errorf("expand participant %d identity cluster: %w", participantID, err)
 	}
@@ -85,12 +74,12 @@ func (s *Server) participantScope(
 func (s *Server) handleMediaSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	mode := r.URL.Query().Get("mode")
-	limit, found, err := queryInt(r, "limit")
+	limit, found, err := apiwire.QueryInt(r, "limit")
 	if !found {
 		limit = 20
 	}
-	personID, _, personErr := queryInt64(r, "person_id")
-	participantID, _, participantErr := queryInt64(r, "participant_id")
+	personID, _, personErr := apiwire.QueryInt64(r, "person_id")
+	participantID, _, participantErr := apiwire.QueryInt64(r, "participant_id")
 	directions := make([]personscope.Direction, 0)
 	for _, value := range r.URL.Query()["direction"] {
 		for direction := range strings.SplitSeq(value, ",") {
@@ -102,27 +91,27 @@ func (s *Server) handleMediaSearch(w http.ResponseWriter, r *http.Request) {
 	invalidParticipant := participantID < 0 || (r.URL.Query().Has("participant_id") && participantID == 0)
 	unscopedDirections := len(directions) > 0 && personID == 0 && participantID == 0
 	if err != nil || personErr != nil || participantErr != nil || invalidQuery || invalidPerson || invalidParticipant || unscopedDirections {
-		s.rejectBadParam(w, errors.New("q is required and must be at most 8192 bytes, limit must be 1 to 100, and directions require a positive person_id or participant_id"))
+		apiwire.RejectBadParam(w, errors.New("q is required and must be at most 8192 bytes, limit must be 1 to 100, and directions require a positive person_id or participant_id"))
 		return
 	}
 	if personID > 0 && participantID > 0 {
-		s.rejectBadParam(w, errors.New("person_id and participant_id are mutually exclusive"))
+		apiwire.RejectBadParam(w, errors.New("person_id and participant_id are mutually exclusive"))
 		return
 	}
 	if _, _, err := resolver.NormalizeDirections(directions); err != nil {
-		s.rejectBadParam(w, errors.New("direction must be from_person, to_person, or group"))
+		apiwire.RejectBadParam(w, errors.New("direction must be from_person, to_person, or group"))
 		return
 	}
 	if mode == "" {
 		mode = mediaSearchModeLexical
 	}
 	if mode != mediaSearchModeLexical && mode != "semantic" && mode != "hybrid" {
-		s.rejectBadParam(w, errors.New("mode must be lexical, semantic, or hybrid"))
+		apiwire.RejectBadParam(w, errors.New("mode must be lexical, semantic, or hybrid"))
 		return
 	}
 	reader := s.messageRecordings
 	if reader == nil || reader.Client == nil {
-		writeError(w, http.StatusServiceUnavailable, "media_search_unavailable", "Configure Docbank to search transcripts and attachment text")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "media_search_unavailable", "Configure Docbank to search transcripts and attachment text")
 		return
 	}
 	reference := resolver.Reference{Kind: resolver.ReferencePerson, ID: personID}
@@ -171,27 +160,27 @@ func (s *Server) handleMediaSearch(w http.ResponseWriter, r *http.Request) {
 			s.logger.Warn("search mirrored attachments", "code", attachments.Error.Error)
 		}
 	}
-	if s.writeIfContextError(w, r.Context().Err()) {
+	if apiwire.WriteIfContextError(w, r.Context().Err()) {
 		return
 	}
 	// When both nonlexical searches fail, the attachment error carries the more
 	// specific profile or consent guidance. A recording success keeps its hits.
 	if mode != mediaSearchModeLexical && attachmentErr != nil && err != nil {
-		if s.writeIfContextError(w, attachmentErr) {
+		if apiwire.WriteIfContextError(w, attachmentErr) {
 			return
 		}
 		status, _ := mediaSearchFailure(attachmentErr)
-		writeError(w, status, attachments.Error.Error, attachments.Error.Message)
+		apiwire.WriteError(w, status, attachments.Error.Error, attachments.Error.Message)
 		return
 	}
 	if err != nil {
 		status, failure := mediaSearchFailure(err)
 		if failure.Error == "invalid_media_search" || response.Attachments == nil || response.Attachments.Error != nil {
-			if s.writeIfContextError(w, err) {
+			if apiwire.WriteIfContextError(w, err) {
 				return
 			}
 			s.logger.Warn("search media transcripts", "code", docbankmedia.ErrorCode(err))
-			writeError(w, status, failure.Error, failure.Message)
+			apiwire.WriteError(w, status, failure.Error, failure.Message)
 			return
 		}
 		response = MediaSearchResponse{
@@ -208,20 +197,20 @@ func (s *Server) handleMediaSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
-func mediaSearchFailure(err error) (int, ErrorResponse) {
+func mediaSearchFailure(err error) (int, apiwire.ErrorResponse) {
 	httpErr, httpError := errors.AsType[*docbankmedia.HTTPError](err)
 	switch {
 	case errors.Is(err, errMediaSearchMode):
-		return http.StatusServiceUnavailable, ErrorResponse{Error: "media_search_mode_unavailable", Message: "Set integrations.docbank.recording_search_profile to a Docbank transcript profile with embeddings for semantic recording search."}
+		return http.StatusServiceUnavailable, apiwire.ErrorResponse{Error: "media_search_mode_unavailable", Message: "Set integrations.docbank.recording_search_profile to a Docbank transcript profile with embeddings for semantic recording search."}
 	case errors.Is(err, errMediaSearchScope):
-		return http.StatusBadRequest, ErrorResponse{Error: "media_search_scope_limit", Message: "Search supports at most 4096 media versions and source selectors; add a Person filter in the browser, set --person in the CLI, or person_id or participant_id in the API to narrow the scope"}
+		return http.StatusBadRequest, apiwire.ErrorResponse{Error: "media_search_scope_limit", Message: "Search supports at most 4096 media versions and source selectors; add a Person filter in the browser, set --person in the CLI, or person_id or participant_id in the API to narrow the scope"}
 	case httpError && httpErr.Status == http.StatusBadRequest:
-		return http.StatusBadRequest, ErrorResponse{Error: "invalid_media_search", Message: "Docbank rejected the search query"}
+		return http.StatusBadRequest, apiwire.ErrorResponse{Error: "invalid_media_search", Message: "Docbank rejected the search query"}
 	default:
-		return http.StatusServiceUnavailable, ErrorResponse{Error: "media_search_unavailable", Message: "Docbank transcript search is unavailable"}
+		return http.StatusServiceUnavailable, apiwire.ErrorResponse{Error: "media_search_unavailable", Message: "Docbank transcript search is unavailable"}
 	}
 }
 
@@ -266,7 +255,7 @@ func (reader *MessageRecordingReader) searchRevisions(ctx context.Context, occur
 			ids = append(ids, o.AttachmentID)
 		}
 	}
-	return beeper.MediaRevisions(ctx, reader.Store, ids)
+	return mediasubmit.MediaRevisions(ctx, reader.Store, ids)
 }
 
 func mediaSearchSource(o store.MessageMediaOccurrence) docbankmedia.SearchMediaSource {

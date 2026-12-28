@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 // Key names matched against tea.KeyPressMsg.String() in the key-handling switches.
@@ -142,7 +143,7 @@ func (m Model) scheduleInlineSearch(inputCmd tea.Cmd) (tea.Model, tea.Cmd) {
 	debounceID := m.inlineSearchDebounce
 
 	delay := inlineSearchDebounceDelay
-	if m.searchMode != searchModeFast {
+	if m.searchMode != actions.SearchModeFast {
 		delay = deepSearchDebounceDelay
 	}
 
@@ -189,34 +190,34 @@ func (m Model) deepSearchAvailable() bool {
 
 func (m *Model) syncSearchScope() {
 	m.searchFilter = m.currentSearchFilter()
-	if (m.searchMode == searchModeDeep && !m.deepSearchAvailable()) ||
-		(m.searchMode == searchModeSemantic && !m.semanticSearchAvailable()) {
-		m.searchMode = searchModeFast
+	if (m.searchMode == actions.SearchModeDeep && !m.deepSearchAvailable()) ||
+		(m.searchMode == actions.SearchModeSemantic && !m.semanticSearchAvailable()) {
+		m.searchMode = actions.SearchModeFast
 	}
 }
 
-func (m Model) nextSearchMode() searchModeKind {
+func (m Model) nextSearchMode() actions.SearchMode {
 	switch m.searchMode {
-	case searchModeFast:
+	case actions.SearchModeFast:
 		if !m.deepSearchAvailable() {
-			return searchModeFast
+			return actions.SearchModeFast
 		}
-		return searchModeDeep
-	case searchModeDeep:
+		return actions.SearchModeDeep
+	case actions.SearchModeDeep:
 		if m.semanticSearchAvailable() {
-			return searchModeSemantic
+			return actions.SearchModeSemantic
 		}
-		return searchModeFast
+		return actions.SearchModeFast
 	default:
-		return searchModeFast
+		return actions.SearchModeFast
 	}
 }
 
 func (m Model) searchPlaceholder() string {
 	switch m.searchMode {
-	case searchModeFast:
+	case actions.SearchModeFast:
 		return "search (Tab: deep)"
-	case searchModeDeep:
+	case actions.SearchModeDeep:
 		if m.semanticSearchAvailable() {
 			return "search (Tab: semantic)"
 		}
@@ -285,8 +286,8 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 		case modePeople:
 			m.swapPeopleMeetingState()
 			m.swapPeopleTextState()
-			m.peopleState.directoryLoading = false
-			m.peopleState.loadingMore = false
+			m.peopleState.directory.Loading = false
+			m.peopleState.directory.LoadingMore = false
 			m.peopleState.contactLoading = false
 			if m.peopleState.level != peopleLevelDirectory {
 				if m.peopleState.contact != nil {
@@ -316,7 +317,7 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 					}
 					if m.peopleState.level == peopleLevelContact &&
 						m.peopleState.tab == peopleTabOverview &&
-						m.peopleState.relationshipCalendar == nil {
+						m.peopleState.relationship.Calendar == nil {
 						m.peopleState.requestID++
 						if cmd := m.beginPeopleRelationshipLoad(); cmd != nil {
 							m.loading = true
@@ -345,14 +346,14 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 					m.loadPeopleContact(m.peopleState.participantID),
 				), true
 			}
-			if m.peopleState.initialized {
+			if m.peopleState.directory.Initialized {
 				m.loading = false
 				return m, nil, true
 			}
 			m.peopleState.requestID++
-			m.peopleState.paginationRestarted = false
+			m.peopleState.directory.PaginationRestarted = false
 			m.peopleState.err = nil
-			m.peopleState.directoryLoading = true
+			m.peopleState.directory.Loading = true
 			m.loading = true
 			spinCmd := m.startSpinner()
 			return m, tea.Batch(spinCmd, m.loadPeopleDirectory("", false)), true
@@ -466,34 +467,26 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		dctx.AggregateViewType = m.viewType
 		key := m.rows[m.cursor].Key
 		dctx.AggregateMatchKey = &key
-		dctx.MatchFilter = m.actions.buildFilterForAggregate(key, dctx)
+		dctx.MatchFilter = m.actions.BuildFilterForAggregate(key, dctx)
 		return m.stageAllMatchesForDeletionContext(dctx)
 
 	// Drill down - go to message list for selected aggregate
 	case keyNameEnter:
-		if len(m.rows) > 0 && m.cursor < len(m.rows) {
+		if !m.rowsPending() && len(m.rows) > 0 && m.cursor < len(m.rows) {
 			return m.enterDrillDown(m.rows[m.cursor])
 		}
 
 	// View switching - 'g' cycles through groupings, Tab also works
-	// Sub-agg skips the drill view type (can't sub-group by the same dimension)
+	// Sub-agg skips the groupings that can't narrow the list
 	case "g", keyNameTab:
-		skipView := query.ViewType(-1)
-		if isSub {
-			skipView = m.drillViewType
-		}
-		m.cycleViewType(true, skipView)
+		m.cycleViewType(true)
 		m.resetViewState()
 		m.loading = true
 		m.aggregateRequestID++
 		return m, m.loadData()
 
 	case "shift+tab":
-		skipView := query.ViewType(-1)
-		if isSub {
-			skipView = m.drillViewType
-		}
-		m.cycleViewType(false, skipView)
+		m.cycleViewType(false)
 		m.resetViewState()
 		m.loading = true
 		m.aggregateRequestID++
@@ -501,8 +494,8 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Lists view: jump directly to List ID aggregates.
 	case "l":
-		if isSub && m.drillViewType == query.ViewLists {
-			// Can't sub-aggregate by the same list dimension we drilled from.
+		if m.drillFilterKey(query.ViewLists) != "" {
+			// Can't sub-aggregate by a dimension that already filters the list.
 			return m, nil
 		}
 		m.viewType = query.ViewLists
@@ -515,8 +508,7 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		if m.viewType == query.ViewTime {
 			m.timeGranularity = (m.timeGranularity + 1) % query.TimeGranularityCount
-		} else if isSub && m.drillViewType == query.ViewTime {
-			// Can't sub-aggregate by the same dimension we drilled from
+		} else if !m.canGroupBy(query.ViewTime) {
 			return m, nil
 		} else {
 			m.viewType = query.ViewTime
@@ -611,11 +603,34 @@ func (m Model) handleMessageSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.C
 	return m, nil
 }
 
-// nextSubGroupView returns the next logical sub-group view type.
+// nextSubGroupView returns the next logical sub-group view type, stepping past
+// groupings that can't narrow the list. ok is false when none can.
+func (m Model) nextSubGroupView(current query.ViewType) (view query.ViewType, ok bool) {
+	return m.openGrouping(defaultSubGroupView(current), 1)
+}
+
+// openGrouping returns the first grouping, from view in steps of step, that can
+// only narrow the list. ok is false when none can.
+func (m Model) openGrouping(view, step query.ViewType) (query.ViewType, bool) {
+	for range query.ViewTypeCount {
+		if m.canGroupBy(view) {
+			return view, true
+		}
+		view = (view + step) % query.ViewTypeCount
+	}
+	return view, false
+}
+
+// canGroupBy reports whether the list is still unfiltered by view.
+func (m Model) canGroupBy(view query.ViewType) bool {
+	return m.drillFilterKey(view) == ""
+}
+
+// defaultSubGroupView returns the grouping that usually follows current.
 // Skips the "Name" variant when drilling from the corresponding email view,
 // since an email address almost always maps to exactly one display name.
 // The reverse (Name → email) is kept because one name can have multiple emails.
-func (m Model) nextSubGroupView(current query.ViewType) query.ViewType {
+func defaultSubGroupView(current query.ViewType) query.ViewType {
 	switch current {
 	case query.ViewSenders:
 		return query.ViewRecipients // skip SenderNames (redundant from email drill)
@@ -657,7 +672,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Check if we need to load more deep search results after pgdown
 	key := msg.String()
 	if (key == keyNamePageDown || key == keyNameCtrlD) &&
-		m.searchQuery != "" && m.searchMode == searchModeDeep &&
+		m.searchQuery != "" && m.searchMode == actions.SearchModeDeep &&
 		(m.searchTotalCount < 0 || int64(len(m.messages)) < m.searchTotalCount) &&
 		!m.searchLoadingMore && !m.loading &&
 		m.cursor >= len(m.messages)-1 && len(m.messages) > 0 {
@@ -716,6 +731,10 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.hasDrillFilter() {
+			view, ok := m.nextSubGroupView(m.drillViewType)
+			if !ok {
+				return m, nil
+			}
 			m.transitionBuffer = m.renderView() // Freeze screen until data loads
 
 			// Save current state to breadcrumb (including viewType for proper restoration)
@@ -723,7 +742,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 			// Switch to sub-aggregate view
 			m.level = levelDrillDown
-			m.viewType = m.nextSubGroupView(m.drillViewType)
+			m.viewType = view
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil // Clear stale rows from previous view
@@ -737,7 +756,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Drill down to message detail
 	case keyNameEnter:
-		if len(m.messages) > 0 && m.cursor < len(m.messages) {
+		if !m.rowsPending() && len(m.messages) > 0 && m.cursor < len(m.messages) {
 			m.transitionBuffer = m.renderView() // Freeze screen until data loads
 
 			// Save current state (include all fields for proper restoration)
@@ -762,7 +781,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.hasActiveSemanticSearch() {
 			return m, nil
 		}
-		if m.hasDrillFilter() && m.drillViewType != query.ViewLists {
+		if m.hasDrillFilter() && m.drillFilterKey(query.ViewLists) == "" {
 			m.transitionBuffer = m.renderView()
 			m.pushBreadcrumb()
 			m.level = levelDrillDown
@@ -783,7 +802,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.hasActiveSemanticSearch() {
 			return m, nil
 		}
-		if m.hasDrillFilter() && m.drillViewType != query.ViewTime {
+		if m.hasDrillFilter() && m.canGroupBy(query.ViewTime) {
 			m.transitionBuffer = m.renderView()
 			m.pushBreadcrumb()
 			m.level = levelDrillDown
@@ -804,6 +823,10 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.hasActiveSemanticSearch() {
 			return m, nil
 		}
+		view, ok := m.nextSubGroupView(m.drillViewType)
+		if m.hasDrillFilter() && !ok {
+			return m, nil
+		}
 		m.transitionBuffer = m.renderView() // Freeze screen until data loads
 		if m.hasDrillFilter() {
 			// Save current state to breadcrumb (including viewType for proper restoration)
@@ -811,7 +834,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 			// Switch to sub-aggregate view
 			m.level = levelDrillDown
-			m.viewType = m.nextSubGroupView(m.drillViewType)
+			m.viewType = view
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil // Clear stale rows from previous view
@@ -853,10 +876,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
-		m.loading = true
-		m.err = nil       // Clear any previous error
-		m.loadRequestID++ // Increment to invalidate stale responses
-		return m, m.loadMessages()
+		return m.reloadSortedMessageList()
 
 	case "r", "v":
 		if m.hasActiveSemanticSearch() {
@@ -867,14 +887,11 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.msgSortDirection = query.SortDesc
 		}
-		m.loading = true
-		m.err = nil       // Clear any previous error
-		m.loadRequestID++ // Increment to invalidate stale responses
-		return m, m.loadMessages()
+		return m.reloadSortedMessageList()
 
 	// View thread
 	case "T":
-		if len(m.messages) > 0 && m.cursor < len(m.messages) {
+		if !m.rowsPending() && len(m.messages) > 0 && m.cursor < len(m.messages) {
 			convID := m.messages[m.cursor].ConversationID
 			if convID > 0 {
 				m.transitionBuffer = m.renderView() // Freeze screen until data loads
@@ -906,7 +923,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // maybeLoadMoreSearchResults checks if we're near the end of search results and should load more.
 func (m *Model) maybeLoadMoreSearchResults() tea.Cmd {
 	// Deep search paginates only when the user explicitly reaches the bottom.
-	if m.searchQuery == "" || m.searchMode == searchModeDeep {
+	if m.searchQuery == "" || m.searchMode == actions.SearchModeDeep {
 		return nil
 	}
 
@@ -962,7 +979,7 @@ func (m *Model) maybeLoadMoreMessages() tea.Cmd {
 
 	// If total loaded messages isn't a multiple of the page size,
 	// the last page was short — we've reached the end of the data.
-	if len(m.messages)%messageListPageSize != 0 {
+	if len(m.messages)%m.messagePageSize() != 0 {
 		return nil
 	}
 
@@ -1209,6 +1226,12 @@ func (m Model) handleThreadViewKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.threadScrollOffset > maxScroll {
 			m.threadScrollOffset = maxScroll
 		}
+	case keyNameHome:
+		m.threadCursor = 0
+		m.threadScrollOffset = 0
+	case keyNameEnd, "G":
+		m.threadCursor = max(len(m.threadMessages)-1, 0)
+		m.ensureThreadCursorVisible()
 
 	// View message detail
 	case keyNameEnter:
@@ -1432,11 +1455,8 @@ func (m Model) applyFilters() (tea.Model, tea.Cmd) {
 	}
 	m.loading = true
 
-	// Keep drillFilter in sync with global toggles so drill-down
-	// and sub-aggregate results reflect the latest filter state.
 	if m.level == levelMessageList || m.level == levelDrillDown {
-		m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
-		m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
+		m.syncDrillCheckboxes()
 	}
 
 	if m.level == levelMessageList {
@@ -1457,6 +1477,20 @@ func (m Model) applyFilters() (tea.Model, tea.Cmd) {
 	m.aggregateRequestID++
 	statsCmd := m.refreshStats()
 	return m, tea.Batch(m.loadData(), statsCmd)
+}
+
+// syncDrillCheckboxes keeps drillFilter in step with the global checkboxes so
+// drill-down and sub-aggregate reloads use them. Rows and picks made under other
+// values are dropped, so a failed reload leaves nothing to stage.
+func (m *Model) syncDrillCheckboxes() {
+	if m.drillFilter.WithAttachmentsOnly != m.filters.attachmentsOnly ||
+		m.drillFilter.HideDeletedFromSource != m.filters.hideDeletedFromSource {
+		m.rows, m.messages = nil, nil
+		m.contextStats = nil // The reload counts again.
+		m.clearAllSelections()
+	}
+	m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
+	m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
 }
 
 func (m Model) handleExportAttachmentsKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1558,29 +1592,14 @@ func (m Model) handleHelpKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// cycleViewType cycles the view type forward or backward, optionally skipping a view.
-// skipView is the view type to skip (e.g., drillViewType in sub-aggregate mode), or -1 to skip none.
-func (m *Model) cycleViewType(forward bool, skipView query.ViewType) {
-	numViews := int(query.ViewTypeCount)
-	if forward {
-		m.viewType = (m.viewType + 1) % query.ViewType(numViews)
-		if skipView >= 0 && m.viewType == skipView {
-			m.viewType = (m.viewType + 1) % query.ViewType(numViews)
-		}
-	} else {
-		if m.viewType == 0 {
-			m.viewType = query.ViewType(numViews - 1)
-		} else {
-			m.viewType--
-		}
-		if skipView >= 0 && m.viewType == skipView {
-			if m.viewType == 0 {
-				m.viewType = query.ViewType(numViews - 1)
-			} else {
-				m.viewType--
-			}
-		}
+// cycleViewType cycles the view type forward or backward through the groupings
+// that can narrow the list.
+func (m *Model) cycleViewType(forward bool) {
+	step := query.ViewType(1)
+	if !forward {
+		step = query.ViewTypeCount - 1
 	}
+	m.viewType, _ = m.openGrouping((m.viewType+step)%query.ViewTypeCount, step)
 }
 
 // resetViewState resets cursor and selection state after a view type change.
@@ -1642,6 +1661,7 @@ func (m Model) enterDrillDown(row query.AggregateRow) (tea.Model, tea.Cmd) {
 
 	m.transitionBuffer = m.renderView() // Freeze screen until data loads
 	m.pushBreadcrumb()
+	m.clearPreSearchSnapshot()
 
 	m.contextStats = &query.TotalStats{
 		MessageCount:    row.Count,
@@ -1667,8 +1687,7 @@ func (m Model) enterDrillDown(row query.AggregateRow) (tea.Model, tea.Cmd) {
 	m.filterKey = row.Key
 	m.allMessages = false
 	m.level = levelMessageList
-	m.cursor = 0
-	m.scrollOffset = 0
+	m.cursor, m.scrollOffset = 0, 0
 	m.messages = nil // Clear stale messages from previous drill-down
 	m.msgListOffset = 0
 	m.msgListLoadingMore = false
@@ -1811,6 +1830,26 @@ func (m *Model) prepareSearchReplacement() {
 	m.searchLoadingMore, m.searchFailed = false, false
 }
 
+// reloadSortedMessageList reloads the message list after its sort changes.
+func (m Model) reloadSortedMessageList() (tea.Model, tea.Cmd) {
+	m.loading = true
+	m.err = nil       // Clear any previous error
+	m.loadRequestID++ // Invalidate stale loadMessages responses
+	if m.searchQuery == "" {
+		return m, m.loadMessages()
+	}
+	// The list saved before a search is in the old order. A search carried in
+	// from a grouped view saved none, and Esc must still go back from it.
+	if m.preSearchMessages != nil {
+		m.invalidatePreSearchSnapshot()
+	}
+	m.searchRequestID++
+	spinCmd := m.startSpinner()
+	// If the load fails, old rows left behind would take pages in the new order.
+	m.prepareSearchReplacement()
+	return m, tea.Batch(spinCmd, m.loadSearch(m.searchQuery))
+}
+
 // reloadCurrentView triggers a data reload based on the current level.
 func (m Model) reloadCurrentView() (tea.Model, tea.Cmd) {
 	m.loading = true
@@ -1851,8 +1890,7 @@ func (m Model) commitInlineSearch() (tea.Model, tea.Cmd) {
 			m.restorePreSearchSnapshot()
 			return m, nil
 		}
-		m.clearPreSearchSnapshot()
-		return m.reloadCurrentView()
+		return m.reloadPreSearchView()
 	}
 
 	m.submittedQuery = queryStr
@@ -1885,15 +1923,12 @@ func (m Model) searchInputValidationError(queryStr string) error {
 	if queryStr == "" {
 		return nil
 	}
-	parsed := search.ParseWithOR(queryStr, m.searchMode != searchModeSemantic)
-	if m.searchMode == searchModeSemantic {
-		if parsed.Err() == nil && len(parsed.TextTerms) == 0 {
-			return errors.New("semantic search requires free text")
-		}
-		return nil
-	}
+	parsed := search.ParseWithOR(queryStr, m.searchMode != actions.SearchModeSemantic)
 	if err := parsed.Err(); err != nil {
 		return fmt.Errorf("invalid search query: %w", err)
+	}
+	if m.searchMode == actions.SearchModeSemantic && len(parsed.TextTerms) == 0 {
+		return errors.New("semantic search requires free text")
 	}
 	return nil
 }
@@ -1908,25 +1943,34 @@ func (m Model) cancelInlineSearch() (tea.Model, tea.Cmd) {
 		m.restorePreSearchSnapshot()
 		return m, nil
 	}
-	m.clearPreSearchSnapshot()
-	return m.reloadCurrentView()
+	return m.reloadPreSearchView()
 }
 
 // clearMessageListSearch clears an active search in message list view and restores previous state.
 func (m Model) clearMessageListSearch() (tea.Model, tea.Cmd) {
-	m.clearAllSelections()
-	m.searchQuery = ""
+	m.clearSearchState()
 	m.searchFilter = query.MessageFilter{}
 	m.searchInput.SetValue("")
-	m.searchRequestID++
 
 	if !m.preSearchSnapshotInvalid && m.preSearchMessages != nil {
 		m.restorePreSearchSnapshot()
 		return m, nil
 	}
+	return m.reloadPreSearchView()
+}
+
+// reloadPreSearchView loads the view again when no saved rows can be restored.
+// A message list opened from searched groups runs the group's search again.
+func (m Model) reloadPreSearchView() (tea.Model, tea.Cmd) {
+	inheritedQuery, inheritedMode := m.preSearchQuery, m.preSearchMode
 	m.clearPreSearchSnapshot()
-	m.contextStats = nil
-	return m.reloadCurrentView()
+	if m.level != levelMessageList || inheritedQuery == "" {
+		return m.reloadCurrentView()
+	}
+	m.searchQuery, m.searchMode = inheritedQuery, inheritedMode
+	m.syncSearchScope()
+	m.prepareSearchReplacement()
+	return m.reloadIfPending(true)
 }
 
 // restorePreSearchSnapshot restores the cached message list state from before
@@ -1942,6 +1986,15 @@ func (m *Model) restorePreSearchSnapshot() {
 	m.inlineSearchLoading = false
 	m.searchOffset = 0
 	m.searchTotalCount = 0
+	m.searchQuery = m.preSearchQuery
+	m.searchMode = m.preSearchMode
+	if m.searchQuery != "" {
+		// The saved rows are matches carried in from a grouped view, so
+		// sorting and later pages must search for them again.
+		m.syncSearchScope()
+		m.searchOffset = len(m.messages)
+		m.searchTotalCount = m.preSearchTotalCount
+	}
 	m.clearPreSearchSnapshot()
 }
 
@@ -1952,8 +2005,8 @@ func (m *Model) invalidatePreSearchSnapshot() {
 }
 
 func (m *Model) clearPreSearchSnapshot() {
-	m.preSearchMessages = nil
-	m.preSearchContextStats = nil
+	m.preSearchMessages, m.preSearchContextStats = nil, nil
+	m.preSearchQuery, m.preSearchMode, m.preSearchTotalCount = "", actions.SearchModeFast, 0
 	m.preSearchSnapshotInvalid = false
 }
 
@@ -1968,6 +2021,9 @@ func (m *Model) activateInlineSearch(placeholder string) tea.Cmd {
 		m.preSearchMessages = m.messages
 		m.preSearchCursor = m.cursor
 		m.preSearchScrollOffset = m.scrollOffset
+		m.preSearchQuery = m.searchQuery
+		m.preSearchMode = m.searchMode
+		m.preSearchTotalCount = m.searchTotalCount
 		// Deep copy stats to avoid aliasing with mutations during search
 		if m.contextStats != nil {
 			tmp := *m.contextStats
@@ -1977,7 +2033,7 @@ func (m *Model) activateInlineSearch(placeholder string) tea.Cmd {
 		}
 	}
 	m.inlineSearchActive = true
-	m.searchMode = searchModeFast
+	m.searchMode = actions.SearchModeFast
 	if m.mode == modeEmail && m.level == levelMessageList {
 		m.searchInput.Placeholder = m.searchPlaceholder()
 	} else {

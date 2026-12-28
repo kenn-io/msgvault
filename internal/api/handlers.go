@@ -1,13 +1,13 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -19,23 +19,30 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	msgexport "go.kenn.io/msgvault/internal/export"
 	imapclient "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
+	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/chunkmatch"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -129,6 +136,7 @@ type SourceStatus struct {
 	SourceType            string         `json:"source_type"`
 	Identifier            string         `json:"identifier"`
 	DisplayName           *string        `json:"display_name"`
+	Retired               bool           `json:"retired,omitzero" doc:"This source was merged into another source."`
 	LastSyncAt            *string        `json:"last_sync_at"`
 	UpdatedAt             string         `json:"updated_at"`
 	ActiveSync            *SyncRunStatus `json:"active_sync"`
@@ -216,12 +224,6 @@ type SyncRunItemStatus struct {
 type SchedulerStatusResponse struct {
 	Running  bool            `json:"running"`
 	Accounts []AccountStatus `json:"accounts"`
-}
-
-// ErrorResponse represents an API error.
-type ErrorResponse struct {
-	Error   string `json:"error"`
-	Message string `json:"message,omitempty"`
 }
 
 // VectorHealth reports the vector subsystem state in health responses so
@@ -361,19 +363,28 @@ type GmailIDsResponse struct {
 	AppliedSourceIDs []int64                `json:"applied_source_ids,omitempty"`
 }
 
+// ConversationHit keeps all message-level fields on the same representative.
+type ConversationHit struct {
+	Message      query.MessageSummary `json:"message"`
+	NewestAt     time.Time            `json:"newest_at"`
+	MessageCount int64                `json:"message_count"`
+	Participants []string             `json:"participants"`
+}
+
 type DeepSearchResponse struct {
-	Warnings     []string            `json:"warnings,omitempty"`
-	IndexState   string              `json:"index_state,omitempty"`
-	Query        string              `json:"query"`
-	Scope        string              `json:"scope,omitempty"`
-	Messages     []MessageSummary    `json:"messages"`
-	BodyContexts []BodySearchContext `json:"body_contexts,omitempty"`
-	Count        int                 `json:"count"`
-	TotalCount   int64               `json:"total_count"`
-	Stats        *TotalStatsResponse `json:"stats,omitzero" nullable:"false"`
-	HasMore      bool                `json:"has_more"`
-	Offset       int                 `json:"offset"`
-	Limit        int                 `json:"limit"`
+	Conversations []ConversationHit   `json:"conversations,omitzero"`
+	Warnings      []string            `json:"warnings,omitempty"`
+	IndexState    string              `json:"index_state,omitempty"`
+	Query         string              `json:"query"`
+	Scope         string              `json:"scope,omitempty"`
+	Messages      []MessageSummary    `json:"messages"`
+	BodyContexts  []BodySearchContext `json:"body_contexts,omitempty"`
+	Count         int                 `json:"count"`
+	TotalCount    int64               `json:"total_count"`
+	Stats         *TotalStatsResponse `json:"stats,omitzero" nullable:"false"`
+	HasMore       bool                `json:"has_more"`
+	Offset        int                 `json:"offset"`
+	Limit         int                 `json:"limit"`
 }
 
 // BodySearchContext carries exact body-match excerpts separately from the
@@ -394,6 +405,12 @@ type MessageRecipients struct {
 
 // MessageSummary represents a message in list responses.
 type MessageSummary struct {
+	AttachmentNames  []string                `json:"attachment_names,omitzero"`
+	IsDraft          bool                    `json:"is_draft,omitzero"`
+	IsEdited         bool                    `json:"is_edited,omitzero"`
+	Reactions        []store.MessageReaction `json:"reactions,omitempty"`
+	ReplyToMessageID *int64                  `json:"reply_to_message_id,omitempty"`
+
 	Recipients *MessageRecipients `json:"recipients,omitempty" doc:"Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep."`
 
 	ID                int64    `json:"id"`
@@ -424,8 +441,11 @@ type MessageDetail struct {
 	MessageSummary
 	senderclass.Readout
 
+	SourceConversationID string `json:"source_conversation_id,omitempty"`
+
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty" doc:"Explicit transactional claims supplied with an imported message"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty" doc:"Visible messages explicitly linked from either side of an import"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
 	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
@@ -550,8 +570,6 @@ type hybridGenerationSummary struct {
 type hybridSearchItem struct {
 	MessageSummary
 
-	AttachmentNames []string `json:"attachment_names,omitzero"`
-
 	Score            *scoreBreakdown     `json:"score,omitzero" nullable:"false"`
 	Matches          []hybridSearchMatch `json:"matches,omitempty"`
 	MatchesTruncated bool                `json:"matches_truncated,omitzero"`
@@ -574,65 +592,6 @@ type scoreBreakdown struct {
 	BM25           *float64 `json:"bm25,omitzero" nullable:"false"`
 	Vector         *float64 `json:"vector,omitzero" nullable:"false"`
 	SubjectBoosted bool     `json:"subject_boosted,omitzero"`
-}
-
-// encodeFailureBody is written when a response value cannot be encoded. It
-// is a literal so it cannot fail the same way.
-const encodeFailureBody = `{"error":"internal_error","message":"Failed to encode response"}`
-
-// writeJSON writes a JSON response. The body is encoded before the status
-// line so an encoding failure becomes a 500 with an error body instead of a
-// success status followed by a truncated or empty body.
-func writeJSON(w http.ResponseWriter, status int, data any) {
-	body, err := marshalAPIJSONBytes(data)
-	w.Header().Set("Content-Type", applicationJSONMediaType)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if err != nil {
-		slog.Error("encode API response", "status", status, "error", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = io.WriteString(w, encodeFailureBody)
-		return
-	}
-	w.WriteHeader(status)
-	// A write error here means the client went away; nothing to recover.
-	// #nosec G705 -- The body is JSON-encoded, served as application/json, and marked nosniff.
-	_, _ = w.Write(body)
-}
-
-// writeError writes an error response.
-func writeError(w http.ResponseWriter, status int, err string, message string) {
-	writeJSON(w, status, ErrorResponse{Error: err, Message: message})
-}
-
-// writeIfContextError converts context and cache-unavailable errors into a
-// structured 503 response and returns true. A request that overran its
-// server-side query budget (see requestTimeoutForPath) or was abandoned by
-// the client surfaces here as context.DeadlineExceeded/Canceled; without this
-// mapping those bubble up as a misleading 400/500 with a raw driver message.
-func (s *Server) writeIfContextError(w http.ResponseWriter, err error) bool {
-	if apiErr := contextAPIHTTPError(err); apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
-		return true
-	}
-	return false
-}
-
-func contextAPIHTTPError(err error) *apiHTTPError {
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return newAPIHTTPError(http.StatusServiceUnavailable, "query_timeout", "the query exceeded the server time limit; narrow the query and retry")
-	case errors.Is(err, context.Canceled):
-		return newAPIHTTPError(http.StatusServiceUnavailable, "query_canceled", "the query was canceled before it completed")
-	case errors.Is(err, query.ErrCacheUnavailable):
-		return newAPIHTTPError(http.StatusServiceUnavailable, "analytical_cache_unavailable", "The committed analytical cache is unavailable")
-	default:
-		return nil
-	}
-}
-
-func writeAPIHTTPError(w http.ResponseWriter, err *apiHTTPError) {
-	resp := err.ErrorResponse
-	writeError(w, err.GetStatus(), resp.Error, resp.Message)
 }
 
 func nullableTimePtr(value time.Time) *string {
@@ -707,11 +666,17 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 	}
 
 	return MessageDetail{
-		ImportedRecords:   qMsg.ImportedRecords,
-		LinkedMessageIDs:  qMsg.LinkedMessageIDs,
-		RelatedMessageID:  qMsg.RelatedMessageID,
-		ConversationTitle: qMsg.ConversationTitle,
-		TabTitle:          messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
+		ImportedRecords:      qMsg.ImportedRecords,
+		LinkedMessageIDs:     qMsg.LinkedMessageIDs,
+		IsDraft:              qMsg.IsDraft,
+		IsEdited:             qMsg.IsEdited,
+		Reactions:            qMsg.Reactions,
+		ReplyToMessageID:     qMsg.ReplyToMessageID,
+		RawVersions:          qMsg.RawVersions,
+		RelatedMessageID:     qMsg.RelatedMessageID,
+		SourceConversationID: qMsg.SourceConversationID,
+		ConversationTitle:    qMsg.ConversationTitle,
+		TabTitle:             messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
 
 		ID:                qMsg.ID,
 		SourceID:          qMsg.SourceID,
@@ -726,7 +691,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 		To:                toAddrs,
 		Cc:                ccAddrs,
 		Bcc:               bccAddrs,
-		SentAt:            qMsg.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            qMsg.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(qMsg.DeletedAt),
 		Snippet:           qMsg.Snippet,
 		Labels:            labels,
@@ -753,6 +718,10 @@ func toMessageSummary(m APIMessage) MessageSummary {
 		labels = []string{}
 	}
 	return MessageSummary{
+		IsDraft:           m.IsDraft,
+		IsEdited:          m.IsEdited,
+		Reactions:         m.Reactions,
+		ReplyToMessageID:  m.ReplyToMessageID,
 		ID:                m.ID,
 		SourceID:          m.SourceID,
 		SourceMessageID:   m.SourceMessageID,
@@ -766,7 +735,7 @@ func toMessageSummary(m APIMessage) MessageSummary {
 		To:                to,
 		Cc:                m.Cc,
 		Bcc:               m.Bcc,
-		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(m.DeletedAt),
 		Snippet:           m.Snippet,
 		Labels:            labels,
@@ -783,7 +752,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 
@@ -803,17 +772,17 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		vectorTimedOut = errors.Is(vectorCtx.Err(), context.DeadlineExceeded)
 	})
 
-	stats, asOf, stale, err := s.statsSnapshots.get(
+	stats, asOf, stale, err := s.statsSnapshots.Get(
 		r.Context(), s.importContext, "", s.statsSnapshotWait, s.getStats,
 	)
 	if err != nil {
 		cancelVector()
 		vectorDone.Wait()
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("failed to get stats", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve statistics")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve statistics")
 		return
 	}
 	vectorDone.Wait()
@@ -853,27 +822,27 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	apiwire.WriteJSON(w, http.StatusOK, resp)
 }
 
 // handleListMessages returns a paginated list of messages.
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 
-	page, _, err := queryInt(r, "page")
+	page, _, err := apiwire.QueryInt(r, "page")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if page < 1 {
 		page = 1
 	}
-	pageSize, ok, err := queryInt(r, "page_size")
+	pageSize, ok, err := apiwire.QueryInt(r, "page_size")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if !ok || pageSize < 1 {
@@ -886,11 +855,11 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 
 	messages, total, err := s.listMessages(r.Context(), offset, pageSize, agentReadSourceIDs(r))
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("failed to list messages", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve messages")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve messages")
 		return
 	}
 
@@ -901,7 +870,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
-	writeJSON(w, http.StatusOK, MessageListResponse{
+	apiwire.WriteJSON(w, http.StatusOK, MessageListResponse{
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
@@ -916,7 +885,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	idStr := r.PathValue("id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_id", "Message ID must be a number")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", "Message ID must be a number")
 		return
 	}
 
@@ -925,22 +894,27 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case err != nil && !isEngineUnsupported(err):
 			s.logger.Error("failed to get message via engine", "id", id, "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
 			return
 		case err == nil && qMsg == nil:
-			writeError(w, http.StatusNotFound, "not_found", "Message not found")
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message not found")
 			return
 		case err == nil:
 			if !s.agentObjectSourceAllowed(r, qMsg.SourceID) {
-				writeError(w, http.StatusNotFound, "not_found", "Message not found")
+				apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message not found")
 				return
 			}
-			s.maskMessageDetail(r, qMsg)
+			if s.refuseCalendarEvent(w, r, qMsg.MessageType) {
+				return
+			}
+			if !s.maskMessageDetail(w, r, qMsg) {
+				return
+			}
 			detail := messageDetailFromQuery(qMsg)
 			detail.SenderAuth = s.senderAuth(r.Context(), id, qMsg.SourceID, qMsg.MessageType, detail.FromEmail)
 			detail.Readout = s.senderClass(r.Context(), id, detail.FromEmail, detail.SenderAuth)
 			detail.BodyHTML = s.archivedRemoteImageHTML(r.Context(), id, detail.BodyHTML)
-			writeJSON(w, http.StatusOK, detail)
+			apiwire.WriteJSON(w, http.StatusOK, detail)
 			return
 		}
 		// err is unsupported sentinel — fall through to store path so
@@ -949,41 +923,48 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 
 	msg, err := s.getMessage(r.Context(), id)
 	if errors.Is(err, store.ErrMessageNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "Message not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message not found")
 		return
 	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("failed to get message", "id", id, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
 		return
 	}
 
 	if !s.agentObjectSourceAllowed(r, msg.SourceID) {
-		writeError(w, http.StatusNotFound, "not_found", "Message not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message not found")
 		return
 	}
-	s.maskStoreMessage(r, msg)
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
+		return
+	}
+	if !s.maskStoreMessage(w, r, msg) {
+		return
+	}
 	detail := MessageDetail{
-		ImportedRecords:   msg.ImportedRecords,
-		LinkedMessageIDs:  msg.LinkedMessageIDs,
-		RelatedMessageID:  msg.RelatedMessageID,
-		MessageSummary:    toMessageSummary(*msg),
-		ConversationTitle: msg.ConversationTitle,
-		TabTitle:          messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
-		Body:              msg.Body,
-		BodyText:          new(msg.BodyText),
-		BodyHTML:          msg.BodyHTML,
-		IsFromMe:          msg.IsFromMe,
-		Calendar:          msg.Calendar,
+		ImportedRecords:      msg.ImportedRecords,
+		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		RawVersions:          msg.RawVersions,
+		RelatedMessageID:     msg.RelatedMessageID,
+		MessageSummary:       toMessageSummary(*msg),
+		SourceConversationID: msg.SourceConversationID,
+		ConversationTitle:    msg.ConversationTitle,
+		TabTitle:             messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
+		Body:                 msg.Body,
+		BodyText:             new(msg.BodyText),
+		BodyHTML:             msg.BodyHTML,
+		IsFromMe:             msg.IsFromMe,
+		Calendar:             msg.Calendar,
 	}
 
 	attachments := make([]AttachmentInfo, 0, len(msg.Attachments))
@@ -995,19 +976,19 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	detail.Attachments = attachments
 	detail.BodyHTML = s.archivedRemoteImageHTML(r.Context(), id, detail.BodyHTML)
 
-	writeJSON(w, http.StatusOK, detail)
+	apiwire.WriteJSON(w, http.StatusOK, detail)
 }
 
 // handleSearch searches messages.
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 
 	searchText := r.URL.Query().Get("q")
 	if searchText == "" {
-		writeError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
 		return
 	}
 
@@ -1020,23 +1001,23 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		var err error
 		explain, err = strconv.ParseBool(rawExplain)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_explain",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_explain",
 				"Query parameter 'explain' must be a boolean")
 			return
 		}
 	}
 	if mode != searchModeFTS && mode != searchModeVector && mode != exploreSearchModeHybrid && mode != searchModeAuto {
-		writeError(w, http.StatusBadRequest, "invalid_mode",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_mode",
 			fmt.Sprintf("mode must be one of fts|vector|hybrid|auto, got %q", mode))
 		return
 	}
 	parsedQuery := parseSearchQueryRequest(r, searchText)
 	if err := parsedQuery.Err(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
 	if parsedQuery.IncludeCold && (mode == searchModeVector || mode == exploreSearchModeHybrid) {
-		writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is available only for lexical search; use mode=fts and remove semantic or rerank options")
+		apiwire.WriteError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is available only for lexical search; use mode=fts and remove semantic or rerank options")
 		return
 	}
 	parsedQuery.HideDeleted = true
@@ -1051,19 +1032,19 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if account != "" || collection != "" {
 		cliStore, apiErr := s.cliStore()
 		if apiErr != nil {
-			writeAPIHTTPError(w, apiErr)
+			apiwire.WriteHTTPError(w, apiErr)
 			return
 		}
 		var err error
 		scope, err = resolveCLIStatsScope(r.Context(), bindCLIStoreContext(r.Context(), cliStore), account, collection)
 		if err != nil {
-			writeAPIHTTPError(w, s.cliScopeError(err))
+			apiwire.WriteHTTPError(w, s.cliScopeError(err))
 			return
 		}
 		sourceIDs := scope.sourceIDs()
 		if len(sourceIDs) == 0 {
 			if collection == "" || (mode != "vector" && mode != exploreSearchModeHybrid) {
-				writeError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(account, collection))
+				apiwire.WriteError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(account, collection))
 				return
 			}
 			parsedQuery.ConversationIDs = []int64{} // An empty scope matches no conversations.
@@ -1075,22 +1056,33 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if mode == searchModeVector || mode == exploreSearchModeHybrid {
 		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
 		if err != nil {
-			s.rejectBadParam(w, err)
+			apiwire.RejectBadParam(w, err)
 			return
 		}
-		page, _, err := queryInt(r, "page")
+		if id := structuredFilter.SourceID; id != nil {
+			st, apiErr := s.cliStore()
+			if apiErr != nil {
+				apiwire.WriteHTTPError(w, apiErr)
+				return
+			}
+			if _, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{SourceID: *id, SourceIDSet: true}); err != nil {
+				apiwire.WriteHTTPError(w, s.cliScopeError(err))
+				return
+			}
+		}
+		page, _, err := apiwire.QueryInt(r, "page")
 		if err != nil {
-			s.rejectBadParam(w, err)
+			apiwire.RejectBadParam(w, err)
 			return
 		}
 		if page > 1 {
-			writeError(w, http.StatusBadRequest, "pagination_unsupported",
+			apiwire.WriteError(w, http.StatusBadRequest, "pagination_unsupported",
 				"mode=vector|hybrid only supports page=1")
 			return
 		}
 		params, err := parseHybridParams(r)
 		if err != nil {
-			s.rejectBadParam(w, err)
+			apiwire.RejectBadParam(w, err)
 			return
 		}
 		_, _, vectorCfg := s.vectorComponents()
@@ -1110,8 +1102,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if conversationID, ok, err := queryInt64(r, "conversation_id"); err != nil {
-		s.rejectBadParam(w, err)
+	if conversationID, ok, err := apiwire.QueryInt64(r, "conversation_id"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if ok {
 		parsedQuery = query.MergeFilterIntoQuery(parsedQuery, query.MessageFilter{
@@ -1119,22 +1111,22 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if param, ok := firstPresentQueryParam(r, semanticSearchStructuredFilterParamNames); ok {
-		writeError(w, http.StatusBadRequest, "unsupported_filter_mode",
+		apiwire.WriteError(w, http.StatusBadRequest, "unsupported_filter_mode",
 			fmt.Sprintf("query parameter %q is only supported when mode=vector or mode=hybrid", param))
 		return
 	}
 
-	page, _, err := queryInt(r, "page")
+	page, _, err := apiwire.QueryInt(r, "page")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if page < 1 {
 		page = 1
 	}
-	pageSize, ok, err := queryInt(r, "page_size")
+	pageSize, ok, err := apiwire.QueryInt(r, "page_size")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if !ok || pageSize < 1 {
@@ -1145,7 +1137,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	offset, err := pageOffset(page, pageSize)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	s.executeFTSSearch(w, r, searchText, parsedQuery, offset, page, pageSize, "", "")
@@ -1158,7 +1150,7 @@ func pageOffset(page, pageSize int) (int, error) {
 		return 0, nil
 	}
 	if pageSize <= 0 || page-1 > math.MaxInt/pageSize {
-		return 0, newParamError("page", "page is too large; use a smaller page or page_size")
+		return 0, apiwire.NewParamError("page", "page is too large; use a smaller page or page_size")
 	}
 	return (page - 1) * pageSize, nil
 }
@@ -1174,19 +1166,19 @@ type hybridParams struct {
 func parseHybridParams(r *http.Request) (hybridParams, error) {
 	var params hybridParams
 	var err error
-	if params.offset, _, err = queryInt(r, "offset"); err != nil {
+	if params.offset, _, err = apiwire.QueryInt(r, "offset"); err != nil {
 		return params, err
 	}
 	if params.offset < 0 {
-		return params, newParamError("offset", "query parameter \"offset\" must be non-negative")
+		return params, apiwire.NewParamError("offset", "query parameter \"offset\" must be non-negative")
 	}
-	if params.includeMatches, _, err = queryBool(r, "include_matches"); err != nil {
+	if params.includeMatches, _, err = apiwire.QueryBool(r, "include_matches"); err != nil {
 		return params, err
 	}
-	if params.minScore, err = queryFloat(r, "min_score"); err != nil {
+	if params.minScore, err = apiwire.QueryFloat(r, "min_score"); err != nil {
 		return params, err
 	}
-	pageSize, ok, err := queryInt(r, "page_size")
+	pageSize, ok, err := apiwire.QueryInt(r, "page_size")
 	if err != nil {
 		return params, err
 	}
@@ -1203,14 +1195,14 @@ func parseHybridParams(r *http.Request) (hybridParams, error) {
 func (s *Server) clampHybridWindow(w http.ResponseWriter, vectorCfg vector.Config, offset, pageSize int) (int, bool) {
 	if maxPage := vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 {
 		if offset >= maxPage {
-			writeError(w, http.StatusBadRequest, "pagination_limit",
+			apiwire.WriteError(w, http.StatusBadRequest, "pagination_limit",
 				fmt.Sprintf("offset %d exceeds hybrid ranking window (max %d)", offset, maxPage))
 			return 0, false
 		}
 		pageSize = min(pageSize, maxPage-offset)
 	}
 	if offset > math.MaxInt-1 || pageSize > math.MaxInt-1-offset {
-		s.rejectBadParam(w, newParamError("offset", "offset + page_size is too large; lower offset or page_size"))
+		apiwire.RejectBadParam(w, apiwire.NewParamError("offset", "offset + page_size is too large; lower offset or page_size"))
 		return 0, false
 	}
 	return pageSize, true
@@ -1242,9 +1234,9 @@ func (s *Server) handleAutoSearch(
 	searchText string, parsedQuery *search.Query, baseAccountIDs []int64,
 	explain bool, scope cliScope,
 ) {
-	page, _, err := queryInt(r, "page")
+	page, _, err := apiwire.QueryInt(r, "page")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if page < 1 {
@@ -1252,7 +1244,7 @@ func (s *Server) handleAutoSearch(
 	}
 	params, err := parseHybridParams(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	offset, pageSize := params.offset, params.pageSize
@@ -1290,7 +1282,7 @@ func (s *Server) handleAutoSearch(
 					return
 				}
 				s.logger.Error("resolve vector generation failed", "mode", searchModeAuto, "error", genErr)
-				writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
+				apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "search failed")
 				return
 			}
 		}
@@ -1301,7 +1293,7 @@ func (s *Server) handleAutoSearch(
 	if fallbackReason == "" {
 		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
 		if err != nil {
-			s.rejectBadParam(w, err)
+			apiwire.RejectBadParam(w, err)
 			return
 		}
 		var ok bool
@@ -1321,7 +1313,7 @@ func (s *Server) handleAutoSearch(
 		hybridOffset := offset
 		if hybridOffset == 0 && page > 1 {
 			if hybridOffset, err = pageOffset(page, pageSize); err != nil {
-				s.rejectBadParam(w, err)
+				apiwire.RejectBadParam(w, err)
 				return
 			}
 		}
@@ -1345,19 +1337,19 @@ func (s *Server) handleAutoSearch(
 	}
 
 	if param, ok := firstPresentQueryParam(r, autoFallbackRejectedFilterParamNames); ok {
-		writeError(w, http.StatusBadRequest, "unsupported_filter_mode", autoFallbackFilterMessage(param, fallbackReason, scopeErr))
+		apiwire.WriteError(w, http.StatusBadRequest, "unsupported_filter_mode", autoFallbackFilterMessage(param, fallbackReason, scopeErr))
 		return
 	}
 
 	ftsQuery := parseSearchQueryWithOR(r, searchText, true)
 	if err := ftsQuery.Err(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
 	ftsQuery.HideDeleted = true
 	ftsQuery.AccountIDs = slices.Clone(baseAccountIDs)
-	if conversationID, ok, err := queryInt64(r, "conversation_id"); err != nil {
-		s.rejectBadParam(w, err)
+	if conversationID, ok, err := apiwire.QueryInt64(r, "conversation_id"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if ok {
 		ftsQuery = query.MergeFilterIntoQuery(ftsQuery, query.MessageFilter{
@@ -1372,7 +1364,7 @@ func (s *Server) handleAutoSearch(
 		ftsOffset = offset
 		ftsPage = offset/ftsPageSize + 1
 	} else if ftsOffset, err = pageOffset(page, ftsPageSize); err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	s.executeFTSSearch(w, r, searchText, ftsQuery, ftsOffset, ftsPage, ftsPageSize, searchModeFTS, fallbackReason)
@@ -1389,24 +1381,19 @@ func (s *Server) executeFTSSearch(
 		total    int64
 		err      error
 	)
-	useQuery := parsedQuery.HasOR() || parsedQuery.HasOperators() || parsedQuery.HasExclusions() || len(parsedQuery.AccountIDs) > 0
-	if searcher, ok := s.store.(ctxMessageSearcher); ok {
-		if useQuery {
+	if !parsedQuery.IsEmpty() || parsedQuery.HasOperators() {
+		if searcher, ok := s.store.(ctxMessageSearcher); ok {
 			messages, total, err = searcher.SearchMessagesQueryContext(r.Context(), parsedQuery, offset, pageSize)
 		} else {
-			messages, total, err = searcher.SearchMessagesContext(r.Context(), searchText, offset, pageSize)
+			messages, total, err = s.store.SearchMessagesQuery(parsedQuery, offset, pageSize)
 		}
-	} else if useQuery {
-		messages, total, err = s.store.SearchMessagesQuery(parsedQuery, offset, pageSize)
-	} else {
-		messages, total, err = s.store.SearchMessages(searchText, offset, pageSize)
 	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("search failed", "query", searchText, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Search failed")
 		return
 	}
 
@@ -1418,7 +1405,7 @@ func (s *Server) executeFTSSearch(
 	if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
-	writeJSON(w, http.StatusOK, SearchResult{
+	apiwire.WriteJSON(w, http.StatusOK, SearchResult{
 		Warnings:       search.LiteralORWarnings(searchText),
 		IndexState:     agentIndexState(r),
 		Mode:           responseMode,
@@ -1531,7 +1518,7 @@ func (s *Server) handleHybridSearch(
 		// pure structured filtering should use mode=fts instead of
 		// falling through to a 500 from the engine's "empty query"
 		// rejection.
-		writeError(w, http.StatusBadRequest, "missing_free_text",
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_free_text",
 			"mode=vector|hybrid requires at least one free-text term; use mode=fts for filter-only queries")
 		return
 	}
@@ -1561,7 +1548,7 @@ func (s *Server) buildHybridFilter(
 			TookMS: time.Since(start).Milliseconds(),
 		}) {
 			s.logger.Error("build hybrid filter failed", "mode", mode, "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "filter resolution failed")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "filter resolution failed")
 		}
 		return vector.Filter{}, false
 	}
@@ -1618,20 +1605,15 @@ func (s *Server) executeHybridSearch(
 	reqCtx := r.Context()
 	freeText := strings.Join(parsed.TextTerms, " ")
 
-	subjectTerms := make([]string, 0, len(parsed.TextTerms))
-	for _, t := range parsed.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
-
 	fetchLimit := offset + pageSize + 1
 	maxPage := vectorCfg.Search.MaxPageSizeHybridClamp()
 	req := hybrid.SearchRequest{
-		Mode:         hybrid.Mode(mode),
-		FreeText:     freeText,
-		Filter:       filter,
-		Limit:        fetchLimit,
-		SubjectTerms: subjectTerms,
-		Explain:      explain,
+		Mode:     hybrid.Mode(mode),
+		FreeText: freeText,
+		Filter:   filter,
+		Limit:    fetchLimit,
+		Terms:    parsed.TextTerms,
+		Explain:  explain,
 	}
 
 	scoped := !filter.IsEmpty()
@@ -1665,15 +1647,15 @@ func (s *Server) executeHybridSearch(
 		}
 		switch {
 		case errors.Is(err, vector.ErrNotEnabled):
-			writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 				"vector search is not configured")
 		case errors.Is(err, vector.ErrIndexStale):
 			s.writeIndexStale(reqCtx, w, err)
 		case errors.Is(err, vector.ErrIndexBuilding):
-			writeError(w, http.StatusServiceUnavailable, "index_building",
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "index_building",
 				"the initial vector index is still being built")
 		case errors.Is(err, vector.ErrIndexScopeMismatch):
-			writeError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
 		default:
 			if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, diag) {
 				return "", true
@@ -1683,7 +1665,7 @@ func (s *Server) executeHybridSearch(
 				"phase", diag.Phase, "accelerator", diag.Accelerator,
 				"took_ms", diag.TookMS, "query_embedding_ms", diag.QueryEmbeddingMS,
 				"retrieval_ms", diag.RetrievalMS, "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "search failed")
 		}
 		return "", true
 	}
@@ -1714,40 +1696,36 @@ func (s *Server) executeHybridSearch(
 	for i, h := range pageHits {
 		hitIDs[i] = h.MessageID
 	}
+	writeHydrationError := func(w http.ResponseWriter, err error) bool {
+		hydrationDiag := SearchPhaseDiagnostics{
+			Phase:            "hydration",
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(start).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
+		}
+		return s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag)
+	}
 	summaries, err := s.getMessagesSummariesByIDs(reqCtx, hitIDs)
 	if err != nil {
-		hydrationDiag := SearchPhaseDiagnostics{
-			Phase:            "hydration",
-			Accelerator:      meta.Accelerator,
-			TookMS:           time.Since(start).Milliseconds(),
-			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
-			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
-			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
-		}
-		if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
+		if writeHydrationError(w, err) {
 			return "", true
 		}
-		s.logger.Warn("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
-		summaries = nil
+		s.logger.Error("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "search failed")
+		return "", true
 	}
-	byID := make(map[int64]APIMessage, len(summaries))
-	for _, m := range summaries {
+	marked := make([]MessageSummary, len(summaries))
+	for i, m := range summaries {
+		marked[i] = toMessageSummary(m)
+	}
+	if !s.maskMessageSummariesWithHandler(w, r.WithContext(reqCtx), marked, nil, writeHydrationError) {
+		return "", true
+	}
+	byID := make(map[int64]MessageSummary, len(marked))
+	for _, m := range marked {
 		byID[m.ID] = m
-	}
-	metadata, err := s.searchMetadata(reqCtx, hitIDs, nil, false)
-	if err != nil {
-		hydrationDiag := SearchPhaseDiagnostics{
-			Phase:            "hydration",
-			Accelerator:      meta.Accelerator,
-			TookMS:           time.Since(start).Milliseconds(),
-			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
-			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
-			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
-		}
-		if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
-			return "", true
-		}
-		s.logger.Warn("hybrid attachment names failed", "ids", len(hitIDs), "error", err)
 	}
 	items := make([]hybridSearchItem, 0, len(pageHits))
 	for _, h := range pageHits {
@@ -1759,11 +1737,7 @@ func (s *Server) executeHybridSearch(
 			// GetMessage returning nil.
 			continue
 		}
-		item := hybridSearchItem{MessageSummary: toMessageSummary(msg)}
-		if extra, ok := metadata[msg.ID]; ok {
-			item.AttachmentNames = extra.AttachmentNames
-			item.AttachmentCount = &extra.AttachmentCount
-		}
+		item := hybridSearchItem{MessageSummary: msg}
 		if explain {
 			sb := &scoreBreakdown{SubjectBoosted: h.SubjectBoosted}
 			if !math.IsNaN(h.RRFScore) {
@@ -1784,22 +1758,14 @@ func (s *Server) executeHybridSearch(
 	}
 	if includeMatches {
 		if err := s.enrichHybridMatches(reqCtx, backend, vectorCfg, meta.Generation.ID, meta.QueryVector, items, minScore); err != nil {
-			hydrationDiag := SearchPhaseDiagnostics{
-				Phase:            "hydration",
-				Accelerator:      meta.Accelerator,
-				TookMS:           time.Since(start).Milliseconds(),
-				QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
-				RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
-				HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
-			}
-			if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
+			if writeHydrationError(w, err) {
 				return "", true
 			}
 		}
 	}
 	hydrationDuration := time.Since(hydrationStarted)
 
-	writeJSON(w, http.StatusOK, hybridSearchResponse{
+	apiwire.WriteJSON(w, http.StatusOK, hybridSearchResponse{
 		Query:                 q,
 		Mode:                  mode,
 		Returned:              len(items),
@@ -1902,20 +1868,20 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 	start := time.Now()
 
 	seedID, err := parseRequiredInt64Query(r, "message_id")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_message_id", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_message_id", err.Error())
 		return
 	}
 
-	limit, _, err := queryInt(r, "limit")
+	limit, _, err := apiwire.QueryInt(r, "limit")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if limit < 1 {
@@ -1934,7 +1900,7 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return
 		}
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	scoped := !filter.IsEmpty()
@@ -2022,8 +1988,9 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
 			return
 		}
-		s.logger.Warn("hydrate similar hits failed", "ids", len(wantIDs), "error", err)
-		summaries = nil
+		s.logger.Error("hydrate similar hits failed", "ids", len(wantIDs), "error", err)
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "similar search failed")
+		return
 	}
 	byID := make(map[int64]APIMessage, len(summaries))
 	for _, msg := range summaries {
@@ -2037,9 +2004,12 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		messages = append(messages, toMessageSummary(msg))
 	}
+	if !s.maskMessageSummaries(w, r, messages, nil) {
+		return
+	}
 	hydrationDuration := time.Since(hydrationStarted)
 
-	writeJSON(w, http.StatusOK, similarSearchResponse{
+	apiwire.WriteJSON(w, http.StatusOK, similarSearchResponse{
 		SeedMessageID: seedID,
 		Returned:      len(messages),
 		Accelerator:   searchMeta.Accelerator,
@@ -2072,19 +2042,19 @@ func parseRequiredInt64Query(r *http.Request, name string) (int64, error) {
 	return id, nil
 }
 
-func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPError) {
+func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiwire.HTTPError) {
 	var filter vector.Filter
 	scopes, err := parseAccountScopes(r)
 	if err != nil {
-		return filter, apiHTTPErrorFromParam(err)
+		return filter, apiwire.HTTPErrorFromParam(err)
 	}
 	filter.AccountScopes = scopes
-	if account := r.URL.Query().Get("account"); account != "" {
+	if account := r.URL.Query().Get("account"); account != "" || r.URL.Query().Has("source_id") {
 		cliStore, apiErr := s.cliStore()
 		if apiErr != nil {
 			return filter, apiErr
 		}
-		scope, err := resolveCLIStatsScope(r.Context(), cliStore, account, "")
+		scope, err := resolveCLIReadScope(r, cliStore, account, "")
 		if err != nil {
 			return filter, s.cliScopeError(err)
 		}
@@ -2093,63 +2063,52 @@ func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPEr
 	if messageType := strings.TrimSpace(r.URL.Query().Get("message_type")); messageType != "" {
 		filter.MessageTypes = []string{strings.ToLower(messageType)}
 	}
-	if after, ok, err := queryDate(r, "after"); err != nil {
-		return filter, apiHTTPErrorFromParam(err)
+	if after, ok, err := apiwire.QueryDate(r, "after"); err != nil {
+		return filter, apiwire.HTTPErrorFromParam(err)
 	} else if ok {
 		filter.After = &after
 	}
-	if before, ok, err := queryDate(r, "before"); err != nil {
-		return filter, apiHTTPErrorFromParam(err)
+	if before, ok, err := apiwire.QueryDate(r, "before"); err != nil {
+		return filter, apiwire.HTTPErrorFromParam(err)
 	} else if ok {
 		filter.Before = &before
 	}
-	if hasAttachment, ok, err := queryBool(r, "has_attachment"); err != nil {
-		return filter, apiHTTPErrorFromParam(err)
+	if hasAttachment, ok, err := apiwire.QueryBool(r, "has_attachment"); err != nil {
+		return filter, apiwire.HTTPErrorFromParam(err)
 	} else if ok && hasAttachment {
 		filter.HasAttachment = &hasAttachment
 	}
 	return filter, nil
 }
 
-func parseAPITime(value string) (time.Time, error) {
-	if t, err := time.Parse(time.RFC3339, value); err == nil {
-		return t.UTC(), nil
-	}
-	t, err := time.Parse("2006-01-02", value)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("parse API time %q: %w", value, err)
-	}
-	return t.UTC(), nil
-}
-
 func (s *Server) writeVectorSearchError(ctx context.Context, w http.ResponseWriter, err error, operation string) {
 	switch {
 	case errors.Is(err, vector.ErrNotEnabled):
-		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 			"vector search is not configured")
 	case errors.Is(err, vector.ErrIndexStale):
 		s.writeIndexStale(ctx, w, err)
 	case errors.Is(err, vector.ErrIndexBuilding):
-		writeError(w, http.StatusServiceUnavailable, "index_building",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "index_building",
 			"the initial vector index is still being built")
 	case errors.Is(err, vector.ErrEmbeddingTimeout):
-		writeError(w, http.StatusServiceUnavailable, "embedding_timeout",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "embedding_timeout",
 			"the embedding endpoint did not respond in time; retry, or raise [vector.embeddings].timeout")
 	case errors.Is(err, vector.ErrIndexScopeMismatch):
-		writeError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
 	default:
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("vector search failed", "operation", operation, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", operation+" failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", operation+" failed")
 	}
 }
 
 // handleListAccounts returns all configured accounts.
 func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	if s.scheduler == nil {
-		writeError(w, http.StatusServiceUnavailable, "scheduler_unavailable", "Scheduler not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "scheduler_unavailable", "Scheduler not available")
 		return
 	}
 
@@ -2199,14 +2158,14 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 		accounts = []AccountInfo{}
 	}
 
-	writeJSON(w, http.StatusOK, AccountListResponse{Accounts: accounts})
+	apiwire.WriteJSON(w, http.StatusOK, AccountListResponse{Accounts: accounts})
 }
 
 // handleSourceStatus returns read-only sync status for all matching sources.
 func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 	statusStore, ok := s.store.(SourceStatusStore)
 	if s.store == nil || !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 
@@ -2220,33 +2179,17 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 			"source_type", sourceType,
 			"error", err,
 		)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
 		return
 	}
 
-	scheduledSources := make(map[int64][]AccountStatus)
-	if s.scheduler != nil && slices.ContainsFunc(sources, func(source *store.Source) bool {
-		return s.sourceScheduling(source.SourceType, source.Identifier, sources).kind == sourceScheduleAccount
-	}) {
-		resolver, ok := s.store.(scheduleSourceResolver)
-		if !ok {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
-			return
+	schedules, _, err := s.accountSchedules(r.Context())
+	if err != nil {
+		if r.Context().Err() == nil {
+			s.logger.Error("failed to resolve scheduled source", "error", err)
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
 		}
-		for _, scheduled := range s.scheduler.Status() {
-			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), scheduled.Email)
-			if err != nil {
-				if r.Context().Err() == nil {
-					s.logger.Error("failed to resolve scheduled source", "error", err)
-					writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
-				}
-				return
-			}
-			matches, _ = scheduler.SelectSyncSources(matches, scheduled.Email)
-			for _, match := range matches {
-				scheduledSources[match.ID] = append(scheduledSources[match.ID], scheduled)
-			}
-		}
+		return
 	}
 	failing := s.syncAlertSnapshot().Failing
 	statuses := make([]SourceStatus, 0, len(sources))
@@ -2254,7 +2197,7 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
-		status, err := s.sourceStatus(r.Context(), statusStore, source, sources, scheduledSources[source.ID])
+		status, err := s.sourceStatus(r.Context(), statusStore, source, sources, schedules[source.ID])
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -2265,19 +2208,104 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 				"identifier", source.Identifier,
 				"error", err,
 			)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
 			return
 		}
 		applyFailingSource(&status, failing)
 		statuses = append(statuses, status)
 	}
 
-	writeJSON(w, http.StatusOK, SourceStatusResponse{Sources: statuses})
+	apiwire.WriteJSON(w, http.StatusOK, SourceStatusResponse{Sources: statuses})
 }
 
-// sourceScheduling restricts the singleton Messages job to its import target.
+// accountSchedules returns the scheduled accounts that sync each source, and
+// the scheduled accounts that have no source yet.
+func (s *Server) accountSchedules(ctx context.Context) (schedules map[int64][]AccountStatus, missing []AccountStatus, err error) {
+	if s.scheduler == nil {
+		return nil, nil, nil
+	}
+	accounts := s.scheduler.Status()
+	if len(accounts) == 0 {
+		return nil, nil, nil
+	}
+	resolver, ok := s.store.(scheduleSourceResolver)
+	if !ok {
+		return nil, nil, errors.New("store cannot resolve scheduled sources")
+	}
+	schedules = make(map[int64][]AccountStatus)
+	for _, scheduled := range accounts {
+		matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(ctx, scheduled.Email)
+		if err != nil {
+			return nil, nil, err
+		}
+		matches, retired := scheduler.SelectSyncSources(matches, scheduled.Email)
+		if len(matches) == 0 && !retired {
+			missing = append(missing, scheduled)
+		}
+		for _, match := range matches {
+			schedules[match.ID] = append(schedules[match.ID], scheduled)
+		}
+	}
+	return schedules, missing, nil
+}
+
+// scheduledSources reports which sources an account or generic job syncs, and
+// the scheduled ones with no source yet: some importers fail before creating one.
+func (s *Server) scheduledSources(ctx context.Context, sources []*store.Source) (scheduled map[int64]bool, missing []freshness.LoopBehindSource, err error) {
+	schedules, accounts, err := s.accountSchedules(ctx)
+	if err != nil || s.scheduler == nil {
+		return nil, nil, err
+	}
+	addMissing := func(sourceType, identifier, lastError string) {
+		hint := "Its scheduled sync hasn't saved anything yet."
+		if lastError != "" {
+			// Sources cannot show this account, so its error appears nowhere else.
+			hint = "Its scheduled sync failed: " + lastError
+		}
+		missing = append(missing, freshness.LoopBehindSource{SourceType: sourceType, Identifier: identifier, Hint: hint})
+	}
+	for _, account := range accounts {
+		// The scheduler syncs an account without a source as Gmail.
+		addMissing(sourceTypeGmail, account.Email, account.LastError)
+	}
+	hasSource := make(map[string]bool, len(sources))
+	for _, source := range sources {
+		if job, ok := SchedulerJobNameForSource(source.SourceType, source.Identifier); ok {
+			hasSource[job] = true
+		}
+	}
+	for _, job := range s.scheduler.JobStatus() {
+		if job.Name == InlineJobName {
+			// This job syncs every account in the config, so check each one.
+			for _, account := range s.cfg.Inline.Accounts {
+				if !slices.ContainsFunc(sources, func(source *store.Source) bool {
+					return source.SourceType == sourceTypeInline && source.Identifier == account.Identifier
+				}) {
+					addMissing(sourceTypeInline, account.Identifier, job.LastError)
+				}
+			}
+		} else if !hasSource[job.Name] {
+			kind, identifier, _ := strings.Cut(job.Name, ":")
+			addMissing(strings.ReplaceAll(kind, "-", "_"), cmp.Or(identifier, job.Name), job.LastError)
+		}
+	}
+	scheduled = make(map[int64]bool, len(sources))
+	for _, source := range sources {
+		scheduling := s.sourceScheduling(source.SourceType, source.Identifier, sources)
+		scheduled[source.ID] = len(schedules[source.ID]) > 0 ||
+			scheduling.kind == sourceScheduleGeneric && s.scheduler.IsJobScheduled(scheduling.jobName)
+	}
+	return scheduled, missing, nil
+}
+
+// sourceScheduling restricts the singleton Messages job to its import target
+// and the singleton Inline job to the accounts in the config.
 func (s *Server) sourceScheduling(sourceType, identifier string, sources []*store.Source) sourceScheduleClassification {
 	scheduling := classifySourceScheduling(sourceType, identifier)
+	if sourceType == sourceTypeInline && s.cfg.GetInlineAccount(identifier) == nil {
+		// Inline accounts can be scheduled, but no job syncs this one.
+		return sourceScheduleClassification{kind: sourceScheduleGeneric}
+	}
 	if sourceType != "apple_messages" {
 		return scheduling
 	}
@@ -2312,6 +2340,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		ID:         source.ID,
 		SourceType: source.SourceType,
 		Identifier: source.Identifier,
+		Retired:    source.MergedIntoSourceID != 0,
 		UpdatedAt:  source.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 	if source.DisplayName.Valid {
@@ -2356,7 +2385,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	switch {
 	case scheduling.kind == sourceScheduleNonSchedulable:
 		status.SyncUnavailableReason = "source_not_schedulable"
-	case source.MergedIntoSourceID != 0:
+	case status.Retired:
 		clearScheduledStatus(&status)
 		status.SyncUnavailableReason = "source_not_schedulable"
 	case source.HistoryOnly:
@@ -2414,7 +2443,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 			return SourceStatus{}, err
 		}
 	}
-	if mail || source.SourceType == "discord_package" {
+	if mail || source.SourceType == "discord_package" || source.SourceType == synctechsms.SourceType {
 		summary, err := statusStore.SummarizeUnresolved(ctx, source.ID)
 		if err != nil {
 			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
@@ -2526,7 +2555,7 @@ func syncRunStatus(run *store.SyncRun) *SyncRunStatus {
 	if run.CompletedAt.Valid {
 		status.CompletedAt = nullableTimePtr(run.CompletedAt.Time)
 	}
-	if run.ErrorMessage.Valid {
+	if run.ErrorMessage.Valid && !run.PausedForChange() {
 		status.ErrorMessage = new(run.ErrorMessage.String)
 	}
 	return status
@@ -2552,13 +2581,13 @@ func syncRunItemStatuses(items []store.SyncRunItem) []SyncRunItemStatus {
 // handleTriggerSync manually triggers a sync for an account.
 func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 	if s.scheduler == nil {
-		writeError(w, http.StatusServiceUnavailable, "scheduler_unavailable", "Scheduler not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "scheduler_unavailable", "Scheduler not available")
 		return
 	}
 
 	account := r.PathValue("account")
 	if account == "" {
-		writeError(w, http.StatusBadRequest, "missing_account", "Account email is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_account", "Account email is required")
 		return
 	}
 	sourceType := r.URL.Query().Get("source_type")
@@ -2569,21 +2598,21 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 	if sourceType == "apple_messages" {
 		statusStore, ok := s.store.(SourceStatusStore)
 		if !ok {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
 			return
 		}
 		var err error
 		sources, err = statusStore.ListSourcesContext(r.Context(), sourceType)
 		if err != nil {
 			s.logger.Error("failed to select scheduled source", "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
 			return
 		}
 	}
 	scheduling := s.sourceScheduling(sourceType, account, sources)
 	switch scheduling.kind {
 	case sourceScheduleNonSchedulable:
-		writeError(w, http.StatusBadRequest, "source_not_schedulable", "Source type cannot be scheduled: "+sourceType)
+		apiwire.WriteError(w, http.StatusBadRequest, "source_not_schedulable", "Source type cannot be scheduled: "+sourceType)
 		return
 	case sourceScheduleGeneric:
 		if sourceType == "beeper" {
@@ -2591,23 +2620,23 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 				beeperSources, err := statusStore.ListSourcesContext(r.Context(), "beeper")
 				if err != nil {
 					s.logger.Error("failed to inspect beeper source state", "error", err)
-					writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+					apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
 					return
 				}
 				for _, src := range beeperSources {
 					if src.Identifier == account || (src.Alias != "" && strings.EqualFold(src.Alias, account)) {
 						if src.HistoryOnly {
-							writeError(w, http.StatusConflict, "history_only",
+							apiwire.WriteError(w, http.StatusConflict, "history_only",
 								fmt.Sprintf("Beeper source %d is history-only; run 'msgvault update-account --source-id %d --history-only=false' to resume syncing", src.ID, src.ID))
 							return
 						}
 						if src.ReanchorRequired {
-							writeError(w, http.StatusConflict, syncalert.AttentionReasonReanchorRequired,
+							apiwire.WriteError(w, http.StatusConflict, syncalert.AttentionReasonReanchorRequired,
 								"Beeper source requires re-anchor. "+syncalert.ReanchorHint(src.ID, src.Identifier))
 							return
 						}
 						if filterReason := s.cfg.SourceFilterReason(src.SourceType, src.Identifier); filterReason != "" {
-							writeError(w, http.StatusConflict, filterReason,
+							apiwire.WriteError(w, http.StatusConflict, filterReason,
 								syncalert.ConfigFilterHint(src.ID, src.SourceType, src.Identifier, filterReason))
 							return
 						}
@@ -2617,14 +2646,14 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !s.scheduler.IsJobScheduled(scheduling.jobName) {
-			writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
 			return
 		}
 		disp, err := s.scheduler.StartJob(scheduling.jobName, manual)
 		if err != nil {
 			s.logger.Error("failed to trigger generic sync job",
 				"job", scheduling.jobName, "identifier", account, "error", err)
-			writeError(w, http.StatusConflict, "sync_error", err.Error())
+			apiwire.WriteError(w, http.StatusConflict, "sync_error", err.Error())
 			return
 		}
 		s.logger.Info("generic sync triggered via API",
@@ -2638,7 +2667,7 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		default:
 			message = "Sync for " + account + " is already queued or has a follow-up pending; request merged, no additional run"
 		}
-		writeJSON(w, http.StatusAccepted, TriggerSyncResponse{
+		apiwire.WriteJSON(w, http.StatusAccepted, TriggerSyncResponse{
 			Status:      "accepted",
 			Message:     message,
 			Disposition: string(disp),
@@ -2649,7 +2678,7 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		if resolver, ok := s.store.(scheduleSourceResolver); ok && (sourceType != "" || !s.scheduler.IsScheduled(account)) {
 			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), account)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+				apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
 				return
 			}
 			for _, source := range matches {
@@ -2660,7 +2689,7 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 				for _, scheduled := range s.scheduler.Status() {
 					selected, err := s.scheduleSelectsSource(r.Context(), scheduled.Email, source)
 					if err != nil {
-						writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+						apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
 						return
 					}
 					if selected {
@@ -2672,16 +2701,16 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if label == "" || !s.scheduler.IsScheduled(label) {
-			writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
 			return
 		}
 		if err := s.scheduler.TriggerSync(label, manual); err != nil {
 			s.logger.Error("failed to trigger sync", "account", account, "error", err)
-			writeError(w, http.StatusConflict, "sync_error", err.Error())
+			apiwire.WriteError(w, http.StatusConflict, "sync_error", err.Error())
 			return
 		}
 		s.logger.Info("sync triggered via API", "account", account)
-		writeJSON(w, http.StatusAccepted, TriggerSyncResponse{
+		apiwire.WriteJSON(w, http.StatusAccepted, TriggerSyncResponse{
 			Status:  "accepted",
 			Message: "Sync started for " + account,
 		})
@@ -2691,7 +2720,7 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 // handleSchedulerStatus returns the scheduler status.
 func (s *Server) handleSchedulerStatus(w http.ResponseWriter, r *http.Request) {
 	if s.scheduler == nil {
-		writeError(w, http.StatusServiceUnavailable, "scheduler_unavailable", "Scheduler not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "scheduler_unavailable", "Scheduler not available")
 		return
 	}
 
@@ -2700,7 +2729,7 @@ func (s *Server) handleSchedulerStatus(w http.ResponseWriter, r *http.Request) {
 		statuses = []AccountStatus{}
 	}
 
-	writeJSON(w, http.StatusOK, SchedulerStatusResponse{
+	apiwire.WriteJSON(w, http.StatusOK, SchedulerStatusResponse{
 		Running:  s.scheduler.IsRunning(),
 		Accounts: statuses,
 	})
@@ -2730,49 +2759,49 @@ type TokenUploadRequest struct {
 func (s *Server) handleUploadToken(w http.ResponseWriter, r *http.Request) {
 	email := r.PathValue("email")
 	if email == "" {
-		writeError(w, http.StatusBadRequest, "missing_email", "Email address is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_email", "Email address is required")
 		return
 	}
 
 	// Validate email format (basic check)
 	if !strings.Contains(email, "@") || !strings.Contains(email, ".") {
-		writeError(w, http.StatusBadRequest, "invalid_email", "Invalid email format")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_email", "Invalid email format")
 		return
 	}
 
 	// Read and validate token JSON
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)) // 1MB limit
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "read_error", "Failed to read request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "read_error", "Failed to read request body")
 		return
 	}
 
 	var tf tokenFile
 	if err := json.Unmarshal(body, &tf); err != nil {
 		s.logger.Warn("invalid token JSON", "error", err)
-		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid token JSON format")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_json", "Invalid token JSON format")
 		return
 	}
 
 	// Validate token has required fields
 	if tf.RefreshToken == "" {
-		writeError(w, http.StatusBadRequest, "invalid_token", "Token must include refresh_token")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_token", "Token must include refresh_token")
 		return
 	}
 
 	data, err := json.Marshal(tf, jsontext.WithIndent("  "), json.Deterministic(true))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to serialize token")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to serialize token")
 		return
 	}
 	if err := oauth.NewTokenStore(s.cfg.TokensDir(), s.cfg.OAuth.Tokens).Write(r.Context(), email, data); err != nil {
 		s.logger.Error("failed to save uploaded token", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to save token")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to save token")
 		return
 	}
 
 	s.logger.Info("token uploaded via API", "email", email)
-	writeJSON(w, http.StatusCreated, StatusMessageResponse{
+	apiwire.WriteJSON(w, http.StatusCreated, StatusMessageResponse{
 		Status:  "created",
 		Message: "Token saved for " + email,
 	})
@@ -2792,23 +2821,23 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	dec := jsontext.NewDecoder(r.Body)
 	if err := json.UnmarshalDecode(dec, &req); err != nil {
 		s.logger.Warn("invalid account request JSON", "error", err)
-		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid request JSON format")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_json", "Invalid request JSON format")
 		return
 	}
-	if !requireSingleJSONValue(w, dec, "invalid_json") {
+	if !apiwire.RequireSingleJSONValue(w, dec, "invalid_json") {
 		return
 	}
 
 	// Validate email
 	if req.Email == "" {
-		writeError(w, http.StatusBadRequest, "missing_email", "Email is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_email", "Email is required")
 		return
 	}
 	// An IMAP account is registered under its server URL, whose host needs no dot.
 	imapConfig, imapErr := imapclient.ParseIdentifier(req.Email)
 	isIMAP := imapErr == nil && imapConfig.Host != "" && imapConfig.Username != ""
 	if !isIMAP && (!strings.Contains(req.Email, "@") || !strings.Contains(req.Email, ".")) {
-		writeError(w, http.StatusBadRequest, "invalid_email", "Invalid email format")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_email", "Invalid email format")
 		return
 	}
 
@@ -2820,7 +2849,7 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 
 	// Validate cron expression before persisting
 	if err := scheduler.ValidateCronExpr(req.Schedule); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
 		return
 	}
 
@@ -2829,13 +2858,13 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.cfgMu.Unlock()
 		s.logger.Error("failed to read config", "error", err)
-		writeError(w, http.StatusInternalServerError, "save_error", fmt.Errorf("%w: %w", config.ErrSaveRefused, err).Error())
+		apiwire.WriteError(w, http.StatusInternalServerError, "save_error", fmt.Errorf("%w: %w", config.ErrSaveRefused, err).Error())
 		return
 	}
 	for _, account := range persisted.Accounts {
 		if account.Email == req.Email && account.Schedule != "" {
 			s.cfgMu.Unlock()
-			writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "exists", Message: "Account already configured for " + req.Email})
+			apiwire.WriteJSON(w, http.StatusOK, StatusMessageResponse{Status: "exists", Message: "Account already configured for " + req.Email})
 			return
 		}
 	}
@@ -2856,7 +2885,7 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, config.ErrSaveRefused) {
 			message = err.Error()
 		}
-		writeError(w, http.StatusInternalServerError, "save_error", message)
+		apiwire.WriteError(w, http.StatusInternalServerError, "save_error", message)
 		return
 	}
 	// Only the newly registered schedule becomes live. Other saved changes
@@ -2879,7 +2908,7 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.logger.Info("account added via API", "email", req.Email, "schedule", req.Schedule)
-	writeJSON(w, http.StatusCreated, StatusMessageResponse{
+	apiwire.WriteJSON(w, http.StatusCreated, StatusMessageResponse{
 		Status:  "created",
 		Message: "Account added for " + req.Email,
 	})
@@ -2900,6 +2929,9 @@ type QueryRequest struct {
 var ErrSQLQueryEngineUnavailable = errors.New("SQL query requires DuckDB engine (analytics cache may not be built)")
 var ErrCacheBuildUnavailable = errors.New("analytics cache build unavailable")
 
+// AnalyticsInitializingMessage identifies a temporary startup failure.
+const AnalyticsInitializingMessage = "Analytics engine is initializing"
+
 // handleQuery executes a raw SQL query against DuckDB views.
 // POST /api/v1/query.
 func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
@@ -2914,22 +2946,22 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	var req QueryRequest
 	dec := jsontext.NewDecoder(r.Body)
 	if err := json.UnmarshalDecode(dec, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
 		return
 	}
-	if !requireSingleJSONValue(w, dec, "invalid_json") {
+	if !apiwire.RequireSingleJSONValue(w, dec, "invalid_json") {
 		return
 	}
 	if req.SQL == "" {
-		writeError(w, http.StatusBadRequest, "missing_sql", "Field 'sql' is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_sql", "Field 'sql' is required")
 		return
 	}
 	// Reject writes and multi-statement input before execution. The engine
 	// enforces this too (for in-process callers), but checking here guarantees
 	// the endpoint contract and returns a clear 400 without touching the query
 	// runner.
-	if err := query.EnsureReadOnly(req.SQL); err != nil {
-		writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
+	if err := readonly.EnsureReadOnly(req.SQL); err != nil {
+		apiwire.WriteError(w, http.StatusBadRequest, "not_read_only", err.Error())
 		return
 	}
 	fresh := false
@@ -2938,12 +2970,12 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	}
 	if values, present := r.URL.Query()["fresh"]; present {
 		if len(values) != 1 {
-			writeError(w, http.StatusBadRequest, "invalid_fresh", "Specify fresh once")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_fresh", "Specify fresh once")
 			return
 		}
 		parsed, err := strconv.ParseBool(values[0])
 		if err != nil || (req.Fresh != nil && parsed != *req.Fresh) {
-			writeError(w, http.StatusBadRequest, "invalid_fresh", "Invalid or conflicting fresh value")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_fresh", "Invalid or conflicting fresh value")
 			return
 		}
 		fresh = parsed
@@ -2953,7 +2985,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	// engine, but do not start a duplicate build while it is unavailable.
 	if s.analyticsCacheInitializingForContext(r.Context()) {
 		if _, usable := s.queryEngineForContext(r.Context()).(query.SQLQuerier); !usable {
-			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Analytics engine is initializing")
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", AnalyticsInitializingMessage)
 			return
 		}
 	}
@@ -2974,44 +3006,50 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	}
 	if err != nil {
 		if errors.Is(err, ErrCacheBuildUnavailable) {
-			writeError(w, http.StatusServiceUnavailable, "cache_build_unavailable", err.Error())
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "cache_build_unavailable", err.Error())
 			return
 		}
 		if errors.Is(err, ErrSQLQueryEngineUnavailable) {
-			writeError(w, http.StatusServiceUnavailable,
-				"engine_unavailable",
-				ErrSQLQueryEngineUnavailable.Error())
+			message := ErrSQLQueryEngineUnavailable.Error()
+			if s.analyticsModeForContext(r.Context()) == AnalyticsModePostgres {
+				message = "SQL queries require a SQLite archive; this archive uses PostgreSQL"
+			}
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", message)
 			return
 		}
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
-		if errors.Is(err, query.ErrQueryNotReadOnly) {
-			writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
+		if errors.Is(err, readonly.ErrQueryNotReadOnly) {
+			apiwire.WriteError(w, http.StatusBadRequest, "not_read_only", err.Error())
 			return
 		}
-		writeError(w, http.StatusBadRequest, "query_error", err.Error())
+		if errors.Is(err, query.ErrSQLResultTooLarge) {
+			apiwire.WriteError(w, http.StatusBadRequest, "result_too_large", query.ErrSQLResultTooLarge.Error())
+			return
+		}
+		apiwire.WriteError(w, http.StatusBadRequest, "query_error", err.Error())
 		return
 	}
 	if accepted != nil {
-		writeJSON(w, http.StatusAccepted, accepted)
+		apiwire.WriteJSON(w, http.StatusAccepted, accepted)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, result)
+	apiwire.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleCacheBuildStatus(w http.ResponseWriter, r *http.Request) {
 	if s.cacheBuildStatusReader == nil {
-		writeError(w, http.StatusServiceUnavailable, "cache_build_unavailable", "Analytics cache build status unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "cache_build_unavailable", "Analytics cache build status unavailable")
 		return
 	}
 	status, ok := s.cacheBuildStatusReader(r.PathValue("job_id"))
 	if !ok {
-		writeError(w, http.StatusNotFound, "cache_build_not_found", "Analytics cache build not found")
+		apiwire.WriteError(w, http.StatusNotFound, "cache_build_not_found", "Analytics cache build not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, status)
+	apiwire.WriteJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) runSQLQuery(ctx context.Context, sql string) (*query.QueryResult, error) {
@@ -3029,7 +3067,7 @@ func (s *Server) writeIfAnalyticsInitializing(ctx context.Context, w http.Respon
 	if !s.analyticsInitializingForContext(ctx) {
 		return false
 	}
-	writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Analytics engine is initializing")
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", AnalyticsInitializingMessage)
 	return true
 }
 
@@ -3078,6 +3116,8 @@ type TotalStatsResponse struct {
 
 // SearchFastResponse represents fast search results with stats.
 type SearchFastResponse struct {
+	HasMore          bool                `json:"has_more,omitzero"`
+	Conversations    []ConversationHit   `json:"conversations,omitzero"`
 	Warnings         []string            `json:"warnings,omitempty"`
 	IndexState       string              `json:"index_state,omitempty"`
 	Query            string              `json:"query"`
@@ -3304,18 +3344,18 @@ func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
 	if v := r.URL.Query().Get("sort"); v != "" {
 		field, ok := parseSortField(v)
 		if !ok {
-			return opts, enumParamError("sort", v, aggregateSortFields)
+			return opts, apiwire.EnumParamError("sort", v, aggregateSortFields)
 		}
 		opts.SortField = field
 	}
 	if v := r.URL.Query().Get("direction"); v != "" {
 		dir, ok := parseSortDirection(v)
 		if !ok {
-			return opts, enumParamError("direction", v, sortDirections)
+			return opts, apiwire.EnumParamError("direction", v, sortDirections)
 		}
 		opts.SortDirection = dir
 	}
-	limit, ok, err := queryInt(r, "limit")
+	limit, ok, err := apiwire.QueryInt(r, "limit")
 	if err != nil {
 		return opts, err
 	}
@@ -3325,38 +3365,38 @@ func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
 	if v := r.URL.Query().Get("time_granularity"); v != "" {
 		gran, ok := parseTimeGranularity(v)
 		if !ok {
-			return opts, enumParamError("time_granularity", v, timeGranularities)
+			return opts, apiwire.EnumParamError("time_granularity", v, timeGranularities)
 		}
 		opts.TimeGranularity = gran
 	}
-	if sourceID, ok, err := queryInt64(r, "source_id"); err != nil {
+	if sourceID, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
 		return opts, err
 	} else if ok {
 		opts.SourceID = &sourceID
 	}
-	if sourceIDs, ok, err := queryInt64s(r, "source_ids"); err != nil {
+	if sourceIDs, ok, err := apiwire.QueryInt64s(r, "source_ids"); err != nil {
 		return opts, err
 	} else if ok {
 		opts.SourceIDs = normalizeSourceIDs(sourceIDs)
 	}
-	if r.URL.Query().Get("attachments_only") == "true" {
-		opts.WithAttachmentsOnly = true
+	if opts.WithAttachmentsOnly, _, err = apiwire.QueryBool(r, "attachments_only"); err != nil {
+		return opts, err
 	}
-	if r.URL.Query().Get("hide_deleted") == "true" {
-		opts.HideDeletedFromSource = true
+	if opts.HideDeletedFromSource, _, err = apiwire.QueryBool(r, "hide_deleted"); err != nil {
+		return opts, err
 	}
 	if v := r.URL.Query().Get("search_query"); v != "" {
-		if parsed := search.ParseOR(v); parsed.HasOR() && parsed.Err() != nil {
-			return opts, newParamError("search_query", parsed.Err().Error())
+		if parsed := search.ParseOR(v); parsed.Err() != nil {
+			return opts, apiwire.NewParamError("search_query", parsed.Err().Error())
 		}
 		opts.SearchQuery = v
 	}
-	if after, ok, err := queryDate(r, "after"); err != nil {
+	if after, ok, err := apiwire.QueryDate(r, "after"); err != nil {
 		return opts, err
 	} else if ok {
 		opts.After = &after
 	}
-	if before, ok, err := queryDate(r, "before"); err != nil {
+	if before, ok, err := apiwire.QueryDate(r, "before"); err != nil {
 		return opts, err
 	} else if ok {
 		opts.Before = &before
@@ -3402,48 +3442,46 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	filter.ListID = r.URL.Query().Get("list_id")
 	filter.MessageType = r.URL.Query().Get("message_type")
 
-	if v := r.URL.Query().Get("time_period"); v != "" {
-		if _, _, ok := query.ParseTimePeriodBounds(v); !ok {
-			return filter, newParamError("time_period",
-				fmt.Sprintf("query parameter %q must be YYYY, YYYY-MM, or YYYY-MM-DD, got %q", "time_period", v))
-		}
-		filter.TimeRange.Period = v
+	period, err := queryTimePeriod(r)
+	if err != nil {
+		return filter, err
 	}
+	filter.TimeRange.Period = period
 	if v := r.URL.Query().Get("time_granularity"); v != "" {
 		gran, ok := parseTimeGranularity(v)
 		if !ok {
-			return filter, enumParamError("time_granularity", v, timeGranularities)
+			return filter, apiwire.EnumParamError("time_granularity", v, timeGranularities)
 		}
 		filter.TimeRange.Granularity = gran
 	}
-	if id, ok, err := queryInt64(r, "conversation_id"); err != nil {
+	if id, ok, err := apiwire.QueryInt64(r, "conversation_id"); err != nil {
 		return filter, err
 	} else if ok {
 		filter.ConversationID = &id
 	}
-	if id, ok, err := queryInt64(r, "source_id"); err != nil {
+	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
 		return filter, err
 	} else if ok {
 		filter.SourceID = &id
 	}
-	if ids, ok, err := queryInt64s(r, "source_ids"); err != nil {
+	if ids, ok, err := apiwire.QueryInt64s(r, "source_ids"); err != nil {
 		return filter, err
 	} else if ok {
 		filter.SourceIDs = normalizeSourceIDs(ids)
 	}
-	if r.URL.Query().Get("attachments_only") == "true" {
-		filter.WithAttachmentsOnly = true
+	if filter.WithAttachmentsOnly, _, err = apiwire.QueryBool(r, "attachments_only"); err != nil {
+		return filter, err
 	}
-	if r.URL.Query().Get("hide_deleted") == "true" {
-		filter.HideDeletedFromSource = true
+	if filter.HideDeletedFromSource, _, err = apiwire.QueryBool(r, "hide_deleted"); err != nil {
+		return filter, err
 	}
 
-	if after, ok, err := queryDate(r, "after"); err != nil {
+	if after, ok, err := apiwire.QueryDate(r, "after"); err != nil {
 		return filter, err
 	} else if ok {
 		filter.After = &after
 	}
-	if before, ok, err := queryDate(r, "before"); err != nil {
+	if before, ok, err := apiwire.QueryDate(r, "before"); err != nil {
 		return filter, err
 	} else if ok {
 		filter.Before = &before
@@ -3458,7 +3496,7 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 			}
 			vt, ok := parseViewType(name)
 			if !ok {
-				return filter, enumParamError("empty_targets", name, aggregateViewTypes)
+				return filter, apiwire.EnumParamError("empty_targets", name, aggregateViewTypes)
 			}
 			filter.SetEmptyTarget(vt)
 		}
@@ -3467,12 +3505,12 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	// Pagination. A non-numeric value is rejected; a negative offset/limit is
 	// clamped (limit=0 has a count-only meaning on some endpoints). The -1
 	// limit sentinel means "not provided" — callers apply their own default.
-	if offset, ok, err := queryInt(r, "offset"); err != nil {
+	if offset, ok, err := apiwire.QueryInt(r, "offset"); err != nil {
 		return filter, err
 	} else if ok && offset >= 0 {
 		filter.Pagination.Offset = offset
 	}
-	if limit, ok, err := queryInt(r, "limit"); err != nil {
+	if limit, ok, err := apiwire.QueryInt(r, "limit"); err != nil {
 		return filter, err
 	} else if ok && limit >= 0 {
 		filter.Pagination.Limit = limit
@@ -3488,13 +3526,13 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 		case "subject":
 			filter.Sorting.Field = query.MessageSortBySubject
 		default:
-			return filter, enumParamError("sort", v, messageSortFields)
+			return filter, apiwire.EnumParamError("sort", v, messageSortFields)
 		}
 	}
 	if v := r.URL.Query().Get("direction"); v != "" {
 		dir, ok := parseSortDirection(v)
 		if !ok {
-			return filter, enumParamError("direction", v, sortDirections)
+			return filter, apiwire.EnumParamError("direction", v, sortDirections)
 		}
 		filter.Sorting.Direction = dir
 	}
@@ -3503,53 +3541,50 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 }
 
 func parseTextFilter(r *http.Request) (query.TextFilter, error) {
-	var filter query.TextFilter
-	filter.ContactPhone = r.URL.Query().Get("contact_phone")
-	filter.ContactName = r.URL.Query().Get("contact_name")
-	filter.SourceType = r.URL.Query().Get("source_type")
-	filter.Label = r.URL.Query().Get("label")
+	drill, err := parseTextDrill(r)
+	if err != nil {
+		return query.TextFilter{}, err
+	}
+	filter := drill.Filter()
 
-	if id, ok, err := queryInt64(r, "source_id"); err != nil {
+	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
 		return filter, err
 	} else if ok {
 		filter.SourceID = &id
 	}
-	if ids, ok, err := queryInt64s(r, "participant_id"); err != nil {
+	if ids, ok, err := apiwire.QueryInt64s(r, "participant_id"); err != nil {
 		return filter, err
 	} else if ok {
 		for _, id := range ids {
 			if id <= 0 {
-				return filter, newParamError("participant_id", "query parameter \"participant_id\" must contain only positive integers")
+				return filter, apiwire.NewParamError("participant_id", "query parameter \"participant_id\" must contain only positive integers")
 			}
 		}
 		filter.ParticipantIDs = ids
 	}
-	if v := r.URL.Query().Get("time_period"); v != "" {
-		filter.TimeRange.Period = v
-	}
 	if v := r.URL.Query().Get("time_granularity"); v != "" {
 		gran, ok := parseTimeGranularity(v)
 		if !ok {
-			return filter, enumParamError("time_granularity", v, timeGranularities)
+			return filter, apiwire.EnumParamError("time_granularity", v, timeGranularities)
 		}
 		filter.TimeRange.Granularity = gran
 	}
-	if after, ok, err := queryDate(r, "after"); err != nil {
+	if after, ok, err := apiwire.QueryDate(r, "after"); err != nil {
 		return filter, err
 	} else if ok {
 		filter.After = &after
 	}
-	if before, ok, err := queryDate(r, "before"); err != nil {
+	if before, ok, err := apiwire.QueryDate(r, "before"); err != nil {
 		return filter, err
 	} else if ok {
 		filter.Before = &before
 	}
-	if offset, ok, err := queryInt(r, "offset"); err != nil {
+	if offset, ok, err := apiwire.QueryInt(r, "offset"); err != nil {
 		return filter, err
 	} else if ok && offset >= 0 {
 		filter.Pagination.Offset = offset
 	}
-	if limit, ok, err := queryInt(r, "limit"); err != nil {
+	if limit, ok, err := apiwire.QueryInt(r, "limit"); err != nil {
 		return filter, err
 	} else if ok && limit >= 0 {
 		filter.Pagination.Limit = limit
@@ -3557,14 +3592,14 @@ func parseTextFilter(r *http.Request) (query.TextFilter, error) {
 	if v := r.URL.Query().Get("sort"); v != "" {
 		field, ok := parseTextSortField(v)
 		if !ok {
-			return filter, enumParamError("sort", v, textSortFields)
+			return filter, apiwire.EnumParamError("sort", v, textSortFields)
 		}
 		filter.SortField = field
 	}
 	if v := r.URL.Query().Get("direction"); v != "" {
 		dir, ok := parseSortDirection(v)
 		if !ok {
-			return filter, enumParamError("direction", v, sortDirections)
+			return filter, apiwire.EnumParamError("direction", v, sortDirections)
 		}
 		filter.SortDirection = dir
 	}
@@ -3580,7 +3615,7 @@ func parseTextAggregateOptions(r *http.Request) (query.TextAggregateOptions, err
 		TimeGranularity: query.TimeMonth,
 	}
 
-	if id, ok, err := queryInt64(r, "source_id"); err != nil {
+	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
 		return opts, err
 	} else if ok {
 		opts.SourceID = &id
@@ -3588,18 +3623,18 @@ func parseTextAggregateOptions(r *http.Request) (query.TextAggregateOptions, err
 	if v := r.URL.Query().Get("sort"); v != "" {
 		field, ok := parseTextSortField(v)
 		if !ok {
-			return opts, enumParamError("sort", v, textSortFields)
+			return opts, apiwire.EnumParamError("sort", v, textSortFields)
 		}
 		opts.SortField = field
 	}
 	if v := r.URL.Query().Get("direction"); v != "" {
 		dir, ok := parseSortDirection(v)
 		if !ok {
-			return opts, enumParamError("direction", v, sortDirections)
+			return opts, apiwire.EnumParamError("direction", v, sortDirections)
 		}
 		opts.SortDirection = dir
 	}
-	if limit, ok, err := queryInt(r, "limit"); err != nil {
+	if limit, ok, err := apiwire.QueryInt(r, "limit"); err != nil {
 		return opts, err
 	} else if ok && limit > 0 {
 		opts.Limit = limit
@@ -3607,26 +3642,53 @@ func parseTextAggregateOptions(r *http.Request) (query.TextAggregateOptions, err
 	if v := r.URL.Query().Get("time_granularity"); v != "" {
 		gran, ok := parseTimeGranularity(v)
 		if !ok {
-			return opts, enumParamError("time_granularity", v, timeGranularities)
+			return opts, apiwire.EnumParamError("time_granularity", v, timeGranularities)
 		}
 		opts.TimeGranularity = gran
 		opts.TimeGranularitySet = true
 	}
-	if v := r.URL.Query().Get("search_query"); v != "" {
-		opts.SearchQuery = v
+	if opts.SearchQuery = r.URL.Query().Get("search_query"); search.Parse(opts.SearchQuery).Err() != nil {
+		return opts, apiwire.NewParamError("search_query", "search_query: "+search.Parse(opts.SearchQuery).Err().Error())
 	}
-	if after, ok, err := queryDate(r, "after"); err != nil {
+	if after, ok, err := apiwire.QueryDate(r, "after"); err != nil {
 		return opts, err
 	} else if ok {
 		opts.After = &after
 	}
-	if before, ok, err := queryDate(r, "before"); err != nil {
+	if before, ok, err := apiwire.QueryDate(r, "before"); err != nil {
 		return opts, err
 	} else if ok {
 		opts.Before = &before
 	}
+	var err error
+	opts.Drill, err = parseTextDrill(r)
+	return opts, err
+}
 
-	return opts, nil
+func queryTimePeriod(r *http.Request) (string, error) {
+	if v := r.URL.Query().Get("time_period"); v != "" {
+		if _, _, ok := query.ParseTimePeriodBounds(v); !ok {
+			return "", apiwire.NewParamError("time_period",
+				fmt.Sprintf("query parameter %q must be YYYY, YYYY-MM, or YYYY-MM-DD, got %q", "time_period", v))
+		}
+		return v, nil
+	}
+	return "", nil
+}
+
+func parseTextDrill(r *http.Request) (query.TextDrill, error) {
+	period, err := queryTimePeriod(r)
+	if err != nil {
+		return query.TextDrill{}, err
+	}
+	q := r.URL.Query()
+	return query.TextDrill{
+		ContactPhone: q.Get("contact_phone"),
+		ContactName:  q.Get("contact_name"),
+		SourceType:   q.Get("source_type"),
+		Label:        q.Get("label"),
+		TimePeriod:   period,
+	}, nil
 }
 
 // toAggregateRowJSON converts query.AggregateRow to JSON format.
@@ -3660,12 +3722,12 @@ func toTextConversationRow(row query.ConversationRow) TextConversationRow {
 func (s *Server) textEngine(ctx context.Context, w http.ResponseWriter) (query.TextEngine, bool) {
 	engine := s.queryEngineForContext(ctx)
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return nil, false
 	}
 	textEngine, ok := engine.(query.TextEngine)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "text_engine_unavailable", "Text query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "text_engine_unavailable", "Text query engine not available")
 		return nil, false
 	}
 	return textEngine, true
@@ -3676,7 +3738,7 @@ func (s *Server) textSnapshotReader(
 ) (query.TextSnapshotReader, bool) {
 	reader, ok := textEngine.(query.TextSnapshotReader)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "text_snapshot_unavailable", "Text snapshot revision is not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "text_snapshot_unavailable", "Text snapshot revision is not available")
 		return nil, false
 	}
 	return reader, true
@@ -3730,7 +3792,7 @@ func toMessageSummaryFromQuery(m query.MessageSummary) MessageSummary {
 		To:                formatQueryAddresses(m.To),
 		Cc:                formatQueryAddresses(m.Cc),
 		Bcc:               formatQueryAddresses(m.Bcc),
-		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(m.DeletedAt),
 		Snippet:           m.Snippet,
 		Labels:            labels,
@@ -3786,7 +3848,7 @@ func (s *Server) handleAggregates(w http.ResponseWriter, r *http.Request) {
 	}
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
@@ -3796,24 +3858,24 @@ func (s *Server) handleAggregates(w http.ResponseWriter, r *http.Request) {
 	}
 	viewType, ok := parseViewType(viewTypeStr)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid_view_type",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type",
 			invalidAggregateViewTypeMessage())
 		return
 	}
 
 	opts, err := parseAggregateOptions(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 
 	rows, err := engine.Aggregate(r.Context(), viewType, opts)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("aggregate query failed", "view_type", viewTypeStr, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Aggregate query failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Aggregate query failed")
 		return
 	}
 
@@ -3822,7 +3884,7 @@ func (s *Server) handleAggregates(w http.ResponseWriter, r *http.Request) {
 		jsonRows[i] = toAggregateRowJSON(row)
 	}
 
-	writeJSON(w, http.StatusOK, AggregateResponse{
+	apiwire.WriteJSON(w, http.StatusOK, AggregateResponse{
 		IndexState:       agentIndexState(r),
 		ViewType:         viewTypeString(viewType),
 		Rows:             jsonRows,
@@ -3838,18 +3900,18 @@ func (s *Server) handleSubAggregates(w http.ResponseWriter, r *http.Request) {
 	}
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
 	viewTypeStr := r.URL.Query().Get("view_type")
 	if viewTypeStr == "" {
-		writeError(w, http.StatusBadRequest, "missing_view_type", "view_type parameter is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_view_type", "view_type parameter is required")
 		return
 	}
 	viewType, ok := parseViewType(viewTypeStr)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid_view_type",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type",
 			invalidAggregateViewTypeMessage())
 		return
 	}
@@ -3862,22 +3924,22 @@ func (s *Server) handleSubAggregates(w http.ResponseWriter, r *http.Request) {
 	// spurious 400 from parseMessageFilter's message-sort validation.
 	filter, err := parseMessageFilter(requestWithoutParams(r, "sort", "direction", "limit", "offset"))
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	opts, err := parseAggregateOptions(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 
 	rows, err := engine.SubAggregate(r.Context(), filter, viewType, opts)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("sub-aggregate query failed", "view_type", viewTypeStr, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Sub-aggregate query failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Sub-aggregate query failed")
 		return
 	}
 
@@ -3886,7 +3948,7 @@ func (s *Server) handleSubAggregates(w http.ResponseWriter, r *http.Request) {
 		jsonRows[i] = toAggregateRowJSON(row)
 	}
 
-	writeJSON(w, http.StatusOK, AggregateResponse{
+	apiwire.WriteJSON(w, http.StatusOK, AggregateResponse{
 		IndexState:       agentIndexState(r),
 		ViewType:         viewTypeString(viewType),
 		Rows:             jsonRows,
@@ -3899,13 +3961,13 @@ func (s *Server) handleSubAggregates(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) {
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
 	filter, err := parseMessageFilter(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if filter.Pagination.Limit <= 0 {
@@ -3924,11 +3986,11 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 
 	messages, err := engine.ListMessages(r.Context(), filter)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("filtered messages query failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Message query failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Message query failed")
 		return
 	}
 
@@ -3945,7 +4007,7 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 	if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
-	writeJSON(w, http.StatusOK, FilteredMessagesResponse{
+	apiwire.WriteJSON(w, http.StatusOK, FilteredMessagesResponse{
 		IndexState:       agentIndexState(r),
 		Count:            len(summaries),
 		HasMore:          hasMore,
@@ -4027,17 +4089,17 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	// checked below, once the archive can be identified.
 	position, err := queryChangesCursor(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	filter, err := parseChangesFilter(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
-	limit, ok, err := queryInt(r, "limit")
+	limit, ok, err := apiwire.QueryInt(r, "limit")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	// The store reads no clock for a non-positive limit, so clamp before calling.
@@ -4051,13 +4113,13 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	if grant != nil {
 		release, apiErr := s.beginAgentRead(r, "listChangedMessages", grant, agentgrant.PermissionSearchRead)
 		if apiErr != nil {
-			writeAPIHTTPError(w, apiErr)
+			apiwire.WriteHTTPError(w, apiErr)
 			return
 		}
 		defer release()
 		for _, id := range filter.SourceIDs {
 			if !slices.Contains(agentReadSourceIDs(r), id) {
-				writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionSearchRead))
+				apiwire.WriteHTTPError(w, agentReadDenied(agentgrant.PermissionSearchRead))
 				return
 			}
 		}
@@ -4070,23 +4132,23 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	// fallback.
 	identifier, ok := s.store.(ArchiveIdentifier)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "feature_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "feature_unavailable",
 			"The configured store cannot identify its archive, so the message change "+
 				"feed cannot issue a resumable cursor")
 		return
 	}
 	archiveUID, err := identifier.ArchiveUIDContext(r.Context())
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("archive identity unavailable for the change feed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error",
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error",
 			"Archive identity is unavailable, so the message change feed cannot issue a cursor")
 		return
 	}
 	if err := position.boundTo(archiveUID); err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if grant != nil {
@@ -4094,14 +4156,14 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	digest := filter.digest()
 	if position.filter != "" && position.filter != digest {
-		s.rejectBadParam(w, changesCursorError("was issued for a different filter; restart from an unfiltered cursor or the original filter"))
+		apiwire.RejectBadParam(w, changesCursorError("was issued for a different filter; restart from an unfiltered cursor or the original filter"))
 		return
 	}
 	since := position.cursor
 
 	lister, ok := s.store.(ChangedMessageLister)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "feature_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "feature_unavailable",
 			"The configured store cannot serve the message change feed")
 		return
 	}
@@ -4113,11 +4175,11 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := lister.ListChangedMessages(r.Context(), since, readLimit)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("changed messages query failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Message change query failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Message change query failed")
 		return
 	}
 	if filter.PersonID != 0 {
@@ -4125,7 +4187,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		resolution, resolveErr := resolver.Resolve(r.Context(), s.store, reference, nil)
 		if resolveErr != nil {
 			if grant != nil && (errors.Is(resolveErr, store.ErrPersonNotFound) || errors.Is(resolveErr, resolver.ErrEmptyPopulation)) {
-				writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionSearchRead))
+				apiwire.WriteHTTPError(w, agentReadDenied(agentgrant.PermissionSearchRead))
 				return
 			}
 			s.writePersonScopeError(w, reference, resolveErr, "change feed")
@@ -4137,20 +4199,20 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 				PersonInSources(ctx context.Context, participantIDs, sourceIDs []int64) (bool, error)
 			})
 			if !ok {
-				writeError(w, 503, "source_scope_unavailable", "Source authorization is unavailable")
+				apiwire.WriteError(w, 503, "source_scope_unavailable", "Source authorization is unavailable")
 				return
 			}
 			found, err := checker.PersonInSources(r.Context(), filter.participants, agentReadSourceIDs(r))
 			if err != nil {
-				if s.writeIfContextError(w, err) {
+				if apiwire.WriteIfContextError(w, err) {
 					return
 				}
 				s.logger.Error("check person source scope", "error", err)
-				writeError(w, 500, "internal_error", "Person source scope unavailable")
+				apiwire.WriteError(w, 500, "internal_error", "Person source scope unavailable")
 				return
 			}
 			if !found {
-				writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionSearchRead))
+				apiwire.WriteHTTPError(w, agentReadDenied(agentgrant.PermissionSearchRead))
 				return
 			}
 		}
@@ -4209,7 +4271,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		next = store.ChangedMessagesFrom(page.CompleteThrough)
 	}
 
-	if s.writeIfContextError(w, r.Context().Err()) {
+	if apiwire.WriteIfContextError(w, r.Context().Err()) {
 		return
 	}
 	s.logIfChangeFeedStalled(page.ServerTime, page.CompleteThrough)
@@ -4219,7 +4281,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		completeThrough = &formatted
 	}
 
-	writeJSON(w, http.StatusOK, ChangesResponse{
+	apiwire.WriteJSON(w, http.StatusOK, ChangesResponse{
 		Messages:        messages,
 		Count:           len(messages),
 		HasMore:         hasMore,
@@ -4321,61 +4383,69 @@ func changesTimePtr(value *time.Time) *string {
 func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) {
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
 	filter, err := parseMessageFilter(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	searchQuery := strings.TrimSpace(r.URL.Query().Get("q"))
 	searchMode := strings.TrimSpace(r.URL.Query().Get("search_mode"))
 	var maxResults *int64
 	if r.URL.Query().Has("max_results") && r.URL.Query().Get("max_results") == "" {
-		writeError(w, http.StatusBadRequest, "invalid_max_results", "max_results must be an integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_max_results", "max_results must be an integer")
 		return
 	}
-	if value, provided, err := queryInt64(r, "max_results"); err != nil {
-		s.rejectBadParam(w, err)
+	if value, provided, err := apiwire.QueryInt64(r, "max_results"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if provided {
 		if value < 1 || value > query.MaxDeletionTargetSearchResults {
-			writeError(w, http.StatusBadRequest, "invalid_max_results",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_max_results",
 				fmt.Sprintf("max_results must be between 1 and %d", query.MaxDeletionTargetSearchResults))
 			return
 		}
 		maxResults = &value
 	}
 	if maxResults != nil && (searchQuery == "" || searchMode == string(query.DeletionSearchAggregate)) {
-		writeError(w, http.StatusBadRequest, "invalid_max_results", "max_results requires q and a fast or deep search mode")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_max_results", "max_results requires q and a fast or deep search mode")
 		return
 	}
 	var targets []query.DeletionTarget
 	var matched int
+	indexIntact := func() bool { return true }
 	if searchQuery == "" {
 		if searchMode != "" {
-			writeError(w, http.StatusBadRequest, "invalid_search", "search_mode requires q")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_search", "search_mode requires q")
 			return
 		}
 		targets, err = engine.GetDeletionTargetsByFilter(r.Context(), filter)
 	} else {
 		parsed := search.ParseOR(searchQuery)
 		if parseErr := parsed.Err(); parseErr != nil {
-			writeError(w, http.StatusBadRequest, "invalid_search", parseErr.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_search", parseErr.Error())
 			return
 		}
 		if parsed.IncludeCold {
-			writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is for lexical search only; remove it before selecting provider deletion targets")
+			apiwire.WriteError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is for lexical search only; remove it before selecting provider deletion targets")
 			return
+		}
+		// A fast search matches subjects and senders without the index.
+		if searchMode != string(query.DeletionSearchFast) && parsed.HasAnyTextTerms() {
+			if !s.requireCompleteSearchIndex(w, r) {
+				return
+			}
+			indexIntact = s.watchSearchIndex()
 		}
 		switch searchMode {
 		case string(query.DeletionSearchFast), string(query.DeletionSearchDeep):
 			if maxResults != nil {
 				resolver, ok := engine.(query.BoundedDeletionTargetSearchResolver)
 				if !ok {
-					writeError(w, http.StatusServiceUnavailable, "search_unavailable", "Bounded search-aware deletion resolution is not available")
+					apiwire.WriteError(w, http.StatusServiceUnavailable, "search_unavailable", "Bounded search-aware deletion resolution is not available")
 					return
 				}
 				targets, matched, err = resolver.GetDeletionTargetsBySearchBounded(
@@ -4385,7 +4455,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 			}
 			resolver, ok := engine.(query.DeletionTargetSearchResolver)
 			if !ok {
-				writeError(w, http.StatusServiceUnavailable, "search_unavailable", "Search-aware deletion resolution is not available")
+				apiwire.WriteError(w, http.StatusServiceUnavailable, "search_unavailable", "Search-aware deletion resolution is not available")
 				return
 			}
 			targets, err = resolver.GetDeletionTargetsBySearch(
@@ -4394,23 +4464,23 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		case string(query.DeletionSearchAggregate):
 			viewType, ok := parseViewType(r.URL.Query().Get("view_type"))
 			if !ok {
-				writeError(w, http.StatusBadRequest, "invalid_view_type", "aggregate search requires a valid view_type")
+				apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type", "aggregate search requires a valid view_type")
 				return
 			}
 			if !r.URL.Query().Has("aggregate_key") {
-				writeError(w, http.StatusBadRequest, "missing_aggregate_key", "aggregate search requires aggregate_key")
+				apiwire.WriteError(w, http.StatusBadRequest, "missing_aggregate_key", "aggregate search requires aggregate_key")
 				return
 			}
 			resolver, ok := engine.(query.DeletionTargetAggregateSearchResolver)
 			if !ok {
-				writeError(w, http.StatusServiceUnavailable, "search_unavailable", "Aggregate search deletion resolution is not available")
+				apiwire.WriteError(w, http.StatusServiceUnavailable, "search_unavailable", "Aggregate search deletion resolution is not available")
 				return
 			}
 			targets, err = resolver.GetDeletionTargetsByAggregateSearch(
 				r.Context(), searchQuery, filter, viewType, r.URL.Query().Get("aggregate_key"),
 			)
 		default:
-			writeError(w, http.StatusBadRequest, "invalid_search_mode", "search_mode must be fast, deep, or aggregate")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_search_mode", "search_mode must be fast, deep, or aggregate")
 			return
 		}
 	}
@@ -4419,7 +4489,11 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		s.logger.Error("gmail id filter query failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Gmail ID query failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Gmail ID query failed")
+		return
+	}
+	if !indexIntact() {
+		writeIncompleteSearchIndex(w)
 		return
 	}
 	if targets == nil {
@@ -4429,7 +4503,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 	if maxResults != nil {
 		matchedCount = new(int64(matched))
 	}
-	writeJSON(w, http.StatusOK, GmailIDsResponse{
+	apiwire.WriteJSON(w, http.StatusOK, GmailIDsResponse{
 		MatchedCount:     matchedCount,
 		GmailIDs:         deletion.SourceMessageIDs(targets),
 		Targets:          targets,
@@ -4442,29 +4516,29 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
 	idStr := r.PathValue("id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_id", "Attachment ID must be a number")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", "Attachment ID must be a number")
 		return
 	}
 
 	att, err := engine.GetAttachment(r.Context(), id)
 	if err != nil {
 		s.logger.Error("failed to get attachment", "id", id, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve attachment")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve attachment")
 		return
 	}
 	if att == nil {
-		writeError(w, http.StatusNotFound, "not_found", "Attachment not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Attachment not found")
 		return
 	}
 	if !s.agentObjectSourceAllowed(r, att.SourceID) {
-		writeError(w, http.StatusNotFound, "not_found", "Attachment not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Attachment not found")
 		return
 	}
 	withheld, ok := s.attachmentWithheld(w, r, []query.AttachmentInfo{*att})
@@ -4476,7 +4550,7 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 		att.URL = ""
 	}
 
-	writeJSON(w, http.StatusOK, AttachmentInfo{
+	apiwire.WriteJSON(w, http.StatusOK, AttachmentInfo{
 		ID:          att.ID,
 		Filename:    att.Filename,
 		MimeType:    att.MimeType,
@@ -4487,21 +4561,21 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) attachmentCandidatesForRequest(r *http.Request, hash string) ([]query.AttachmentInfo, *apiHTTPError) {
+func (s *Server) attachmentCandidatesForRequest(r *http.Request, hash string) ([]query.AttachmentInfo, *apiwire.HTTPError) {
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		return nil, apiwire.NewHTTPError(http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 	}
 
 	attachments, err := engine.GetAttachmentsByHash(r.Context(), hash)
 	if err != nil {
 		s.logger.Error("failed to look up attachment by hash", "error", err, "hash", hash)
-		return nil, newAPIHTTPError(http.StatusInternalServerError, "internal_error", "Failed to look up attachment")
+		return nil, apiwire.NewHTTPError(http.StatusInternalServerError, "internal_error", "Failed to look up attachment")
 	}
 	// Agents see only attachments in granted accounts, so a hash held elsewhere reads as missing.
 	attachments = slices.DeleteFunc(attachments, func(att query.AttachmentInfo) bool { return !s.agentObjectSourceAllowed(r, att.SourceID) })
 	if len(attachments) == 0 {
-		return nil, newAPIHTTPError(http.StatusNotFound, "not_found", "Attachment not found")
+		return nil, apiwire.NewHTTPError(http.StatusNotFound, "not_found", "Attachment not found")
 	}
 	return attachments, nil
 }
@@ -4512,12 +4586,12 @@ func (s *Server) attachmentCandidatesForRequest(r *http.Request, hash string) ([
 func (s *Server) handleGetAttachmentContent(w http.ResponseWriter, r *http.Request) {
 	hash := r.PathValue("hash")
 	if err := msgexport.ValidateContentHash(hash); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_hash", "Attachment hash must be a 64-character hex SHA-256")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_hash", "Attachment hash must be a 64-character hex SHA-256")
 		return
 	}
 	attachments, apiErr := s.attachmentCandidatesForRequest(r, hash)
 	if apiErr != nil {
-		writeAPIHTTPError(w, apiErr)
+		apiwire.WriteHTTPError(w, apiErr)
 		return
 	}
 	att := &attachments[0]
@@ -4535,18 +4609,18 @@ func (s *Server) handleGetAttachmentContent(w http.ResponseWriter, r *http.Reque
 	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			writeError(w, http.StatusNotFound, "not_found", "Attachment content not available")
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Attachment content not available")
 			return
 		}
 		s.logger.Error("failed to open attachment content", "error", err, "hash", hash)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to open attachment")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to open attachment")
 		return
 	}
 	reader, withheld, apiErr := s.textAttachmentReader(w, r, content, attachments)
 	if reader == nil {
 		_ = content.Close()
 		if apiErr != nil {
-			writeAPIHTTPError(w, apiErr)
+			apiwire.WriteHTTPError(w, apiErr)
 		}
 		return
 	}
@@ -4630,19 +4704,19 @@ func contentDisposition(filename string) string {
 func (s *Server) handleSearchByDomains(w http.ResponseWriter, r *http.Request) {
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
 	domains := parseDomainValues(r.URL.Query()["domains"])
 	if len(domains) == 0 {
-		writeError(w, http.StatusBadRequest, "missing_domains", "At least one domain is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_domains", "At least one domain is required")
 		return
 	}
 
 	filter, err := parseMessageFilter(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if filter.Pagination.Limit <= 0 {
@@ -4668,7 +4742,7 @@ func (s *Server) handleSearchByDomains(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		s.logger.Error("domain search failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Domain search failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Domain search failed")
 		return
 	}
 
@@ -4680,7 +4754,7 @@ func (s *Server) handleSearchByDomains(w http.ResponseWriter, r *http.Request) {
 	if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
-	writeJSON(w, http.StatusOK, FilteredMessagesResponse{
+	apiwire.WriteJSON(w, http.StatusOK, FilteredMessagesResponse{
 		Count:    len(summaries),
 		HasMore:  result.HasMore,
 		Offset:   filter.Pagination.Offset,
@@ -4711,13 +4785,13 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 	}
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
 	filter, err := parseMessageFilter(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	var opts query.StatsOptions
@@ -4732,40 +4806,30 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if id, ok, err := queryInt64(r, "source_id"); err != nil {
-		s.rejectBadParam(w, err)
+	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if ok {
 		opts.SourceID = &id
 	}
-	if ids, ok, err := queryInt64s(r, "source_ids"); err != nil {
-		s.rejectBadParam(w, err)
+	if ids, ok, err := apiwire.QueryInt64s(r, "source_ids"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if ok {
 		opts.SourceIDs = normalizeSourceIDs(ids)
 	}
-	if enabled, ok, err := queryBool(r, "attachments_only"); err != nil {
-		s.rejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.WithAttachmentsOnly = enabled
-	}
-	if enabled, ok, err := queryBool(r, "hide_deleted"); err != nil {
-		s.rejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.HideDeletedFromSource = enabled
-	}
+	opts.WithAttachmentsOnly = filter.WithAttachmentsOnly
+	opts.HideDeletedFromSource = filter.HideDeletedFromSource
 	if v := r.URL.Query().Get("search_query"); v != "" {
 		q := search.ParseOR(v)
 		if err := q.Err(); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
 		}
 		opts.SearchQuery = v
 	}
-	if enabled, ok, err := queryBool(r, "search_scope"); err != nil {
-		s.rejectBadParam(w, err)
+	if enabled, ok, err := apiwire.QueryBool(r, "search_scope"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if ok {
 		opts.SearchScope = enabled
@@ -4773,7 +4837,7 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("group_by"); v != "" {
 		viewType, ok := parseViewType(v)
 		if !ok {
-			s.rejectBadParam(w, enumParamError("group_by", v, aggregateViewTypes))
+			apiwire.RejectBadParam(w, apiwire.EnumParamError("group_by", v, aggregateViewTypes))
 			return
 		}
 		opts.GroupBy = viewType
@@ -4781,11 +4845,11 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 
 	stats, err := engine.GetTotalStats(r.Context(), opts)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("total stats query failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Stats query failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Stats query failed")
 		return
 	}
 
@@ -4799,7 +4863,7 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 			response.AppliedSourceIDs = append([]int64(nil), opts.SourceIDs...)
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func normalizeSourceIDs(ids []int64) []int64 {
@@ -4811,29 +4875,75 @@ func normalizeSourceIDs(ids []int64) []int64 {
 	return slices.Compact(normalized)
 }
 
+// conversationSearch validates the opt-in without changing ungrouped requests.
+func conversationSearch[T any](w http.ResponseWriter, r *http.Request, engine query.Engine) (T, bool) {
+	var none T
+	values, present := r.URL.Query()["group_by"]
+	if !present {
+		return none, true
+	}
+	if len(values) != 1 || values[0] != "conversation" {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_group_by", "group_by must be conversation or omitted")
+		return none, false
+	}
+	if searcher, ok := engine.(T); ok {
+		return searcher, true
+	}
+	writeConversationSearchUnavailable(w)
+	return none, false
+}
+
+func writeConversationSearchUnavailable(w http.ResponseWriter) {
+	apiwire.WriteError(w, http.StatusNotImplemented, "conversation_search_unavailable", "Query engine does not support conversation search")
+}
+
+func (s *Server) writeIfSearchUnavailable(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, query.ErrConversationSearchUnavailable) {
+		writeConversationSearchUnavailable(w)
+		return true
+	}
+	return apiwire.WriteIfContextError(w, err)
+}
+
+func representatives(hits []query.ConversationHit) []query.MessageSummary {
+	rows := make([]query.MessageSummary, len(hits))
+	for i := range hits {
+		rows[i] = hits[i].MessageSummary
+	}
+	return rows
+}
+
+func conversationHits(hits []query.ConversationHit, masked []query.MessageSummary) []ConversationHit {
+	rows := make([]ConversationHit, len(hits))
+	for i, hit := range hits {
+		rows[i] = ConversationHit{Message: masked[i], NewestAt: hit.NewestAt, MessageCount: hit.MessageCount, Participants: slices.DeleteFunc(hit.Participants, func(label string) bool { return label == "" })}
+	}
+	return rows
+}
+
 // handleFastSearch performs fast metadata search (subject, sender, recipient).
 // GET /api/v1/search/fast?q=invoice&offset=0&limit=100.
 func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
 	queryStr := r.URL.Query().Get("q")
 	if queryStr == "" {
-		writeError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
 		return
 	}
 
 	filter, err := parseMessageFilter(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	q := search.ParseOR(queryStr)
 	if err := q.Err(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
 
@@ -4843,7 +4953,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		statsGroupBy, ok = parseViewType(v)
 		if !ok {
-			writeError(w, http.StatusBadRequest, "invalid_view_type",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type",
 				invalidAggregateViewTypeMessage())
 			return
 		}
@@ -4859,19 +4969,33 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	indexState := agentIndexState(r)
-	result, err := engine.SearchFastWithStats(r.Context(), q, queryStr, filter, statsGroupBy, limit, offset)
+	grouped, ok := conversationSearch[query.ConversationSearcher](w, r, engine)
+	if !ok {
+		return
+	}
+	var result *query.SearchFastResult
+	if grouped != nil {
+		// parseMessageFilter maps both absent and negative limits to -1.
+		if statsGroupBy != query.ViewNoStats || (r.URL.Query().Has("limit") && filter.Pagination.Limit <= 0) {
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_group_by", "Conversation search requires a positive limit and no view_type")
+			return
+		}
+		result, err = grouped.SearchFastConversations(r.Context(), q, filter, limit, offset)
+	} else {
+		result, err = engine.SearchFastWithStats(r.Context(), q, queryStr, filter, statsGroupBy, limit, offset)
+	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
 		if query.IsEncodingError(err) {
 			s.logger.Error("fast search hit invalid UTF-8 in the analytics cache", "error", err)
-			writeError(w, http.StatusInternalServerError, "cache_encoding_error",
+			apiwire.WriteError(w, http.StatusInternalServerError, "cache_encoding_error",
 				"The analytics cache contains invalid UTF-8. Run 'msgvault build-cache --full-rebuild' and retry.")
 			return
 		}
 		s.logger.Error("fast search failed", "query_shape", queryShapeForRequest(r), "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Search failed")
 		return
 	}
 
@@ -4880,10 +5004,19 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		summaries[i] = toMessageSummaryFromQuery(m)
 	}
 
-	if !s.maskMessageSummaries(w, r, summaries, nil) {
+	var conversations []ConversationHit
+	if grouped != nil {
+		rows := representatives(result.Conversations)
+		if !s.maskSearchResults(w, r, rows, result.Conversations) {
+			return
+		}
+		conversations = conversationHits(result.Conversations, rows)
+	} else if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
-	writeJSON(w, http.StatusOK, SearchFastResponse{
+	apiwire.WriteJSON(w, http.StatusOK, SearchFastResponse{
+		Conversations:    conversations,
+		HasMore:          result.HasMore,
 		Hints:            result.Hints,
 		Warnings:         search.LiteralORWarnings(queryStr),
 		IndexState:       indexState,
@@ -4901,39 +5034,39 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	engine := s.queryEngineForContext(r.Context())
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
 	queryStr := r.URL.Query().Get("q")
 	if queryStr == "" {
-		writeError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
 		return
 	}
 	const bodyScope = "body"
 	scope := r.URL.Query().Get("scope")
 	if scope != "" && scope != bodyScope {
-		writeError(w, http.StatusBadRequest, "invalid_scope", "Invalid search scope. Must be 'body' or omitted")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_scope", "Invalid search scope. Must be 'body' or omitted")
 		return
 	}
 
 	filter, err := parseMessageFilter(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	q := search.ParseWithOR(queryStr, scope != bodyScope)
 	if err := q.Err(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
 	if scope == bodyScope && len(q.TextTerms) == 0 {
-		writeError(w, http.StatusBadRequest, "missing_free_text",
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_free_text",
 			"Body-scoped search requires at least one free-text term")
 		return
 	}
 	if filter.SourceIDs != nil {
-		writeError(w, http.StatusBadRequest, "unsupported_filter",
+		apiwire.WriteError(w, http.StatusBadRequest, "unsupported_filter",
 			"Deep search does not support source_ids filters")
 		return
 	}
@@ -4946,7 +5079,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		filter.Domain != "" || filter.Label != "" ||
 		filter.TimeRange.Period != "" || filter.HasEmptyTargets() ||
 		filter.MessageType != "" || filter.ListID != "") {
-		writeError(w, http.StatusBadRequest, "unsupported_filter",
+		apiwire.WriteError(w, http.StatusBadRequest, "unsupported_filter",
 			"Body search does not support sender, sender_name, recipient, "+
 				"recipient_name, domain, label, time_period, empty_targets, "+
 				"message_type, or list_id filters")
@@ -4964,8 +5097,19 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		limit = 100
 	}
 
+	grouped, ok := conversationSearch[query.ConversationSearcher](w, r, engine)
+	if !ok {
+		return
+	}
+	if grouped != nil && scope != bodyScope {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_group_by", "Grouped deep search requires scope=body")
+		return
+	}
+
 	// Fetch one extra row to determine has_more accurately.
 	var messages []query.MessageSummary
+	var hits []query.ConversationHit
+	var hasMore bool
 	var totalCount int64
 	var stats *query.TotalStats
 	if scope == bodyScope {
@@ -4977,16 +5121,24 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 			// hide_deleted includes retained source-deleted messages.
 			merged.DeletionScope = search.DeletionScopeAny
 		}
-		bodySearcher, ok := engine.(query.MessageBodySearcher)
-		if !ok {
-			writeError(w, http.StatusNotImplemented, "body_search_unavailable",
-				"Query engine does not support exact message body search")
-			return
-		}
 		var result *query.SearchFastResult
-		result, err = bodySearcher.SearchMessageBodies(r.Context(), merged, limit+1, offset)
-		if err == nil {
-			messages = result.Messages
+		if grouped != nil {
+			result, err = grouped.SearchBodyConversations(r.Context(), merged, limit, offset)
+			if err == nil {
+				hits, hasMore = result.Conversations, result.HasMore
+				messages = representatives(hits)
+			}
+		} else {
+			bodySearcher, ok := engine.(query.MessageBodySearcher)
+			if !ok {
+				apiwire.WriteError(w, http.StatusNotImplemented, "body_search_unavailable",
+					"Query engine does not support exact message body search")
+				return
+			}
+			result, err = bodySearcher.SearchMessageBodies(r.Context(), merged, limit+1, offset)
+			if err == nil {
+				messages = result.Messages
+			}
 		}
 	} else {
 		searchScope := *q
@@ -5006,25 +5158,25 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
-		if scope == bodyScope && errors.Is(err, query.ErrMessageBodySearchInvalidQuery) {
-			writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		if scope == bodyScope && errors.Is(err, bodycontext.ErrInvalidQuery) {
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
 		}
 		if scope == bodyScope && (errors.Is(err, query.ErrMessageBodySearchUnavailable) ||
-			errors.Is(err, query.ErrMessageBodySearchIndexStale)) {
-			writeError(w, http.StatusServiceUnavailable, "body_search_index_unavailable", err.Error())
+			errors.Is(err, bodycontext.ErrIndexStale)) {
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "body_search_index_unavailable", err.Error())
 			return
 		}
 		s.logger.Error("deep search failed", "query", queryStr, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Search failed")
 		return
 	}
 
-	hasMore := len(messages) > limit
-	if hasMore {
+	if len(messages) > limit {
+		hasMore = true
 		messages = messages[:limit]
 	}
 	if scope == bodyScope {
@@ -5037,9 +5189,18 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		hasMore = totalCount > int64(offset+len(messages))
 	}
 
-	summaries := make([]MessageSummary, len(messages))
-	for i, m := range messages {
-		summaries[i] = toMessageSummaryFromQuery(m)
+	summaries := []MessageSummary{}
+	var conversations []ConversationHit
+	if grouped != nil {
+		if !s.maskSearchResults(w, r, messages, hits) {
+			return
+		}
+		conversations = conversationHits(hits, messages)
+	} else {
+		summaries = make([]MessageSummary, len(messages))
+		for i, m := range messages {
+			summaries[i] = toMessageSummaryFromQuery(m)
+		}
 	}
 	var bodyContexts []BodySearchContext
 	if scope == bodyScope {
@@ -5053,22 +5214,23 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	if scope != bodyScope {
 		warnings = search.LiteralORWarnings(queryStr)
 	}
-	if !s.maskMessageSummaries(w, r, summaries, bodyContexts) {
+	if grouped == nil && !s.maskMessageSummaries(w, r, summaries, bodyContexts) {
 		return
 	}
-	writeJSON(w, http.StatusOK, DeepSearchResponse{
-		Warnings:     warnings,
-		IndexState:   agentIndexState(r),
-		Query:        queryStr,
-		Scope:        scope,
-		Messages:     summaries,
-		BodyContexts: bodyContexts,
-		Count:        len(summaries),
-		TotalCount:   totalCount,
-		Stats:        toTotalStatsResponse(stats),
-		HasMore:      hasMore,
-		Offset:       offset,
-		Limit:        limit,
+	apiwire.WriteJSON(w, http.StatusOK, DeepSearchResponse{
+		Conversations: conversations,
+		Warnings:      warnings,
+		IndexState:    agentIndexState(r),
+		Query:         queryStr,
+		Scope:         scope,
+		Messages:      summaries,
+		BodyContexts:  bodyContexts,
+		Count:         len(messages),
+		TotalCount:    totalCount,
+		Stats:         toTotalStatsResponse(stats),
+		HasMore:       hasMore,
+		Offset:        offset,
+		Limit:         limit,
 	})
 }
 
@@ -5084,7 +5246,7 @@ func (s *Server) handleTextConversations(w http.ResponseWriter, r *http.Request)
 
 	filter, err := parseTextFilter(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if filter.Pagination.Limit <= 0 {
@@ -5100,11 +5262,11 @@ func (s *Server) handleTextConversations(w http.ResponseWriter, r *http.Request)
 		r.Context(), filter,
 	)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("text conversations query failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Text conversations query failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Text conversations query failed")
 		return
 	}
 
@@ -5118,7 +5280,7 @@ func (s *Server) handleTextConversations(w http.ResponseWriter, r *http.Request)
 		conversations[i] = toTextConversationRow(row)
 	}
 
-	writeJSON(w, http.StatusOK, TextConversationsResponse{
+	apiwire.WriteJSON(w, http.StatusOK, TextConversationsResponse{
 		CacheRevision: cacheRevision,
 		Count:         len(conversations),
 		HasMore:       hasMore,
@@ -5140,23 +5302,23 @@ func (s *Server) handleTextAggregates(w http.ResponseWriter, r *http.Request) {
 	}
 	viewType, ok := parseTextViewType(viewTypeStr)
 	if !ok || viewType == query.TextViewConversations {
-		writeError(w, http.StatusBadRequest, "invalid_view_type",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_view_type",
 			"Invalid view_type. Must be one of: contacts, contact_names, sources, labels, time")
 		return
 	}
 
 	opts, err := parseTextAggregateOptions(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	rows, err := textEngine.TextAggregate(r.Context(), viewType, opts)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("text aggregate query failed", "view_type", viewTypeStr, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Text aggregate query failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Text aggregate query failed")
 		return
 	}
 
@@ -5165,7 +5327,7 @@ func (s *Server) handleTextAggregates(w http.ResponseWriter, r *http.Request) {
 		jsonRows[i] = toAggregateRowJSON(row)
 	}
 
-	writeJSON(w, http.StatusOK, AggregateResponse{
+	apiwire.WriteJSON(w, http.StatusOK, AggregateResponse{
 		ViewType: textViewTypeString(viewType),
 		Rows:     jsonRows,
 	})
@@ -5184,13 +5346,13 @@ func (s *Server) handleTextConversationMessages(w http.ResponseWriter, r *http.R
 	idStr := r.PathValue("id")
 	conversationID, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil || conversationID < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_id", "Conversation ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", "Conversation ID must be a positive integer")
 		return
 	}
 
 	filter, err := parseTextFilter(r)
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	filter.SearchQuery = r.URL.Query().Get("search_query")
@@ -5207,11 +5369,11 @@ func (s *Server) handleTextConversationMessages(w http.ResponseWriter, r *http.R
 		r.Context(), conversationID, filter,
 	)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("text conversation messages query failed", "conversation_id", conversationID, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Text conversation messages query failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Text conversation messages query failed")
 		return
 	}
 
@@ -5222,8 +5384,11 @@ func (s *Server) handleTextConversationMessages(w http.ResponseWriter, r *http.R
 	if messages == nil {
 		messages = []query.MessageSummary{}
 	}
+	if !s.fillQuerySummaryMarks(w, r, messages) {
+		return
+	}
 
-	writeJSON(w, http.StatusOK, TextMessagesResponse{
+	apiwire.WriteJSON(w, http.StatusOK, TextMessagesResponse{
 		CacheRevision: cacheRevision,
 		Count:         len(messages),
 		HasMore:       hasMore,
@@ -5241,21 +5406,21 @@ func (s *Server) handleTextSearch(w http.ResponseWriter, r *http.Request) {
 
 	queryStr := r.URL.Query().Get("q")
 	if queryStr == "" {
-		writeError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
 		return
 	}
 
-	offset, _, err := queryInt(r, "offset")
+	offset, _, err := apiwire.QueryInt(r, "offset")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if offset < 0 {
 		offset = 0
 	}
-	limit, _, err := queryInt(r, "limit")
+	limit, _, err := apiwire.QueryInt(r, "limit")
 	if err != nil {
-		s.rejectBadParam(w, err)
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 	if limit <= 0 {
@@ -5266,8 +5431,8 @@ func (s *Server) handleTextSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var sourceID *int64
-	if id, present, err := queryInt64(r, "source_id"); err != nil {
-		s.rejectBadParam(w, err)
+	if id, present, err := apiwire.QueryInt64(r, "source_id"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if present {
 		sourceID = &id
@@ -5275,11 +5440,11 @@ func (s *Server) handleTextSearch(w http.ResponseWriter, r *http.Request) {
 
 	messages, err := textEngine.TextSearch(r.Context(), queryStr, sourceID, limit+1, offset)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("text search failed", "query", queryStr, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Text search failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Text search failed")
 		return
 	}
 
@@ -5290,8 +5455,11 @@ func (s *Server) handleTextSearch(w http.ResponseWriter, r *http.Request) {
 	if messages == nil {
 		messages = []query.MessageSummary{}
 	}
+	if !s.fillQuerySummaryMarks(w, r, messages) {
+		return
+	}
 
-	writeJSON(w, http.StatusOK, TextSearchResponse{
+	apiwire.WriteJSON(w, http.StatusOK, TextSearchResponse{
 		AppliedSourceID: sourceID,
 		Count:           len(messages),
 		HasMore:         hasMore,
@@ -5308,25 +5476,31 @@ func (s *Server) handleTextStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var opts query.TextStatsOptions
-	if id, ok, err := queryInt64(r, "source_id"); err != nil {
-		s.rejectBadParam(w, err)
+	if id, ok, err := apiwire.QueryInt64(r, "source_id"); err != nil {
+		apiwire.RejectBadParam(w, err)
 		return
 	} else if ok {
 		opts.SourceID = &id
 	}
 	opts.SearchQuery = r.URL.Query().Get("search_query")
-
-	stats, err := textEngine.GetTextStats(r.Context(), opts)
+	var err error
+	opts.Drill, err = parseTextDrill(r)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
-			return
-		}
-		s.logger.Error("text stats query failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Text stats query failed")
+		apiwire.RejectBadParam(w, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toTotalStatsResponse(stats))
+	stats, err := textEngine.GetTextStats(r.Context(), opts)
+	if err != nil {
+		if apiwire.WriteIfContextError(w, err) {
+			return
+		}
+		s.logger.Error("text stats query failed", "error", err)
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Text stats query failed")
+		return
+	}
+
+	apiwire.WriteJSON(w, http.StatusOK, toTotalStatsResponse(stats))
 }
 
 // isEngineUnsupported reports whether err indicates the configured query
@@ -5352,13 +5526,13 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 	idStr := r.PathValue("id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_id", "Message ID must be a number")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", "Message ID must be a number")
 		return
 	}
 
 	cidParam := r.URL.Query().Get("cid")
 	if cidParam == "" {
-		writeError(w, http.StatusBadRequest, "missing_cid", "Missing 'cid' query parameter")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_cid", "Missing 'cid' query parameter")
 		return
 	}
 	if strings.HasPrefix(cidParam, "remote-image:") {
@@ -5366,7 +5540,7 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "engine_unavailable", "Query engine not available")
 		return
 	}
 
@@ -5377,49 +5551,49 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		return engine.GetMessageRaw(ctx, id)
 	}
 
-	entry, err := s.inlineCache.parsed(r.Context(), id, loadRaw)
+	entry, err := s.inlineCache.Parsed(r.Context(), id, loadRaw)
 	if err != nil {
 		switch {
 		case isEngineUnsupported(err):
-			writeError(w, http.StatusNotImplemented, "not_supported", "Inline MIME parts are not available on this engine")
-		case errors.Is(err, errInlineRawNotFound):
-			writeError(w, http.StatusNotFound, "not_found", "Message raw data not found")
+			apiwire.WriteError(w, http.StatusNotImplemented, "not_supported", "Inline MIME parts are not available on this engine")
+		case errors.Is(err, inlinecache.ErrRawNotFound):
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message raw data not found")
 		default:
 			s.logger.Error("failed to get raw MIME for inline part", "error", err, "id", id, "cid", cidParam)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load message")
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to load message")
 		}
 		return
 	}
-	if entry.err != nil {
+	if entry.Err != nil {
 		switch {
-		case errors.Is(entry.err, errInlineRawTooLarge):
-			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Message too large to render inline images")
-		case errors.Is(entry.err, errInlineTooManyParts):
-			writeError(w, http.StatusUnprocessableEntity, "too_many_inline_parts", "Message has too many inline parts to render")
+		case errors.Is(entry.Err, inlinecache.ErrRawTooLarge):
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Message too large to render inline images")
+		case errors.Is(entry.Err, inlinecache.ErrTooManyParts):
+			apiwire.WriteError(w, http.StatusUnprocessableEntity, "too_many_inline_parts", "Message has too many inline parts to render")
 		default:
-			s.logger.Error("failed to parse MIME for inline part", "error", entry.err, "id", id, "cid", cidParam)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to parse message")
+			s.logger.Error("failed to parse MIME for inline part", "error", entry.Err, "id", id, "cid", cidParam)
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to parse message")
 		}
 		return
 	}
 
-	part, ok := entry.parts[cidParam]
+	part, ok := entry.Lookup(cidParam)
 	if !ok {
-		writeError(w, http.StatusNotFound, "not_found", "Inline part not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Inline part not found")
 		return
 	}
-	ct := strings.ToLower(strings.TrimSpace(part.contentType))
+	ct := strings.ToLower(strings.TrimSpace(part.ContentType))
 	if !strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "image/svg") {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "Inline content type not permitted")
+		apiwire.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_type", "Inline content type not permitted")
 		return
 	}
-	if len(part.content) > maxInlinePartBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Inline part exceeds size cap")
+	if len(part.Content) > inlinecache.MaxPartBytes {
+		apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Inline part exceeds size cap")
 		return
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", "inline")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(part.content)
+	_, _ = w.Write(part.Content)
 }

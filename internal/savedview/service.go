@@ -62,6 +62,7 @@ type RunPage struct {
 	Rows                   []query.EntryRow
 	Groups                 []query.ExploreGroupRow
 	Files                  []query.ExploreFileFact
+	ScopeCounts            []query.SavedViewScopeCount
 	TotalCount             *int64
 	NextCursor             string
 	CacheRevision          string

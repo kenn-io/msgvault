@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec/vec1"
 )
@@ -120,9 +121,7 @@ func (b *Backend) RecordAcceleratorError(ctx context.Context, generationID vecto
 	if cause != nil {
 		message = strings.ToValidUTF8(cause.Error(), "�")
 	}
-	if len(message) > 1000 {
-		message = strings.ToValidUTF8(message[:1000], "")
-	}
+	message = textcut.PrefixBytes(message, 1000)
 	_, err := b.db.ExecContext(ctx, `UPDATE vector_accelerators SET last_error = ?
 		WHERE generation_id = ? AND state = 'building'`, message, int64(generationID))
 	if err != nil {

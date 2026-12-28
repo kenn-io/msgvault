@@ -107,14 +107,14 @@
   })) : (controller.listRows as Array<RelationshipRow | PersonSummary | DomainSummary>).map((row) => {
     if ('canonical_id' in row) {
       const person = row as RelationshipRow;
-      return { key: `cluster:${person.canonical_id}`, label: person.display_label, detail: `${person.signals.sent_count.toLocaleString()} from you`, lastAt: person.signals.last_interaction_at, saved: Boolean(person.person_id), domain: false, cadence: person.person_id && person.cadence ? cadenceLabel(person.cadence) : undefined, cadenceOverdue: Boolean(person.person_id && person.cadence && !person.cadence.stale && person.cadence.status === 'overdue') };
+      return { key: `cluster:${person.canonical_id}`, label: person.display_label, detail: `${person.signals.sent_count.toLocaleString()} from you`, lastAt: person.signals.last_interaction_at, saved: Boolean(person.person_id), sharedProfile: person.shared_profile, domain: false, cadence: person.person_id && person.cadence ? cadenceLabel(person.cadence) : undefined, cadenceOverdue: Boolean(person.person_id && person.cadence && !person.cadence.stale && person.cadence.status === 'overdue') };
     }
     if ('domain' in row) {
       const domain = row as DomainSummary;
       return { key: `domain:${domain.domain}`, label: domain.domain, detail: messageCount(domain.activity_count), lastAt: domain.last_at, saved: false, domain: true };
     }
     const person = row as PersonSummary;
-    return { key: `cluster:${person.id}`, label: person.display_label, detail: messageCount(person.activity_count), lastAt: person.last_at, saved: Boolean(person.profile), domain: false };
+    return { key: `cluster:${person.id}`, label: person.display_label, detail: messageCount(person.activity_count), lastAt: person.last_at, saved: Boolean(person.profile), sharedProfile: person.shared_profile, domain: false };
   }));
   const loading = $derived(cadenceBlocked || invalidDue ? false : directoryMode ? directory.loading : controller.listLoading);
   const hasMore = $derived(!cadenceBlocked && !invalidDue && Boolean(directoryMode ? directory.cursor : controller.listCursor));

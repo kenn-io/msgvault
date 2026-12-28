@@ -7,23 +7,37 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenkalti/backoff/v7"
 	imap "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	gmailapi "go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/namematch"
 	"golang.org/x/time/rate"
 )
 
 // Option is a functional option for Client.
 type Option func(*Client)
+
+// WithListPageSize sets how many message IDs to return between checkpoints.
+func WithListPageSize(size int) Option {
+	return func(c *Client) {
+		if size > 0 {
+			c.listPageSize = size
+		}
+	}
+}
 
 // WithLogger sets the logger.
 func WithLogger(logger *slog.Logger) Option {
@@ -123,10 +137,12 @@ type Client struct {
 
 	mu                          sync.Mutex
 	conn                        *imapclient.Client
-	selectedMailbox             string               // currently selected mailbox
-	selectedUIDValidity         uint32               // UIDVALIDITY from the last SELECT
-	selectedNumMessages         uint32               // EXISTS count from the last SELECT
-	mailboxCache                []string             // cached list of selectable mailboxes
+	selectedMailbox             string            // currently selected mailbox
+	selectedUIDValidity         uint32            // UIDVALIDITY from the last SELECT
+	expectedUIDValidity         map[string]uint32 // per mailbox, required before removing messages
+	selectedNumMessages         uint32            // EXISTS count from the last SELECT
+	mailboxCache                []string          // cached list of selectable mailboxes
+	listPageSize                int
 	messageListCache            []gmailapi.MessageID // full message ID list, built once per session
 	trashMailboxes              map[string]bool      // LIST-advertised \Trash mailboxes, or fallback Trash names
 	trashMailbox                string               // cached primary trash mailbox name
@@ -148,6 +164,8 @@ type Client struct {
 	labelMapComplete            bool                 // latest listing collected every mailbox membership
 	since                       time.Time            // IMAP SINCE date filter (zero = no filter)
 	before                      time.Time            // IMAP BEFORE date filter (zero = no filter)
+
+	repeatedIDs map[string]map[string]bool // Message-ID to folders containing multiple UIDs
 
 	mailboxAttrs map[string][]imap.MailboxAttr // LIST attributes by selectable mailbox
 
@@ -196,6 +214,7 @@ type Client struct {
 	connectRetryInitialInterval time.Duration
 	connectRetryNotify          backoff.Notify
 	commandLimiter              *rate.Limiter
+	received                    atomic.Int64
 	commandNow                  func() time.Time
 	commandSleep                func(context.Context, time.Duration) error
 	tlsConfig                   *tls.Config
@@ -252,12 +271,18 @@ func (c *Client) labelsSnapshotFilteredLocked() bool {
 type transportProbe struct {
 	net.Conn
 
+	// received is when the server last sent anything, for commandSilence.
+	received *atomic.Int64
+
 	mu  sync.Mutex
 	err error
 }
 
 func (c *transportProbe) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
+	if n > 0 && c.received != nil {
+		c.received.Store(time.Now().UnixNano())
+	}
 	c.record(n, err)
 	return n, err //nolint:wrapcheck // net.Conn errors retain their typed transport cause
 }
@@ -491,16 +516,21 @@ func (c *Client) connectTransportOnce(ctx context.Context) (*imapclient.Client, 
 		}
 	}
 	imapOpts := &imapclient.Options{UnilateralDataHandler: handler}
-	rawConn, err := (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, "tcp", addr)
+	rawConn, err := (&net.Dialer{Timeout: connectTimeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, isRetryableTransportError(err), fmt.Errorf("dial IMAP %s: %w", addr, err)
 	}
 
 	if c.config.STARTTLS {
-		probe := &transportProbe{Conn: rawConn}
+		probe := &transportProbe{Conn: rawConn, received: &c.received}
 		startTLSOpts := *imapOpts
 		startTLSOpts.TLSConfig = c.newTLSConfig(false)
-		conn, err := newStartTLSContext(ctx, probe, &startTLSOpts)
+		var conn *imapclient.Client
+		// One limit covers the greeting, the reply to STARTTLS and the handshake.
+		err := withinLimit(ctx, 3*connectTimeout, func(ctx context.Context) (err error) {
+			conn, err = newStartTLSContext(ctx, probe, &startTLSOpts)
+			return err
+		})
 		if err != nil {
 			_ = rawConn.Close()
 			return nil, retryableConnect(err, probe), fmt.Errorf("IMAP STARTTLS from %s: %w", addr, err)
@@ -510,20 +540,42 @@ func (c *Client) connectTransportOnce(ctx context.Context) (*imapclient.Client, 
 
 	greetingConn := rawConn
 	if c.config.TLS {
-		tlsConn := tls.Client(rawConn, c.newTLSConfig(true))
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
+		tlsConn, err := c.handshakeTLS(ctx, rawConn)
+		if err != nil {
 			_ = rawConn.Close()
 			return nil, retryableConnect(err, nil), fmt.Errorf("TLS handshake with %s: %w", addr, err)
 		}
 		greetingConn = tlsConn
 	}
-	probe := &transportProbe{Conn: greetingConn}
+	probe := &transportProbe{Conn: greetingConn, received: &c.received}
 	conn := imapclient.New(probe, imapOpts)
 	if err := waitGreetingContext(ctx, conn); err != nil {
 		_ = conn.Close()
 		return nil, retryableConnect(err, probe), fmt.Errorf("IMAP greeting from %s: %w", addr, err)
 	}
 	return conn, false, nil
+}
+
+// connectTimeout bounds the connection, and then the TLS handshake on it. The
+// IMAP client itself bounds the wait for the greeting.
+const connectTimeout = 30 * time.Second
+
+// withinLimit runs a step that waits for the server. A step that takes longer
+// ends with a timeout of the connection, so it is retried like one, unless the
+// caller itself gave up.
+func withinLimit(ctx context.Context, limit time.Duration, step func(context.Context) error) error {
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := step(limited)
+	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("no answer within %s: %w", limit, os.ErrDeadlineExceeded)
+	}
+	return err
+}
+
+func (c *Client) handshakeTLS(ctx context.Context, conn net.Conn) (*tls.Conn, error) {
+	tlsConn := tls.Client(conn, c.newTLSConfig(true))
+	return tlsConn, withinLimit(ctx, connectTimeout, tlsConn.HandshakeContext)
 }
 
 func (c *Client) newTLSConfig(implicit bool) *tls.Config {
@@ -589,18 +641,20 @@ func newStartTLSContext(
 func waitAuthenticationContext(
 	ctx context.Context, conn *imapclient.Client, authenticate func() error,
 ) error {
-	result := make(chan error, 1)
-	go func() { result <- authenticate() }()
-	select {
-	case err := <-result:
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	return withinLimit(ctx, commandSilence, func(ctx context.Context) error {
+		result := make(chan error, 1)
+		go func() { result <- authenticate() }()
+		select {
+		case err := <-result:
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return err
+		case <-ctx.Done():
+			_ = conn.Close()
+			return ctx.Err()
 		}
-		return err
-	case <-ctx.Done():
-		_ = conn.Close()
-		return ctx.Err()
-	}
+	})
 }
 
 // reconnect closes the current connection and re-establishes it.
@@ -1087,17 +1141,16 @@ func (c *Client) enumerateMailbox(
 	if !ok {
 		return nil, nil
 	}
-	uids, _ := uidSet.Nums()
+	uids, err := expandUIDs(uidSet, maxMailboxUIDs)
+	if err != nil {
+		return nil, fmt.Errorf("UID SEARCH in mailbox %q: %w", mailbox, err)
+	}
 	return uids, nil
 }
 
-// fetchMailboxMessageIDs fetches RFC822 Message-ID headers for all
-// UIDs in the given mailbox. Returns the valid Message-IDs and the UIDs whose
-// header had no usable Message-ID, so callers can fetch those copies raw.
+// fetchMailboxMessageIDs counts each Message-ID in the mailbox and returns
+// the UIDs whose header was empty and those the server never returned.
 // Caller must hold mu.
-// fetchMailboxMessageIDs reads the Message-ID header of every supplied UID and
-// returns the membership map for the mailbox, the UIDs whose header was empty,
-// and the UIDs the server never returned at all.
 //
 // The last of those three is not the same as the second. A UID with an empty
 // header is a live message this run could not identify. A UID left out of the
@@ -1105,7 +1158,7 @@ func (c *Client) enumerateMailbox(
 // silence as absence removes the message from the published topology.
 func (c *Client) fetchMailboxMessageIDs(
 	ctx context.Context, mailbox string, uids []imap.UID,
-) (map[string]bool, []imap.UID, []imap.UID, error) {
+) (map[string]int, []imap.UID, []imap.UID, error) {
 	if len(uids) == 0 {
 		return nil, nil, nil, nil
 	}
@@ -1126,7 +1179,7 @@ func (c *Client) fetchMailboxMessageIDs(
 		}
 	}
 
-	result := make(map[string]bool, len(uids))
+	result := make(map[string]int, len(uids))
 	var unidentified []imap.UID
 	var missing []imap.UID
 
@@ -1178,7 +1231,7 @@ func (c *Client) fetchMailboxMessageIDs(
 // returned and reports which UIDs those were.
 func (c *Client) recordMessageIDResults(
 	mailbox string,
-	result map[string]bool,
+	result map[string]int,
 	unidentified *[]imap.UID,
 	msgs []*imapclient.FetchMessageBuffer,
 ) map[imap.UID]bool {
@@ -1194,7 +1247,7 @@ func (c *Client) recordMessageIDResults(
 		if rfc822MessageID == "" {
 			*unidentified = append(*unidentified, msg.UID)
 		} else {
-			result[rfc822MessageID] = true
+			result[rfc822MessageID]++
 		}
 	}
 	return seen
@@ -1269,7 +1322,10 @@ func (c *Client) buildLabelMap(
 			})
 		}
 
-		for msgID := range msgIDs {
+		for msgID, count := range msgIDs {
+			if count > 1 {
+				c.recordRepeatedIDLocked(mailbox, msgID)
+			}
 			c.msgIDToLabels[msgID] = append(
 				c.msgIDToLabels[msgID], mailbox)
 		}
@@ -1293,6 +1349,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	// this listing additive rather than authoritative.
 	c.labelMapComplete = false
 	c.seenRFC822IDs = nil
+	c.repeatedIDs = nil
 	c.seenTrustedRFC822IDs = nil
 	c.relocationTargets = nil
 	c.preferredRawSourceIDs = nil
@@ -1302,10 +1359,11 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 
 	var allMailboxes, listMailboxes []string
 	var isGmailAllMail bool
-	buildMailboxPlan := func() error {
-		mailboxes, listErr := c.listMailboxesLocked(ctx)
-		if listErr != nil {
-			return listErr
+	buildMailboxPlan := func(mailboxes []string) error {
+		for _, folder := range c.folderFilterInclude {
+			if len(filterMailboxes(mailboxes, []string{folder}, nil)) == 0 {
+				return unknownFolderError(folder, mailboxes)
+			}
 		}
 		for _, folder := range c.folderFilterExclude {
 			if len(filterMailboxes(mailboxes, []string{folder}, nil)) == 0 {
@@ -1342,18 +1400,19 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 		return nil
 	}
 
-	err := buildMailboxPlan()
+	mailboxes, err := c.listMailboxesLocked(ctx)
+	if isNetworkError(err) {
+		if reconErr := c.reconnect(ctx); reconErr != nil {
+			return fmt.Errorf("reconnect after LIST error: %w", reconErr)
+		}
+		c.clearMailboxDiscoveryLocked()
+		mailboxes, err = c.listMailboxesLocked(ctx)
+	}
 	if err != nil {
-		if isNetworkError(err) {
-			if reconErr := c.reconnect(ctx); reconErr != nil {
-				return fmt.Errorf("reconnect after LIST error: %w", reconErr)
-			}
-			c.clearMailboxDiscoveryLocked()
-			err = buildMailboxPlan()
-		}
-		if err != nil {
-			return err
-		}
+		return err
+	}
+	if err := buildMailboxPlan(mailboxes); err != nil {
+		return err
 	}
 	// Folder-state tracking skips unchanged mailboxes via STATUS
 	// UIDVALIDITY/UIDNEXT. Disabled under a date filter because a
@@ -1390,8 +1449,12 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 				return fmt.Errorf("reconnect after QRESYNC failure: %w", reconErr)
 			}
 			c.clearMailboxDiscoveryLocked()
-			if listErr := buildMailboxPlan(); listErr != nil {
+			mailboxes, listErr := c.listMailboxesLocked(ctx)
+			if listErr != nil {
 				return fmt.Errorf("LIST after QRESYNC fallback: %w", listErr)
+			}
+			if err := buildMailboxPlan(mailboxes); err != nil {
+				return err
 			}
 			c.observedFolderStates = make(map[string]FolderState, len(allMailboxes))
 			folderStatuses = c.observeFolderStates(ctx, allMailboxes)
@@ -1737,6 +1800,23 @@ func (c *Client) effectiveFolderIncludeLocked() []string {
 	return c.config.Folders
 }
 
+func unknownFolderError(folder string, mailboxes []string) error {
+	want := strings.ToLower(folder)
+	allowTypo := utf8.RuneCountInString(want) > 1
+	var suggestions []string
+	for _, mailbox := range mailboxes {
+		name := strings.ToLower(mailbox)
+		leaf := name[strings.LastIndexAny(name, "./")+1:]
+		if strings.Contains(name, want) || allowTypo && (namematch.AtMostOne(name, want) || namematch.AtMostOne(leaf, want)) {
+			suggestions = append(suggestions, strconv.Quote(mailbox))
+		}
+	}
+	if len(suggestions) == 0 {
+		return fmt.Errorf("unknown IMAP folder %q", folder)
+	}
+	return fmt.Errorf("unknown IMAP folder %q. Did you mean %s?", folder, strings.Join(suggestions, ", "))
+}
+
 // filterMailboxes applies an include list (allow-list) and/or an
 // exclude list (deny-list) to the mailbox names returned by LIST.
 // Include and exclude are case-insensitive. Empty lists are no-ops.
@@ -1907,7 +1987,7 @@ func (c *Client) ListMailboxes(ctx context.Context) ([]MailboxInfo, error) {
 // ListMessages returns a page of message IDs from all IMAP mailboxes.
 //
 // The first call (pageToken == "") enumerates all mailboxes and caches the full
-// list of message IDs; subsequent calls return successive pages of listPageSize
+// list of message IDs; subsequent calls return successive pages
 // using the returned NextPageToken as a numeric offset. This matches the Gmail
 // pagination contract so the sync loop checkpoints and reports progress
 // frequently on large mailboxes.
@@ -1943,7 +2023,11 @@ func (c *Client) ListMessages(ctx context.Context, query string, pageToken strin
 		return &gmailapi.MessageListResponse{ResultSizeEstimate: total}, nil
 	}
 
-	end := min(offset+listPageSize, len(all))
+	pageSize := c.listPageSize
+	if pageSize == 0 {
+		pageSize = listPageSize
+	}
+	end := offset + min(pageSize, len(all)-offset)
 
 	nextToken := ""
 	if end < len(all) {
@@ -1982,6 +2066,46 @@ func (c *Client) ListHistory(_ context.Context, _ uint64, _ string) (*gmailapi.H
 	return nil, errors.New("IMAP does not support history-based incremental sync")
 }
 
+// ExpectUIDValidity sets the UIDVALIDITY each mailbox had when the IDs passed to
+// TrashMessage and DeleteMessage were recorded. Those calls refuse any other mailbox.
+func (c *Client) ExpectUIDValidity(mailboxes map[string]uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expectedUIDValidity = maps.Clone(mailboxes)
+}
+
+// selectForRemoval selects a mailbox and checks that uid still names the message
+// that it named when it was recorded, and that this message is still there.
+// Caller must hold mu.
+func (c *Client) selectForRemoval(ctx context.Context, mailbox string, uid imap.UID) error {
+	want := c.expectedUIDValidity[mailbox]
+	if want == 0 {
+		return fmt.Errorf("mailbox %q has no recorded UIDVALIDITY; sync the account and stage the message again", mailbox)
+	}
+	if err := c.selectMailbox(ctx, mailbox); err != nil {
+		return err
+	}
+	if c.selectedUIDValidity != want {
+		return fmt.Errorf("the server renumbered mailbox %q after this message was staged; sync the account and stage it again", mailbox)
+	}
+	// A server may answer OK for a UID that is no longer there, and the message
+	// would count as deleted although another client only moved it. An earlier
+	// attempt whose answer was lost looks the same, so the error names both.
+	present := false
+	if c.selectedNumMessages > 0 {
+		found, err := c.searchCommand(ctx, &imap.SearchCriteria{UID: []imap.UIDSet{imap.UIDSetNum(uid)}})
+		if err != nil {
+			return fmt.Errorf("UID SEARCH in mailbox %q: %w", mailbox, err)
+		}
+		uids, _ := found.All.(imap.UIDSet)
+		present = uids.Contains(uid)
+	}
+	if !present {
+		return fmt.Errorf("the message is no longer in mailbox %q: it was moved or already deleted; sync the account to see which", mailbox)
+	}
+	return nil
+}
+
 // TrashMessage moves a message to the server's Trash folder.
 func (c *Client) TrashMessage(ctx context.Context, messageID string) error {
 	mailbox, uid, err := parseCompositeID(messageID)
@@ -1989,7 +2113,11 @@ func (c *Client) TrashMessage(ctx context.Context, messageID string) error {
 		return err
 	}
 	return c.withConn(ctx, func(conn *imapclient.Client) error {
-		if err := c.selectMailbox(ctx, mailbox); err != nil {
+		canMove := conn.Caps().Has(imap.CapMove)
+		if !canMove && !conn.Caps().Has(imap.CapUIDPlus) {
+			return errors.New("server supports neither MOVE nor UIDPLUS, so msgvault cannot move one message to Trash safely")
+		}
+		if err := c.selectForRemoval(ctx, mailbox, uid); err != nil {
 			return err
 		}
 		// Populate trashMailbox via LIST if not yet discovered.
@@ -2002,12 +2130,18 @@ func (c *Client) TrashMessage(ctx context.Context, messageID string) error {
 		if trashMailbox == "" {
 			trashMailbox = Trash
 		}
-		var uidSet imap.UIDSet
-		uidSet.AddNum(uid)
-		if _, err := conn.Move(uidSet, trashMailbox).Wait(); err != nil {
-			return fmt.Errorf("MOVE to %q: %w", trashMailbox, err)
+		uidSet := imap.UIDSetNum(uid)
+		if canMove {
+			if _, err := conn.Move(uidSet, trashMailbox).Wait(); err != nil {
+				return fmt.Errorf("MOVE to %q: %w", trashMailbox, err)
+			}
+			return nil
 		}
-		return nil
+		// The library's own fallback expunges before it knows the copy succeeded.
+		if _, err := conn.Copy(uidSet, trashMailbox).Wait(); err != nil {
+			return fmt.Errorf("COPY to %q: %w", trashMailbox, err)
+		}
+		return expungeUID(conn, uidSet)
 	})
 }
 
@@ -2026,23 +2160,25 @@ func (c *Client) DeleteMessage(ctx context.Context, messageID string) error {
 				"permanent delete requires UID EXPUNGE " +
 				"(use trash instead)")
 		}
-		if err := c.selectMailbox(ctx, mailbox); err != nil {
+		if err := c.selectForRemoval(ctx, mailbox, uid); err != nil {
 			return err
 		}
-		var uidSet imap.UIDSet
-		uidSet.AddNum(uid)
-		if err := conn.Store(uidSet, &imap.StoreFlags{
-			Op:     imap.StoreFlagsAdd,
-			Silent: true,
-			Flags:  []imap.Flag{imap.FlagDeleted},
-		}, nil).Close(); err != nil {
-			return fmt.Errorf("UID STORE \\Deleted: %w", err)
-		}
-		if err := conn.UIDExpunge(uidSet).Close(); err != nil {
-			return fmt.Errorf("UID EXPUNGE: %w", err)
-		}
-		return nil
+		return expungeUID(conn, imap.UIDSetNum(uid))
 	})
+}
+
+func expungeUID(conn *imapclient.Client, uidSet imap.UIDSet) error {
+	if err := conn.Store(uidSet, &imap.StoreFlags{
+		Op:     imap.StoreFlagsAdd,
+		Silent: true,
+		Flags:  []imap.Flag{imap.FlagDeleted},
+	}, nil).Close(); err != nil {
+		return fmt.Errorf("UID STORE \\Deleted: %w", err)
+	}
+	if err := conn.UIDExpunge(uidSet).Close(); err != nil {
+		return fmt.Errorf("UID EXPUNGE: %w", err)
+	}
+	return nil
 }
 
 // BatchDeleteMessages always returns an error to signal that IMAP
@@ -2065,6 +2201,8 @@ func (c *Client) Close() error {
 	c.conn = nil
 	c.selectedMailbox = ""
 	c.selectedUIDValidity = 0
+	limit := time.AfterFunc(connectTimeout, func() { _ = conn.Close() })
+	defer limit.Stop()
 	if err := conn.Logout().Wait(); err != nil {
 		return fmt.Errorf("IMAP logout: %w", err)
 	}

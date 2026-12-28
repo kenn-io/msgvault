@@ -130,7 +130,7 @@ Examples:
 	}
 	cmd.Flags().StringArrayVar(&chatIDs, "chat-id", nil, "canonical chat ID to archive (repeat for each selected chat)")
 	cmd.Flags().StringVar(&transport, "transport", "mcp", "read transport: mcp (OAuth) or cli (daemon-host Inline CLI)")
-	cmd.Flags().StringVar(&cliPath, "cli-path", "", "Inline executable on the daemon host (default: inline)")
+	cmd.Flags().StringVar(&cliPath, clirun.InlineCLIPathFlag, "", "Inline executable on the daemon host (default: inline)")
 	cmd.Flags().BoolVar(&noDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	return cmd
 }

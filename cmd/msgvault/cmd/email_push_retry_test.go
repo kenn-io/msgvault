@@ -14,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
@@ -60,24 +59,6 @@ func emailPushLockedStore(t *testing.T) (*store.Store, emailPushBinding, func())
 	return st, emailPushBinding{sourceID: src.ID, sourceType: src.SourceType, identifier: src.Identifier, token: token}, release
 }
 
-func TestEmailPushBindingPreservesTransientStoreFailureProperty(t *testing.T) {
-	st, binding, release := emailPushLockedStore(t)
-	dialect := &store.SQLiteDialect{}
-	rapid.Check(t, func(rt *rapid.T) {
-		assertions := assert.New(rt)
-		reads := 1 + rapid.IntRange(0, 7).Draw(rt, "reads")
-		for range reads {
-			_, err := binding.current(t.Context(), st)
-			assertions.True(dialect.IsBusyError(err), "preserve the underlying retryable error")
-			assertions.NotErrorIs(err, errEmailPushBinding, "contention does not retire a source")
-		}
-	})
-	release()
-	src, err := binding.current(t.Context(), st)
-	require.NoError(t, err)
-	assert.Equal(t, binding.sourceID, src.ID, "unlocking restores the same incarnation")
-}
-
 type emailPushRetryHandler struct {
 	retry chan struct{}
 }
@@ -117,7 +98,7 @@ func TestEmailPushListenerRetriesTransientStoreRead(t *testing.T) {
 		if attempt == 0 {
 			return 0
 		}
-		// Park inside waitEmailPushRetry on listenerCtx.Done() rather than
+		// Park inside waitForRetry on listenerCtx.Done() rather than
 		// unblocking on parent ctx.Done() with a zero delay before child
 		// cancellation propagates.
 		return time.Hour

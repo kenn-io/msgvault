@@ -8,13 +8,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 )
+
+// newTableWriter and padRight align command-line columns by terminal cells.
+var newTableWriter, padRight = textutil.NewTableWriter, textutil.PadRight
 
 // Common flag variables used across aggregate commands.
 var (
@@ -25,18 +27,18 @@ var (
 )
 
 // parseCommonFlags converts string flags to AggregateOptions.
-func parseCommonFlags() (query.AggregateOptions, error) {
+func parseCommonFlags(cmd *cobra.Command) (query.AggregateOptions, error) {
 	opts := query.DefaultAggregateOptions()
 
 	if aggLimit <= 0 {
-		return opts, fmt.Errorf("limit must be a positive integer, got %d", aggLimit)
+		return opts, usageErr(cmd, fmt.Errorf("limit must be a positive integer, got %d", aggLimit))
 	}
 	opts.Limit = aggLimit
 
 	if aggAfter != "" {
 		t, err := time.Parse("2006-01-02", aggAfter)
 		if err != nil {
-			return opts, fmt.Errorf("invalid after date: %w", err)
+			return opts, validationErr(cmd, fmt.Errorf("invalid after date: %w", err))
 		}
 		opts.After = &t
 	}
@@ -44,7 +46,7 @@ func parseCommonFlags() (query.AggregateOptions, error) {
 	if aggBefore != "" {
 		t, err := time.Parse("2006-01-02", aggBefore)
 		if err != nil {
-			return opts, fmt.Errorf("invalid before date: %w", err)
+			return opts, validationErr(cmd, fmt.Errorf("invalid before date: %w", err))
 		}
 		opts.Before = &t
 	}
@@ -74,7 +76,7 @@ func addCommonAggregateFlags(cmd *cobra.Command) {
 func outputAggregateTable(
 	rows []query.AggregateRow, keyHeader string,
 ) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := newTableWriter(os.Stdout)
 	_, _ = fmt.Fprintf(
 		w, "%s\tCOUNT\tSIZE\tATT SIZE\n",
 		strings.ToUpper(keyHeader),
@@ -125,12 +127,15 @@ func formatSize(bytes int64) string {
 		KB = 1024
 		MB = 1024 * KB
 		GB = 1024 * MB
+		TB = 1024 * GB
 	)
 
 	switch {
-	case bytes >= GB:
+	case float64(bytes) >= 1023.95*GB:
+		return fmt.Sprintf("%.1fT", float64(bytes)/float64(TB))
+	case float64(bytes) >= 1023.95*MB:
 		return fmt.Sprintf("%.1fG", float64(bytes)/float64(GB))
-	case bytes >= MB:
+	case float64(bytes) >= 1023.95*KB:
 		return fmt.Sprintf("%.1fM", float64(bytes)/float64(MB))
 	case bytes >= KB:
 		return fmt.Sprintf("%.1fK", float64(bytes)/float64(KB))

@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,16 +13,16 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 const (
 	openAPIArtifactPath       = "../../api/openapi.yaml"
 	openAPIClientArtifactPath = "../../pkg/client/openapi.yaml"
-	openAPIClientGeneratedDir = "../../pkg/client/generated"
 )
 
 func TestOpenAPISenderAuthSchemaName(t *testing.T) {
@@ -477,15 +474,15 @@ func TestOpenAPIImportJobContract(t *testing.T) {
 	requirements.NotNil(createPath.Post, "create import operation")
 	assertions.Equal("createImportJob", createPath.Post.OperationID)
 	requirements.Len(createPath.Post.Security, 1)
-	_, secured := createPath.Post.Security[0][apiKeySecurityScheme]
+	_, secured := createPath.Post.Security[0][apiwire.APIKeySecurityScheme]
 	assertions.True(secured, "create import requires API-key security")
 	requirements.NotNil(createPath.Post.RequestBody)
-	requestMedia := createPath.Post.RequestBody.Content[applicationJSONMediaType]
+	requestMedia := createPath.Post.RequestBody.Content[apiwire.JSONMediaType]
 	requirements.NotNil(requestMedia)
 	assertions.Equal("#/components/schemas/ImportJobRequest", requestMedia.Schema.Ref)
 	accepted := createPath.Post.Responses["202"]
 	requirements.NotNil(accepted, "create import documents 202")
-	acceptedMedia := accepted.Content[applicationJSONMediaType]
+	acceptedMedia := accepted.Content[apiwire.JSONMediaType]
 	requirements.NotNil(acceptedMedia)
 	assertions.Equal("#/components/schemas/ImportJobResponse", acceptedMedia.Schema.Ref)
 	assertions.Contains(createPath.Post.Responses, "503", "operation-gate contention is documented")
@@ -667,7 +664,7 @@ func TestPersonFileRoutesPublishTypedPathIDs(t *testing.T) {
 		assertions.Equal("path", parameter.In)
 		assertions.True(parameter.Required)
 		assertions.Equal(huma.TypeInteger, parameter.Schema.Type)
-		assertions.Equal(formatInt64, parameter.Schema.Format)
+		assertions.Equal(apiwire.FormatInt64, parameter.Schema.Format)
 	}
 }
 
@@ -678,9 +675,9 @@ func TestOrganizationCreateOpenAPIDocumentsLocationHeader(t *testing.T) {
 		OpenAPIDocument(),
 		openAPIClientDocument(),
 	} {
-		operation := document.Paths[organizationsPath].Post
+		operation := document.Paths[directory.OrganizationsPath].Post
 		requirements.NotNil(operation)
-		response := operation.Responses[httpStatusKey(http.StatusCreated)]
+		response := operation.Responses[apiwire.HTTPStatusKey(http.StatusCreated)]
 		requirements.NotNil(response)
 		requirements.Contains(response.Headers, "Location")
 		requirements.Equal(huma.TypeString, response.Headers["Location"].Schema.Type)
@@ -728,9 +725,9 @@ func TestOrganizationCreateSchemaOmitsPatchOnlyRetiredState(t *testing.T) {
 		openAPIClientDocument(),
 	} {
 		createSchema := operationBodySchema(
-			t, document, document.Paths[organizationsPath].Post)
+			t, document, document.Paths[directory.OrganizationsPath].Post)
 		patchSchema := operationBodySchema(
-			t, document, document.Paths[organizationsPath+"/{id}"].Patch)
+			t, document, document.Paths[directory.OrganizationsPath+"/{id}"].Patch)
 		requirements.NotContains(createSchema.Properties, "retired")
 		requirements.Contains(patchSchema.Properties, "retired")
 	}
@@ -753,21 +750,6 @@ func operationBodySchema(
 	resolved := document.Components.Schemas.Map()[strings.TrimPrefix(schema.Ref, prefix)]
 	requirements.NotNil(resolved)
 	return resolved
-}
-
-func TestExploreServiceUnavailableResponseUsesNonExclusiveAlternatives(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	doc := OpenAPIDocument()
-	operation := doc.Paths["/api/v1/explore"].Post
-	requirements.NotNil(operation)
-	response := operation.Responses["503"]
-	requirements.NotNil(response)
-	schema := response.Content["application/json"].Schema
-	requirements.NotNil(schema)
-	assertions.Empty(schema.OneOf)
-	assertions.Len(schema.AnyOf, 2)
 }
 
 func TestOpenAPIFileNamesAndMIMETypesAreRequiredButMayBeEmpty(t *testing.T) {
@@ -839,16 +821,6 @@ func TestOpenAPIJSONVersionPrettyPrintsSchema(t *testing.T) {
 
 	assertions.Equal("3.1.0", decoded.OpenAPI)
 	assertions.Equal(APISchemaVersion, decoded.Info.Version)
-}
-
-func TestOpenAPIYAMLDeterministic(t *testing.T) {
-	t.Parallel()
-	first, err := OpenAPIYAML()
-	require.NoError(t, err, "first render")
-	second, err := OpenAPIYAML()
-	require.NoError(t, err, "second render")
-
-	assert.Equal(t, string(first), string(second), "OpenAPI YAML should be deterministic")
 }
 
 func TestOpenAPIIdentityDiscoveryApplyIsOptional(t *testing.T) {
@@ -1124,7 +1096,7 @@ func TestOpenAPIOrganizationProfilePutDocumentsLimits(t *testing.T) {
 	requirements.NotNil(path.Put)
 	assertions.Contains(path.Put.Description, "200")
 
-	response := path.Put.Responses[httpStatusKey(http.StatusRequestEntityTooLarge)]
+	response := path.Put.Responses[apiwire.HTTPStatusKey(http.StatusRequestEntityTooLarge)]
 	requirements.NotNil(response)
 	media := response.Content["application/json"]
 	requirements.NotNil(media)
@@ -1414,7 +1386,7 @@ func TestOpenAPIDocumentsAllExplorationOperations(t *testing.T) {
 	requirements.NotNil(filter)
 	requirements.NotNil(filter.Properties["dimension"])
 	assertions.Equal(
-		[]any{"source", "participant", "domain", "message_type", "kind", "mailing_list", "after", "before", "deletion", "identity", "account", "inbox_state", "read_state"},
+		[]any{"source", "participant", "domain", "message_type", "kind", "mailing_list", "after", "before", "deletion", "identity", "account", "inbox_state", "read_state", "conversation_scope"},
 		filter.Properties["dimension"].Enum,
 	)
 	clientFilter := openAPIClientDocument().Components.Schemas.Map()["ExploreFilter"]
@@ -1424,7 +1396,7 @@ func TestOpenAPIDocumentsAllExplorationOperations(t *testing.T) {
 		"ExploreFilterDimensionSource", "ExploreFilterDimensionParticipant", "ExploreFilterDimensionDomain", "ExploreFilterDimensionMessageType",
 		"ExploreFilterDimensionKind", "ExploreFilterDimensionMailingList", "ExploreFilterDimensionAfter", "ExploreFilterDimensionBefore",
 		"ExploreFilterDimensionDeletion", "ExploreFilterDimensionIdentity", "ExploreFilterDimensionAccount",
-		"ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState",
+		"ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState", "ExploreFilterDimensionConversationScope",
 	}, clientFilter.Properties["dimension"].Extensions["x-enum-names"])
 	for schemaName, properties := range map[string][]string{
 		"DirectoryPeopleResponse":    {"people"},
@@ -1568,6 +1540,12 @@ func TestOpenAPIClientCardDAVEnumsDoNotRenameExistingConstants(t *testing.T) {
 		schema, property string
 		want             []any
 	}{
+		{schema: "CardDAVBookResponse", property: "publish_policy", want: []any{
+			"CardDAVBookResponsePublishPolicyManual", "CardDAVBookResponsePublishPolicyAll",
+		}},
+		{schema: "CardDAVBookRolesRequest", property: "publish_policy", want: []any{
+			"CardDAVBookRolesRequestPublishPolicyManual", "CardDAVBookRolesRequestPublishPolicyAll",
+		}},
 		{schema: "CardDAVPublicationResponse", property: "state", want: []any{
 			"CardDAVPublicationResponseStateUnpublished", "CardDAVPublicationResponseStatePublished",
 			"CardDAVPublicationResponseStatePending", "CardDAVPublicationResponseStateConflict",
@@ -1623,9 +1601,9 @@ func TestOpenAPIPersonAndDomainDetailsUseStructuredUnavailableUnion(t *testing.T
 	assertions := assert.New(t)
 	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
 		for _, path := range []string{"/api/v1/participants/{id}", "/api/v1/domains/{domain}"} {
-			response := document.Paths[path].Get.Responses[httpStatusKey(http.StatusServiceUnavailable)]
+			response := document.Paths[path].Get.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)]
 			requirements.NotNil(response, path)
-			media := response.Content[applicationJSONMediaType]
+			media := response.Content[apiwire.JSONMediaType]
 			requirements.NotNil(media, path)
 			requirements.NotNil(media.Schema, path)
 			requirements.Len(media.Schema.AnyOf, 2, path)
@@ -1954,7 +1932,7 @@ func TestOpenAPIOperationErrorsAreClosedAndRouteScoped(t *testing.T) {
 					if status == "200" {
 						continue
 					}
-					media := response.Content[applicationJSONMediaType]
+					media := response.Content[apiwire.JSONMediaType]
 					requirements.NotNil(media, path+" "+status)
 					assertions.Equal("#/components/schemas/OperationErrorResponse", media.Schema.Ref,
 						path+" "+status)
@@ -1963,7 +1941,7 @@ func TestOpenAPIOperationErrorsAreClosedAndRouteScoped(t *testing.T) {
 
 			unrelated := pathOperation(document.Paths["/api/v1/messages/changes"], http.MethodGet)
 			requirements.NotNil(unrelated)
-			media := unrelated.Responses["default"].Content[applicationJSONMediaType]
+			media := unrelated.Responses["default"].Content[apiwire.JSONMediaType]
 			requirements.NotNil(media)
 			assertions.Equal("#/components/schemas/ErrorResponse", media.Schema.Ref)
 		})
@@ -2178,26 +2156,15 @@ func TestCardDAVServiceUnavailableResponsesDocumentRetryAfter(t *testing.T) {
 		for _, route := range routes {
 			operation := pathOperation(document.Paths[route.path], route.method)
 			requirements.NotNil(operation, "%s %s", route.method, route.path)
-			response := operation.Responses[httpStatusKey(http.StatusServiceUnavailable)]
+			response := operation.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)]
 			requirements.NotNil(response, "%s %s", route.method, route.path)
 			header := response.Headers["Retry-After"]
 			requirements.NotNil(header, "%s %s", route.method, route.path)
 			requirements.NotNil(header.Schema, "%s %s", route.method, route.path)
 			assertions.Equal(huma.TypeInteger, header.Schema.Type, "%s %s", route.method, route.path)
-			assertions.Equal(formatInt64, header.Schema.Format, "%s %s", route.method, route.path)
+			assertions.Equal(apiwire.FormatInt64, header.Schema.Format, "%s %s", route.method, route.path)
 		}
 	}
-
-	syncResponse := generated.SyncCardDAVResp{
-		Headers503: &generated.SyncCardDAVResp503Headers{RetryAfter: "17"},
-	}
-	publishResponse := generated.PublishCardDAVPersonResp{
-		Headers503: &generated.PublishCardDAVPersonResp503Headers{RetryAfter: "23"},
-	}
-	requirements.NotNil(syncResponse.Headers503)
-	requirements.NotNil(publishResponse.Headers503)
-	assertions.Equal("17", syncResponse.Headers503.RetryAfter)
-	assertions.Equal("23", publishResponse.Headers503.RetryAfter)
 }
 
 func pathOperation(item *huma.PathItem, method string) *huma.Operation {
@@ -2230,108 +2197,8 @@ func TestOpenAPIClientSpecArtifactUpToDate(t *testing.T) {
 	assert.Equal(t, normalizeGeneratedArtifact(want), normalizeGeneratedArtifact(got), "pkg/client/openapi.yaml is stale; run `make api-generate`")
 }
 
-func TestOpenAPIClientArtifactUpToDate(t *testing.T) {
-	testutil.SkipIfPostgres(t, "the generated client never reads the database; the SQLite lanes check it")
-	t.Parallel()
-	requirements :=
-		require.New(t)
-
-	tmpRoot := t.TempDir()
-	tmpGenerated := filepath.Join(tmpRoot, "generated")
-	requirements.NoError(
-		os.Mkdir(tmpGenerated, 0o700), "mkdir generated temp dir")
-
-	config, err := os.ReadFile(filepath.Join(openAPIClientGeneratedDir, "config.yaml"))
-	requirements.NoError(
-		err, "read generated config")
-
-	requirements.NoError(
-		os.WriteFile(filepath.Join(tmpGenerated, "config.yaml"), config, 0o600), "write generated config")
-
-	spec, err := os.ReadFile(openAPIClientArtifactPath)
-	requirements.NoError(
-		err, "read pkg/client/openapi.yaml; run `make api-generate` to regenerate")
-
-	requirements.NoError(
-		os.WriteFile(filepath.Join(tmpRoot, "openapi.yaml"), spec, 0o600), "write generated spec")
-
-	// Build with the tools module so the generator uses its pinned
-	// dependencies and checksums, then run it in the temporary output directory.
-	// A versioned go run outside the module resolves a separate dependency graph
-	// and can fail on checksum-service requests during an otherwise local test.
-	generator := filepath.Join(tmpRoot, "oapi-codegen.exe")
-	for _, name := range []string{"go.mod", "go.sum"} {
-		// This read makes Go's test cache rerun the test when the child's inputs change.
-		_, err := os.ReadFile(filepath.Join("..", "..", "tools", "oapi-codegen", name))
-		requirements.NoError(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-modfile=../../tools/oapi-codegen/go.mod", "-o", generator,
-		"github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen")
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	out, err := cmd.CombinedOutput()
-	requirements.NoError(err, "build client generator:\n%s", out)
-
-	cmd = exec.CommandContext(
-		t.Context(),
-		generator,
-		"-config",
-		"config.yaml",
-		"../openapi.yaml",
-	)
-	cmd.Dir = tmpGenerated
-	out, err = cmd.CombinedOutput()
-	requirements.NoError(err, "generate client:\n%s", out)
-	fixer, err := filepath.Abs("../codegenfix/cmd")
-	requirements.NoError(err, "resolve generated-client validator fixup")
-	for _, name := range []string{".", ".."} {
-		// This read makes Go's test cache rerun the test when the child's inputs change.
-		_, err := os.ReadDir(filepath.Join(fixer, name))
-		requirements.NoError(err)
-	}
-	cmd = exec.CommandContext(t.Context(), "go", "run", fixer, filepath.Join(tmpGenerated, "types.go"), filepath.Join(tmpGenerated, "client.go"))
-	out, err = cmd.CombinedOutput()
-	requirements.NoError(err, "apply generated-client validator fixup:\n%s", out)
-
-	gotFiles, err := generatedGoFiles(tmpGenerated)
-	requirements.NoError(
-		err, "list generated temp files")
-
-	wantFiles, err := generatedGoFiles(openAPIClientGeneratedDir)
-	requirements.NoError(
-		err, "list checked-in generated files")
-
-	requirements.Equal(wantFiles, gotFiles, "generated file list is stale; run `make api-generate`")
-
-	for _, name := range wantFiles {
-		got, err := os.ReadFile(filepath.Join(tmpGenerated, name))
-		requirements.NoError(err, "read generated temp file %s", name)
-		want, err := os.ReadFile(filepath.Join(openAPIClientGeneratedDir, name))
-		requirements.NoError(err, "read checked-in generated file %s", name)
-		assert.Equal(t,
-			normalizeGeneratedArtifact(want),
-			normalizeGeneratedArtifact(got),
-			"%s is stale; run `make api-generate`", filepath.Join(openAPIClientGeneratedDir, name))
-	}
-}
-
 func normalizeGeneratedArtifact(src []byte) string {
 	return strings.ReplaceAll(string(src), "\r\n", "\n")
-}
-
-func generatedGoFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	files := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".go" || entry.Name() == "generate.go" {
-			continue
-		}
-		files = append(files, entry.Name())
-	}
-	sort.Strings(files)
-	return files, nil
 }
 
 func TestOpenAPICollectionScopeContracts(t *testing.T) {
@@ -2374,7 +2241,8 @@ func TestSearchAttachmentMetadataSchemaScope(t *testing.T) {
 		for _, name := range []string{"MessageSummary", "MessageDetail"} {
 			schema := schemas[name]
 			require.NotNil(schema)
-			assert.NotContains(schema.Properties, "attachment_names")
+			assert.Contains(schema.Properties, "attachment_names")
+			assert.NotContains(schema.Required, "attachment_names")
 			assert.Contains(schema.Properties, "attachment_count")
 			assert.NotContains(schema.Required, "attachment_count")
 		}

@@ -164,16 +164,14 @@ func setupActiveGeneration(ctx context.Context, backend vector.Backend, fingerpr
 	if err != nil {
 		return nil, fmt.Errorf("lookup active generation: %w", err)
 	}
-	if active.Fingerprint != fingerprint && vector.NewerGenerationPolicy(active.Fingerprint) {
-		return nil, fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
+	if active.Fingerprint != fingerprint && vector.NewerGenerationPolicy(active) {
+		return nil, fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire --force-active %d", active.ID, active.ID)
 	}
 	return &active, nil
 }
 
-// refuseNewerBuilding fails when an unfinished index differs from the
-// fingerprint and uses an unknown or newer embedding policy.
-func refuseNewerBuilding(building *vector.Generation, fingerprint string) error {
-	if building != nil && building.Fingerprint != fingerprint && vector.NewerGenerationPolicy(building.Fingerprint) {
+func refuseNewerBuilding(building *vector.Generation) error {
+	if vector.NewerGenerationPolicy(*building) {
 		return fmt.Errorf("unfinished generation %d uses an unknown or newer embedding policy; use a newer msgvault to finish it, or retire it explicitly with msgvault embeddings retire %d", building.ID, building.ID)
 	}
 	return nil
@@ -349,6 +347,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return err
 		}
 	}
+	if !startup && !retry && named == nil && !store.IsPostgresURL(c.dbPath) && !loaded.Vector.TextProviderConfigured() {
+		named = c.namedServer(ctx)
+	}
 	var lane setupLanePlan
 	if retry {
 		lane = setupLanePlan{Action: planActionEnable, local: loaded.Vector.Embeddings.LocalOnly}
@@ -400,7 +401,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if err != nil {
 			return err
 		}
-		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model,
+		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, SkipGPUPacks: true,
 			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
 			Progress: func(done, total int64) {
 				if done == 0 {
@@ -497,7 +498,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
 	}
-	if !startup && (!retry || live == nil) {
+	if !startup && named == nil && (!retry || live == nil) {
 		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits); err != nil {
 			if live == nil {
 				_ = vf.Close()

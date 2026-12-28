@@ -329,6 +329,14 @@ func TestBeeperMergedCopiesPolicyPersonAndTranscriptGuards(t *testing.T) {
 	// Distinct scoped sender participants with no person binding remain hideable.
 	expectHide()
 
+	// Matching current payloads can conceal earlier versions unique to the copy.
+	const addHistory = `INSERT INTO message_raw_history (message_id,raw_data,raw_format,compression) VALUES (?,?,'beeper_json','none')`
+	previous := []byte(`{"id":"message","text":"earlier"}`)
+	exec(addHistory, copyID, previous)
+	expectKeep("raw_history_mismatch")
+	exec(addHistory, ownerID, previous)
+	expectHide()
+
 	// Conversation policy: hiding a copy must not downgrade visibility.
 	exec(`INSERT INTO conversation_policy (conversation_id,effective_tier) VALUES (?,'full')`, copyConv)
 	expectKeep("policy_tier_mismatch")
@@ -336,7 +344,9 @@ func TestBeeperMergedCopiesPolicyPersonAndTranscriptGuards(t *testing.T) {
 	expectKeep("policy_tier_mismatch")
 	exec(`UPDATE conversation_policy SET effective_tier='stub' WHERE conversation_id=?`, f.ConvID)
 	exec(`UPDATE conversation_policy SET effective_tier='cold' WHERE conversation_id=?`, copyConv)
-	expectKeep("policy_tier_mismatch")
+	expectHide()
+	exec(`UPDATE conversation_policy SET effective_tier='skip' WHERE conversation_id=?`, f.ConvID)
+	expectHide()
 	exec(`UPDATE conversation_policy SET effective_tier='full' WHERE conversation_id=?`, f.ConvID)
 	expectHide()
 	exec(`UPDATE conversation_policy SET effective_tier='full' WHERE conversation_id=?`, copyConv)

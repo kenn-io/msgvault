@@ -3,6 +3,7 @@ package mcpdiscovery
 import (
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,6 +34,25 @@ func TestPublishedListenerStatusAndCleanup(t *testing.T) {
 	rows, err = List(dir)
 	require.NoError(err)
 	assert.Empty(rows)
+}
+
+func TestPublishAdvertisesLoopbackForWildcard(t *testing.T) {
+	for address, want := range map[string]string{
+		"0.0.0.0:8080":   "http://127.0.0.1:8080/mcp",
+		"[::]:8080":      "http://[::1]:8080/mcp",
+		"localhost:8080": "http://localhost:8080/mcp",
+	} {
+		t.Run(address, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "mcp")
+			cleanup, err := Publish(dir, address, "", "")
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, cleanup()) })
+			rows, err := List(dir)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, want, rows[0].URL)
+		})
+	}
 }
 
 func TestListOmitsUnverifiedProcessRecords(t *testing.T) {

@@ -3,6 +3,7 @@ package muesli
 import (
 	"encoding/json/v2"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,7 +16,7 @@ func TestMuesliMetadataSeriesID(t *testing.T) {
 			require := require.New(t)
 			meeting := sampleMeeting()
 			meeting.CalendarSeriesID = seriesID
-			snapshot, err := meeting.ArchiveSnapshot(1, "example", "recorder@example.com")
+			snapshot, err := meeting.ArchiveSnapshot(1, "example", "recorder@example.com", time.UTC)
 			require.NoError(err)
 			var metadata map[string]any
 			require.NoError(json.Unmarshal(snapshot.Metadata, &metadata))

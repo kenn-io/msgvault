@@ -375,3 +375,23 @@ func TestSanitizeIdentifier_Injective(t *testing.T) {
 func newDefaultManager(endpoint, dir string) *Manager {
 	return NewManager(Provider{Name: "circleback", Endpoint: "https://circleback.ai/api/mcp", RedirectPort: "8090", CallbackPath: "/callback/circleback"}, endpoint, dir, nil)
 }
+
+func TestTokenSource_RefreshDoesNotFollowRedirects(t *testing.T) {
+	reached := false
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	t.Cleanup(target.Close)
+	redirector := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(redirector.Close)
+	m := newDefaultManager(redirector.URL+"/api/mcp", t.TempDir())
+	require.NoError(t, m.saveToken("default", &tokenFile{
+		Token:         oauth2.Token{AccessToken: "at-old", RefreshToken: "rt-1", Expiry: time.Now().Add(-time.Hour)},
+		ClientID:      "cid_test123",
+		TokenEndpoint: redirector.URL + "/token",
+		Resource:      m.endpoint,
+	}))
+	ts, err := m.TokenSource(t.Context(), "default")
+	require.NoError(t, err)
+	_, err = ts.Token()
+	require.ErrorContains(t, err, "token endpoint returned 307")
+	assert.False(t, reached, "the redirect target must not receive the refresh token")
+}

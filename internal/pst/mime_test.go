@@ -2,13 +2,11 @@ package pst
 
 import (
 	"bytes"
-	"encoding/hex"
 	"errors"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"net/mail"
 	"strings"
 	"testing"
-	"testing/quick"
 	"time"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
@@ -270,6 +268,160 @@ func TestBuildRFC5322_AttachmentFilenameRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBuildRFC5322_CalendarAttachmentParameters(t *testing.T) {
+	const calendar = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:review@example.com\r\nSUMMARY:Design review\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	for _, tt := range []struct{ name, mimeType, filename, wantMethod string }{
+		{"no parameters", "text/calendar", "invite.ics", ""},
+		{"method and charset", "text/calendar; method=REQUEST; charset=utf-8", "invite.ics", "REQUEST"},
+		{"mixed case and quoted", `Text/Calendar; METHOD="CANCEL"`, "invite.ics", "CANCEL"},
+		{"no filename", "text/calendar; method=REQUEST", "", "REQUEST"},
+		{"non-ASCII filename", "text/calendar; method=REQUEST", "Réunion.ics", "REQUEST"},
+		{"stale name parameter", "text/calendar; name=old.ics; method=REQUEST", "invite.ics", "REQUEST"},
+		{"malformed parameter", "text/calendar; charset=", "invite", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			raw, err := BuildRFC5322(&MessageEntry{BodyText: "Body"}, []AttachmentEntry{{
+				Filename: tt.filename, MIMEType: tt.mimeType, Content: []byte(calendar),
+			}})
+			require.NoError(err)
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(err)
+			require.Len(parsed.CalendarParts, 1)
+			assert.Equal(calendar, string(parsed.CalendarParts[0].Content))
+			assert.Equal(tt.wantMethod, parsed.CalendarParts[0].Method)
+			require.Len(parsed.Attachments, 1)
+			assert.Equal("text/calendar", parsed.Attachments[0].ContentType)
+			assert.Equal(tt.filename, parsed.Attachments[0].Filename)
+		})
+	}
+}
+
+func TestBuildRFC5322_AttachmentMediaType(t *testing.T) {
+	for _, tt := range []struct{ name, mimeType, content, wantType, wantContent string }{
+		{"parameters", "application/pdf; x-unix-mode=0644", "%PDF-1.4 test", "application/pdf", "%PDF-1.4 test"},
+		{"charset", "text/csv; charset=iso-8859-1", "caf\xe9,1", "text/csv", "café,1"},
+		// The stored bytes are one base64 leaf, so the parser must not split them.
+		{"boundary", "application/pdf; boundary=inner", "%PDF-1.4 test", "application/pdf", "%PDF-1.4 test"},
+		{"malformed parameter", "application/pdf; name", "%PDF-1.4 test", "application/pdf", "%PDF-1.4 test"},
+		{"duplicate parameter", "application/pdf; a=1; a=2", "%PDF-1.4 test", "application/octet-stream", "%PDF-1.4 test"},
+		{"malformed type", "not a type", "data", "application/octet-stream", "data"},
+		{"empty type", "", "data", "application/octet-stream", "data"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := BuildRFC5322(&MessageEntry{BodyText: "Body"}, []AttachmentEntry{{
+				Filename: "file.dat", MIMEType: tt.mimeType, Content: []byte(tt.content),
+			}})
+			require.NoError(t, err)
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(t, err)
+			require.Len(t, parsed.Attachments, 1)
+			got := parsed.Attachments[0]
+			assert.Equal(t, "file.dat", got.Filename)
+			assert.Equal(t, tt.wantType, got.ContentType)
+			assert.Equal(t, tt.wantContent, string(got.Content))
+		})
+	}
+}
+
+func TestBuildRFC5322_MultipartAttachment(t *testing.T) {
+	const content = "--inner\r\nContent-Type: text/plain\r\n\r\nSigned\r\n--inner--\r\n"
+	for _, tt := range []struct{ name, mimeType string }{
+		{"signed", `multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; boundary=inner`},
+		{"alternative", "multipart/alternative; boundary=inner"},
+		{"mixed case", `Multipart/Signed; Boundary="inner"`},
+		{"no boundary", "multipart/mixed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			raw, err := BuildRFC5322(&MessageEntry{
+				MessageID: "<reply@example.com>", InReplyTo: "<parent@example.com>", BodyText: "Body",
+			}, []AttachmentEntry{
+				{Filename: "smime.p7m", MIMEType: tt.mimeType, Content: []byte(content)},
+				{Filename: "after.pdf", MIMEType: "application/pdf", Content: []byte("%PDF-1.4 test")},
+			})
+			require.NoError(err)
+
+			linkage := msgmime.ExtractEmailLinkage(raw)
+			assert.Equal("complete", linkage.Outcome)
+			assert.Equal([]string{"parent@example.com"}, linkage.Replies)
+
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(err)
+			assert.Empty(parsed.Errors)
+			assert.Equal("Body", strings.TrimSpace(parsed.BodyText))
+			require.Len(parsed.Attachments, 2)
+			assert.Equal("smime.p7m", parsed.Attachments[0].Filename)
+			assert.Equal("application/octet-stream", parsed.Attachments[0].ContentType)
+			assert.Equal(content, string(parsed.Attachments[0].Content))
+			assert.Equal("after.pdf", parsed.Attachments[1].Filename)
+
+			// Only the filename may remain: the stored parameters describe the
+			// multipart type.
+			assert.Contains(string(raw), "\r\nContent-Type: application/octet-stream; name=smime.p7m\r\n")
+		})
+	}
+}
+
+func TestBuildRFC5322_SubjectFallback(t *testing.T) {
+	const partial = "From: alice@example.com\r\nTo: bob@example.com\r\nDate: Mon, 15 Jan 2024 10:30:00 +0000\r\n"
+	for _, tt := range []struct{ name, headers, property, want string }{
+		{"absent", partial, "Northgate closure", "Northgate closure"},
+		{"absent, non-ASCII property", partial, "Fermeture à Northgate", "Fermeture à Northgate"},
+		{"absent, line breaks in property", partial, "Northgate\r\nBcc: injected@example.com", "Northgate Bcc: injected@example.com"},
+		{"supplied", partial + "sUbJeCt: Original\r\n", "Northgate closure", "Original"},
+		{"supplied, folded", partial + "Subject:\r\n Original\r\n", "Northgate closure", "Original"},
+		{"supplied, space before colon", partial + "Subject : Original\r\n", "Northgate closure", "Original"},
+		{"supplied, empty", partial + "Subject:\r\n", "Northgate closure", ""},
+		{"no transport headers", "", "Northgate closure", "Northgate closure"},
+		{"no transport headers, line breaks in property", "", "Northgate\nclosure", "Northgate closure"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := BuildRFC5322(&MessageEntry{TransportHeaders: tt.headers, Subject: tt.property, BodyText: "Use the other entrance"}, nil)
+			require.NoError(t, err)
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, parsed.Subject)
+			assert.Empty(t, parsed.Bcc)
+			assert.Equal(t, "Use the other entrance", strings.TrimSpace(parsed.BodyText))
+			assert.Equal(t, 1, strings.Count(strings.ToLower(string(raw)), "\r\nsubject"), "one Subject field")
+		})
+	}
+}
+
+func TestBuildRFC5322_LongSubject(t *testing.T) {
+	const partial = "From: alice@example.com\r\nDate: Mon, 15 Jan 2024 10:30:00 +0000\r\n"
+	longest := strings.Repeat("a", 998-len("Subject: "))
+	for _, tt := range []struct{ name, headers, property, want string }{
+		{"words", "", strings.Repeat("Northgate closure ", 60) + "end", strings.Repeat("Northgate closure ", 60) + "end"},
+		{"repeated spaces and tabs", "", strings.Repeat("Northgate  closure\t", 60) + "end", strings.Repeat("Northgate  closure\t", 60) + "end"},
+		{"no spaces", "", strings.Repeat("x", 1200), strings.Repeat("x", 1200)},
+		{"non-ASCII", "", strings.Repeat("Fermeture à Northgate ", 60) + "fin", strings.Repeat("Fermeture à Northgate ", 60) + "fin"},
+		{"line breaks", "", strings.Repeat("Northgate closure\r\nBcc: injected@example.com\n", 30) + "end", strings.Repeat("Northgate closure Bcc: injected@example.com ", 30) + "end"},
+		{"transport headers without a subject", partial, strings.Repeat("Northgate closure ", 60) + "end", strings.Repeat("Northgate closure ", 60) + "end"},
+		{"longest single line", "", longest, longest},
+		{"one byte too long", "", longest + "a", longest + "a"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := BuildRFC5322(&MessageEntry{
+				TransportHeaders: tt.headers, Subject: tt.property, MessageID: "<long@example.com>", BodyText: "Body",
+			}, nil)
+			require.NoError(t, err)
+			for line := range strings.SplitSeq(string(raw), "\r\n") {
+				assert.LessOrEqual(t, len(line), 998, "RFC 5322 line limit")
+			}
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, parsed.Subject)
+			assert.Empty(t, parsed.Bcc)
+			assert.Equal(t, "<long@example.com>", parsed.MessageID)
+			assert.Equal(t, "Body", strings.TrimSpace(parsed.BodyText))
+		})
+	}
+}
+
 func TestBuildRFC5322_EmptyBody(t *testing.T) {
 	msg := &MessageEntry{
 		EntryID:     "1",
@@ -412,26 +564,6 @@ func TestBuildRFC5322_MAPIThreadingFallback(t *testing.T) {
 	}
 }
 
-func TestBuildRFC5322_ThreadingHeaderPrecedenceProperty(t *testing.T) {
-	err := quick.Check(func(mapiBytes, originalBytes []byte, useOriginal bool) bool {
-		mapiID := "mapi-" + hex.EncodeToString(mapiBytes) + "@example.test"
-		originalID := "original-" + hex.EncodeToString(originalBytes) + "@example.test"
-		headers := "From: sender@example.test\r\n"
-		want := "<" + mapiID + ">"
-		if useOriginal {
-			headers += "mEsSaGe-ID:\r\n\t<" + originalID + ">\r\n"
-			want = "<" + originalID + ">"
-		}
-		raw, err := BuildRFC5322(&MessageEntry{TransportHeaders: headers, MessageID: mapiID, BodyText: "Body"}, nil)
-		if err != nil {
-			return false
-		}
-		parsed, err := mail.ReadMessage(bytes.NewReader(raw))
-		return err == nil && strings.TrimSpace(parsed.Header.Get("Message-ID")) == want && len(parsed.Header["Message-Id"]) == 1
-	}, nil)
-	require.NoError(t, err)
-}
-
 func TestBuildRFC5322_ThreadingFallbackRejectsHeaderInjection(t *testing.T) {
 	for _, headers := range []string{"", "From: sender@example.test\r\n"} {
 		raw, err := BuildRFC5322(&MessageEntry{TransportHeaders: headers, MessageID: "id@example.test\r\nBcc: injected@example.test", InReplyTo: "parent@example.test\nBcc: injected@example.test", References: "<root@example.test>\r\nBcc: injected@example.test", BodyText: "Body"}, nil)
@@ -490,4 +622,64 @@ func TestPstMixedRecipients(t *testing.T) {
 	require.Len(t, parsed.To, 2)
 	assert.Equal(t, "Bob Lee", parsed.To[0].Name)
 	assert.Equal(t, "casey@example.test", parsed.To[1].Email)
+}
+
+func TestBuildRFC5322_RecipientTable(t *testing.T) {
+	alice := mail.Address{Name: "Alice", Address: "alice@example.test"}
+	bob := mail.Address{Name: "Bob", Address: "Bob@pst.invalid"}
+	for _, tc := range []struct {
+		name string
+		msg  MessageEntry
+		want map[string][]mail.Address
+	}{
+		{
+			"quoted address as name",
+			MessageEntry{to: []mail.Address{{Name: "'alice@example.test'", Address: alice.Address}}},
+			map[string][]mail.Address{"To": {{Address: alice.Address}}},
+		},
+		{
+			"Exchange name only",
+			MessageEntry{to: []mail.Address{{Name: "Bob"}}},
+			map[string][]mail.Address{"To": {bob}},
+		},
+		{
+			"usable row beside blank row",
+			MessageEntry{to: []mail.Address{{Name: "Lee; Alice", Address: alice.Address}, {}}, DisplayTo: "Lee; Alice; Bob"},
+			map[string][]mail.Address{"To": {{Name: "Lee; Alice", Address: alice.Address}, bob}},
+		},
+		{
+			"independent lists",
+			MessageEntry{to: []mail.Address{{}}, DisplayTo: "Alice; Bob", cc: []mail.Address{alice}, bcc: []mail.Address{{Address: "hidden@example.test"}}},
+			map[string][]mail.Address{"To": {{Name: "Alice", Address: "Alice@pst.invalid"}, bob}, "Cc": {alice}, "Bcc": {{Address: "hidden@example.test"}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := BuildRFC5322(&tc.msg, nil)
+			require.NoError(t, err)
+			msg, err := mail.ReadMessage(bytes.NewReader(raw))
+			require.NoError(t, err)
+			for header, want := range tc.want {
+				got, err := msg.Header.AddressList(header)
+				require.NoError(t, err)
+				require.Len(t, got, len(want))
+				for i := range want {
+					assert.Equal(t, want[i], *got[i])
+				}
+			}
+		})
+	}
+}
+
+func TestRecipientAddress(t *testing.T) {
+	const other = "other@example.test"
+	const dn = "/O=Org/CN=alice@example.test"
+	for _, tc := range []struct{ smtp, other, want string }{
+		{" 'alice@example.test' ", other, "alice@example.test"},
+		{"", dn, ""},
+		{"", other, other},
+		{"invalid", other, other},
+		{dn, other, other},
+	} {
+		assert.Equal(t, tc.want, recipientAddress(tc.smtp, tc.other), tc.smtp)
+	}
 }

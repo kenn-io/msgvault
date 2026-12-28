@@ -13,6 +13,7 @@ import (
 	"github.com/aymerick/douceur/css"
 	"github.com/aymerick/douceur/parser"
 	"github.com/gorilla/css/scanner"
+	"go.kenn.io/kit/htmltext"
 	"golang.org/x/image/colornames"
 	"golang.org/x/net/html"
 )
@@ -25,7 +26,26 @@ func HTMLHasHiddenText(rawHTML string) bool {
 		return false
 	}
 	doc, err := html.Parse(strings.NewReader(rawHTML))
-	return err != nil || htmlHasHiddenText(doc, htmlTextState{}, inlineStyles{})
+	return err != nil || findHiddenHTMLText(doc, htmlTextState{}, &inlineStyles{parsed: map[string][]inlineDeclaration{}}, false)
+}
+
+// HTMLVisibleText is HTMLBodyText without the text that HTMLHasHiddenText
+// looks for. It returns "" for HTML it can't check.
+func HTMLVisibleText(rawHTML string) string {
+	doc, err := html.Parse(strings.NewReader(strings.TrimPrefix(rawHTML, "\ufeff")))
+	if err != nil {
+		return ""
+	}
+	findHiddenHTMLText(doc, htmlTextState{}, &inlineStyles{parsed: map[string][]inlineDeclaration{}}, true)
+	var visible strings.Builder
+	if err := html.Render(&visible, doc); err != nil {
+		return ""
+	}
+	text, err := htmltext.Convert(visible.String(), htmltext.Options{KeepLinks: true})
+	if err != nil {
+		return ""
+	}
+	return text
 }
 
 // htmlTextState is what an element passes to its descendants. Hidden covers the whole subtree;
@@ -35,25 +55,36 @@ type htmlTextState struct {
 	color, background       string
 }
 
-func htmlHasHiddenText(node *html.Node, state htmlTextState, styles inlineStyles) bool {
+// findHiddenHTMLText reports whether node holds hidden text. With remove set, it
+// blanks all the hidden text instead and returns false.
+func findHiddenHTMLText(node *html.Node, state htmlTextState, styles *inlineStyles, remove bool) bool {
 	if node.Type == html.ElementNode {
 		state = hiddenHTMLElement(node, state, styles)
 	}
 	if state.hidden || state.invisible || state.tiny || state.color == "transparent" || state.color != "" && state.color == state.background {
-		if node.Type == html.TextNode && readableHTMLText(node.Data) && node.Parent != nil && node.Parent.Data != "style" && node.Parent.Data != "script" {
-			return true
-		}
-	}
-	// A zero font size leaves an image or link visible.
-	if state.hidden || state.invisible || state.color == "transparent" || state.color != "" && state.color == state.background {
-		for _, attr := range node.Attr {
-			if (node.Data == "img" && attr.Key == "alt" || node.Data == "a" && attr.Key == "href") && readableHTMLText(attr.Val) {
+		if node.Type == html.TextNode && node.Parent != nil && node.Parent.Data != "style" && node.Parent.Data != "script" {
+			if remove {
+				node.Data = " "
+			} else if readableHTMLText(node.Data) {
 				return true
 			}
 		}
 	}
+	// A zero font size leaves an image or link visible. Removal can't tell
+	// whether the address or alt text shows, so it drops them.
+	if remove && state.tiny || state.hidden || state.invisible || state.color == "transparent" || state.color != "" && state.color == state.background {
+		for i, attr := range node.Attr {
+			if node.Data == "img" && attr.Key == "alt" || node.Data == "a" && attr.Key == "href" {
+				if remove {
+					node.Attr[i].Val = ""
+				} else if readableHTMLText(attr.Val) {
+					return true
+				}
+			}
+		}
+	}
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
-		if htmlHasHiddenText(child, state, styles) {
+		if findHiddenHTMLText(child, state, styles, remove) {
 			return true
 		}
 	}
@@ -64,7 +95,7 @@ func readableHTMLText(value string) bool {
 	return strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
-func inlineHTMLStyle(node *html.Node, styles inlineStyles) map[string]string {
+func inlineHTMLStyle(node *html.Node, styles *inlineStyles) map[string]string {
 	style := make(map[string]string)
 	important := make(map[string]bool)
 	for _, attr := range node.Attr {
@@ -103,12 +134,23 @@ type inlineDeclaration struct {
 }
 
 // inlineStyles caches parsed style attributes for one document, since email repeats the same
-// style on many elements.
-type inlineStyles map[string][]inlineDeclaration
+// style on many elements. Once the distinct styles cost more than maxInlineStyleWork to parse,
+// exhausted is set and no more are parsed.
+type inlineStyles struct {
+	parsed    map[string][]inlineDeclaration
+	work      int
+	exhausted bool
+}
 
-func (styles inlineStyles) parse(style string) []inlineDeclaration {
-	if declarations, ok := styles[style]; ok {
+func (styles *inlineStyles) parse(style string) []inlineDeclaration {
+	if declarations, ok := styles.parsed[style]; ok {
 		return declarations
+	}
+	// The scanner reads the rest of the value again at each open parenthesis.
+	styles.work += len(style) * (1 + strings.Count(style, "("))
+	if styles.work > maxInlineStyleWork {
+		styles.exhausted = true
+		return nil
 	}
 	var declarations []inlineDeclaration
 	add := func(name, value string, isImportant bool) {
@@ -179,7 +221,7 @@ func (styles inlineStyles) parse(style string) []inlineDeclaration {
 		}
 		add(name, value, isImportant)
 	}
-	styles[style] = declarations
+	styles.parsed[style] = declarations
 	return declarations
 }
 
@@ -187,6 +229,10 @@ func (styles inlineStyles) parse(style string) []inlineDeclaration {
 // with unbalanced parentheses. Real inline styles are far smaller; a longer one cannot be
 // checked and counts as hiding.
 const maxInlineStyleBytes = 8 << 10
+
+// maxInlineStyleWork bounds the CSS parser's work on one document, in bytes read. It allows
+// thousands of distinct styles; text after the limit cannot be checked and counts as hidden.
+var maxInlineStyleWork = 2 << 20
 
 func inlineHTMLDeclarations(value string) []*css.Declaration {
 	var clean strings.Builder
@@ -404,12 +450,14 @@ func decodeInlineCSSEscapes(value string) string {
 	})
 }
 
-func hiddenHTMLElement(node *html.Node, state htmlTextState, styles inlineStyles) htmlTextState {
+func hiddenHTMLElement(node *html.Node, state htmlTextState, styles *inlineStyles) htmlTextState {
 	for _, attr := range node.Attr {
 		state.hidden = state.hidden || attr.Key == "hidden" || attr.Key == "style" && len(attr.Val) > maxInlineStyleBytes
 	}
 	var clipped, zeroHeight, positioned, offscreen, image bool
-	for property, value := range inlineHTMLStyle(node, styles) {
+	style := inlineHTMLStyle(node, styles)
+	state.hidden = state.hidden || styles.exhausted
+	for property, value := range style {
 		switch property {
 		case "color":
 			switch {

@@ -15,7 +15,7 @@ func TestGoogleChatJSONSizeLimit(t *testing.T) {
 	name := filepath.Join(path, "messages.json")
 	f, err := os.Create(name)
 	require.NoError(err)
-	require.NoError(f.Truncate(65 << 20))
+	require.NoError(f.Truncate(65 << 20)) //nolint:kennlint // benchtest: sparse file above the size limit
 	require.NoError(f.Close())
 	root, err := os.OpenRoot(path)
 	require.NoError(err)
@@ -82,6 +82,7 @@ func TestGoogleChatDates(t *testing.T) {
 		{"Monday, January 18, 2021 at 1:27:33\u202fPM UTC", "2021-01-18T13:27:33Z"},
 		{"Monday, January 18, 2021 at 01:27:33\u00a0AM UTC", "2021-01-18T01:27:33Z"},
 		{"Monday, January 18, 2021 at 1:27:33 PM PST", ""},
+		{"Tuesday, 4 March 2025 at 15:01:45 UTC", "2025-03-04T15:01:45Z"},
 		{"not a date UTC", ""},
 	} {
 		t.Run(tc.input, func(t *testing.T) {

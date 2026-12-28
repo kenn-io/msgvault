@@ -42,7 +42,7 @@ function settingsDoc(overrides: Setting = {}) {
   return {
     groups: [{ id: 'browser', label: 'Browser' }, { id: 'server', label: 'Server' }, { id: 'archive', label: 'Archive' }, { id: 'deletion', label: 'Deletion' }, { id: 'integrations', label: 'Integrations' }, { id: 'enrichment', label: 'People lookups' }, { id: 'sources', label: 'Sources' }, { id: 'attachments', label: 'Attachments' }, { id: 'search', label: 'Search', sections: [
       { id: 'people', label: 'Person embeddings', description: 'Sends consented person fields to the text embedding provider.' },
-      { id: 'visual', label: 'Visual attachment search', description: 'Sends images to a hosted provider. Semantic search must also be on.' }
+      { id: 'visual', label: 'Visual attachment search', description: 'Hosted providers receive your images. The built-in model keeps them on your server. Semantic search must also be on.' }
     ] }],
     settings: [
       setting('web.theme', 'browser', 'string', 'system', {
@@ -96,7 +96,7 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
     seen.push({ method: request.method, path, query: new URL(request.url).search, ifMatch: request.headers.get('If-Match'), body });
     const custom = await extra?.(request);
     if (custom) return custom;
-    if (path === '/api/v1/person-fact-targets') return Response.json({ targets: [] });
+    if (path === '/api/v1/person-fact-targets') return Response.json({ targets: [{ key: '2068efb0-9808-498b-ac3a-8e0a87d4513a', universal_id: '2068efb0-9808-498b-ac3a-8e0a87d4513a', kind: 'attribute', slug: 'location', sensitive: false, description: 'Location' }] });
     if (path === '/api/v1/settings' && request.method === 'GET') {
       return Response.json(doc, { headers: { ETag: `"s${etag}"`, 'Credential-ETag': '"credential-a"' } });
     }
@@ -1067,19 +1067,68 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   expect(seen.find(request => request.path.endsWith('/providers/primary'))?.body).toMatchObject({ endpoint: 'https://changed.example.test' });
 });
 
-it('starts the visual index from Overview and refreshes its row', async () => {
-  let built = false;
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
-    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: built ? [] : ['visual_build'] })) });
+it('warns before a hosted visual build and refreshes the Overview row afterward', async () => {
+  let body: unknown;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), async request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: body ? [] : ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local: false });
     if (request.url.endsWith('/multimodal/build')) {
-      built = true;
+      body = await request.json();
       return Response.json({});
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const name = 'Build visual index, Visual search';
-  await fireEvent.click(await screen.findByRole('button', { name }));
+  const description = 'Sends attachments to your search provider. With Voyage, also sends part of the message text.';
+  const button = await screen.findByRole('button', { name, description });
+  expect(screen.getByText(description)).toBeDefined();
+  await fireEvent.click(button);
+  await waitFor(() => expect(body).toEqual({ consent: true }));
   await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
+});
+
+it('requests a built-in visual build without consent and warns if the provider became hosted', async () => {
+  let local = true;
+  let body: unknown;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), async request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local });
+    if (request.url.endsWith('/multimodal/build')) {
+      body = await request.json();
+      local = false;
+      return Response.json({ error: 'visual_consent_required', message: 'Confirm the upload.' }, { status: 400 });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const description = 'Downloads any missing photo models (about 650\u00a0MB).';
+  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search', description });
+  expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
+  await fireEvent.click(button);
+  await waitFor(() => expect(body).toEqual({ consent: false }));
+  await screen.findByText('Your search provider changed. Start again to confirm the upload.');
+  await screen.findByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.');
+});
+
+it('says the photo models are downloading after Build visual index', async () => {
+  const message = 'Downloading photo models (about 650 MB). Photos are indexed once the download finishes.';
+  let builds = 0;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local: true });
+    if (request.url.endsWith('/multimodal/build')) return builds++ === 1 ? Response.json(visualStatus) : Response.json({ error: 'visual_models_downloading', message }, { status: 503 });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index, Visual search' }));
+  await screen.findByText(message);
+  expect(screen.queryByRole('alert')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Build visual index, Visual search' }));
+  await vi.waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Build visual index, Visual search' });
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  await fireEvent.click(button);
+  await screen.findByText(message);
+  await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
+  await vi.waitFor(() => expect(screen.queryByText(message)).toBeNull());
 });
 
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {
@@ -1248,7 +1297,7 @@ it.each([
     await screen.findByRole('article', { name: 'exa-primary' });
     const writes = seen.filter(request => request.method === 'PUT');
     expect(writes.map(request => request.ifMatch)).toEqual(['"s1"', '"s2"']);
-    expect(writes[1].body).toMatchObject({ kind: 'exa', enabled: false, endpoint: 'https://api.exa.ai/search', mode: 'people', num_results: 1, allowed_identifiers: ['public_profile_url'], target_keys: ['attribute:location'], allow_sensitive_targets: false, retention_posture: '', training_posture: '', refresh_interval: '720h', request_timeout: '1m', max_retries: 5, max_requests_per_run: 10, max_requests_per_day: 100 });
+    expect(writes[1].body).toMatchObject({ kind: 'exa', enabled: false, endpoint: 'https://api.exa.ai/search', mode: 'people', num_results: 1, allowed_identifiers: ['public_profile_url'], target_keys: ['2068efb0-9808-498b-ac3a-8e0a87d4513a'], allow_sensitive_targets: false, retention_posture: '', training_posture: '', refresh_interval: '720h', request_timeout: '1m', max_retries: 5, max_requests_per_run: 10, max_requests_per_day: 100 });
     expect(writes[1].body).not.toHaveProperty('api_key_env');
     expect(writes[1].body).not.toHaveProperty('max_cost_usd_micros_per_day');
   }
@@ -1316,15 +1365,39 @@ it('marks failed coverage refreshes unavailable without hiding Overview', async 
   expect(within(features).getByText('Source sync')).toBeDefined();
 });
 
+it('follows an index build started and ended elsewhere', async () => {
+  let running = false;
+  let failed = false;
+  const run = (state: 'running' | 'failed') => ({ id: 'run-1', kind: 'message_embedding' as const, lane: 'messages' as const, state, started_at: '2026-01-01T00:00:00Z', counters: [] });
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    if (request.url.endsWith('/operations/status')) {
+      return Response.json({ lanes: lanes(lane('message_embedding', running ? { active: run('running') } : failed ? { latest: run('failed') } : {})) });
+    }
+    if (request.url.includes('/search/coverage')) {
+      return Response.json({ eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: running ? 'initializing' : 'unavailable', actions: running ? [] : ['build_index'] });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const name = 'Build index, Search by meaning';
+  await screen.findByRole('button', { name });
+  running = true;
+  await operationsController.refreshStatus(true);
+  await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
+  running = false;
+  failed = true;
+  await operationsController.refreshStatus(true);
+  await screen.findByRole('button', { name });
+});
+
 it.each([
   { name: 'Search by meaning', kind: 'message_embedding' as const, path: '/embeddings/status', status: { ...embeddingStatus, current: 2, pending: 8 } },
   { name: 'Visual search', kind: 'visual_embedding' as const, path: '/multimodal/status', status: { ...visualStatus, current: 2 } },
 ])('clears $name progress when a refresh fails over the network', async ({ name, kind, path, status }) => {
-  let reads = 0;
+  let offline = false;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane(kind, { active: { id: 'run-1', kind, lane: lane(kind).lane, state: 'running', started_at: '2026-01-01T00:00:00Z', counters: [] } })) });
     if (request.url.endsWith(path)) {
-      if (++reads > 1) throw new TypeError('Failed to fetch');
+      if (offline) throw new TypeError('Failed to fetch');
       return Response.json(status);
     }
   });
@@ -1332,6 +1405,7 @@ it.each([
   await screen.findByRole('list', { name: 'Features' });
   const row = document.querySelector<HTMLElement>(`[data-feature="${kind}"]`)!;
   await within(row).findByText('Building 2 of 10');
+  offline = true;
   await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
   expect(await within(row).findByText('Running')).toBeDefined();
   expect(within(row).queryByText('Building 2 of 10')).toBeNull();
@@ -1355,7 +1429,7 @@ it('refreshes a pending message rebuild and keeps Contacts available', async () 
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
   try {
-    await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
     await waitFor(() => expect(seen.some(request => request.path === '/api/v1/cli/run')).toBe(true));
     const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
     await waitFor(() => {
@@ -1501,7 +1575,7 @@ it('builds the index after a failed local status read without turning on local s
   });
   render(SettingsWorkspace, { client, operationsController });
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(1));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Build index, Search by meaning' })).toHaveProperty('disabled', false));
   expect(localPosts(seen)).toEqual([]);
@@ -1517,15 +1591,15 @@ it.each([
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-    // The failed build left an unfinished index, so the server offers no build action.
-    if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'initializing', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
+    // The failed build left a partial index and nothing running, so the server offers no build action.
+    if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: 'incomplete', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
     if (path === '/api/v1/cli/run') return ++runs === 1 ? Response.json({ error: 'internal', message: 'embedding endpoint failed' }, { status: 500 }) : pending;
     if (path === '/api/v1/embeddings/local') return Response.json(localStatus(local));
   });
   render(SettingsWorkspace, { client, operationsController });
   const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(within(row()).queryByRole('button', { name: 'Build index, Search by meaning' })).toBeNull());
   const retry = await within(row()).findByRole('button', { name: 'Retry, Search by meaning' });
   // Matches the Retry a failed build shows while Build index is still offered.
@@ -1542,6 +1616,23 @@ it.each([
   }
 });
 
+it('offers no Retry when the build is rejected because another one is already running', async () => {
+  let runs = 0;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'initializing', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
+    if (path === '/api/v1/cli/run') { runs += 1; return Response.json({ error: 'conflict', message: 'a build is already running' }, { status: 409 }); }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
+  const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+  await within(row).findByText('Initializing');
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('already running'));
+  expect(within(row).queryByRole('button', { name: 'Retry, Search by meaning' })).toBeNull();
+});
+
 it('offers Retry after a manual index build fails and drops it once a build succeeds', async () => {
   let runs = 0;
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
@@ -1553,11 +1644,11 @@ it('offers Retry after a manual index build fails and drops it once a build succ
   render(SettingsWorkspace, { client, operationsController });
   const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Retry, Search by meaning' })).toBeDefined());
   expect(screen.getByRole('alert').textContent).toContain('disk full');
   await fireEvent.click(within(row()).getByRole('button', { name: 'Retry, Search by meaning' }));
-  await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Build index, Search by meaning' })).toBeDefined());
   expect(screen.queryByRole('alert')).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2);
@@ -1909,4 +2000,54 @@ it('drops a Telegram chat selection when a reload changes the chat lists', async
   await excludeBookClubAndSave();
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
   expect(screen.getByRole('radio', { name: 'Only selected chats' })).toHaveProperty('checked', true);
+});
+
+it('shows duplicate-provider notices on both cards', async () => {
+  const provider = { ...primaryProvider, notice: 'Duplicate provider name' };
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ person_enrichment_providers: [provider, { ...provider }] }));
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  expect(await screen.findAllByText('Duplicate provider name')).toHaveLength(2);
+});
+
+it('saves provider fields by key and clears unavailable fields', async () => {
+  const doc = settingsDoc({ person_enrichment_providers: [{ ...primaryProvider, notice: 'Check fields', target_keys: ['no-description'] }] });
+  const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
+    // The field still exists, but without a description it isn't a target.
+    if (new URL(request.url).pathname === '/api/v1/attribute-definitions') return Response.json({ definitions: [
+      { id: 41, universal_id: 'no-description', slug: 'favorite_color', label: 'Favorite color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
+    ] });
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByText('Check fields');
+  await fireEvent.click(await screen.findByRole('checkbox', { name: 'Unavailable field' }));
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'Location' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
+  await waitFor(() => expect(seen.find(r => r.method === 'PUT')?.body).toMatchObject({ target_keys: ['2068efb0-9808-498b-ac3a-8e0a87d4513a'] }));
+});
+
+it('refreshes the provider notice after saving an API key', async () => {
+  const provider = { ...primaryProvider, enabled: true, notice: 'Lookups are waiting for an API key.' };
+  const doc = settingsDoc({ person_enrichment_providers: [provider] });
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    if (request.method === 'PUT' && request.url.includes('/provider-credentials/')) {
+      provider.credential = { configured: true, source: 'stored' };
+      provider.notice = 'Needs consent.';
+    }
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByText('Lookups are waiting for an API key.');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add API key for primary' }));
+  await fireEvent.input(screen.getByLabelText('New API key for primary'), { target: { value: 'synthetic-key' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Save API key for primary' }));
+  await screen.findByText('Needs consent.');
+});
+
+it('offers no API key for a provider that has no key state', async () => {
+  const doc = settingsDoc({ person_enrichment_providers: [{ ...primaryProvider, credential: undefined }] });
+  const { client, operationsController, onStatusChange } = fixture(doc);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByRole('article', { name: 'primary' });
+  expect(screen.queryByRole('button', { name: 'Add API key for primary' })).toBeNull();
 });

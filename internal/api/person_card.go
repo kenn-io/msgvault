@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -61,37 +64,37 @@ func registerPersonCardRoutes(api huma.API) {
 	op.Description = "Read-only current profile projection with dated citations, ranked follow-ups, and explicit gaps. as_of is an evaluation time, not a historical snapshot."
 	minItems := float64(personcard.MinMaxItems)
 	maxItems := float64(personcard.MaxItemsLimit)
-	itemsParam := queryIntegerParam("max_items", "Ranked follow-up items (default 3, range 1-10)")
+	itemsParam := apiwire.QueryIntegerParam("max_items", "Ranked follow-up items (default 3, range 1-10)")
 	itemsParam.Schema.Minimum = &minItems
 	itemsParam.Schema.Maximum = &maxItems
 	itemsParam.Schema.Default = personcard.DefaultMaxItems
 
 	minBytes := float64(personcard.MinMaxBytes)
 	maxBytes := float64(personcard.MaxMaxBytes)
-	bytesParam := queryIntegerParam("max_bytes", "Rendered payload byte budget (default 16384, range 2048-65536)")
+	bytesParam := apiwire.QueryIntegerParam("max_bytes", "Rendered payload byte budget (default 16384, range 2048-65536)")
 	bytesParam.Schema.Minimum = &minBytes
 	bytesParam.Schema.Maximum = &maxBytes
 	bytesParam.Schema.Default = personcard.DefaultMaxBytes
 
-	formatParam := queryStringParam("format", "json (default) or markdown; both return a JSON envelope", false)
+	formatParam := apiwire.QueryStringParam("format", "json (default) or markdown; both return a JSON envelope", false)
 	formatParam.Schema.Enum = []any{string(personcard.FormatJSON), string(personcard.FormatMarkdown)}
 
 	op.Parameters = []*huma.Param{
 		{
 			Name:        "ref",
-			In:          pathKey,
+			In:          apiwire.PathKey,
 			Required:    true,
 			Schema:      &huma.Schema{Type: huma.TypeString},
 			Description: "Numeric person ID, person:<id>, participant:<id>, or email:<address>",
 		},
-		queryStringParam("as_of", "RFC3339 evaluation time; defaults to collection time", false),
+		apiwire.QueryStringParam("as_of", "RFC3339 evaluation time; defaults to collection time", false),
 		itemsParam,
 		bytesParam,
 		formatParam,
 	}
-	op.Responses = jsonResponsesFor[personcard.PersonCardResult](api)
-	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, withServer((*Server).handleGetPersonCard))
+	op.Responses = apiwire.JSONResponsesFor[personcard.PersonCardResult](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleGetPersonCard))
 }
 
 func parsePersonCardOptions(q url.Values, now time.Time) (personcard.Options, string) {
@@ -148,18 +151,18 @@ func parsePersonCardOptions(q url.Values, now time.Time) (personcard.Options, st
 func (s *Server) handleGetPersonCard(w http.ResponseWriter, r *http.Request) {
 	now := s.clockNow().UTC()
 	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_query", "Invalid query parameters")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", "Invalid query parameters")
 		return
 	}
 	opts, code := parsePersonCardOptions(r.URL.Query(), now)
 	if code != "" {
-		writeError(w, http.StatusBadRequest, code, "Invalid person card parameter")
+		apiwire.WriteError(w, http.StatusBadRequest, code, "Invalid person card parameter")
 		return
 	}
 	ref := strings.TrimSpace(r.PathValue("ref"))
 	kind, id, email, err := personcard.ParseRef(ref)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_ref", "Invalid person reference")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_ref", "Invalid person reference")
 		return
 	}
 	if kind == personcard.RefKindEmail {
@@ -167,17 +170,17 @@ func (s *Server) handleGetPersonCard(w http.ResponseWriter, r *http.Request) {
 	}
 	backend, ok := s.store.(PersonCardStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "person_cards_unavailable", "Person cards are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_cards_unavailable", "Person cards are unavailable")
 		return
 	}
 
 	person, status, participantID, candidates, err := resolvePersonCard(r.Context(), backend, kind, id, email)
 	if err != nil {
 		if errors.Is(err, store.ErrPersonNotFound) || errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "person_not_found", "Person not found")
-		} else if !s.writeIfContextError(w, err) {
+			apiwire.WriteError(w, http.StatusNotFound, "person_not_found", "Person not found")
+		} else if !apiwire.WriteIfContextError(w, err) {
 			s.logger.Error("resolve person card", "error", err)
-			writeError(w, http.StatusInternalServerError, "person_card_failed", "Could not read person card")
+			apiwire.WriteError(w, http.StatusInternalServerError, "person_card_failed", "Could not read person card")
 		}
 		return
 	}
@@ -235,20 +238,20 @@ func (s *Server) handleGetPersonCard(w http.ResponseWriter, r *http.Request) {
 	result, err := personcard.BuildResult(ref, card, opts)
 	if err != nil {
 		if errors.Is(err, personcard.ErrBudgetTooSmall) {
-			writeError(w, http.StatusBadRequest, "budget_too_small", "Card cannot fit this byte budget; increase max_bytes")
+			apiwire.WriteError(w, http.StatusBadRequest, "budget_too_small", "Card cannot fit this byte budget; increase max_bytes")
 			return
 		}
 		s.logger.Error("encode person card", "error", err)
-		writeError(w, http.StatusInternalServerError, "person_card_failed", "Could not encode person card")
+		apiwire.WriteError(w, http.StatusInternalServerError, "person_card_failed", "Could not encode person card")
 		return
 	}
 	writePersonCardJSON(w, result)
 }
 
 func (s *Server) writePersonCardRequiredError(w http.ResponseWriter, err error) {
-	if !s.writeIfContextError(w, err) {
+	if !apiwire.WriteIfContextError(w, err) {
 		s.logger.Error("read person card profile", "error", err)
-		writeError(w, http.StatusInternalServerError, "person_card_failed", "Could not read required person profile")
+		apiwire.WriteError(w, http.StatusInternalServerError, "person_card_failed", "Could not read required person profile")
 	}
 }
 
@@ -308,7 +311,7 @@ func resolvePersonCard(
 }
 
 func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *personcard.Inputs) error {
-	if emp, ok := s.store.(EmploymentStore); ok {
+	if emp, ok := s.store.(directory.EmploymentStore); ok {
 		proj, found, err := emp.PrimaryCurrentEmploymentContext(ctx, personID)
 		if err != nil {
 			return err
@@ -318,7 +321,7 @@ func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *
 			in.Person.UntrustedText.Title = proj.Title
 		}
 	}
-	if tracking, ok := s.store.(PersonTrackingStore); ok {
+	if tracking, ok := s.store.(directory.PersonTrackingStore); ok {
 		state, err := tracking.GetPersonTrackingContext(ctx, personID)
 		if err != nil && !errors.Is(err, store.ErrPersonNotFound) {
 			return err
@@ -327,7 +330,7 @@ func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *
 			in.Person.Tracked = state.Tracked
 		}
 	}
-	if attrs, ok := s.store.(PersonAttributeStore); ok {
+	if attrs, ok := s.store.(directory.PersonAttributeStore); ok {
 		defs, defErr := attrs.ListAttributeDefinitionsContext(ctx, store.AttributeDefinitionFilter{
 			ObjectType:    store.AttributeObjectPerson,
 			IncludeHidden: true,
@@ -416,7 +419,7 @@ func (s *Server) gatherPersonCardBrief(ctx context.Context, personID int64, in *
 	if brief == nil || brief.Status == "rejected" {
 		return
 	}
-	pointers, err := briefs.ListPersonBriefEvidenceContext(ctx, brief.ID)
+	pointers, err := s.personBriefEvidence(ctx, briefs, brief.ID)
 	if err != nil {
 		s.recordPersonCardGap(in, "brief_unavailable", err)
 		return
@@ -562,13 +565,25 @@ func (s *Server) gatherPersonCardMeetings(ctx context.Context, person *store.Per
 					if obs.AddressKind != store.ContactAddressEmail {
 						continue
 					}
+					address := cmp.Or(obs.NormalizedValue, obs.OriginalValue)
 					if normalized, normErr := store.NormalizeServiceValue(nil, store.ContactAddressEmail, obs.OriginalValue); normErr == nil && normalized != "" {
-						addEmail(normalized)
-					} else if obs.NormalizedValue != "" {
-						addEmail(obs.NormalizedValue)
-					} else {
-						addEmail(obs.OriginalValue)
+						address = normalized
 					}
+					if slices.Contains(emails, strings.ToLower(strings.TrimSpace(address))) {
+						continue
+					}
+					// A chat contact can report the address of somebody else, whose
+					// invitations do not belong on this card.
+					matches, err := backend.ResolveEmailMatchesContext(ctx, address)
+					if err != nil {
+						s.recordPersonCardGap(in, "meetings_unavailable", err)
+						return
+					}
+					if slices.ContainsFunc(matches.PersonIDs, func(id int64) bool { return id != person.ID }) ||
+						slices.ContainsFunc(matches.ParticipantIDs, func(id int64) bool { return !slices.Contains(obsParticipantIDs, id) }) {
+						continue
+					}
+					addEmail(address)
 				}
 			}
 		}
@@ -622,8 +637,8 @@ func (s *Server) gatherPersonCardAgenda(ctx context.Context, personID int64, in 
 }
 
 func (s *Server) gatherPersonCardFacts(ctx context.Context, personID int64, in *personcard.Inputs, opts personcard.Options) {
-	attrs, hasAttrs := s.store.(PersonAttributeStore)
-	facts, hasFacts := s.store.(PersonFactStore)
+	attrs, hasAttrs := s.store.(directory.PersonAttributeStore)
+	facts, hasFacts := s.store.(directory.PersonFactStore)
 	if !hasAttrs && !hasFacts {
 		s.recordPersonCardGap(in, "facts_unavailable", nil)
 		return
@@ -738,10 +753,10 @@ func writePersonCardJSON(w http.ResponseWriter, result personcard.PersonCardResu
 		json.Deterministic(true),
 	)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "person_card_failed", "Could not encode person card")
+		apiwire.WriteError(w, http.StatusInternalServerError, "person_card_failed", "Could not encode person card")
 		return
 	}
-	w.Header().Set("Content-Type", applicationJSONMediaType)
+	w.Header().Set("Content-Type", apiwire.JSONMediaType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	// #nosec G705 -- The body is JSON-encoded, served as application/json, and marked nosniff.

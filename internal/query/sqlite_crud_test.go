@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -18,7 +20,7 @@ import (
 )
 
 type rebindRecordingDialect struct {
-	Dialect
+	querydialect.Dialect
 
 	queries []string
 }
@@ -154,7 +156,7 @@ func TestListMessagesBySourceUsesSourceTimelineIndex(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+			dialect := &rebindRecordingDialect{Dialect: querydialect.SQLite{}}
 			engine := NewEngineWithDialect(env.DB, dialect)
 			if !tc.scoped {
 				tc.filter.SourceID = new(int64(1))
@@ -412,7 +414,7 @@ func TestGetAttachmentsByHashUsesDialectRebind(t *testing.T) {
 	`, hash)
 	require.NoError(err, "insert attachment")
 
-	dialect := &rebindRecordingDialect{Dialect: PostgreSQLQueryDialect{}}
+	dialect := &rebindRecordingDialect{Dialect: querydialect.PostgreSQL{}}
 	engine := NewEngineWithDialect(env.DB, dialect)
 	attachments, err := engine.GetAttachmentsByHash(env.Ctx, hash)
 	require.NoError(err, "GetAttachmentsByHash")
@@ -632,7 +634,7 @@ func TestGetTotalStatsWithSourceID(t *testing.T) {
 
 	allStats := env.MustGetTotalStats(StatsOptions{})
 	assert.Equal(int64(6), allStats.MessageCount, "total messages")
-	assert.Equal(int64(5), allStats.LabelCount, "total labels")
+	assert.Equal(int64(4), allStats.LabelCount, "INBOX counts once across both sources")
 	assert.Equal(int64(2), allStats.AccountCount, "total accounts")
 
 	sourceID := int64(1)
@@ -985,7 +987,7 @@ func TestSQLiteEngine_GetDeletionTargetsByAggregateSearch_List(t *testing.T) {
 	require.NoError(err)
 
 	targets, err := env.Engine.GetDeletionTargetsByAggregateSearch(
-		env.Ctx, "Hello", MessageFilter{MessageType: messageTypeEmail}, ViewLists, listID,
+		env.Ctx, "Hello", MessageFilter{MessageType: MessageTypeEmail}, ViewLists, listID,
 	)
 	require.NoError(err)
 	ids, err := deletionTargetSourceMessageIDs(targets, nil)
@@ -1013,7 +1015,7 @@ func TestSQLiteEngine_GetDeletionTargetsByAggregateSearch_TimeGranularity(t *tes
 				env.Ctx,
 				"Hello",
 				MessageFilter{
-					MessageType: messageTypeEmail,
+					MessageType: MessageTypeEmail,
 					TimeRange:   TimeRange{Period: tt.period, Granularity: tt.granularity},
 				},
 				ViewTime,
@@ -2239,7 +2241,7 @@ func TestGetTotalStats_FilteredCountsMatchDuckDBPopulation(t *testing.T) {
 	env.AddMessageLabel(message2, label2)
 	env.AddMessageLabel(message3, label3)
 
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	duckSource1 := builder.AddSource("first@example.com")
 	duckSource2 := builder.AddSource("second@example.com")
 	duckSource3 := builder.AddSource("third@example.com")
@@ -2247,15 +2249,15 @@ func TestGetTotalStats_FilteredCountsMatchDuckDBPopulation(t *testing.T) {
 	duckLabel1B := builder.AddLabel("Filtered First B")
 	duckLabel2 := builder.AddLabel("Filtered Second")
 	duckLabel3 := builder.AddLabel("Filtered Third")
-	duckMessage1 := builder.AddMessage(MessageOpt{SourceID: duckSource1, Subject: "filterpopulationneedle first"})
-	duckMessage2 := builder.AddMessage(MessageOpt{SourceID: duckSource2, Subject: "ordinary second"})
-	duckMessage3 := builder.AddMessage(MessageOpt{SourceID: duckSource3, Subject: "filterpopulationneedle third"})
+	duckMessage1 := builder.AddMessage(parquettest.MessageOpt{SourceID: duckSource1, Subject: "filterpopulationneedle first"})
+	duckMessage2 := builder.AddMessage(parquettest.MessageOpt{SourceID: duckSource2, Subject: "ordinary second"})
+	duckMessage3 := builder.AddMessage(parquettest.MessageOpt{SourceID: duckSource3, Subject: "filterpopulationneedle third"})
 	builder.AddMessageLabel(duckMessage1, duckLabel1A)
 	builder.AddMessageLabel(duckMessage1, duckLabel1B)
 	builder.AddMessageLabel(duckMessage2, duckLabel2)
 	builder.AddMessageLabel(duckMessage3, duckLabel3)
 	builder.SetEmptyAttachments()
-	duckEngine := builder.BuildEngine()
+	duckEngine := BuildEngine(builder)
 
 	tests := []struct {
 		name         string
@@ -2678,18 +2680,22 @@ func TestFetchLabelsForMessageListChunksIDLookups(t *testing.T) {
 	env := newTestEnv(t)
 	// The bounded staging search can return 100,001 summaries, exceeding
 	// SQLite's 32,766-parameter limit for a single label lookup.
+	// Only the first and last need to exist in the archive.
 	messages := make([]MessageSummary, MaxDeletionTargetSearchResults)
-	for i := range messages {
-		messages[i].ID = env.AddMessage(dbtest.MessageOpts{Subject: "label lookup"})
+	messages[0].ID = env.AddMessage(dbtest.MessageOpts{Subject: "label lookup"})
+	last := len(messages) - 1
+	messages[last].ID = env.AddMessage(dbtest.MessageOpts{Subject: "label lookup"})
+	for i := 1; i < last; i++ {
+		messages[i].ID = messages[last].ID + int64(i)
 	}
 	firstLabel := env.AddLabel(dbtest.LabelOpts{Name: "first chunk"})
 	lastLabel := env.AddLabel(dbtest.LabelOpts{Name: "last chunk"})
 	env.AddMessageLabel(messages[0].ID, firstLabel)
-	env.AddMessageLabel(messages[len(messages)-1].ID, lastLabel)
+	env.AddMessageLabel(messages[last].ID, lastLabel)
 
-	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, SQLiteQueryDialect{}.Rebind, "", messages))
+	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, querydialect.SQLite{}.Rebind, messages))
 	assert.Contains(t, messages[0].Labels, "first chunk")
-	assert.Contains(t, messages[len(messages)-1].Labels, "last chunk")
+	assert.Contains(t, messages[last].Labels, "last chunk")
 }
 
 func TestGetDeletionTargetsByMessageIDs_LargeSelectionExceedsSingleQueryLimit(t *testing.T) {

@@ -183,24 +183,6 @@ func (b *daemonMCPOperations) executeRecordAttributeOperation(ctx context.Contex
 	return result, true, err
 }
 
-func attributeContextRefusal(result *mcpserver.OperationResult) *mcpserver.OperationRefusalError {
-	code := "operation_context_unavailable"
-	if result != nil {
-		data, err := json.Marshal(result.Output)
-		if err == nil {
-			var failure struct {
-				Error                     string `json:"error"`
-				OperationMayHaveCompleted *bool  `json:"operation_may_have_completed"`
-			}
-			if json.Unmarshal(data, &failure) == nil && failure.Error != "" &&
-				failure.OperationMayHaveCompleted != nil && !*failure.OperationMayHaveCompleted {
-				code = failure.Error
-			}
-		}
-	}
-	return &mcpserver.OperationRefusalError{Code: code}
-}
-
 func (b *daemonMCPOperations) recordAttributeDisclosure(ctx context.Context, name string, args map[string]any) (string, bool, error) {
 	switch name {
 	case attributeSetOperation, "clear_person_attribute", "create_attribute_definition", "patch_attribute_definition", "delete_attribute_definition":
@@ -232,7 +214,7 @@ func (b *daemonMCPOperations) recordAttributeDisclosure(ctx context.Context, nam
 		previewArgs["dry_run"] = true
 		result, _, err := b.executeRecordAttributeOperation(ctx, name, previewArgs)
 		if err != nil || result == nil || result.IsError {
-			return "", true, attributeContextRefusal(result)
+			return "", true, operationContextRefusal(result)
 		}
 		preview, ok := result.Output.(generated.PersonAttributeWrite)
 		if !ok || (name == attributeSetOperation && preview.Value == nil) || (name == "clear_person_attribute" && preview.Superseded == nil) {
@@ -244,7 +226,7 @@ func (b *daemonMCPOperations) recordAttributeDisclosure(ctx context.Context, nam
 		}
 		definition, _, err := b.executeRecordAttributeOperation(ctx, "get_attribute_definition", map[string]any{"definition_id": value.DefinitionID})
 		if err != nil || definition == nil || definition.IsError {
-			return "", true, attributeContextRefusal(definition)
+			return "", true, operationContextRefusal(definition)
 		}
 		receipt, ok := definition.Output.(mcpserver.AttributeDefinitionReceipt)
 		if !ok {
@@ -276,7 +258,7 @@ func (b *daemonMCPOperations) recordAttributeDisclosure(ctx context.Context, nam
 	if name == "patch_attribute_definition" || name == "delete_attribute_definition" {
 		result, _, err := b.executeRecordAttributeOperation(ctx, "get_attribute_definition", map[string]any{"definition_id": args["definition_id"]})
 		if err != nil || result == nil || result.IsError {
-			return "", true, attributeContextRefusal(result)
+			return "", true, operationContextRefusal(result)
 		}
 		receipt, ok := result.Output.(mcpserver.AttributeDefinitionReceipt)
 		if !ok {

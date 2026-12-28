@@ -139,6 +139,16 @@ describe('SelectionBar', () => {
     }
   });
 
+  it('lets users review why mail from multiple accounts cannot be staged', async () => {
+    const selection = new ExploreSelectionState();
+    selection.selectVisible(['message:1', 'message:2']);
+    const onReviewDeletion = vi.fn();
+    const review = preflight([{ action: 'stage_deletion', reason: 'multi_account_selection:a@example.test, b@example.test' }]);
+    render(SelectionBar, { selection, preflight: review, onReviewDeletion });
+    await fireEvent.click(screen.getByRole('button', { name: 'Review deletion…' }));
+    expect(onReviewDeletion).toHaveBeenCalledExactlyOnceWith('explicit');
+  });
+
   it('runs export and deletion review for the selected items', async () => {
     const selection = new ExploreSelectionState();
     selection.selectVisible(['message:1', 'message:2']);

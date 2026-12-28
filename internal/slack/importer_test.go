@@ -523,12 +523,14 @@ func TestImportKeepsSlackIdentityWhenEmailMergeConflicts(t *testing.T) {
 	f := testWorkspace(t)
 	imp, opts := testImporter(t, f)
 	st := imp.store
-	previous, err := st.EnsureParticipant("previous@example.test", "Alice", "example.test")
+	previous, err := st.EnsureParticipantByIdentifierContext(t.Context(), "slack", "T01:UALICE", "Alice")
 	require.NoError(t, err)
-	require.NoError(t, st.SetParticipantIdentifier(previous, "slack", "T01:UALICE"))
-	third, err := st.EnsureParticipant("third@example.test", "Third", "example.test")
+	byEmail, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
 	require.NoError(t, err)
-	require.NoError(t, st.SetParticipantIdentifier(third, "email", "previous@example.test"))
+	for _, participant := range []int64{previous, byEmail} { // the owner keeps two profiles
+		_, _, err = st.CreatePersonFromParticipant(participant)
+		require.NoError(t, err)
+	}
 
 	summary, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)

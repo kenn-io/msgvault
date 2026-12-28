@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 
 import SearchCoverage from './SearchCoverage.svelte';
@@ -47,6 +47,34 @@ describe('SearchCoverage', () => {
     expect(onaction).toHaveBeenCalledWith('retry');
   });
 
+  it('says finished work is kept before building an unavailable index', async () => {
+    const onaction = vi.fn();
+    render(SearchCoverage, {
+      props: { coverage: { ...base, status: 'unavailable', actions: ['build_index'] }, onaction }
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Build index' }));
+    expect(screen.getByText("Build the semantic index? Any finished work is kept if your settings and account scope still match.")).toBeDefined();
+    expect(screen.queryByText(/full rebuild/i)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
+    expect(onaction).toHaveBeenCalledExactlyOnceWith('build_index');
+  });
+
+  it('disables Build index while the build it started is pending', async () => {
+    let finish!: () => void;
+    const onaction = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    render(SearchCoverage, {
+      props: { coverage: { ...base, status: 'unavailable', actions: ['build_index'] }, onaction }
+    });
+    const button = () => screen.getByRole('button', { name: 'Build index' });
+
+    await fireEvent.click(button());
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
+    expect(button()).toHaveProperty('disabled', true);
+    finish();
+    await waitFor(() => expect(button()).toHaveProperty('disabled', false));
+  });
+
   it('requires explicit confirmation before requesting a full rebuild', async () => {
     const onaction = vi.fn();
     render(SearchCoverage, {
@@ -74,6 +102,7 @@ it.each([
   { detail: 'the embedding settings in config.toml changed after the daemon started; run `msgvault daemon restart` to search with them', message: 'Search by meaning needs a restart to use your saved settings.' },
   { detail: 'the configured embedding scope now resolves to "src-9" but vector search was initialized with "src-7"; restart the daemon to reinitialize, then run `msgvault embeddings build --full-rebuild` if the new scope is intended', message: 'The embedding account scope changed. Restart, then rebuild the search index if the new scope is intended.' },
   { detail: 'the vector index is stale; the daemon could not yet check whether a restart or a rebuild fixes this; retry in a moment for the recovery step', message: 'Search recovery is still being checked. Retry in a moment.' },
+  { detail: 'the vector index is stale; update msgvault to use the current search index', message: 'Update msgvault to use this search index.' },
 ])('shows the server recovery choice for stale search: $message', ({ detail, message }) => {
   render(SearchCoverage, { coverage: { ...base, status: 'stale', detail } });
   expect(screen.getByText(message)).toBeDefined();

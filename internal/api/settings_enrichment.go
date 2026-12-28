@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -8,12 +9,15 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/providercredentials"
 )
 
@@ -22,6 +26,7 @@ const settingsPersonEnrichmentProviderRoute = "/settings/person-enrichment/provi
 // PersonEnrichmentProviderSetting is the browser/TUI-safe provider policy.
 // APIKeyEnv and hard monetary caps deliberately remain host-only.
 type PersonEnrichmentProviderSetting struct {
+	Notice                string              `json:"notice,omitempty"`
 	Name                  string              `json:"name"`
 	Kind                  string              `json:"kind" enum:"exa,sixtyfour"`
 	Enabled               bool                `json:"enabled"`
@@ -72,18 +77,23 @@ func registerPersonEnrichmentSettingsRoute(api huma.API) {
 	operation := rawAPIV1Operation("putSettingsPersonEnrichmentProvider", http.MethodPut,
 		settingsPersonEnrichmentProviderRoute, "Create or update one named person-enrichment provider")
 	operation.Parameters = append(operation.Parameters,
-		&huma.Param{Name: nameKey, In: pathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
-		&huma.Param{Name: ifMatchHeaderName, In: headerParamLocation, Required: true,
+		&huma.Param{Name: nameKey, In: apiwire.PathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+		&huma.Param{Name: apiwire.IfMatchHeaderName, In: apiwire.HeaderParamLocation, Required: true,
 			Description: "Strong config ETag returned by the latest settings read", Schema: &huma.Schema{Type: huma.TypeString}},
 	)
-	operation.RequestBody = jsonRequestBodyFor[PersonEnrichmentProviderUpdate](api)
-	operation.Responses = jsonResponsesFor[SettingsResponse](api)
+	operation.RequestBody = apiwire.JSONRequestBodyFor[PersonEnrichmentProviderUpdate](api)
+	operation.Responses = apiwire.JSONResponsesFor[SettingsResponse](api)
 	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict,
 		http.StatusPreconditionFailed, http.StatusPreconditionRequired, http.StatusUnprocessableEntity} {
-		operation.Responses[httpStatusKey(status)] = errorResponseFor(api)
+		operation.Responses[apiwire.HTTPStatusKey(status)] = apiwire.ErrorResponseFor(api)
 	}
-	addSettingsETagHeader(operation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, operation, withServer((*Server).handlePutPersonEnrichmentProviderSetting))
+	addSettingsETagHeader(operation.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.RegisterRawRoute(api, operation, withServer((*Server).handlePutPersonEnrichmentProviderSetting))
+}
+
+type enrichmentSettingsStore interface {
+	BuildPersonFactCatalogContext(ctx context.Context, includeSensitive bool) (personfacts.Catalog, error)
+	ResolveEnabledEnrichmentProfiles(ctx context.Context, providers []personenrichment.ProviderConfig, catalog personfacts.Catalog, updated *personenrichment.ProviderConfig) (map[string]personenrichment.ProviderProfile, error)
 }
 
 func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +103,7 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 	}
 	name := strings.TrimSpace(r.PathValue("name"))
 	if err := providercredentials.ValidateID(providercredentials.PersonEnrichmentID(name)); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_provider_name", "Provider name is invalid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_provider_name", "Provider name is invalid")
 		return
 	}
 	var request PersonEnrichmentProviderUpdate
@@ -102,22 +112,16 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 	}
 	snapshot, current, err := s.readPersistedSettings()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	providers := append([]personenrichment.ProviderConfig(nil), current.People.Enrichment.Providers...)
-	index := -1
-	for providerIndex := range providers {
-		if providers[providerIndex].Name == name {
-			index = providerIndex
-			break
-		}
-	}
+	providers := current.People.Enrichment.Providers
+	index := slices.IndexFunc(providers, func(p personenrichment.ProviderConfig) bool { return p.Name == name })
 	var base personenrichment.ProviderConfig
 	if index >= 0 {
 		base = providers[index]
 		if request.Kind != base.Kind {
-			writeError(w, http.StatusConflict, "provider_kind_conflict", "Provider kind cannot change for an existing name")
+			apiwire.WriteError(w, http.StatusConflict, "provider_kind_conflict", "Provider kind cannot change for an existing name")
 			return
 		}
 	} else {
@@ -126,12 +130,36 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 	}
 	updated, err := applyPersonEnrichmentProviderUpdate(base, request)
 	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "Person-enrichment provider settings are invalid")
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "Can't save this provider: "+err.Error())
 		return
 	}
 	if ifMatch != snapshot.ETag {
-		writeError(w, http.StatusPreconditionFailed, "settings_conflict", "The config file changed; reload settings and retry")
+		apiwire.WriteError(w, http.StatusPreconditionFailed, "settings_conflict", "The config file changed; reload settings and retry")
 		return
+	}
+	// Every provider names a key variable, so it cannot be cleared here. Only
+	// the host may send the key of that variable to another server.
+	key, _ := osLookupEnv(base.APIKeyEnv)
+	if key != "" && config.EndpointOrigin(updated.Endpoint) != config.EndpointOrigin(base.Endpoint) {
+		apiwire.WriteError(w, http.StatusConflict, "environment_key_bound",
+			"The daemon has the key of this provider in "+base.APIKeyEnv+". To send it to another server, change the endpoint in config.toml")
+		return
+	}
+	if updated.Enabled {
+		facts, ok := s.store.(enrichmentSettingsStore)
+		if !ok {
+			apiwire.WriteError(w, 503, "person_facts_unavailable", "Person fact diagnostics are unavailable")
+			return
+		}
+		catalog, err := facts.BuildPersonFactCatalogContext(r.Context(), true)
+		if err != nil {
+			apiwire.WriteError(w, 500, "catalog_failed", "Couldn't load the fields; retry")
+			return
+		}
+		if _, err := facts.ResolveEnabledEnrichmentProfiles(r.Context(), providers, catalog, &updated); err != nil {
+			apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "Can't save this provider: "+err.Error())
+			return
+		}
 	}
 	written, err := config.EditPersonEnrichmentProvider(s.cfg.ConfigFilePath(), ifMatch, name, updated)
 	if err != nil {
@@ -141,13 +169,13 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 	loaded, err := config.LoadConfigFile(written, "")
 	if err != nil {
 		s.settingsPendingRestart.Store(true)
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	credentials, err := providercredentials.Read(loaded.TokensDir())
 	if err != nil {
 		s.settingsPendingRestart.Store(true)
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	// A stored credential is bound to the endpoint origin it was saved for.
@@ -174,13 +202,13 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 	s.settingsPendingRestart.Store(true)
 	response, err := s.buildSettingsResponse(r.Context(), loaded, credentials, true)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	w.Header().Set(etagHeaderName, written.ETag)
+	w.Header().Set(apiwire.ETagHeaderName, written.ETag)
 	w.Header().Set(settingsCredentialETagHeader, credentials.ETag)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func applyPersonEnrichmentProviderUpdate(
@@ -262,11 +290,10 @@ func personEnrichmentProviderSettings(
 		credentialID := providercredentials.PersonEnrichmentID(provider.Name)
 		var credentialState *SecretSettingState
 		credentialEndpoint, err := provider.CredentialEndpoint()
-		if err != nil {
-			if provider.Enabled {
-				return nil, err
-			}
-		} else {
+		var notice string
+		if idErr := providercredentials.ValidateID(credentialID); idErr != nil {
+			notice = `This provider name isn't allowed. Rename it in config.toml using only letters, digits, ".", "_", ":", and "-". The name "suppression" is reserved.`
+		} else if err == nil {
 			value, state, resolveErr := credentials.Resolve(credentialID, credentialEndpoint, provider.APIKeyEnv, osLookupEnv)
 			if errors.Is(resolveErr, providercredentials.ErrOriginMismatch) {
 				state = providercredentials.State{Configured: false, Source: providercredentials.SourceNone}
@@ -277,7 +304,7 @@ func personEnrichmentProviderSettings(
 			credentialState = &secret
 		}
 		result = append(result, PersonEnrichmentProviderSetting{
-			Name: provider.Name, Kind: provider.Kind, Enabled: provider.Enabled,
+			Name: provider.Name, Kind: provider.Kind, Enabled: provider.Enabled, Notice: notice,
 			Endpoint:     safePublicProviderEndpoint(provider.Endpoint),
 			PollEndpoint: safePublicProviderEndpoint(provider.PollEndpoint), Mode: provider.Mode,
 			Tier: provider.Tier, NumResults: provider.NumResults, AllowedIdentifiers: identifiers,
@@ -309,20 +336,20 @@ func decodeStrictSettingsJSON(w http.ResponseWriter, r *http.Request, target any
 	decoder := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(decoder, target); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
 		return false
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
 		return false
 	}
 	return true
 }
 
 func requiredSingleIfMatch(w http.ResponseWriter, r *http.Request) (string, bool) {
-	values := r.Header.Values(ifMatchHeaderName)
+	values := r.Header.Values(apiwire.IfMatchHeaderName)
 	if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
-		writeError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
+		apiwire.WriteError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
 		return "", false
 	}
 	return values[0], true

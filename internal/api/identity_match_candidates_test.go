@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -109,7 +111,7 @@ func TestIdentityMatchReviewHTTPReportsReadbackFailureAfterAccept(t *testing.T) 
 	response := personRequest(t, srv, http.MethodPost, acceptPath(candidate.ID),
 		[]byte(fmt.Sprintf(`{"review_token":%q}`, review.ReviewToken)), "")
 	require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-	envelope := decodeErrorEnvelope(t, response)
+	envelope := apitest.DecodeErrorEnvelope(t, response)
 	assert.Equal("identity_match_state_unavailable", envelope.Error)
 	assert.Contains(envelope.Message, "decision was recorded")
 	assert.True(linkedParticipants(t, st, left, right))
@@ -393,7 +395,7 @@ func TestIdentityMatchStateConflictErrorsUseStableAPICodes(t *testing.T) {
 			srv.writeIdentityMatchError(response, test.err)
 
 			requirements.Equal(http.StatusConflict, response.Code, response.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assertions.Equal(test.wantCode, body.Error)
 		})

@@ -11,10 +11,12 @@ import (
 	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 )
 
 type identityCacheFixtureOptions struct {
+	sources        string
 	unsentMessages string
 	meetingGroups  string
 }
@@ -59,7 +61,7 @@ func ensureIdentityCacheFixtureDatasets(
 		UnsentMessages: options.unsentMessages,
 		MeetingGroups:  options.meetingGroups,
 	}
-	_, err = identityindex.Build(tb.Context(), db, buildOptions)
+	_, err = identityindex.Build(tb.Context(), duckdbutil.DB{DB: db}, buildOptions)
 	require.NoError(tb, err, "derive identity fixture datasets")
 }
 

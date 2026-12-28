@@ -282,7 +282,10 @@ func TestHandleCLIAccountsOptionalCatalogPreservesStrictRefresh(t *testing.T) {
 		require.Len(optional.Accounts, 1)
 		assert.Equal(first.Accounts[0].VirtualAccounts, optional.Accounts[0].VirtualAccounts)
 		started = time.Now()
-		getAccounts(false)
+		strict := getAccounts(false)
 		assert.Equal(2*time.Second, time.Since(started), "callers without the header keep the strict catalog wait")
+		assert.True(strict.VirtualAccountsUnavailable, "a blocked refresh is reported")
+		require.Len(strict.Accounts, 1)
+		assert.Equal(first.Accounts[0].VirtualAccounts, strict.Accounts[0].VirtualAccounts, "a blocked refresh keeps the last children")
 	})
 }

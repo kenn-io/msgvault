@@ -59,7 +59,7 @@ The DuckDBEngine handles this automatically:
 
 ```go
 // Create DuckDB engine with SQLite fallback for message details
-engine, err := query.NewDuckDBEngine(analyticsDir, dbPath, sqliteDB, opts)
+engine, err := analytics.Open(ctx, analyticsDir, dbPath, sqliteDB, opts)
 ```
 
 The engine routes queries to the appropriate backend:

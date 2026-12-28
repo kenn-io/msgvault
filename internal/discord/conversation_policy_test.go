@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
@@ -246,4 +247,140 @@ func TestImporterPinNoticeKeepsTargetWithoutPersonalActivity(t *testing.T) {
 		requirements.NoError(err)
 		assertReplyIsLatest("repair with full=" + strconv.FormatBool(full))
 	}
+}
+
+func TestStubRetention(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "discord", SourceIdentifier: "200", ConversationID: "300", Tier: conversationpolicy.Stub}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	api := newImporterFakeAPI(importerTestChannel("300", "room"), importerTestChannel("301", "other"))
+	src, err := st.GetOrCreateSource("discord", "200")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(src.ID, "me@example.test", "manual"))
+	api.messages["301"] = []Message{importerTestMessage("1006", "301", "other")}
+	mine := importerTestMessage("1001", "300", "mine")
+	mine.Author.ID = "789"
+	reply := importerTestMessage("1002", "300", "reply")
+	reply.Type = 19
+	reply.ReferencedMessage = &mine
+	reply.MessageReference = &MessageReference{MessageID: mine.ID, ChannelID: "300"}
+	forward := importerTestMessage("1005", "300", "forward")
+	forward.MessageReference = reply.MessageReference
+	mention := importerTestMessage("1003", "300", "mention")
+	mention.Mentions = []User{{ID: "788"}}
+	api.messages["300"] = []Message{mine, reply, mention, importerTestMessage("1004", "300", "noise"), forward}
+	imp := newTestImporter(st, api)
+	imp.pageSize = 1
+	opts := ImportOptions{GuildID: "200"}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.Errors)
+	assert.Equal(t, []ContainerIssue{{ContainerID: "300", Name: "room", Kind: "owner_id_missing"}}, sum.ContainerIssues)
+	assert.Empty(t, api.channelQueries("300"))
+	assert.EqualValues(t, 1, sum.MessagesAdded)
+	run, err := st.GetLastSuccessfulSync(src.ID)
+	require.NoError(t, err)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "300", items[0].SourceMessageID)
+	assert.Contains(t, items[0].ErrorMessage, fmt.Sprintf("msgvault identity add --source-id %d <numeric-discord-user-id>", src.ID))
+
+	pid, err := st.EnsureParticipant("me@example.test", "Self", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), pid, "discord_user_id", "788"))
+	require.NoError(t, st.AddAccountIdentity(src.ID, "0789", "manual"))
+	sum, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, sum.Errors)
+	ids, err := st.MessageExistsBatchContext(t.Context(), src.ID, []string{"1001", "1002", "1003", "1004", "1005"})
+	require.NoError(t, err)
+	assert.Contains(t, ids, mine.ID)
+	assert.Contains(t, ids, reply.ID)
+	assert.NotContains(t, ids, forward.ID)
+	assert.Len(t, ids, 3)
+	assert.NotContains(t, ids, "1004")
+}
+
+func TestSkipPackageRetention(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "discord_package", SourceIdentifier: "100000000000000001", ConversationID: "200000000000000001", Tier: conversationpolicy.Skip}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	root := packageFixture(t, `[{"ID":"300000000000000001","Timestamp":"2024-03-15T18:22:41-07:00","Contents":"noise"}]`)
+	sum, err := ImportPackage(t.Context(), st, root)
+	require.NoError(t, err)
+	assert.Zero(t, sum.MessagesAdded)
+	assert.Equal(t, 1, sum.Channels)
+	settings.Overrides = nil
+	_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, conversationpolicy.Full, coldPolicyTier(t, st, "200000000000000001"))
+	sum, err = ImportPackage(t.Context(), st, root)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.MessagesAdded)
+}
+
+func TestSkipRetentionRecovery(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "room"))
+	api.messages["300"] = []Message{importerTestMessage("1001", "300", "history")}
+	imp := newTestImporter(st, api)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "discord", SourceIdentifier: "200", ConversationID: "300", Tier: conversationpolicy.Skip}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	opts := ImportOptions{GuildID: "200"}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, sum.MessagesAdded)
+	assert.Zero(t, sum.MessagesProcessed)
+	var members, messages int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversation_participants").Scan(&members))
+	assert.Zero(t, members)
+	assert.Empty(t, api.channelQueries("300"))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
+	assert.Zero(t, messages)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "300", conversationpolicy.Full))
+	opts.Full = true
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
+	assert.Equal(t, 1, messages)
+
+	opts.Full = false
+	opts.EditRescanWindow = 7 * 24 * time.Hour
+	api.messageHook = func(string, MessageQuery) ([]Message, error, bool) {
+		return nil, &APIError{Operation: "list channel messages", StatusCode: 403, Code: 50001}, true
+	}
+	failed, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.Len(t, failed.ContainerIssues, 1)
+	api.messageHook = nil
+	room, err := st.EnsureConversationWithType(sum.SourceID, "300", "channel", "room")
+	require.NoError(t, err)
+	metadata, err := st.GetConversationMetadata(room)
+	require.NoError(t, err)
+	require.True(t, metadataHasAccessMarkers(metadata))
+
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "300", conversationpolicy.Skip))
+	requests := len(api.channelQueries("300"))
+	api.messages["300"] = []Message{importerTestMessage("1002", "300", "replacement")}
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Len(t, api.channelQueries("300"), requests)
+	metadata, err = st.GetConversationMetadata(room)
+	require.NoError(t, err)
+	assert.False(t, metadataHasAccessMarkers(metadata))
+	last, err := st.GetLastSuccessfulSync(sum.SourceID)
+	require.NoError(t, err)
+	state, err := LoadSyncState(last.CursorAfter.String)
+	require.NoError(t, err)
+	require.Contains(t, state.Containers, "300")
+	assert.False(t, state.Containers["300"].RetryRequired)
+	assert.Empty(t, state.Containers["300"].RepairLower)
+	assertMessageDeletionState(t, st, sum.SourceID, "1001", false)
 }

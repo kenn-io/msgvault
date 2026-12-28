@@ -20,7 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
-	"go.kenn.io/msgvault/internal/store"
+
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
 )
@@ -184,7 +185,7 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	assert.Equal("audio/wav", candidates[0].MIMEType)
 	assert.Equal("audio", candidates[0].MediaType)
 
-	blobs, err := attachmentstore.New(store.NewPackCatalog(st), cfg.AttachmentsDir())
+	blobs, err := attachmentstore.New(packcatalog.New(st), cfg.AttachmentsDir())
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(blobs.Close()) })
 	var requests atomic.Int64

@@ -390,3 +390,15 @@ func TestDecodeMuesliFallsBackToContactsIdentities(t *testing.T) {
 		{Name: "Phone Example", Phone: "+16045550101", Role: "to"},
 	}, content.SourceParticipants, "packets merge these with the archived recipients instead of listing them twice")
 }
+
+func TestParseTimeStringKeepsFourDigitYears(t *testing.T) {
+	for value, want := range map[string]bool{
+		"2026-01-02T03:04:05+10:00": true,
+		"9999-12-31T23:59:59Z":      true,
+		"9999-12-31T23:59:59-10:00": false,
+		"0000-01-01T00:00:00+10:00": false,
+	} {
+		_, ok := parseTimeString(value)
+		assert.Equal(t, want, ok, value)
+	}
+}

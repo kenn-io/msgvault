@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/explorecatalog"
+	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
@@ -32,20 +34,21 @@ type listSavedViewsResponse struct {
 }
 
 type runSavedViewResponse struct {
-	SavedView              savedViewDefinition     `json:"saved_view"`
-	ResultKind             savedview.ResultKind    `json:"result_kind"`
-	Rows                   []query.EntryRow        `json:"rows,omitempty"`
-	Groups                 []query.ExploreGroupRow `json:"groups,omitempty"`
-	Files                  []query.ExploreFileFact `json:"files,omitempty"`
-	TotalCount             *int64                  `json:"total_count,omitzero"`
-	Returned               int                     `json:"returned"`
-	HasMore                bool                    `json:"has_more"`
-	NextCursor             string                  `json:"next_cursor,omitempty"`
-	CacheRevision          string                  `json:"cache_revision"`
-	SearchProvenance       query.SearchProvenance  `json:"search_provenance"`
-	CandidateSnapshotID    string                  `json:"candidate_snapshot_id,omitempty"`
-	CandidatePoolSaturated bool                    `json:"candidate_pool_saturated,omitzero"`
-	SearchDeletionScope    string                  `json:"search_deletion_scope,omitempty"`
+	SavedView              savedViewDefinition         `json:"saved_view"`
+	ResultKind             savedview.ResultKind        `json:"result_kind"`
+	Rows                   []query.EntryRow            `json:"rows,omitempty"`
+	Groups                 []query.ExploreGroupRow     `json:"groups,omitempty"`
+	Files                  []query.ExploreFileFact     `json:"files,omitempty"`
+	ScopeCounts            []query.SavedViewScopeCount `json:"scope_counts,omitempty"`
+	TotalCount             *int64                      `json:"total_count,omitzero"`
+	Returned               int                         `json:"returned"`
+	HasMore                bool                        `json:"has_more"`
+	NextCursor             string                      `json:"next_cursor,omitempty"`
+	CacheRevision          string                      `json:"cache_revision"`
+	SearchProvenance       query.SearchProvenance      `json:"search_provenance"`
+	CandidateSnapshotID    string                      `json:"candidate_snapshot_id,omitempty"`
+	CandidatePoolSaturated bool                        `json:"candidate_pool_saturated,omitzero"`
+	SearchDeletionScope    string                      `json:"search_deletion_scope,omitempty"`
 }
 
 type deleteSavedViewResponse struct {
@@ -140,7 +143,7 @@ func savedViewTool(definition toolDefinition) toolDefinition {
 	return definition
 }
 
-func (h *handlers) listSavedViews(ctx context.Context, _ toolRequest) (*toolResult, error) {
+func (h *handlers) listSavedViews(ctx context.Context, _ contract.Request) (*contract.Result, error) {
 	views, err := h.savedViews.ListSavedViews(ctx)
 	if err != nil {
 		return savedViewHandlerError("list Saved Views", err)
@@ -150,39 +153,39 @@ func (h *handlers) listSavedViews(ctx context.Context, _ toolRequest) (*toolResu
 		definition := savedViewDefinitionFromStore(views[i])
 		response.SavedViews = append(response.SavedViews, definition)
 	}
-	return jsonResult(response)
+	return contract.JSONResult(response)
 }
 
-func (h *handlers) getSavedView(ctx context.Context, req toolRequest) (*toolResult, error) {
-	id, err := getIDArg(req.GetArguments(), "id")
+func (h *handlers) getSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
+	id, err := contract.GetIDArg(req.GetArguments(), "id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	view, err := h.savedViews.GetSavedView(ctx, id)
 	if err != nil {
 		return savedViewHandlerError("get Saved View", err)
 	}
 	definition := savedViewDefinitionFromStore(*view)
-	return jsonResult(definition)
+	return contract.JSONResult(definition)
 }
 
-func (h *handlers) runSavedView(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) runSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	cursor, _ := args["cursor"].(string)
 	timezone, _ := args["timezone"].(string)
-	page, err := h.savedViews.RunSavedView(ctx, id, searchLimitArg(args), cursor, timezone)
+	page, err := h.savedViews.RunSavedView(ctx, id, messages.SearchLimitArg(args), cursor, timezone)
 	if err != nil {
 		return savedViewHandlerError("run Saved View", err)
 	}
 	definition := savedViewDefinitionFromStore(page.View)
-	return jsonResult(runSavedViewResponse{
+	return contract.JSONResult(runSavedViewResponse{
 		SavedView: definition, ResultKind: page.ResultKind,
 		Rows: page.Rows, Groups: page.Groups, Files: page.Files,
-		TotalCount: page.TotalCount, Returned: page.Returned(),
+		ScopeCounts: page.ScopeCounts, TotalCount: page.TotalCount, Returned: page.Returned(),
 		HasMore: page.NextCursor != "", NextCursor: page.NextCursor,
 		CacheRevision: page.CacheRevision, SearchProvenance: page.SearchProvenance,
 		CandidateSnapshotID:    page.CandidateSnapshotID,
@@ -191,19 +194,19 @@ func (h *handlers) runSavedView(ctx context.Context, req toolRequest) (*toolResu
 	})
 }
 
-func (h *handlers) createSavedView(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) createSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	name, _ := args["name"].(string)
 	if name == "" {
-		return toolErrorResult("name parameter is required"), nil
+		return contract.ErrorResult("name parameter is required"), nil
 	}
 	_, rawState, err := savedViewStateArgument(args, "canonical_state")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
-	version, err := getIDArg(args, "schema_version")
+	version, err := contract.GetIDArg(args, "schema_version")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	var description *string
 	if value, present := args["description"].(string); present {
@@ -216,18 +219,18 @@ func (h *handlers) createSavedView(ctx context.Context, req toolRequest) (*toolR
 		return savedViewHandlerError("create Saved View", err)
 	}
 	definition := savedViewDefinitionFromStore(*created)
-	return jsonResult(definition)
+	return contract.JSONResult(definition)
 }
 
-func (h *handlers) updateSavedView(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) updateSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
-	revision, err := getIDArg(args, "revision")
+	revision, err := contract.GetIDArg(args, "revision")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	patch := savedview.Patch{}
 	if value, present := args["name"].(string); present {
@@ -239,43 +242,43 @@ func (h *handlers) updateSavedView(ctx context.Context, req toolRequest) (*toolR
 	if _, present := args["canonical_state"]; present {
 		state, _, err := savedViewStateArgument(args, "canonical_state")
 		if err != nil {
-			return toolErrorResult(err.Error()), nil
+			return contract.ErrorResult(err.Error()), nil
 		}
 		patch.CanonicalState = &state
 	}
 	if _, present := args["schema_version"]; present {
-		version, err := getIDArg(args, "schema_version")
+		version, err := contract.GetIDArg(args, "schema_version")
 		if err != nil {
-			return toolErrorResult(err.Error()), nil
+			return contract.ErrorResult(err.Error()), nil
 		}
 		value := int(version)
 		patch.SchemaVersion = &value
 	}
 	if patch.Name == nil && patch.Description == nil && patch.CanonicalState == nil && patch.SchemaVersion == nil {
-		return toolErrorResult("at least one mutable Saved View field is required"), nil
+		return contract.ErrorResult("at least one mutable Saved View field is required"), nil
 	}
 	updated, err := h.savedViews.UpdateSavedView(ctx, id, revision, patch)
 	if err != nil {
 		return savedViewHandlerError("update Saved View", err)
 	}
 	definition := savedViewDefinitionFromStore(*updated)
-	return jsonResult(definition)
+	return contract.JSONResult(definition)
 }
 
-func (h *handlers) deleteSavedView(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) deleteSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
-	revision, err := getIDArg(args, "revision")
+	revision, err := contract.GetIDArg(args, "revision")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if err := h.savedViews.DeleteSavedView(ctx, id, revision); err != nil {
 		return savedViewHandlerError("delete Saved View", err)
 	}
-	return jsonResult(deleteSavedViewResponse{ID: id, Deleted: true})
+	return contract.JSONResult(deleteSavedViewResponse{ID: id, Deleted: true})
 }
 
 func savedViewDefinitionFromStore(view store.SavedView) savedViewDefinition {
@@ -287,33 +290,33 @@ func savedViewDefinitionFromStore(view store.SavedView) savedViewDefinition {
 	}
 }
 
-func savedViewHandlerError(operation string, err error) (*toolResult, error) {
+func savedViewHandlerError(operation string, err error) (*contract.Result, error) {
 	switch {
 	case errors.Is(err, store.ErrSavedViewNotFound):
-		return toolErrorResult("saved_view_not_found: Saved View not found"), nil
+		return contract.ErrorResult("saved_view_not_found: Saved View not found"), nil
 	case errors.Is(err, store.ErrSavedViewInvalidState),
 		errors.Is(err, store.ErrSavedViewUnsupportedSchemaVersion):
-		return toolErrorResult("invalid_saved_view: " + err.Error()), nil
+		return contract.ErrorResult("invalid_saved_view: " + err.Error()), nil
 	case errors.Is(err, store.ErrSavedViewNameConflict):
-		return toolErrorResult("saved_view_name_conflict: A Saved View with that name already exists"), nil
+		return contract.ErrorResult("saved_view_name_conflict: A Saved View with that name already exists"), nil
 	case errors.Is(err, store.ErrSavedViewRevisionConflict):
-		return toolErrorResult("saved_view_revision_conflict: Saved View changed; read the latest revision and retry"), nil
+		return contract.ErrorResult("saved_view_revision_conflict: Saved View changed; read the latest revision and retry"), nil
 	}
-	if result := translateVectorErr(err); result != nil {
+	if result := messages.TranslateVectorErr(err); result != nil {
 		return result, nil
 	}
 	if result := translateSavedViewRunError(err); result != nil {
 		return result, nil
 	}
-	return nil, newInternalError(operation, err)
+	return nil, contract.NewInternalError(operation, err)
 }
 
 // translateSavedViewRunError maps the documented failure codes of
 // POST /api/v1/saved-views/{id}/run onto tool errors an agent can act on:
 // restart pagination, wait for an index, or fix the definition. Anything
 // else stays an internal error.
-func translateSavedViewRunError(err error) *toolResult {
-	var coded daemonAPIErrorCoder
+func translateSavedViewRunError(err error) *contract.Result {
+	var coded messages.DaemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
 	}
@@ -336,7 +339,7 @@ func translateSavedViewRunError(err error) *toolResult {
 	default:
 		return nil
 	}
-	return toolErrorResult(code + ": " + advice + ": " + err.Error())
+	return contract.ErrorResult(code + ": " + advice + ": " + err.Error())
 }
 
 func savedViewStateArgument(
@@ -363,7 +366,7 @@ func savedViewStateArgument(
 
 func savedViewStateInputSchema() *jsonschema.Schema {
 	one := 1
-	filterValues := arraySchema(stringSchema("Exact values. IDs are decimal strings. inbox_state: inbox, outside, unknown. read_state: unread, read, unknown. Sync reports provider state separately from local read state. unknown means missing metadata."))
+	filterValues := arraySchema(stringSchema("Exact values. IDs are decimal strings. conversation_scope accepts source:<id> or conversation:<id> in one list. inbox_state: inbox, outside, unknown. read_state: unread, read, unknown. Sync reports provider state separately from local read state. unknown means missing metadata."))
 	filterValues.MinItems = &one
 	return closedObject(map[string]*jsonschema.Schema{
 		"query":       stringSchema("Optional full-text, semantic, or hybrid query"),

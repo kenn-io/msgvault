@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
@@ -76,14 +76,14 @@ func normalizedMessageContext(context MessageContext, maxChars int) (string, boo
 		text += label
 	}
 	if maxChars > 0 && utf8.RuneCountInString(text) > maxChars {
-		return textutil.PrefixRunes(text, maxChars), true
+		return textcut.PrefixRunes(text, maxChars), true
 	}
 	return text, preprocessingTruncated
 }
 
 func messageTypeLabel(messageType string) string {
 	switch strings.ToLower(strings.TrimSpace(messageType)) {
-	case "slack", "inline", "discord", "beeper", "teams", "imessage", "whatsapp", "signal", "telegram", "instagram", "x_dm", "line", "matrix", "chat":
+	case "slack", "inline", "discord", "beeper", "teams", "imessage", "rcs", "whatsapp", "signal", "telegram", "instagram", "x_dm", "line", "matrix", "chat":
 		return "Message type: chat message"
 	case "mms":
 		return "Message type: multimedia message"

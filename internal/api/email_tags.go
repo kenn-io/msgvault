@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/emailtags"
 )
 
@@ -22,42 +23,42 @@ func registerEmailTagRoutes(api huma.API) {
 			id, summary = "updateMessageTags", "Add or remove native email tags"
 		}
 		op := rawAPIV1Operation(id, method, "/messages/{id}/tags", summary)
-		op.Parameters = []*huma.Param{param("id", "path", huma.TypeInteger, "Archived message ID", true)}
+		op.Parameters = []*huma.Param{apiwire.Param("id", "path", huma.TypeInteger, "Archived message ID", true)}
 		if method == http.MethodPost {
-			op.RequestBody = jsonRequestBodyFor[emailtags.MessageTagChange](api)
+			op.RequestBody = apiwire.JSONRequestBodyFor[emailtags.MessageTagChange](api)
 		} else {
-			op.Parameters = append(op.Parameters, queryStringParam("mailbox", "Exact IMAP mailbox; defaults to the current original copy or sole current membership", false))
+			op.Parameters = append(op.Parameters, apiwire.QueryStringParam("mailbox", "Exact IMAP mailbox; defaults to the current original copy or sole current membership", false))
 		}
-		op.Responses = jsonResponsesFor[emailtags.MessageTagResult](api)
-		for key, response := range jsonResponsesFor[emailtags.MessageTagError](api, 400, 403, 404, 409, 500, 501, 502, 503) {
+		op.Responses = apiwire.JSONResponsesFor[emailtags.MessageTagResult](api)
+		for key, response := range apiwire.JSONResponsesFor[emailtags.MessageTagError](api, 400, 403, 404, 409, 500, 501, 502, 503) {
 			if key != "default" {
 				op.Responses[key] = response
 			}
 		}
-		registerRawHumaRoute(api, op, withServer((*Server).handleMessageTags))
+		apiwire.RegisterRawRoute(api, op, withServer((*Server).handleMessageTags))
 	}
 }
 
 func (s *Server) handleMessageTags(w http.ResponseWriter, r *http.Request) {
 	if !s.apiRequestAuthorized(r) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Owner authorization is required")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Owner authorization is required")
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request", "message ID must be a positive integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "message ID must be a positive integer")
 		return
 	}
 	backend, ok := s.store.(MessageTagStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "tags_unavailable", "Provider tag editing is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "tags_unavailable", "Provider tag editing is unavailable")
 		return
 	}
 	mailbox := r.URL.Query().Get("mailbox")
 	var change *emailtags.MessageTagChange
 	if r.Method == http.MethodPost {
 		change = &emailtags.MessageTagChange{}
-		if !decodeEntityRequest(w, r, change, "message tags") {
+		if !apiwire.DecodeEntityRequest(w, r, change, "message tags") {
 			return
 		}
 		mailbox = change.Mailbox
@@ -72,13 +73,13 @@ func (s *Server) handleMessageTags(w http.ResponseWriter, r *http.Request) {
 		s.writeEmailTagError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	apiwire.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) writeEmailTagError(w http.ResponseWriter, err error) {
 	var failure *emailtags.MessageTagError
 	if !errors.As(err, &failure) {
-		writeError(w, http.StatusInternalServerError, "tags_failed", "Unable to access provider tags")
+		apiwire.WriteError(w, http.StatusInternalServerError, "tags_failed", "Unable to access provider tags")
 		return
 	}
 	status := http.StatusBadGateway
@@ -105,5 +106,5 @@ func (s *Server) writeEmailTagError(w http.ResponseWriter, err error) {
 		snapshot.AvailableTags = nil
 		response.Result = &snapshot
 	}
-	writeJSON(w, status, &response)
+	apiwire.WriteJSON(w, status, &response)
 }

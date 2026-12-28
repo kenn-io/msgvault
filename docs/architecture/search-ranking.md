@@ -10,7 +10,16 @@ backend uses a different scoring model.
 
 ## Full-Text Ranking
 
-Full-text API searches with more than 10,000 matches return results newest first rather than by relevance.
+Keyword search orders results by date or by relevance, depending on where you search:
+
+| Search | Order |
+|---|---|
+| `msgvault search`, TUI, and MCP | Newest first |
+| `msgvault search --sort relevance` | Relevance, across all matches |
+| `GET /api/v1/search` | Relevance up to 10,000 matches, newest first above that |
+
+Searches with ` | ` or only filters are always newest first. The rest of this
+section describes how each backend scores relevance.
 
 ### SQLite
 
@@ -87,12 +96,44 @@ Full-text query parsing also differs:
 |---|---|
 | SQLite FTS | FTS5 `MATCH` |
 | PostgreSQL FTS | Ordered phrases with a prefix on the final token |
-| PostgreSQL hybrid FTS signal | Ordered phrases with a prefix on the final token |
+| SQLite hybrid FTS signal | FTS5 `MATCH` for any term, keeping phrases intact |
+| PostgreSQL hybrid FTS signal | Any term, keeping phrases intact |
 
-Both modes filter for ordered phrases with a prefix on the final token. Their
-ranking queries use unordered terms. Plain FTS uses `ts_rank()`; hybrid uses
-cover-density `ts_rank_cd(..., 32)` before RRF combines it with vector similarity.
-They can order the same matches differently.
+Plain FTS requires every term. On PostgreSQL, it filters for ordered phrases with
+a prefix on the final token, then ranks with `ts_rank()` over unordered terms.
+
+## Hybrid Keyword Signal
+
+Hybrid search builds its keyword signal the same way on both backends:
+
+- A message matches if it contains any term. The final token of each term can
+  match a prefix.
+- Each quoted phrase counts as one term. Its words must appear together in order.
+- Common English words such as "a", "is", and "the" are dropped, unless the query
+  has nothing else.
+
+These rules decide which messages get a keyword score. A message without one can
+still rank through vector similarity.
+
+The backends then rank rare terms higher in different ways:
+
+| Backend | Keyword rank |
+|---|---|
+| SQLite | FTS5 BM25, which already weighs rare terms higher, without the field weights above |
+| PostgreSQL | Rarity first, then `ts_rank_cd(..., 32)` with the field weights above |
+
+PostgreSQL's `ts_rank_cd()` ignores how rare a term is across messages. msgvault
+adds up `ln(1 + matched / matched_with_term)` for each term a message contains.
+`matched` counts the messages that match the query and its filters, and
+`matched_with_term` counts those that contain the term. For `meeting zebra`, one
+mention of "zebra" outranks many of "meeting", even in the subject. The `bm25`
+score that `--explain` shows is the `ts_rank_cd()` value alone, so it can
+disagree with the order.
+
+RRF combines the keyword and vector ranks. Then `subject_boost` multiplies the
+score of each message whose subject contains a query term as a whole word or
+phrase. "a" does not boost "Forecast". The boost applies once per message, and
+neither common words nor single characters earn it.
 
 ## Vector Ranking
 
@@ -131,9 +172,12 @@ owns the opt-in flag and output.
 
 ### Matching and order
 
-Names and queries use NFC normalization, case folding, then NFC again. Tokens
-start with a Unicode letter or number; attached combining marks stay in the
-token. Punctuation, slashes and isolated combining marks separate tokens.
+Names and queries are compared without letter case or Latin and Greek accents,
+so `resume.pdf` is an exact match for `Résumé.pdf`. The special letters listed under
+[Search operators](../usage/searching.md#search-operators) match the same way,
+and ligatures such as `ﬁ` match `fi` on both SQLite and PostgreSQL. Tokens
+start with a Unicode letter or number; any combining marks left after that stay
+in the token. Punctuation, slashes and isolated combining marks separate tokens.
 Filenames are metadata, never filesystem paths. This tokenizer is separate
 from Directory's existing rules.
 
@@ -143,7 +187,7 @@ one insertion, deletion, substitution or adjacent transposition in at most one
 query token of at least five runes. All-number tokens on either side match
 exactly. Mixed tokens permit clean prefixes, such as `invoice2` to `invoice20`,
 but an edit cannot add, remove, replace or transpose a Unicode number.
-There is no accent stripping, transliteration or synonym expansion.
+There is no transliteration between scripts or synonym expansion.
 
 Within each class, the newest attachment comes first. Both exact classes have
 `filename_match: exact`. Separate occurrences remain separate even when names

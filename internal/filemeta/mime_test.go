@@ -35,8 +35,34 @@ func TestMIMEFamilySQL(t *testing.T) {
 		{"application/pdf; charset=utf-8", "other"}, {" application/pdf", "other"},
 	} {
 		var family string
-		query := `SELECT ` + filemeta.MIMEFamilySQL("value") + ` FROM (SELECT CAST(? AS TEXT) AS value) AS synthetic_mime`
+		query := `SELECT ` + filemeta.MIMEFamilySQL("value", "NULL") + ` FROM (SELECT CAST(? AS TEXT) AS value) AS synthetic_mime`
 		require.NoError(t, s.DB().QueryRow(s.Rebind(query), tc.mime).Scan(&family))
 		assert.Equal(t, tc.want, family, "%v", tc.mime)
+	}
+}
+
+func TestMIMEFamilyFilenameFallback(t *testing.T) {
+	s := testutil.NewTestStore(t)
+	query := `SELECT ` + filemeta.MIMEFamilySQL("mime", "filename") + ` FROM (SELECT CAST(? AS TEXT) AS mime, CAST(? AS TEXT) AS filename) AS attachment`
+	for _, tc := range []struct {
+		mime           any
+		filename, want string
+	}{
+		{"application/octet-stream", "Rechnung 2026.PDF", "pdf"},
+		{"application/octet-stream", ".invoice.pdf", "pdf"},
+		{"", "photo.jpg", "image"},
+		{nil, "music.mp3", "audio"},
+		{"APPLICATION/OCTET-STREAM", "clip.mp4", "video"},
+		{"", "data.csv", "text"},
+		{"", "letter.docx", "document"},
+		{"", "backup.tar.gz", "archive"},
+		{"", ".pdf", "other"},
+		{"", "file.pdf.bak", "other"},
+		{"image/png", "image.pdf", "image"},
+		{"application/x-unknown", "report.pdf", "other"},
+	} {
+		var family string
+		require.NoError(t, s.DB().QueryRow(s.Rebind(query), tc.mime, tc.filename).Scan(&family))
+		assert.Equal(t, tc.want, family, "%v %s", tc.mime, tc.filename)
 	}
 }

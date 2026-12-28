@@ -70,6 +70,47 @@ type DuplicateMessageRow struct {
 	FromEmail string
 }
 
+// DuplicateContent is the parsed content that decides whether two messages with
+// the same Message-ID are copies of one email.
+type DuplicateContent struct {
+	Text, HTML  string
+	Attachments []DuplicateAttachment
+}
+
+// DuplicateAttachment is one attachment. ContentHash is empty if the archive does
+// not have its bytes.
+type DuplicateAttachment struct {
+	ContentHash, MimeType string
+}
+
+// DuplicateContentContext loads the parsed content of one message. It leaves out
+// images that msgvault downloaded later, because they are not part of the email.
+func (s *Store) DuplicateContentContext(ctx context.Context, messageID int64) (DuplicateContent, error) {
+	var content DuplicateContent
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT COALESCE(body_text, ''), COALESCE(body_html, '')
+		FROM message_bodies WHERE message_id = ?`), messageID).Scan(&content.Text, &content.HTML)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return DuplicateContent{}, fmt.Errorf("read body of message %d: %w", messageID, err)
+	}
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT COALESCE(content_hash, ''), COALESCE(mime_type, '')
+		FROM attachments WHERE message_id = ? AND COALESCE(source_attachment_id, '') NOT LIKE 'remote-image:%'`), messageID)
+	if err != nil {
+		return DuplicateContent{}, fmt.Errorf("read attachments of message %d: %w", messageID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var attachment DuplicateAttachment
+		if err := rows.Scan(&attachment.ContentHash, &attachment.MimeType); err != nil {
+			return DuplicateContent{}, fmt.Errorf("scan attachment of message %d: %w", messageID, err)
+		}
+		content.Attachments = append(content.Attachments, attachment)
+	}
+	if err := rows.Err(); err != nil {
+		return DuplicateContent{}, fmt.Errorf("read attachments of message %d: %w", messageID, err)
+	}
+	return content, nil
+}
+
 // MergeResult holds the counts from a MergeDuplicates operation.
 type MergeResult struct {
 	LabelsTransferred int
@@ -615,6 +656,19 @@ func (s *Store) MergeDuplicates(
 				return fmt.Errorf("count hidden duplicates: %w", err)
 			}
 			hidden += n
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO message_raw_history (message_id, raw_data, raw_format, compression, replaced_at)
+				SELECT ?, d.raw_data, d.raw_format, d.compression, d.replaced_at
+				FROM message_raw_history d
+				WHERE d.message_id = ? AND NOT EXISTS (
+					SELECT 1 FROM message_raw_history s
+					WHERE s.message_id = ? AND s.replaced_at = d.replaced_at
+					  AND s.raw_format = d.raw_format AND s.raw_data = d.raw_data
+					  AND s.compression IS NOT DISTINCT FROM d.compression
+				)
+				ORDER BY d.id`, survivorID, dupID, survivorID); err != nil {
+				return fmt.Errorf("copy raw history from %d: %w", dupID, err)
+			}
 		}
 		if err := s.journalDedupChange(ctx, tx, hidden); err != nil {
 			return err
@@ -786,26 +840,31 @@ func (s *Store) StreamMessageRawContext(ctx context.Context, messageIDs []int64,
 // reversed — those changes are additive enrichment that leaves
 // survivors strictly better off.
 func (s *Store) UndoDedup(ctx context.Context, batchID string) (int64, error) {
-	var restored int64
+	var count int64
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		result, err := tx.ExecContext(ctx, `
-			UPDATE messages
-			SET deleted_at = NULL, delete_batch_id = NULL
-			WHERE delete_batch_id = ?
-		`, batchID)
+		result, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at=NULL WHERE delete_batch_id=?`, batchID)
 		if err != nil {
 			return err
 		}
-		restored, err = result.RowsAffected()
+		count, err = result.RowsAffected()
 		if err != nil {
 			return err
 		}
-		return s.journalDedupChange(ctx, tx, restored)
+		if count == 0 {
+			return nil
+		}
+		if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id IN (SELECT conversation_id FROM messages WHERE delete_batch_id = ?)", batchID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET delete_batch_id=NULL WHERE delete_batch_id=?`, batchID); err != nil {
+			return err
+		}
+		return s.journalDedupChange(ctx, tx, count)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("undo dedup: %w", err)
 	}
-	return restored, nil
+	return count, nil
 }
 
 // DeleteDedupedBatch permanently deletes all hidden rows associated with a
@@ -1332,7 +1391,7 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	if err != nil {
 		return "", false
 	}
-	normalizedID := mime.NormalizeMessageID(parsed.MessageID)
+	normalizedID := mime.StorableMessageID(mime.NormalizeMessageID(parsed.MessageID))
 	return normalizedID, normalizedID != ""
 }
 
@@ -1384,7 +1443,7 @@ func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQue
 		if err := rows.Scan(&batch, &raw, &compression); err != nil {
 			return err
 		}
-		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		_, hash, err := mime.NormalizedRawMIMEHashes(raw, compression.String)
 		if err == nil && removed[hash] {
 			batches = append(batches, batch)
 		}
@@ -1408,7 +1467,7 @@ func (s *Store) visibleMessageHashes(ctx context.Context, q contextRowsQuerier, 
 		if err := rows.Scan(&raw, &compression); err != nil {
 			return nil, err
 		}
-		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		_, hash, err := mime.NormalizedRawMIMEHashes(raw, compression.String)
 		if err == nil {
 			hashes[hash] = true
 		}

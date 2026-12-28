@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-10-30"
+last_edited: "2026-12-24"
 title: Profile Automation
 description: Maintain tracked people's profile facts from archive evidence and inspect why a value changed.
 ---
@@ -8,6 +8,22 @@ Keep profile details such as locations, interests, and employment up to date
 for the people you choose to track. A people sweep reads a limited amount of
 archived text, asks your chosen model for supported facts, and updates eligible
 profile fields. Each update keeps its evidence and decision history.
+
+Sweeps and person briefs leave out drafts, unsent chats, and mailing list
+posts. This also applies to background context. To include mailing list posts,
+set `exclude_list_messages = false` in
+[`[people.tiers]`](../configuration.md). Email is skipped when the sender's
+local part (before `@`) contains `noreply`, `no-reply`, `donotreply`, or
+`do-not-reply`, or matches `exclude_address_patterns` in the same section. The
+default patterns include `notifications` and `newsletter`.
+
+When a message is flagged for hidden text, only its visible text is read. The
+message is left out if no visible text remains.
+
+Sweeps recheck messages cited by a person's facts and briefs. One is due after
+new activity, when a brief is due, or every `backstop_interval` (default 24
+hours). Excluded messages stop supporting facts. A brief citing one is retired
+and can be rebuilt. A draft can count again once sent.
 
 An owner assistant can inspect and run sweeps using the [MCP guide](chat.md#people-sweep).
 
@@ -284,7 +300,9 @@ eligible custom fields, plus employment, rather than using a fixed allowlist of
 seeded fields. To be eligible, an attribute must be active, API-editable, and
 non-derived, with a supported value type and a description of 1 to 280
 characters. Attributes that link to another record are excluded. To inspect the
-current set, run `msgvault person facts catalog --include-sensitive`.
+full catalog, run `msgvault person facts catalog --include-sensitive`. The
+catalog includes `contact_frequency` and `personality`, but sweeps never
+extract either field. Set them by hand.
 
 Setting `allow_sensitive = true` permits both private archive evidence and
 sensitive targets, including religion, politics, and Notes. There is no

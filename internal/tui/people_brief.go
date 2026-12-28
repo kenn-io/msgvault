@@ -10,16 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/contactform"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
-
-// briefCommandUsage names every command the brief palette accepts. It is shown
-// whenever the palette is open and whenever a typed command is not one of them.
-const briefCommandUsage = "brief enroll · brief generate · brief reject <reason>"
 
 // peopleBriefUnpromoted is the overview's stand-in for a contact that has no
 // durable person yet, because a brief is addressed by person ID.
@@ -387,15 +384,6 @@ func parsePeopleBriefCommand(line string) (peopleBriefCommand, string) {
 	}
 }
 
-func newPeopleBriefCommandForm() peopleFormState {
-	input := textinput.New()
-	input.Placeholder = "brief generate"
-	input.CharLimit = 200
-	input.SetWidth(54)
-	input.Focus()
-	return peopleFormState{overlay: peopleOverlayBriefCommand, commandInput: input}
-}
-
 // handlePeopleBriefKey owns the brief's keys on the Overview tab: b toggles the
 // structured view, : opens the command palette, and Esc leaves the structured
 // view without leaving the contact. None of them needs a command: the palette's
@@ -431,7 +419,7 @@ func (m Model) handlePeopleBriefKey(msg tea.KeyPressMsg) (Model, bool) {
 		}
 		m.peopleState.briefNotice = ""
 		m.peopleState.briefRetry = peopleBriefRetry{}
-		m.peopleState.form = newPeopleBriefCommandForm()
+		m.peopleState.form = contactform.Brief()
 		return m, true
 	}
 	return m, false
@@ -445,7 +433,7 @@ func (m Model) handlePeopleBriefCommandKey(msg tea.KeyPressMsg) (tea.Model, tea.
 	form := &m.peopleState.form
 	switch msg.String() {
 	case keyNameEsc:
-		form.close()
+		form.Close()
 		m.updatePeopleLoading()
 		return m, nil
 	case keyNameCtrlC:
@@ -455,8 +443,8 @@ func (m Model) handlePeopleBriefCommandKey(msg tea.KeyPressMsg) (tea.Model, tea.
 		return m.submitPeopleBriefCommand()
 	}
 	var cmd tea.Cmd
-	form.commandInput, cmd = form.commandInput.Update(msg)
-	form.notice = ""
+	form.CommandInput, cmd = form.CommandInput.Update(msg)
+	form.Notice = ""
 	return m, cmd
 }
 
@@ -464,16 +452,16 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 	form := &m.peopleState.form
 	personID := m.peopleBriefPersonID()
 	if personID <= 0 {
-		form.notice = peopleBriefUnpromoted
+		form.Notice = peopleBriefUnpromoted
 		return m, nil
 	}
-	command, reason := parsePeopleBriefCommand(form.commandInput.Value())
+	command, reason := parsePeopleBriefCommand(form.CommandInput.Value())
 	if command == peopleBriefCommandNone {
-		form.notice = "Unknown command. Try " + briefCommandUsage
+		form.Notice = "Unknown command. Try " + contactform.BriefCommandUsage
 		return m, nil
 	}
 	if _, ok := m.peopleBriefWriter(); !ok {
-		form.notice = "Brief commands are unavailable on this backend."
+		form.Notice = "Brief commands are unavailable on this backend."
 		return m, nil
 	}
 	// Bind a reject to the version on screen, so a generation landing first
@@ -481,12 +469,12 @@ func (m Model) submitPeopleBriefCommand() (tea.Model, tea.Cmd) {
 	version := 0
 	if command == peopleBriefCommandReject {
 		if m.peopleState.brief == nil {
-			form.notice = "No brief on screen to reject."
+			form.Notice = "No brief on screen to reject."
 			return m, nil
 		}
 		version = m.peopleState.brief.Version
 	}
-	form.close()
+	form.Close()
 	return m.startPeopleBriefCommand(command, personID, reason, version)
 }
 
@@ -520,18 +508,6 @@ func peopleBriefRunningNotice(command peopleBriefCommand) string {
 	return ""
 }
 
-func (m Model) peopleBriefCommandFormView() string {
-	form := m.peopleState.form
-	lines := []string{
-		m.styles.modalTitle.Render("Brief commands"), "",
-		"> " + form.commandInput.View(), "", briefCommandUsage,
-	}
-	if form.notice != "" {
-		lines = append(lines, "", m.styles.err.Render(form.notice))
-	}
-	return strings.Join(lines, "\n") + "\n\nEnter runs · Esc cancels"
-}
-
 // peopleOverviewBriefLines renders the brief under the contact-state lines: the
 // stored version and date, then the paragraph the owner reads.
 func (m Model) peopleOverviewBriefLines() []string {
@@ -550,13 +526,13 @@ func (m Model) peopleOverviewBriefLines() []string {
 	case !m.peopleState.briefLoaded:
 		return append(heading, " The brief has not loaded."+m.reloadHint(" Press r to retry."))
 	case m.peopleState.brief == nil:
-		return append(heading, " No brief yet. Press : to run "+briefCommandUsage)
+		return append(heading, " No brief yet. Press : to run "+contactform.BriefCommandUsage)
 	}
 	brief := m.peopleState.brief
 	lines := make([]string, 0, len(heading)+4)
 	lines = append(lines, heading...)
-	lines = append(lines, " "+peopleBriefVersionLine(brief))
-	for _, line := range wrapText(
+	lines = append(lines, " "+m.peopleBriefVersionLine(brief))
+	for _, line := range render.WrapText(
 		textutil.SanitizeTerminal(brief.RenderedText), max(m.width-1, 1),
 	) {
 		lines = append(lines, " "+line)
@@ -564,8 +540,8 @@ func (m Model) peopleOverviewBriefLines() []string {
 	return append(lines, " Press b for the structured view")
 }
 
-func peopleBriefVersionLine(brief *peoplebrowser.PersonBrief) string {
-	line := "Brief v" + strconv.Itoa(brief.Version) + ", " + formatPeopleBriefDate(brief.GeneratedAt)
+func (m Model) peopleBriefVersionLine(brief *peoplebrowser.PersonBrief) string {
+	line := "Brief v" + strconv.Itoa(brief.Version) + ", " + m.formatPeopleBriefDate(brief.GeneratedAt)
 	if brief.RejectedAt != nil {
 		line += " (rejected)"
 	}
@@ -581,13 +557,13 @@ func (m Model) peopleBriefStructuredLines() []string {
 	if brief == nil {
 		return []string{" No brief to expand"}
 	}
-	header := " " + peopleBriefVersionLine(brief) + " — structured view"
+	header := " " + m.peopleBriefVersionLine(brief) + " — structured view"
 	if brief.DroppedItemCount > 0 {
 		header += " · Dropped items: " + strconv.Itoa(brief.DroppedItemCount)
 	}
 	lines := []string{header}
 	if brief.RejectedAt != nil {
-		rejected := " Rejected " + formatPeopleBriefDate(*brief.RejectedAt)
+		rejected := " Rejected " + m.formatPeopleBriefDate(*brief.RejectedAt)
 		if reason := strings.TrimSpace(brief.RejectedReason); reason != "" {
 			rejected += ": " + textutil.SanitizeTerminal(reason)
 		}
@@ -597,7 +573,7 @@ func (m Model) peopleBriefStructuredLines() []string {
 		return len(item.Evidence) > 0
 	}) {
 		lines = append(lines, "", " Whole brief evidence (item links unavailable)")
-		lines = append(lines, peopleBriefEvidenceLines(brief.Evidence)...)
+		lines = append(lines, m.peopleBriefEvidenceLines(brief.Evidence)...)
 	}
 	for _, section := range []struct {
 		heading string
@@ -623,7 +599,7 @@ func (m Model) peopleBriefSectionLines(
 		if item.Kind != kind {
 			continue
 		}
-		for index, line := range wrapText(
+		for index, line := range render.WrapText(
 			textutil.SanitizeTerminal(peopleBriefItemText(item)), max(m.width-4, 1),
 		) {
 			prefix := "   "
@@ -635,7 +611,7 @@ func (m Model) peopleBriefSectionLines(
 		if why := strings.TrimSpace(item.Why); why != "" {
 			lines = append(lines, "     why: "+textutil.SanitizeTerminal(why))
 		}
-		lines = append(lines, peopleBriefEvidenceLines(item.Evidence)...)
+		lines = append(lines, m.peopleBriefEvidenceLines(item.Evidence)...)
 	}
 	if len(lines) == 0 {
 		return []string{" - None"}
@@ -651,13 +627,13 @@ func peopleBriefItemText(item peoplebrowser.PersonBriefItem) string {
 	return text
 }
 
-func peopleBriefEvidenceLines(evidence []peoplebrowser.PersonBriefEvidence) []string {
+func (m Model) peopleBriefEvidenceLines(evidence []peoplebrowser.PersonBriefEvidence) []string {
 	if len(evidence) == 0 {
 		return []string{"     no source linked"}
 	}
 	parts := make([]string, 0, len(evidence))
 	for _, reference := range evidence {
-		part := formatPeopleBriefDate(reference.EventTime)
+		part := render.FormatContactTime(reference.EventTime, m.peopleState.location, briefDateFormat)
 		if !reference.Supported {
 			part += " (unsupported)"
 		}
@@ -666,9 +642,6 @@ func peopleBriefEvidenceLines(evidence []peoplebrowser.PersonBriefEvidence) []st
 	return []string{"     " + strings.Join(parts, ", ")}
 }
 
-func formatPeopleBriefDate(value time.Time) string {
-	if value.IsZero() {
-		return "—"
-	}
-	return value.Format(briefDateFormat)
+func (m Model) formatPeopleBriefDate(value time.Time) string {
+	return render.FormatPeopleTime(value, m.peopleState.location, briefDateFormat)
 }

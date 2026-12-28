@@ -36,11 +36,11 @@ func TestBuildSnapshotRendersBodies(t *testing.T) {
 		{
 			name: "html keeps its markup and gains a text form",
 			edit: func(m *ImportedMessage) {
-				m.BodyMarkdown, m.BodyHTML = "", "<p>Faster <b>widgetsync</b> &amp; more.</p>"
+				m.BodyMarkdown, m.BodyHTML = "", "<p>Faster <b>widgetsync</b> &amp; <a href=\"https://shop.example\">more</a>.</p>"
 				m.URL = "https://example.com/r?a=1&b=2"
 			},
-			wantText: "Faster widgetsync & more.\n\nhttps://example.com/r?a=1&b=2",
-			wantHTML: "<p>Faster <b>widgetsync</b> &amp; more.</p>\n" +
+			wantText: "Faster widgetsync & more (https://shop.example).\n\nhttps://example.com/r?a=1&b=2",
+			wantHTML: "<p>Faster <b>widgetsync</b> &amp; <a href=\"https://shop.example\">more</a>.</p>\n" +
 				`<p><a href="https://example.com/r?a=1&amp;b=2">https://example.com/r?a=1&amp;b=2</a></p>`,
 		},
 		{

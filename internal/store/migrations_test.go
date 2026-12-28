@@ -238,7 +238,8 @@ func TestInitSchemaUpgradesV9WatermarkTriggersForListID(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), `
 		DELETE FROM applied_migrations
 		WHERE name IN ('message_and_attachment_triggers_v9', 'message_and_attachment_triggers_v10',
-		               'message_and_attachment_triggers_v11', 'message_and_attachment_triggers_v12')`)
+		               'message_and_attachment_triggers_v11', 'message_and_attachment_triggers_v12',
+		               'message_and_attachment_triggers_v13')`)
 	require.NoError(err, "clear current watermark trigger migration records")
 	_, err = st.DB().ExecContext(t.Context(), `
 		INSERT INTO applied_migrations (name) VALUES ('message_and_attachment_triggers_v9')`)
@@ -278,7 +279,7 @@ func TestPostgresInitSchemaMigratesListIDColumn(t *testing.T) {
 	}
 	_, err := f.Store.DB().ExecContext(t.Context(), `
 		DELETE FROM applied_migrations
-		WHERE name = 'message_and_attachment_triggers_v12'`)
+		WHERE name = 'message_and_attachment_triggers_v13'`)
 	require.NoError(err, "restore the pre-List-ID trigger migration state")
 	_, err = f.Store.DB().ExecContext(t.Context(), `ALTER TABLE messages DROP COLUMN list_id`)
 	require.NoError(err, "remove column to simulate a legacy PostgreSQL archive")

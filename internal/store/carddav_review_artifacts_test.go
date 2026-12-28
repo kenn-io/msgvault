@@ -5,6 +5,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vcard"
 	"go.kenn.io/msgvault/internal/vcardmap"
 	"sync"
@@ -71,7 +72,7 @@ func TestPendingReviewRejectsStaleArtifactWithoutAuthorizing(t *testing.T) {
 	for _, field := range []string{"body", "person", "inference", "generation", "book", "mutation", "href", "token"} {
 		t.Run(field, func(t *testing.T) {
 			require := require.New(t)
-			st, _, book := newCardDAVResourceStore(t)
+			st, _, book := storetest.NewCardDAVStore(t)
 			personID := inferenceReviewPerson(t, st)
 			initial := reviewedCurrentPlan(t, st, personID)
 			_, err := st.PrepareCardDAVPublicationContext(t.Context(), initial.Publication)
@@ -253,7 +254,7 @@ func TestArtifactApprovalRejectsConcurrentPostgresInference(t *testing.T) {
 	for _, kind := range []string{"pending", "conflict"} {
 		t.Run(kind, func(t *testing.T) {
 			require := require.New(t)
-			st, _, book := newCardDAVResourceStore(t)
+			st, _, book := storetest.NewCardDAVStore(t)
 			if !st.IsPostgreSQL() {
 				t.Skip("requires PostgreSQL repeatable-read row conflicts")
 			}

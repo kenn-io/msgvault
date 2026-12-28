@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -79,6 +80,7 @@ func TestRemoteClientRoutes(t *testing.T) { //nolint:paralleltest // swaps the p
 	writer := newRemoteClientFixture(t, true)
 	id := strconv.FormatInt(reader.withRaw, 10)
 	create := `{"name":"reader","accounts":["owner@example.com"]}`
+	rename := `{"name":"reader","new_name":"archive"}`
 	type routeCase struct {
 		f                         *remoteClientFixture
 		key, method, target, body string
@@ -122,7 +124,9 @@ func TestRemoteClientRoutes(t *testing.T) { //nolint:paralleltest // swaps the p
 		routeCase{writer, remoteClientTestReaderKey, http.MethodGet, "/api/v1/cli/collection/members?name=reader", "", http.StatusOK},
 		routeCase{writer, remoteClientTestReaderKey, http.MethodPatch, "/api/v1/cli/collections/reader/sources", sources, http.StatusOK},
 		routeCase{writer, remoteClientTestReaderKey, http.MethodDelete, "/api/v1/cli/collections/reader/sources", sources, http.StatusOK},
-		routeCase{writer, remoteClientTestReaderKey, http.MethodDelete, "/api/v1/cli/collections/reader", "", http.StatusOK},
+		routeCase{reader, remoteClientTestReaderKey, http.MethodPatch, "/api/v1/cli/collections", rename, http.StatusForbidden},
+		routeCase{writer, remoteClientTestReaderKey, http.MethodPatch, "/api/v1/cli/collections", rename, http.StatusOK},
+		routeCase{writer, remoteClientTestReaderKey, http.MethodDelete, "/api/v1/cli/collections/archive", "", http.StatusOK},
 	))
 
 	// The search route above starts real asynchronous index maintenance. Finish
@@ -147,7 +151,7 @@ func TestRemoteClientRoutes(t *testing.T) { //nolint:paralleltest // swaps the p
 	}
 	w := writer.do(t, remoteClientTestReaderKey, http.MethodPost, "/api/v1/cli/collections", create)
 	require.Equal(http.StatusServiceUnavailable, w.Code, w.Body.String())
-	var busy ErrorResponse
+	var busy apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &busy))
 	assert.Equal("another operation is running", busy.Message)
 	w = writer.do(t, remoteClientTestOwnerKey, http.MethodPost, "/api/v1/cli/collections", create)

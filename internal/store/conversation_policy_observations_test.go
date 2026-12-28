@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func policyObservationFixture(t *testing.T) (*store.Store, int64, int64, int64, int64) {
@@ -1127,24 +1128,12 @@ func seedFullObservationTestSupport(t *testing.T, s *store.Store) {
 	for _, item := range pending {
 		room, ok := rooms[item.source]
 		if !ok {
-			room = fullObservationTestRoom(t, s, item.source)
+			room = storetest.FullObservationRoom(t, s, item.source)
 			rooms[item.source] = room
 		}
 		_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO participant_contact_observation_conversations(observation_id,conversation_id) VALUES(?,?) ON CONFLICT(observation_id,conversation_id) DO NOTHING`), item.observation, room)
 		require.NoError(t, err)
 	}
-}
-
-func fullObservationTestRoom(t *testing.T, s *store.Store, source int64) int64 {
-	t.Helper()
-	room, err := s.EnsureConversation(t.Context(), source, "identity-test-room", "Identity fixture")
-	require.NoError(t, err)
-	var kind string
-	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT source_type FROM sources WHERE id=?`), source).Scan(&kind))
-	if conversationpolicy.Supported(kind) {
-		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source, "identity-test-room", conversationpolicy.Full))
-	}
-	return room
 }
 
 func TestConversationPolicyObservationCrossScopeRequiresEligiblePeerScope(t *testing.T) {
@@ -1597,6 +1586,8 @@ func TestFullRoomSupportsFormattedPhoneNumber(t *testing.T) {
 	}{
 		{"+1 (202) 555-0123", []sighting{{full, "+1 (202) 555-0123"}}, true},
 		{"+1 (202) 555-0199", []sighting{{cold, "+1 (202) 555-0199"}}, false},
+		{"+44 (0)20 7946 0018", []sighting{{full, "+442079460018"}}, true},
+		{"+44 (0)20 7946 0019", []sighting{{cold, "+442079460019"}}, false},
 		// The observation keeps its first spelling when the Full sighting
 		// deduplicates into it.
 		{"+1 (202) 555-0177", []sighting{{cold, "+12025550177"}, {full, "+1 (202) 555-0177"}}, true},

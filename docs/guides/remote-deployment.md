@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-09-22"
+last_edited: "2026-12-22"
 title: Remote Deployment
 description: Run msgvault in Docker on a remote host and provision it from a machine with a browser.
 ---
@@ -45,7 +45,7 @@ If you already have OAuth configured, you can skip that step during the flow. Wh
 - Prompts for the remote hostname or IP and port.
 - Generates a random API key.
 - Creates `<MSGVAULT_HOME>/nas-bundle`.
-- Writes a server-ready `config.toml`, including `[activity]` with the timezone you choose and `[oauth]` when OAuth credentials are configured.
+- Writes a server-ready `config.toml`, including `[activity]` when you choose a timezone or your config already sets one, and `[oauth]` when OAuth credentials are configured.
 - Copies `client_secret.json` into the bundle when OAuth credentials are configured.
 - Writes a `docker-compose.yml` for deployment.
 - Prints the command for uploading the OAuth token once the account is added.
@@ -401,14 +401,21 @@ failure and recovery transitions (see
 
 ### Backups
 
-Back up the data directory regularly:
+Back up the bundle folder regularly. Run these commands from that folder, such as `/opt/msgvault`; the archive goes in its parent folder:
 
 ```bash
+backup="../msgvault-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+
 # Stop container for consistent backup
-docker-compose stop
-tar -czf msgvault-backup-$(date +%Y%m%d).tar.gz ./data
-docker-compose start
+docker-compose stop && (umask 077; sudo tar -czf "$backup" .)
+
+# Restart, then check the archive: it should print ./msgvault.db with no errors. If it prints nothing, the restart failed or you're not in the bundle folder; a tar error means the backup is incomplete.
+docker-compose start && sudo tar -tzf "$backup" | grep -Fx ./msgvault.db
 ```
+
+`sudo` lets `tar` read the files the container creates as root. The archive holds your OAuth tokens and API key, so keep it and any copies private. It's owned by root and readable only by root, so copying it off the server needs `sudo`.
+
+To back up a running server with only a brief pause, use [`msgvault backup`](/docs/usage/backup/), which can also verify its snapshots; it leaves out `config.toml` and `tokens/` unless you pass the flags that include them.
 
 Critical files to include:
 
@@ -463,7 +470,9 @@ docker exec msgvault msgvault sync-full you@gmail.com
 If a CLI command stops before reaching the archive with an error that the
 daemon's API schema version is older than the CLI's API schema, upgrade and
 restart the remote server first (`docker-compose pull && docker-compose up -d`)
-so the server is at the CLI's version or newer.
+so the server is at the CLI's version or newer. A server that passes this
+check can still lack a newer route or option, so if a new command or option
+doesn't work, upgrade the server the same way.
 
 ### Account not syncing after import
 

@@ -77,8 +77,8 @@ files.
 | CardDAV or Microsoft address book | [CardDAV and Microsoft contacts](../usage/people-carddav.md) | Imported contacts and explicit publication of curated profiles |
 
 Meeting and calendar sync only reads from the source. CardDAV can also write
-back to your address books if you pick a publication role and explicitly publish
-a person. Before you turn on writing, read through its conflict and consent
+back to an address book when you publish a person or set your write target to
+[publish everyone on sync](../usage/people-carddav.md#publish-everyone-on-sync). Before you turn on writing, read through its conflict and consent
 workflow.
 
 ## After the first import or sync

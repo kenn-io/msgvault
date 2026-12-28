@@ -41,6 +41,7 @@ func TestAttachmentUploadDigestContract(t *testing.T) {
 			defer srv.Close()
 			client, err := NewClient(srv.URL, func() (string, error) { return "key", nil })
 			require.NoError(err)
+			client.http.Transport = srv.Client().Transport
 			receipt, err := client.UploadAttachment(t.Context(), 7, hash+".pdf", "application/pdf", hash, 18, strings.NewReader(content))
 			if invalid {
 				assert.ErrorIs(err, ErrInvalidReceipt)
@@ -65,6 +66,7 @@ func TestAttachmentUploadTooLargeLeavesMediaReasonUnchanged(t *testing.T) {
 	defer srv.Close()
 	client, err := NewClient(srv.URL, nil)
 	require.NoError(err)
+	client.http.Transport = srv.Client().Transport
 	_, err = client.UploadAttachment(t.Context(), 7, "file.pdf", "application/pdf", strings.Repeat("a", 64), 1, strings.NewReader("x"))
 	require.Error(err)
 	assert.Equal("content_too_large", ErrorCode(err))
@@ -104,6 +106,7 @@ func TestEnsureAttachmentFolderCreatesParents(t *testing.T) {
 			defer srv.Close()
 			client, err := NewClient(srv.URL, nil)
 			require.NoError(err)
+			client.http.Transport = srv.Client().Transport
 			id, err := client.EnsureFolder(t.Context(), "/msgvault/files")
 			if invalid {
 				require.ErrorIs(err, ErrInvalidReceipt)

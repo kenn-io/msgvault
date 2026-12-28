@@ -14,11 +14,16 @@ import (
 // setupRetryConfigKey keeps setup retries on the published recipe while normal builds use saved settings.
 type setupRetryConfigKey struct{}
 
+// EmbeddingsBuildRunning includes time waiting for the archive gate between batches.
+func (a *storeAPIAdapter) EmbeddingsBuildRunning() bool {
+	return a.embeddingsBuildRunning.Load()
+}
+
 func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
-	if !a.embeddingsBuildMu.TryLock() {
+	if !a.embeddingsBuildRunning.CompareAndSwap(false, true) {
 		return errors.New("embeddings build is already running")
 	}
-	defer a.embeddingsBuildMu.Unlock()
+	defer a.embeddingsBuildRunning.Store(false)
 	return runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
 		newCommand := func(use string, rebuild bool) *cobra.Command {
 			var opts managedEmbedOptions

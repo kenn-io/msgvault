@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -182,14 +183,15 @@ const vectorRestartAdvice = "the embedding settings in config.toml changed after
 
 const vectorRebuildAdvice = "if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild"
 
+const vectorUpdateAdvice = "update msgvault to use the current search index"
+
 const vectorUncheckedAdvice = "the daemon could not yet check whether a restart or a rebuild fixes this; retry in a moment for the recovery step"
 
 func cachedStaleAdvice(detail string) string {
-	if strings.HasSuffix(detail, vectorRestartAdvice) {
-		return vectorRestartAdvice
-	}
-	if strings.HasSuffix(detail, vectorUncheckedAdvice) {
-		return vectorUncheckedAdvice
+	for _, advice := range []string{vectorRestartAdvice, vectorUncheckedAdvice, vectorUpdateAdvice} {
+		if strings.HasSuffix(detail, advice) {
+			return advice
+		}
 	}
 	return vectorRebuildAdvice
 }
@@ -202,21 +204,43 @@ func (s *Server) SetVectorRestartFingerprint(fn func(context.Context) (string, e
 }
 
 func (s *Server) staleAdvice(ctx context.Context, backend vector.Backend) (string, bool) {
+	if backend == nil {
+		return vectorRebuildAdvice, false
+	}
+	active, err := backend.ActiveGeneration(ctx)
+	if err != nil {
+		return vectorRebuildAdvice, false
+	}
+	if s.matchesRestartFingerprint(ctx, active.Fingerprint) {
+		return vectorRestartAdvice, true
+	}
+	if newerVectorIndex(ctx, backend, active) {
+		return vectorUpdateAdvice, false
+	}
+	return vectorRebuildAdvice, false
+}
+
+func newerVectorIndex(ctx context.Context, backend vector.Backend, active vector.Generation) bool {
+	if vector.NewerGenerationPolicy(active) {
+		return true
+	}
+	building, err := backend.BuildingGeneration(ctx)
+	return err == nil && building != nil && vector.NewerGenerationPolicy(*building)
+}
+
+func (s *Server) matchesRestartFingerprint(ctx context.Context, active string) bool {
 	s.vectorMu.RLock()
 	resolve := s.vectorRestartFingerprint
 	s.vectorMu.RUnlock()
-	if resolve != nil && backend != nil {
-		fingerprint, err := resolve(ctx)
-		if err != nil {
-			s.logger.Warn("could not resolve embedding settings after restart; using rebuild advice", "error", err)
-		} else {
-			active, err := backend.ActiveGeneration(ctx)
-			if err == nil && fingerprint == active.Fingerprint {
-				return vectorRestartAdvice, true
-			}
-		}
+	if resolve == nil {
+		return false
 	}
-	return vectorRebuildAdvice, false
+	fingerprint, err := resolve(ctx)
+	if err != nil {
+		s.logger.Warn("could not resolve embedding settings after restart", "error", err)
+		return false
+	}
+	return fingerprint == active
 }
 
 // MarkVectorIndexStale records the mismatch and returns its recovery advice.
@@ -256,7 +280,7 @@ func (s *Server) markVectorIndexStale(ctx context.Context, mismatch error) strin
 
 func (s *Server) writeIndexStale(ctx context.Context, w http.ResponseWriter, err error) {
 	advice := s.MarkVectorIndexStale(ctx, err)
-	writeError(w, http.StatusServiceUnavailable, "index_stale",
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "index_stale",
 		"the vector index does not match configured embedding settings; "+advice)
 }
 
@@ -554,15 +578,15 @@ func (s *Server) writeVectorUnavailable(w http.ResponseWriter) {
 	status, errMsg := s.VectorStatus()
 	switch status {
 	case VectorStatusInitializing:
-		writeError(w, http.StatusServiceUnavailable, "vector_initializing",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_initializing",
 			"vector search is initializing (schema migration or backfill in progress); retry shortly")
 	case VectorStatusError:
-		writeError(w, http.StatusServiceUnavailable, "vector_init_failed",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_init_failed",
 			"vector search failed to initialize: "+errMsg)
 	case VectorStatusStale:
-		writeError(w, http.StatusServiceUnavailable, "index_stale", errMsg)
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "index_stale", errMsg)
 	default:
-		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 			"vector search is not configured on this server")
 	}
 }

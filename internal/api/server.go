@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"net"
@@ -24,7 +25,12 @@ import (
 	"github.com/google/uuid"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/telemetry/posthog"
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/inlinecache"
+	"go.kenn.io/msgvault/internal/api/readgate"
+	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
@@ -61,6 +67,11 @@ type MessageStore interface {
 	// Successful searches return a non-nil ID slice even with no matches;
 	// Explore interprets nil candidate IDs as an unrestricted population.
 	SearchMessageIDsQueryContext(
+		ctx context.Context, q *search.Query, limit int,
+	) ([]int64, int64, error)
+	// SearchMessageIDsFTSContext fails instead of falling back to a partial
+	// search when the full-text index is unavailable.
+	SearchMessageIDsFTSContext(
 		ctx context.Context, q *search.Query, limit int,
 	) ([]int64, int64, error)
 }
@@ -199,6 +210,7 @@ var _ ArchiveIdentifier = (*store.Store)(nil)
 // SourceStatusStore defines the source/sync read operations used by the
 // source status endpoint.
 type SourceStatusStore interface {
+	LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error)
 	ListSources(sourceType string) ([]*store.Source, error)
 	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
 	GetActiveSyncReadOnly(ctx context.Context, sourceID int64) (*store.SyncRun, error)
@@ -271,12 +283,12 @@ type Server struct {
 	}
 	nativeMCP nativeMCPHandlers
 
-	// statsSnapshots bounds /stats latency under load (see snapshotCache).
+	// statsSnapshots bounds /stats latency under load (see readgate.SnapshotCache).
 	// Background computations run on importContext, the server-lifetime
 	// context that Shutdown cancels.
-	statsSnapshots snapshotCache[*StoreStats]
+	statsSnapshots readgate.SnapshotCache[*StoreStats]
 	// virtualAccountSnapshots bounds the account picker catalog the same way.
-	virtualAccountSnapshots  snapshotCache[map[int64][]store.VirtualAccount]
+	virtualAccountSnapshots  readgate.SnapshotCache[map[int64][]store.VirtualAccount]
 	statsSnapshotWait        time.Duration
 	identityCacheRefreshWait time.Duration
 	identityRefresh          identityCacheRefresher
@@ -334,8 +346,9 @@ type Server struct {
 	mediaSearchSlots          *semaphore.Weighted
 	visualCoverageRateLimiter *RateLimiter
 	visualCoverageSlots       *semaphore.Weighted
+	messageExportSlots        *semaphore.Weighted
 	routeSlotWait             time.Duration
-	idleTracker               *IdleTracker
+	idleTracker               *idletrack.Tracker
 	operationGate             OperationGate
 	archiveUpgradePendingFunc func() bool
 	archiveUpgradeFailedFunc  func() bool
@@ -455,7 +468,7 @@ type Server struct {
 	// POST /api/v1/backup/freeze/begin. backupReads tracks and gates HTTP API
 	// reads across that window. See backup_freeze.go.
 	backupFreeze backupFreezeState
-	backupReads  backupReadGate
+	backupReads  readgate.Gate
 	// blobStore serves attachment bytes for handleCLIAttachment. Nil in tests
 	// and embedded callers that construct a Server without options, which
 	// fall back to the legacy loose-file open.
@@ -473,8 +486,8 @@ type Server struct {
 	// resolver and dialer.
 	remoteImages *remoteimage.Fetcher
 	// inlineCache parses each message's raw MIME once and serves every cid: from
-	// that result, collapsing the per-cid fan-out (see inline_cache.go).
-	inlineCache *inlineParseCache
+	// that result, collapsing the per-cid fan-out (see package inlinecache).
+	inlineCache *inlinecache.Cache
 	spaHandler  http.Handler
 	// telemetryCapture serves POST /api/v1/telemetry/events.
 	telemetryCapture http.Handler
@@ -608,7 +621,7 @@ type ServerOptions struct {
 	// and scheduled synchronization.
 	CardDAV               *CardDAVController
 	Logger                *slog.Logger
-	IdleTracker           *IdleTracker
+	IdleTracker           *idletrack.Tracker
 	OperationGate         OperationGate
 	ArchiveUpgradePending func() bool
 	ArchiveUpgradeFailed  func() bool
@@ -743,9 +756,9 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		operationHistoryReader:    opts.OperationHistoryReader,
 		importContext:             importContext,
 		cancelImports:             cancelImports,
-		statsSnapshots:            snapshotCache[*StoreStats]{logger: opts.Logger},
-		virtualAccountSnapshots: snapshotCache[map[int64][]store.VirtualAccount]{
-			logger: opts.Logger, freshFor: virtualAccountCatalogFreshFor,
+		statsSnapshots:            readgate.SnapshotCache[*StoreStats]{Logger: opts.Logger},
+		virtualAccountSnapshots: readgate.SnapshotCache[map[int64][]store.VirtualAccount]{
+			Logger: opts.Logger, FreshFor: virtualAccountCatalogFreshFor,
 		},
 		statsSnapshotWait:        statsSnapshotWait,
 		identityCacheRefreshWait: identityCacheRefreshWait,
@@ -756,7 +769,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		syncAlerts:               opts.SyncAlerts,
 		onSourceLifecycleChanged: opts.OnSourceLifecycleChanged,
 		remoteImages:             remoteimage.NewFetcher(),
-		inlineCache:              newInlineParseCache(inlineCacheMaxEntries, inlineCacheMaxBytes),
+		inlineCache:              inlinecache.New(inlinecache.MaxEntries, inlinecache.MaxBytes),
 		spaHandler:               opts.SPAHandler,
 		telemetryCapture:         opts.TelemetryCapture,
 		sessions:                 newSessionStore(defaultSessionTTL),
@@ -795,7 +808,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		s.taskIdentityResolver = s.resolveTaskMessageIdentity
 	}
 	if s.taskLinkOperations == nil {
-		s.taskLinkOperations = newTaskLinkBackend(opts.Config)
+		s.taskLinkOperations = taskbackend.New(opts.Config)
 	}
 	if s.personAgendaOperations == nil {
 		s.personAgendaOperations = newPersonAgendaBackend(opts.Config, opts.Store)
@@ -839,6 +852,7 @@ func (s *Server) setupRouter() http.Handler {
 	s.visualCoverageRateLimiter = NewRateLimiter(
 		visualCoverageScansPerSecond, visualCoverageScanBurst)
 	s.visualCoverageSlots = semaphore.NewWeighted(visualCoverageConcurrency)
+	s.messageExportSlots = semaphore.NewWeighted(remoteExportConcurrency)
 	if s.routeSlotWait <= 0 {
 		s.routeSlotWait = defaultRouteSlotWait
 	}
@@ -885,6 +899,7 @@ func (s *Server) setupRouter() http.Handler {
 		mux.ServeHTTP(w, r)
 	})
 	h = s.analyticsEngineMiddleware(h)
+	h = s.agentTokenUseMiddleware(h)
 	h = operationGateMiddlewareWithUpgradeFailed(s.operationGate, s.requestGateEligible, s.archiveUpgradeFailedFunc)(h)
 	h = s.cardDAVUpgradePauseMiddleware(h)
 	h = s.csrfMiddleware(h)
@@ -1030,6 +1045,8 @@ func (s *Server) StartOnListener(ln net.Listener) error {
 		ReadTimeout:  s.readTimeout,
 		WriteTimeout: writeTimeout,
 		IdleTimeout:  120 * time.Second,
+		// The default is 1 MiB. The longest search requests stay far below this.
+		MaxHeaderBytes: 256 << 10,
 	}
 	s.serverMu.Lock()
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
@@ -1510,7 +1527,7 @@ func (s *Server) loggerMiddleware(next http.Handler) http.Handler {
 				"method", r.Method,
 				"remote_addr", r.RemoteAddr,
 				"query_shape", queryShape,
-				pathKey, r.URL.Path,
+				apiwire.PathKey, loggedPath(r),
 				"status", ww.Status(),
 				"bytes", ww.BytesWritten(),
 				"duration", time.Since(start),
@@ -1532,7 +1549,7 @@ func (s *Server) watchInProgressRequest(r *http.Request, start time.Time) func()
 		return func() {}
 	}
 	done := make(chan struct{})
-	method, path := r.Method, r.URL.Path
+	method, path := r.Method, loggedPath(r)
 	remoteAddr := r.RemoteAddr
 	queryShape := queryShapeForRequest(r)
 	requestID := requestIDFromContext(r.Context())
@@ -1548,7 +1565,7 @@ func (s *Server) watchInProgressRequest(r *http.Request, start time.Time) func()
 					"method", method,
 					"remote_addr", remoteAddr,
 					"query_shape", queryShape,
-					pathKey, path,
+					apiwire.PathKey, path,
 					"request_id", requestID,
 					"elapsed", time.Since(start),
 				)
@@ -1570,11 +1587,11 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 			if recovered := recover(); recovered != nil {
 				s.logger.Error("panic serving request",
 					"panic", recovered,
-					pathKey, r.URL.Path,
+					apiwire.PathKey, loggedPath(r),
 					"request_id", requestIDFromContext(r.Context()),
 				)
 				if !ww.WroteHeader() {
-					writeError(ww, http.StatusInternalServerError, "internal_error", "Internal server error")
+					apiwire.WriteError(ww, http.StatusInternalServerError, "internal_error", "Internal server error")
 				}
 			}
 		}()
@@ -1582,12 +1599,28 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// loggedPath is the request path for a log line. Requests are logged before they
+// are authenticated, so its length cannot be left to the caller.
+func loggedPath(r *http.Request) string {
+	const maxBytes = 512
+	if path := textcut.PrefixBytes(r.URL.Path, maxBytes); len(path) < len(r.URL.Path) {
+		return path + "…"
+	}
+	return r.URL.Path
+}
+
 type requestIDKey struct{}
+
+// usableRequestID reports whether a caller's request ID is short printable ASCII
+// without spaces. It is written to every log line and stored with operations.
+func usableRequestID(id string) bool {
+	return id != "" && len(id) <= 128 && !strings.ContainsFunc(id, func(r rune) bool { return r <= ' ' || r > '~' })
+}
 
 func requestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Request-ID")
-		if id == "" {
+		if !usableRequestID(id) {
 			// Request IDs also own durable operation invocations, so they
 			// must stay distinct across daemon restarts.
 			id = "msgvault-" + rand.Text()
@@ -1700,18 +1733,18 @@ func (s *Server) loopbackRateLimitExemptWithAuth(r *http.Request, auth requestAu
 
 func (s *Server) logUnauthorizedAPIRequest(r *http.Request) {
 	s.logger.Warn("unauthorized API request",
-		pathKey, r.URL.Path,
+		apiwire.PathKey, loggedPath(r),
 		"remote_addr", r.RemoteAddr,
 	)
 }
 
 func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
 	if s.restartFunc == nil || s.shutdownFunc == nil {
-		writeError(w, http.StatusServiceUnavailable, "restart_unavailable", "Restart is not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "restart_unavailable", "Restart is not available")
 		return
 	}
 	if err := s.restartFunc(r.Context()); err != nil {
-		writeError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -1721,26 +1754,30 @@ func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDaemonShutdown(w http.ResponseWriter, r *http.Request) {
 	callerAuthorized := s.requestAuthentication(r).Mode == AuthModeCaller
 	if s.shutdownFunc == nil || (!callerAuthorized && s.shutdownToken == "") {
-		writeError(w, http.StatusNotFound, "shutdown_unavailable", "Daemon shutdown is not available")
+		apiwire.WriteError(w, http.StatusNotFound, "shutdown_unavailable", "Daemon shutdown is not available")
 		return
 	}
 
 	got := r.Header.Get(DaemonShutdownTokenHeader)
 	if !callerAuthorized && subtle.ConstantTimeCompare([]byte(got), []byte(s.shutdownToken)) != 1 {
 		s.logger.Warn("unauthorized daemon shutdown request", "remote_addr", r.RemoteAddr)
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing daemon shutdown token")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Invalid or missing daemon shutdown token")
 		return
 	}
 
-	w.Header().Set("Content-Type", applicationJSONMediaType)
+	w.Header().Set("Content-Type", apiwire.JSONMediaType)
 	w.WriteHeader(http.StatusAccepted)
 	_, _ = w.Write([]byte(`{"status":"shutting_down"}`))
 	go s.shutdownFunc()
 }
 
+// RuntimeToken returns the private token of this run of the daemon. It lets the
+// daemon's own clients show that they are local.
+func (s *Server) RuntimeToken() string { return s.shutdownToken }
+
 func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 	if s.shutdownToken == "" {
-		writeError(w, http.StatusNotFound, "identity_unavailable", "Daemon identity proof is not available")
+		apiwire.WriteError(w, http.StatusNotFound, "identity_unavailable", "Daemon identity proof is not available")
 		return
 	}
 	proof, err := daemonauth.Proof(
@@ -1749,7 +1786,7 @@ func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 		os.Getpid(),
 	)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_challenge", "Invalid daemon identity challenge")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_challenge", "Invalid daemon identity challenge")
 		return
 	}
 	w.Header().Set(DaemonIdentityProofHeader, proof)
@@ -1762,7 +1799,7 @@ func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.refreshVectorStatus(r.Context())
 	alerts := s.syncAlertSnapshot()
-	writeJSON(w, http.StatusOK, HealthResponse{
+	apiwire.WriteJSON(w, http.StatusOK, HealthResponse{
 		Status:          healthStatus(alerts.Failing, alerts.Attention),
 		Vector:          s.vectorHealthPublic(),
 		Operation:       s.operationBusyHealth(),
@@ -1780,7 +1817,7 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 	alerts := s.syncAlertSnapshot()
 	auth := s.requestAuthentication(r)
 	if auth.Mode == AuthModeDelegated || auth.Mode == AuthModeRemoteClient || sourcescope.Restricted(r.Context()) {
-		writeJSON(w, http.StatusOK, HealthResponse{
+		apiwire.WriteJSON(w, http.StatusOK, HealthResponse{
 			Status:           healthStatus(alerts.Failing, alerts.Attention),
 			Vector:           s.vectorHealthPublic(),
 			Operation:        s.operationBusyHealth(),
@@ -1789,7 +1826,7 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, HealthResponse{
+	apiwire.WriteJSON(w, http.StatusOK, HealthResponse{
 		Status:           healthStatus(alerts.Failing, alerts.Attention),
 		Vector:           s.vectorHealth(),
 		Operation:        s.operationHealth(),
@@ -1982,5 +2019,5 @@ func (s *Server) operationGateHolder() (string, time.Time, bool) {
 // standard JSON ErrorResponse envelope so clients that parse the documented
 // error shape do not choke on Go's default text/plain 404.
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
-	writeError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
+	apiwire.WriteError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
 }

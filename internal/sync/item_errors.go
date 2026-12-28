@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"sort"
@@ -129,8 +130,22 @@ func (s *Syncer) getMessagesRawBatchWithIdentityValidation(
 	if err != nil {
 		return nil, err
 	}
+	seeder, _ := s.client.(validatedMessageDedupSeeder)
 	for i, result := range required {
 		results[requiredIdx[i]] = result
+		// Ordinary copies are fetched before label reconciliation. Seed a
+		// legacy spelling now only when the archived bytes prove its identity.
+		pending := validationIDs[requiredIDs[i]]
+		if pending.legacyRowID == 0 || result.Message == nil || seeder == nil {
+			continue
+		}
+		hash, err := s.imapRawHash(ctx, pending.legacyRowID)
+		if err != nil || hash != sha256.Sum256(result.Message.Raw) {
+			continue
+		}
+		if err := seeder.SeedValidatedMessageDedup(requiredIDs[i], pending.rfc822MessageID, true); err != nil {
+			return nil, err
+		}
 	}
 	if len(ordinaryIDs) == 0 {
 		return results, nil
@@ -184,6 +199,7 @@ func (s *Syncer) initAcquisitionReplay(ctx context.Context, sourceID, syncID int
 
 func (s *Syncer) setAcquisitionReplay(syncID int64, ids []string) {
 	s.acquisitionSyncID = syncID
+	s.imageReplayTime = 0
 	s.pendingAcquisitions = make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		s.pendingAcquisitions[id] = struct{}{}

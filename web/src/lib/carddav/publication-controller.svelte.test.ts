@@ -158,10 +158,12 @@ describe('CardDAVPublicationController', () => {
     controller.destroy();
   });
 
-  it('shows the reason for a publish that is too large and sends nothing else', async () => {
-    const message = 'This contact is too large for Outlook, which accepts up to 4 MB. Remove a photo or other large data, then publish again.';
+  it.each([
+    { status: 413, error: 'microsoft_contact_too_large', message: 'This contact is too large for Outlook, which accepts up to 4 MB. Remove a photo or other large data, then publish again.' },
+    { status: 409, error: 'carddav_resource_ambiguous', message: 'Multiple cards found.' },
+  ])('shows the reason for $error and sends nothing else', async ({ status, error, message }) => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => requestOf(input).method === 'POST'
-      ? Response.json({ error: 'microsoft_contact_too_large', message }, { status: 413 })
+      ? Response.json({ error, message }, { status })
       : Response.json(publication(7, 'unpublished')));
     const controller = new CardDAVPublicationController(createAPIClient(fetchFn));
     await controller.setPerson(7);

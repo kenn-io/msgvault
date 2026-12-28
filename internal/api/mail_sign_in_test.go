@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -74,6 +75,7 @@ func (t mailProfileTransport) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 func TestMailSignInProviderCompletion(t *testing.T) {
+	lockGoogleCallbackPort(t)
 	for _, tc := range []struct {
 		name, actualEmail                                         string
 		mismatch, changed, referenced, calendar, cancel, readonly bool
@@ -253,7 +255,7 @@ func TestMailSignInRefusedBeforeConsent(t *testing.T) {
 		} {
 			resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(body), "", "")
 			require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
-			var failure ErrorResponse
+			var failure apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &failure))
 			assert.Equal(t, "bad_request", failure.Error)
 		}

@@ -230,11 +230,20 @@ func (s *Store) appendPersonSweepChangeTx(
 	return nil
 }
 
-// appendPersonSweepMessageInsert is the SQLite production-path equivalent of
-// the PostgreSQL message INSERT trigger. SQLite deliberately has no row
-// trigger on this hot path because even an inert trigger forces a statement
-// journal for every message insert.
+// appendPersonSweepMessageInsert journals one message for its tracked people.
+// On insert it is the SQLite production-path equivalent of the PostgreSQL
+// message INSERT trigger: SQLite deliberately has no row trigger on this hot
+// path because even an inert trigger forces a statement journal for every
+// message insert. Both backends also call it when a saved message becomes sent.
 func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error {
+	var tracking bool
+	if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM person_tracking)`).Scan(&tracking); err != nil {
+		return fmt.Errorf("check person tracking for inserted message: %w", err)
+	}
+	if !tracking {
+		return nil
+	}
+
 	recipientRole := personSweepRecipientRolePredicate("mr.recipient_type")
 	roster := personSweepRosterPredicateSQL("pp.person_id")
 	scope := fmt.Sprintf(`
@@ -245,7 +254,7 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		FROM messages m
 		JOIN person_participants pp ON pp.participant_id = m.sender_id
 		JOIN person_tracking pt ON pt.person_id = pp.person_id
-		WHERE m.id = ? AND %s
+		WHERE m.id = %[1]s AND %[2]s
 		UNION
 		SELECT pp.person_id,
 		       CASE WHEN m.message_type = 'meeting_transcript'
@@ -255,7 +264,7 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		JOIN message_recipients mr ON mr.message_id = m.id
 		JOIN person_participants pp ON pp.participant_id = mr.participant_id
 		JOIN person_tracking pt ON pt.person_id = pp.person_id
-		WHERE m.id = ? AND %s AND %s
+		WHERE m.id = %[1]s AND %[3]s AND %[2]s
 		UNION
 		SELECT pp.person_id,
 		       CASE WHEN m.message_type = 'meeting_transcript'
@@ -266,9 +275,8 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		JOIN conversation_participants cp ON cp.conversation_id = c.id
 		JOIN person_participants pp ON pp.participant_id = cp.participant_id
 		JOIN person_tracking pt ON pt.person_id = pp.person_id
-		WHERE m.id = ? AND %s AND %s`,
-		LiveMessagesWhere("m", true), recipientRole, LiveMessagesWhere("m", true),
-		roster, LiveMessagesWhere("m", true))
+		WHERE m.id = %[1]s AND %[4]s AND %[2]s`,
+		bigintParam, LiveMessagesWhere("m", true), recipientRole, roster)
 	messageArgs := []any{messageID, messageID, messageID}
 	if _, err := q.Exec(`UPDATE person_sweep_change_clock
 		SET sequence = sequence + (SELECT COUNT(*) FROM (`+scope+`) affected)

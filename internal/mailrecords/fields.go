@@ -3,6 +3,7 @@ package mailrecords
 import (
 	"encoding/json/jsontext"
 	"html"
+	"iter"
 	"regexp"
 	"strings"
 	"time"
@@ -40,9 +41,9 @@ var fields = map[string][]fieldSpec{
 	"Invoice": {
 		{"invoice_number", "confirmationNumber", fieldText},
 		{"merchant", "provider.name|broker.name", fieldText},
-		{"amount", "totalPaymentDue.value|price", "decimal"},
-		{"currency", "totalPaymentDue.currency|priceCurrency", "currency"},
-		{"payment_due_date", "paymentDueDate", fieldDate},
+		{"amount", "totalPaymentDue.value|totalPaymentDue.price|price", "decimal"},
+		{"currency", "totalPaymentDue.currency|totalPaymentDue.priceCurrency|priceCurrency", "currency"},
+		{"payment_due_date", "paymentDueDate|paymentDue", fieldDate},
 		{fieldStatus, "paymentStatus", fieldStatus},
 	},
 	"FlightReservation": {
@@ -59,8 +60,8 @@ var fields = map[string][]fieldSpec{
 		{"confirmation_code", "reservationNumber", fieldText},
 		{fieldStatus, "reservationStatus", fieldStatus},
 		{"merchant", "reservationFor.name", fieldText},
-		{"starts_at", "checkinTime", fieldDate},
-		{"ends_at", "checkoutTime", fieldDate},
+		{"starts_at", "checkinTime|checkinDate", fieldDate},
+		{"ends_at", "checkoutTime|checkoutDate", fieldDate},
 	},
 	"EventReservation": {
 		{"confirmation_code", "reservationNumber", fieldText},
@@ -72,13 +73,9 @@ var fields = map[string][]fieldSpec{
 	},
 }
 
-func extractRecord(name string, object map[string]any, context jsonldContext, source, visible guardSource, origin string) Record {
-	record := Record{Type: name, Source: "json_ld", Fields: map[string]Field{}}
-	for _, spec := range fields[name] {
-		raw, exists := atPath(object, spec.paths, context)
-		if !exists {
-			continue
-		}
+func extractRecord(item graphRecord, source, visible guardSource, origin string) Record {
+	record := Record{Type: item.name, Source: "json_ld", Fields: map[string]Field{}}
+	for spec, raw := range fieldValues(item) {
 		value, trust, valid := typedValue(raw, spec.kind)
 		field := Field{Trust: trust, Origin: origin}
 		backed := source.verify(value)
@@ -89,9 +86,7 @@ func extractRecord(name string, object map[string]any, context jsonldContext, so
 		}
 		if valid && backed {
 			field.Value = value
-			if !visible.verify(value) {
-				record.MarkupOnly = true
-			}
+			record.MarkupOnly = record.MarkupOnly || !visible.verify(value)
 		} else {
 			record.Dropped++
 		}
@@ -100,28 +95,49 @@ func extractRecord(name string, object map[string]any, context jsonldContext, so
 	return record
 }
 
-func atPath(object map[string]any, paths string, context jsonldContext) (any, bool) {
-	var rejected any
-	var present bool
-	for path := range strings.SplitSeq(paths, "|") {
-		value, found := lookupPath(object, path, context)
+// fieldValues yields each field the object supplies, with its raw value.
+func fieldValues(item graphRecord) iter.Seq2[fieldSpec, any] {
+	return func(yield func(fieldSpec, any) bool) {
+		var amountPath string
+		for _, spec := range fields[item.name] {
+			// A top-level amount takes the top-level currency before a nested one.
+			if spec.name == "currency" && amountPath == "price" {
+				spec.paths = "priceCurrency|" + spec.paths
+			}
+			raw, path := atPath(item, spec)
+			if spec.name == "amount" {
+				amountPath = path
+			}
+			if path != "" && !yield(spec, raw) {
+				return
+			}
+		}
+	}
+}
+
+// atPath returns the first valid value and its path, else the last invalid one.
+// The path is empty when the object has none of them.
+func atPath(item graphRecord, spec fieldSpec) (raw any, from string) {
+	for path := range strings.SplitSeq(spec.paths, "|") {
+		value, found := lookupPath(item, path)
 		if !found {
 			continue
 		}
-		if path == "provider.name" {
-			if _, _, valid := typedValue(value, fieldText); !valid {
-				rejected, present = value, true
-				continue
-			}
+		if text, ok := value.(string); ok && spec.kind == "decimal" {
+			value = strings.TrimPrefix(text, "$")
 		}
-		return value, true
+		if _, _, valid := typedValue(value, spec.kind); valid {
+			return value, path
+		}
+		raw, from = value, path
 	}
-	return rejected, present
+	return raw, from
 }
 
-func lookupPath(object map[string]any, path string, context jsonldContext) (any, bool) {
-	var value any = object
-	for key := range strings.SplitSeq(path, ".") {
+func lookupPath(item graphRecord, path string) (any, bool) {
+	var value any = item.object
+	context := item.context
+	for i, key := range strings.Split(path, ".") {
 		m, ok := value.(map[string]any)
 		if !ok {
 			return nil, false
@@ -129,6 +145,11 @@ func lookupPath(object map[string]any, path string, context jsonldContext) (any,
 		context = objectContext(m, context)
 		if context == contextUnsupported {
 			return nil, false
+		}
+		// Resolve references reached through properties, never the record itself.
+		// Inline data stays authoritative and cycles cannot extend the path.
+		if id, ref := m["@id"].(string); i > 0 && ref && isReference(m) {
+			m = item.graph[id]
 		}
 		value, ok = m[key]
 		if !ok {

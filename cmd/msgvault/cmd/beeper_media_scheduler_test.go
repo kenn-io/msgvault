@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -63,7 +65,7 @@ func storedBeeperVoiceNote(t *testing.T) (*store.Store, *attachmentstore.Store) 
 		State: attachmentpolicy.StateStored, Role: store.AttachmentRoleStandalone,
 		RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
-	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), dir)
+	blobs, err := attachmentstore.New(packcatalog.New(f.Store), dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
 	return f.Store, blobs
@@ -556,7 +558,7 @@ func TestBeeperMediaJobStatus(t *testing.T) {
 func TestBeeperMediaDoesNotPreventIdleShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		idleShutdown := make(chan struct{})
-		idle := api.NewIdleTracker(3*time.Minute, func() { close(idleShutdown) })
+		idle := idletrack.New(3*time.Minute, func() { close(idleShutdown) })
 		logger := slog.New(slog.DiscardHandler)
 		gate := api.NewSerialOperationGate()
 		sched, media := newServeSchedulers(nil, logger, idle, gate, nil)

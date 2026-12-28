@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 )
 
@@ -15,13 +16,18 @@ func registerMCPCapabilitiesRoute(root, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRoute[MCPCapabilitiesResponse](apiV1,
 		"getMCPCapabilities", http.MethodGet, "/mcp/capabilities",
 		"Describe supported MCP daemon operations", func(w http.ResponseWriter, r *http.Request) {
-			response := MCPCapabilitiesResponse{
-				Version:      1,
-				Routes:       mcpRouteDescriptors(root.OpenAPI(), servingServer(r.Context()).mcpEventsEnabled()),
-				CLIContracts: []string{apiprotocol.MCPCLIContractPeopleSweep},
-			}
-			writeJSON(w, http.StatusOK, response)
+			response := MCPCapabilities(root.OpenAPI(), servingServer(r.Context()).mcpEventsEnabled())
+			apiwire.WriteJSON(w, http.StatusOK, response)
 		})
+}
+
+// MCPCapabilities describes the operations offered by this build.
+func MCPCapabilities(doc *huma.OpenAPI, eventsEnabled bool) MCPCapabilitiesResponse {
+	return MCPCapabilitiesResponse{
+		Version:      1,
+		Routes:       mcpRouteDescriptors(doc, eventsEnabled),
+		CLIContracts: []string{apiprotocol.MCPCLIContractPeopleSweep},
+	}
 }
 
 func mcpRouteDescriptors(doc *huma.OpenAPI, mcpEventsEnabled bool) []apiprotocol.MCPRouteDescriptor {
@@ -35,7 +41,7 @@ func mcpRouteDescriptors(doc *huma.OpenAPI, mcpEventsEnabled bool) []apiprotocol
 			QueryParameters: []string{}, RequestProperties: []string{},
 		}
 		for _, parameter := range operation.Parameters {
-			if parameter.In == queryParamLocation {
+			if parameter.In == apiwire.QueryParamLocation {
 				descriptor.QueryParameters = append(descriptor.QueryParameters, parameter.Name)
 			}
 		}

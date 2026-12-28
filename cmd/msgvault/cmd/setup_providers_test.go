@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/kit/agentsetup"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
@@ -583,6 +584,19 @@ func TestSetupProvidersRequiresExplicitSensitiveDecision(t *testing.T) {
 	require.NoError(err)
 	assert.True(consented)
 	assert.True(profile.AllowSensitive)
+}
+
+func TestSetupReportsMissingSharedPeopleKeyFile(t *testing.T) {
+	cfg := newSetupProvidersFixture(t, setupProvidersMinimalConfig).load(t)
+	shared := peoplesweep.SharedProvider{Label: "Local app", Endpoint: "http://localhost:8080/v1", Model: "model", KeyFile: filepath.Join(t.TempDir(), "key")}
+	cfg.People.Sweep = productionPersonSweepConfig(shared.ProviderConfig())
+	env := setupEnvironment{consent: &setupConsentState{PersonInference: true}}
+	lane := peopleInferenceLane(cfg, env)
+	assert.Equal(t, laneStatePending, lane.State)
+	assert.Contains(t, lane.Reason, "shared provider key file unavailable")
+
+	require.NoError(t, fileutil.SecureWriteFile(shared.KeyFile, []byte("synthetic-key"), 0o600))
+	assert.Equal(t, laneStateOn, peopleInferenceLane(cfg, env).State)
 }
 
 func TestSetupReportsCheckStoredPeopleCredential(t *testing.T) {
@@ -2234,6 +2248,16 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 			assert.Equal(t, before.QueryPrefix, values["query_prefix"])
 			assert.Equal(t, before.MaxInputChars, values["max_input_chars"])
 			assert.Equal(t, "msgvault embeddings build --yes", lane.next[0], "no --full-rebuild")
+		})
+	}
+}
+
+func TestVoyageDisclosureListsAttachmentsOnlyWhenVoyageIndexesThem(t *testing.T) {
+	for provider, sends := range map[string]bool{"voyage": true, "builtin": false} {
+		t.Run(provider, func(t *testing.T) {
+			plan := &setupProvidersPlan{Lanes: []setupLanePlan{{Lane: laneVisualSearch, Action: planActionKeep, Provider: provider}}}
+
+			assert.Equal(t, sends, strings.Contains(gateDisclosure(gateVoyage, plan), "attachment bytes"))
 		})
 	}
 }

@@ -7,12 +7,15 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -30,6 +33,8 @@ type Options struct {
 	ContactsPath       string
 	AttachmentsDir     string
 	MaxAttachmentBytes int64
+	// NoDefaultIdentity skips recording Owner as this source's own identity.
+	NoDefaultIdentity bool
 }
 
 // Summary reports imported physical records and derived relationships.
@@ -125,6 +130,13 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	source, err := importer.store.GetOrCreateSource(SourceType, owner.Value)
 	if err != nil {
 		return Summary{}, fmt.Errorf("get iMazing CSV source: %w", err)
+	}
+	if owner.Kind != identityOpaque && !importer.opts.NoDefaultIdentity {
+		signal := "account-identifier"
+		if owner.Kind == identityPhone {
+			signal = "phone-e164"
+		}
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, importer.store, source.ID, owner.Value, owner.Value, signal, slog.Default())
 	}
 	syncID, err := importer.store.StartSyncContext(ctx, source.ID, "full")
 	if err != nil {
@@ -712,7 +724,7 @@ func persistMessages(
 		senderID := plan.chat.participantIDs[plan.sender.key()]
 		conversationParticipants := conversationParticipantRefs(plan.chat)
 		_, preserveHistoricalConversation := retainedConversations[plan.chat.key]
-		recipients, toValues := messageRecipients(plan.chat, plan.sender)
+		recipients := messageRecipients(plan.chat, plan.sender)
 		delivery := store.MessageDeliveryEvidence{}
 		if plan.row.DeliveredAt != nil {
 			delivery.DeliveredAt = sql.NullTime{Time: *plan.row.DeliveredAt, Valid: true}
@@ -752,10 +764,7 @@ func persistMessages(
 			// The CSV rows carry no label IDs; user-applied labels must
 			// survive reruns instead of being replaced with an empty set.
 			PreserveLabels: true,
-			FTS: &store.FTSDoc{
-				Subject: plan.row.Subject, Body: plan.row.Text,
-				FromAddr: plan.sender.Value, ToAddrs: strings.Join(toValues, " "),
-			},
+			IndexStoredFTS: true,
 		})
 		if err != nil {
 			return added, updated, fmt.Errorf("%s record %d: persist message: %w", plan.row.File, plan.row.Record, err)
@@ -891,7 +900,7 @@ func recordParticipantEmailObservations(
 	return nil
 }
 
-func messageRecipients(chat *chatPlan, sender participantIdentity) ([]store.RecipientSet, []string) {
+func messageRecipients(chat *chatPlan, sender participantIdentity) []store.RecipientSet {
 	fromID := chat.participantIDs[sender.key()]
 	from := store.RecipientSet{
 		Type: "from", ParticipantIDs: []int64{fromID}, DisplayNames: []string{sender.DisplayName},
@@ -905,15 +914,13 @@ func messageRecipients(chat *chatPlan, sender participantIdentity) ([]store.Reci
 	}
 	slices.Sort(keys)
 	to := store.RecipientSet{Type: "to"}
-	toValues := make([]string, 0, len(keys))
 	for _, key := range keys {
 		identity := chat.participants[key]
 		to.ParticipantIDs = append(to.ParticipantIDs, chat.participantIDs[key])
 		to.DisplayNames = append(to.DisplayNames, identity.DisplayName)
 		to.EmailAddresses = append(to.EmailAddresses, participantEmailEnvelope(identity))
-		toValues = append(toValues, identity.Value)
 	}
-	return []store.RecipientSet{from, to}, toValues
+	return []store.RecipientSet{from, to}
 }
 
 func participantEmailEnvelope(identity participantIdentity) string {

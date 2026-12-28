@@ -8,11 +8,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 	apiclient "go.kenn.io/msgvault/pkg/client"
@@ -77,7 +77,7 @@ var attributeDefinitionListCmd = &cobra.Command{
 		if attributeDefinitionJSON {
 			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Definitions, json.Deterministic(true))
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		w := newTableWriter(cmd.OutOrStdout())
 		_, _ = fmt.Fprintln(w,
 			"ID\tSLUG\tLABEL\tOBJECT\tVALUE TYPE\tWIDGET\tCARDINALITY\tOWNER\tSENSITIVE\tMODE\tUNIVERSAL ID")
 		for _, definition := range resp.JSON200.Definitions {
@@ -222,6 +222,9 @@ var attributeDefinitionRenameCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if body.Description != nil {
+			warnEnrichmentProviders(cmd, client, current.JSON200, false)
+		}
 		return writeCLIAttributeDefinition(cmd, resp.JSON200)
 	},
 }
@@ -263,9 +266,29 @@ var attributeDefinitionDeleteCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		warnEnrichmentProviders(cmd, client, current.JSON200, true)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted attribute definition %d\n", id)
 		return nil
 	},
+}
+
+func warnEnrichmentProviders(cmd *cobra.Command, client *daemonclient.Client, field *generated.AttributeDefinition, deleted bool) {
+	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.GetSettingsResp, error) {
+		return api.GetSettingsWithResponse(cmd.Context())
+	})
+	if err != nil || resp.JSON200 == nil {
+		return
+	}
+	for _, p := range resp.JSON200.PersonEnrichmentProviders {
+		if !slices.Contains(p.TargetKeys, field.UniversalID) {
+			continue
+		}
+		if deleted {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Provider %q still lists the deleted field %q. Clear it in Settings → People.\n", p.Name, field.Label)
+		} else if p.Notice != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", p.Name, *p.Notice)
+		}
+	}
 }
 
 func attributeObjectTypeArg(cmd *cobra.Command) (string, error) {
@@ -334,7 +357,7 @@ func decodeCLIAttributeDefinitionDocument(
 // validation locally so a dry run rejects what the server would reject
 // (conflicts with existing definitions excepted, which need the database).
 func validateCLIAttributeDefinition(cmd *cobra.Command, data []byte) error {
-	var request api.CreateAttributeDefinitionRequest
+	var request directory.CreateAttributeDefinitionRequest
 	if err := json.Unmarshal(data, &request); err != nil {
 		return usageErr(cmd, fmt.Errorf("invalid attribute definition document: %w", err))
 	}
