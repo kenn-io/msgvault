@@ -124,35 +124,6 @@ func TestEmailRepliesSurviveDeduplication(t *testing.T) {
 	assert.Equal(int64(1), deleted)
 }
 
-func TestEmailReplyResolutionResumesCommittedPages(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	f := storetest.New(t)
-	st := f.Store
-	var children []int64
-	for i := range 205 {
-		child := f.CreateMessage(fmt.Sprintf("child-%d", i))
-		children = append(children, child)
-		requirements.NoError(st.RecordEmailHeadersContext(t.Context(), f.Source.ID, child, "", "parent@example.test"))
-	}
-	var cursor int64
-	err := st.ResolveEmailReplyParentsContext(t.Context(), f.Source.ID, 0, func(after int64) error {
-		cursor = after
-		return context.Canceled
-	})
-	requirements.ErrorIs(err, context.Canceled)
-	assertions.Equal(children[199], cursor)
-	parent := f.CreateMessage("late-parent")
-	requirements.NoError(st.RecordEmailHeadersContext(t.Context(), f.Source.ID, parent, "parent@example.test", ""))
-	requirements.NoError(st.ResolveEmailReplyParentsContext(t.Context(), f.Source.ID, cursor, nil))
-	var linked int
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE reply_to_message_id IS NOT NULL`).Scan(&linked))
-	assertions.Equal(5, linked, "resume must not revisit the first committed page")
-	requirements.NoError(st.ResolveEmailReplyParentsContext(t.Context(), f.Source.ID, 0, nil))
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE reply_to_message_id IS NOT NULL`).Scan(&linked))
-	assertions.Equal(205, linked, "a later full pass resolves older missing parents")
-}
-
 func TestEmailHeaderRepairRejectsWrongSourceAndCancellation(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)

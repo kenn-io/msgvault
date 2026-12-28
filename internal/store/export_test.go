@@ -72,6 +72,10 @@ func MessagesTableColumns(s *Store) ([]string, error) {
 	return cols, rows.Err()
 }
 
+func (s *Store) SetEmailReplyBatchSizeForTest(size int) {
+	s.emailReplyBatchSizeOverride = size
+}
+
 // SetFilenameCandidateLimitsForTest keeps the posting and distinct-ID boundaries independent.
 func (s *Store) SetFilenameCandidateLimitsForTest(candidates, postings, page int) {
 	s.filenameCandidateLimitOverride = candidates
