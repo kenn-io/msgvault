@@ -1387,13 +1387,12 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	t.Parallel()
 	type fixture struct {
-		st     *store.Store
-		engine *analytics.Engine
-		srv    *Server
-		dir    string
-		state  cachepub.CacheSyncState
-		add    func(string, time.Time) int64
-		page   func(string) ExploreHTTPResponse
+		st    *store.Store
+		srv   *Server
+		dir   string
+		state cachepub.CacheSyncState
+		add   func(string, time.Time) int64
+		page  func(string) ExploreHTTPResponse
 	}
 	setup := func(t *testing.T) fixture {
 		t.Helper()
@@ -1436,7 +1435,7 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 			assert.Equal(t, state.Revision(), result.CacheRevision)
 			return result
 		}
-		return fixture{st, engine, srv, dir, state, add, page}
+		return fixture{st, srv, dir, state, add, page}
 	}
 
 	t.Run("resynced mail waits for publication", func(t *testing.T) {
@@ -1457,13 +1456,6 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	f := setup(t)
 	add, page, now := f.add, f.page, f.state.LastSyncAt
 	require.Equal(t, int64(4), add("m4", now))
-	_, err := f.st.DB().ExecContext(t.Context(), `
-		INSERT INTO participants(id,email_address,domain) VALUES
-			(1,'alice@example.com','example.com'),(2,'bob@members.example','members.example'),
-			(3,'new@example.com','example.com'),(4,'archive-a@example.com','example.com');
-		INSERT INTO account_identities(source_id,address) VALUES (1,'archive-a@example.com');
-		UPDATE messages SET sender_id = 1 WHERE id = 4`)
-	require.NoError(t, err)
 	check := func(result ExploreHTTPResponse, total int64, want ...int64) {
 		t.Helper()
 		assert.Equal(t, total, *result.TotalCount)
@@ -1478,11 +1470,6 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	check(first, 3, 4, 2)
 	require.Len(t, first.Rows, 2)
 	assert.True(t, first.Rows[0].NotInCache)
-	assert.Equal(t, new(int64(1)), first.Rows[0].CounterpartParticipantID)
-	assert.Empty(t, first.Rows[0].CounterpartLabel)
-	person, err := f.engine.GetPerson(t.Context(), 1, query.Context{}, nil)
-	require.NoError(t, err)
-	require.NotNil(t, person)
 	assert.False(t, first.Rows[1].NotInCache)
 	assert.Equal(t, first.Rows, page(`{"limit":2}`).Rows)
 	next := page(fmt.Sprintf(`{"limit":2,"cursor":%q}`, first.NextCursor))
@@ -1511,15 +1498,7 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	require.NoError(t, err)
 	check(page(`{}`), 3, 4, 2, 1, 3)
 	backdated := add("backdated", now.Add(-24*time.Hour))
-	_, err = f.st.DB().ExecContext(t.Context(), "UPDATE messages SET sender_id = 3 WHERE id = ?", backdated)
-	require.NoError(t, err)
-	person, err = f.engine.GetPerson(t.Context(), 3, query.Context{}, nil)
-	require.NoError(t, err)
-	require.Nil(t, person)
-	withNewSender := page(`{}`)
-	check(withNewSender, 3, 4, 2, 1, 3, backdated)
-	require.Len(t, withNewSender.Rows, 5)
-	assert.Nil(t, withNewSender.Rows[4].CounterpartParticipantID, "a new sender has no cached profile to open")
+	check(page(`{}`), 3, 4, 2, 1, 3, backdated)
 	for _, tc := range []struct {
 		body  string
 		total int64

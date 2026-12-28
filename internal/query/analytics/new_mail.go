@@ -5,10 +5,8 @@ import (
 	"context"
 	"slices"
 
-	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
-	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 // AddNewMail adds saved email to the newest unfiltered page and returns
@@ -31,16 +29,16 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 	if err != nil || len(ids) == 0 || len(ids) > limit {
 		return 0, err
 	}
-	fresh, err := e.live.explore(ctx, query.ExploreRequest{
+	fresh, err := e.live.Explore(ctx, query.ExploreRequest{
 		Context: query.Context{Kinds: []query.EntryKind{query.EntryEmail}},
 		Search:  query.SearchSpec{Mode: query.SearchFullText, CandidateMessageIDs: ids, LexicalIndexRevision: revision},
 		Page:    query.PageSpec{Limit: limit},
-	}, true)
+	})
 	if err != nil {
 		return 0, err
 	}
 
-	if ok, err := e.prepareNewMail(ctx, fresh.Rows); err != nil || !ok {
+	if overlap, err := e.hasCachedMail(ctx, fresh.Rows); err != nil || overlap {
 		return 0, err
 	}
 	return mergeNewMail(page, fresh.Rows, limit), nil
@@ -48,7 +46,7 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 
 // A purge and resync can give a cached key a new archive ID. Keep the
 // entire cached list if that key occurs on any page, including later ones.
-func (e *Engine) prepareNewMail(ctx context.Context, rows []query.EntryRow) (bool, error) {
+func (e *Engine) hasCachedMail(ctx context.Context, rows []query.EntryRow) (bool, error) {
 	release, err := e.AcquireCacheRead(ctx)
 	if err != nil {
 		return false, err
@@ -64,48 +62,7 @@ func (e *Engine) prepareNewMail(ctx context.Context, rows []query.EntryRow) (boo
 			SELECT 1 FROM (SELECT id AS message_id, source_id, source_message_id FROM messages)
 			WHERE `+query.SQLMessageEntryKeyExpr("")+` IN (SELECT UNNEST(?::VARCHAR[]))
 		)`, keys).Scan(&overlap)
-	if err != nil || overlap {
-		return false, err
-	}
-	return true, e.keepCachedCounterparts(ctx, rows)
-}
-
-// Use the same person eligibility as the cached list: a calendar room
-// can open a profile only when it's linked to a person.
-func (e *Engine) cachedCounterpartsSQL() string {
-	clusters := "read_parquet('" + parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetParticipantClusters)) + "')"
-	canon := identityindex.CanonicalParticipantsSQL("participants", clusters)
-	return "SELECT participant_id FROM (" + canon + ") WHERE participant_id IN (SELECT UNNEST(?::BIGINT[]))"
-}
-
-// Open person reads the published cache. A first-time sender may not have
-// a profile there yet, even though the archive already knows their ID.
-func (e *Engine) keepCachedCounterparts(ctx context.Context, rows []query.EntryRow) error {
-	var ids []int64
-	for _, row := range rows {
-		if id := row.CounterpartParticipantID; id != nil {
-			ids = append(ids, *id)
-		}
-	}
-	people, err := e.DB().QueryContext(ctx, e.cachedCounterpartsSQL(), ids)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = people.Close() }()
-	known := make(map[int64]bool, len(ids))
-	for people.Next() {
-		var id int64
-		if err := people.Scan(&id); err != nil {
-			return err
-		}
-		known[id] = true
-	}
-	for i, row := range rows {
-		if id := row.CounterpartParticipantID; id != nil && !known[*id] {
-			rows[i].CounterpartParticipantID = nil
-		}
-	}
-	return people.Err()
+	return overlap, err
 }
 
 func mergeNewMail(page *query.ExploreResponse, fresh []query.EntryRow, limit int) int {
