@@ -1171,9 +1171,7 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 		`DROP TRIGGER IF EXISTS trg_visual_publication_attachment_insert`,
 		`CREATE TRIGGER trg_visual_publication_attachment_insert
 		    AFTER INSERT ON attachments FOR EACH ROW
-		    WHEN NEW.attachment_role = 'standalone'
-		      AND NEW.role_source IN ('mime_disposition', 'provider_explicit',
-		                              'importer_semantics', 'raw_mime_repair')
+		    WHEN `+VisualRoleWhere("NEW")+`
 		      AND EXISTS (SELECT 1 FROM messages m WHERE m.id = NEW.message_id
 		                  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL)
 		    BEGIN
@@ -1235,9 +1233,7 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 		                JOIN messages m ON m.id = a.message_id
 		                WHERE a.message_id = visual_publications.message_id
 		                  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-		                  AND a.attachment_role = 'standalone'
-		                  AND a.role_source IN ('mime_disposition', 'provider_explicit',
-		                                        'importer_semantics', 'raw_mime_repair')
+		                  AND `+VisualRoleWhere("a")+`
 		                  AND (LOWER(COALESCE(a.content_hash, '')) = visual_publications.blob_hash
 		                       OR ((a.content_hash IS NULL OR a.content_hash = '')
 		                           AND LOWER(a.storage_path) =
@@ -1254,9 +1250,7 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 
 		        INSERT INTO visual_obsolete_tokens (generation_id, vector_token)
 		        SELECT generation_id, pending_vector_token FROM visual_publications
-		        WHERE pending_vector_token IS NOT NULL AND NEW.attachment_role = 'standalone'
-		          AND NEW.role_source IN ('mime_disposition', 'provider_explicit',
-		                                  'importer_semantics', 'raw_mime_repair')
+		        WHERE pending_vector_token IS NOT NULL AND `+VisualRoleWhere("NEW")+`
 		          AND message_id = NEW.message_id
 		          AND EXISTS (SELECT 1 FROM messages m WHERE m.id = NEW.message_id
 		                      AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL)
@@ -1268,9 +1262,7 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 
 		        UPDATE visual_publications
 		        SET state = 'stale', pending_vector_token = NULL, updated_at = CURRENT_TIMESTAMP
-		        WHERE NEW.attachment_role = 'standalone'
-		          AND NEW.role_source IN ('mime_disposition', 'provider_explicit',
-		                                  'importer_semantics', 'raw_mime_repair')
+		        WHERE `+VisualRoleWhere("NEW")+`
 		          AND message_id = NEW.message_id
 		          AND EXISTS (SELECT 1 FROM messages m WHERE m.id = NEW.message_id
 		                      AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL)
@@ -1299,9 +1291,7 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 		                JOIN messages m ON m.id = a.message_id
 		                WHERE a.message_id = visual_publications.message_id
 		                  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-		                  AND a.attachment_role = 'standalone'
-		                  AND a.role_source IN ('mime_disposition', 'provider_explicit',
-		                                        'importer_semantics', 'raw_mime_repair')
+		                  AND `+VisualRoleWhere("a")+`
 		                  AND (LOWER(COALESCE(a.content_hash, '')) = visual_publications.blob_hash
 		                       OR ((a.content_hash IS NULL OR a.content_hash = '')
 		                           AND LOWER(a.storage_path) =
@@ -1392,9 +1382,7 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 		        FROM attachments a JOIN visual_generations vg
 		             ON vg.state IN ('building', 'active')
 		        WHERE a.message_id = NEW.id
-		          AND a.attachment_role = 'standalone'
-		          AND a.role_source IN ('mime_disposition', 'provider_explicit',
-		                                'importer_semantics', 'raw_mime_repair')
+		          AND `+VisualRoleWhere("a")+`
 		          AND (LOWER(COALESCE(a.content_hash, '')) GLOB '%[1]s'
 		               OR (COALESCE(a.content_hash, '') = ''
 		                   AND COALESCE(a.storage_path, '') GLOB '[0-9a-f][0-9a-f]/%[1]s'

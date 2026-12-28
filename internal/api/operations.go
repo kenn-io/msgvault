@@ -871,6 +871,9 @@ func (s *Server) operationVisualAdvertisement(ctx context.Context) (bool, []oper
 			return true, []operations.ActionID{operations.ActionVisualBuild}
 		}
 	case store.VisualGenerationActive:
+		if !status.Generation.Consented && build != nil {
+			return true, []operations.ActionID{operations.ActionVisualBuild}
+		}
 		complete := status.ReconciliationComplete && status.JournalLag == 0 && status.Stale == 0 &&
 			status.Converged == status.ConvergenceTotal
 		if !complete && run != nil {

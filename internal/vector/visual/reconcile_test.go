@@ -55,6 +55,53 @@ func TestFullReconcileClaimsExactRevisionAndCompletesBaseline(t *testing.T) {
 	assert.Equal(consumer.BaselineSequence, sourceFence)
 }
 
+type optInOpener struct {
+	StreamOpener
+
+	optIn func()
+}
+
+func (o optInOpener) OpenStream(ctx context.Context, hash string) (io.ReadCloser, int64, error) {
+	o.optIn()
+	return o.StreamOpener.OpenStream(ctx, hash)
+}
+
+func TestFullReconcileOptInDuringScan(t *testing.T) {
+	ctx := t.Context()
+	f := storetest.New(t)
+	generation := testVisualGeneration(t, f)
+	const key = "visual-test/opt-in"
+	_, err := f.Store.SyncVisualGenerationCapabilityFingerprint(ctx, generation.ID, key, "attachments")
+	require.NoError(t, err)
+	messageID := f.CreateMessage("body")
+	hash := strings.Repeat("ab", 32)
+	require.NoError(t, f.Store.UpsertAttachmentRecord(ctx, messageID, store.AttachmentWrite{
+		Filename: "body.png", MIMEType: "image/png", StoragePath: hash[:2] + "/" + hash,
+		ContentHash: hash, Size: 10, Role: store.AttachmentRoleInline,
+		RoleSource: store.AttachmentRoleSourceMIMEDisposition, SourcePartKey: "part:1",
+	}))
+	testVisualCandidate(t, f, "attachment", strings.Repeat("cd", 32))
+	var r *Reconciler
+	opener := optInOpener{memoryOpener{data: []byte("%PDF-1.7")}, func() {
+		require.NoError(t, r.IncludeInlinePhotos(ctx, "all-photos"))
+	}}
+	r, err = NewReconciler(f.Store, opener, ReconcileConfig{
+		GenerationID: generation.ID, ConsumerKey: key, StandaloneOnly: true,
+		LeaseOwner: "test-worker", LeaseDuration: time.Minute, MediaPolicy: fullyAuthorizedPolicy(),
+	})
+	require.NoError(t, err)
+	_, err = r.FullReconcile(ctx)
+	require.NoError(t, err)
+	needed, err := r.NeedsFullReconcile(ctx)
+	require.NoError(t, err)
+	require.True(t, needed)
+	r.opener = memoryOpener{data: encodedPNG(t, 320, 240)}
+	next, err := r.FullReconcile(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, next.Work)
+	assert.Equal(t, messageID, next.Work[0].Candidate.Owner.MessageID)
+}
+
 func TestFullReconcileMediaOnlyDoesNotReadMessageBody(t *testing.T) {
 	f := storetest.New(t)
 	generation := testVisualGeneration(t, f)

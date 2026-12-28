@@ -230,6 +230,9 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 				ctx, vf.Visual.Generation.ID, vf.Visual.PolicyFingerprint); err != nil {
 				return visual.WorkerResult{}, err
 			}
+			if err := vf.Visual.Reconciler.IncludeInlinePhotos(ctx, vf.Visual.PolicyFingerprint); err != nil {
+				return visual.WorkerResult{}, err
+			}
 			return runVisualOnce(ctx, vf.Visual)
 		})
 	}
@@ -262,6 +265,9 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 	}, func(statusCtx context.Context, includeCoverage bool) (visual.Status, error) {
 		status, err := vf.Visual.Reconciler.Status(statusCtx, visual.ProviderUsage{}, false, includeCoverage)
 		_, status.Local = vf.Visual.Provider.(*visual.BuiltinProvider)
+		if !status.Local && status.Generation.ConsentPolicyFingerprint != vf.Visual.PolicyFingerprint {
+			status.Generation.Consented = false
+		}
 		return status, err
 	}, func(retireCtx context.Context) error {
 		// Retire FIRST: prepare and commit refuse retired
@@ -335,8 +341,8 @@ func requireVisualConsent(ctx context.Context, vf *visualFeatures) error {
 	if !generation.Consented {
 		return errors.New("visual generation requires explicit hosted-processing consent")
 	}
-	if generation.ConsentPolicyFingerprint != vf.PolicyFingerprint {
-		return errors.New("recorded consent covers a different capability manifest; run `msgvault multimodal build --yes` to consent to the manifest in force")
+	if generation.ConsentPolicyFingerprint != vf.PolicyFingerprint && generation.ConsentPolicyFingerprint != vf.ProviderFingerprint {
+		return errors.New("the provider settings changed since you consented; run `msgvault multimodal build --yes` to consent again")
 	}
 	return nil
 }
