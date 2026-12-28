@@ -128,7 +128,7 @@ func (w *emailWalk) scan(ctx context.Context, afterID, throughID int64) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		item, err := w.s.ScanArchivedEmailContext(ctx, w.sourceID, afterID, throughID)
+		item, err := w.s.ScanArchivedEmailContext(context.WithoutCancel(ctx), w.sourceID, afterID, throughID)
 		if err != nil {
 			return err
 		}
