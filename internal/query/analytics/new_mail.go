@@ -38,7 +38,7 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 		return 0, err
 	}
 
-	if ok, err := e.prepareNewMail(ctx, fresh.Rows, page.CacheRevision); err != nil || !ok {
+	if ok, err := e.prepareNewMail(ctx, fresh.Rows); err != nil || !ok {
 		return 0, err
 	}
 	return mergeNewMail(page, fresh.Rows, limit), nil
@@ -46,19 +46,12 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 
 // A purge and resync can give a cached key a new archive ID. Keep the
 // entire cached list if that key occurs on any page, including later ones.
-func (e *Engine) prepareNewMail(ctx context.Context, rows []query.EntryRow, revision string) (bool, error) {
-	if len(rows) == 0 {
-		return false, nil
-	}
+func (e *Engine) prepareNewMail(ctx context.Context, rows []query.EntryRow) (bool, error) {
 	release, err := e.AcquireCacheRead(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer release()
-	state, err := cachepub.ReadCacheSyncState(e.AnalyticsDir())
-	if err != nil || state.Revision() != revision {
-		return false, err
-	}
 	keys := make([]string, len(rows))
 	for i, row := range rows {
 		keys[i] = row.Key
@@ -84,9 +77,6 @@ func (e *Engine) keepCachedCounterparts(ctx context.Context, rows []query.EntryR
 			ids = append(ids, *id)
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
 	people, err := e.DB().QueryContext(ctx, "SELECT id FROM participants WHERE id IN (SELECT UNNEST(?::BIGINT[]))", ids)
 	if err != nil {
 		return err
@@ -109,7 +99,7 @@ func (e *Engine) keepCachedCounterparts(ctx context.Context, rows []query.EntryR
 }
 
 func mergeNewMail(page *query.ExploreResponse, fresh []query.EntryRow, limit int) int {
-	rows := slices.Clone(page.Rows)
+	rows := page.Rows
 	for _, row := range fresh {
 		row.NotInCache = true
 		rows = append(rows, row)
