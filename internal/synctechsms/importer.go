@@ -286,7 +286,7 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS, bat
 	// A draft can have no number yet. As for MMS, the text then has only the
 	// owner, and a received one has no sender.
 	var remoteID int64
-	if canonicalAddress(sms.Address) != "" {
+	if hasNumber(sms) {
 		remoteID, err = i.participantID(ctx, sms.Address, name)
 		if err != nil {
 			return nil, false, err

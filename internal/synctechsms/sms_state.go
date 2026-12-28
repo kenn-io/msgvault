@@ -26,6 +26,13 @@ func smsHistoricalKey(sms SMS, state SMSType) string {
 	return stableID("sms", sms.Address, recordTime(sms.Timestamp, sms.RawAttrs), strconv.Itoa(int(state)), sms.Body)
 }
 
+// hasNumber reports whether a text names the other person. The app writes
+// "null" or a placeholder when it has no number.
+func hasNumber(sms SMS) bool {
+	address := strings.TrimSpace(sms.Address)
+	return address != "" && !strings.EqualFold(address, "null") && address != "insert-address-token"
+}
+
 func smsOutgoingStage(state SMSType) int {
 	switch state {
 	case SMSTypeQueued:
@@ -74,9 +81,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS,
 	legacy := sms
 	legacy.Body = legacySurrogateText(sms.Body)
 	states := []SMSType{SMSTypeSent, SMSTypeOutbox, SMSTypeQueued}
-	address := strings.TrimSpace(sms.Address)
-	if smsOutgoingStage(sms.Type) == 0 || sms.Timestamp.IsZero() || address == "" ||
-		strings.EqualFold(address, "null") || address == "insert-address-token" {
+	if smsOutgoingStage(sms.Type) == 0 || sms.Timestamp.IsZero() || !hasNumber(sms) {
 		if legacy.Body == sms.Body {
 			return original, effective, nil, nil
 		}

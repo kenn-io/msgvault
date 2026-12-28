@@ -832,22 +832,43 @@ func TestImporterContinuesPastDamagedRecord(t *testing.T) {
 }
 
 func TestImporterSMSWithoutNumberHasNoOtherPerson(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms date="1717214450000" type="1" body="received" /><sms date="1717214460000" type="3" body="draft" /></smses>`)
-	_, err := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true}).ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	rows, err := f.Store.DB().QueryContext(t.Context(), `SELECT COALESCE(p.phone_number, '') FROM messages m LEFT JOIN participants p ON p.id = m.sender_id ORDER BY m.sent_at`)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, rows.Close()) }()
-	var senders []string
-	for rows.Next() {
-		var sender string
-		require.NoError(t, rows.Scan(&sender))
-		senders = append(senders, sender)
+	const owner = "+15550000001"
+	for _, tc := range []struct {
+		name, address string
+		sender        string // of the received text
+		members       int
+	}{
+		{"blank", "", "", 1},
+		{"null", "null", "", 1},
+		{"placeholder", "insert-address-token", "", 1},
+		{"short code", "12345", "12345", 2},
+		{"name", "MyBank", "MyBank", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms address="`+tc.address+`" date="1717214450000" type="1" body="received" /><sms address="`+tc.address+`" date="1717214460000" type="3" body="draft" /></smses>`)
+			_, err := NewImporter(f.Store, ImportOptions{OwnerPhone: owner, IncludeSMS: true}).ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			rows, err := f.Store.DB().QueryContext(t.Context(), `SELECT COALESCE(p.phone_number,
+				(SELECT MIN(pi.identifier_value) FROM participant_identifiers pi WHERE pi.participant_id = p.id), '')
+				FROM messages m LEFT JOIN participants p ON p.id = m.sender_id ORDER BY m.sent_at`)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, rows.Close()) }()
+			var senders []string
+			for rows.Next() {
+				var sender string
+				require.NoError(t, rows.Scan(&sender))
+				senders = append(senders, sender)
+			}
+			require.NoError(t, rows.Err())
+			assert.Equal(t, []string{tc.sender, owner}, senders)
+			assertConversationCount(t, f.Store, 1)
+			var members int
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversation_participants`).Scan(&members))
+			assert.Equal(t, tc.members, members)
+		})
 	}
-	require.NoError(t, rows.Err())
-	assert.Equal(t, []string{"", "+15550000001"}, senders)
 }
 
 func TestImporterKeepsMMSWithDamagedAttachment(t *testing.T) {
