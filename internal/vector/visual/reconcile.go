@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -33,6 +34,7 @@ type ReconcileConfig struct {
 	// cursor and journal consumer resume where the pass stopped, and
 	// activation stays fenced until the scan genuinely completes.
 	MaxScanPagesPerPass int
+	StandaloneOnly      bool
 	LeaseOwner          string
 	LeaseDuration       time.Duration
 	MediaPolicy         MediaPolicy
@@ -64,6 +66,9 @@ type Reconciler struct {
 	archive *store.Store
 	opener  StreamOpener
 	config  ReconcileConfig
+
+	standaloneOnly     atomic.Bool
+	scanStandaloneOnly bool
 	// scanCursor resumes FullReconcile's bounded candidate scan across
 	// passes so each pass advances the frontier instead of rescanning (and
 	// re-reading the blobs of) everything already processed. In-memory:
@@ -134,7 +139,7 @@ func (r *Reconciler) RetryOwner(ctx context.Context, messageID int64, blobHash s
 	if err != nil {
 		return ReconcileResult{}, err
 	}
-	page, err := r.archive.ListVisualCandidates(ctx, store.VisualCandidateFilter{
+	page, err := r.listCandidates(ctx, store.VisualCandidateFilter{
 		MessageIDs: []int64{messageID}, MessageTypes: r.config.MessageTypes, SourceIDs: r.config.SourceIDs,
 	})
 	if err != nil {
@@ -192,7 +197,31 @@ func NewReconciler(archive *store.Store, opener StreamOpener, config ReconcileCo
 	if config.Now == nil {
 		config.Now = func() time.Time { return time.Now().UTC() }
 	}
-	return &Reconciler{archive: archive, opener: opener, config: config}, nil
+	r := &Reconciler{archive: archive, opener: opener, config: config}
+	r.standaloneOnly.Store(config.StandaloneOnly)
+	return r, nil
+}
+
+func (r *Reconciler) StandaloneOnly() bool {
+	return r.standaloneOnly.Load()
+}
+
+func (r *Reconciler) listCandidates(ctx context.Context, filter store.VisualCandidateFilter) (store.VisualCandidatePage, error) {
+	filter.StandaloneOnly = r.StandaloneOnly()
+	return r.archive.ListVisualCandidates(ctx, filter)
+}
+
+// IncludeInlinePhotos restarts even a partially completed scan when consent
+// expands without a change to the attachment journal's baseline.
+func (r *Reconciler) IncludeInlinePhotos(ctx context.Context, policy string) error {
+	if !r.StandaloneOnly() {
+		return nil
+	}
+	if _, err := r.archive.SyncVisualGenerationCapabilityFingerprint(ctx, r.config.GenerationID, r.config.ConsumerKey, policy); err != nil {
+		return err
+	}
+	r.standaloneOnly.Store(false)
+	return nil
 }
 
 // otherWorkersActive reports whether any unexpired claim exists beyond the
@@ -223,7 +252,9 @@ func (r *Reconciler) FullReconcile(ctx context.Context) (ReconcileResult, error)
 	if err != nil {
 		return ReconcileResult{}, err
 	}
-	if consumer.BaselineSequence != r.scanBaseline {
+	standaloneOnly := r.StandaloneOnly()
+	if consumer.BaselineSequence != r.scanBaseline || standaloneOnly != r.scanStandaloneOnly {
+		r.scanStandaloneOnly = standaloneOnly
 		r.scanCursor = 0
 		r.scanBaseline = consumer.BaselineSequence
 	}
@@ -246,7 +277,7 @@ func (r *Reconciler) FullReconcile(ctx context.Context) (ReconcileResult, error)
 			return result, nil
 		}
 		pages++
-		page, pageErr := r.archive.ListVisualCandidates(ctx, store.VisualCandidateFilter{
+		page, pageErr := r.listCandidates(ctx, store.VisualCandidateFilter{
 			AfterMessageID: after, LimitMessages: r.config.PageSize,
 			MessageTypes: r.config.MessageTypes, SourceIDs: r.config.SourceIDs,
 		})
@@ -330,7 +361,7 @@ func (r *Reconciler) Replay(ctx context.Context) (ReconcileResult, error) {
 		}
 		messageIDs := affectedMessageIDs(changes)
 		sourceFence := changes[len(changes)-1].Sequence
-		candidates, err := r.archive.ListVisualCandidates(ctx, store.VisualCandidateFilter{
+		candidates, err := r.listCandidates(ctx, store.VisualCandidateFilter{
 			MessageIDs: messageIDs, MessageTypes: r.config.MessageTypes, SourceIDs: r.config.SourceIDs,
 		})
 		if err != nil {
@@ -400,7 +431,7 @@ func (r *Reconciler) sweepStalePublications(ctx context.Context, result *Reconci
 	if err != nil {
 		return err
 	}
-	candidates, err := r.archive.ListVisualCandidates(ctx, store.VisualCandidateFilter{
+	candidates, err := r.listCandidates(ctx, store.VisualCandidateFilter{
 		MessageIDs: messageIDs, MessageTypes: r.config.MessageTypes, SourceIDs: r.config.SourceIDs,
 	})
 	if err != nil {
@@ -639,7 +670,7 @@ func (r *Reconciler) tombstoneMissingPublications(
 		messageIDs := publicationMessageIDs(page.Publications)
 		var candidates store.VisualCandidatePage
 		if len(messageIDs) > 0 {
-			candidates, err = r.archive.ListVisualCandidates(ctx, store.VisualCandidateFilter{
+			candidates, err = r.listCandidates(ctx, store.VisualCandidateFilter{
 				MessageIDs: messageIDs, MessageTypes: r.config.MessageTypes, SourceIDs: r.config.SourceIDs,
 			})
 			if err != nil {

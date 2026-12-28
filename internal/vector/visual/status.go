@@ -111,7 +111,7 @@ func (r *Reconciler) Status(
 	formats := make(map[string]*FormatCoverage)
 	ownerFormats := make(map[store.VisualOwner]string)
 	for after := int64(0); includeCoverage; {
-		page, pageErr := r.archive.ListVisualCandidates(ctx, store.VisualCandidateFilter{
+		page, pageErr := r.listCandidates(ctx, store.VisualCandidateFilter{
 			AfterMessageID: after, LimitMessages: statusPageSize,
 			MessageTypes: r.config.MessageTypes, SourceIDs: r.config.SourceIDs,
 		})

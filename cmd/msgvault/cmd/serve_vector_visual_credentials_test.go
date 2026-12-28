@@ -454,7 +454,7 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 			assert.False(t, setupVisualConsent(ctx, cfg, st))
 			needsScan, err := runtime.Reconciler.NeedsFullReconcile(ctx)
 			require.NoError(t, err)
-			require.True(t, needsScan)
+			assert.False(t, needsScan)
 			search, err = visual.NewSearchService(st, runtime.Provider, runtime.Backend, true)
 			require.NoError(t, err)
 			response, err = search.Search(ctx, visual.SearchQuery{Text: "beach at sunset", Limit: 5})
@@ -468,22 +468,42 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 				<-sched.Stop().Done()
 			})
 			publishVisualVectorFeatures(st, srv, sched, &vectorFeatures{Cfg: cfg.Vector, Visual: runtime}, &invocation{cfg: cfg, logger: testDiscardLogger()})
+			newBody := strings.Repeat("e5", 32)
+			opener[newBody] = mediatest.PNG(320, 240, color.Black)
+			require.NoError(t, st.UpsertAttachmentRecord(ctx, messages[1], store.AttachmentWrite{
+				Filename: "inline.png", MIMEType: "image/png", StoragePath: newBody[:2] + "/" + newBody, ContentHash: newBody,
+				Size: int64(len(opener[newBody])), Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceMIMEDisposition, SourcePartKey: "part:3",
+			}))
+			attachment := strings.Repeat("d4", 32)
+			opener[attachment] = mediatest.PNG(64, 64, color.Black)
+			require.NoError(t, st.UpsertAttachmentRecord(ctx, messages[1], store.AttachmentWrite{
+				Filename: "attached.png", MIMEType: "image/png", StoragePath: attachment[:2] + "/" + attachment, ContentHash: attachment,
+				Size: int64(len(opener[attachment])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceMIMEDisposition, SourcePartKey: "part:2",
+			}))
 			require.NoError(t, sched.TriggerJob("multimodal-attachments"))
-			router := srv.Router()
-			retry := fmt.Sprintf(`{"message_id":%d,"blob_hash":"%s"}`, messages[0], hash)
-			for path, body := range map[string]string{"run": "", "retry": retry} {
-				result := serveVisualOperationRequest(t, router, "/api/v1/multimodal/"+path, body)
-				assert.Equal(t, http.StatusBadGateway, result.Code, result.Body.String())
-				assert.Contains(t, result.Body.String(), "multimodal build --yes")
-			}
-			assert.Equal(t, 2, documentRequests)
-			result := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":true}`)
-			require.Equal(t, http.StatusOK, result.Code, result.Body.String())
-			require.NoError(t, sched.TriggerJob("multimodal-attachments"))
-			assert.Equal(t, 3, documentRequests)
+			require.Equal(t, 3, documentRequests)
 			response, err = search.Search(ctx, visual.SearchQuery{Text: "beach at sunset", Limit: 5})
 			require.NoError(t, err)
-			assert.Len(t, response.Results, 3)
+			require.Len(t, response.Results, 3)
+			for _, photo := range response.Results {
+				assert.NotEqual(t, hash, photo.BlobHash)
+				assert.NotEqual(t, newBody, photo.BlobHash)
+			}
+
+			router := srv.Router()
+			retry := fmt.Sprintf(`{"message_id":%d,"blob_hash":"%s"}`, messages[0], hash)
+			result := serveVisualOperationRequest(t, router, "/api/v1/multimodal/retry", retry)
+			assert.Equal(t, http.StatusBadGateway, result.Code, result.Body.String())
+			result = serveVisualOperationRequest(t, router, "/api/v1/multimodal/run", "")
+			require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+			assert.Equal(t, 3, documentRequests)
+			result = serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":true}`)
+			require.Equal(t, http.StatusOK, result.Code, result.Body.String())
+			require.NoError(t, sched.TriggerJob("multimodal-attachments"))
+			assert.Equal(t, 5, documentRequests)
+			response, err = search.Search(ctx, visual.SearchQuery{Text: "beach at sunset", Limit: 5})
+			require.NoError(t, err)
+			assert.Len(t, response.Results, 5)
 			needsScan, err = start().Reconciler.NeedsFullReconcile(ctx)
 			require.NoError(t, err)
 			assert.False(t, needsScan)

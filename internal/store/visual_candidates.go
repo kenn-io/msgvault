@@ -16,6 +16,7 @@ const VisualOriginalMediaInputKey = "original"
 // message-based so duplicate attachment occurrences for one owner can never
 // be split across pages.
 type VisualCandidateFilter struct {
+	StandaloneOnly bool
 	AfterMessageID int64
 	LimitMessages  int
 	MessageIDs     []int64
@@ -120,7 +121,7 @@ func (s *Store) ListVisualCandidates(
 			page.Counts.UnknownRoleOccurrences++
 			continue
 		}
-		if !EligibleVisualRole(candidate.Role, candidate.RoleSource) {
+		if !EligibleVisualRole(candidate.Role, candidate.RoleSource) || (filter.StandaloneOnly && candidate.Role == AttachmentRoleInline) {
 			page.Counts.IneligibleOccurrences++
 			continue
 		}

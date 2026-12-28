@@ -19,9 +19,9 @@ type visualFeatures struct {
 	Reconciler *visual.Reconciler
 	Worker     *visual.Worker
 	Generation store.VisualGeneration
-	// PolicyFingerprint is the docbank Voyage policy identity of the manifest
-	// in force; consent is recorded against and verified with it.
-	PolicyFingerprint string
+	// The provider fingerprint alone covers standalone attachments.
+	ProviderFingerprint string
+	PolicyFingerprint   string
 	// ScopeCheck re-resolves the configured account scope against the live
 	// archive before any provider-capable pass. SQLite can reuse a deleted
 	// account's numeric ID, so cached source IDs must never outlive the
