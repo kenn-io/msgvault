@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
@@ -882,7 +883,7 @@ func (s *Store) recordPersonMergePostRowsTx(
 			selectColumns = "id, survivor_person_id, state, reviewed_at"
 		}
 		currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
-			`SELECT `+selectColumns+` FROM `+personmerge.QuoteIdentifier(entry.table)+` WHERE `+where,
+			`SELECT `+selectColumns+` FROM `+dbschema.QuoteIdentifier(entry.table)+` WHERE `+where,
 			args, absorbedID)
 		if err != nil {
 			return err
@@ -1547,7 +1548,7 @@ func (s *Store) rebasePriorPersonMergeReferenceBaselinesTx(
 			return err
 		}
 		current, err := personmerge.CaptureQuery(ctx, tx, spec,
-			`SELECT * FROM `+personmerge.QuoteIdentifier(row.table)+` WHERE `+where, args, absorbedID)
+			`SELECT * FROM `+dbschema.QuoteIdentifier(row.table)+` WHERE `+where, args, absorbedID)
 		if err != nil {
 			return err
 		}

@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/store/subsetcopy"
 	"go.kenn.io/msgvault/internal/vcard"
@@ -1408,23 +1409,9 @@ func reservePersonMergePacketIDs(ctx context.Context, tx *sql.Tx) error {
 	}
 	sort.Strings(tables)
 	for _, table := range tables {
-		if err := advanceSubsetSQLiteSequence(ctx, tx, table, ceilings[table]); err != nil {
+		if err := dbschema.AdvanceSQLiteSequence(ctx, tx, table, ceilings[table]); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func advanceSubsetSQLiteSequence(ctx context.Context, tx *sql.Tx, table string, ceiling int64) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE sqlite_sequence SET seq = CASE
-		WHEN seq < ? THEN ? ELSE seq END WHERE name = ?`, ceiling, ceiling, table); err != nil {
-		return fmt.Errorf("advance subset %s sequence: %w", table, err)
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO sqlite_sequence (name, seq)
-		SELECT ?, ? WHERE NOT EXISTS (
-			SELECT 1 FROM sqlite_sequence WHERE name = ?
-		)`, table, ceiling, table); err != nil {
-		return fmt.Errorf("initialize subset %s sequence: %w", table, err)
 	}
 	return nil
 }
@@ -2236,7 +2223,7 @@ func copyByName(ctx context.Context, tx *sql.Tx, table, where string, args ...an
 			"source and destination share no %s columns", table)
 	}
 	list := strings.Join(cols, ", ")
-	// #nosec G701 -- table/where are internal SQL templates; commonColumns uses quoteIdentifier to escape schema columns; values remain bound in args.
+	// #nosec G701 -- table/where are internal SQL templates; commonColumns uses dbschema.QuoteIdentifier to escape schema columns; values remain bound in args.
 	res, err := tx.ExecContext(ctx, fmt.Sprintf(`
 		INSERT INTO %s (%s) SELECT %s FROM src.%s
 		WHERE %s`, table, list, list, table, where), args...)
@@ -2331,7 +2318,7 @@ func copyByNameWithCommunicationServiceMap(
 			"source and destination share no %s columns", table)
 	}
 	selectExpressions := make([]string, len(cols))
-	serviceColumn := quoteIdentifier("service_id")
+	serviceColumn := dbschema.QuoteIdentifier("service_id")
 	hasServiceColumn := false
 	for index, column := range cols {
 		selectExpressions[index] = "source_row." + column
@@ -2383,7 +2370,7 @@ func sourceColumnExpression(ctx context.Context, tx *sql.Tx, table, column, alia
 }
 
 func sourceColumnExists(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
-	columns, err := schemaColumns(ctx, tx, "src", table)
+	columns, err := dbschema.SQLiteColumns(ctx, tx, "src", table)
 	if err != nil {
 		return false, err
 	}
@@ -2403,14 +2390,14 @@ func sourceColumnExists(ctx context.Context, tx *sql.Tx, table, column string) (
 // emitted for both sides of the copy.
 //
 // A returned name is interpolated into the copy's SQL, so it goes through
-// quoteIdentifier — which quotes it and doubles any quote inside it. Names
+// dbschema.QuoteIdentifier — which quotes it and doubles any quote inside it. Names
 // outside the intersection are not interpolated and so are not rendered.
 func commonColumns(ctx context.Context, tx *sql.Tx, table string) ([]string, error) {
-	dst, err := schemaColumns(ctx, tx, "main", table)
+	dst, err := dbschema.SQLiteColumns(ctx, tx, "main", table)
 	if err != nil {
 		return nil, err
 	}
-	src, err := schemaColumns(ctx, tx, "src", table)
+	src, err := dbschema.SQLiteColumns(ctx, tx, "src", table)
 	if err != nil {
 		return nil, err
 	}
@@ -2423,7 +2410,7 @@ func commonColumns(ctx context.Context, tx *sql.Tx, table string) ([]string, err
 		if _, ok := inSrc[foldIdentifier(name)]; !ok {
 			continue
 		}
-		common = append(common, quoteIdentifier(name))
+		common = append(common, dbschema.QuoteIdentifier(name))
 	}
 	return common, nil
 }
@@ -2449,30 +2436,6 @@ func foldIdentifier(name string) string {
 		}
 	}
 	return string(folded)
-}
-
-// schemaColumns lists a table's column names in declaration order.
-func schemaColumns(ctx context.Context, tx *sql.Tx, schema, table string) ([]string, error) {
-	rows, err := tx.QueryContext(
-		ctx,
-		`SELECT name FROM pragma_table_info(?, ?) ORDER BY cid`, table, schema)
-	if err != nil {
-		return nil, fmt.Errorf("list %s.%s columns: %w", schema, table, err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, fmt.Errorf("scan %s.%s column: %w", schema, table, err)
-		}
-		names = append(names, name)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate %s.%s columns: %w", schema, table, err)
-	}
-	return names, nil
 }
 
 // updateConversationCounts updates the denormalized counts on
