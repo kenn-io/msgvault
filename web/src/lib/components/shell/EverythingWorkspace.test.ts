@@ -1677,7 +1677,7 @@ describe('EverythingWorkspace', () => {
 
     expect(await screen.findByText('5 items')).toBeTruthy();
     expect(grid.getAttribute('aria-rowcount')).toBe('6');
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all loaded items' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all selectable items' }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Select all 3 matching' }));
     expect(await screen.findByText('All 3 selected')).toBeTruthy();
   });

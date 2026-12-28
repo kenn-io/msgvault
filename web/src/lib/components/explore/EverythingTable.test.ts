@@ -267,7 +267,7 @@ describe('EverythingTable', () => {
 
     expect(screen.getAllByRole('columnheader').map((header) => header.textContent?.trim()))
       .toEqual(['', 'Subject / title', 'Size']);
-    expect(screen.getByRole('checkbox', { name: 'Select all loaded items' })).toBeDefined();
+    expect(screen.getByRole('checkbox', { name: 'Select all selectable items' })).toBeDefined();
   });
 
   it('keeps keyboard focus on the grid while j/k move a stable keyed cursor', async () => {
@@ -777,7 +777,7 @@ describe('EverythingTable', () => {
     const fresh = { not_in_cache: true };
     render(EverythingTable, { rows: [row(1, fresh), row(2), row(3, fresh), row(4), row(5)], selection });
     const grid = screen.getByRole('grid', { name: 'Messages results' });
-    const header = () => screen.getByRole<HTMLInputElement>('checkbox', { name: /all loaded items$/ });
+    const header = () => screen.getByRole<HTMLInputElement>('checkbox', { name: /all selectable items$/ });
     const blocked = screen.getAllByRole<HTMLInputElement>('checkbox', { name: /^Not in the cache yet/ });
     expect(blocked.map((box) => box.disabled)).toEqual([true, true]);
     grid.focus();

@@ -519,7 +519,7 @@
           <SelectionCheckbox
             checked={allLoadedSelected}
             mixed={!allLoadedSelected && someLoadedSelected}
-            label={allLoadedSelected ? 'Unselect all loaded items' : 'Select all loaded items'}
+            label={allLoadedSelected ? 'Unselect all selectable items' : 'Select all selectable items'}
             inGrid
             onToggle={toggleLoadedSelection}
           />
