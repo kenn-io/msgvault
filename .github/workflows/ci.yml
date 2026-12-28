@@ -1066,11 +1066,14 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # The Windows test job owns and saves this group; lint only reads it.
+      # Lint has its own group, because its results are not in the test job's.
+      # Without them, every run lints all packages again.
       - name: Restore Go caches
         uses: $/.github/actions/go-cache-restore
         with:
-          group: windows
+          group: windows-lint
+          trim: "true"
+          extra-path: ${{ env.GOLANGCI_LINT_CACHE }}
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.74.1
 
@@ -1100,6 +1103,9 @@ jobs:
         # -v logs peak memory and lint time, which shows how close a normal
         # run comes to the runner's 16 GB.
         run: '& "$env:RUNNER_TEMP/custom-gcl.exe" run -v ./...'
+
+      - name: Save Go caches
+        uses: $/.github/actions/go-cache-save
 
   test-windows-slow-packages:
     needs: [changes, affected]
