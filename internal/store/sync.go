@@ -1222,7 +1222,7 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		// Hide settled synthetic markers and PST "#saving" entries, not genuine
 		// failures, even if repaired. A saved SyncTech message with a file left
 		// out isn't a failure either; Sources lists it as unresolved.
-		query += ` AND COALESCE(error_kind, '') <> '` + SynctechAttachmentsTooLarge + `' AND NOT (
+		query += ` AND COALESCE(error_kind, '') NOT IN ('` + SynctechAttachmentsTooLarge + `', '` + SynctechAttachmentsDamaged + `') AND NOT (
 			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
 			  AND COALESCE(error_message, '') = ?
 			  OR source_message_id LIKE '%#saving')

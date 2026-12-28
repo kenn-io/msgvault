@@ -137,7 +137,9 @@ type MMSPart struct {
 	Charset     sql.NullString
 	Text        sql.NullString
 	Data        []byte
-	RawAttrs    map[string]string
+	// Damaged reports data that is not valid base64. RawAttrs still has it.
+	Damaged  bool `json:",omitzero"`
+	RawAttrs map[string]string
 }
 
 type MMSAddress struct {
