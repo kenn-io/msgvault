@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
@@ -256,7 +257,7 @@ func TestPersonBriefHTTPStripsControlCharactersFromBriefProse(t *testing.T) {
 	requirements.Contains(seed.rendered, "\x1b", "the fixture stores the raw escape")
 	f.seedBrief(t, seed)
 
-	response := doRequest(t, f.server.Router(), http.MethodGet,
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, ""), nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	body := response.Body.String()
@@ -291,7 +292,7 @@ func TestPersonBriefHTTPReturnsCurrentVersionWithSentencesAndEvidence(t *testing
 	seed.dropped = 2
 	f.seedBrief(t, seed)
 
-	response := doRequest(t, f.server.Router(), http.MethodGet,
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, ""), nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	assertions.Equal("no-store", response.Header().Get("Cache-Control"))
@@ -362,7 +363,7 @@ func TestPersonBriefHTTPOmitsSentenceOrdinalsWhenTheCitationOrderCannotBeRebuilt
 	output.Uncertainties[0].EvidenceIDs = []string{"evidence-2"}
 	f.seedBrief(t, personBriefAPISeedFor(t, output, personBriefAPINow, []int64{f.evidence[0].ID}))
 
-	response := doRequest(t, f.server.Router(), http.MethodGet,
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, ""), nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 
@@ -390,7 +391,7 @@ func TestPersonBriefHTTPWithoutLastInteraction(t *testing.T) {
 				seed.rendered = "Unrelated text. " + seed.rendered
 			}
 			f.seedBrief(t, seed)
-			response := doRequest(t, f.server.Router(), http.MethodGet,
+			response := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 				personBriefPath(f.personID, ""), nil, nil)
 			requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 			var brief PersonBrief
@@ -416,12 +417,12 @@ func TestPersonBriefHTTPReportsMissingCurrentVersion(t *testing.T) {
 	assertions := assert.New(t)
 	f := newPersonBriefAPIFixture(t)
 
-	response := doRequest(t, f.server.Router(), http.MethodGet,
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, ""), nil, nil)
 	assertions.Equal(http.StatusNotFound, response.Code)
 	assertions.Contains(response.Body.String(), "person_brief_not_found")
 
-	invalid := doRequest(t, f.server.Router(), http.MethodGet,
+	invalid := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		"/api/v1/people/0/brief", nil, nil)
 	assertions.Equal(http.StatusBadRequest, invalid.Code)
 	assertions.Contains(invalid.Body.String(), "invalid_person_id")
@@ -439,7 +440,7 @@ func TestPersonBriefHTTPListsVersionsNewestFirst(t *testing.T) {
 		personBriefAPINow, []int64{f.evidence[0].ID})
 	f.seedBrief(t, second)
 
-	response := doRequest(t, f.server.Router(), http.MethodGet,
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, "/versions"), nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	var versions PersonBriefVersionsResponse
@@ -453,7 +454,7 @@ func TestPersonBriefHTTPListsVersionsNewestFirst(t *testing.T) {
 	assertions.NotEmpty(versions.Versions[1].Sentences)
 	assertions.NotContains(response.Body.String(), personBriefAPIExcerpt)
 
-	bounded := doRequest(t, f.server.Router(), http.MethodGet,
+	bounded := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, "/versions?limit=1"), nil, nil)
 	requirements.Equal(http.StatusOK, bounded.Code, bounded.Body.String())
 	requirements.NoError(json.Unmarshal(bounded.Body.Bytes(), &versions))
@@ -461,22 +462,22 @@ func TestPersonBriefHTTPListsVersionsNewestFirst(t *testing.T) {
 	assertions.Equal(2, versions.Versions[0].Version)
 	assertions.True(versions.HasMore)
 
-	older := doRequest(t, f.server.Router(), http.MethodGet,
+	older := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, "/versions?limit=1&before_version=2"), nil, nil)
 	requirements.Equal(http.StatusOK, older.Code, older.Body.String())
 	requirements.NoError(json.Unmarshal(older.Body.Bytes(), &versions))
 	requirements.Len(versions.Versions, 1)
 	assertions.Equal(1, versions.Versions[0].Version)
 	assertions.False(versions.HasMore)
-	invalidCursor := doRequest(t, f.server.Router(), http.MethodGet,
+	invalidCursor := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, "/versions?before_version=0"), nil, nil)
 	assertions.Equal(http.StatusBadRequest, invalidCursor.Code)
-	emptyCursor := doRequest(t, f.server.Router(), http.MethodGet,
+	emptyCursor := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, "/versions?before_version="), nil, nil)
 	assertions.Equal(http.StatusBadRequest, emptyCursor.Code)
 	assertions.Contains(emptyCursor.Body.String(), "invalid_before_version")
 
-	rejected := doRequest(t, f.server.Router(), http.MethodGet,
+	rejected := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, "/versions?limit=0"), nil, nil)
 	assertions.Equal(http.StatusBadRequest, rejected.Code)
 }
@@ -491,7 +492,7 @@ func TestPersonBriefHTTPRejectsTheCurrentVersionOnce(t *testing.T) {
 			[]int64{f.evidence[0].ID}))
 	}
 	reject := func(body string) *httptest.ResponseRecorder {
-		return doRequest(t, f.server.Router(), http.MethodPost,
+		return apitest.DoRequest(t, f.server.Router(), http.MethodPost,
 			personBriefPath(f.personID, "/reject"), []byte(body), nil)
 	}
 
@@ -513,16 +514,16 @@ func TestPersonBriefHTTPRejectsTheCurrentVersionOnce(t *testing.T) {
 	assertions.NotEmpty(brief.RenderedText, "a rejected version stays readable")
 
 	// The rejected version leaves no current version behind.
-	missing := doRequest(t, f.server.Router(), http.MethodGet,
+	missing := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, ""), nil, nil)
 	assertions.Equal(http.StatusNotFound, missing.Code)
 
-	repeat := doRequest(t, f.server.Router(), http.MethodPost,
+	repeat := apitest.DoRequest(t, f.server.Router(), http.MethodPost,
 		personBriefPath(f.personID, "/reject"), []byte(`{"reason":"again"}`), nil)
 	assertions.Equal(http.StatusNotFound, repeat.Code)
 	assertions.Contains(repeat.Body.String(), "person_brief_not_found")
 
-	malformed := doRequest(t, f.server.Router(), http.MethodPost,
+	malformed := apitest.DoRequest(t, f.server.Router(), http.MethodPost,
 		personBriefPath(f.personID, "/reject"), []byte(`{"unknown":"field"}`), nil)
 	assertions.Equal(http.StatusBadRequest, malformed.Code)
 }
@@ -551,7 +552,7 @@ func TestPersonBriefEvidenceReportsUnsupportedAfterAStatusEvent(t *testing.T) {
 	}, nil)
 	requirements.NoError(err)
 
-	response := doRequest(t, f.server.Router(), http.MethodGet,
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet,
 		personBriefPath(f.personID, ""), nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	var brief PersonBrief
@@ -571,7 +572,7 @@ func TestPersonBriefEnrollmentHTTPGetsAndReplacesState(t *testing.T) {
 	requirements.NoError(err)
 	path := fmt.Sprintf("/api/v1/people/%d/brief-enrollment", person.ID)
 
-	response := doRequest(t, srv.Router(), http.MethodGet, path, nil, nil)
+	response := apitest.DoRequest(t, srv.Router(), http.MethodGet, path, nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	var state store.PersonBriefEnrollment
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &state))
@@ -579,13 +580,13 @@ func TestPersonBriefEnrollmentHTTPGetsAndReplacesState(t *testing.T) {
 	assertions.False(state.Enrolled)
 	assertions.Nil(state.EnabledAt)
 
-	untracked := doRequest(t, srv.Router(), http.MethodPut, path,
+	untracked := apitest.DoRequest(t, srv.Router(), http.MethodPut, path,
 		[]byte(`{"enrolled":true}`), nil)
 	assertions.Equal(http.StatusConflict, untracked.Code)
 	assertions.Contains(untracked.Body.String(), "person_brief_not_tracked")
 	assertions.Contains(untracked.Body.String(), "msgvault person track")
 
-	tracked := doRequest(t, srv.Router(), http.MethodPut, path,
+	tracked := apitest.DoRequest(t, srv.Router(), http.MethodPut, path,
 		[]byte(`{"enrolled":true,"track":true}`), nil)
 	requirements.Equal(http.StatusOK, tracked.Code, tracked.Body.String())
 	requirements.NoError(json.Unmarshal(tracked.Body.Bytes(), &state))
@@ -597,7 +598,7 @@ func TestPersonBriefEnrollmentHTTPGetsAndReplacesState(t *testing.T) {
 	requirements.NoError(err)
 	assertions.True(trackingState.Tracked, "--track enrolls and tracks in one step")
 
-	unenrolled := doRequest(t, srv.Router(), http.MethodPut, path,
+	unenrolled := apitest.DoRequest(t, srv.Router(), http.MethodPut, path,
 		[]byte(`{"enrolled":false}`), nil)
 	requirements.Equal(http.StatusOK, unenrolled.Code, unenrolled.Body.String())
 	requirements.NoError(json.Unmarshal(unenrolled.Body.Bytes(), &state))
@@ -615,15 +616,15 @@ func TestPersonBriefEnrollmentHTTPValidatesRequests(t *testing.T) {
 	requirements.NoError(err)
 	path := fmt.Sprintf("/api/v1/people/%d/brief-enrollment", person.ID)
 
-	missing := doRequest(t, srv.Router(), http.MethodPut, path, []byte(`{}`), nil)
+	missing := apitest.DoRequest(t, srv.Router(), http.MethodPut, path, []byte(`{}`), nil)
 	assertions.Equal(http.StatusBadRequest, missing.Code)
 	assertions.Contains(missing.Body.String(), "enrolled is required")
 
-	null := doRequest(t, srv.Router(), http.MethodPut, path,
+	null := apitest.DoRequest(t, srv.Router(), http.MethodPut, path,
 		[]byte(`{"enrolled":null}`), nil)
 	assertions.Equal(http.StatusBadRequest, null.Code)
 
-	absent := doRequest(t, srv.Router(), http.MethodGet,
+	absent := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		"/api/v1/people/999999/brief-enrollment", nil, nil)
 	assertions.Equal(http.StatusNotFound, absent.Code)
 	assertions.Contains(absent.Body.String(), "person_profile_not_found")
@@ -636,7 +637,7 @@ func TestPersonBriefGenerateHTTPRunsTheDaemonWorker(t *testing.T) {
 	f := newPersonBriefAPIFixture(t)
 	path := personBriefPath(f.personID, "/generate")
 
-	unavailable := doRequest(t, f.server.Router(), http.MethodPost, path, nil, nil)
+	unavailable := apitest.DoRequest(t, f.server.Router(), http.MethodPost, path, nil, nil)
 	assertions.Equal(http.StatusServiceUnavailable, unavailable.Code)
 	assertions.Contains(unavailable.Body.String(), "brief_generation_unavailable")
 
@@ -648,7 +649,7 @@ func TestPersonBriefGenerateHTTPRunsTheDaemonWorker(t *testing.T) {
 				RunID: "run-1", AttemptID: "attempt-1", BriefVersion: 3,
 			}, nil
 		})
-	response := doRequest(t, f.server.Router(), http.MethodPost, path, nil, nil)
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodPost, path, nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	assertions.Equal(f.personID, requested)
 	var run PersonBriefRun
@@ -663,7 +664,7 @@ func TestPersonBriefGenerateHTTPRunsTheDaemonWorker(t *testing.T) {
 			return PersonBriefRun{RunID: "run-2", AttemptID: "attempt-2",
 				BriefFailureClass: string(peoplesweep.FailureBudget)}, nil
 		})
-	deferred := doRequest(t, f.server.Router(), http.MethodPost, path, nil, nil)
+	deferred := apitest.DoRequest(t, f.server.Router(), http.MethodPost, path, nil, nil)
 	requirements.Equal(http.StatusOK, deferred.Code, deferred.Body.String())
 	requirements.NoError(json.Unmarshal(deferred.Body.Bytes(), &run))
 	assertions.Zero(run.BriefVersion)
@@ -680,7 +681,7 @@ func TestPersonBriefGenerateHTTPRefusesAnUnenrolledPerson(t *testing.T) {
 				peoplesweep.ErrPersonBriefNotEnrolled)
 		})
 
-	response := doRequest(t, f.server.Router(), http.MethodPost,
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodPost,
 		personBriefPath(f.personID, "/generate"), nil, nil)
 	assertions.Equal(http.StatusConflict, response.Code)
 	assertions.Contains(response.Body.String(), "person_brief_not_enrolled")
@@ -689,7 +690,7 @@ func TestPersonBriefGenerateHTTPRefusesAnUnenrolledPerson(t *testing.T) {
 		func(context.Context, int64) (PersonBriefRun, error) {
 			return PersonBriefRun{}, errors.New("provider exploded")
 		})
-	failed := doRequest(t, f.server.Router(), http.MethodPost,
+	failed := apitest.DoRequest(t, f.server.Router(), http.MethodPost,
 		personBriefPath(f.personID, "/generate"), nil, nil)
 	assertions.Equal(http.StatusInternalServerError, failed.Code)
 	assertions.NotContains(failed.Body.String(), "provider exploded",
@@ -724,7 +725,7 @@ func TestPersonBriefGenerateHTTPRefusesADisabledLaneAndARefusingProfile(t *testi
 					return PersonBriefRun{}, fmt.Errorf("person %d: %w", f.personID, test.err)
 				})
 
-			response := doRequest(t, f.server.Router(), http.MethodPost,
+			response := apitest.DoRequest(t, f.server.Router(), http.MethodPost,
 				personBriefPath(f.personID, "/generate"), nil, nil)
 			assertions.Equal(http.StatusConflict, response.Code, response.Body.String())
 			assertions.Contains(response.Body.String(), test.code)

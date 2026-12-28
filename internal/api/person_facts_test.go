@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personfacts"
@@ -31,7 +32,7 @@ func TestPersonFactCatalogHTTPDefaultsSensitiveAndSupportsExplicitInclude(t *tes
 		store.AttributeSlugAskMeAbout)
 	requirements.NoError(err)
 
-	response := doRequest(t, srv.Router(), http.MethodGet,
+	response := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		"/api/v1/person-fact-targets", nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	assertions.Equal("no-store", response.Header().Get("Cache-Control"))
@@ -41,7 +42,7 @@ func TestPersonFactCatalogHTTPDefaultsSensitiveAndSupportsExplicitInclude(t *tes
 		assertions.False(target.Sensitive, "sensitive targets are opt-in")
 	}
 
-	response = doRequest(t, srv.Router(), http.MethodGet,
+	response = apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		"/api/v1/person-fact-targets?include_sensitive=true", nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &catalog))
@@ -79,7 +80,7 @@ func TestPersonFactHistoryHTTPPaginationNoStoreAndClaimMetadata(t *testing.T) {
 			requirements := require.New(t)
 			path := fmt.Sprintf("/api/v1/people/%d/%s?target=%s&limit=1&offset=0",
 				personID, test.path, targetQuery)
-			response := doRequest(t, srv.Router(), http.MethodGet, path, nil, nil)
+			response := apitest.DoRequest(t, srv.Router(), http.MethodGet, path, nil, nil)
 			requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 			assertions.Equal("no-store", response.Header().Get("Cache-Control"))
 			var body map[string][]map[string]any
@@ -91,7 +92,7 @@ func TestPersonFactHistoryHTTPPaginationNoStoreAndClaimMetadata(t *testing.T) {
 
 			olderPath := fmt.Sprintf("/api/v1/people/%d/%s?target=%s&limit=1&offset=1",
 				personID, test.path, targetQuery)
-			older := doRequest(t, srv.Router(), http.MethodGet, olderPath, nil, nil)
+			older := apitest.DoRequest(t, srv.Router(), http.MethodGet, olderPath, nil, nil)
 			requirements.Equal(http.StatusOK, older.Code, older.Body.String())
 			requirements.NoError(json.Unmarshal(older.Body.Bytes(), &body))
 			requirements.Len(body[test.field], 1)
@@ -102,13 +103,13 @@ func TestPersonFactHistoryHTTPPaginationNoStoreAndClaimMetadata(t *testing.T) {
 
 			emptyPath := fmt.Sprintf("/api/v1/people/%d/%s?limit=1&offset=999",
 				personID, test.path)
-			empty := doRequest(t, srv.Router(), http.MethodGet, emptyPath, nil, nil)
+			empty := apitest.DoRequest(t, srv.Router(), http.MethodGet, emptyPath, nil, nil)
 			requirements.Equal(http.StatusOK, empty.Code, empty.Body.String())
 			assertions.JSONEq(fmt.Sprintf(`{"%s":[]}`, test.field), empty.Body.String())
 		})
 	}
 
-	claims := doRequest(t, srv.Router(), http.MethodGet,
+	claims := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		fmt.Sprintf("/api/v1/people/%d/fact-claims?limit=1", personID), nil, nil)
 	requirements.Equal(http.StatusOK, claims.Code, claims.Body.String())
 	var claimBody struct {
@@ -137,14 +138,14 @@ func TestPersonFactEvidenceHTTPFiltersByID(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	base := fmt.Sprintf("/api/v1/people/%d/fact-evidence?evidence_id=%d", personID, rows[1].ID)
-	response := doRequest(t, srv.Router(), http.MethodGet, base, nil, nil)
+	response := apitest.DoRequest(t, srv.Router(), http.MethodGet, base, nil, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var body directory.PersonFactEvidenceResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	require.Len(t, body.Evidence, 1)
 	assert.Equal(t, rows[1].ID, body.Evidence[0].ID)
 	for _, value := range []string{"abc", "0", "-1"} {
-		response := doRequest(t, srv.Router(), http.MethodGet, fmt.Sprintf("/api/v1/people/%d/fact-evidence?evidence_id=%s", personID, value), nil, nil)
+		response := apitest.DoRequest(t, srv.Router(), http.MethodGet, fmt.Sprintf("/api/v1/people/%d/fact-evidence?evidence_id=%s", personID, value), nil, nil)
 		assert.Equal(t, http.StatusBadRequest, response.Code)
 	}
 }
@@ -162,7 +163,7 @@ func TestPersonFactHistoryHTTPFiltersRealEmploymentTargetWithColonKey(t *testing
 		`{"organization":{"name":"Codec Company"},"title":"Engineer"}`)
 
 	encoded := "employment:system:employment:" + target.Revision
-	response := doRequest(t, srv.Router(), http.MethodGet,
+	response := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		fmt.Sprintf("/api/v1/people/%d/fact-evidence?target=%s", personID, url.QueryEscape(encoded)),
 		nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
@@ -188,7 +189,7 @@ func TestPersonFactEvidenceStatusHTTPFiltersPaginatesAndExposesSafeReactivationH
 
 	path := fmt.Sprintf("/api/v1/people/%d/fact-evidence-status-events?evidence_key=%s&limit=1&offset=0",
 		personID, key)
-	response := doRequest(t, srv.Router(), http.MethodGet, path, nil, nil)
+	response := apitest.DoRequest(t, srv.Router(), http.MethodGet, path, nil, nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	assertions.Equal("no-store", response.Header().Get("Cache-Control"))
 	var body struct {
@@ -207,14 +208,14 @@ func TestPersonFactEvidenceStatusHTTPFiltersPaginatesAndExposesSafeReactivationH
 		filteredPath := fmt.Sprintf(
 			"/api/v1/people/%d/fact-evidence-status-events?evidence_key=%s&supported=%t&limit=10&offset=0",
 			personID, key, supported)
-		filtered := doRequest(t, srv.Router(), http.MethodGet, filteredPath, nil, nil)
+		filtered := apitest.DoRequest(t, srv.Router(), http.MethodGet, filteredPath, nil, nil)
 		requirements.Equal(http.StatusOK, filtered.Code, filtered.Body.String())
 		requirements.NoError(json.Unmarshal(filtered.Body.Bytes(), &body))
 		requirements.Len(body.Events, 1)
 		assertions.JSONEq(strconv.FormatBool(supported), string(body.Events[0]["supported"]))
 	}
 
-	empty := doRequest(t, srv.Router(), http.MethodGet,
+	empty := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		fmt.Sprintf("/api/v1/people/%d/fact-evidence-status-events?evidence_key=missing", personID),
 		nil, nil)
 	requirements.Equal(http.StatusOK, empty.Code, empty.Body.String())
@@ -237,7 +238,7 @@ func TestPersonFactPinHTTPUsesAPIActorAndReturnsOnlyFinalProjectionReferences(t 
 
 	path := fmt.Sprintf("/api/v1/people/%d/fact-pins/%s/%s",
 		personID, target.Kind, target.Key)
-	response := doRequest(t, srv.Router(), http.MethodPut, path,
+	response := apitest.DoRequest(t, srv.Router(), http.MethodPut, path,
 		[]byte(`{"pinned":false}`), nil)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	assertions.Equal("no-store", response.Header().Get("Cache-Control"))
@@ -257,12 +258,12 @@ func TestPersonFactPinHTTPUsesAPIActorAndReturnsOnlyFinalProjectionReferences(t 
 		assertions.NotContains(response.Body.String(), forbidden)
 	}
 
-	listed := doRequest(t, srv.Router(), http.MethodGet,
+	listed := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		fmt.Sprintf("/api/v1/people/%d/fact-pins", personID), nil, nil)
 	requirements.Equal(http.StatusOK, listed.Code, listed.Body.String())
 	assertions.Contains(listed.Body.String(), `"pinned":false`)
 
-	unknownField := doRequest(t, srv.Router(), http.MethodPut, path,
+	unknownField := apitest.DoRequest(t, srv.Router(), http.MethodPut, path,
 		[]byte(`{"pinned":true,"actor":"client"}`), nil)
 	assertions.Equal(http.StatusBadRequest, unknownField.Code, unknownField.Body.String())
 }
@@ -287,7 +288,7 @@ func TestPersonFactPinHTTPVisibleOnlyRejectsSensitiveTargets(t *testing.T) {
 			if tc.visibleOnly {
 				path += "?visible_only=true"
 			}
-			response := doRequest(t, srv.Router(), http.MethodPut, path, []byte(`{"pinned":true}`), nil)
+			response := apitest.DoRequest(t, srv.Router(), http.MethodPut, path, []byte(`{"pinned":true}`), nil)
 			assertions.Equal(tc.status, response.Code, response.Body.String())
 			pins, err := st.ListPersonFactPinsContext(t.Context(), personID)
 			requirements.NoError(err)
@@ -321,7 +322,7 @@ func TestPersonFactEvidenceHTTPVisibleOnlyFollowsCurrentSensitivity(t *testing.T
 	applyPersonFactAPIGeneration(t, st, personID, target, "visibility", `"chat"`)
 	evidenceCount := func(query string) int {
 		t.Helper()
-		response := doRequest(t, srv.Router(), http.MethodGet,
+		response := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 			fmt.Sprintf("/api/v1/people/%d/fact-evidence%s", personID, query), nil, nil)
 		requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 		var body directory.PersonFactEvidenceResponse
@@ -339,25 +340,25 @@ func TestPersonFactHTTPMapsInvalidMissingConflictAndUnavailable(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	srv, _, personID, _ := newPersonFactAPIFixture(t)
-	invalid := doRequest(t, srv.Router(), http.MethodGet,
+	invalid := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		fmt.Sprintf("/api/v1/people/%d/fact-claims?limit=201", personID), nil, nil)
 	assertions.Equal(http.StatusBadRequest, invalid.Code, invalid.Body.String())
 	for _, target := range []string{
 		"candidate:system:employment:sha256:" + strings.Repeat("a", 64),
 		"employment:system:employment:revision-1",
 	} {
-		malformedTarget := doRequest(t, srv.Router(), http.MethodGet,
+		malformedTarget := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 			fmt.Sprintf("/api/v1/people/%d/fact-claims?target=%s", personID, url.QueryEscape(target)),
 			nil, nil)
 		assertions.Equal(http.StatusBadRequest, malformedTarget.Code,
 			malformedTarget.Body.String())
 	}
 
-	invalidPinsPerson := doRequest(t, srv.Router(), http.MethodGet,
+	invalidPinsPerson := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		"/api/v1/people/not-a-person/fact-pins", nil, nil)
 	assertions.Equal(http.StatusBadRequest, invalidPinsPerson.Code, invalidPinsPerson.Body.String())
 
-	missing := doRequest(t, srv.Router(), http.MethodGet,
+	missing := apitest.DoRequest(t, srv.Router(), http.MethodGet,
 		"/api/v1/people/999999/fact-evidence", nil, nil)
 	assertions.Equal(http.StatusNotFound, missing.Code, missing.Body.String())
 
@@ -373,13 +374,13 @@ func TestPersonFactHTTPMapsInvalidMissingConflictAndUnavailable(t *testing.T) {
 	person, _, err := conflicting.Store.CreatePersonFromParticipant(conflictPerson)
 	requirements.NoError(err)
 	target := catalog.Targets[0]
-	conflict := doRequest(t, conflictServer.Router(), http.MethodPut,
+	conflict := apitest.DoRequest(t, conflictServer.Router(), http.MethodPut,
 		fmt.Sprintf("/api/v1/people/%d/fact-pins/%s/%s", person.ID, target.Kind, target.Key),
 		[]byte(`{"pinned":true}`), nil)
 	assertions.Equal(http.StatusConflict, conflict.Code, conflict.Body.String())
 
 	unavailable, _ := newTestServerWithMockStore(t)
-	serviceUnavailable := doRequest(t, unavailable.Router(), http.MethodGet,
+	serviceUnavailable := apitest.DoRequest(t, unavailable.Router(), http.MethodGet,
 		"/api/v1/person-fact-targets", nil, nil)
 	assertions.Equal(http.StatusServiceUnavailable, serviceUnavailable.Code,
 		serviceUnavailable.Body.String())
@@ -401,7 +402,7 @@ func TestPersonFactPinHTTPDecodesTargetKeyExactlyOnce(t *testing.T) {
 		catalog: personfacts.Catalog{Version: "v1", Fingerprint: "fixture", Targets: []personfacts.TargetDescriptor{target}}}
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		capturing, nil, testLogger())
-	response := doRequest(t, srv.Router(), http.MethodPut,
+	response := apitest.DoRequest(t, srv.Router(), http.MethodPut,
 		fmt.Sprintf("/api/v1/people/%d/fact-pins/attribute/encoded%%252Fkey", person.ID),
 		[]byte(`{"pinned":true}`), nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -554,7 +555,7 @@ func TestPersonFactSummaryAndFilteredDecisionsHTTP(t *testing.T) {
 	require := require.New(t)
 	srv, st, personID, targets := newPersonFactAPIFixtureWithoutClaims(t)
 	path := fmt.Sprintf("/api/v1/people/%d", personID)
-	response := doRequest(t, srv.Router(), http.MethodGet, path+"/fact-summary", nil, nil)
+	response := apitest.DoRequest(t, srv.Router(), http.MethodGet, path+"/fact-summary", nil, nil)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	assert.JSONEq(`{"claimed_fields":0,"latest_claim_at":null,"has_values":false,"has_fact_history":false}`, response.Body.String())
 
@@ -566,7 +567,7 @@ func TestPersonFactSummaryAndFilteredDecisionsHTTP(t *testing.T) {
 	claimKey := claims[0].ClaimKey
 	applyPersonFactAPIGeneration(t, st, personID, targets[store.AttributeSlugAskMeAbout], "second-summary", `"books"`)
 
-	response = doRequest(t, srv.Router(), http.MethodGet, path+"/fact-decisions?limit=1&claim_key="+url.QueryEscape(claimKey), nil, nil)
+	response = apitest.DoRequest(t, srv.Router(), http.MethodGet, path+"/fact-decisions?limit=1&claim_key="+url.QueryEscape(claimKey), nil, nil)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	var decisions directory.PersonFactDecisionsResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &decisions))
@@ -586,7 +587,7 @@ func TestPersonFactSummaryAndFilteredDecisionsHTTP(t *testing.T) {
 
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_fact_decisions SET outcome = NULL WHERE id = ?`), decision.ID)
 	require.NoError(err)
-	response = doRequest(t, srv.Router(), http.MethodGet, path+"/fact-decisions?claim_key="+url.QueryEscape(claimKey), nil, nil)
+	response = apitest.DoRequest(t, srv.Router(), http.MethodGet, path+"/fact-decisions?claim_key="+url.QueryEscape(claimKey), nil, nil)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &decisions))
 	require.Len(decisions.Decisions, 1)

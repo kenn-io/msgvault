@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -376,7 +377,7 @@ func TestGetPersonCardPaginatesFactDecisionsAndReportsScanLimit(t *testing.T) {
 	// does NOT mark facts_truncated.
 	personCardFactDecisionPageSize = 2
 	personCardFactDecisionMaxPages = (len(allDecisions) + 1) / 2
-	rec := doRequest(t, srv.Router(), http.MethodGet, fmt.Sprintf("/api/v1/people/person:%d/card", personID), nil, nil)
+	rec := apitest.DoRequest(t, srv.Router(), http.MethodGet, fmt.Sprintf("/api/v1/people/person:%d/card", personID), nil, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var full personcard.PersonCardResult
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &full))
@@ -396,7 +397,7 @@ func TestGetPersonCardPaginatesFactDecisionsAndReportsScanLimit(t *testing.T) {
 	// reaches its page limit before seeing all decisions and records facts_truncated.
 	personCardFactDecisionPageSize = 2
 	personCardFactDecisionMaxPages = 1
-	rec = doRequest(t, srv.Router(), http.MethodGet, fmt.Sprintf("/api/v1/people/person:%d/card", personID), nil, nil)
+	rec = apitest.DoRequest(t, srv.Router(), http.MethodGet, fmt.Sprintf("/api/v1/people/person:%d/card", personID), nil, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var capped personcard.PersonCardResult
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &capped))
