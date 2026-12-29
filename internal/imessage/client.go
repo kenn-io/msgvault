@@ -1022,10 +1022,15 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 // archived message again, so the newest archived one shows which conversation
 // the chat had before. It can be newer than the messages this import reads.
 // Reactions and other events are not archived as messages, so it can also be
-// some rows back.
+// some rows back. A message in several chats is archived under the
+// highest-numbered one, as in fetchPage, and says nothing about the others.
 func (c *Client) keepRenamedChatExcluded(ctx context.Context, s *store.Store, sourceID, chatROWID, convID int64) error {
-	rows, err := c.db.QueryContext(ctx,
-		`SELECT message_id FROM chat_message_join WHERE chat_id = ? ORDER BY message_id DESC`, chatROWID)
+	rows, err := c.db.QueryContext(ctx, `
+		SELECT cmj.message_id FROM chat_message_join cmj
+		WHERE cmj.chat_id = ? AND NOT EXISTS (
+			SELECT 1 FROM chat_message_join higher
+			WHERE higher.message_id = cmj.message_id AND higher.chat_id > cmj.chat_id)
+		ORDER BY cmj.message_id DESC`, chatROWID)
 	if err != nil {
 		return fmt.Errorf("find messages of chat %d: %w", chatROWID, err)
 	}

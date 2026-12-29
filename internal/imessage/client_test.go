@@ -1915,3 +1915,59 @@ func TestImportOlderHistoryOfRenamedChatKeepsColdPolicy(t *testing.T) {
 		})
 	}
 }
+
+// A message in two chats is archived under the higher-numbered one. It must not
+// decide the policy of the other chat.
+func TestImportSharedMessageKeepsChatPoliciesApart(t *testing.T) {
+	for _, tc := range []struct {
+		name, coldGUID, wantOwn, wantShared string
+	}{
+		{"renamed chat is cold", "iMessage;+;chat-a", "cold", "full"},
+		{"other chat is cold", "iMessage;+;chat-b", "full", "cold"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			_, err := db.ExecContext(t.Context(), `
+				INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES
+					(1, 'iMessage;+;chat-a', 'chat-a', 'A'), (2, 'iMessage;+;chat-b', 'chat-b', 'B');
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service) VALUES
+					(1, 'msg-1', 'only in A', 725760000000000000, 0, 1, 'iMessage'),
+					(3, 'msg-3', 'in both', 725760060000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1), (1, 3), (2, 3);
+			`)
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "local")
+			require.NoError(t, err)
+			first, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			_, err = first.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			require.NoError(t, first.Close())
+			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, tc.coldGUID, conversationpolicy.Cold))
+
+			_, err = db.ExecContext(t.Context(), `
+				UPDATE chat SET guid = 'any;+;chat-a' WHERE ROWID = 1;
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (2, 'msg-2', 'late, only in A', 725760030000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 2);
+			`)
+			require.NoError(t, err)
+			client, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+			client.ResumeAfter(t.Context(), 1, "msg-1")
+			_, err = client.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+
+			for id, want := range map[string]string{"2": tc.wantOwn, "3": tc.wantShared} {
+				var tier string
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+					SELECT COALESCE(p.effective_tier, 'full') FROM messages m
+					LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id
+					WHERE m.source_id = ? AND m.source_message_id = ?`), src.ID, id).Scan(&tier))
+				assert.Equal(t, want, tier, "message %s", id)
+			}
+		})
+	}
+}
