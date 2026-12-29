@@ -19,13 +19,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
 func TestLoadThreadMessagesBeyondRateLimitBurst(t *testing.T) {
@@ -78,9 +78,7 @@ func TestShowThreadPaginationAndIdentity(t *testing.T) {
 	}
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("CLAUDECODE", "")
-	t.Setenv(posthog.PrefixedEnabledEnv("MSGVAULT"), "")
-	t.Setenv(posthog.GenericEnabledEnv, "1")
-	clearTelemetryVetoEnvironment(t)
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	terminal := cliActionTerminal
 	cliActionTerminal = func(uintptr) bool { return true }
 	t.Cleanup(func() { cliActionTerminal = terminal })

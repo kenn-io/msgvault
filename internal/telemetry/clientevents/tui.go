@@ -1,4 +1,5 @@
-package cmd
+// Package clientevents reports CLI and TUI usage to the selected daemon.
+package clientevents
 
 import (
 	"context"
@@ -21,11 +22,11 @@ import (
 // tuiTelemetryFailures is how many failures in a row stop a TUI process's reports.
 const tuiTelemetryFailures = 6
 
-// tuiTelemetryGate checks permission once per daemon per UTC day across TUI
+// TUIGate checks permission once per daemon per UTC day across TUI
 // restarts. TUIs running at the same time may each check and may overwrite each
 // other's receipts. Reports are sent one at a time; the daemon still owns the
 // counts.
-type tuiTelemetryGate struct {
+type TUIGate struct {
 	lock   chan struct{}
 	path   string
 	now    func() time.Time
@@ -47,16 +48,40 @@ type tuiTelemetryState struct {
 	Sent     map[string]bool `json:"sent,omitempty"`
 }
 
-func newTUITelemetryGate(dataDir, endpoint string) *tuiTelemetryGate {
-	gate := &tuiTelemetryGate{lock: make(chan struct{}, 1), now: time.Now, policy: backoff.NewExponentialBackOff()}
+// NewTUIGate scopes daily receipts to one daemon endpoint.
+func NewTUIGate(dataDir, endpoint string) *TUIGate {
+	gate := &TUIGate{lock: make(chan struct{}, 1), now: time.Now, policy: backoff.NewExponentialBackOff()}
 	if dataDir != "" {
 		gate.path = filepath.Join(dataDir, fmt.Sprintf("telemetry-tui-v1-%x.json", sha256.Sum256([]byte(endpoint))))
 	}
 	return gate
 }
 
+func (g *TUIGate) ScreenReporter(client *daemonclient.Client) func(context.Context, string) error {
+	return func(ctx context.Context, screen string) error {
+		if !telemetry.Enabled() {
+			return nil
+		}
+		return g.report(ctx, client, telemetry.EventScreenViewed, "screen", screen)
+	}
+}
+
+func (g *TUIGate) ActionReporter(client *daemonclient.Client) func(context.Context, string, string, string) error {
+	return func(ctx context.Context, event, property, value string) error {
+		if !telemetry.Enabled() {
+			return nil
+		}
+		return g.report(ctx, client, event, property, value)
+	}
+}
+
+// SessionEnded reports a completed session after the CLI has checked consent.
+func (g *TUIGate) SessionEnded(ctx context.Context, client *daemonclient.Client, duration time.Duration) error {
+	return g.report(ctx, client, telemetry.EventSessionEnded, "duration_bucket", telemetry.DurationBucket(duration))
+}
+
 // report sends one TUI event unless today's receipts or failures rule it out.
-func (g *tuiTelemetryGate) report(ctx context.Context, client *daemonclient.Client, event, property, value string) error {
+func (g *TUIGate) report(ctx context.Context, client *daemonclient.Client, event, property, value string) error {
 	select {
 	case g.lock <- struct{}{}:
 	case <-ctx.Done():
@@ -82,7 +107,7 @@ func (g *tuiTelemetryGate) report(ctx context.Context, client *daemonclient.Clie
 		return nil
 	}
 
-	receipt, err := sendActionTelemetry(ctx, client, "tui", event, property, value)
+	receipt, err := Send(ctx, client, "tui", event, property, value)
 	if err == nil {
 		switch receipt.Status {
 		case apiclient.TelemetryEventResponseStatusDisabled:
@@ -108,7 +133,7 @@ func (g *tuiTelemetryGate) report(ctx context.Context, client *daemonclient.Clie
 
 // fail counts one failure in a row. A client error other than a
 // timeout or rate limit stops the process at once.
-func (g *tuiTelemetryGate) fail(err error) error {
+func (g *TUIGate) fail(err error) error {
 	var status interface{ StatusCode() int }
 	code := 0
 	if errors.As(err, &status) {
@@ -125,7 +150,7 @@ func (g *tuiTelemetryGate) fail(err error) error {
 
 // read returns today's saved receipts. A missing, malformed, or older file is
 // treated as fresh; the daemon still answers for the day.
-func (g *tuiTelemetryGate) read(day string) tuiTelemetryState {
+func (g *TUIGate) read(day string) tuiTelemetryState {
 	var state tuiTelemetryState
 	if g.path == "" {
 		return state
@@ -139,7 +164,7 @@ func (g *tuiTelemetryGate) read(day string) tuiTelemetryState {
 
 // write saves the in-memory receipts while lock is held, keeping writes in order.
 // A completion from a previous UTC day leaves the current day's file alone.
-func (g *tuiTelemetryGate) write() error {
+func (g *TUIGate) write() error {
 	if g.path == "" || g.state.Day != g.now().UTC().Format(time.DateOnly) {
 		return nil
 	}
@@ -151,4 +176,19 @@ func (g *tuiTelemetryGate) write() error {
 		return err
 	}
 	return atomicfile.WriteFile(g.path, data, atomicfile.WithPerm(0o600))
+}
+
+// Send submits one event and returns the daemon receipt.
+func Send(ctx context.Context, client *daemonclient.Client, surface, event, property, value string) (*apiclient.CaptureTelemetryEventResponse, error) {
+	generated, err := client.GeneratedClient()
+	if err != nil {
+		return nil, err
+	}
+	properties := map[string]any{"surface": surface}
+	if property != "" {
+		properties[property] = value
+	}
+	return generated.CaptureTelemetryEvent(ctx, &apiclient.CaptureTelemetryEventRequestOptions{
+		Body: &apiclient.CaptureTelemetryEventBody{Event: event, Properties: properties},
+	})
 }

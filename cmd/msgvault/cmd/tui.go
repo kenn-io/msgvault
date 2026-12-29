@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/telemetry"
+	"go.kenn.io/msgvault/internal/telemetry/clientevents"
 	"go.kenn.io/msgvault/internal/tui"
 	"go.kenn.io/msgvault/internal/tui/daemonsettings"
 	tuisettings "go.kenn.io/msgvault/internal/tui/settings"
@@ -112,7 +113,7 @@ HTTP Mode:
 		// Create and run TUI
 		semanticSearch := tuiSemanticSearcher(cmd.Context(), backend.client, backend.engine)
 		collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
-		gate := newTUITelemetryGate(currentCfg.Data.DataDir, backend.client.BaseURL())
+		gate := clientevents.NewTUIGate(currentCfg.Data.DataDir, backend.client.BaseURL())
 		localTimezone, _ := resolveLocalTimezone()
 		model := tui.New(backend.engine, tui.Options{
 			DataDir:               currentCfg.Data.DataDir,
@@ -131,8 +132,8 @@ HTTP Mode:
 			AnalyticsNotice:       notice,
 			SettingsBackend:       backend.settings,
 			CollectionScopeLister: collectionScopes,
-			ReportScreen:          tuiScreenReporter(gate, backend.client),
-			ReportAction:          tuiActionReporter(gate, backend.client),
+			ReportScreen:          gate.ScreenReporter(backend.client),
+			ReportAction:          gate.ActionReporter(backend.client),
 		})
 		p := tea.NewProgram(model)
 		noticeCtx, stopNoticeRefresh := context.WithCancel(cmd.Context())
@@ -170,8 +171,8 @@ HTTP Mode:
 	},
 }
 
-func reportTUISession(ctx context.Context, cfg *config.Config, info HTTPStoreInfo, duration time.Duration, gate *tuiTelemetryGate) {
-	if !clientTelemetryEnabled() {
+func reportTUISession(ctx context.Context, cfg *config.Config, info HTTPStoreInfo, duration time.Duration, gate *clientevents.TUIGate) {
+	if !telemetry.Enabled() {
 		return
 	}
 	inv := invocationFromContext(ctx)
@@ -190,17 +191,8 @@ func reportTUISession(ctx context.Context, cfg *config.Config, info HTTPStoreInf
 			return
 		}
 		defer func() { _ = client.Close() }()
-		_ = gate.report(ctx, client, telemetry.EventSessionEnded, "duration_bucket", telemetry.DurationBucket(duration))
+		_ = gate.SessionEnded(ctx, client, duration)
 	})
-}
-
-func tuiScreenReporter(gate *tuiTelemetryGate, client *daemonclient.Client) func(context.Context, string) error {
-	return func(ctx context.Context, screen string) error {
-		if !clientTelemetryEnabled() {
-			return nil
-		}
-		return gate.report(ctx, client, telemetry.EventScreenViewed, "screen", screen)
-	}
 }
 
 func withTUIFileLogger(result *logging.Result, run func() error) error {
@@ -381,15 +373,6 @@ func init() {
 	_ = tuiCmd.Flags().MarkHidden("force-sql")
 	_ = tuiCmd.Flags().MarkHidden("no-cache-build")
 	_ = tuiCmd.Flags().MarkHidden("no-sqlite-scanner")
-}
-
-func tuiActionReporter(gate *tuiTelemetryGate, client *daemonclient.Client) func(context.Context, string, string, string) error {
-	return func(ctx context.Context, event, property, value string) error {
-		if !clientTelemetryEnabled() {
-			return nil
-		}
-		return gate.report(ctx, client, event, property, value)
-	}
 }
 
 const timelineMinAPISchemaVersion = "5.98.0"

@@ -21,25 +21,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
-
-func clearTelemetryVetoEnvironment(t *testing.T) {
-	t.Helper()
-	for _, name := range []string{"CI", "DO_NOT_TRACK"} {
-		t.Setenv(name, os.Getenv(name))
-		require.NoError(t, os.Unsetenv(name), "clear %s", name)
-	}
-}
 
 func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("CLAUDECODE", "")
-	t.Setenv(posthog.PrefixedEnabledEnv("MSGVAULT"), "")
-	t.Setenv(posthog.GenericEnabledEnv, "1")
-	clearTelemetryVetoEnvironment(t)
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	terminal := cliActionTerminal
 	cliActionTerminal = func(uintptr) bool { return true }
 	t.Cleanup(func() { cliActionTerminal = terminal })
@@ -233,9 +223,7 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 func TestCLIActionDeliveryDeadline(t *testing.T) {
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("CLAUDECODE", "")
-	t.Setenv(posthog.PrefixedEnabledEnv("MSGVAULT"), "")
-	t.Setenv(posthog.GenericEnabledEnv, "1")
-	clearTelemetryVetoEnvironment(t)
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	terminal := cliActionTerminal
 	cliActionTerminal = func(uintptr) bool { return true }
 	t.Cleanup(func() { cliActionTerminal = terminal })
@@ -348,11 +336,9 @@ func TestCLIActionSenderSuppressesNonInteractiveCalls(t *testing.T) {
 }
 
 func TestCLIActionLocallyDisabledSendsNothing(t *testing.T) {
-	clearTelemetryVetoEnvironment(t)
+	require.NoError(t, clitest.SetTelemetryEnv(t, ""))
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("CLAUDECODE", "")
-	t.Setenv(posthog.PrefixedEnabledEnv("MSGVAULT"), "")
-	t.Setenv(posthog.GenericEnabledEnv, "")
 	terminal := cliActionTerminal
 	cliActionTerminal = func(uintptr) bool { return true }
 	t.Cleanup(func() { cliActionTerminal = terminal })

@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,12 +15,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/telemetry/clientevents"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
 func TestTUISessionUsesSelectedDaemonAfterCancellation(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUISessionUsesSelectedDaemonAfterCancellation", "MSGVAULT_TUI_SESSION_REPORT_TEST") {
+	// Serving tests permanently disable telemetry in the CLI test process.
+	const subprocessEnv = "MSGVAULT_TUI_SESSION_REPORT_TEST"
+	if os.Getenv(subprocessEnv) != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTUISessionUsesSelectedDaemonAfterCancellation$", "-test.count=1") //nolint:gosec // The test binary and flags are fixed.
+		cmd.Env = append(os.Environ(), subprocessEnv+"=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
 		return
 	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	for _, tc := range []struct {
 		name            string
 		timeout, envOff bool
@@ -63,7 +74,7 @@ func TestTUISessionUsesSelectedDaemonAfterCancellation(t *testing.T) {
 					cfg.Remote.AllowInsecure = true
 					cancel()
 					require.ErrorIs(ctx.Err(), context.Canceled)
-					reportTUISession(ctx, cfg, HTTPStoreInfo{Kind: HTTPStoreConfiguredRemote, URL: server.URL}, 2*time.Minute, newTUITelemetryGate(cfg.Data.DataDir, server.URL))
+					reportTUISession(ctx, cfg, HTTPStoreInfo{Kind: HTTPStoreConfiguredRemote, URL: server.URL}, 2*time.Minute, clientevents.NewTUIGate(cfg.Data.DataDir, server.URL))
 					exitStart = time.Now()
 					return nil
 				}}

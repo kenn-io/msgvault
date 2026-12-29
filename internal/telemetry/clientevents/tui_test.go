@@ -1,4 +1,4 @@
-package cmd
+package clientevents
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -15,8 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
 // tuiTelemetryDaemon records TUI telemetry events and answers with the status
@@ -71,26 +70,8 @@ func (d *tuiTelemetryDaemon) client(t *testing.T) *daemonclient.Client {
 	return client
 }
 
-func prepareTUITelemetryTest(t *testing.T, testName, subprocessEnv string) bool {
-	t.Helper()
-	// Serving tests permanently disable telemetry; run reporting assertions in a fresh process.
-	if os.Getenv(subprocessEnv) != "1" {
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+testName+"$", "-test.count=1") //nolint:gosec // os.Args[0] is the test binary; args select a known test.
-		cmd.Env = append(os.Environ(), subprocessEnv+"=1")
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, string(out))
-		return false
-	}
-	clearTelemetryVetoEnvironment(t)
-	t.Setenv(posthog.PrefixedEnabledEnv("MSGVAULT"), "")
-	t.Setenv(posthog.GenericEnabledEnv, "1")
-	return true
-}
-
 func TestTUIScreenAndActionReportersUseSelectedDaemon(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUIScreenAndActionReportersUseSelectedDaemon", "MSGVAULT_TUI_SCREEN_REPORT_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	for _, tc := range []struct {
 		name   string
 		envOff bool
@@ -117,9 +98,9 @@ func TestTUIScreenAndActionReportersUseSelectedDaemon(t *testing.T) {
 			client, err := daemonclient.New(daemonclient.Config{URL: server.URL, APIKey: "selected-daemon-key", AllowInsecure: true})
 			require.NoError(err)
 			defer func() { require.NoError(client.Close()) }()
-			gate := newTUITelemetryGate(t.TempDir(), client.BaseURL())
-			require.NoError(tuiScreenReporter(gate, client)(t.Context(), "settings"))
-			require.NoError(tuiActionReporter(gate, client)(t.Context(), "search_run", "search_type", "hybrid"))
+			gate := NewTUIGate(t.TempDir(), client.BaseURL())
+			require.NoError(gate.ScreenReporter(client)(t.Context(), "settings"))
+			require.NoError(gate.ActionReporter(client)(t.Context(), "search_run", "search_type", "hybrid"))
 			if tc.envOff {
 				assert.Empty(requests)
 				return
@@ -133,17 +114,15 @@ func TestTUIScreenAndActionReportersUseSelectedDaemon(t *testing.T) {
 }
 
 // reportAll sends a screen, a message open, and a search as one TUI process.
-func reportAll(t *testing.T, gate *tuiTelemetryGate, client *daemonclient.Client) {
+func reportAll(t *testing.T, gate *TUIGate, client *daemonclient.Client) {
 	t.Helper()
-	_ = tuiScreenReporter(gate, client)(t.Context(), "settings")
-	_ = tuiActionReporter(gate, client)(t.Context(), "message_opened", "", "")
-	_ = tuiActionReporter(gate, client)(t.Context(), "search_run", "search_type", "text")
+	_ = gate.ScreenReporter(client)(t.Context(), "settings")
+	_ = gate.ActionReporter(client)(t.Context(), "message_opened", "", "")
+	_ = gate.ActionReporter(client)(t.Context(), "search_run", "search_type", "text")
 }
 
 func TestTUITelemetryGateKeepsReceiptsAcrossRestarts(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateKeepsReceiptsAcrossRestarts", "MSGVAULT_TUI_GATE_RESTART_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	for _, tc := range []struct {
 		receipt string
 		want    []string
@@ -155,31 +134,29 @@ func TestTUITelemetryGateKeepsReceiptsAcrossRestarts(t *testing.T) {
 			dataDir := t.TempDir()
 			daemon := newTUITelemetryDaemon(t, tc.receipt)
 			client := daemon.client(t)
-			gate := newTUITelemetryGate(dataDir, client.BaseURL())
+			gate := NewTUIGate(dataDir, client.BaseURL())
 			reportAll(t, gate, client)
-			restarted := newTUITelemetryGate(dataDir, client.BaseURL())
+			restarted := NewTUIGate(dataDir, client.BaseURL())
 			if tc.receipt == "disabled" {
-				for _, current := range []*tuiTelemetryGate{gate, restarted} {
+				for _, current := range []*TUIGate{gate, restarted} {
 					require.NoError(t, current.report(t.Context(), client, "session_ended", "duration_bucket", "1_to_5m"))
 				}
 			}
 			reportAll(t, restarted, client)
-			_ = tuiScreenReporter(restarted, client)(t.Context(), "directory")
+			_ = restarted.ScreenReporter(client)(t.Context(), "directory")
 			assert.Equal(t, tc.want, daemon.sent())
 		})
 	}
 }
 
 func TestTUITelemetryGateSharesFailureBackoff(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateSharesFailureBackoff", "MSGVAULT_TUI_GATE_BACKOFF_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	assert, require := assert.New(t), require.New(t)
 	dataDir := t.TempDir()
 	daemon := newTUITelemetryDaemon(t, "")
 	daemon.answer(http.StatusServiceUnavailable, "")
 	client := daemon.client(t)
-	gate := newTUITelemetryGate(dataDir, client.BaseURL())
+	gate := NewTUIGate(dataDir, client.BaseURL())
 	clock := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 	gate.now = func() time.Time { return clock }
 	for attempt := 1; attempt <= tuiTelemetryFailures; attempt++ {
@@ -196,19 +173,17 @@ func TestTUITelemetryGateSharesFailureBackoff(t *testing.T) {
 	reportAll(t, gate, client)
 	assert.Len(daemon.sent(), tuiTelemetryFailures, "six failures stop the process")
 	daemon.answer(http.StatusAccepted, "queued")
-	restarted := newTUITelemetryGate(dataDir, client.BaseURL())
+	restarted := NewTUIGate(dataDir, client.BaseURL())
 	restarted.now = gate.now
 	reportAll(t, restarted, client)
 	assert.Equal([]string{"screen_viewed:settings", "message_opened:", "search_run:text"}, daemon.sent()[tuiTelemetryFailures:], "failed keys stay unclaimed for a new process")
 }
 
 func TestTUITelemetryGateSendsShownErrorsEachTime(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateSendsShownErrorsEachTime", "MSGVAULT_TUI_GATE_ERRORS_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	daemon := newTUITelemetryDaemon(t, "queued")
 	client := daemon.client(t)
-	report := tuiActionReporter(newTUITelemetryGate(t.TempDir(), client.BaseURL()), client)
+	report := NewTUIGate(t.TempDir(), client.BaseURL()).ActionReporter(client)
 	for range 2 {
 		require.NoError(t, report(t.Context(), "error_shown", "kind", "search"))
 		require.NoError(t, report(t.Context(), "search_empty", "search_type", "text"))
@@ -217,16 +192,14 @@ func TestTUITelemetryGateSendsShownErrorsEachTime(t *testing.T) {
 }
 
 func TestTUITelemetryGateAcceptedReportClearsFailures(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateAcceptedReportClearsFailures", "MSGVAULT_TUI_GATE_RECOVERY_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	assert, require := assert.New(t), require.New(t)
 	daemon := newTUITelemetryDaemon(t, "")
 	client := daemon.client(t)
-	gate := newTUITelemetryGate(t.TempDir(), client.BaseURL())
+	gate := NewTUIGate(t.TempDir(), client.BaseURL())
 	clock := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 	gate.now = func() time.Time { return clock }
-	report := tuiScreenReporter(gate, client)
+	report := gate.ScreenReporter(client)
 	failRun := func(screen string) {
 		daemon.answer(http.StatusServiceUnavailable, "")
 		for range tuiTelemetryFailures - 1 {
@@ -244,9 +217,7 @@ func TestTUITelemetryGateAcceptedReportClearsFailures(t *testing.T) {
 }
 
 func TestTUITelemetryGateStaysStoppedAcrossMidnight(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateStaysStoppedAcrossMidnight", "MSGVAULT_TUI_GATE_MIDNIGHT_STOP_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	for _, code := range []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -254,7 +225,7 @@ func TestTUITelemetryGateStaysStoppedAcrossMidnight(t *testing.T) {
 			daemon := newTUITelemetryDaemon(t, "")
 			daemon.answer(code, "")
 			client := daemon.client(t)
-			gate := newTUITelemetryGate(dataDir, client.BaseURL())
+			gate := NewTUIGate(dataDir, client.BaseURL())
 			clock := time.Date(2026, 10, 20, 23, 0, 0, 0, time.UTC)
 			gate.now = func() time.Time { return clock }
 			attempts := 1
@@ -270,41 +241,37 @@ func TestTUITelemetryGateStaysStoppedAcrossMidnight(t *testing.T) {
 			require.Len(daemon.sent(), attempts)
 			clock = time.Date(2026, 10, 21, 0, 1, 0, 0, time.UTC)
 			daemon.answer(http.StatusAccepted, "queued")
-			_ = tuiScreenReporter(gate, client)(t.Context(), "directory")
+			_ = gate.ScreenReporter(client)(t.Context(), "directory")
 			require.NoError(gate.report(t.Context(), client, "session_ended", "duration_bucket", "1_to_5m"))
 			assert.Len(daemon.sent(), attempts, "the stopped process stays quiet across midnight")
-			restarted := newTUITelemetryGate(dataDir, client.BaseURL())
+			restarted := NewTUIGate(dataDir, client.BaseURL())
 			restarted.now = gate.now
-			_ = tuiScreenReporter(restarted, client)(t.Context(), "settings")
+			_ = restarted.ScreenReporter(client)(t.Context(), "settings")
 			assert.Equal([]string{"screen_viewed:settings"}, daemon.sent()[attempts:], "a fresh process can report the unclaimed key")
 		})
 	}
 }
 
 func TestTUITelemetryGateRollsOverAtUTCMidnight(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateRollsOverAtUTCMidnight", "MSGVAULT_TUI_GATE_MIDNIGHT_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	daemon := newTUITelemetryDaemon(t, "disabled")
 	client := daemon.client(t)
 	dataDir := t.TempDir()
-	gate := newTUITelemetryGate(dataDir, client.BaseURL())
+	gate := NewTUIGate(dataDir, client.BaseURL())
 	clock := time.Date(2026, 10, 20, 23, 59, 0, 0, time.UTC)
 	gate.now = func() time.Time { return clock }
 	reportAll(t, gate, client)
 	clock = clock.Add(2 * time.Minute)
 	daemon.answer(http.StatusAccepted, "queued")
 	reportAll(t, gate, client)
-	restarted := newTUITelemetryGate(dataDir, client.BaseURL())
+	restarted := NewTUIGate(dataDir, client.BaseURL())
 	restarted.now = gate.now
 	reportAll(t, restarted, client)
 	assert.Equal(t, []string{"screen_viewed:settings", "screen_viewed:settings", "message_opened:", "search_run:text"}, daemon.sent())
 }
 
 func TestTUITelemetryGateLateCompletionLeavesNextDayFileAlone(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateLateCompletionLeavesNextDayFileAlone", "MSGVAULT_TUI_GATE_LATE_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	for _, saved := range []string{"", `{"day":"2026-10-21","disabled":true}`} {
 		t.Run(saved, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -321,11 +288,11 @@ func TestTUITelemetryGateLateCompletionLeavesNextDayFileAlone(t *testing.T) {
 				client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
 				require.NoError(t, err)
 				t.Cleanup(func() { assert.NoError(t, client.Close()) })
-				gate := newTUITelemetryGate(t.TempDir(), server.URL)
+				gate := NewTUIGate(t.TempDir(), server.URL)
 				clock := time.Date(2026, 10, 20, 23, 59, 0, 0, time.UTC)
 				gate.now = func() time.Time { return clock }
 				finished := make(chan error, 1)
-				go func() { finished <- tuiScreenReporter(gate, client)(t.Context(), "settings") }()
+				go func() { finished <- gate.ScreenReporter(client)(t.Context(), "settings") }()
 				synctest.Wait()
 				clock = clock.Add(2 * time.Minute)
 				if saved != "" {
@@ -346,66 +313,58 @@ func TestTUITelemetryGateLateCompletionLeavesNextDayFileAlone(t *testing.T) {
 }
 
 func TestTUITelemetryGateScopesReceiptsToEndpoint(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateScopesReceiptsToEndpoint", "MSGVAULT_TUI_GATE_ENDPOINT_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	dataDir := t.TempDir()
 	disabled, enabled := newTUITelemetryDaemon(t, "disabled"), newTUITelemetryDaemon(t, "queued")
 	first, second := disabled.client(t), enabled.client(t)
-	reportAll(t, newTUITelemetryGate(dataDir, first.BaseURL()), first)
-	reportAll(t, newTUITelemetryGate(dataDir, second.BaseURL()), second)
+	reportAll(t, NewTUIGate(dataDir, first.BaseURL()), first)
+	reportAll(t, NewTUIGate(dataDir, second.BaseURL()), second)
 	assert.Equal(t, []string{"screen_viewed:settings"}, disabled.sent())
 	assert.Equal(t, []string{"screen_viewed:settings", "message_opened:", "search_run:text"}, enabled.sent())
 }
 
 func TestTUITelemetryGateRetriesUnconfirmedReceipts(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateRetriesUnconfirmedReceipts", "MSGVAULT_TUI_GATE_UNCONFIRMED_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	for _, receipt := range []string{"", "unknown"} {
 		t.Run(fmt.Sprintf("receipt=%q", receipt), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			daemon := newTUITelemetryDaemon(t, receipt)
 			client := daemon.client(t)
 			dataDir := t.TempDir()
-			gate := newTUITelemetryGate(dataDir, client.BaseURL())
+			gate := NewTUIGate(dataDir, client.BaseURL())
 			now := time.Now()
 			gate.now = func() time.Time { return now }
-			require.Error(tuiScreenReporter(gate, client)(t.Context(), "settings"))
+			require.Error(gate.ScreenReporter(client)(t.Context(), "settings"))
 			require.NoFileExists(gate.path)
 			daemon.answer(http.StatusAccepted, "queued")
 			now = gate.retryAt
-			require.NoError(tuiScreenReporter(gate, client)(t.Context(), "settings"))
-			restarted := newTUITelemetryGate(dataDir, client.BaseURL())
+			require.NoError(gate.ScreenReporter(client)(t.Context(), "settings"))
+			restarted := NewTUIGate(dataDir, client.BaseURL())
 			restarted.now = gate.now
-			require.NoError(tuiScreenReporter(restarted, client)(t.Context(), "settings"))
+			require.NoError(restarted.ScreenReporter(client)(t.Context(), "settings"))
 			assert.Equal([]string{"screen_viewed:settings", "screen_viewed:settings"}, daemon.sent())
 		})
 	}
 }
 
 func TestTUITelemetryGateRecoversMalformedState(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateRecoversMalformedState", "MSGVAULT_TUI_GATE_MALFORMED_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	require := require.New(t)
 	dataDir := t.TempDir()
 	daemon := newTUITelemetryDaemon(t, "queued")
 	client := daemon.client(t)
-	gate := newTUITelemetryGate(dataDir, client.BaseURL())
+	gate := NewTUIGate(dataDir, client.BaseURL())
 	gate.now = func() time.Time { return time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC) }
 	require.NoError(os.WriteFile(gate.path, []byte(`{"day":"2026-10-20","sent":["screen_viewed:settings"]}`), 0o600))
-	_ = tuiScreenReporter(gate, client)(t.Context(), "settings")
-	restarted := newTUITelemetryGate(dataDir, client.BaseURL())
+	_ = gate.ScreenReporter(client)(t.Context(), "settings")
+	restarted := NewTUIGate(dataDir, client.BaseURL())
 	restarted.now = gate.now
-	_ = tuiScreenReporter(restarted, client)(t.Context(), "settings")
+	_ = restarted.ScreenReporter(client)(t.Context(), "settings")
 	assert.Equal(t, []string{"screen_viewed:settings"}, daemon.sent())
 }
 
 func TestTUITelemetryGateSerializesReports(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateSerializesReports", "MSGVAULT_TUI_GATE_SERIAL_TEST") {
-		return
-	}
+	require.NoError(t, clitest.SetTelemetryEnv(t, "1"))
 	for _, receipt := range []string{"disabled", "queued"} {
 		t.Run(receipt, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -428,8 +387,8 @@ func TestTUITelemetryGateSerializesReports(t *testing.T) {
 				client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
 				require.NoError(t, err)
 				t.Cleanup(func() { assert.NoError(t, client.Close()) })
-				gate := newTUITelemetryGate("", server.URL)
-				report := tuiScreenReporter(gate, client)
+				gate := NewTUIGate("", server.URL)
+				report := gate.ScreenReporter(client)
 				finished := make(chan error, 3)
 				go func() { finished <- report(t.Context(), "directory") }()
 				synctest.Wait()

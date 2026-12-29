@@ -275,6 +275,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/telegram \
 	./internal/telegramsync \
 	./internal/telemetry \
+	./internal/telemetry/clientevents \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
