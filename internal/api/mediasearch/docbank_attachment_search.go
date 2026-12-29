@@ -1,4 +1,4 @@
-package api
+package mediasearch
 
 import (
 	"cmp"
@@ -13,6 +13,15 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
 )
+
+type DocbankAttachmentReader struct {
+	Client            *docbankmedia.Client
+	Store             *store.Store
+	Destination       string
+	Folder            string
+	SearchProfile     string
+	MaxSearchVersions int
+}
 
 // MediaAttachmentResult links extracted text to a visible message attachment.
 type MediaAttachmentResult struct {
@@ -43,7 +52,7 @@ func docbankCallContext(ctx, remoteCtx context.Context) (context.Context, contex
 	if remoteCtx != nil {
 		return remoteCtx, func() {}
 	}
-	return context.WithTimeout(ctx, docbankBudget(ctx))
+	return context.WithTimeout(ctx, docbankBudget(ctx, 0))
 }
 
 // SearchAttachments searches delivered mirrored attachments. Unscoped archive
@@ -91,8 +100,8 @@ func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx co
 	}
 	request.Fence = &fence
 	maxVersions := docbankmedia.MaxSearchVersions
-	if reader.maxSearchVersions > 0 {
-		maxVersions = reader.maxSearchVersions
+	if reader.MaxSearchVersions > 0 {
+		maxVersions = reader.MaxSearchVersions
 	}
 	var hits []docbankmedia.SearchHit
 	batchSucceeded := false

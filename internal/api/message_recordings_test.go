@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
@@ -153,7 +154,7 @@ func (rf *recordingFixture) server(consent bool) *Server {
 		Config: &config.Config{Server: config.ServerConfig{APIKey: recordingsTestAPIKey}},
 		Store:  rf.f.Store,
 		Logger: testLogger(),
-		MessageRecordings: &MessageRecordingReader{
+		MessageRecordings: &mediasearch.MessageRecordingReader{
 			Store: rf.f.Store, Client: rf.client, Destination: recordingsTestDestination, UploadConsent: consent,
 		},
 	})
@@ -305,21 +306,21 @@ func (rf *recordingFixture) deliver(t *testing.T, processingKey, operationState 
 	require.Equal(t, int64(1), updated, processingKey)
 }
 
-func getRecordings(t *testing.T, srv *Server, messageID string) (int, MessageRecordingsResponse, string) {
+func getRecordings(t *testing.T, srv *Server, messageID string) (int, mediasearch.MessageRecordingsResponse, string) {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/"+messageID+"/recordings", nil)
 	req.Header.Set("X-Api-Key", recordingsTestAPIKey)
 	req.RemoteAddr = "127.0.0.1:1"
 	response := httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, req)
-	var body MessageRecordingsResponse
+	var body mediasearch.MessageRecordingsResponse
 	if response.Code == http.StatusOK {
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	}
 	return response.Code, body, response.Body.String()
 }
 
-func recordingsFor(t *testing.T, srv *Server, messageID int64) []MessageRecording {
+func recordingsFor(t *testing.T, srv *Server, messageID int64) []mediasearch.MessageRecording {
 	t.Helper()
 	status, body, raw := getRecordings(t, srv, strconv.FormatInt(messageID, 10))
 	require.Equal(t, http.StatusOK, status, raw)
@@ -350,9 +351,9 @@ func TestMessageRecordingsStates(t *testing.T) {
 		map[string]any{"text": "no timing"}))
 	recordings := recordingsFor(t, srv, supplied.messageID)
 	require.Len(recordings, 1)
-	assert.Equal(MessageRecording{
+	assert.Equal(mediasearch.MessageRecording{
 		AttachmentID: supplied.attachmentID, Filename: "voice.wav", SizeBytes: 44, State: "ready",
-		Transcript: &MessageTranscript{Origin: "supplied", Units: []MessageTranscriptUnit{
+		Transcript: &mediasearch.MessageTranscript{Origin: "supplied", Units: []mediasearch.MessageTranscriptUnit{
 			{Text: "synthetic transcript", StartMS: new(int64(0)), EndMS: new(int64(1500)), Speaker: "alice"},
 			{Text: "no timing"},
 		}},
@@ -499,8 +500,6 @@ func TestMessageRecordingsStates(t *testing.T) {
 }
 
 func TestMessageRecordingsDocbankBudget(t *testing.T) {
-	previous := messageRecordingDocbankBudget
-	t.Cleanup(func() { messageRecordingDocbankBudget = previous })
 	rf := newRecordingFixture(t)
 	messageID := rf.message(t, "blocked")
 	blocked := rf.audio(t, messageID, "blocked", "-a", "", &store.BeeperMediaResult{VaultUID: "vault"})
@@ -511,7 +510,7 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 	deadlineServer := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIKey: recordingsTestAPIKey}},
 		Store:  rf.f.Store, Logger: testLogger(), RequestTimeout: 2 * time.Second,
-		MessageRecordings: &MessageRecordingReader{
+		MessageRecordings: &mediasearch.MessageRecordingReader{
 			Store: rf.f.Store, Client: rf.client, Destination: recordingsTestDestination, UploadConsent: true,
 		},
 	})
@@ -521,10 +520,10 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 		server *Server
 	}{
 		{"Docbank budget", time.Second, rf.server(true)},
-		{"request deadline", previous, deadlineServer},
+		{"request deadline", 0, deadlineServer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			messageRecordingDocbankBudget = tc.budget
+			tc.server.messageRecordings.ReadBudget = tc.budget
 			recordings := recordingsFor(t, tc.server, messageID)
 			require.Len(t, recordings, 2)
 			assert.Equal(t, "unavailable", recordings[0].State)
@@ -533,7 +532,8 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 	}
 	t.Run("concurrent reads", func(t *testing.T) {
 		require, assert := require.New(t), assert.New(t)
-		messageRecordingDocbankBudget = 10 * time.Second
+		srv := rf.server(true)
+		srv.messageRecordings.ReadBudget = 10 * time.Second
 		messageID := rf.message(t, "pair")
 		seeds := []recordingSeed{
 			rf.audio(t, messageID, "pair", "-a", "", &store.BeeperMediaResult{VaultUID: "vault"}),
@@ -556,7 +556,7 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 			})
 		}
 
-		recordings := recordingsFor(t, rf.server(true), messageID)
+		recordings := recordingsFor(t, srv, messageID)
 		require.Len(recordings, 2)
 		for _, recording := range recordings {
 			assert.Equal("ready", recording.State)
@@ -570,7 +570,7 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 			Config: &config.Config{Server: config.ServerConfig{APIKey: recordingsTestAPIKey}},
 			Store:  rf.f.Store,
 			Logger: slog.New(slog.NewTextHandler(lockedWriter{mu: &logMu, w: &logs}, nil)),
-			MessageRecordings: &MessageRecordingReader{
+			MessageRecordings: &mediasearch.MessageRecordingReader{
 				Store: rf.f.Store, Client: rf.client, Destination: recordingsTestDestination, UploadConsent: true,
 			},
 		})
@@ -826,7 +826,7 @@ func TestMessageRecordingsLocalOnly(t *testing.T) {
 	require := require.New(t)
 	rf := newRecordingFixture(t)
 	srv := rf.server(false)
-	srv.messageRecordings = &MessageRecordingReader{Store: rf.f.Store}
+	srv.messageRecordings = &mediasearch.MessageRecordingReader{Store: rf.f.Store}
 	retained := rf.retained(t, "retained-local")
 	got := recordingsFor(t, srv, retained.messageID)
 	require.Len(got, 1)

@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
@@ -472,8 +473,8 @@ type Server struct {
 	blobStore AttachmentBlobStore
 	// messageRecordings joins recordings with Docbank transcripts. Nil serves
 	// an empty list.
-	messageRecordings        *MessageRecordingReader
-	docbankAttachments       *DocbankAttachmentReader
+	messageRecordings        *mediasearch.MessageRecordingReader
+	docbankAttachments       *mediasearch.DocbankAttachmentReader
 	mcpEvents                *mcpevents.Service
 	analyticsRefreshPending  func() bool
 	syncAlerts               func() syncalert.Snapshot
@@ -633,8 +634,8 @@ type ServerOptions struct {
 	BlobStore AttachmentBlobStore
 	// MessageRecordings reads recordings and their Docbank transcripts for
 	// GET /api/v1/messages/{id}/recordings. Nil serves an empty list.
-	MessageRecordings  *MessageRecordingReader
-	DocbankAttachments *DocbankAttachmentReader
+	MessageRecordings  *mediasearch.MessageRecordingReader
+	DocbankAttachments *mediasearch.DocbankAttachmentReader
 	// SyncAlerts returns failing and attention-requiring sources for /health
 	// and source status. Nil reports none.
 	SyncAlerts func() syncalert.Snapshot
