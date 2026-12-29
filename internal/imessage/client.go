@@ -386,7 +386,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				}
 				// Keep only the event fields while later pages import its target.
 				tapbacks[target] = append(tapbacks[target], messageRow{
-					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe, ChatROWID: msg.ChatROWID,
+					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe, ChatROWID: msg.ChatROWID, ChatGUID: msg.ChatGUID,
 					HandleID: msg.HandleID, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji,
 				})
 				continue
@@ -624,15 +624,15 @@ func (c *Client) importMessage(
 	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
 	existing, exists := stored[sourceMessageID]
 	if exists {
-		inArchivedChat, err := c.inArchivedChat(ctx, s, sourceID, msg, existing.ConversationID, convCache)
+		inChat, known, err := c.inArchivedChat(ctx, s, sourceID, msg, existing.ConversationID)
 		if err != nil {
 			return err
 		}
-		if inArchivedChat == nil {
+		if !known {
 			summary.MessagesImported++
 			return nil
 		}
-		msg = inArchivedChat
+		msg = inChat
 	}
 
 	// Determine conversation
@@ -1067,18 +1067,15 @@ func (c *Client) chatMessagesNewestFirst(ctx context.Context, chatROWID int64) i
 // the policy of the first chat to the other one. A message in one chat is
 // returned as it is, because that chat can have a new GUID.
 //
-// It returns nil if the message is in several chats and none is the archived
-// one. Which of them has a new GUID is not known, so the archived message must
-// stay as it is.
+// known is false if the message is in several chats and none is the archived
+// one. Any of them can have a new GUID, so the archived message must stay as it
+// is.
 func (c *Client) inArchivedChat(
-	ctx context.Context, s *store.Store, sourceID int64, msg *messageRow, archivedID int64, convCache map[string]int64,
-) (*messageRow, error) {
+	ctx context.Context, s *store.Store, sourceID int64, msg *messageRow, archivedID int64,
+) (_ *messageRow, known bool, err error) {
 	isArchived := func(row *messageRow) (bool, error) {
 		if row.ChatGUID == nil {
 			return false, nil
-		}
-		if id, ok := convCache[*row.ChatGUID]; ok {
-			return id == archivedID, nil
 		}
 		id, found, err := s.LookupConversationIDContext(ctx, sourceID, *row.ChatGUID)
 		if err != nil {
@@ -1087,21 +1084,18 @@ func (c *Client) inArchivedChat(
 		return found && id == archivedID, nil
 	}
 	if found, err := isArchived(msg); found || err != nil {
-		return msg, err
+		return msg, found, err
 	}
 	others, err := c.otherChats(ctx, msg)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, other := range others {
 		if found, err := isArchived(other); found || err != nil {
-			return other, err
+			return other, found, err
 		}
 	}
-	if len(others) > 0 {
-		return nil, nil
-	}
-	return msg, nil
+	return msg, len(others) == 0, nil
 }
 
 // otherChats returns the message as it is in each of its chats besides
