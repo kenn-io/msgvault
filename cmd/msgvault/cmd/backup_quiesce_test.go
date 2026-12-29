@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
 // quiesceFreezeCoordinator plays the daemon's side of a backup freeze for
@@ -166,7 +167,7 @@ func TestBackupQuiesceOrderingAndGating(t *testing.T) {
 			require.FailNow("refresher stayed paused after a failed quiesce")
 		}
 		require.NoError(other.Unlock())
-		assert.True(builderLockFree(t, analyticsDir), "a failed quiesce must not keep the builder lock")
+		assert.True(clitest.BuilderLockFree(t, analyticsDir), "a failed quiesce must not keep the builder lock")
 	})
 	t.Run("initializer", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -233,18 +234,4 @@ func TestBackupQuiesceOrderingAndGating(t *testing.T) {
 			require.NoError(t, err)
 		})
 	})
-}
-
-// builderLockFree reports whether the builder lock is free by taking and
-// dropping it.
-func builderLockFree(t *testing.T, analyticsDir string) bool {
-	t.Helper()
-	probe, err := cachebuild.CacheBuilderFileLock(analyticsDir)
-	require.NoError(t, err)
-	got, err := probe.TryLock()
-	require.NoError(t, err)
-	if got {
-		require.NoError(t, probe.Unlock())
-	}
-	return got
 }
