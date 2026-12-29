@@ -2154,12 +2154,20 @@ func (f *localActivationFixture) request(t *testing.T, method, url string) *http
 
 func TestLocalEmbeddingsTurnOffWithoutModelAccess(t *testing.T) {
 	f := newLocalActivationFixture(t, "custom-model")
+	f.ollamaTags = false
 	f.start(t)
 	f.server.SetLocalEmbeddings(f.controller)
 	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
 		return embedlocal.Status{}, os.ErrPermission
 	}
-	rec := f.request(t, http.MethodDelete, "/api/v1/embeddings/local")
+	rec := f.request(t, http.MethodGet, "/api/v1/embeddings/local")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var status api.LocalEmbeddingsStatus
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &status))
+	assert.True(t, status.Enabled)
+	assert.Equal(t, "configured", status.Provider)
+
+	rec = f.request(t, http.MethodDelete, "/api/v1/embeddings/local")
 	assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	assert.Empty(t, rec.Body.String())
 	assert.False(t, f.handle.vf.Cfg.Enabled)

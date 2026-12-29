@@ -112,7 +112,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		return api.LocalEmbeddingsStatus{}, err
 	}
 	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: configured})
-	if err != nil {
+	if err != nil && !configured && !cfg.Enabled {
 		return api.LocalEmbeddingsStatus{}, err
 	}
 	provider, server := "", ""
