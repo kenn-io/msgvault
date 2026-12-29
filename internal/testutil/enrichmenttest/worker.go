@@ -213,3 +213,18 @@ func Config(t *testing.T) *config.Config {
 	testConfig.Data.DataDir = t.TempDir()
 	return testConfig
 }
+
+// CLIConfig configures one provider for CLI credential and suppression tests.
+func CLIConfig(suppressionEnv string) personenrichment.Config {
+	provider := personenrichment.ProviderConfig{
+		Name: "exa-default", Kind: personenrichment.ProviderExa, Enabled: true,
+		Endpoint: "https://exa.example.test/search", APIKeyEnv: "TEST_PROVIDER_KEY",
+		Mode: "people", NumResults: 1,
+		AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierEmail},
+		TargetKeys:         []string{"attribute:bio"}, RetentionPosture: "zero_retention",
+		TrainingPosture: "no_training", RefreshInterval: time.Hour,
+		RequestTimeout: time.Minute, PollInterval: time.Minute, MaxJobAge: time.Hour,
+		MaxRetries: 2, MaxRequestsPerRun: 10, MaxRequestsPerDay: 100,
+	}
+	return personenrichment.Config{Enabled: true, SuppressionKeyEnv: suppressionEnv, Providers: []personenrichment.ProviderConfig{provider}}
+}

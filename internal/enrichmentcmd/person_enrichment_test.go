@@ -1,4 +1,4 @@
-package cmd
+package enrichmentcmd
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,13 +18,22 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+func TestMain(m *testing.M) { os.Exit(clitest.Run(m)) }
+
+type statusTransport func(*http.Request) (*http.Response, error)
+
+func (f statusTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestPersonEnrichmentSuppressHashesStdinBeforeDaemonRequest(t *testing.T) {
 	checks := assert.New(t)
@@ -34,14 +44,14 @@ func TestPersonEnrichmentSuppressHashesStdinBeforeDaemonRequest(t *testing.T) {
 	var proxied []string
 	deps := personEnrichmentCommandDeps{
 		config: func() personenrichment.Config {
-			return personEnrichmentCLIConfig("TEST_PERSON_ENRICHMENT_SUPPRESSION_KEY")
+			return enrichmenttest.CLIConfig("TEST_PERSON_ENRICHMENT_SUPPRESSION_KEY")
 		},
 		lookupEnv: func(name string) (string, bool) {
 			assert.Equal(t, "TEST_PERSON_ENRICHMENT_SUPPRESSION_KEY", name)
 			return key, true
 		},
 		isDaemonSubprocess: func() bool { return false },
-		proxyArgs: func(_ *cobra.Command, args []string, _ map[string]string) error {
+		proxyDigest: func(_ *cobra.Command, args []string) error {
 			proxied = append([]string(nil), args...)
 			return nil
 		},
@@ -73,7 +83,7 @@ func TestPersonEnrichmentSuppressHashesStdinBeforeDaemonRequest(t *testing.T) {
 func TestPersonEnrichmentDaemonProxyForwardsOnlyRequiredConfiguredCredentials(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
-	config := personEnrichmentCLIConfig("TEST_PERSON_ENRICHMENT_SUPPRESSION_KEY")
+	config := enrichmenttest.CLIConfig("TEST_PERSON_ENRICHMENT_SUPPRESSION_KEY")
 	provider, ok := personEnrichmentProviderConfig(config, "exa-default")
 	requirements.True(ok)
 	values := map[string]string{
@@ -86,7 +96,7 @@ func TestPersonEnrichmentDaemonProxyForwardsOnlyRequiredConfiguredCredentials(t 
 		config:             func() personenrichment.Config { return config },
 		lookupEnv:          func(name string) (string, bool) { value, found := values[name]; return value, found },
 		isDaemonSubprocess: func() bool { return false },
-		proxyArgs: func(_ *cobra.Command, _ []string, env map[string]string) error {
+		proxyCommand: func(_ *cobra.Command, _ []string, env map[string]string) error {
 			proxiedEnv = env
 			return nil
 		},
@@ -138,11 +148,11 @@ func TestPersonEnrichmentSuppressInputModesAndReasons(t *testing.T) {
 			var proxied []string
 			deps := personEnrichmentCommandDeps{
 				config: func() personenrichment.Config {
-					return personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+					return enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 				},
 				lookupEnv:          func(string) (string, bool) { return strings.Repeat("s", 32), true },
 				isDaemonSubprocess: func() bool { return false },
-				proxyArgs: func(_ *cobra.Command, args []string, _ map[string]string) error {
+				proxyDigest: func(_ *cobra.Command, args []string) error {
 					proxied = append([]string(nil), args...)
 					return nil
 				},
@@ -176,10 +186,10 @@ func TestPersonEnrichmentSuppressSanitizesMalformedRawInputErrors(t *testing.T) 
 		t.Run(test.name, func(t *testing.T) {
 			var daemonArgs []string
 			deps := personEnrichmentCommandDeps{
-				config:             func() personenrichment.Config { return personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY") },
+				config:             func() personenrichment.Config { return enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY") },
 				lookupEnv:          func(string) (string, bool) { return strings.Repeat("s", 32), true },
 				isDaemonSubprocess: func() bool { return false },
-				proxyArgs: func(_ *cobra.Command, args []string, _ map[string]string) error {
+				proxyDigest: func(_ *cobra.Command, args []string) error {
 					daemonArgs = append([]string(nil), args...)
 					return nil
 				},
@@ -222,7 +232,7 @@ func TestPersonEnrichmentSuppressPersonModeRejectsProviderMetadataSmuggling(t *t
 			var daemonArgs []string
 			deps := personEnrichmentCommandDeps{
 				isDaemonSubprocess: func() bool { return false },
-				proxyArgs: func(_ *cobra.Command, args []string, _ map[string]string) error {
+				proxyDigest: func(_ *cobra.Command, args []string) error {
 					daemonArgs = append([]string(nil), args...)
 					return nil
 				},
@@ -311,7 +321,7 @@ func TestPersonEnrichmentSuppressDaemonPersistsOnlyDigestMetadata(t *testing.T) 
 	checks := assert.New(t)
 	requirements := require.New(t)
 	f := storetest.New(t)
-	config := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	config := enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 	provider := config.Providers[0]
 	namespace, err := provider.ProviderNamespace()
 	requirements.NoError(err)
@@ -346,7 +356,7 @@ func TestPersonEnrichmentSuppressDaemonPersistsOnlyDigestMetadata(t *testing.T) 
 func TestPersonEnrichmentSuppressDaemonRejectsMismatchedDurableKey(t *testing.T) {
 	requirements := require.New(t)
 	f := storetest.New(t)
-	config := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	config := enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 	namespace, err := config.Providers[0].ProviderNamespace()
 	requirements.NoError(err)
 	oldHasher, err := personenrichment.NewSuppressionHasher(bytes.Repeat([]byte{'o'}, 32))
@@ -381,7 +391,7 @@ func TestPersonEnrichmentSuppressDaemonRejectsMismatchedDurableKey(t *testing.T)
 func TestPersonEnrichmentSuppressDaemonRejectsWrongConfiguredKeyOnEmptyLedger(t *testing.T) {
 	requirements := require.New(t)
 	f := storetest.New(t)
-	config := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	config := enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 	namespace, err := config.Providers[0].ProviderNamespace()
 	requirements.NoError(err)
 	wrongHasher, err := personenrichment.NewSuppressionHasher(bytes.Repeat([]byte{'w'}, 32))
@@ -406,7 +416,7 @@ func TestPersonEnrichmentSuppressDaemonConcurrentDifferingKeysPersistOnlyConfigu
 	checks := assert.New(t)
 	requirements := require.New(t)
 	f := storetest.New(t)
-	config := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	config := enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 	namespace, err := config.Providers[0].ProviderNamespace()
 	requirements.NoError(err)
 	configuredKey := strings.Repeat("c", 32)
@@ -702,7 +712,7 @@ func executePersonEnrichmentCommand(
 	t.Helper()
 	root := &cobra.Command{Use: "msgvault", SilenceErrors: true, SilenceUsage: true}
 	person := &cobra.Command{Use: "person"}
-	person.AddCommand(newPersonEnrichmentCommand(deps))
+	person.AddCommand(newPersonEnrichmentCommand(func(context.Context) personEnrichmentCommandDeps { return deps }))
 	root.AddCommand(person)
 	root.SetArgs(append([]string{"person", "enrichment"}, args...))
 	root.SetIn(strings.NewReader(stdin))
@@ -713,20 +723,6 @@ func executePersonEnrichmentCommand(
 	return stdout.String(), stderr.String(), err
 }
 
-func personEnrichmentCLIConfig(suppressionEnv string) personenrichment.Config {
-	provider := personenrichment.ProviderConfig{
-		Name: "exa-default", Kind: personenrichment.ProviderExa, Enabled: true,
-		Endpoint: "https://exa.example.test/search", APIKeyEnv: "TEST_PROVIDER_KEY",
-		Mode: "people", NumResults: 1,
-		AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierEmail},
-		TargetKeys:         []string{"attribute:bio"}, RetentionPosture: "zero_retention",
-		TrainingPosture: "no_training", RefreshInterval: time.Hour,
-		RequestTimeout: time.Minute, PollInterval: time.Minute, MaxJobAge: time.Hour,
-		MaxRetries: 2, MaxRequestsPerRun: 10, MaxRequestsPerDay: 100,
-	}
-	return personenrichment.Config{Enabled: true, SuppressionKeyEnv: suppressionEnv, Providers: []personenrichment.ProviderConfig{provider}}
-}
-
 // testPersonEnrichmentCommandDeps composes the production command
 // dependencies against an already open store. Credential lookups are the ones
 // the daemon builds; only the store, config source, and daemon-subprocess
@@ -735,19 +731,17 @@ func testPersonEnrichmentCommandDeps(
 	t *testing.T, enrichment personenrichment.Config, st *store.Store,
 ) personEnrichmentCommandDeps {
 	t.Helper()
-	cfg := testConfigValue()
-	saved := cfg
-	t.Cleanup(func() { cfg = saved })
-	cfg = enrichmenttest.Config(t)
-	deps := defaultPersonEnrichmentCommandDeps()
-	deps.lookupProvider = enrichmentjob.ProviderLookup(cfg)
+	cfg := enrichmenttest.Config(t)
 	enrichment.ApplyDefaults()
+	cfg.People.Enrichment = enrichment
 	if enrichment.SuppressionKeyEnv == "TEST_SUPPRESSION_KEY" {
 		t.Setenv("TEST_SUPPRESSION_KEY", strings.Repeat("s", 32))
 	}
-	deps.config = func() personenrichment.Config { return enrichment }
-	deps.openStore = func() (*store.Store, func(), error) { return st, func() {}, nil }
-	deps.isDaemonSubprocess = func() bool { return true }
+	deps := Runtime{
+		Config:             func(context.Context) *config.Config { return cfg },
+		OpenStore:          func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil },
+		IsDaemonSubprocess: func() bool { return true },
+	}.dependencies(t.Context())
 	return deps
 }
 
@@ -862,7 +856,7 @@ func TestPersonEnrichmentStatusCostLabels(t *testing.T) {
 	other.PollEndpoint = other.Endpoint
 	other.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany}
 	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider, other}}, f.Store)
-	client := &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: statusTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
 			Body: io.NopCloser(strings.NewReader(`{"requestId":"free","results":[],"costDollars":{"total":0}}`))}, nil
 	})}
@@ -913,14 +907,14 @@ func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {
 	_, err = f.Store.RevokePersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
 	cfg = deps.config()
-	states, _, err := personEnrichmentStates(ctx, f.Store, cfg, deps.lookupEnv, deps.lookupProvider)
+	states, _, err := enrichmentjob.States(ctx, f.Store, cfg, deps.lookupEnv, deps.lookupProvider)
 	require.NoError(t, err)
 	require.Len(t, states, 1)
 	assert.Contains(t, states[0].Notice, "UTC. Needs consent.")
 	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE person_enrichment_day_counters SET cost_charged_usd_micros=123 WHERE profile_fingerprint=?`), profile.Fingerprint)
 	require.NoError(t, err)
 	cfg.Providers[0].MaxRequestsPerDay++
-	states, _, err = personEnrichmentStates(ctx, f.Store, cfg, deps.lookupEnv, deps.lookupProvider)
+	states, _, err = enrichmentjob.States(ctx, f.Store, cfg, deps.lookupEnv, deps.lookupProvider)
 	require.NoError(t, err)
 	require.Len(t, states, 1)
 	assert.Equal(t, int64(123), states[0].CostUSDMicros)
@@ -931,7 +925,7 @@ func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {
 	switched.Kind, switched.Mode, switched.NumResults, switched.Tier = personenrichment.ProviderSixtyfour, "", 0, "standard"
 	switched.PollEndpoint = switched.Endpoint
 	switched.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany}
-	states, problem, err := personEnrichmentStates(ctx, f.Store, cfg, deps.lookupEnv, deps.lookupProvider)
+	states, problem, err := enrichmentjob.States(ctx, f.Store, cfg, deps.lookupEnv, deps.lookupProvider)
 	require.NoError(t, err)
 	require.Empty(t, problem)
 	require.Len(t, states, 1)
@@ -941,7 +935,7 @@ func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {
 
 func TestPersonEnrichmentHistoryRejectsInvalidFiltersBeforeProxy(t *testing.T) {
 	for _, flag := range []string{"--person=0", "--person=-1", "--limit=0", "--limit=201"} {
-		deps := personEnrichmentCommandDeps{isDaemonSubprocess: func() bool { return false }, proxyArgs: func(*cobra.Command, []string, map[string]string) error {
+		deps := personEnrichmentCommandDeps{isDaemonSubprocess: func() bool { return false }, proxyCommand: func(*cobra.Command, []string, map[string]string) error {
 			require.FailNow(t, "unexpected proxy")
 			return nil
 		}}
@@ -957,7 +951,7 @@ func TestPersonEnrichmentRenamedProvider(t *testing.T) {
 	require.NoError(t, err)
 	provider.Name = "renamed"
 	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}, f.Store)
-	states, problem, err := personEnrichmentStates(t.Context(), f.Store, deps.config(), deps.lookupEnv, nil)
+	states, problem, err := enrichmentjob.States(t.Context(), f.Store, deps.config(), deps.lookupEnv, nil)
 	require.NoError(t, err)
 	assert.NotEmpty(t, problem)
 	assert.Contains(t, states[0].Notice, provider.Name)
@@ -965,10 +959,10 @@ func TestPersonEnrichmentRenamedProvider(t *testing.T) {
 
 func TestPersonEnrichmentInvalidEndpoint(t *testing.T) {
 	f := storetest.New(t)
-	cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	cfg := enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 	cfg.Providers[0].Endpoint = "https://user:secret@"
 	cfg.ApplyDefaults()
-	states, problem, err := personEnrichmentStates(t.Context(), f.Store, cfg, nil, nil)
+	states, problem, err := enrichmentjob.States(t.Context(), f.Store, cfg, nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, problem, "endpoint must be a valid web address")
 	assert.NotContains(t, states[0].Notice, "secret")
@@ -1016,17 +1010,17 @@ func TestPersonEnrichmentNoticeForUnavailableField(t *testing.T) {
 			f := storetest.New(t)
 			field, err := f.Store.GetAttributeDefinitionBySlugContext(t.Context(), store.AttributeObjectPerson, "location")
 			require.NoError(t, err)
-			cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+			cfg := enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 			cfg.Providers[0].TargetKeys = []string{field.UniversalID}
 			cfg.ApplyDefaults()
 			lookup := func(string) (string, bool) { return strings.Repeat("s", 32), true }
-			_, problem, err := personEnrichmentStates(t.Context(), f.Store, cfg, lookup, nil)
+			_, problem, err := enrichmentjob.States(t.Context(), f.Store, cfg, lookup, nil)
 			require.NoError(t, err)
 			require.Empty(t, problem)
 
 			_, err = f.Store.UpdateAttributeDefinitionContext(t.Context(), field.ID, field.Revision, update)
 			require.NoError(t, err)
-			states, _, err := personEnrichmentStates(t.Context(), f.Store, cfg, lookup, nil)
+			states, _, err := enrichmentjob.States(t.Context(), f.Store, cfg, lookup, nil)
 			require.NoError(t, err)
 			require.Len(t, states, 1)
 			assert.Contains(t, states[0].Notice, "unavailable (deleted, inactive, or without a usable description)")
@@ -1037,7 +1031,7 @@ func TestPersonEnrichmentNoticeForUnavailableField(t *testing.T) {
 
 func TestEnrichmentDuplicatePolicy(t *testing.T) {
 	f := storetest.New(t)
-	cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	cfg := enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 	cfg.Providers[0].TargetKeys = []string{store.AttributeUniversalIDLocation}
 	copyProvider := cfg.Providers[0]
 	copyProvider.Name = "copy"
@@ -1144,4 +1138,31 @@ func TestPersonEnrichmentHistoryUncertainStart(t *testing.T) {
 	history, _, err := executePersonEnrichmentCommand(t, deps, "", "history")
 	require.NoError(t, err)
 	assert.Contains(t, history, "No clear answer: the provider may still have accepted and charged for the lookup")
+}
+
+func TestDefaultPersonEnrichmentLookupReadsRuntimeConfig(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	configured := enrichmenttest.Config(t)
+	t.Setenv("TEST_PROVIDER_KEY", "")
+	configured.People.Enrichment = enrichmenttest.CLIConfig(providercredentials.StoredSuppressionEnvironment)
+	empty, err := providercredentials.Read(configured.TokensDir())
+	requirements.NoError(err)
+	stored, err := providercredentials.PutSuppression(
+		configured.TokensDir(), empty.ETag, "runtime-suppression-key-0123456789012345",
+	)
+	requirements.NoError(err)
+
+	provider := configured.People.Enrichment.Providers[0]
+	_, err = providercredentials.Put(configured.TokensDir(), stored.ETag,
+		providercredentials.PersonEnrichmentID(provider.Name), provider.Endpoint, "stored-enrichment-secret")
+	requirements.NoError(err)
+	deps := Runtime{Config: func(context.Context) *config.Config { return configured }}.dependencies(t.Context())
+
+	value, ok := deps.lookupEnv(providercredentials.StoredSuppressionEnvironment)
+	assertions.True(ok)
+	assertions.Equal("runtime-suppression-key-0123456789012345", value)
+	value, ok = deps.proxyLookupEnv(providercredentials.StoredSuppressionEnvironment)
+	assertions.False(ok)
+	assertions.Empty(value)
 }

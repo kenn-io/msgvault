@@ -1,4 +1,4 @@
-package cmd
+package enrichmentcmd
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 
 func TestPersonEnrichmentStatusExplainsSetupFailure(t *testing.T) {
 	f := storetest.New(t)
-	cfg := personEnrichmentCLIConfig("TEST_MISSING_KEY")
+	cfg := enrichmenttest.CLIConfig("TEST_MISSING_KEY")
 	for _, tc := range []struct{ key, schedule, want string }{
 		{"", "0 * * * *", "TEST_MISSING_KEY"},
 		{strings.Repeat("s", 32), "bad", "schedule"},
@@ -57,7 +57,7 @@ func TestPersonEnrichmentDescriptionChange(t *testing.T) {
 	require.NoError(t, err)
 	deepCfg := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{deep}}
 	deepCfg.ApplyDefaults()
-	states, problem, err := personEnrichmentStates(ctx, f.Store, deepCfg, func(string) (string, bool) { return strings.Repeat("s", 32), true }, nil)
+	states, problem, err := enrichmentjob.States(ctx, f.Store, deepCfg, func(string) (string, bool) { return strings.Repeat("s", 32), true }, nil)
 	require.Empty(t, problem)
 	require.NoError(t, err)
 	require.Len(t, states, 1)
@@ -69,7 +69,7 @@ func TestPersonEnrichmentDescriptionChange(t *testing.T) {
 	deps := testPersonEnrichmentCommandDeps(t, deepCfg, f.Store)
 	_, _, err = executePersonEnrichmentCommand(t, deps, "", "run", "--person", strconv.FormatInt(person.ID, 10), "--provider", deep.Name, "--idempotency-key", "description")
 	require.ErrorContains(t, err, "active exact consent")
-	states, _, err = personEnrichmentStates(ctx, f.Store, deps.config(), deps.lookupEnv, nil)
+	states, _, err = enrichmentjob.States(ctx, f.Store, deps.config(), deps.lookupEnv, nil)
 	require.NoError(t, err)
 	require.Len(t, states, 1)
 	assert.True(t, strings.HasSuffix(states[0].Notice, "Needs consent. Restart msgvault after running: msgvault person enrichment consent "+states[0].Fingerprint), states[0].Notice)
@@ -100,7 +100,7 @@ func TestPersonEnrichmentDescriptionChange(t *testing.T) {
 
 func TestPersonEnrichmentStopsAllProvidersAfterFieldDeletion(t *testing.T) {
 	f := storetest.New(t)
-	cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	cfg := enrichmenttest.CLIConfig("TEST_SUPPRESSION_KEY")
 	t.Setenv(cfg.SuppressionKeyEnv, strings.Repeat("s", 32))
 	broken := cfg.Providers[0]
 	healthy, _, _ := enrichmenttest.WorkerProfile(t, f, "research", "TEST_RESEARCH_KEY")
@@ -110,7 +110,7 @@ func TestPersonEnrichmentStopsAllProvidersAfterFieldDeletion(t *testing.T) {
 	sched := scheduler.New(nil)
 	require.ErrorContains(t, enrichmentjob.Register(t.Context(), sched, f.Store, cfg, enrichmentjob.CredentialsForConfig(enrichmenttest.Config(t))), "attribute:bio")
 	assert.False(t, sched.IsJobScheduled(enrichmentjob.Name))
-	states, problem, err := personEnrichmentStates(t.Context(), f.Store, cfg, deps.lookupEnv, nil)
+	states, problem, err := enrichmentjob.States(t.Context(), f.Store, cfg, deps.lookupEnv, nil)
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(problem, "No lookups will run after a restart until this is fixed: "), problem)
 	require.Contains(t, problem, "attribute:bio")
