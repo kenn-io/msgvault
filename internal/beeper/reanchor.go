@@ -283,6 +283,7 @@ func (imp *Importer) Reanchor(ctx context.Context, opts ReanchorOptions) (*Reanc
 
 	state, rekeys, goneConvIDs := buildReanchorState(report.Chats)
 	state.MergedInto = prevState.MergedInto
+	state.StaleFull = prevState.StaleFull
 	report.AnchorsArmed = len(state.Anchors)
 	report.MessagesRekeyed = int64(len(rekeys))
 

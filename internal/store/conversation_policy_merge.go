@@ -21,6 +21,9 @@ var errMoveExcludedConversation = errors.New("moving a message out of an exclude
 type movedMessageRoom struct {
 	from int64
 	to   int64
+	// staleFull means that an explicit Full on the destination is older than
+	// the choice on the source room, so it does not stop the carry.
+	staleFull bool
 }
 
 // shouldCarryMovedMessageOverride reports whether moving a message from a room
@@ -85,6 +88,9 @@ func (s *Store) carryMovedMessageOverridesTx(ctx context.Context, tx *loggedTx, 
 		if existing, ok := carried[move.to]; ok {
 			toTier = existing
 		}
+		if move.staleFull && toTier == conversationpolicy.Full {
+			toTier = ""
+		}
 		if !shouldCarryMovedMessageOverride(fromTier, toTier) {
 			continue
 		}
@@ -144,8 +150,31 @@ func (s *Store) carryMovedMessageOverridesTx(ctx context.Context, tx *loggedTx, 
 // new messages go to another conversation. An importer calls it before it
 // writes them, because no archived message moves that would carry the choice.
 func (s *Store) CarryConversationExclusionContext(ctx context.Context, from, to int64) error {
+	return s.carryConversationExclusion(ctx, movedMessageRoom{from: from, to: to})
+}
+
+// CarryConversationExclusionOverStaleFullContext is like
+// CarryConversationExclusionContext, but an explicit Full on the destination
+// does not win. Use it when that choice was made before the chat was in from.
+func (s *Store) CarryConversationExclusionOverStaleFullContext(ctx context.Context, from, to int64) error {
+	return s.carryConversationExclusion(ctx, movedMessageRoom{from: from, to: to, staleFull: true})
+}
+
+// ConversationOverrideContext returns the tier that the user chose for a
+// conversation, in the archive or in the configuration, or "" without a choice.
+func (s *Store) ConversationOverrideContext(ctx context.Context, conversationID int64) (conversationpolicy.Tier, error) {
+	var tier conversationpolicy.Tier
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		overrides, err := s.conversationOverridesTx(ctx, tx, []int64{conversationID})
+		tier = overrides[conversationID]
+		return err
+	})
+	return tier, err
+}
+
+func (s *Store) carryConversationExclusion(ctx context.Context, move movedMessageRoom) error {
 	carry := func(tx *loggedTx) error {
-		return s.carryMovedMessageOverridesTx(ctx, tx, []movedMessageRoom{{from: from, to: to}})
+		return s.carryMovedMessageOverridesTx(ctx, tx, []movedMessageRoom{move})
 	}
 	// Most calls have nothing to carry and do not need the exclusive lock.
 	err := s.withReadSnapshotContext(ctx, carry)

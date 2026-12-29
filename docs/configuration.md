@@ -920,7 +920,8 @@ an import moves messages to a new chat ID, the result stays `cold` if the
 previous conversation was set to `cold`. The same applies when you merge chats
 in Beeper or split a merged chat. Each Beeper account keeps its own part of a
 merged chat, so a `cold` Signal chat does not make the WhatsApp messages `cold`.
-To include the new chat, set it to `full`.
+To include the new chat, set it to `full`. In Beeper, a `full` that you set
+before a merge or split does not undo a `cold` that you set after it.
 
 `list` prints JSON with source IDs, provider room IDs, roster status, effective
 tiers and selected overrides. Use its source ID and provider ID with `set` or

@@ -316,6 +316,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		state = NewSyncState()
 		state.Anchors = previous.Anchors
 		state.MergedInto = previous.MergedInto
+		state.StaleFull = previous.StaleFull
 		// Keep known chat IDs so the full listing can reconcile disappearances.
 		// Each chat starts with empty progress so its history is fetched again.
 		for chatID, previousChat := range previous.Chats {
@@ -995,10 +996,11 @@ func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int
 		if container == "" {
 			return nil
 		}
-		if err := imp.carryChatExclusion(ctx, sourceID, container, ch); err != nil {
+		if err := imp.carryChatExclusion(ctx, sourceID, container, ch, state); err != nil {
 			return err
 		}
 		delete(state.MergedInto, ch.ID)
+		delete(state.StaleFull, ch.ID)
 		return nil
 	}
 	for _, memberID := range ch.Merge.ChatIDs {
@@ -1021,12 +1023,13 @@ func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int
 			}
 		}
 		if ours {
-			if err := imp.carryChatExclusion(ctx, sourceID, cmp.Or(previous, memberID), ch); err != nil {
+			if err := imp.carryChatExclusion(ctx, sourceID, cmp.Or(previous, memberID), ch, state); err != nil {
 				return err
 			}
 		}
 		state.setMergedInto(memberID, ch.ID)
 	}
+	delete(state.StaleFull, ch.ID)
 	return nil
 }
 
@@ -1059,7 +1062,10 @@ func (imp *Importer) archiveConfiguredMember(ctx context.Context, sourceID int64
 	return true, nil
 }
 
-func (imp *Importer) carryChatExclusion(ctx context.Context, sourceID int64, fromChatID string, to *wire.Chat) error {
+// carryChatExclusion keeps the messages of a chat excluded when they go to
+// another chat. An explicit full on that chat wins, unless it is older than the
+// time the messages spent in fromChatID.
+func (imp *Importer) carryChatExclusion(ctx context.Context, sourceID int64, fromChatID string, to *wire.Chat, state *SyncState) error {
 	from, archived, err := imp.store.LookupConversationIDContext(ctx, sourceID, fromChatID)
 	if err != nil {
 		return fmt.Errorf("look up Beeper chat %q: %w", fromChatID, err)
@@ -1071,8 +1077,19 @@ func (imp *Importer) carryChatExclusion(ctx context.Context, sourceID int64, fro
 	if err != nil {
 		return fmt.Errorf("ensure conversation for Beeper chat %q: %w", to.ID, err)
 	}
-	if err := imp.store.CarryConversationExclusionContext(ctx, from, convID); err != nil {
+	carry := imp.store.CarryConversationExclusionContext
+	if state.StaleFull[to.ID] {
+		carry = imp.store.CarryConversationExclusionOverStaleFullContext
+	}
+	if err := carry(ctx, from, convID); err != nil {
 		return fmt.Errorf("carry policy of Beeper chat %q to %q: %w", fromChatID, to.ID, err)
+	}
+	tier, err := imp.store.ConversationOverrideContext(ctx, from)
+	if err != nil {
+		return fmt.Errorf("read policy of Beeper chat %q: %w", fromChatID, err)
+	}
+	if tier == conversationpolicy.Full {
+		state.setStaleFull(fromChatID)
 	}
 	return nil
 }
