@@ -136,10 +136,6 @@ type SyncState struct {
 	// holds its messages. It tells a new merge or split from one whose
 	// conversation policy was carried over already.
 	MergedInto map[string]string `json:"merged_into,omitempty"`
-	// StaleFull holds the chats that were set to full when a merge or split
-	// moved their messages to another chat. If such a chat comes back, that
-	// choice is older than the one made for the other chat.
-	StaleFull map[string]bool `json:"stale_full,omitempty"`
 }
 
 func NewSyncState() *SyncState {
@@ -165,13 +161,6 @@ func (s *SyncState) setMergedInto(memberID, containerID string) {
 		s.MergedInto = map[string]string{}
 	}
 	s.MergedInto[memberID] = containerID
-}
-
-func (s *SyncState) setStaleFull(chatID string) {
-	if s.StaleFull == nil {
-		s.StaleFull = map[string]bool{}
-	}
-	s.StaleFull[chatID] = true
 }
 
 func (s *SyncState) Marshal() (string, error) {
@@ -242,5 +231,4 @@ func (s *SyncState) Merge(other *SyncState) {
 	s.CycleWatermark = other.CycleWatermark
 	s.TailScanStarted = other.TailScanStarted
 	s.MergedInto = other.MergedInto
-	s.StaleFull = other.StaleFull
 }

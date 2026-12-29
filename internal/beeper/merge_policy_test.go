@@ -230,14 +230,18 @@ func TestBeeperMergeRespectsTierAndLaterChoices(t *testing.T) {
 		split := policyMember(at, policyMessage("old", 1, now), policyMessage("new3", 3, at))
 		assert.Equal(t, map[string]string{"old": "cold", "new2": "cold", "new3": "cold"}, sync(split))
 	})
-	t.Run("full chosen for the member while it is merged", func(t *testing.T) {
+	t.Run("full from before a member left and came back", func(t *testing.T) {
 		sync, setTier := setup(t)
 		sync(merged(policyContainerID, 2)...)
-		setTier(policyContainerID, conversationpolicy.Cold)
-		setTier(policyMemberID, conversationpolicy.Full)
-		at := now.Add(3 * time.Minute)
-		tiers := sync(policyMember(at, policyMessage("old", 1, now), policyMessage("new3", 3, at)))
-		assert.Equal(t, "full", tiers["new3"])
+		setTier(policyContainerID, conversationpolicy.Full)
+		sync(merged(nextID, 3)...)
+		// The first container is still in use without the member.
+		others := policyContainer(now.Add(4 * time.Minute))
+		others.Merge = &wire.ChatMerge{ChatIDs: []string{"!wa:example.test"}}
+		sync(append(merged(nextID, 3), others)...)
+		setTier(nextID, conversationpolicy.Cold)
+		tiers := sync(merged(policyContainerID, 5)...)
+		assert.Equal(t, "cold", tiers["new5"])
 	})
 	t.Run("full chosen again after the split", func(t *testing.T) {
 		sync, setTier := setup(t)
