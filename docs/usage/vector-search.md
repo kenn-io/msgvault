@@ -105,7 +105,8 @@ index.
 
 **Turn on** brings back the saved provider, whether it's the built-in one,
 Ollama, a hosted provider, or your own server. It picks up an unfinished index
-where it stopped, then adds messages that arrived while search was off.
+where it stopped if the model and settings haven't changed, then adds messages
+that arrived while search was off.
 
 While search is off, CLI, HTTP, and MCP requests that ask for `vector` or
 `hybrid` mode fail with `vector_not_enabled`, and `msgvault embeddings build`
