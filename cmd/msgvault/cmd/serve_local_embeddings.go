@@ -117,22 +117,15 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	}
 	provider, server := "", ""
 	if configured {
-		switch {
-		case cfg.Embeddings.LocalOnly:
-			provider = "builtin"
-		case cfg.Enabled && followed != "" && cfg.Embeddings.Endpoint == followed:
-			provider, server = "server", embeddingServerLabel(followedURL)
-		case cfg.Enabled && isOllamaEmbeddingEndpoint(ctx, cfg.Embeddings.Endpoint):
-			provider = "ollama"
-		default:
-			provider = "configured"
-		}
+		provider, server = configuredProvider(ctx, cfg, followed, followedURL)
+	} else if named := c.turnOnServer(ctx); named != nil {
+		provider, server, status.DownloadBytes = "server", embeddingServerLabel(named.URL), 0
 	}
 	if provider == "" && status.OllamaAvailable {
 		provider = "ollama"
 	}
 	// Turning on prefers an existing local Granite 30M model over a download.
-	if !configured && provider != "ollama" && c.ollamaHoldsText(ctx) {
+	if !configured && server == "" && provider != "ollama" && c.ollamaHoldsText(ctx) {
 		provider, status.DownloadBytes = "ollama", 0
 	}
 	if provider == "configured" {
@@ -140,6 +133,28 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	}
 	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
 		DownloadBytes: status.DownloadBytes, Phase: "idle", Running: running, Error: initError}, nil
+}
+
+// configuredProvider names the provider the settings or the followed server supply.
+func configuredProvider(ctx context.Context, cfg vector.Config, followed, followedURL string) (provider, server string) {
+	switch {
+	case cfg.Embeddings.LocalOnly:
+		return "builtin", ""
+	case cfg.Enabled && followed != "" && cfg.Embeddings.Endpoint == followed:
+		return "server", embeddingServerLabel(followedURL)
+	case cfg.Enabled && isOllamaEmbeddingEndpoint(ctx, cfg.Embeddings.Endpoint):
+		return "ollama", ""
+	default:
+		return "configured", ""
+	}
+}
+
+// turnOnServer is the named server Turn on follows when no provider is configured.
+func (c *localEmbeddingsController) turnOnServer(ctx context.Context) *embedlocal.Server {
+	if store.IsPostgresURL(c.dbPath) {
+		return nil
+	}
+	return c.namedServer(ctx)
 }
 
 // ollamaHoldsText reports whether the Ollama server msgvault is set to use runs
@@ -243,6 +258,9 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if store.IsPostgresURL(c.dbPath) {
 		return nil
 	}
+	if loaded.Vector.TextProviderConfigured() || loaded.Vector.ExplicitlyDisabled() {
+		return nil
+	}
 	// msgvault's own provider wins, then the named server, then the built-in choice.
 	named := c.namedServer(ctx)
 	if named == nil {
@@ -255,7 +273,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	if loaded.Vector.TextProviderConfigured() {
+	if loaded.Vector.TextProviderConfigured() || loaded.Vector.ExplicitlyDisabled() {
 		return nil
 	}
 	if named != nil {
@@ -337,24 +355,25 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		loaded = &liveConfig
 	} else {
 		loaded, err = c.state.cfg.ReloadConfigFile(snapshot)
-		if err == nil && retry && !loaded.Vector.Enabled {
-			retry = false
-		}
-		if err == nil && !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
-			err = loaded.Vector.Embeddings.Validate() // Keep a saved custom model instead of replacing it with Nomic.
-		}
-		if err != nil {
+		if err != nil || startup && loaded.Vector.ExplicitlyDisabled() {
 			return err
 		}
+		retry = retry && loaded.Vector.Enabled
+		if !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
+			if err := loaded.Vector.Embeddings.Validate(); err != nil { // Keep a saved custom model instead of replacing it with Nomic.
+				return err
+			}
+		}
 	}
-	if !startup && !retry && named == nil && !store.IsPostgresURL(c.dbPath) && !loaded.Vector.TextProviderConfigured() {
-		named = c.namedServer(ctx)
+	if !startup && !retry && named == nil && !loaded.Vector.TextProviderConfigured() {
+		named = c.turnOnServer(ctx)
 	}
 	var lane setupLanePlan
+	var configKeys toml.MetaData
 	if retry {
 		lane = setupLanePlan{Action: planActionEnable, local: loaded.Vector.Embeddings.LocalOnly}
 	} else {
-		configKeys, err := toml.Decode(string(snapshot.Content), &map[string]any{})
+		configKeys, err = toml.Decode(string(snapshot.Content), &map[string]any{})
 		if err != nil {
 			return fmt.Errorf("read local search settings: %w", err)
 		}
@@ -379,9 +398,13 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if lane.Action != planActionEnable {
 		return errors.New(lane.Reason)
 	}
+	var clearDisabled []config.Edit
+	if loaded.Vector.ExplicitlyDisabled() {
+		clearDisabled = config.CaseInsensitiveKeyRemovals(configKeys, tomlTableVector, "enabled", named == nil)
+	}
 	nextConfig := loaded
 	if len(lane.edits) != 0 {
-		candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
+		candidate, err := config.PreviewConfigTableEditsAfter(snapshot, clearDisabled, lane.edits)
 		if err != nil {
 			return err
 		}
@@ -498,15 +521,21 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
 	}
-	if !startup && named == nil && (!retry || live == nil) {
-		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits); err != nil {
+	if !startup && (!retry || live == nil) {
+		var editErr error
+		if named != nil && len(clearDisabled) > 0 {
+			_, editErr = config.EditConfigFile(loaded.ConfigFilePath(), snapshot.ETag, clearDisabled)
+		} else if named == nil {
+			_, editErr = config.EditConfigTablesAfter(loaded.ConfigFilePath(), snapshot.ETag, clearDisabled, lane.edits)
+		}
+		if editErr != nil {
 			if live == nil {
 				_ = vf.Close()
 			}
-			if errors.Is(err, config.ErrConfigConflict) {
-				return localEmbeddingsConflictError{cause: err}
+			if errors.Is(editErr, config.ErrConfigConflict) {
+				return localEmbeddingsConflictError{cause: editErr}
 			}
-			return err
+			return editErr
 		}
 	}
 	publicationErr := c.publishText(nextCtx, vf, &state, named)
