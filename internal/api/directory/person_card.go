@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"cmp"
@@ -17,7 +17,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
-	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -59,8 +58,8 @@ var (
 	_ PersonCardMeetingsStore = (*store.Store)(nil)
 )
 
-func registerPersonCardRoutes(api huma.API) {
-	op := rawAPIV1Operation("getPersonCard", http.MethodGet, "/people/{ref}/card", "Prepare a bounded person card (owner only)")
+func (resolve Routes) RegisterPersonCardRoutes(api huma.API) {
+	op := apiwire.NewOperation("getPersonCard", http.MethodGet, "/people/{ref}/card", "Prepare a bounded person card (owner only)")
 	op.Description = "Read-only current profile projection with dated citations, ranked follow-ups, and explicit gaps. as_of is an evaluation time, not a historical snapshot."
 	minItems := float64(personcard.MinMaxItems)
 	maxItems := float64(personcard.MaxItemsLimit)
@@ -94,7 +93,7 @@ func registerPersonCardRoutes(api huma.API) {
 	}
 	op.Responses = apiwire.JSONResponsesFor[personcard.PersonCardResult](api)
 	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleGetPersonCard))
+	apiwire.RegisterRawRoute(api, op, resolve.bind((*Handler).handleGetPersonCard))
 }
 
 func parsePersonCardOptions(q url.Values, now time.Time) (personcard.Options, string) {
@@ -148,8 +147,8 @@ func parsePersonCardOptions(q url.Values, now time.Time) (personcard.Options, st
 	return opts, ""
 }
 
-func (s *Server) handleGetPersonCard(w http.ResponseWriter, r *http.Request) {
-	now := s.clockNow().UTC()
+func (s *Handler) handleGetPersonCard(w http.ResponseWriter, r *http.Request) {
+	now := s.ClockNow().UTC()
 	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", "Invalid query parameters")
 		return
@@ -168,7 +167,7 @@ func (s *Server) handleGetPersonCard(w http.ResponseWriter, r *http.Request) {
 	if kind == personcard.RefKindEmail {
 		ref = "email:" + email
 	}
-	backend, ok := s.store.(PersonCardStore)
+	backend, ok := s.Store.(PersonCardStore)
 	if !ok {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "person_cards_unavailable", "Person cards are unavailable")
 		return
@@ -179,7 +178,7 @@ func (s *Server) handleGetPersonCard(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, store.ErrPersonNotFound) || errors.Is(err, sql.ErrNoRows) {
 			apiwire.WriteError(w, http.StatusNotFound, "person_not_found", "Person not found")
 		} else if !apiwire.WriteIfContextError(w, err) {
-			s.logger.Error("resolve person card", "error", err)
+			s.Logger.Error("resolve person card", "error", err)
 			apiwire.WriteError(w, http.StatusInternalServerError, "person_card_failed", "Could not read person card")
 		}
 		return
@@ -241,16 +240,16 @@ func (s *Server) handleGetPersonCard(w http.ResponseWriter, r *http.Request) {
 			apiwire.WriteError(w, http.StatusBadRequest, "budget_too_small", "Card cannot fit this byte budget; increase max_bytes")
 			return
 		}
-		s.logger.Error("encode person card", "error", err)
+		s.Logger.Error("encode person card", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_card_failed", "Could not encode person card")
 		return
 	}
 	writePersonCardJSON(w, result)
 }
 
-func (s *Server) writePersonCardRequiredError(w http.ResponseWriter, err error) {
+func (s *Handler) writePersonCardRequiredError(w http.ResponseWriter, err error) {
 	if !apiwire.WriteIfContextError(w, err) {
-		s.logger.Error("read person card profile", "error", err)
+		s.Logger.Error("read person card profile", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "person_card_failed", "Could not read required person profile")
 	}
 }
@@ -310,8 +309,8 @@ func resolvePersonCard(
 	return p, "ok", nil, nil, err
 }
 
-func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *personcard.Inputs) error {
-	if emp, ok := s.store.(directory.EmploymentStore); ok {
+func (s *Handler) fillPersonCardProfile(ctx context.Context, personID int64, in *personcard.Inputs) error {
+	if emp, ok := s.Store.(EmploymentStore); ok {
 		proj, found, err := emp.PrimaryCurrentEmploymentContext(ctx, personID)
 		if err != nil {
 			return err
@@ -321,7 +320,7 @@ func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *
 			in.Person.UntrustedText.Title = proj.Title
 		}
 	}
-	if tracking, ok := s.store.(directory.PersonTrackingStore); ok {
+	if tracking, ok := s.Store.(PersonTrackingStore); ok {
 		state, err := tracking.GetPersonTrackingContext(ctx, personID)
 		if err != nil && !errors.Is(err, store.ErrPersonNotFound) {
 			return err
@@ -330,7 +329,7 @@ func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *
 			in.Person.Tracked = state.Tracked
 		}
 	}
-	if attrs, ok := s.store.(directory.PersonAttributeStore); ok {
+	if attrs, ok := s.Store.(PersonAttributeStore); ok {
 		defs, defErr := attrs.ListAttributeDefinitionsContext(ctx, store.AttributeDefinitionFilter{
 			ObjectType:    store.AttributeObjectPerson,
 			IncludeHidden: true,
@@ -354,7 +353,7 @@ func (s *Server) fillPersonCardProfile(ctx context.Context, personID int64, in *
 	return nil
 }
 
-func (s *Server) gatherPersonCardInputs(ctx context.Context, person *store.Person, in *personcard.Inputs, opts personcard.Options) {
+func (s *Handler) gatherPersonCardInputs(ctx context.Context, person *store.Person, in *personcard.Inputs, opts personcard.Options) {
 	s.gatherPersonCardContactState(ctx, person.ID, in, opts)
 	s.gatherPersonCardBrief(ctx, person.ID, in)
 	s.gatherPersonCardLoops(ctx, person.ID, in, opts)
@@ -364,15 +363,15 @@ func (s *Server) gatherPersonCardInputs(ctx context.Context, person *store.Perso
 	s.gatherPersonCardFacts(ctx, person.ID, in, opts)
 }
 
-func (s *Server) recordPersonCardGap(in *personcard.Inputs, code string, err error) {
+func (s *Handler) recordPersonCardGap(in *personcard.Inputs, code string, err error) {
 	if err != nil {
-		s.logger.Warn("person card optional reader failed", "gap", code, "error", err)
+		s.Logger.Warn("person card optional reader failed", "gap", code, "error", err)
 	}
 	in.Gaps = append(in.Gaps, code)
 }
 
-func (s *Server) gatherPersonCardContactState(ctx context.Context, personID int64, in *personcard.Inputs, opts personcard.Options) {
-	act, ok := s.store.(directory.ActivityStore)
+func (s *Handler) gatherPersonCardContactState(ctx context.Context, personID int64, in *personcard.Inputs, opts personcard.Options) {
+	act, ok := s.Store.(ActivityStore)
 	if !ok {
 		s.recordPersonCardGap(in, "contact_state_unavailable", nil)
 		return
@@ -402,8 +401,8 @@ func (s *Server) gatherPersonCardContactState(ctx context.Context, personID int6
 	}
 }
 
-func (s *Server) gatherPersonCardBrief(ctx context.Context, personID int64, in *personcard.Inputs) {
-	briefs, ok := s.store.(directory.PersonBriefStore)
+func (s *Handler) gatherPersonCardBrief(ctx context.Context, personID int64, in *personcard.Inputs) {
+	briefs, ok := s.Store.(PersonBriefStore)
 	if !ok {
 		s.recordPersonCardGap(in, "brief_unavailable", nil)
 		return
@@ -419,7 +418,7 @@ func (s *Server) gatherPersonCardBrief(ctx context.Context, personID int64, in *
 	if brief == nil || brief.Status == "rejected" {
 		return
 	}
-	pointers, err := s.directoryHandler().PersonBriefEvidence(ctx, briefs, brief.ID)
+	pointers, err := s.personBriefEvidence(ctx, briefs, brief.ID)
 	if err != nil {
 		s.recordPersonCardGap(in, "brief_unavailable", err)
 		return
@@ -455,13 +454,13 @@ func personCardBriefEvidenceRef(raw string) string {
 	return raw
 }
 
-func (s *Server) gatherPersonCardLoops(ctx context.Context, personID int64, in *personcard.Inputs, opts personcard.Options) {
-	loopStore, ok := s.store.(loops.Store)
+func (s *Handler) gatherPersonCardLoops(ctx context.Context, personID int64, in *personcard.Inputs, opts personcard.Options) {
+	loopStore, ok := s.Store.(loops.Store)
 	if !ok {
 		s.recordPersonCardGap(in, "open_loops_unavailable", nil)
 		return
 	}
-	evidence := &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}
+	evidence := s.LoopEvidence(loopStore)
 	res, err := loops.List(ctx, evidence, loops.Options{PersonID: personID, Limit: 20}, opts.AsOf)
 	if err != nil {
 		s.recordPersonCardGap(in, "open_loops_unavailable", err)
@@ -482,9 +481,9 @@ func (s *Server) gatherPersonCardLoops(ctx context.Context, personID int64, in *
 	}
 }
 
-func (s *Server) gatherPersonCardActions(ctx context.Context, person *store.Person, in *personcard.Inputs) {
-	meetings, ok := s.store.(MeetingStore)
-	if !ok {
+func (s *Handler) gatherPersonCardActions(ctx context.Context, person *store.Person, in *personcard.Inputs) {
+	meetings := s.MeetingActions
+	if meetings == nil {
 		s.recordPersonCardGap(in, "actions_unavailable", nil)
 		return
 	}
@@ -527,8 +526,8 @@ func (s *Server) gatherPersonCardActions(ctx context.Context, person *store.Pers
 	}
 }
 
-func (s *Server) gatherPersonCardMeetings(ctx context.Context, person *store.Person, in *personcard.Inputs, opts personcard.Options) {
-	ms, ok := s.store.(PersonCardMeetingsStore)
+func (s *Handler) gatherPersonCardMeetings(ctx context.Context, person *store.Person, in *personcard.Inputs, opts personcard.Options) {
+	ms, ok := s.Store.(PersonCardMeetingsStore)
 	if !ok {
 		s.recordPersonCardGap(in, "meetings_unavailable", nil)
 		return
@@ -540,7 +539,7 @@ func (s *Server) gatherPersonCardMeetings(ctx context.Context, person *store.Per
 		}
 	}
 	if len(person.ParticipantIDs) > 0 {
-		if backend, ok := s.store.(PersonCardStore); ok {
+		if backend, ok := s.Store.(PersonCardStore); ok {
 			obsParticipantIDs := slices.Clone(person.ParticipantIDs)
 			if identity, err := backend.GetParticipantIdentityContext(ctx, person.ParticipantIDs); err == nil && identity != nil {
 				for _, m := range identity.Members {
@@ -609,12 +608,12 @@ func (s *Server) gatherPersonCardMeetings(ctx context.Context, person *store.Per
 	}
 }
 
-func (s *Server) gatherPersonCardAgenda(ctx context.Context, personID int64, in *personcard.Inputs) {
-	if s.personAgendaOperations == nil {
+func (s *Handler) gatherPersonCardAgenda(ctx context.Context, personID int64, in *personcard.Inputs) {
+	if s.Agenda == nil {
 		s.recordPersonCardGap(in, "agenda_unavailable", nil)
 		return
 	}
-	result, err := s.personAgendaOperations.List(ctx, personID)
+	result, err := s.Agenda.List(ctx, personID)
 	if err != nil {
 		s.recordPersonCardGap(in, "agenda_unavailable", err)
 		return
@@ -636,9 +635,9 @@ func (s *Server) gatherPersonCardAgenda(ctx context.Context, personID int64, in 
 	}
 }
 
-func (s *Server) gatherPersonCardFacts(ctx context.Context, personID int64, in *personcard.Inputs, opts personcard.Options) {
-	attrs, hasAttrs := s.store.(directory.PersonAttributeStore)
-	facts, hasFacts := s.store.(directory.PersonFactStore)
+func (s *Handler) gatherPersonCardFacts(ctx context.Context, personID int64, in *personcard.Inputs, opts personcard.Options) {
+	attrs, hasAttrs := s.Store.(PersonAttributeStore)
+	facts, hasFacts := s.Store.(PersonFactStore)
 	if !hasAttrs && !hasFacts {
 		s.recordPersonCardGap(in, "facts_unavailable", nil)
 		return
