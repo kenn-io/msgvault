@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -606,7 +607,7 @@ func newScopedFullTextServer(t *testing.T) (*Server, *store.Store) {
 	requirements.NoError(err)
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: st,
-		Engine: newExploreDuckDBFixture(t), SavedViewStore: st, Logger: testLogger(),
+		Engine: newExploreDuckDBFixture(t), SavedViewStore: savedview.NewCatalog(st), Logger: testLogger(),
 	})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })

@@ -755,6 +755,17 @@ func (s *Store) LoggedReader() LoggedReader {
 	return s.db
 }
 
+// LoggedWriter binds and logs archive statements without exposing the connection pool.
+type LoggedWriter interface {
+	LoggedReader
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// LoggedWriter returns the archive writer and the dialect it uses for binding.
+func (s *Store) LoggedWriter() (LoggedWriter, Dialect) {
+	return s.db, s.dialect
+}
+
 // DB returns the underlying *sql.DB for consumers that need to
 // pass the raw handle elsewhere (e.g. the DuckDB engine's
 // sqlite_scan wrapper). The wrapper's structured-logging

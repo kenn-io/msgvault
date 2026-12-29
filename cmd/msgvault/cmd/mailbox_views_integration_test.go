@@ -17,6 +17,7 @@ import (
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/query"
 	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -31,7 +32,7 @@ func assertProviderMailboxSavedViewMCP(t *testing.T, st *store.Store, path, anal
 	requirements.NoError(err)
 	defer func() { _ = engine.Close() }()
 	cfg := &config.Config{Server: config.ServerConfig{APIKey: "synthetic-mailbox-owner"}}
-	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st}, SavedViewStore: st, Engine: engine, Logger: slog.New(slog.DiscardHandler)})
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st}, SavedViewStore: savedview.NewCatalog(st), Engine: engine, Logger: slog.New(slog.DiscardHandler)})
 	defer func() { _ = srv.Shutdown(context.WithoutCancel(t.Context())) }()
 	daemon := httptest.NewServer(srv.Router())
 	defer daemon.Close()

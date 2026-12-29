@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -257,7 +258,7 @@ func newSavedViewTestServer(t *testing.T) *Server {
 	srv := NewServerWithOptions(ServerOptions{
 		Config:         &config.Config{Server: config.ServerConfig{APIKey: testSessionAPIKey}},
 		Store:          st,
-		SavedViewStore: st,
+		SavedViewStore: savedview.NewCatalog(st),
 		Logger:         testLogger(),
 	})
 	// Cleanup runs after t.Context() is canceled.
@@ -425,9 +426,9 @@ func TestSavedViewsReadReportsUnsupportedSchema(t *testing.T) {
 	requirements := require.New(t)
 	srv := newSavedViewTestServer(t)
 	session := loginSavedViewSession(t, srv)
-	st, ok := srv.savedViewStore.(*store.Store)
+	st, ok := srv.store.(*store.Store)
 	requirements.True(ok)
-	view, err := st.CreateSavedView(t.Context(), store.SavedViewInput{
+	view, err := srv.savedViewStore.CreateSavedView(t.Context(), store.SavedViewInput{
 		Name: "Future view", CanonicalState: json.RawMessage(`{}`),
 		SchemaVersion: store.CurrentSavedViewSchemaVersion,
 	})
@@ -464,9 +465,9 @@ func TestSavedViewsReadPreservesIncompatibleDefinitions(t *testing.T) {
 			requirements := require.New(t)
 			srv := newSavedViewTestServer(t)
 			session := loginSavedViewSession(t, srv)
-			st, ok := srv.savedViewStore.(*store.Store)
+			st, ok := srv.store.(*store.Store)
 			requirements.True(ok)
-			view, err := st.CreateSavedView(t.Context(), store.SavedViewInput{
+			view, err := srv.savedViewStore.CreateSavedView(t.Context(), store.SavedViewInput{
 				Name: tc.name, CanonicalState: json.RawMessage(`{}`), SchemaVersion: 1,
 			})
 			requirements.NoError(err)

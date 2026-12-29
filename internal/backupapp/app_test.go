@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/msgvault/internal/backupapp"
+	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -125,7 +126,7 @@ func TestBackupRestorePreservesSavedViews(t *testing.T) {
 	archiveUID, err := st.ArchiveUID()
 	requirements.NoError(err)
 	description := "Shared analytical definition"
-	created, err := st.CreateSavedView(ctx, store.SavedViewInput{
+	created, err := savedview.NewCatalog(st).CreateSavedView(ctx, store.SavedViewInput{
 		Name:           "Invoices",
 		Description:    &description,
 		CanonicalState: json.RawMessage(`{"query":"invoice","search_mode":"full_text"}`),
@@ -153,7 +154,7 @@ func TestBackupRestorePreservesSavedViews(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Equal(archiveUID, restoredArchiveUID, "backup and restore must preserve archive identity")
 
-	got, err := restored.GetSavedView(ctx, created.ID)
+	got, err := savedview.NewCatalog(restored).GetSavedView(ctx, created.ID)
 	requirements.NoError(err)
 	assertions.Equal(created.Name, got.Name)
 	assertions.Equal(created.Description, got.Description)

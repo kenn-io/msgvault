@@ -80,6 +80,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
+	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/search"
@@ -1235,7 +1236,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	apiOpts := api.ServerOptions{
 		Config:         cfg,
 		Store:          storeAdapter,
-		SavedViewStore: s,
+		SavedViewStore: savedview.NewCatalog(s),
 		Engine:         engine,
 		SQLQueryRunner: func(requestCtx context.Context, sql string, fresh bool) (*query.QueryResult, *api.CacheBuildAccepted, error) {
 			if apiServer == nil {

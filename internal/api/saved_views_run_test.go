@@ -37,7 +37,7 @@ func newSavedViewRunTestServer(t *testing.T) (*Server, *store.Store) {
 	srv := NewServerWithOptions(ServerOptions{
 		Config:         &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:          &mockStore{},
-		SavedViewStore: st,
+		SavedViewStore: savedview.NewCatalog(st),
 		Engine:         newExploreDuckDBFixture(t),
 		Logger:         testLogger(),
 	})
@@ -48,7 +48,7 @@ func newSavedViewRunTestServer(t *testing.T) (*Server, *store.Store) {
 
 func createRunTestView(t *testing.T, st *store.Store, name, state string) *store.SavedView {
 	t.Helper()
-	view, err := st.CreateSavedView(t.Context(), store.SavedViewInput{
+	view, err := savedview.NewCatalog(st).CreateSavedView(t.Context(), store.SavedViewInput{
 		Name: name, CanonicalState: json.RawMessage(state), SchemaVersion: store.CurrentSavedViewSchemaVersion,
 	})
 	require.NoError(t, err)
@@ -104,12 +104,12 @@ func TestRunSavedViewPreservesVersionedPipeMeaning(t *testing.T) {
 	assertions := assert.New(t)
 	st, engine := newExploreSearchFixture(t, []string{"alpha | gamma", "alpha", "gamma"})
 	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: st, SavedViewStore: st,
+		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: st, SavedViewStore: savedview.NewCatalog(st),
 		Engine: engine, Logger: testLogger(),
 	})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	view, err := st.CreateSavedView(t.Context(), store.SavedViewInput{
+	view, err := savedview.NewCatalog(st).CreateSavedView(t.Context(), store.SavedViewInput{
 		Name: "v1 literal AND", SchemaVersion: 1,
 		CanonicalState: json.RawMessage(`{"query":"alpha | gamma","search_mode":"full_text"}`),
 	})
@@ -189,7 +189,7 @@ func TestRunSavedViewCalendarGroupsUseRequestedTimezoneAndNewestFirst(t *testing
 	engine := &peopleAPIEngine{MockEngine: &querytest.MockEngine{}, groupResult: &query.ExploreGroupResponse{
 		Rows: []query.ExploreGroupRow{{Key: "2026-07", Count: 1}}, TotalCount: 2, CacheRevision: "cache-1",
 	}}
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: &mockStore{}, SavedViewStore: st, Engine: engine, Logger: testLogger()})
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: &mockStore{}, SavedViewStore: savedview.NewCatalog(st), Engine: engine, Logger: testLogger()})
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	for _, dimension := range []string{"month", "year"} {
 		t.Run(dimension, func(t *testing.T) {
@@ -419,7 +419,7 @@ func TestRunSavedViewSemanticFilesDeclareDeletionScopeAndOmitScopeCounts(t *test
 	srv := NewServerWithOptions(ServerOptions{
 		Config:         &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:          &mockStore{messages: []APIMessage{{ID: 1}}, total: 1, stats: &StoreStats{}},
-		SavedViewStore: st, Engine: engine, HybridEngine: hybridEngine, Backend: backend, Logger: testLogger(),
+		SavedViewStore: savedview.NewCatalog(st), Engine: engine, HybridEngine: hybridEngine, Backend: backend, Logger: testLogger(),
 	})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
@@ -484,7 +484,7 @@ func TestRunSavedViewConversationScope(t *testing.T) {
 func TestRunSavedViewConversationScopeHidesColdAndDeletedRooms(t *testing.T) {
 	t.Parallel()
 	srv, st, _ := liveExploreTestServer(t)
-	srv.savedViewStore = st
+	srv.savedViewStore = savedview.NewCatalog(st)
 	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type,title)
  VALUES(2,1,'private','group_chat','Hidden room'),(3,1,'removed','group_chat','Removed room');
  INSERT INTO messages(source_id,source_message_id,conversation_id,message_type,snippet,sent_at,deleted_at)

@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -1021,7 +1022,7 @@ func TestServerReadOnlyAnalyticalPostsBypassHeldOperationGate(t *testing.T) { //
 		Engine:         &gateAnalyticsEngine{MockEngine: &querytest.MockEngine{}},
 		Logger:         testLogger(),
 		OperationGate:  gate,
-		SavedViewStore: st,
+		SavedViewStore: savedview.NewCatalog(st),
 	})
 
 	readOnly := []string{

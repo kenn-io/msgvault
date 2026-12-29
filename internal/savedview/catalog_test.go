@@ -1,4 +1,4 @@
-package storerecords_test
+package savedview_test
 
 import (
 	"encoding/json"
@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -35,7 +36,7 @@ func TestSavedViewsCRUDAndStableListOrder(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := savedview.NewCatalog(testutil.NewTestStore(t))
 
 	zebra, err := st.CreateSavedView(ctx, savedViewInput("Zebra"))
 	requirements.NoError(err)
@@ -74,7 +75,7 @@ func TestSavedViewsRejectDuplicateNamesAndStaleRevisions(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := savedview.NewCatalog(testutil.NewTestStore(t))
 	created, err := st.CreateSavedView(ctx, savedViewInput("Invoices"))
 	requirements.NoError(err)
 
@@ -95,7 +96,7 @@ func TestSavedViewsPreserveInspectorPreference(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			st := testutil.NewTestStore(t)
+			st := savedview.NewCatalog(testutil.NewTestStore(t))
 			input := savedViewInput("Inspector preference")
 			input.CanonicalState = json.RawMessage(state)
 			created, err := st.CreateSavedView(t.Context(), input)
@@ -117,7 +118,7 @@ func TestSavedViewsValidateCanonicalStateBeforePersistence(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := savedview.NewCatalog(testutil.NewTestStore(t))
 
 	tests := []struct {
 		name    string
@@ -171,7 +172,7 @@ func TestSavedViewsPersistOnlyServerGroupingDimensions(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := savedview.NewCatalog(testutil.NewTestStore(t))
 	supported := []string{"source", "participant", "domain", "message_type", "mailing_list", "kind", "year", "month"}
 
 	for _, dimension := range supported {
@@ -209,7 +210,7 @@ func TestSavedViewsPersistOnlyServerGroupingDimensions(t *testing.T) {
 
 func TestSavedViewsPreserveLargeNumericFilterIDs(t *testing.T) {
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := savedview.NewCatalog(testutil.NewTestStore(t))
 	input := savedViewInput("Large source ID")
 	input.CanonicalState = json.RawMessage(`{"filters":[{"field":"source_id","operator":"eq","values":["9223372036854775807"]}]}`)
 
