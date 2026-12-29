@@ -704,27 +704,34 @@ func TestChangesEndpoint_BackwardClockStepLosesChangesBelowTheCursor(t *testing.
 func TestChangesEndpoint_ClampsLimit(t *testing.T) {
 	t.Parallel()
 	srv, st := newChangesServer(t)
-	seedChangedMessages(t, st, apiwire.MaxPageSize+1)
-	settleChangesClock(t, srv)
+	ids := seedChangedMessages(t, st, 3)
+	setChangesWatermark(t, st, subSecondWatermark(st), ids...)
+	counted := &countingChangesStore{changesFilterTestStore: st}
+	srv.store = counted
 
 	tests := []struct {
 		name   string
 		target string
-		want   int
+		limit  int
 	}{
-		{"absent falls back to the default", "/api/v1/messages/changes", defaultChangesPageSize},
-		{"above the maximum clamps", "/api/v1/messages/changes?limit=100000", apiwire.MaxPageSize},
-		{"zero falls back to the default", "/api/v1/messages/changes?limit=0", defaultChangesPageSize},
-		{"negative falls back to the default", "/api/v1/messages/changes?limit=-5", defaultChangesPageSize},
+		{"one row beyond the page", "/api/v1/messages/changes?limit=2", 2},
+		{"absent falls back to the default", "/api/v1/messages/changes", 100},
+		{"above the maximum clamps", "/api/v1/messages/changes?limit=100000", 500},
+		{"zero falls back to the default", "/api/v1/messages/changes?limit=0", 100},
+		{"negative falls back to the default", "/api/v1/messages/changes?limit=-5", 100},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
+			counted.calls = 0
 			resp := getChangesPage(t, srv, tc.target)
-			assert.Len(resp.Messages, tc.want, "page size")
-			assert.Equal(tc.want, resp.Count, "count")
-			assert.True(resp.HasMore, "rows remain beyond a clamped page")
+			assert.Equal(1, counted.calls)
+			assert.Equal(tc.limit+1, counted.limit, "one lookahead row beyond the effective limit")
+			want := ids[:min(tc.limit, len(ids))]
+			assert.Equal(want, changedIDs(resp))
+			assert.Equal(len(want), resp.Count)
+			assert.Equal(len(ids) > tc.limit, resp.HasMore)
 			serverTime, err := time.Parse(time.RFC3339Nano, resp.ServerTime)
 			require.NoErrorf(err, "server_time %q must parse as RFC3339", resp.ServerTime)
 			assert.False(serverTime.IsZero(),
