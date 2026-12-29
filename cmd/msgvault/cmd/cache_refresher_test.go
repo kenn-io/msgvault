@@ -106,7 +106,7 @@ func TestShutdownBackgroundCacheRefresherStopsDelayedRequests(t *testing.T) {
 		}, nil)
 		r.RequestAfter(time.Hour, "startup")
 
-		require.NoError(shutdownBackgroundCacheRefresher(r))
+		require.NoError(r.Shutdown(t.Context()))
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		assert.Zero(runs.Load(), "early startup cleanup cancels the delayed rebuild")
