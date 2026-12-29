@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
@@ -529,7 +530,7 @@ func TestRunServeServesHealthWhileAnalyticsBuildBlocked(t *testing.T) {
 	defer func() { _ = aggregateResp.Body.Close() }()
 	assert.Equal(http.StatusOK, aggregateResp.StatusCode,
 		"read-only aggregate must bypass the cache-build mutation gate")
-	var aggregates api.AggregateResponse
+	var aggregates queryapi.AggregateResponse
 	require.NoError(json.NewDecoder(aggregateResp.Body).Decode(&aggregates))
 
 	cancel()

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -47,11 +48,15 @@ var errVerificationUnavailable = errors.New("message content classification is u
 func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int64]bool, error) {
 	loader, ok := s.store.(MessageBodyLoader)
 	withheld := make(map[int64]bool, len(ids))
+	batchSize := s.verificationBatchSize
+	if batchSize <= 0 {
+		batchSize = apiwire.MaxPageSize
+	}
 	// Only one page of bodies is held at a time; verdicts outlive their batch.
-	for start := 0; start < len(ids); start += maxPageSize {
-		messages := make([]store.APIMessage, min(maxPageSize, len(ids)-start))
-		for i := range messages {
-			messages[i].ID = ids[start+i]
+	for batch := range slices.Chunk(ids, batchSize) {
+		messages := make([]store.APIMessage, len(batch))
+		for i, id := range batch {
+			messages[i].ID = id
 		}
 		if !ok || loader.PopulateMessageBodiesContext(ctx, messages) != nil {
 			return nil, errVerificationUnavailable
@@ -83,8 +88,8 @@ func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (ma
 	}
 	checkers := make(map[int64]verification.FieldChecker, len(unique))
 	// Only one page of bodies is held at a time; compact field checkers outlive their batch.
-	for start := 0; start < len(unique); start += maxPageSize {
-		messages := make([]store.APIMessage, min(maxPageSize, len(unique)-start))
+	for start := 0; start < len(unique); start += apiwire.MaxPageSize {
+		messages := make([]store.APIMessage, min(apiwire.MaxPageSize, len(unique)-start))
 		for i := range messages {
 			messages[i].ID = unique[start+i]
 		}

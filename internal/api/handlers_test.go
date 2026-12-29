@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/api/queryapi"
 
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
@@ -5793,7 +5794,7 @@ func TestHandleAggregates(t *testing.T) {
 
 	assert.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
 
-	var resp AggregateResponse
+	var resp queryapi.AggregateResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
 	assert.Equal("senders", resp.ViewType, "view_type")
@@ -5812,7 +5813,7 @@ func TestHandleAggregatesListsView(t *testing.T) {
 		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?view_type=lists", nil))
 
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-	var resp AggregateResponse
+	var resp queryapi.AggregateResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 	assert.Equal(t, "lists", resp.ViewType)
 }
@@ -5898,7 +5899,7 @@ func TestHandleSubAggregates(t *testing.T) {
 
 	assert.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
 
-	var resp AggregateResponse
+	var resp queryapi.AggregateResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
 	assert.Equal("labels", resp.ViewType, "view_type")
@@ -6333,7 +6334,7 @@ func TestHandleTotalStats(t *testing.T) {
 
 	assert.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
 
-	var resp TotalStatsResponse
+	var resp queryapi.TotalStatsResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
 	assert.Equal(int64(1000), resp.MessageCount, "message_count")
@@ -10009,21 +10010,6 @@ func TestHybridSearchAttachmentMetadataJSON(t *testing.T) {
 			assert.Equal(t, names, got["attachment_names"])
 		})
 	}
-}
-
-func TestParseAggregateOptionsInvalidSearchValues(t *testing.T) {
-	for _, tc := range []struct{ text, want string }{
-		{"alpha | before:invalid", "YYYY-MM-DD"},
-		{"alpha before:invalid", "YYYY-MM-DD"},
-		{"alpha is:unread", "see label:"},
-	} {
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?search_query="+url.QueryEscape(tc.text), nil)
-		_, err := parseAggregateOptions(request)
-		require.ErrorContains(t, err, tc.want)
-	}
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/text/aggregates?search_query=after:02/05/2026", nil)
-	_, err := parseTextAggregateOptions(r)
-	require.ErrorContains(t, err, "search_query")
 }
 
 func TestHandleSearchPipeLiteralModes(t *testing.T) {

@@ -335,6 +335,7 @@ type Server struct {
 	changesRateLimiter        *RateLimiter
 	changesSlots              *semaphore.Weighted
 	changesScanBudget         int
+	verificationBatchSize     int
 	mediaSearchRateLimiter    *RateLimiter
 	mediaSearchSlots          *semaphore.Weighted
 	visualCoverageRateLimiter *RateLimiter

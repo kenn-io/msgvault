@@ -1,4 +1,4 @@
-package api
+package queryapi
 
 import (
 	"encoding/json/v2"
@@ -11,9 +11,9 @@ import (
 
 const maxAccountScopesParamBytes = 32 << 10
 
-// parseAccountScopes reads account_scopes, a JSON list of scopes that
+// ParseAccountScopes reads account_scopes, a JSON list of scopes that
 // intersect.
-func parseAccountScopes(r *http.Request) ([]search.AccountScope, error) {
+func ParseAccountScopes(r *http.Request) ([]search.AccountScope, error) {
 	var scopes []search.AccountScope
 	if encoded := r.URL.Query().Get("account_scopes"); encoded != "" {
 		if len(encoded) > maxAccountScopesParamBytes {
