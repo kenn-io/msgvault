@@ -42,7 +42,8 @@ func OpenAPIDocument() *huma.OpenAPI {
 	return doc
 }
 
-func openAPIClientDocument() *huma.OpenAPI {
+// OpenAPIClientDocument builds the schema for Go client generation, including hidden routes.
+func OpenAPIClientDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(true)
 	hardenSourceStatusClientSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, true)
@@ -606,7 +607,7 @@ func OpenAPIYAMLVersion(version string) ([]byte, error) {
 		}
 		return out, nil
 	case "3.0":
-		out, err := openAPIClientDocument().DowngradeYAML()
+		out, err := OpenAPIClientDocument().DowngradeYAML()
 		if err != nil {
 			return nil, fmt.Errorf("render OpenAPI 3.0 YAML: %w", err)
 		}
@@ -626,7 +627,7 @@ func OpenAPIJSONVersion(version string) ([]byte, error) {
 	case "3.1":
 		raw, err = OpenAPIDocument().MarshalJSON()
 	case "3.0":
-		raw, err = openAPIClientDocument().Downgrade()
+		raw, err = OpenAPIClientDocument().Downgrade()
 	default:
 		return nil, fmt.Errorf("unsupported openapi version %q", version)
 	}
