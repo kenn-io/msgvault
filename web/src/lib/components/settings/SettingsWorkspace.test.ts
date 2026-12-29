@@ -1658,7 +1658,7 @@ const unavailableCoverage = { eligible_count: 10, embedded_count: 0, percentage:
 const searchRow = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
 const savedCustom = { provider: 'configured', download_bytes: 0, host: '' };
 
-it('retries a saved custom provider that failed to start, and offers Turn off once it works', async () => {
+it('offers Retry and Turn off for a saved custom provider that failed to start', async () => {
   let fixed = false;
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
@@ -1669,6 +1669,7 @@ it('retries a saved custom provider that failed to start, and offers Turn off on
   });
   render(SettingsWorkspace, { client, operationsController });
   expect((await within(await screen.findByRole('list', { name: 'Features' })).findByText("Search by meaning couldn't start: key saved for a different provider.")).tagName).toBe('P');
+  expect(within(searchRow()).getByRole('button', { name: 'Turn off, Search by meaning' })).toBeDefined();
   await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry' }));
   expect(localPosts(seen)).toHaveLength(1);
   await waitFor(() => expect(within(searchRow()).queryByRole('alert')).toBeNull(), { timeout: 3000 });

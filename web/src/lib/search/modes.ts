@@ -55,6 +55,10 @@ export function rememberSearchMode(mode: ExploreSearchMode): void {
   searchModePreference.set(mode);
 }
 
+export function searchesByMeaning(mode: ExploreSearchMode | undefined): boolean {
+  return mode === 'semantic' || mode === 'hybrid';
+}
+
 export function resolveInitialSearchMode(
   explicitURLMode: ExploreSearchMode | undefined,
   configuredDefault?: ExploreSearchMode,

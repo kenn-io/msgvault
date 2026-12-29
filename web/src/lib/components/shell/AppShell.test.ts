@@ -659,7 +659,7 @@ describe('AppShell', () => {
     }
   });
 
-  it('moves a remembered Hybrid search to full text after Turn off', async () => {
+  it('searches by words while search by meaning is off and keeps a remembered Hybrid mode', async () => {
     searchModePreference.set('hybrid');
     window.history.replaceState(null, '', '/?workspace=settings');
     const state = new ExploreState(window);
@@ -667,12 +667,33 @@ describe('AppShell', () => {
       render: () => '<button>Turned off</button>',
       setup: (node: Element) => { node.addEventListener('click', () => (params[11]!() as () => void)()); }
     }));
-    const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false, settings: settings as never });
+    let on = true;
+    const client = createAPIClient(async input => new URL(input instanceof Request ? input.url : String(input)).pathname === '/api/v1/embeddings/local'
+      ? Response.json({ host: 'archive.example.test', enabled: on, provider: 'builtin', download_bytes: 0, phase: 'idle', done_bytes: 0, total_bytes: 0 })
+      : Response.json(exploreResponse()));
+    const rendered = render(AppShell, { client, state, settings: settings as never });
     try {
       expect(state.current.searchMode).toBe('hybrid');
+      on = false;
       await fireEvent.click(await screen.findByRole('button', { name: 'Turned off' }));
       expect(state.current.searchMode).toBe('full_text');
-      expect(searchModePreference.value).toBe('full_text');
+      state.commitSearchIn('everything', 'orchard', state.current.searchMode);
+      expect(searchModePreference.value).toBe('hybrid');
+      on = true;
+      window.dispatchEvent(new Event('focus'));
+      await waitFor(() => expect(state.current.searchMode).toBe('hybrid'));
+      // A fresh visit starts in full text while search is off.
+      on = false;
+      window.history.replaceState(null, '', '/?workspace=settings');
+      const fresh = new ExploreState(window);
+      const reopened = render(AppShell, { client, state: fresh });
+      try {
+        await waitFor(() => expect(fresh.current.searchMode).toBe('full_text'));
+        expect(searchModePreference.value).toBe('hybrid');
+      } finally {
+        reopened.unmount();
+        fresh.destroy();
+      }
     } finally {
       rendered.unmount();
       state.destroy();

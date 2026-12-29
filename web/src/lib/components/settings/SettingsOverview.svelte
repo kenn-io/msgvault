@@ -32,7 +32,7 @@
     localError?: string;
     /** The search provider is a followed server, whose On row shows no setup error. */
     followedServer?: boolean;
-    /** Search by meaning is on or indexing, so its row offers Turn off. */
+    /** Search by meaning is on, indexing, or failed to start, so its row offers Turn off. */
     localEnabled?: boolean;
     turningOff?: boolean;
     onLocalSearch?: () => void;
@@ -164,6 +164,8 @@
   .row__chip-sizer [data-label]::before { content: attr(data-label); }
   .row__local :global(.kit-search-by-meaning__action), .row__off { grid-column: 3; grid-row: 1; justify-self: end; }
   .row__off { align-self: start; }
+  /* Turn off drops to its own line under Turn on or Retry. */
+  .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) ~ .row__off) { margin-top: calc(var(--control-h) + var(--control-gap)); }
   .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1; contain: inline-size; text-wrap: balance; }
   .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { margin-top: calc(var(--control-gap) / -2); }
   .row__recovery-copy { display: grid; grid-column: 1 / 3; gap: calc(var(--control-gap) / 2); }
@@ -221,7 +223,7 @@
     .row__recovery-copy { grid-column: 1 / -1; }
     .row__recovery .row__action { grid-column: 1 / -1; margin-top: 0; }
     .row__local :global(.kit-search-by-meaning__action), .row__off { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
-    .row__off { margin-top: var(--control-gap); }
+    .row__off, .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) ~ .row__off) { margin-top: var(--control-gap); }
     .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1 / -1; grid-row: 3; }
     .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { text-wrap: pretty; }
     .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { margin-top: 0; }

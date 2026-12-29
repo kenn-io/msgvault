@@ -41,7 +41,8 @@ import {
 import {
   explicitSearchModeFromURL,
   rememberSearchMode,
-  resolveInitialSearchMode
+  resolveInitialSearchMode,
+  searchesByMeaning
 } from '../search/modes';
 
 const STATE_PARAMETER = 'explore';
@@ -682,6 +683,7 @@ export class ExploreState {
   private readonly browser: ExploreWindow;
   private readonly detached: boolean;
   private configuredDefaultSearchMode: ExploreSearchMode | undefined;
+  private searchByMeaningOff = false;
   private committed: ExploreURLState;
   private historyIndex: number;
   private restoringHeldLeave = false;
@@ -797,13 +799,45 @@ export class ExploreState {
   // URL — still wins over the configured default.
   setConfiguredDefaultSearchMode(mode: ExploreSearchMode | undefined): void {
     this.configuredDefaultSearchMode = mode;
-    const resolved = resolveInitialSearchMode(
-      explicitSearchModeFromURL(this.browser.location.search),
-      mode
-    );
+    this.applySearchMode();
+  }
+
+  // The mode this browser remembers, or else the configured default.
+  savedSearchMode(): ExploreSearchMode {
+    return resolveInitialSearchMode(undefined, this.configuredDefaultSearchMode);
+  }
+
+  // While search by meaning is off, a saved Semantic or Hybrid mode searches by
+  // words and stays saved, so it returns once search is on again.
+  setSearchByMeaningOff(off: boolean): void {
+    if (off === this.searchByMeaningOff) return;
+    this.searchByMeaningOff = off;
+    const saved = this.savedSearchMode();
+    if (off) this.applySearchMode();
+    else if (this.current.searchMode === 'full_text' && searchesByMeaning(saved)) {
+      this.replaceCommittedNavigation({ searchMode: saved });
+    }
+  }
+
+  private applySearchMode(): void {
+    const resolved = this.resolveSearchMode();
     if (resolved === this.current.searchMode) return;
     this.current.searchMode = resolved;
     this.committed = normalize({ ...this.committed, searchMode: resolved });
+  }
+
+  // A mode named in the URL always applies.
+  private resolveSearchMode(): ExploreSearchMode {
+    const explicit = explicitSearchModeFromURL(this.browser.location.search);
+    const mode = resolveInitialSearchMode(explicit, this.configuredDefaultSearchMode);
+    return !explicit && this.searchByMeaningOff && searchesByMeaning(mode) ? 'full_text' : mode;
+  }
+
+  private rememberSearch(mode: ExploreSearchMode): void {
+    if (this.detached) return;
+    // Full text is all that works while search is off, so it is no choice to remember.
+    if (this.searchByMeaningOff && mode === 'full_text' && searchesByMeaning(this.savedSearchMode())) return;
+    rememberSearchMode(mode);
   }
 
   replaceTransient(patch: Partial<ExploreURLState>): void {
@@ -831,7 +865,7 @@ export class ExploreState {
   }
 
   replaceSearchDraft(query: string, searchMode: ExploreSearchMode): void {
-    if (!this.detached) rememberSearchMode(searchMode);
+    this.rememberSearch(searchMode);
     this.pendingSearchPriorFocus ??= {
       activeRow: this.current.activeRow,
       scrollAnchor: this.current.scrollAnchor
@@ -842,7 +876,7 @@ export class ExploreState {
   }
 
   commitSearch(query: string, searchMode: ExploreSearchMode): void {
-    if (!this.detached) rememberSearchMode(searchMode);
+    this.rememberSearch(searchMode);
     this.navigate({ query, searchMode, selectedRow: null, conversationAnchor: null, activeRow: null, scrollAnchor: null }, 'push');
   }
 
@@ -868,7 +902,7 @@ export class ExploreState {
   }
 
   commitSearchIn(workspace: ExploreWorkspace, query: string, searchMode: ExploreSearchMode): void {
-    if (!this.detached) rememberSearchMode(searchMode);
+    this.rememberSearch(searchMode);
     this.navigate({
       workspace,
       query,
@@ -982,10 +1016,7 @@ export class ExploreState {
       isRecord(history.exploreState)
       ? normalize(history.exploreState)
       : parseExploreURLState(this.browser.location.search);
-    parsed.searchMode = resolveInitialSearchMode(
-      explicitSearchModeFromURL(this.browser.location.search),
-      this.configuredDefaultSearchMode
-    );
+    parsed.searchMode = this.resolveSearchMode();
     return parsed;
   }
 
