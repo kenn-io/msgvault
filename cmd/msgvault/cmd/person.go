@@ -183,7 +183,7 @@ or a CardDAV contact is imported.`,
 		_, _ = fmt.Fprintln(w, "ID\tDISPLAY NAME\tVCARD UID\tPARTICIPANTS\tREVISION")
 		for _, person := range resp.JSON200.People {
 			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%d\n", person.ID,
-				personDisplayName(person.DisplayName), textutil.SanitizeTerminal(person.VcardUID),
+				profilecmd.DisplayName(person.DisplayName), textutil.SanitizeTerminal(person.VcardUID),
 				len(person.ParticipantIds), person.Revision)
 		}
 		return w.Flush()
@@ -334,20 +334,9 @@ func writeCLIPerson(cmd *cobra.Command, person *generated.Person) error {
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 		"Person: %d\nDisplay name: %s\nvCard UID: %s\nParticipants: %v\nRevision: %d\n",
-		person.ID, personDisplayName(person.DisplayName), textutil.SanitizeTerminal(person.VcardUID),
+		person.ID, profilecmd.DisplayName(person.DisplayName), textutil.SanitizeTerminal(person.VcardUID),
 		person.ParticipantIds, person.Revision)
 	return nil
-}
-
-func personDisplayName(name *string) string {
-	if name == nil {
-		return "-"
-	}
-	safe := textutil.SanitizeTerminal(*name)
-	if strings.TrimSpace(safe) == "" {
-		return "-"
-	}
-	return safe
 }
 
 var profileRuntime = profilecmd.Runtime{
@@ -381,7 +370,7 @@ func init() {
 	rootCmd.AddCommand(personCmd)
 	personCmd.AddCommand(newPersonProviderCommand(defaultPersonProviderCommandDeps()))
 	personCmd.AddCommand(newPersonSweepCommand(defaultPersonSweepCommandDeps()))
-	personCmd.AddCommand(newPersonTiersCommand(defaultPersonTiersCommandDeps()))
+	personCmd.AddCommand(personTierRuntime().Tiers())
 	personCmd.AddCommand(enrichmentcmd.NewCommand(personEnrichmentRuntime()))
 	personCmd.AddCommand(profileRuntime.Brief())
 	personCmd.AddCommand(profileRuntime.Agenda())
