@@ -173,13 +173,6 @@ func (s *Store) SetEmploymentPageSizeForTest(size int) {
 	s.employmentPageSizeOverride = size
 }
 
-// SetPersonNetworkBoundsForTest overrides the node and edge limits for
-// GetPersonNetworkContext in tests.
-func (s *Store) SetPersonNetworkBoundsForTest(maxNodes, maxEdges int) {
-	s.personNetworkMaxNodesOverride = maxNodes
-	s.personNetworkMaxEdgesOverride = maxEdges
-}
-
 // SetMaxSenderRelationshipMessagesForTest overrides the outbound candidate
 // inspection budget for SenderRelationships in tests.
 func (s *Store) SetMaxSenderRelationshipMessagesForTest(limit int) {
@@ -459,13 +452,6 @@ func RollbackPersonEnrichmentAttemptCompletionForTest(
 		return nil
 	}
 	return err
-}
-
-// SetPersonNetworkSourceReadHookForTest records the finite layer budget and
-// raw adjacency rows consumed before edge deduplication or hydration.
-func (s *Store) SetPersonNetworkSourceReadHookForTest(fn func(limit, count int)) func() {
-	s.personNetworkSourceReadHook = fn
-	return func() { s.personNetworkSourceReadHook = nil }
 }
 
 func (s *Store) SetCardDAVPublicationReviewBeforePersonLockHookForTest(fn func()) {

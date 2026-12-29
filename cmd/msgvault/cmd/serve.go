@@ -69,6 +69,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personmatch"
+	"go.kenn.io/msgvault/internal/personnetwork"
 	"go.kenn.io/msgvault/internal/plaud"
 	"go.kenn.io/msgvault/internal/pocket"
 	"go.kenn.io/msgvault/internal/provideridentity"
@@ -3727,10 +3728,8 @@ func (a *storeAPIAdapter) DirectoryPeoplePageContext(
 	return a.store.DirectoryPeoplePageContext(ctx, query)
 }
 
-func (a *storeAPIAdapter) GetPersonNetworkContext(
-	ctx context.Context, personID int64, opts store.PersonNetworkOptions,
-) (store.PersonNetwork, error) {
-	return a.store.GetPersonNetworkContext(ctx, personID, opts)
+func (a *storeAPIAdapter) PersonNetwork() *personnetwork.Reader {
+	return a.store.PersonNetwork()
 }
 
 func (a *storeAPIAdapter) UpdatePersonDisplayNameContext(

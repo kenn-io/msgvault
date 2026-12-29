@@ -152,7 +152,6 @@ type Store struct {
 	ensureConversationFastPathHook        func()
 	policyCommitBeforeClaimHook           func()
 	personEnrichmentOwnershipBarrier      func(phase string, tx *loggedTx)
-	personNetworkSourceReadHook           func(limit, count int)
 	operationHistoryAfterAdapterReadHook  func(kind string)
 	operationHistoryStatusAfterActiveHook func(kind string)
 
@@ -184,8 +183,6 @@ type Store struct {
 	employmentPageSizeOverride            int
 	maxMeetingRawBytesOverride            int64
 	meetingSuggestionCandidateCapOverride int
-	personNetworkMaxNodesOverride         int
-	personNetworkMaxEdgesOverride         int
 	maxSenderRelationshipMessagesOverride int
 }
 
