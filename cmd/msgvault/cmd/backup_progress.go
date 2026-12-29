@@ -66,12 +66,10 @@ func backupProgressStageLabel(stage backup.ProgressStage) string {
 // backup.Create or backup.Verify) into either a single, in-place-redrawn
 // status line per stage (TTY) or throttled, newline-terminated lines
 // (plain — stdout is a pipe: the daemon CLI subprocess, redirected output,
-// CI, where \r cannot overwrite and would interleave unreadably). It follows
-// the same auto/tty/plain approach CLIProgress (syncfull.go) already
-// established for sync-full, reusing its progressOutputMode type.
+// CI, where \r cannot overwrite and would interleave unreadably).
 type backupProgressRenderer struct {
 	mu            sync.Mutex
-	mode          progressOutputMode
+	mode          cliprogress.Mode
 	out           io.Writer
 	stage         backup.ProgressStage
 	stageStart    time.Time
@@ -91,15 +89,15 @@ type backupProgressRenderer struct {
 var backupProgressElapsedTick = time.Second
 
 // newBackupProgressRenderer builds a renderer writing to out (nil defaults
-// to os.Stdout) in mode. progressModeAuto detects the mode from out's own
+// to os.Stdout) in mode. cliprogress.Auto detects the mode from out's own
 // terminal-ness the first time an event is handled.
-func newBackupProgressRenderer(out io.Writer, mode progressOutputMode) *backupProgressRenderer {
+func newBackupProgressRenderer(out io.Writer, mode cliprogress.Mode) *backupProgressRenderer {
 	return &backupProgressRenderer{mode: mode, out: out}
 }
 
 // newBackupVerifyProgressRenderer reports the stage before Kit's first event.
 func newBackupVerifyProgressRenderer(out io.Writer) *backupProgressRenderer {
-	r := newBackupProgressRenderer(out, progressModeAuto)
+	r := newBackupProgressRenderer(out, cliprogress.Auto)
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Total: -1})
 	r.mu.Lock()
 	// The initial status is not a measurement and must not throttle the first one.
@@ -116,13 +114,13 @@ func (r *backupProgressRenderer) writer() io.Writer {
 	return r.out
 }
 
-func (r *backupProgressRenderer) outputMode() progressOutputMode {
-	if r.mode == progressModeAuto {
+func (r *backupProgressRenderer) outputMode() cliprogress.Mode {
+	if r.mode == cliprogress.Auto {
 		if f, ok := r.writer().(*os.File); ok &&
 			(isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd())) {
-			r.mode = progressModeTTY
+			r.mode = cliprogress.TTY
 		} else {
-			r.mode = progressModePlain
+			r.mode = cliprogress.Plain
 		}
 	}
 	return r.mode
@@ -182,7 +180,7 @@ func (r *backupProgressRenderer) render(ev backup.ProgressEvent) {
 	}
 
 	indeterminate := (ev.Stage == backup.ProgressStageIntegrityCheck || ev.Total < 0) && !ev.Final
-	if r.outputMode() == progressModePlain {
+	if r.outputMode() == cliprogress.Plain {
 		if indeterminate {
 			_, _ = fmt.Fprintf(r.writer(), "%s: in progress%s\n", label, r.elapsedSuffix())
 			return
@@ -272,7 +270,7 @@ func (r *backupProgressRenderer) startElapsedTickerLocked() {
 			case <-ticker.C:
 				r.mu.Lock()
 				if r.stageActive {
-					if r.outputMode() == progressModePlain {
+					if r.outputMode() == cliprogress.Plain {
 						if time.Since(r.lastRender) >= backupProgressPlainHeartbeatInterval && time.Since(r.lastHeartbeat) >= backupProgressPlainHeartbeatInterval {
 							r.lastHeartbeat = time.Now()
 							r.renderPlainHeartbeat()
@@ -335,18 +333,18 @@ func backupProgressPercent(done, total int64) float64 {
 }
 
 // backupProgressModeFromFlag maps the --progress flag's value to a
-// progressOutputMode. "auto" (the default) defers mode detection to the
+// cliprogress.Mode. "auto" (the default) defers mode detection to the
 // renderer's own outputMode(), which checks its writer's terminal-ness.
-func backupProgressModeFromFlag(value string) (progressOutputMode, error) {
+func backupProgressModeFromFlag(value string) (cliprogress.Mode, error) {
 	switch value {
 	case "", "auto":
-		return progressModeAuto, nil
+		return cliprogress.Auto, nil
 	case "bar":
-		return progressModeTTY, nil
+		return cliprogress.TTY, nil
 	case "plain":
-		return progressModePlain, nil
+		return cliprogress.Plain, nil
 	default:
-		return progressModeAuto, fmt.Errorf("backup: invalid --progress value %q (want auto, bar, or plain)", value)
+		return cliprogress.Auto, fmt.Errorf("backup: invalid --progress value %q (want auto, bar, or plain)", value)
 	}
 }
 

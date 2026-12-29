@@ -251,6 +251,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/valuetest \
 	./internal/timeline \
 	./internal/sync \
+	./internal/synccmd \
 	./internal/synctechsms \
 	./internal/teams \
 	./internal/telegram \
