@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -1864,9 +1865,9 @@ func TestOpenAPIOperationRoutesParametersAndFailures(t *testing.T) {
 			for _, parameter := range list.Get.Parameters {
 				parameters[parameter.Name] = parameter
 			}
-			assertions.ElementsMatch(operationKindValues(), anyToStrings(t, parameters["kind"].Schema.Enum))
-			assertions.ElementsMatch(operationLaneValues(), anyToStrings(t, parameters["lane"].Schema.Enum))
-			assertions.ElementsMatch(operationStateValues(), anyToStrings(t, parameters["state"].Schema.Enum))
+			assertions.ElementsMatch(operationhistory.KindValues(), anyToStrings(t, parameters["kind"].Schema.Enum))
+			assertions.ElementsMatch(operationhistory.LaneValues(), anyToStrings(t, parameters["lane"].Schema.Enum))
+			assertions.ElementsMatch(operationhistory.StateValues(), anyToStrings(t, parameters["state"].Schema.Enum))
 			requirements.NotNil(parameters["limit"].Schema.Minimum)
 			requirements.NotNil(parameters["limit"].Schema.Maximum)
 			assertions.InDelta(1, *parameters["limit"].Schema.Minimum, 0)
@@ -1959,15 +1960,15 @@ func TestOpenAPIOperationEnumsAndNonNullCollections(t *testing.T) {
 			"code": operationPublicErrorCodeValues(),
 		},
 		"OperationRunSummary": {
-			"kind":    operationKindValues(),
-			"lane":    operationLaneValues(),
-			"state":   operationStateValues(),
+			"kind":    operationhistory.KindValues(),
+			"lane":    operationhistory.LaneValues(),
+			"state":   operationhistory.StateValues(),
 			"trigger": {"manual", "scheduled"},
 		},
 		"OperationRunDetail": {
-			"kind":    operationKindValues(),
-			"lane":    operationLaneValues(),
-			"state":   operationStateValues(),
+			"kind":    operationhistory.KindValues(),
+			"lane":    operationhistory.LaneValues(),
+			"state":   operationhistory.StateValues(),
 			"trigger": {"manual", "scheduled"},
 			"related_status": {
 				"listSourceStatus",
@@ -1976,12 +1977,12 @@ func TestOpenAPIOperationEnumsAndNonNullCollections(t *testing.T) {
 			"supported_actions": {"carddav_sync", "visual_build", "visual_resume"},
 		},
 		"OperationUnavailableKind": {
-			"kind": operationKindValues(),
-			"lane": operationLaneValues(),
+			"kind": operationhistory.KindValues(),
+			"lane": operationhistory.LaneValues(),
 		},
 		"OperationLaneStatus": {
-			"kind":                 operationKindValues(),
-			"lane":                 operationLaneValues(),
+			"kind":                 operationhistory.KindValues(),
+			"lane":                 operationhistory.LaneValues(),
 			"history_availability": {"available", "unavailable"},
 			"related_status": {
 				"listSourceStatus",

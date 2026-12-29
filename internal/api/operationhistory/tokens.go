@@ -1,4 +1,4 @@
-package api
+package operationhistory
 
 import (
 	"context"
@@ -21,22 +21,22 @@ const (
 	operationTokenNonceBytes = 12
 )
 
-type operationTokenKeyring interface {
+type Keyring interface {
 	ActiveOperationTokenKey(ctx context.Context) (store.OperationTokenKey, error)
 	OperationTokenKey(ctx context.Context, keyID string) (store.OperationTokenKey, error)
 }
 
-type operationTokenCodec struct {
-	keyring operationTokenKeyring
+type Codec struct {
+	keyring Keyring
 	random  io.Reader
 }
 
-func newOperationTokenCodec(keyring operationTokenKeyring) operationTokenCodec {
-	return operationTokenCodec{keyring: keyring, random: rand.Reader}
+func NewCodec(keyring Keyring) Codec {
+	return Codec{keyring: keyring, random: rand.Reader}
 }
 
-func (codec operationTokenCodec) seal(ctx context.Context, archiveUID string, payload any) (string, error) {
-	if err := validateOperationArchiveUID(archiveUID); err != nil {
+func (codec Codec) seal(ctx context.Context, archiveUID string, payload any) (string, error) {
+	if err := ValidateArchiveUID(archiveUID); err != nil {
 		return "", err
 	}
 	if codec.keyring == nil {
@@ -73,8 +73,8 @@ func (codec operationTokenCodec) seal(ctx context.Context, archiveUID string, pa
 		base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-func (codec operationTokenCodec) open(ctx context.Context, archiveUID, raw string) ([]byte, error) {
-	if err := validateOperationArchiveUID(archiveUID); err != nil {
+func (codec Codec) open(ctx context.Context, archiveUID, raw string) ([]byte, error) {
+	if err := ValidateArchiveUID(archiveUID); err != nil {
 		return nil, err
 	}
 	if codec.keyring == nil {

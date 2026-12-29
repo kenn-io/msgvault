@@ -1,4 +1,4 @@
-package api
+package operationhistory
 
 import (
 	"encoding/base64"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -23,8 +24,8 @@ func TestOperationTokenRunReferenceIsPrivatePersistentAndArchiveBound(t *testing
 	require.NoError(st.InitSchema())
 
 	id := mustOperationTextID(t, operations.KindPersonSweep, "private-stable-run-id")
-	codec := newOperationTokenCodec(st)
-	token, err := codec.encodeRunReference(t.Context(), id, operationTestArchive)
+	codec := NewCodec(st)
+	token, err := codec.EncodeRunReference(t.Context(), id, operationTestArchive)
 	require.NoError(err)
 	assert.True(strings.HasPrefix(token, "op2."))
 	for _, private := range []string{
@@ -38,12 +39,12 @@ func TestOperationTokenRunReferenceIsPrivatePersistentAndArchiveBound(t *testing
 	require.NoError(err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	require.NoError(reopened.InitSchema())
-	decoded, err := newOperationTokenCodec(reopened).decodeRunReference(
+	decoded, err := NewCodec(reopened).DecodeRunReference(
 		t.Context(), token, operationTestArchive)
 	require.NoError(err)
 	assert.Equal(id, decoded)
 
-	_, err = newOperationTokenCodec(reopened).decodeRunReference(
+	_, err = NewCodec(reopened).DecodeRunReference(
 		t.Context(), token, "different-archive")
 	assert.ErrorIs(err, errInvalidOperationRunReference)
 }
@@ -53,9 +54,9 @@ func TestOperationTokenRunReferenceRejectsTamperingLegacyAndMalformedInput(t *te
 	assert := assert.New(t)
 	require := require.New(t)
 	st := operationTokenTestStore(t)
-	codec := newOperationTokenCodec(st)
-	id := mustOperationIntID(t, operations.KindSourceSync, 42)
-	token, err := codec.encodeRunReference(t.Context(), id, operationTestArchive)
+	codec := NewCodec(st)
+	id := apitest.MustOperationIntID(t, operations.KindSourceSync, 42)
+	token, err := codec.EncodeRunReference(t.Context(), id, operationTestArchive)
 	require.NoError(err)
 	parts := strings.Split(token, ".")
 	require.Len(parts, 3)
@@ -78,14 +79,14 @@ func TestOperationTokenRunReferenceRejectsTamperingLegacyAndMalformedInput(t *te
 		"op3." + parts[1] + "." + parts[2], token + ".extra",
 	}
 	for _, raw := range malformed {
-		_, err := codec.decodeRunReference(t.Context(), raw, operationTestArchive)
+		_, err := codec.DecodeRunReference(t.Context(), raw, operationTestArchive)
 		require.ErrorIs(err, errInvalidOperationRunReference, raw)
 	}
 
 	invalidPayload, err := codec.seal(t.Context(), operationTestArchive,
 		map[string]any{"kind": operations.KindSourceSync, "provider": "private"})
 	require.NoError(err)
-	_, err = codec.decodeRunReference(t.Context(), invalidPayload, operationTestArchive)
+	_, err = codec.DecodeRunReference(t.Context(), invalidPayload, operationTestArchive)
 	assert.ErrorIs(err, errInvalidOperationRunReference)
 }
 
@@ -94,9 +95,9 @@ func TestOperationTokenRunReferenceUsesRetainedKeyUntilExplicitPurge(t *testing.
 	assert := assert.New(t)
 	require := require.New(t)
 	st := operationTokenTestStore(t)
-	codec := newOperationTokenCodec(st)
-	id := mustOperationIntID(t, operations.KindCardDAVSync, 9)
-	token, err := codec.encodeRunReference(t.Context(), id, operationTestArchive)
+	codec := NewCodec(st)
+	id := apitest.MustOperationIntID(t, operations.KindCardDAVSync, 9)
+	token, err := codec.EncodeRunReference(t.Context(), id, operationTestArchive)
 	require.NoError(err)
 	parts := strings.Split(token, ".")
 	require.Len(parts, 3)
@@ -104,12 +105,12 @@ func TestOperationTokenRunReferenceUsesRetainedKeyUntilExplicitPurge(t *testing.
 
 	_, err = st.RotateOperationTokenKey(t.Context(), time.Date(2026, 8, 30, 15, 0, 0, 0, time.UTC))
 	require.NoError(err)
-	decoded, err := codec.decodeRunReference(t.Context(), token, operationTestArchive)
+	decoded, err := codec.DecodeRunReference(t.Context(), token, operationTestArchive)
 	require.NoError(err)
 	assert.Equal(id, decoded)
 
 	require.NoError(st.DeleteOperationTokenKey(t.Context(), retiredKeyID))
-	_, err = codec.decodeRunReference(t.Context(), token, operationTestArchive)
+	_, err = codec.DecodeRunReference(t.Context(), token, operationTestArchive)
 	assert.ErrorIs(err, errInvalidOperationRunReference)
 }
 
@@ -118,14 +119,14 @@ func TestOperationTokenCursorHidesAndRestoresCompleteSnapshotBinding(t *testing.
 	assert := assert.New(t)
 	require := require.New(t)
 	st := operationTokenTestStore(t)
-	codec := newOperationTokenCodec(st)
+	codec := NewCodec(st)
 	startedFrom := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	startedBefore := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
-	filter := operationHistoryFilter{
+	filter := Filter{
 		Lane: operations.LanePersonFacts, State: operations.StateFailed,
 		StartedFrom: &startedFrom, StartedBefore: &startedBefore,
 	}
-	binding := operationCursorBinding{
+	binding := CursorBinding{
 		Position: operations.Position{
 			StartedAt: time.Date(2026, 8, 28, 12, 34, 56, 123456000, time.UTC),
 			ID:        mustOperationTextID(t, operations.KindPersonSweep, "private-cursor-run-id"),
@@ -136,7 +137,7 @@ func TestOperationTokenCursorHidesAndRestoresCompleteSnapshotBinding(t *testing.
 		},
 		UnavailableKinds: []operations.Kind{operations.KindPersonEnrichment},
 	}
-	token, err := codec.encodeCursor(t.Context(), binding, filter, operationTestArchive)
+	token, err := codec.EncodeCursor(t.Context(), binding, filter, operationTestArchive)
 	require.NoError(err)
 	for _, private := range []string{
 		"{", `"`, operationTestArchive, "private-cursor-run-id", "person_facts", "failed",
@@ -167,8 +168,8 @@ func TestOperationTokenCursorHidesAndRestoresCompleteSnapshotBinding(t *testing.
 
 func TestOperationCursorRejectsAuthenticatedNoncanonicalTimestamp(t *testing.T) {
 	t.Parallel()
-	codec := newOperationTokenCodec(operationTokenTestStore(t))
-	filter := operationHistoryFilter{}
+	codec := NewCodec(operationTokenTestStore(t))
+	filter := Filter{}
 	intID := int64(42)
 	token, err := codec.seal(t.Context(), operationTestArchive, operationCursorPayload{
 		Timestamp:          "2026-08-30T00:00:00.000Z",

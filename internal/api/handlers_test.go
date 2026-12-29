@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/api/queryapi"
 
 	"github.com/BurntSushi/toml"
@@ -9827,10 +9828,10 @@ func TestHandleSourceStatusPaused(t *testing.T) {
 	assert.Zero(got.LatestSync.ErrorsCount)
 	require.NotNil(got.LastSuccessfulSync)
 	assert.Equal(complete, got.LastSuccessfulSync.ID)
-	operationServer := newOperationTestServer(st, newOperationArchiveRealStore(st, operationTestArchiveUID))
+	operationServer := newOperationTestServer(st, newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
 	history := doGet(t.Context(), operationServer, "/api/v1/operations/runs?state=paused&limit=25")
 	require.Equalf(http.StatusOK, history.Code, "%s", history.Body.String())
-	var runs OperationRunsResponse
+	var runs operationhistory.OperationRunsResponse
 	require.NoError(json.Unmarshal(history.Body.Bytes(), &runs))
 	require.Len(runs.Runs, 1)
 	assert.Equal("paused", string(runs.Runs[0].State))
