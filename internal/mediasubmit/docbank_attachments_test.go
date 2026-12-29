@@ -578,43 +578,50 @@ func TestAttachmentMirrorLostResponse(t *testing.T) {
 	}
 }
 
+// serial: changes http.DefaultTransport.
 func TestAttachmentMirrorOutageRecovery(t *testing.T) {
-	t.Parallel()
 	for _, fault := range []int{http.StatusServiceUnavailable, docbanktest.FaultTimeout} {
 		t.Run(strconv.Itoa(fault), func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
 			r := newMirrorRig(t)
-			if fault == docbanktest.FaultTimeout {
-				r.worker.uploadTimeout = 100 * time.Millisecond //nolint:kennlint // deadlinetest: the stalled upload must expire to exercise outage recovery
-			}
-			for i := range 3 {
-				hash := r.add(t.Context(), "report.pdf", "application/pdf", fmt.Appendf(nil, "document %d", i))
-				r.UploadFaults.Store(hash, fault)
-			}
-			require.Error(r.runBatch(t.Context()))
-			assert.Equal(int32(2), r.Uploads.Load())
-			assert.Zero(r.status().Remaining, "discovery queued the file the outage left unsent")
-			assert.Equal(int64(3), r.status().Sending)
-			assert.Equal(map[string]int64{map[int]string{http.StatusServiceUnavailable: "server_error", docbanktest.FaultTimeout: "transport"}[fault]: 2}, r.status().Reasons)
-			var retries int
-			require.NoError(r.f.Store.DB().QueryRowContext(t.Context(), `SELECT SUM(attempts) FROM docbank_attachment_deliveries`).Scan(&retries))
-			assert.Equal(2, retries)
-			for range 2 {
-				r.makeRetriesDue()
+			transport := http.DefaultTransport
+			defer func() { http.DefaultTransport = transport }()
+			synctest.Test(t, func(t *testing.T) {
+				require := require.New(t)
+				assert := assert.New(t)
+				// In-process requests let the fake clock expire stalled uploads without
+				// racing healthy requests against real connection setup.
+				http.DefaultTransport = beepertest.HandlerTransport(r.serve)
+				if fault == docbanktest.FaultTimeout {
+					r.worker.uploadTimeout = 100 * time.Millisecond
+				}
+				for i := range 3 {
+					hash := r.add(t.Context(), "report.pdf", "application/pdf", fmt.Appendf(nil, "document %d", i))
+					r.UploadFaults.Store(hash, fault)
+				}
 				require.Error(r.runBatch(t.Context()))
-			}
-			r.makeRetriesDue()
-			intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
-			require.NoError(err)
-			require.Len(intents, 3)
-			for _, intent := range intents {
-				assert.Equal(2, intent.Attempts)
-			}
-			fresh := r.add(t.Context(), "fresh.pdf", "application/pdf", []byte("fresh document"))
-			require.Error(r.runBatch(t.Context()))
-			_, delivered := r.Uploaded.Load(fresh)
-			assert.True(delivered)
+				assert.Equal(int32(2), r.Uploads.Load())
+				assert.Zero(r.status().Remaining, "discovery queued the file the outage left unsent")
+				assert.Equal(int64(3), r.status().Sending)
+				assert.Equal(map[string]int64{map[int]string{http.StatusServiceUnavailable: "server_error", docbanktest.FaultTimeout: "transport"}[fault]: 2}, r.status().Reasons)
+				var retries int
+				require.NoError(r.f.Store.DB().QueryRowContext(t.Context(), `SELECT SUM(attempts) FROM docbank_attachment_deliveries`).Scan(&retries))
+				assert.Equal(2, retries)
+				for range 2 {
+					r.makeRetriesDue()
+					require.Error(r.runBatch(t.Context()))
+				}
+				r.makeRetriesDue()
+				intents, err := r.f.Store.SendingDocbankAttachments(t.Context(), "dest")
+				require.NoError(err)
+				require.Len(intents, 3)
+				for _, intent := range intents {
+					assert.Equal(2, intent.Attempts)
+				}
+				fresh := r.add(t.Context(), "fresh.pdf", "application/pdf", []byte("fresh document"))
+				require.Error(r.runBatch(t.Context()))
+				_, delivered := r.Uploaded.Load(fresh)
+				assert.True(delivered)
+			})
 		})
 	}
 }
