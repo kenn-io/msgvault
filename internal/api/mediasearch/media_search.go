@@ -302,7 +302,11 @@ func (reader *MessageRecordingReader) SearchRecordings(ctx, remoteCtx context.Co
 			selectors = append(selectors, docbankmedia.SearchMediaSelector{SearchMediaSource: source, SuppliedInputIDs: []string{}})
 		}
 	}
-	if len(selectors) > docbankmedia.MaxSearchVersions {
+	maxVersions := docbankmedia.MaxSearchVersions
+	if reader.MaxSearchVersions > 0 {
+		maxVersions = min(maxVersions, reader.MaxSearchVersions)
+	}
+	if len(selectors) > maxVersions {
 		return response, errMediaSearchScope
 	}
 	supplied := []store.MessageMediaOccurrence{}

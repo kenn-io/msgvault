@@ -90,6 +90,8 @@ type MessageRecordingReader struct {
 	ReadBudget time.Duration
 	// SearchProfile names the Docbank transcript profile for semantic and hybrid search.
 	SearchProfile string
+	// MaxSearchVersions can lower the Docbank limit for one search reader.
+	MaxSearchVersions int
 }
 
 func recordingKey(o store.MessageMediaOccurrence) string {

@@ -87,16 +87,24 @@ func TestMediaSearchCompletePopulation(t *testing.T) {
 
 	t.Parallel()
 	f := NewSearchFixture(t)
-	f.retained(t, "seed")
-	cloneSearchOccurrences(t, f, "msgvault:seed", 1000)
-	seed := f.Match(t, "beyond-worker-window")
-	f.Report.Coverage = docbankmedia.SearchCoverage{State: "incomplete", ScopedDocuments: 1002, CompleteDocuments: 1}
-	status, response, raw := Search(t, f.server(true).Router(), "q=quarterly+numbers")
+	first := f.retained(t, "first")
+	match := f.Match(t, "second")
+	page, err := f.Archive.Store.ListLiveBeeperMediaMappings(t.Context(), destination, "", 1)
+	require.NoError(err)
+	require.Len(page, 1)
+	require.Equal(first.ContentVersionID, page[0].ContentVersionID)
+
+	// The search fence must include the match beyond the first worker page.
+	f.Report.Coverage = docbankmedia.SearchCoverage{State: "incomplete", ScopedDocuments: 2, CompleteDocuments: 1}
+	opts := f.options(true)
+	opts.MessageRecordings.MaxSearchVersions = 2
+	status, response, raw := Search(t, api.NewServerWithOptions(opts).Router(), "q=quarterly+numbers&limit=1")
 	require.Equal(http.StatusOK, status, raw)
 	require.Len(response.Results, 1)
-	assert.Equal(seed.MessageID, response.Results[0].MessageID)
+	assert.Equal(match.MessageID, response.Results[0].MessageID)
 	require.Len(f.Requests, 1)
-	assert.Len(f.Requests[0].Fence.ContentVersionIDs, 1002)
+	require.NotNil(f.Requests[0].Fence)
+	assert.ElementsMatch([]string{first.ContentVersionID, match.ContentVersionID}, f.Requests[0].Fence.ContentVersionIDs)
 }
 
 func TestMediaSearchParametersAndAuthorization(t *testing.T) {
@@ -124,39 +132,17 @@ func TestMediaSearchParametersAndAuthorization(t *testing.T) {
 	assert.Equal(http.StatusUnauthorized, w.Code)
 }
 
-// cloneSearchOccurrences creates clones that share the seed's attachment, message, source, and processing key and differ only in occurrence_ref and content_version_id.
-func cloneSearchOccurrences(t *testing.T, f *SearchFixture, ref string, count int) {
-	t.Helper()
-	require := require.New(t)
-
-	// Clone mapped identities to exercise the public fence ceiling without thousands of imports.
-	transaction, err := f.Archive.Store.DB().BeginTx(t.Context(), nil)
-	require.NoError(err)
-	t.Cleanup(func() { _ = transaction.Rollback() })
-	for i := range count {
-		_, err := transaction.ExecContext(t.Context(), f.Archive.Store.Rebind(`INSERT INTO beeper_media_occurrences (
-			destination_key, occurrence_ref, revision, source_type, source_identifier, source_conversation_id,
-			source_message_id, source_attachment_id, source_part_key, source_sha256, byte_length,
-			occurrence_json, request_filename, request_mime_type, retention_state, vault_uid,
-			source_id, source_version_id, content_version_id, processing_key)
-			SELECT destination_key, ?, revision, source_type, source_identifier, source_conversation_id,
-			source_message_id, source_attachment_id, source_part_key, source_sha256, byte_length,
-			occurrence_json, request_filename, request_mime_type, retention_state, vault_uid,
-			source_id, source_version_id, ?, processing_key
-			FROM beeper_media_occurrences WHERE occurrence_ref = ?`), fmt.Sprintf("msgvault:copy-%d", i), fmt.Sprintf("content-%d", i), ref)
-		require.NoError(err)
-	}
-	require.NoError(transaction.Commit())
-}
-
 func TestMediaSearchOversizedPopulation(t *testing.T) {
 	assert := assert.New(t)
 
 	t.Parallel()
 	f := NewSearchFixture(t)
-	f.retained(t, "seed")
-	cloneSearchOccurrences(t, f, "msgvault:seed", docbankmedia.MaxSearchVersions)
-	status, _, raw := Search(t, f.server(true).Router(), "q=quarterly+numbers")
+	f.retained(t, "first")
+	f.retained(t, "second")
+	f.retained(t, "third")
+	opts := f.options(true)
+	opts.MessageRecordings.MaxSearchVersions = 2
+	status, _, raw := Search(t, api.NewServerWithOptions(opts).Router(), "q=quarterly+numbers")
 	assert.Equal(http.StatusBadRequest, status, raw)
 	assert.Contains(raw, "media_search_scope_limit")
 	assert.Empty(f.Requests)
