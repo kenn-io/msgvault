@@ -115,11 +115,14 @@ func fetchChats(ctx context.Context, db *sql.DB) ([]waChat, error) {
 	return chats, rows.Err()
 }
 
-// fetchSharedMessages returns the messages that are in more than one chat.
+// fetchSharedMessages returns the messages that the import can archive from more
+// than one chat.
 func fetchSharedMessages(ctx context.Context, db *sql.DB) (map[messageKey]struct{}, error) {
+	skipped := strings.Trim(fmt.Sprint(skippedTypes), "[]")
 	rows, err := db.QueryContext(ctx, `
 		SELECT key_id, COALESCE(from_me, 0) = 1, timestamp / 1000 FROM message
 		WHERE COALESCE(key_id, '') <> '' AND timestamp > 0
+		  AND COALESCE(message_type, 0) NOT IN (`+strings.ReplaceAll(skipped, " ", ", ")+`)
 		GROUP BY 1, 2, 3
 		HAVING MIN(chat_row_id) <> MAX(chat_row_id)`)
 	if err != nil {

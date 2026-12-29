@@ -487,7 +487,7 @@ func TestImportUnmappedLidWithLimitKeepsColdPolicy(t *testing.T) {
 	const oldRow = `(%d, %d, 1, 'msg-old', NULL, 1700000001000, 0, 'archived message', 0, 0)`
 	for _, tc := range []struct {
 		name, firstRows, rows, wantTier string
-		dstFull                         bool
+		dstFull, noLimit, configured    bool
 	}{
 		{name: "archived under an adjusted ID", wantTier: "cold", firstRows: `
 			INSERT INTO jid VALUES (8, '12025550126', 's.whatsapp.net', '12025550126@s.whatsapp.net');
@@ -505,6 +505,25 @@ func TestImportUnmappedLidWithLimitKeepsColdPolicy(t *testing.T) {
 			INSERT INTO chat VALUES (10, 4, 0, NULL, 1000), (30, 6, 0, NULL, 2000);
 			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0), ` +
 			fmt.Sprintf(oldRow, 101, 30) + `, ` + fmt.Sprintf(oldRow, 102, 10)},
+		{name: "message also in the cold chat, without a limit", noLimit: true, wantTier: "full", rows: `
+			INSERT INTO chat VALUES (10, 4, 0, NULL, 1000), (30, 6, 0, NULL, 2000);
+			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0), ` +
+			fmt.Sprintf(oldRow, 101, 30) + `, ` + fmt.Sprintf(oldRow, 102, 10)},
+		{name: "adjusted ID also in the cold chat, without a limit", noLimit: true, wantTier: "full", firstRows: `
+			INSERT INTO jid VALUES (8, '12025550126', 's.whatsapp.net', '12025550126@s.whatsapp.net');
+			INSERT INTO chat VALUES (20, 8, 0, NULL, 9000);
+			INSERT INTO message VALUES (90, 20, 1, 'msg-old', NULL, 1600000000000, 0, 'same ID', 0, 0);`, rows: `
+			INSERT INTO chat VALUES (10, 4, 0, NULL, 1000), (30, 6, 0, NULL, 2000);
+			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0), ` +
+			fmt.Sprintf(oldRow, 101, 30) + `, ` + fmt.Sprintf(oldRow, 102, 10)},
+		{name: "message also in a chat that the configuration makes cold", configured: true, wantTier: "full", firstRows: `
+			INSERT INTO chat VALUES (30, 6, 0, NULL, 500);
+			INSERT INTO message VALUES (98, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0), ` + fmt.Sprintf(oldRow, 99, 30) + `;`},
+		{name: "renamed chat and a system message elsewhere", wantTier: "cold", rows: `
+			INSERT INTO jid VALUES (8, '12025550126', 's.whatsapp.net', '12025550126@s.whatsapp.net');
+			INSERT INTO chat VALUES (20, 8, 0, NULL, 1000), (30, 6, 0, NULL, 2000);
+			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0),
+				(102, 20, 1, 'msg-old', NULL, 1700000001000, 7, NULL, 0, 0), ` + fmt.Sprintf(oldRow, 101, 30)},
 		{name: "system message with the ID", wantTier: "full", rows: `
 			INSERT INTO chat VALUES (30, 6, 0, NULL, 2000);
 			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0),
@@ -536,6 +555,14 @@ func TestImportUnmappedLidWithLimitKeepsColdPolicy(t *testing.T) {
 				require.Zero(t, summary.Errors)
 				return summary.SourceID
 			}
+			if tc.configured {
+				settings := conversationpolicy.DefaultSettings()
+				settings.Overrides = []conversationpolicy.Override{{
+					SourceType: "whatsapp", SourceIdentifier: "+12025550123", ConversationID: phoneJID, Tier: conversationpolicy.Cold,
+				}}
+				_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+				require.NoError(t, err)
+			}
 			source := importBackup(tc.firstRows+`INSERT INTO chat VALUES (10, 4, 0, NULL, 1000); INSERT INTO message VALUES `+fmt.Sprintf(oldRow, 100, 10), 0)
 			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source, phoneJID, conversationpolicy.Cold))
 			if tc.dstFull {
@@ -544,7 +571,13 @@ func TestImportUnmappedLidWithLimitKeepsColdPolicy(t *testing.T) {
 				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source, lidJID, conversationpolicy.Full))
 			}
 
-			importBackup(tc.rows, 1)
+			limit := 1
+			if tc.noLimit {
+				limit = 0
+			}
+			if tc.rows != "" {
+				importBackup(tc.rows, limit)
+			}
 			conv, tier := whatsappMessageTier(t, st, source, "msg-new")
 			assert.Equal(t, lidJID, conv)
 			assert.Equal(t, tc.wantTier, tier)

@@ -153,11 +153,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	if err != nil {
 		return nil, fmt.Errorf("check for archived messages: %w", err)
 	}
-	var sharedMessages map[messageKey]struct{}
-	if archiveHasMessages {
-		if sharedMessages, err = fetchSharedMessages(ctx, waDB); err != nil {
-			return nil, err
-		}
+	sharedMessages, err := fetchSharedMessages(ctx, waDB)
+	if err != nil {
+		return nil, err
 	}
 
 	phoneChats := make(map[string]bool)
@@ -413,10 +411,24 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Build and upsert the message.
 				msg := mapMessage(waMsg, mediaMap[waMsg.RowID].MediaCaption, conversationID, source.ID, senderID)
+				_, inOtherChat := sharedMessages[keyOf(&msg)]
 				owner, exists := stored[waMsg.KeyID]
 				reused := exists && !SameMessage(owner, &msg)
+				archived := owner
 				if reused {
 					msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, msg.SentAt.Time)
+					if inOtherChat {
+						rows, err := imp.store.StoredMessagesContext(ctx, source.ID, "", []string{msg.SourceMessageID})
+						if err != nil {
+							return nil, fmt.Errorf("load stored message: %w", err)
+						}
+						archived = rows[msg.SourceMessageID]
+					}
+				}
+				// A message in two chats stays in the first one. A move would take
+				// the policy of that chat to the other one.
+				if inOtherChat && archived.ConversationID != 0 {
+					msg.ConversationID = archived.ConversationID
 				}
 				messageID, inserted, err := imp.store.UpsertMessageWithInsertStatusContext(ctx, &msg)
 				if err != nil {

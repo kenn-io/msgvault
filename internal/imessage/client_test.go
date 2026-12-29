@@ -1975,40 +1975,71 @@ func TestImportSharedMessageKeepsChatPoliciesApart(t *testing.T) {
 // A message of a cold chat is added to another chat after it was archived. That
 // does not make the other chat cold.
 func TestImportLaterSharedMessageKeepsOtherChatFull(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `
-		INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES
-			(1, 'iMessage;+;chat-a', 'chat-a', 'A'), (2, 'iMessage;+;chat-b', 'chat-b', 'B');
-		INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
-			VALUES (1, 'msg-1', 'archived in A', 725760000000000000, 0, 1, 'iMessage');
-		INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1);`)
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("apple_messages", "local")
-	require.NoError(t, err)
-	first, err := NewClient(t.Context(), path)
-	require.NoError(t, err)
-	_, err = first.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	require.NoError(t, first.Close())
-	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "iMessage;+;chat-a", conversationpolicy.Cold))
+	for _, tc := range []struct {
+		name             string
+		resumed, renamed bool
+	}{{name: "full import"}, {name: "resumed import", resumed: true}, {name: "full import after chat A got a new GUID", renamed: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			_, err := db.ExecContext(t.Context(), `
+				INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES
+					(1, 'iMessage;+;chat-a', 'chat-a', 'A'), (2, 'iMessage;+;chat-b', 'chat-b', 'B');
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (1, 'msg-1', 'archived in A', 725760000000000000, 1, NULL, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1);
+				INSERT INTO handle (ROWID, id) VALUES (2, 'other@example.test');
+				INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1), (2, 2);`)
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "local")
+			require.NoError(t, err)
+			first, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			_, err = first.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			require.NoError(t, first.Close())
+			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "iMessage;+;chat-a", conversationpolicy.Cold))
 
-	_, err = db.ExecContext(t.Context(), `
-		INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
-			VALUES (2, 'msg-2', 'new in B', 725760060000000000, 0, 1, 'iMessage');
-		INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, 1), (2, 2);`)
-	require.NoError(t, err)
-	client, err := NewClient(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	client.ResumeAfter(t.Context(), 1, "msg-1")
-	_, err = client.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+					VALUES (2, 'msg-2', 'new in B', 725760060000000000, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, 1), (2, 2);`)
+			require.NoError(t, err)
+			client, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+			if tc.renamed {
+				_, err = db.ExecContext(t.Context(), `UPDATE chat SET guid = 'iMessage;+;chat-a-new' WHERE ROWID = 1`)
+				require.NoError(t, err)
+			}
+			if tc.resumed {
+				client.ResumeAfter(t.Context(), 1, "msg-1")
+			}
+			_, err = client.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
 
-	var tier string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT COALESCE(p.effective_tier, 'full') FROM messages m
-		LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id
-		WHERE m.source_id = ? AND m.source_message_id = '2'`), src.ID).Scan(&tier))
-	assert.Equal(t, "full", tier)
+			var tier string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT COALESCE(p.effective_tier, 'full') FROM messages m
+				LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id
+				WHERE m.source_id = ? AND m.source_message_id = '2'`), src.ID).Scan(&tier))
+			assert.Equal(t, "full", tier)
+			var archivedIn string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT c.source_conversation_id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+				WHERE m.source_id = ? AND m.source_message_id = '1'`), src.ID).Scan(&archivedIn))
+			assert.Equal(t, "iMessage;+;chat-a", archivedIn, "the text stays in the cold chat")
+			var recipient string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT p.email_address FROM messages m JOIN message_recipients r ON r.message_id = m.id JOIN participants p ON p.id = r.participant_id
+				WHERE m.source_id = ? AND m.source_message_id = '1' AND r.recipient_type = 'to'`), src.ID).Scan(&recipient))
+			assert.Equal(t, "peer@example.test", recipient)
+			var id int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+				`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '1'`), src.ID).Scan(&id))
+			raw, err := st.GetMessageRawContext(t.Context(), id)
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), `"chat_identifier":"chat-a"`)
+		})
+	}
 }

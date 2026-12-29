@@ -386,7 +386,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				}
 				// Keep only the event fields while later pages import its target.
 				tapbacks[target] = append(tapbacks[target], messageRow{
-					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe, ChatROWID: msg.ChatROWID,
+					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe, ChatROWID: msg.ChatROWID, ChatGUID: msg.ChatGUID,
 					HandleID: msg.HandleID, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji,
 				})
 				continue
@@ -621,6 +621,20 @@ func (c *Client) importMessage(
 	ownerPID int64,
 	summary *ImportSummary, batch *[]pendingMessage,
 ) error {
+	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
+	existing, exists := stored[sourceMessageID]
+	if exists {
+		inChat, known, err := c.inArchivedChat(ctx, s, sourceID, msg, existing.ConversationID)
+		if err != nil {
+			return err
+		}
+		if !known {
+			summary.MessagesImported++
+			return nil
+		}
+		msg = inChat
+	}
+
 	// Determine conversation
 	chatGUID := "no-chat-" + strconv.FormatInt(msg.ROWID, 10)
 	if msg.ChatGUID != nil {
@@ -698,8 +712,6 @@ func (c *Client) importMessage(
 	if !msgDate.IsZero() {
 		sentAt = sql.NullTime{Time: msgDate, Valid: true}
 	}
-	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
-	existing, exists := stored[sourceMessageID]
 	if !decoded {
 		if exists {
 			body, err = s.GetMessageBodyText(ctx, existing.ID)
@@ -1048,6 +1060,71 @@ func (c *Client) chatMessagesNewestFirst(ctx context.Context, chatROWID int64) i
 			yield(nil, fmt.Errorf("read messages of chat %d: %w", chatROWID, err))
 		}
 	}
+}
+
+// inArchivedChat returns an archived message as it is in the chat that it was
+// archived from, even if it is in a higher-numbered chat too. A move would take
+// the policy of the first chat to the other one. A message in one chat is
+// returned as it is, because that chat can have a new GUID.
+//
+// known is false if the message is in several chats and none is the archived
+// one. Any of them can have a new GUID, so the archived message must stay as it
+// is.
+func (c *Client) inArchivedChat(
+	ctx context.Context, s *store.Store, sourceID int64, msg *messageRow, archivedID int64,
+) (_ *messageRow, known bool, err error) {
+	isArchived := func(row *messageRow) (bool, error) {
+		if row.ChatGUID == nil {
+			return false, nil
+		}
+		id, found, err := s.LookupConversationIDContext(ctx, sourceID, *row.ChatGUID)
+		if err != nil {
+			return false, fmt.Errorf("look up chat of message %d: %w", msg.ROWID, err)
+		}
+		return found && id == archivedID, nil
+	}
+	if found, err := isArchived(msg); found || err != nil {
+		return msg, found, err
+	}
+	others, err := c.otherChats(ctx, msg)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, other := range others {
+		if found, err := isArchived(other); found || err != nil {
+			return other, found, err
+		}
+	}
+	return msg, len(others) == 0, nil
+}
+
+// otherChats returns the message as it is in each of its chats besides
+// msg's own, highest-numbered first.
+func (c *Client) otherChats(ctx context.Context, msg *messageRow) ([]*messageRow, error) {
+	if msg.ChatROWID == nil {
+		return nil, nil
+	}
+	rows, err := c.db.QueryContext(ctx, `
+		SELECT c.ROWID, c.guid, c.display_name, c.chat_identifier
+		FROM chat_message_join cmj JOIN chat c ON c.ROWID = cmj.chat_id
+		WHERE cmj.message_id = ? AND cmj.chat_id <> ?
+		ORDER BY cmj.chat_id DESC`, msg.ROWID, *msg.ChatROWID)
+	if err != nil {
+		return nil, fmt.Errorf("find other chats of message %d: %w", msg.ROWID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var others []*messageRow
+	for rows.Next() {
+		other := *msg
+		if err := rows.Scan(&other.ChatROWID, &other.ChatGUID, &other.ChatDisplayName, &other.ChatIdentifier); err != nil {
+			return nil, fmt.Errorf("read other chat of message %d: %w", msg.ROWID, err)
+		}
+		others = append(others, &other)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read other chats of message %d: %w", msg.ROWID, err)
+	}
+	return others, nil
 }
 
 // ensureConversation gets or creates a conversation for the chat,
