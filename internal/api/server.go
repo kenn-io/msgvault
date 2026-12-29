@@ -86,14 +86,6 @@ type MessageIdentityStore interface {
 	MatchMessageIdentitiesContext(ctx context.Context, messageIDs []int64) (map[int64]store.MessageIdentityMatch, error)
 }
 
-type TaskLinkOperations interface {
-	Create(ctx context.Context, key string, create taskclient.TaskCreate, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error)
-	Link(ctx context.Context, taskID string, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error)
-	Unlink(ctx context.Context, taskID string, identity tasklinks.MessageIdentity) (taskclient.Task, error)
-	Lookup(ctx context.Context, identity tasklinks.MessageIdentity) tasklinks.LookupResult
-	Search(ctx context.Context, query string) ([]tasklinks.TaskSummary, bool, error)
-}
-
 type TaskIdentityResolver func(context.Context, *APIMessage) (tasklinks.MessageIdentity, error)
 
 // ctxMessageSearcher is an optional extension of MessageStore for stores that
@@ -503,7 +495,7 @@ type Server struct {
 	// taskIntegrationProbe performs server-side discovery and capability
 	// validation. It is never exposed to the browser with its credentials.
 	taskIntegrationProbe     TaskIntegrationProbe
-	taskLinkOperations       TaskLinkOperations
+	taskLinkOperations       taskbackend.LinkOperations
 	personAgendaOperations   directory.PersonAgendaOperations
 	kataIssueOperations      KataIssueOperations
 	taskIdentityResolver     TaskIdentityResolver
@@ -674,7 +666,7 @@ type ServerOptions struct {
 	// TaskIntegrationProbe overrides provider-neutral task discovery for tests.
 	// Nil uses taskclient.Evaluate.
 	TaskIntegrationProbe   TaskIntegrationProbe
-	TaskLinkOperations     TaskLinkOperations
+	TaskLinkOperations     taskbackend.LinkOperations
 	TaskIdentityResolver   TaskIdentityResolver
 	PersonAgendaOperations directory.PersonAgendaOperations
 	KataIssueOperations    KataIssueOperations
