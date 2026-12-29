@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -64,7 +65,7 @@ var organizationListCmd = &cobra.Command{Use: cmdUseList, Short: "List curated o
 		if org.RetiredAt != nil {
 			status = "retired"
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%d\n", org.ID, org.Name, org.Kind, cliString(org.PrimaryDomain), status, org.Revision)
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%d\n", org.ID, org.Name, org.Kind, clioutput.StringOrDash(org.PrimaryDomain), status, org.Revision)
 	}
 	return w.Flush()
 }}
@@ -427,12 +428,6 @@ func getCLIOrganization(cmd *cobra.Command, client *daemonclient.Client, id int6
 func organizationETag(id, revision int64) string {
 	return fmt.Sprintf(`"organization-%d-r%d"`, id, revision)
 }
-func cliString(v *string) string {
-	if v == nil || *v == "" {
-		return "-"
-	}
-	return *v
-}
 func writeCLIOrganization(cmd *cobra.Command, org *generated.Organization) error {
 	if org == nil {
 		return errors.New("organization response was empty")
@@ -444,7 +439,7 @@ func writeCLIOrganization(cmd *cobra.Command, org *generated.Organization) error
 	if org.RetiredAt != nil {
 		status = "retired"
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Organization: %d\nName: %s\nKind: %s\nPrimary domain: %s\nDescription: %s\nStatus: %s\nRevision: %d\n", org.ID, org.Name, org.Kind, cliString(org.PrimaryDomain), cliString(org.Description), status, org.Revision)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Organization: %d\nName: %s\nKind: %s\nPrimary domain: %s\nDescription: %s\nStatus: %s\nRevision: %d\n", org.ID, org.Name, org.Kind, clioutput.StringOrDash(org.PrimaryDomain), clioutput.StringOrDash(org.Description), status, org.Revision)
 	return nil
 }
 func writeCLIOrganizationProfile(cmd *cobra.Command, profile *generated.OrganizationProfile) error {

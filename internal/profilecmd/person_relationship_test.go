@@ -1,4 +1,4 @@
-package cmd
+package profilecmd
 
 import (
 	"bytes"
@@ -7,10 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
 )
 
 const testPersonRelationshipJSON = `{
@@ -53,23 +51,12 @@ func TestPersonRelationshipAddPostsTheDeclaredEdge(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-
-	savedJSON, savedFrom := personJSON, relationshipStartDate
-	personJSON, relationshipStartDate = false, "1994"
-	t.Cleanup(func() { personJSON, relationshipStartDate = savedJSON, savedFrom })
-
+	_, command := testRuntime(server.URL).Relationships(new(bool))
 	var output bytes.Buffer
-	command := &cobra.Command{
-		Use: personRelationshipAddCmd.Use, Args: personRelationshipAddCmd.Args, RunE: personRelationshipAddCmd.RunE,
-	}
-	command.SetContext(testCtx)
 	command.SetOut(&output)
-	command.SetArgs([]string{"3", "parent", "4"})
+	command.SetArgs([]string{"add", "3", "parent", "4", "--from", "1994"})
 
-	require.NoError(command.Execute())
+	require.NoError(command.ExecuteContext(t.Context()))
 	assert.Equal(int64(3), body.SourcePersonID)
 	assert.Equal(int64(4), body.TargetPersonID)
 	assert.Equal("parent", body.RelationshipTypeSlug)
@@ -108,23 +95,12 @@ func TestPersonRelationshipListRendersBothDirections(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-
-	savedJSON, savedIncludeEnded := personJSON, relationshipIncludeEnded
-	personJSON, relationshipIncludeEnded = false, true
-	t.Cleanup(func() { personJSON, relationshipIncludeEnded = savedJSON, savedIncludeEnded })
-
+	_, command := testRuntime(server.URL).Relationships(new(bool))
 	var output bytes.Buffer
-	command := &cobra.Command{
-		Use: personRelationshipListCmd.Use, Args: personRelationshipListCmd.Args, RunE: personRelationshipListCmd.RunE,
-	}
-	command.SetContext(testCtx)
 	command.SetOut(&output)
-	command.SetArgs([]string{"3"})
+	command.SetArgs([]string{"list", "3", "--include-ended"})
 
-	require.NoError(command.Execute())
+	require.NoError(command.ExecuteContext(t.Context()))
 	rendered := output.String()
 	assert.Contains(rendered, "4 (bob)")
 	assert.Contains(rendered, "child")
@@ -166,23 +142,12 @@ func TestPersonRelationshipEndSendsIfMatchFromTheCurrentRevision(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-
-	savedJSON := personJSON
-	personJSON = false
-	t.Cleanup(func() { personJSON = savedJSON })
-
+	_, command := testRuntime(server.URL).Relationships(new(bool))
 	var output bytes.Buffer
-	command := &cobra.Command{
-		Use: personRelationshipEndCmd.Use, Args: personRelationshipEndCmd.Args, RunE: personRelationshipEndCmd.RunE,
-	}
-	command.SetContext(testCtx)
 	command.SetOut(&output)
-	command.SetArgs([]string{"11", "2023-05"})
+	command.SetArgs([]string{"end", "11", "2023-05"})
 
-	require.NoError(command.Execute())
+	require.NoError(command.ExecuteContext(t.Context()))
 	assert.Equal(`"person-relationship-11-r1"`, sentIfMatch)
 	require.NotNil(sentBody.EndDate)
 	assert.Equal("2023-05", *sentBody.EndDate)
@@ -221,29 +186,12 @@ func TestRelationshipTypeUpdateUsesCurrentRevisionETag(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-
-	savedJSON, savedForward := personJSON, relationshipTypeUpdateForwardLabel
-	forwardFlag := relationshipTypeUpdateCmd.Flags().Lookup("forward-label")
-	savedChanged := forwardFlag.Changed
-	personJSON = false
-	t.Cleanup(func() {
-		personJSON, relationshipTypeUpdateForwardLabel = savedJSON, savedForward
-		forwardFlag.Changed = savedChanged
-	})
-
+	command, _ := testRuntime(server.URL).Relationships(new(bool))
 	var output bytes.Buffer
-	command := &cobra.Command{
-		Use: relationshipTypeUpdateCmd.Use, Args: relationshipTypeUpdateCmd.Args, RunE: relationshipTypeUpdateCmd.RunE,
-	}
-	command.SetContext(testCtx)
-	command.Flags().AddFlagSet(relationshipTypeUpdateCmd.Flags())
 	command.SetOut(&output)
-	command.SetArgs([]string{"9", "--forward-label", "guide"})
+	command.SetArgs([]string{"update", "9", "--forward-label", "guide"})
 
-	require.NoError(command.Execute())
+	require.NoError(command.ExecuteContext(t.Context()))
 	assert.Equal(`"relationship-type-9-r4"`, sentIfMatch)
 	require.NotNil(sentBody.ForwardLabel)
 	assert.Equal("guide", *sentBody.ForwardLabel)
@@ -258,18 +206,11 @@ func TestRelationshipTypeCreateRejectsAnEmptyReverseLabel(t *testing.T) {
 		called = true
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-
-	command := &cobra.Command{
-		Use: relationshipTypeCreateCmd.Use, Args: relationshipTypeCreateCmd.Args, RunE: relationshipTypeCreateCmd.RunE,
-	}
-	command.SetContext(testCtx)
+	command, _ := testRuntime(server.URL).Relationships(new(bool))
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
-	command.SetArgs([]string{"mentor", "mentor", "  "})
+	command.SetArgs([]string{"create", "mentor", "mentor", "  "})
 
-	require.Error(command.Execute())
+	require.Error(command.ExecuteContext(t.Context()))
 	assert.False(called, "an invalid argument must not reach the daemon")
 }

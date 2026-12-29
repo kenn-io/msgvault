@@ -1,19 +1,15 @@
-package cmd
+package profilecmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
 )
 
 func TestEmploymentAddSendsPartialDatesAndOmitsUndecidedPrimary(t *testing.T) {
@@ -33,9 +29,7 @@ func TestEmploymentAddSendsPartialDatesAndOmitsUndecidedPrimary(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	_ = testCtx
-	output := runEmploymentCommand(testCtx, t, employmentAddCmd, []string{"--person", "3", "--organization", "4", "--title", "Staff Engineer", "--start", "2019-04"})
+	output := runEmploymentCommand(t, server.URL, "add", "--person", "3", "--organization", "4", "--title", "Staff Engineer", "--start", "2019-04")
 	require.NoError(decodeErr)
 	assert.Equal(json.Number("3"), body["person_id"])
 	assert.Equal(json.Number("4"), body["organization_id"])
@@ -50,12 +44,12 @@ func TestEmploymentAddSendsPartialDatesAndOmitsUndecidedPrimary(t *testing.T) {
 func TestEmploymentAddRejectsConflictingPrimaryFlags(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	command := cloneEmploymentCommand(employmentAddCmd)
+	command := testRuntime("").Employment()
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&output)
-	command.SetArgs([]string{"--person", "3", "--organization", "4", "--primary", "--no-primary"})
-	err := command.Execute()
+	command.SetArgs([]string{"add", "--person", "3", "--organization", "4", "--primary", "--no-primary"})
+	err := command.ExecuteContext(t.Context())
 	require.Error(err)
 	assert.Contains(err.Error(), "--primary and --no-primary are mutually exclusive")
 }
@@ -82,9 +76,7 @@ func TestEmploymentEndReadsRevisionAndSendsEndDate(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	_ = testCtx
-	output := runEmploymentCommand(testCtx, t, employmentEndCmd, []string{"9", "--end", "2026-06"})
+	output := runEmploymentCommand(t, server.URL, "end", "9", "--end", "2026-06")
 	require.NoError(decodeErr)
 	assert.Equal(`"employment-9-r2"`, ifMatch)
 	assert.Equal("2026-06", body["end_date"])
@@ -117,9 +109,7 @@ func TestEmploymentSetPreservesFieldsNotPassedAsFlags(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	_ = testCtx
-	output := runEmploymentCommand(testCtx, t, employmentSetCmd, []string{"9", "--title", "Principal Engineer"})
+	output := runEmploymentCommand(t, server.URL, "set", "9", "--title", "Principal Engineer")
 	require.NoError(decodeErr)
 	assert.Equal(`"employment-9-r2"`, ifMatch)
 	assert.Equal("Principal Engineer", body["title"])
@@ -157,9 +147,7 @@ func TestEmploymentSetEndingAPrimaryEmploymentDemotesIt(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	_ = testCtx
-	runEmploymentCommand(testCtx, t, employmentSetCmd, []string{"9", "--end", "2026-06"})
+	runEmploymentCommand(t, server.URL, "set", "9", "--end", "2026-06")
 	require.NoError(decodeErr)
 	assert.Equal(false, body["is_current"])
 	assert.Equal(false, body["is_primary"],
@@ -175,14 +163,12 @@ func TestEmploymentSetRejectsPrimaryCombinedWithNotCurrent(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	command := cloneEmploymentCommand(employmentSetCmd)
-	command.SetContext(testCtx)
+	command := testRuntime(server.URL).Employment()
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&output)
-	command.SetArgs([]string{"9", "--primary", "--not-current"})
-	err := command.Execute()
+	command.SetArgs([]string{"set", "9", "--primary", "--not-current"})
+	err := command.ExecuteContext(t.Context())
 	require.Error(err)
 	assert.Contains(err.Error(), "--primary cannot be combined with --not-current or --end")
 }
@@ -198,9 +184,7 @@ func TestEmploymentListPrintsHistoryAndProjection(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	_ = testCtx
-	output := runEmploymentCommand(testCtx, t, employmentListCmd, []string{"--person", "3"})
+	output := runEmploymentCommand(t, server.URL, "list", "--person", "3")
 	assert.Contains(output, "Staff Engineer")
 	assert.Contains(output, "Junior Engineer")
 	assert.Contains(output, "2018-06")
@@ -230,9 +214,7 @@ func TestEmploymentSetReactivatesEndedEmploymentWithClearEnd(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	_ = testCtx
-	runEmploymentCommand(testCtx, t, employmentSetCmd, []string{"9", "--current", "--clear-end"})
+	runEmploymentCommand(t, server.URL, "set", "9", "--current", "--clear-end")
 	require.NoError(decodeErr)
 	assert.Equal(true, body["is_current"],
 		"an ended employment must be reactivatable")
@@ -248,7 +230,6 @@ func TestEmploymentSetRejectsEmptyAndConflictingStateFlags(t *testing.T) {
 		assert.NoError(t, err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
 	for _, test := range []struct {
 		name string
 		args []string
@@ -264,13 +245,12 @@ func TestEmploymentSetRejectsEmptyAndConflictingStateFlags(t *testing.T) {
 			want: "combine it with --clear-end"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			command := cloneEmploymentCommand(employmentSetCmd)
-			command.SetContext(testCtx)
+			command := testRuntime(server.URL).Employment()
 			var output bytes.Buffer
 			command.SetOut(&output)
 			command.SetErr(&output)
-			command.SetArgs(test.args)
-			err := command.Execute()
+			command.SetArgs(append([]string{"set"}, test.args...))
+			err := command.ExecuteContext(t.Context())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), test.want)
 		})
@@ -289,10 +269,7 @@ func TestEmploymentListByOrganizationShowsPersonColumn(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	_ = testCtx
-	output := runEmploymentCommand(testCtx, t, employmentListCmd,
-		[]string{"--organization", "4", "--limit", "25", "--offset", "50"})
+	output := runEmploymentCommand(t, server.URL, "list", "--organization", "4", "--limit", "25", "--offset", "50")
 	assert.Contains(rawQuery, "limit=25", "pagination must reach the server")
 	assert.Contains(rawQuery, "offset=50")
 	require.Contains(output, "PERSON",
@@ -307,35 +284,23 @@ func TestEmploymentListByOrganizationShowsPersonColumn(t *testing.T) {
 func TestEmploymentListRequiresPersonOrOrganization(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	command := cloneEmploymentCommand(employmentListCmd)
+	command := testRuntime("").Employment()
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&output)
-	command.SetArgs(nil)
-	err := command.Execute()
+	command.SetArgs([]string{"list"})
+	err := command.ExecuteContext(t.Context())
 	require.Error(err)
 	assert.Contains(err.Error(), "--person or --organization is required")
 }
-func cloneEmploymentCommand(template *cobra.Command) *cobra.Command {
-	command := &cobra.Command{Use: template.Use, Args: template.Args, RunE: template.RunE}
-	command.Flags().AddFlagSet(template.Flags())
-	command.Flags().VisitAll(func(flag *pflag.Flag) {
-		_ = flag.Value.Set(flag.DefValue)
-		flag.Changed = false
-	})
-	return command
-}
-func runEmploymentCommand(ctx context.Context, t *testing.T, template *cobra.Command, args []string) string {
+
+func runEmploymentCommand(t *testing.T, url string, args ...string) string {
 	t.Helper()
-	saved := employmentJSON
-	employmentJSON = false
-	t.Cleanup(func() { employmentJSON = saved })
-	command := cloneEmploymentCommand(template)
-	command.SetContext(ctx)
+	command := testRuntime(url).Employment()
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&output)
 	command.SetArgs(args)
-	require.NoError(t, command.Execute())
+	require.NoError(t, command.ExecuteContext(t.Context()))
 	return output.String()
 }

@@ -1,4 +1,4 @@
-package cmd
+package profilecmd
 
 import (
 	"encoding/json/jsontext"
@@ -9,12 +9,16 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-var (
+type employmentCommands struct {
+	Runtime
+
 	employmentJSON                                                                                   bool
 	employmentPersonID, employmentOrganizationID                                                     int64
 	employmentLimit, employmentOffset                                                                int64
@@ -22,16 +26,56 @@ var (
 	employmentStartDate, employmentEndDate, employmentSource                                         string
 	employmentPrimary, employmentNoPrimary, employmentNotCurrent, employmentCurrentOnly              bool
 	employmentMarkCurrent, employmentClearStart, employmentClearEnd                                  bool
-)
+}
 
-var employmentCmd = &cobra.Command{Use: "employment", Short: "Manage employment records linking people and organizations"}
+func (r Runtime) Employment() *cobra.Command {
+	c := &employmentCommands{Runtime: r}
+	employmentCmd := &cobra.Command{Use: "employment", Short: "Manage employment records linking people and organizations"}
+	employmentAddCmd := &cobra.Command{Use: "add", Short: "Add an employment record", Args: cobra.NoArgs, RunE: c.runAdd}
+	employmentShowCmd := &cobra.Command{Use: "show <id>", Short: "Show an employment record", Args: cobra.ExactArgs(1), RunE: c.runShow}
+	employmentSetCmd := &cobra.Command{Use: "set <id>", Short: "Update an employment record's mutable fields", Args: cobra.ExactArgs(1), RunE: c.runSet}
+	employmentEndCmd := &cobra.Command{Use: "end <id>", Short: "End an employment without deleting its history", Args: cobra.ExactArgs(1), RunE: c.runEnd}
+	employmentSetPrimaryCmd := &cobra.Command{Use: "set-primary <id>", Short: "Set the primary current employment", Args: cobra.ExactArgs(1), RunE: c.runSetPrimary}
+	employmentDeleteCmd := &cobra.Command{Use: "delete <id>", Short: "Permanently delete an employment record", Args: cobra.ExactArgs(1), RunE: c.runDelete}
+	employmentListCmd := &cobra.Command{Use: "list", Short: "List employment records", Args: cobra.NoArgs, RunE: c.runList}
 
-var employmentAddCmd = &cobra.Command{Use: "add", Short: "Add an employment record", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-	body, err := employmentBodyFromFlags(cmd)
+	employmentCmd.AddCommand(employmentAddCmd, employmentShowCmd, employmentSetCmd, employmentEndCmd, employmentSetPrimaryCmd, employmentDeleteCmd, employmentListCmd)
+	for _, command := range []*cobra.Command{employmentAddCmd, employmentShowCmd, employmentSetCmd, employmentEndCmd, employmentSetPrimaryCmd, employmentListCmd} {
+		command.Flags().BoolVar(&c.employmentJSON, flagJSON, false, "Output as JSON")
+	}
+	employmentSetCmd.Flags().BoolVar(&c.employmentMarkCurrent, "current", false, "Mark the employment current again")
+	employmentSetCmd.Flags().BoolVar(&c.employmentClearStart, "clear-start", false, "Remove the start date")
+	employmentSetCmd.Flags().BoolVar(&c.employmentClearEnd, "clear-end", false, "Remove the end date")
+	for _, command := range []*cobra.Command{employmentAddCmd, employmentSetCmd} {
+		command.Flags().Int64Var(&c.employmentPersonID, "person", 0, "Person ID")
+		command.Flags().Int64Var(&c.employmentOrganizationID, "organization", 0, "Organization ID")
+		command.Flags().StringVar(&c.employmentTitle, "title", "", "Employment title")
+		command.Flags().StringVar(&c.employmentRole, "role", "", "Employment role")
+		command.Flags().StringVar(&c.employmentDepartment, "department", "", "Department")
+		command.Flags().StringVar(&c.employmentLocation, "location", "", "Location")
+		command.Flags().StringVar(&c.employmentDescription, "description", "", "Description")
+		command.Flags().StringVar(&c.employmentStartDate, "start", "", "Partial start date")
+		command.Flags().StringVar(&c.employmentEndDate, "end", "", "Partial end date")
+		command.Flags().StringVar(&c.employmentSource, "source", "", "Value source")
+		command.Flags().BoolVar(&c.employmentPrimary, "primary", false, "Make primary")
+		command.Flags().BoolVar(&c.employmentNoPrimary, "no-primary", false, "Do not make primary")
+		command.Flags().BoolVar(&c.employmentNotCurrent, "not-current", false, "Mark not current")
+	}
+	employmentEndCmd.Flags().StringVar(&c.employmentEndDate, "end", "", "Partial end date")
+	employmentListCmd.Flags().Int64Var(&c.employmentPersonID, "person", 0, "Person ID")
+	employmentListCmd.Flags().Int64Var(&c.employmentOrganizationID, "organization", 0, "Organization ID")
+	employmentListCmd.Flags().BoolVar(&c.employmentCurrentOnly, "current-only", false, "Only current employments")
+	employmentListCmd.Flags().Int64Var(&c.employmentLimit, "limit", 0, "Maximum results")
+	employmentListCmd.Flags().Int64Var(&c.employmentOffset, "offset", 0, "Results to skip")
+	return employmentCmd
+}
+
+func (c *employmentCommands) runAdd(cmd *cobra.Command, _ []string) error {
+	body, err := c.employmentBodyFromFlags(cmd)
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
+	client, err := c.Open(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -42,15 +86,15 @@ var employmentAddCmd = &cobra.Command{Use: "add", Short: "Add an employment reco
 	if err != nil {
 		return err
 	}
-	return writeCLIEmployment(cmd, resp.JSON201)
-}}
+	return c.writeCLIEmployment(cmd, resp.JSON201)
+}
 
-var employmentShowCmd = &cobra.Command{Use: "show <id>", Short: "Show an employment record", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
+func (c *employmentCommands) runShow(cmd *cobra.Command, args []string) error {
+	id, err := c.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
+	client, err := c.Open(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -59,18 +103,18 @@ var employmentShowCmd = &cobra.Command{Use: "show <id>", Short: "Show an employm
 	if err != nil {
 		return err
 	}
-	return writeCLIEmployment(cmd, resp.JSON200)
-}}
+	return c.writeCLIEmployment(cmd, resp.JSON200)
+}
 
-var employmentSetCmd = &cobra.Command{Use: "set <id>", Short: "Update an employment record's mutable fields", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
+func (c *employmentCommands) runSet(cmd *cobra.Command, args []string) error {
+	id, err := c.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}
-	if employmentPrimary && employmentNoPrimary {
-		return usageErr(cmd, errors.New("--primary and --no-primary are mutually exclusive"))
+	if c.employmentPrimary && c.employmentNoPrimary {
+		return c.UsageError(cmd, errors.New("--primary and --no-primary are mutually exclusive"))
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
+	client, err := c.Open(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -82,7 +126,7 @@ var employmentSetCmd = &cobra.Command{Use: "set <id>", Short: "Update an employm
 	if current.JSON200 == nil {
 		return errors.New("employment response was empty")
 	}
-	body, err := employmentSetBody(cmd, current.JSON200)
+	body, err := c.employmentSetBody(cmd, current.JSON200)
 	if err != nil {
 		return err
 	}
@@ -92,18 +136,18 @@ var employmentSetCmd = &cobra.Command{Use: "set <id>", Short: "Update an employm
 	if err != nil {
 		return err
 	}
-	return writeCLIEmployment(cmd, resp.JSON200)
-}}
+	return c.writeCLIEmployment(cmd, resp.JSON200)
+}
 
-var employmentEndCmd = &cobra.Command{Use: "end <id>", Short: "End an employment without deleting its history", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
+func (c *employmentCommands) runEnd(cmd *cobra.Command, args []string) error {
+	id, err := c.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(employmentEndDate) == "" {
-		return usageErr(cmd, errors.New("--end is required"))
+	if strings.TrimSpace(c.employmentEndDate) == "" {
+		return c.UsageError(cmd, errors.New("--end is required"))
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
+	client, err := c.Open(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -115,22 +159,22 @@ var employmentEndCmd = &cobra.Command{Use: "end <id>", Short: "End an employment
 	if current.JSON200 == nil {
 		return errors.New("employment response was empty")
 	}
-	body := generated.EndEmploymentBody{EndDate: employmentEndDate}
+	body := generated.EndEmploymentBody{EndDate: c.employmentEndDate}
 	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.EndEmploymentResp, error) {
 		return api.EndEmploymentWithResponse(cmd.Context(), &generated.EndEmploymentRequestOptions{PathParams: &generated.EndEmploymentPath{ID: id}, Header: &generated.EndEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}, Body: &body})
 	})
 	if err != nil {
 		return err
 	}
-	return writeCLIEmployment(cmd, resp.JSON200)
-}}
+	return c.writeCLIEmployment(cmd, resp.JSON200)
+}
 
-var employmentSetPrimaryCmd = &cobra.Command{Use: "set-primary <id>", Short: "Set the primary current employment", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
+func (c *employmentCommands) runSetPrimary(cmd *cobra.Command, args []string) error {
+	id, err := c.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
+	client, err := c.Open(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -148,15 +192,15 @@ var employmentSetPrimaryCmd = &cobra.Command{Use: "set-primary <id>", Short: "Se
 	if err != nil {
 		return err
 	}
-	return writeCLIEmployment(cmd, resp.JSON200)
-}}
+	return c.writeCLIEmployment(cmd, resp.JSON200)
+}
 
-var employmentDeleteCmd = &cobra.Command{Use: "delete <id>", Short: "Permanently delete an employment record", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
+func (c *employmentCommands) runDelete(cmd *cobra.Command, args []string) error {
+	id, err := c.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
+	client, err := c.Open(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -176,41 +220,41 @@ var employmentDeleteCmd = &cobra.Command{Use: "delete <id>", Short: "Permanently
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted employment %d\n", id)
 	return nil
-}}
+}
 
-var employmentListCmd = &cobra.Command{Use: cmdUseList, Short: "List employment records", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+func (c *employmentCommands) runList(cmd *cobra.Command, _ []string) error {
 	personSet, organizationSet := cmd.Flags().Changed("person"), cmd.Flags().Changed("organization")
 	if !personSet && !organizationSet {
-		return usageErr(cmd, errors.New("--person or --organization is required"))
+		return c.UsageError(cmd, errors.New("--person or --organization is required"))
 	}
 	if personSet && organizationSet {
-		return usageErr(cmd, errors.New("--person and --organization are mutually exclusive"))
+		return c.UsageError(cmd, errors.New("--person and --organization are mutually exclusive"))
 	}
 	var id int64
 	if personSet {
-		id = employmentPersonID
+		id = c.employmentPersonID
 	} else {
-		id = employmentOrganizationID
+		id = c.employmentOrganizationID
 	}
 	if id <= 0 {
 		kind := "organization"
 		if personSet {
 			kind = personValue
 		}
-		return usageErr(cmd, fmt.Errorf("%s ID must be a positive integer", kind))
+		return c.UsageError(cmd, fmt.Errorf("%s ID must be a positive integer", kind))
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
+	client, err := c.Open(cmd.Context())
 	if err != nil {
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	currentOnly := employmentCurrentOnly
+	currentOnly := c.employmentCurrentOnly
 	var limit, offset *int64
 	if cmd.Flags().Changed("limit") {
-		limit = &employmentLimit
+		limit = &c.employmentLimit
 	}
 	if cmd.Flags().Changed("offset") {
-		offset = &employmentOffset
+		offset = &c.employmentOffset
 	}
 	if personSet {
 		resp, getErr := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListPersonEmploymentsResp, error) {
@@ -222,7 +266,7 @@ var employmentListCmd = &cobra.Command{Use: cmdUseList, Short: "List employment 
 		if resp.JSON200 == nil {
 			return errors.New("employment list response was empty")
 		}
-		return writeCLIEmploymentList(cmd, resp.JSON200, true, employmentJSON)
+		return writeCLIEmploymentList(cmd, resp.JSON200, true, c.employmentJSON)
 	}
 	resp, getErr := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListOrganizationEmploymentsResp, error) {
 		return api.ListOrganizationEmploymentsWithResponse(cmd.Context(), &generated.ListOrganizationEmploymentsRequestOptions{PathParams: &generated.ListOrganizationEmploymentsPath{ID: id}, Query: &generated.ListOrganizationEmploymentsQuery{CurrentOnly: &currentOnly, Limit: limit, Offset: offset}})
@@ -233,8 +277,8 @@ var employmentListCmd = &cobra.Command{Use: cmdUseList, Short: "List employment 
 	if resp.JSON200 == nil {
 		return errors.New("employment list response was empty")
 	}
-	return writeCLIEmploymentList(cmd, resp.JSON200, false, employmentJSON)
-}}
+	return writeCLIEmploymentList(cmd, resp.JSON200, false, c.employmentJSON)
+}
 
 func getCLIEmployment(cmd *cobra.Command, client *daemonclient.Client, id int64) (*generated.GetEmploymentResp, error) {
 	return daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.GetEmploymentResp, error) {
@@ -245,51 +289,51 @@ func employmentETag(id, revision int64) string {
 	return fmt.Sprintf(`"employment-%d-r%d"`, id, revision)
 }
 
-func employmentBodyFromFlags(cmd *cobra.Command) (generated.CreateEmploymentBody, error) {
-	if employmentPrimary && employmentNoPrimary {
-		return generated.CreateEmploymentBody{}, usageErr(cmd, errors.New("--primary and --no-primary are mutually exclusive"))
+func (c *employmentCommands) employmentBodyFromFlags(cmd *cobra.Command) (generated.CreateEmploymentBody, error) {
+	if c.employmentPrimary && c.employmentNoPrimary {
+		return generated.CreateEmploymentBody{}, c.UsageError(cmd, errors.New("--primary and --no-primary are mutually exclusive"))
 	}
-	if employmentPersonID <= 0 {
-		return generated.CreateEmploymentBody{}, usageErr(cmd, errors.New("--person is required and must be a positive integer"))
+	if c.employmentPersonID <= 0 {
+		return generated.CreateEmploymentBody{}, c.UsageError(cmd, errors.New("--person is required and must be a positive integer"))
 	}
-	if employmentOrganizationID <= 0 {
-		return generated.CreateEmploymentBody{}, usageErr(cmd, errors.New("--organization is required and must be a positive integer"))
+	if c.employmentOrganizationID <= 0 {
+		return generated.CreateEmploymentBody{}, c.UsageError(cmd, errors.New("--organization is required and must be a positive integer"))
 	}
-	source := strings.TrimSpace(employmentSource)
+	source := strings.TrimSpace(c.employmentSource)
 	if source == "" {
 		source = "user"
 	}
-	body := generated.CreateEmploymentBody{PersonID: employmentPersonID, OrganizationID: employmentOrganizationID, Source: generated.EmploymentBodySource(source)}
+	body := generated.CreateEmploymentBody{PersonID: c.employmentPersonID, OrganizationID: c.employmentOrganizationID, Source: generated.EmploymentBodySource(source)}
 	if cmd.Flags().Changed("title") {
-		body.Title = &employmentTitle
+		body.Title = &c.employmentTitle
 	}
 	if cmd.Flags().Changed("role") {
-		body.Role = &employmentRole
+		body.Role = &c.employmentRole
 	}
 	if cmd.Flags().Changed("department") {
-		body.Department = &employmentDepartment
+		body.Department = &c.employmentDepartment
 	}
 	if cmd.Flags().Changed("location") {
-		body.Location = &employmentLocation
+		body.Location = &c.employmentLocation
 	}
 	if cmd.Flags().Changed("description") {
-		body.Description = &employmentDescription
+		body.Description = &c.employmentDescription
 	}
 	if cmd.Flags().Changed("start") {
-		body.StartDate = &employmentStartDate
+		body.StartDate = &c.employmentStartDate
 	}
 	if cmd.Flags().Changed("end") {
-		body.EndDate = &employmentEndDate
+		body.EndDate = &c.employmentEndDate
 	}
-	if employmentPrimary {
+	if c.employmentPrimary {
 		value := true
 		body.IsPrimary = &value
 	}
-	if employmentNoPrimary {
+	if c.employmentNoPrimary {
 		value := false
 		body.IsPrimary = &value
 	}
-	if employmentNotCurrent {
+	if c.employmentNotCurrent {
 		value := false
 		body.IsCurrent = &value
 	}
@@ -298,7 +342,7 @@ func employmentBodyFromFlags(cmd *cobra.Command) (generated.CreateEmploymentBody
 
 // employmentSetBody merges changed flags over the fetched record so the
 // full-replace PATCH never wipes fields the user did not mention.
-func employmentSetBody(cmd *cobra.Command, current *generated.Employment) (generated.CreateEmploymentBody, error) {
+func (c *employmentCommands) employmentSetBody(cmd *cobra.Command, current *generated.Employment) (generated.CreateEmploymentBody, error) {
 	body := generated.CreateEmploymentBody{
 		PersonID:       current.PersonID,
 		OrganizationID: current.OrganizationID,
@@ -313,98 +357,98 @@ func employmentSetBody(cmd *cobra.Command, current *generated.Employment) (gener
 		Description:    current.Description,
 	}
 	if cmd.Flags().Changed("person") {
-		if employmentPersonID <= 0 {
-			return body, usageErr(cmd, errors.New("--person must be a positive integer"))
+		if c.employmentPersonID <= 0 {
+			return body, c.UsageError(cmd, errors.New("--person must be a positive integer"))
 		}
-		body.PersonID = employmentPersonID
+		body.PersonID = c.employmentPersonID
 	}
 	if cmd.Flags().Changed("organization") {
-		if employmentOrganizationID <= 0 {
-			return body, usageErr(cmd, errors.New("--organization must be a positive integer"))
+		if c.employmentOrganizationID <= 0 {
+			return body, c.UsageError(cmd, errors.New("--organization must be a positive integer"))
 		}
-		body.OrganizationID = employmentOrganizationID
+		body.OrganizationID = c.employmentOrganizationID
 		if body.OrganizationID != current.OrganizationID {
 			// The stored address belongs to the previous organization.
 			body.AddressID = nil
 		}
 	}
 	if cmd.Flags().Changed("source") {
-		body.Source = generated.EmploymentBodySource(strings.TrimSpace(employmentSource))
+		body.Source = generated.EmploymentBodySource(strings.TrimSpace(c.employmentSource))
 		// The stored reference and confidence describe the previous provenance.
 		body.SourceRef = nil
 		body.Confidence = nil
 	}
 	if cmd.Flags().Changed("title") {
-		body.Title = &employmentTitle
+		body.Title = &c.employmentTitle
 	}
 	if cmd.Flags().Changed("role") {
-		body.Role = &employmentRole
+		body.Role = &c.employmentRole
 	}
 	if cmd.Flags().Changed("department") {
-		body.Department = &employmentDepartment
+		body.Department = &c.employmentDepartment
 	}
 	if cmd.Flags().Changed("location") {
-		body.Location = &employmentLocation
+		body.Location = &c.employmentLocation
 	}
 	if cmd.Flags().Changed("description") {
-		body.Description = &employmentDescription
+		body.Description = &c.employmentDescription
 	}
 	switch {
-	case employmentClearStart:
+	case c.employmentClearStart:
 		if cmd.Flags().Changed("start") {
-			return body, usageErr(cmd, errors.New("--start and --clear-start are mutually exclusive"))
+			return body, c.UsageError(cmd, errors.New("--start and --clear-start are mutually exclusive"))
 		}
 	case cmd.Flags().Changed("start"):
-		if strings.TrimSpace(employmentStartDate) == "" {
-			return body, usageErr(cmd, errors.New("--start must not be empty; use --clear-start to remove the start date"))
+		if strings.TrimSpace(c.employmentStartDate) == "" {
+			return body, c.UsageError(cmd, errors.New("--start must not be empty; use --clear-start to remove the start date"))
 		}
-		body.StartDate = &employmentStartDate
+		body.StartDate = &c.employmentStartDate
 	default:
 		if date, ok := cliPartialDateString(current.StartDate); ok {
 			body.StartDate = &date
 		}
 	}
 	switch {
-	case employmentClearEnd:
+	case c.employmentClearEnd:
 		if cmd.Flags().Changed("end") {
-			return body, usageErr(cmd, errors.New("--end and --clear-end are mutually exclusive"))
+			return body, c.UsageError(cmd, errors.New("--end and --clear-end are mutually exclusive"))
 		}
 	case cmd.Flags().Changed("end"):
-		if strings.TrimSpace(employmentEndDate) == "" {
-			return body, usageErr(cmd, errors.New("--end must not be empty; use --clear-end to remove the end date"))
+		if strings.TrimSpace(c.employmentEndDate) == "" {
+			return body, c.UsageError(cmd, errors.New("--end must not be empty; use --clear-end to remove the end date"))
 		}
-		body.EndDate = &employmentEndDate
+		body.EndDate = &c.employmentEndDate
 	default:
 		if date, ok := cliPartialDateString(current.EndDate); ok {
 			body.EndDate = &date
 		}
 	}
-	if employmentMarkCurrent && employmentNotCurrent {
-		return body, usageErr(cmd, errors.New("--current and --not-current are mutually exclusive"))
+	if c.employmentMarkCurrent && c.employmentNotCurrent {
+		return body, c.UsageError(cmd, errors.New("--current and --not-current are mutually exclusive"))
 	}
 	isCurrent := current.IsCurrent
-	if employmentNotCurrent {
+	if c.employmentNotCurrent {
 		isCurrent = false
 	}
 	if cmd.Flags().Changed("end") {
 		isCurrent = false
 	}
-	if employmentMarkCurrent {
+	if c.employmentMarkCurrent {
 		if body.EndDate != nil {
-			return body, usageErr(cmd, errors.New("--current requires the employment to have no end date; combine it with --clear-end"))
+			return body, c.UsageError(cmd, errors.New("--current requires the employment to have no end date; combine it with --clear-end"))
 		}
 		isCurrent = true
 	}
 	body.IsCurrent = &isCurrent
 	isPrimary := current.IsPrimary
-	if employmentPrimary {
+	if c.employmentPrimary {
 		if !isCurrent {
-			return body, usageErr(cmd,
+			return body, c.UsageError(cmd,
 				errors.New("--primary cannot be combined with --not-current or --end: a historical employment cannot be primary"))
 		}
 		isPrimary = true
 	}
-	if employmentNoPrimary {
+	if c.employmentNoPrimary {
 		isPrimary = false
 	}
 	if !isCurrent {
@@ -425,14 +469,14 @@ func cliPartialDateString(value *generated.PartialDate) (string, bool) {
 	return formatCLIPartialDate(value), true
 }
 
-func writeCLIEmployment(cmd *cobra.Command, employment *generated.Employment) error {
+func (c *employmentCommands) writeCLIEmployment(cmd *cobra.Command, employment *generated.Employment) error {
 	if employment == nil {
 		return errors.New("employment response was empty")
 	}
-	if employmentJSON {
+	if c.employmentJSON {
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), employment, json.Deterministic(true))
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Employment: %d\nPerson: %d\nOrganization: %d\nTitle: %s\nRole: %s\nDepartment: %s\nStart date: %s\nEnd date: %s\nCurrent: %t\nPrimary: %t\nSource: %s\nRevision: %d\n", employment.ID, employment.PersonID, employment.OrganizationID, cliString(employment.Title), cliString(employment.Role), cliString(employment.Department), formatCLIPartialDate(employment.StartDate), formatCLIPartialDate(employment.EndDate), employment.IsCurrent, employment.IsPrimary, employment.Source, employment.Revision)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Employment: %d\nPerson: %d\nOrganization: %d\nTitle: %s\nRole: %s\nDepartment: %s\nStart date: %s\nEnd date: %s\nCurrent: %t\nPrimary: %t\nSource: %s\nRevision: %d\n", employment.ID, employment.PersonID, employment.OrganizationID, clioutput.StringOrDash(employment.Title), clioutput.StringOrDash(employment.Role), clioutput.StringOrDash(employment.Department), formatCLIPartialDate(employment.StartDate), formatCLIPartialDate(employment.EndDate), employment.IsCurrent, employment.IsPrimary, employment.Source, employment.Revision)
 	return nil
 }
 func writeCLIEmploymentList(
@@ -454,17 +498,17 @@ func writeCLIEmploymentList(
 		counterpartHeader = "PERSON"
 		counterpartID = func(employment generated.Employment) int64 { return employment.PersonID }
 	}
-	w := newTableWriter(cmd.OutOrStdout())
+	w := textutil.NewTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "ID\t"+counterpartHeader+"\tTITLE\tSTART\tEND\tCURRENT\tPRIMARY")
 	for _, employment := range response.Employments {
-		_, _ = fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%s\t%t\t%t\n", employment.ID, counterpartID(employment), cliString(employment.Title), formatCLIPartialDate(employment.StartDate), formatCLIPartialDate(employment.EndDate), employment.IsCurrent, employment.IsPrimary)
+		_, _ = fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%s\t%t\t%t\n", employment.ID, counterpartID(employment), clioutput.StringOrDash(employment.Title), formatCLIPartialDate(employment.StartDate), formatCLIPartialDate(employment.EndDate), employment.IsCurrent, employment.IsPrimary)
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("flush employment table: %w", err)
 	}
 	if personScoped && response.Projection != nil {
 		projection := response.Projection
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Current company: %s\nCurrent title: %s\n", projection.OrganizationName, cliString(projection.Title))
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Current company: %s\nCurrent title: %s\n", projection.OrganizationName, clioutput.StringOrDash(projection.Title))
 		if projection.Role != nil && *projection.Role != "" {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Current role: %s\n", *projection.Role)
 		}
@@ -473,36 +517,4 @@ func writeCLIEmploymentList(
 		}
 	}
 	return nil
-}
-
-func init() {
-	rootCmd.AddCommand(employmentCmd)
-	employmentCmd.AddCommand(employmentAddCmd, employmentShowCmd, employmentSetCmd, employmentEndCmd, employmentSetPrimaryCmd, employmentDeleteCmd, employmentListCmd)
-	for _, command := range []*cobra.Command{employmentAddCmd, employmentShowCmd, employmentSetCmd, employmentEndCmd, employmentSetPrimaryCmd, employmentListCmd} {
-		command.Flags().BoolVar(&employmentJSON, flagJSON, false, "Output as JSON")
-	}
-	employmentSetCmd.Flags().BoolVar(&employmentMarkCurrent, "current", false, "Mark the employment current again")
-	employmentSetCmd.Flags().BoolVar(&employmentClearStart, "clear-start", false, "Remove the start date")
-	employmentSetCmd.Flags().BoolVar(&employmentClearEnd, "clear-end", false, "Remove the end date")
-	for _, command := range []*cobra.Command{employmentAddCmd, employmentSetCmd} {
-		command.Flags().Int64Var(&employmentPersonID, "person", 0, "Person ID")
-		command.Flags().Int64Var(&employmentOrganizationID, "organization", 0, "Organization ID")
-		command.Flags().StringVar(&employmentTitle, "title", "", "Employment title")
-		command.Flags().StringVar(&employmentRole, "role", "", "Employment role")
-		command.Flags().StringVar(&employmentDepartment, "department", "", "Department")
-		command.Flags().StringVar(&employmentLocation, "location", "", "Location")
-		command.Flags().StringVar(&employmentDescription, "description", "", "Description")
-		command.Flags().StringVar(&employmentStartDate, "start", "", "Partial start date")
-		command.Flags().StringVar(&employmentEndDate, "end", "", "Partial end date")
-		command.Flags().StringVar(&employmentSource, "source", "", "Value source")
-		command.Flags().BoolVar(&employmentPrimary, "primary", false, "Make primary")
-		command.Flags().BoolVar(&employmentNoPrimary, "no-primary", false, "Do not make primary")
-		command.Flags().BoolVar(&employmentNotCurrent, "not-current", false, "Mark not current")
-	}
-	employmentEndCmd.Flags().StringVar(&employmentEndDate, "end", "", "Partial end date")
-	employmentListCmd.Flags().Int64Var(&employmentPersonID, "person", 0, "Person ID")
-	employmentListCmd.Flags().Int64Var(&employmentOrganizationID, "organization", 0, "Organization ID")
-	employmentListCmd.Flags().BoolVar(&employmentCurrentOnly, "current-only", false, "Only current employments")
-	employmentListCmd.Flags().Int64Var(&employmentLimit, "limit", 0, "Maximum results")
-	employmentListCmd.Flags().Int64Var(&employmentOffset, "offset", 0, "Results to skip")
 }
