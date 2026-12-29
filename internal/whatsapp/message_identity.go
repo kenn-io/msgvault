@@ -41,6 +41,35 @@ func ReusedMessageID(id string, sentAt time.Time) string {
 	return id + "@" + strconv.FormatInt(sentAt.Unix(), 10)
 }
 
+// messageKey identifies a WhatsApp message in one backup. The ID alone is not
+// enough, because another person can use it too.
+type messageKey struct {
+	id     string
+	fromMe bool
+	second int64
+}
+
+func keyOf(message *store.Message) messageKey {
+	return messageKey{id: message.SourceMessageID, fromMe: message.IsFromMe, second: message.SentAt.Time.Unix()}
+}
+
+// sameArchivedMessage is SameMessage for messages whose chat is in question. A
+// row without a time could be any message with that ID.
+func sameArchivedMessage(stored store.StoredMessage, message *store.Message) bool {
+	return stored.SentAt.Valid && message.SentAt.Valid && SameMessage(stored, message)
+}
+
+// yieldArchiveIDs passes on a message under each ID that it can have in the
+// archive. It reports whether to continue.
+func yieldArchiveIDs(message store.Message, yield func(*store.Message, error) bool) bool {
+	if !message.SentAt.Valid {
+		return true
+	}
+	reused := message
+	reused.SourceMessageID = ReusedMessageID(message.SourceMessageID, message.SentAt.Time)
+	return yield(&message, nil) && yield(&reused, nil)
+}
+
 // sharedIDs has the messages that use the same ID, by that ID.
 type sharedIDs map[string][]store.StoredMessage
 
