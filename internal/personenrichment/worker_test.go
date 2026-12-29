@@ -1587,7 +1587,7 @@ type renewAfterSave struct {
 	personenrichment.WorkStore
 	personenrichment.ClaimSink
 
-	releasing atomic.Bool
+	saved     chan struct{}
 	stale     chan struct{}
 	staleOnce sync.Once
 }
@@ -1595,9 +1595,14 @@ type renewAfterSave struct {
 func (s *renewAfterSave) RenewLease(
 	ctx context.Context, token personenrichment.LeaseToken, until time.Time,
 ) error {
+	// Let the SQLite write finish while the worker still awaits acknowledgement.
+	select {
+	case <-s.saved:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	err := s.WorkStore.RenewLease(ctx, token, until)
-	// An earlier stale renewal overlaps BeginAttempt and is retried.
-	if errors.Is(err, store.ErrStaleLease) && s.releasing.Load() {
+	if errors.Is(err, store.ErrStaleLease) {
 		// Retrying with a newly bound token can observe another stale lease.
 		s.staleOnce.Do(func() {
 			context.AfterFunc(ctx, func() { close(s.stale) })
@@ -1607,8 +1612,8 @@ func (s *renewAfterSave) RenewLease(
 }
 
 func (s *renewAfterSave) hold(ctx context.Context, write func() error) error {
-	s.releasing.Store(true)
 	err := write()
+	close(s.saved)
 	select {
 	case <-s.stale:
 		return errors.Join(err, ctx.Err())
@@ -1680,7 +1685,10 @@ func TestWorkerReportsSaveOutcomeWhenRenewalFollows(t *testing.T) {
 				cfg.MaxCostUSDMicrosPerRun = 1_000
 			})
 			f.enqueue(t)
-			wrapped := &renewAfterSave{WorkStore: f.store, ClaimSink: f.store, stale: make(chan struct{})}
+			wrapped := &renewAfterSave{
+				WorkStore: f.store, ClaimSink: f.store,
+				saved: make(chan struct{}), stale: make(chan struct{}),
+			}
 			provider := &guaranteedFunctionProvider{
 				functionProvider: &functionProvider{
 					start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
