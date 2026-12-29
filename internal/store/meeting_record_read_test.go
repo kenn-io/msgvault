@@ -696,7 +696,8 @@ func TestMeetingRecordSkipsUnrelatedExceptionsWithinBudget(t *testing.T) {
 	assert := assert.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
 	data, master := calendarFixture(t, st, "master-budget", `{"id":"cap-series","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
-	bulkCalendarCandidates(t, st, data.Message.SourceID, data.Message.ConversationID, "exception", 150)
+	const readLimit = 10
+	bulkCalendarCandidates(t, st, data.Message.SourceID, data.Message.ConversationID, "exception", readLimit+2)
 	_, err := st.db.Exec(`UPDATE calendar_events SET ical_uid = 'uid@example.org' WHERE kind = 'exception'`)
 	require.NoError(err)
 	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
@@ -704,7 +705,7 @@ func TestMeetingRecordSkipsUnrelatedExceptionsWithinBudget(t *testing.T) {
 	defer release()
 	at := time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC)
 	key := meetinglink.CanonicalKey("ical_uid", "", "uid@example.org", &at)
-	budget := 100
+	budget := readLimit
 	var unexpandable []CalendarUnexpandable
 	matches, err := st.meetingOccurrencesForKeys(ctx, []meetinglink.Key{key}, &budget, &unexpandable)
 	require.NoError(err)
