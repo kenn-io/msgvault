@@ -25,6 +25,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/scheduler/pushsync"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
@@ -4973,7 +4974,7 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 
 	if verifyProfile {
 		if src == nil {
-			return nil, errEmailPushBinding
+			return nil, pushsync.ErrBinding
 		}
 		profile, err := client.GetProfile(ctx)
 		if err != nil {
@@ -4990,14 +4991,14 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 	var source *store.Source
 	if verifyProfile {
 		if src == nil {
-			return nil, errEmailPushBinding
+			return nil, pushsync.ErrBinding
 		}
 		source, err = s.GetSourceByID(src.ID)
 		if err != nil {
 			return nil, fmt.Errorf("get source: %w", err)
 		}
 		if source == nil {
-			return nil, errEmailPushBinding
+			return nil, pushsync.ErrBinding
 		}
 	} else {
 		source, err = s.GetOrCreateSource(sourceTypeGmail, accountEmail)
