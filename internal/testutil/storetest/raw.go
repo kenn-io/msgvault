@@ -16,12 +16,12 @@ func SetRaw(t *testing.T, f *Fixture, messageID int64, raw []byte, compression s
 	require.NoError(t, err)
 }
 
-func ZlibBytes(t *testing.T, raw []byte) []byte {
-	t.Helper()
+func ZlibBytes(tb testing.TB, raw []byte) []byte {
+	tb.Helper()
 	var buf bytes.Buffer
 	w := zlib.NewWriter(&buf)
 	_, err := w.Write(raw)
-	require.NoError(t, err)
-	require.NoError(t, w.Close())
+	require.NoError(tb, err)
+	require.NoError(tb, w.Close())
 	return buf.Bytes()
 }

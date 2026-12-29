@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sqliteutil"
@@ -1061,7 +1062,7 @@ func subsetPendingDeliveryAddresses(ctx context.Context, tx *sql.Tx) ([]subsetId
 		if err := rows.Scan(&sourceID, &prefix, &compression); err != nil {
 			return nil, fmt.Errorf("scan pending subset headers: %w", err)
 		}
-		headers, _ := decodeDeliveryHeaders(prefix, compression)
+		headers, _ := decodeDeliveryHeaders(prefix, compression, emailattribution.MaxHeaderBytes)
 		for _, address := range append(headers.Original, headers.Delivered...) {
 			out = append(out, subsetIdentityKey{sourceID, address})
 		}

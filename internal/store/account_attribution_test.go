@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -350,14 +351,14 @@ func TestAccountAttributionRepairResumes(t *testing.T) {
 	assert.Zero(third.Scanned, "a derived source has nothing pending")
 }
 
-func writeRawMIME(t *testing.T, st *store.Store, id int64, data []byte) {
-	t.Helper()
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), id)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
+func writeRawMIME(tb testing.TB, st *store.Store, id int64, data []byte) {
+	tb.Helper()
+	_, err := st.DB().ExecContext(tb.Context(), st.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), id)
+	require.NoError(tb, err)
+	_, err = st.DB().ExecContext(tb.Context(), st.Rebind(
 		`INSERT INTO message_raw (message_id, raw_data, raw_format, compression) VALUES (?, ?, 'mime', 'zlib')`),
 		id, data)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 }
 
 func TestAccountAttributionRepairRecordsCorruptRows(t *testing.T) {
@@ -386,6 +387,40 @@ func TestAccountAttributionLargeBodyHeaderOnlyRead(t *testing.T) {
 	f := newAttrFixture(t, "mbox", "archive-1")
 	f.confirm("work@example.org")
 	id := f.persist(attrMail{raw: "Subject: placeholder\r\n\r\nbody"})
+	// End the SQL prefix at a flush boundary so the inflater can return
+	// the header without needing the next block or the final checksum.
+	var compressed bytes.Buffer
+	writer := zlib.NewWriter(&compressed)
+	_, err := writer.Write([]byte("X-Delivered-To: work@example.org\r\n\r\n" + strings.Repeat("x", 128)))
+	require.NoError(err)
+	require.NoError(writer.Flush())
+	rawLimit := compressed.Len()
+	f.st.SetAccountHeaderLimitsForTest(rawLimit, 64)
+	_, err = writer.Write([]byte("rest of the body"))
+	require.NoError(err)
+	require.NoError(writer.Close())
+	truncated := compressed.Bytes()[:compressed.Len()-1]
+	require.Greater(len(truncated), rawLimit)
+	writeRawMIME(t, f.st, id, truncated)
+	prefix, err := f.st.AccountHeaderPrefixForTest(t.Context(), id)
+	require.NoError(err)
+	require.Equal(truncated[:rawLimit], prefix, "SQL must return only the bounded prefix")
+	clearAccountPath(t, f.st, id)
+
+	sum, err := f.st.RepairAccountAttributionContext(t.Context(), f.source.ID, nil)
+	require.NoError(err)
+	assert.Equal(int64(1), sum.Scanned)
+	assert.Zero(sum.Undecodable)
+	assert.Equal([]int64{id}, searchIDs(t, f.st, "received:work@example.org"))
+}
+
+func BenchmarkAccountAttributionLargeBodyHeaderOnlyRead(b *testing.B) {
+	st, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "headers.db"))
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, st.Close()) })
+	require.NoError(b, st.InitSchema())
+	_, id, err := testutil.CreateIndexedSourceMessage(b.Context(), st, "reader@example.test", "large", "placeholder", "")
+	require.NoError(b, err)
 	header := "X-Delivered-To: work@example.org\r\nSubject: " + strings.Repeat("h", 900) + "\r\n\r\n"
 	// Hash-chained bytes do not compress, so the stored stream stays large.
 	body := make([]byte, 0, 4<<20)
@@ -394,15 +429,19 @@ func TestAccountAttributionLargeBodyHeaderOnlyRead(t *testing.T) {
 		block = sha256.Sum256(block[:])
 		body = append(body, block[:]...)
 	}
-	compressed := storetest.ZlibBytes(t, append([]byte(header), body...))
-	require.Greater(len(compressed), 1<<20)
-	writeRawMIME(t, f.st, id, compressed[:1<<20])
-	clearAccountPath(t, f.st, id)
+	compressed := storetest.ZlibBytes(b, append([]byte(header), body...))
+	require.Greater(b, len(compressed), 1<<20)
+	writeRawMIME(b, st, id, compressed[:1<<20])
 
-	sum, err := f.st.RepairAccountAttributionContext(t.Context(), f.source.ID, nil)
-	require.NoError(err)
-	assert.Zero(sum.Undecodable)
-	assert.Equal([]int64{id}, searchIDs(t, f.st, "received:work@example.org"))
+	var got []byte
+	b.ReportAllocs()
+	for b.Loop() {
+		got, err = st.MessageHeaderBlockContext(b.Context(), id)
+		if err != nil {
+			require.NoError(b, err)
+		}
+	}
+	require.Equal(b, header, string(got))
 }
 
 func TestAccountAttributionMalformedValueBesideValidHeader(t *testing.T) {

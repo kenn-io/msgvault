@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -761,7 +762,7 @@ func (s *Store) readDeliveryHeadersTx(
 	if err != nil {
 		return emailattribution.Headers{}, false, fmt.Errorf("read raw MIME headers for message %d: %w", id, err)
 	}
-	headers, malformed := decodeDeliveryHeaders(prefix, compression)
+	headers, malformed := decodeDeliveryHeaders(prefix, compression, cmp.Or(s.accountHeaderBytesOverride, emailattribution.MaxHeaderBytes))
 	return headers, malformed, nil
 }
 
@@ -770,14 +771,14 @@ func (s *Store) messageRawHeaderPrefix(ctx context.Context, reader SQLReader, id
 	var compression sql.NullString
 	err := reader.QueryRowContext(ctx, s.Rebind(`
 		SELECT `+s.dialect.BlobPrefixSQL("raw_data")+`, compression
-		FROM message_raw WHERE message_id = ? AND raw_format = 'mime'`), accountHeaderRawPrefix, id).Scan(&prefix, &compression)
+		FROM message_raw WHERE message_id = ? AND raw_format = 'mime'`), cmp.Or(s.accountRawPrefixOverride, accountHeaderRawPrefix), id).Scan(&prefix, &compression)
 	return prefix, compression, err
 }
 
 // decodeDeliveryHeaders reads delivery evidence from a stored blob prefix.
 // A payload that cannot be decoded yields no evidence and reports malformed.
-func decodeDeliveryHeaders(prefix []byte, compression sql.NullString) (emailattribution.Headers, bool) {
-	block, decodeErr := rawmessage.DecodeHeader(prefix, compression, emailattribution.MaxHeaderBytes)
+func decodeDeliveryHeaders(prefix []byte, compression sql.NullString, maxBytes int64) (emailattribution.Headers, bool) {
+	block, decodeErr := rawmessage.DecodeHeader(prefix, compression, maxBytes)
 	if decodeErr != nil {
 		return emailattribution.Headers{}, true
 	}
