@@ -37,7 +37,6 @@ import (
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
@@ -95,14 +94,6 @@ type TaskLinkOperations interface {
 }
 
 type TaskIdentityResolver func(context.Context, *APIMessage) (tasklinks.MessageIdentity, error)
-
-type PersonAgendaOperations interface {
-	List(ctx context.Context, personID int64) (personagenda.Result, error)
-	Create(ctx context.Context, personID int64, idempotencyKey string, input personagenda.CreateInput) (personagenda.Item, error)
-	Link(ctx context.Context, personID int64, taskID, list string) (personagenda.Item, error)
-	Update(ctx context.Context, personID int64, taskID string, input personagenda.UpdateInput) (personagenda.Item, error)
-	Unlink(ctx context.Context, personID int64, taskID string) (personagenda.Item, error)
-}
 
 // ctxMessageSearcher is an optional extension of MessageStore for stores that
 // accept a context on the search path. handleSearch prefers it so an
@@ -508,7 +499,7 @@ type Server struct {
 	// validation. It is never exposed to the browser with its credentials.
 	taskIntegrationProbe     TaskIntegrationProbe
 	taskLinkOperations       TaskLinkOperations
-	personAgendaOperations   PersonAgendaOperations
+	personAgendaOperations   directory.PersonAgendaOperations
 	kataIssueOperations      KataIssueOperations
 	taskIdentityResolver     TaskIdentityResolver
 	fastmailInventoryFactory provideridentity.Factory
@@ -680,7 +671,7 @@ type ServerOptions struct {
 	TaskIntegrationProbe   TaskIntegrationProbe
 	TaskLinkOperations     TaskLinkOperations
 	TaskIdentityResolver   TaskIdentityResolver
-	PersonAgendaOperations PersonAgendaOperations
+	PersonAgendaOperations directory.PersonAgendaOperations
 	KataIssueOperations    KataIssueOperations
 	// FastmailInventoryFactory is the provider-read seam used by identity
 	// discovery. Nil constructs the production JMAP client.
@@ -813,7 +804,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		s.taskLinkOperations = taskbackend.New(opts.Config)
 	}
 	if s.personAgendaOperations == nil {
-		s.personAgendaOperations = newPersonAgendaBackend(opts.Config, opts.Store)
+		s.personAgendaOperations = directory.NewPersonAgendaBackend(opts.Config, opts.Store)
 	}
 	if s.kataIssueOperations == nil {
 		s.kataIssueOperations = newKataIssueBackend(opts.Config, opts.Store, s.logger)

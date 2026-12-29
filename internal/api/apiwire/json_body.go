@@ -101,3 +101,18 @@ func capitalizeASCII(s string) string {
 	}
 	return string(s[0]-'a'+'A') + s[1:]
 }
+
+// DecodeBoundedRequest decodes a single JSON value up to the supplied byte limit.
+func DecodeBoundedRequest(w http.ResponseWriter, r *http.Request, target any, message string, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	decoder := jsontext.NewDecoder(r.Body, json.RejectUnknownMembers(true))
+	if err := json.UnmarshalDecode(decoder, target); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_request", message)
+		return false
+	}
+	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
+		WriteError(w, http.StatusBadRequest, "invalid_request", "Agenda request must contain exactly one JSON value")
+		return false
+	}
+	return true
+}

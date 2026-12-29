@@ -140,7 +140,7 @@ func registerKataIssueRoutes(api huma.API) {
 
 func (s *Server) handlePrepareKataEvidence(w http.ResponseWriter, r *http.Request) {
 	var request KataEvidencePrepareRequest
-	if !s.requireKataIssues(w) || !decodeBoundedRequest(w, r, &request, "Invalid evidence request", kataevidence.MaxRequestBytes) {
+	if !s.requireKataIssues(w) || !apiwire.DecodeBoundedRequest(w, r, &request, "Invalid evidence request", kataevidence.MaxRequestBytes) {
 		return
 	}
 	evidence, err := s.kataIssueOperations.Prepare(r.Context(), request.Selectors)
@@ -161,7 +161,7 @@ func (s *Server) handleCreateKataIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request KataIssueCreateRequest
-	if !decodeBoundedRequest(w, r, &request, "Invalid Kata issue request", kataevidence.MaxRequestBytes) {
+	if !apiwire.DecodeBoundedRequest(w, r, &request, "Invalid Kata issue request", kataevidence.MaxRequestBytes) {
 		return
 	}
 	result, err := s.kataIssueOperations.Create(r.Context(), key, kataissues.CreateInput{Title: request.Title, Brief: request.Brief, List: request.List, PersonID: request.PersonID, Evidence: request.Evidence})
@@ -180,7 +180,7 @@ func (s *Server) handleCreateKataIssue(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLinkKataEvidence(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimSpace(r.PathValue("ref"))
 	var request KataEvidenceLinkRequest
-	if !s.requireKataIssues(w) || !decodeBoundedRequest(w, r, &request, "Invalid Kata evidence request", kataevidence.MaxRequestBytes) {
+	if !s.requireKataIssues(w) || !apiwire.DecodeBoundedRequest(w, r, &request, "Invalid Kata evidence request", kataevidence.MaxRequestBytes) {
 		return
 	}
 	if ref == "" {
@@ -375,7 +375,7 @@ func (b *kataIssueBackend) Prepare(ctx context.Context, selectors []kataevidence
 }
 
 func (b *kataIssueBackend) service(ctx context.Context) (*kataissues.Service, error) {
-	client, err := connectKata(ctx, b.config)
+	client, err := directory.ConnectKata(ctx, b.config)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +424,7 @@ func (b *kataIssueBackend) Find(ctx context.Context, messageID, attachmentID int
 }
 
 func (b *kataIssueBackend) Open(ctx context.Context, query string) ([]taskclient.KataTask, bool, error) {
-	client, err := connectKata(ctx, b.config)
+	client, err := directory.ConnectKata(ctx, b.config)
 	if err != nil {
 		return nil, false, err
 	}
