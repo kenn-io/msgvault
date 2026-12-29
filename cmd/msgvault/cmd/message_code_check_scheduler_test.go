@@ -20,7 +20,7 @@ func TestMessageCodeCheckJobChecksNewMessages(t *testing.T) {
 	require.NoError(t, err)
 	synctest.Test(t, func(t *testing.T) {
 		sched := scheduler.New(nil)
-		require.NoError(t, registerMessageCodeCheckJob(sched, f.Store))
+		require.NoError(t, registerMessageCodeCheckJob(sched, f.Store, messageCodeCheckBatchSize))
 		sched.Start()
 		time.Sleep(time.Minute) // virtual time
 		<-sched.Stop().Done()
@@ -45,12 +45,12 @@ func (g *oneTurn) BeginWorkContext(ctx context.Context) (func(), bool) {
 
 func TestMessageCodeCheckJobChecksManyMessagesInOneTurn(t *testing.T) {
 	f := storetest.New(t)
-	f.CreateMessages(2*messageCodeCheckBatchSize + 1)
+	f.CreateMessages(5)
 	_, err := f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET content_changed_at = '1999-01-01 00:00:00.000'`)
 	require.NoError(t, err)
 	synctest.Test(t, func(t *testing.T) {
 		sched := scheduler.New(nil).WithWorkTracker(&oneTurn{})
-		require.NoError(t, registerMessageCodeCheckJob(sched, f.Store))
+		require.NoError(t, registerMessageCodeCheckJob(sched, f.Store, 2))
 		sched.Start()
 		time.Sleep(time.Minute) // virtual time
 		<-sched.Stop().Done()

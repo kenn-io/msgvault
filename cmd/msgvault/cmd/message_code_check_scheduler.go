@@ -18,7 +18,7 @@ const (
 // without verification.read need. A message is missing from their searches until
 // it was checked, so the job runs often. As a background job it can wait a long
 // time for a turn, so it uses all of one while messages are left.
-func registerMessageCodeCheckJob(sched *scheduler.Scheduler, st *store.Store) error {
+func registerMessageCodeCheckJob(sched *scheduler.Scheduler, st *store.Store, batchSize int) error {
 	return sched.AddJob(scheduler.Job{
 		Name:        messageCodeCheckJobName,
 		Interval:    5 * time.Second,
@@ -27,7 +27,7 @@ func registerMessageCodeCheckJob(sched *scheduler.Scheduler, st *store.Store) er
 		MaxRuntime:  30 * time.Second,
 		Run: func(ctx context.Context) error {
 			for {
-				_, more, err := st.CheckMessageCodesContext(ctx, messageCodeCheckBatchSize)
+				_, more, err := st.CheckMessageCodesContext(ctx, batchSize)
 				if err != nil {
 					return err
 				}
