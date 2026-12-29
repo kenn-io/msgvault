@@ -32,19 +32,43 @@ type groupRecorder struct {
 var errGroupFetch = errors.New("synthetic fetch failure")
 
 func (g *groupRecorder) GetMessagesRawBatchWithErrors(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
-	stored, err := g.store.CountMessagesForSource(g.sourceID)
-	if err != nil {
+	if err := g.record(len(ids)); err != nil {
 		return nil, err
-	}
-	g.sizes, g.stored = append(g.sizes, len(ids)), append(g.stored, stored)
-	if len(g.sizes) == g.failAt {
-		return nil, errGroupFetch
 	}
 	return g.MockAPI.GetMessagesRawBatchWithErrors(ctx, ids)
 }
 
+func (g *groupRecorder) record(size int) error {
+	stored, err := g.store.CountMessagesForSource(g.sourceID)
+	if err != nil {
+		return err
+	}
+	g.sizes, g.stored = append(g.sizes, size), append(g.stored, stored)
+	if len(g.sizes) == g.failAt {
+		return errGroupFetch
+	}
+	return nil
+}
+
 func TestSyncStoresMessagesBeforeItFetchesMore(t *testing.T) {
 	const total = 2*maxHeldMessages + 10
+	for _, failAt := range []int{0, 2} {
+		t.Run(fmt.Sprintf("IMAP failure %d", failAt), func(t *testing.T) {
+			st, client, opts := imapGroup(t, total, false)
+			client.recorder.failAt = failAt
+			_, err := New(client, st, opts).Full(t.Context(), testEmail)
+			if failAt == 0 {
+				require.NoError(t, err)
+				assert.Equal(t, []int64{0, maxHeldMessages, 2 * maxHeldMessages}, client.recorder.stored)
+				return
+			}
+			require.ErrorIs(t, err, errGroupFetch)
+			run, err := st.GetLatestSync(client.recorder.sourceID)
+			require.NoError(t, err)
+			assert.EqualValues(t, maxHeldMessages, run.MessagesAdded)
+			assert.Equal(t, []int64{0, maxHeldMessages}, client.recorder.stored)
+		})
+	}
 	for _, incremental := range []bool{false, true} {
 		for _, failAt := range []int{0, 2} {
 			t.Run(fmt.Sprintf("incremental %t, failure %d", incremental, failAt), func(t *testing.T) {
@@ -182,4 +206,99 @@ func TestIMAPRelocationFetchesMessagesInGroups(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, total, inFolder(to))
 	assert.EqualValues(t, total, summary.MessagesUpdated)
+}
+
+type imapGroupRecorder struct {
+	*immediateLabelIMAPClient
+	recorder groupRecorder
+}
+
+func (g *imapGroupRecorder) GetMessagesRawBatchWithErrors(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
+	if err := g.recorder.record(len(ids)); err != nil {
+		return nil, err
+	}
+	return g.immediateLabelIMAPClient.GetMessagesRawBatchWithErrors(ctx, ids)
+}
+
+func imapGroup(t *testing.T, total int, withFiles bool) (*store.Store, *imapGroupRecorder, *Options) {
+	t.Helper()
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(sourceTypeIMAP, testEmail)
+	require.NoError(t, err)
+	addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 0}, nil)
+	for i := range total {
+		msg := testemail.NewMessage().Subject("batchneedle").Header("Message-ID", fmt.Sprintf("<group-%d@example.test>", i)).Body("text").CRLF()
+		switch {
+		case withFiles && i == 0:
+			msg.WithAttachment("report.bin", "application/octet-stream", []byte("report"))
+		case withFiles && i == 1:
+			msg.From("organizer@example.test").WithAttachment("event.ics", "text/calendar", []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nORGANIZER:mailto:organizer@example.test\r\nUID:group@example.test\r\nDTSTART:20270101T120000Z\r\nSUMMARY:Lunch\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+		}
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", msg.Bytes())
+	}
+	opts := DefaultOptions()
+	opts.SourceType, opts.AttachmentsDir = sourceTypeIMAP, t.TempDir()
+	return st, &imapGroupRecorder{newSyncTestIMAPClient(t, addr), groupRecorder{store: st, sourceID: source.ID}}, opts
+}
+
+func TestIMAPCancelAfterGroupCommit(t *testing.T) {
+	st, client, opts := imapGroup(t, maxHeldMessages, true)
+	count := func(query string) (n int) {
+		t.Helper()
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&n))
+		return n
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool { return count("SELECT COUNT(*) FROM messages") > 0 })
+	_, err := New(client, st, opts).Full(ctx, testEmail)
+	require.True(t, canceled())
+	require.ErrorIs(t, err, context.Canceled)
+	run, err := st.GetLatestSync(client.recorder.sourceID)
+	require.NoError(t, err)
+	require.EqualValues(t, maxHeldMessages, run.MessagesAdded)
+	assert.Equal(t, 1, count("SELECT COUNT(*) FROM attachments a JOIN messages m ON a.message_id = m.id WHERE a.filename = 'report.bin' AND m.has_attachments AND m.attachment_count = 1"))
+	search := "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'batchneedle'"
+	if st.IsPostgreSQL() {
+		search = "SELECT COUNT(*) FROM messages WHERE search_fts @@ to_tsquery('simple', 'batchneedle')"
+	}
+	assert.Equal(t, maxHeldMessages, count(search))
+	client.recorder.sizes = nil
+	_, err = New(client, st, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.Empty(t, client.recorder.sizes)
+	assert.Equal(t, 1, count("SELECT COUNT(*) FROM calendar_events"))
+}
+
+func TestIMAPRetryFailedGroup(t *testing.T) {
+	st, client, opts := imapGroup(t, maxHeldMessages, false)
+	exec := func(query string) {
+		t.Helper()
+		_, err := st.DB().ExecContext(t.Context(), query)
+		require.NoError(t, err)
+	}
+	drop := "DROP TRIGGER reject_mail"
+	if st.IsPostgreSQL() {
+		exec("CREATE FUNCTION reject_mail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'rejected'; END $$")
+		exec("CREATE TRIGGER reject_mail BEFORE INSERT ON messages FOR EACH ROW WHEN (NEW.source_message_id = 'INBOX|12') EXECUTE FUNCTION reject_mail()")
+		drop += " ON messages"
+	} else {
+		exec("CREATE TRIGGER reject_mail BEFORE INSERT ON messages WHEN NEW.source_message_id = 'INBOX|12' BEGIN SELECT RAISE(ABORT, 'rejected'); END")
+	}
+	first, err := New(client, st, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assertSummary(t, first, WantSummary{Added: new(int64(maxHeldMessages - 1)), Errors: new(int64(1))})
+	run, err := st.GetLatestSync(client.recorder.sourceID)
+	require.NoError(t, err)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 2)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "INBOX|12", items[0].SourceMessageID)
+	exec(drop)
+	second, err := New(client, st, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, second.MessagesAdded)
+	stored, err := st.CountMessagesForSource(client.recorder.sourceID)
+	require.NoError(t, err)
+	assert.EqualValues(t, maxHeldMessages, stored)
 }

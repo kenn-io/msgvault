@@ -6787,17 +6787,27 @@ func TestIMAPReusedMessageID(t *testing.T) {
 	for folder, attrs := range map[string][]imapv2.MailboxAttr{"INBOX": nil, "All Mail": {imapv2.MailboxAttrAll}} {
 		t.Run(folder, func(t *testing.T) {
 			t.Parallel()
-			env := newTestEnv(t)
+			env := &TestEnv{Store: testutil.NewTestStore(t), Context: t.Context()}
 			opts := DefaultOptions()
 			opts.SourceType = sourceTypeIMAP
 			addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 0, folder: 0}, map[string][]imapv2.MailboxAttr{folder: attrs})
-			for _, day := range []string{"Monday", "Tuesday"} {
+			for _, day := range []string{"Monday", "Tuesday", "Tuesday"} {
 				testutil.AppendIMAPRawMessage(t, user, folder, scanMessage(day))
 			}
 			env.Syncer = New(newSyncTestIMAPClient(t, addr), env.Store, opts)
 			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(2))})
-			assertScan(t, env.Store, folder+"|1", "Monday")
-			assertScan(t, env.Store, folder+"|2", "Tuesday")
+			// Either identical Tuesday copy can be the one the server lists first.
+			source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+			require.NoError(t, err)
+			ids, err := env.Store.GetMessageIDsByRFC822ID(t.Context(), source.ID, "<scan@example.test>")
+			require.NoError(t, err)
+			var copies [][]byte
+			for _, id := range ids {
+				raw, err := env.Store.GetMessageRawContext(t.Context(), id)
+				require.NoError(t, err)
+				copies = append(copies, raw)
+			}
+			assert.ElementsMatch(t, [][]byte{scanMessage("Monday"), scanMessage("Tuesday")}, copies)
 			testutil.AppendIMAPRawMessage(t, user, folder, scanMessage("Tuesday"))
 			env.Syncer = New(newSyncTestIMAPClient(t, addr, imapclient.WithForceFullEnumeration()), env.Store, opts)
 			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(0))})

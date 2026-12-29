@@ -18,6 +18,7 @@ type rawMessageGroups struct {
 	syncer        *Syncer
 	messageIDs    []string
 	validationIDs map[string]inconclusiveLabelRefresh
+	afterGroup    func() error
 
 	err     error    // stopped the iteration
 	missing []string // the IDs that were not fetched because of err
@@ -40,6 +41,11 @@ func (g *rawMessageGroups) all(ctx context.Context) iter.Seq2[int, gmail.RawMess
 					result = results[i]
 				}
 				if !yield(start+i, result) {
+					return
+				}
+			}
+			if g.afterGroup != nil {
+				if g.err = g.afterGroup(); g.err != nil {
 					return
 				}
 			}
