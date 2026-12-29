@@ -19,8 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fileutil"
-	"go.kenn.io/msgvault/internal/oauth"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
@@ -252,47 +250,6 @@ func TestExport_AccountPostSuccess(t *testing.T) {
 	require.NoError(t, err, "export")
 
 	assert.Equal(t, "user@example.com", accountEmail, "account email")
-}
-
-func TestExportTokenUploadOnlySkipsGmailAccountRegistration(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	tokenUploads := 0
-	accountRegistrations := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/api/v1/auth/token/"):
-			tokenUploads++
-			w.WriteHeader(http.StatusCreated)
-		case r.URL.Path == "/api/v1/accounts":
-			accountRegistrations++
-			w.WriteHeader(http.StatusCreated)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
-	cfg.Data.DataDir = cfg.HomeDir
-	cfg.Remote.URL = srv.URL
-	cfg.Remote.APIKey = "example-api-key"
-	cfg.Remote.AllowInsecure = true
-	writeTestToken(t, cfg.TokensDir(), `{"access_token":"example-token"}`)
-
-	cmd := NewExportTokenCommand(exportConfig(cfg, ""))
-	cmd.SetContext(t.Context())
-
-	var instructions bytes.Buffer
-	oauth.PrintHeadlessCommand(&instructions, "msgvault", "export-token", "user@example.com", "--upload-only")
-	args := clitest.HeadlessNativeArgLists(t, "cmd", testutil.SecretCommand(t, "argv")[0], strings.TrimSpace(instructions.String()))[0]
-	require.NoError(cmd.ParseFlags(args[1:]))
-	require.NoError(validateExportEmail(cmd.Flags().Args()[0]))
-	require.NoError(cmd.RunE(cmd, cmd.Flags().Args()))
-
-	assert.Equal(1, tokenUploads)
-	assert.Zero(accountRegistrations)
 }
 
 func TestExport_AccountPostFailureIsNonFatal(t *testing.T) {
