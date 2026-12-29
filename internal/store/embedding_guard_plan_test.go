@@ -8,11 +8,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 func seedMembershipEmbeddingGuard(tb testing.TB, s *Store, size int) {
 	tb.Helper()
-	seedLiveMessages(tb, s, size)
+	dbtest.SeedLiveMessages(tb, s.DB(), size)
 	source, err := s.GetOrCreateSource("beeper", "synthetic-account")
 	require.NoError(tb, err)
 	conversationID, err := s.EnsureConversationWithType(source.ID, "beeper-chat", "group_chat", "Beeper chat")

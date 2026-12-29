@@ -1,4 +1,4 @@
-package store
+package export
 
 import (
 	"context"
@@ -11,25 +11,26 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/personscope"
+	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
-const messageExportPageSize = 256
-
-type MessageExportConversationType string
+type messageExportConversationType string
 
 const (
-	MessageExportConversationEmailThread MessageExportConversationType = "email_thread"
-	MessageExportConversationChannel     MessageExportConversationType = "channel"
-	MessageExportConversationThread      MessageExportConversationType = "thread"
-	MessageExportConversationDirectChat  MessageExportConversationType = "direct_chat"
-	MessageExportConversationGroupChat   MessageExportConversationType = "group_chat"
-	MessageExportConversationMeeting     MessageExportConversationType = "meeting"
-	MessageExportConversationCalendar    MessageExportConversationType = "calendar"
-	MessageExportConversationOther       MessageExportConversationType = "other"
+	messageExportConversationEmailThread messageExportConversationType = "email_thread"
+	messageExportConversationChannel     messageExportConversationType = "channel"
+	messageExportConversationThread      messageExportConversationType = "thread"
+	messageExportConversationDirectChat  messageExportConversationType = "direct_chat"
+	messageExportConversationGroupChat   messageExportConversationType = "group_chat"
+	messageExportConversationMeeting     messageExportConversationType = "meeting"
+	messageExportConversationCalendar    messageExportConversationType = "calendar"
+	messageExportConversationOther       messageExportConversationType = "other"
 )
 
-type MessageExportFilter struct {
+type messageExportFilter struct {
 	PersonScope  *personscope.Scope
 	Start        time.Time
 	End          time.Time
@@ -37,28 +38,28 @@ type MessageExportFilter struct {
 	MessageTypes []string
 }
 
-type MessageExportSource struct {
+type messageExportSource struct {
 	SourceType           string
 	Identifier           string
 	DisplayName          string
 	LastSuccessfulSyncAt *time.Time
 }
 
-type MessageExportConversation struct {
+type messageExportConversation struct {
 	SourceType       string
 	SourceIdentifier string
 	ID               string
 	Title            string
-	ConversationType MessageExportConversationType
+	ConversationType messageExportConversationType
 	ParentID         *string
 }
 
-type MessageExportAuthor struct {
+type messageExportAuthor struct {
 	DisplayName string
 	Address     string
 }
 
-type MessageExportMessage struct {
+type messageExportMessage struct {
 	SourceType        string
 	SourceIdentifier  string
 	ID                string
@@ -66,25 +67,19 @@ type MessageExportMessage struct {
 	MessageType       string
 	Subject           string
 	Text              string
-	Author            *MessageExportAuthor
+	Author            *messageExportAuthor
 	OccurredAt        time.Time
 	ReplyToID         *string
 	Edited            bool
-	Reactions         []MessageReaction
+	Reactions         []store.MessageReaction
 	AttachmentNames   []string
 	DeletedFromSource bool
 }
 
-type MessageExportCounts struct {
-	Sources       int
-	Conversations int
-	Messages      int
-}
-
-type MessageExportSink interface {
-	Source(source MessageExportSource) error
-	Conversation(conversation MessageExportConversation) error
-	Message(message MessageExportMessage) error
+type messageExportSink interface {
+	Source(source messageExportSource) error
+	Conversation(conversation messageExportConversation) error
+	Message(message messageExportMessage) error
 }
 
 type messageExportConversationMetadata struct {
@@ -115,7 +110,7 @@ type messageExportMessageRow struct {
 	occurredAt           time.Time
 	replyToID            *string
 	edited               bool
-	reactions            []MessageReaction
+	reactions            []store.MessageReaction
 	attachmentNames      []string
 	deletedFromSource    bool
 	senderID             sql.NullInt64
@@ -125,57 +120,59 @@ type messageExportMessageRow struct {
 	senderAddress        string
 }
 
-func (s *Store) ExportMessages(
+func exportMessages(
 	ctx context.Context,
-	filter MessageExportFilter,
-	sink MessageExportSink,
-) (MessageExportCounts, error) {
+	s *store.Store,
+	filter messageExportFilter,
+	sink messageExportSink,
+) (messageExportCounts, error) {
 	if sink == nil {
-		return MessageExportCounts{}, errors.New("message export sink is required")
+		return messageExportCounts{}, errors.New("message export sink is required")
 	}
 	if filter.Start.IsZero() || filter.End.IsZero() || !filter.Start.Before(filter.End) {
-		return MessageExportCounts{}, errors.New("message export requires increasing non-zero bounds")
+		return messageExportCounts{}, errors.New("message export requires increasing non-zero bounds")
 	}
 	for _, sourceID := range filter.SourceIDs {
 		if sourceID <= 0 {
-			return MessageExportCounts{}, fmt.Errorf("message export source ID must be positive: %d", sourceID)
+			return messageExportCounts{}, fmt.Errorf("message export source ID must be positive: %d", sourceID)
 		}
 	}
 	for _, messageType := range filter.MessageTypes {
 		if strings.TrimSpace(messageType) == "" {
-			return MessageExportCounts{}, errors.New("message export type must be non-empty")
+			return messageExportCounts{}, errors.New("message export type must be non-empty")
 		}
 	}
 
 	if filter.PersonScope != nil {
 		if err := personscope.Validate(*filter.PersonScope); err != nil {
-			return MessageExportCounts{}, err
+			return messageExportCounts{}, err
 		}
 	}
-	var counts MessageExportCounts
-	if err := s.exportMessageSources(ctx, filter, sink, &counts); err != nil {
+	var counts messageExportCounts
+	if err := exportMessageSources(ctx, s, filter, sink, &counts); err != nil {
 		return counts, err
 	}
-	if err := s.exportMessageConversations(ctx, filter, sink, &counts); err != nil {
+	if err := exportMessageConversations(ctx, s, filter, sink, &counts); err != nil {
 		return counts, err
 	}
-	if err := s.exportMessageRows(ctx, filter, sink, &counts); err != nil {
+	if err := exportMessageRows(ctx, s, filter, sink, &counts); err != nil {
 		return counts, err
 	}
 	return counts, nil
 }
 
-func (s *Store) exportMessageSources(
+func exportMessageSources(
 	ctx context.Context,
-	filter MessageExportFilter,
-	sink MessageExportSink,
-	counts *MessageExportCounts,
+	s *store.Store,
+	filter messageExportFilter,
+	sink messageExportSink,
+	counts *messageExportCounts,
 ) error {
 	messagePredicate, messageArgs := messageExportPredicate("m", filter, true)
 	var query string
 	var args []any
 	if len(filter.SourceIDs) > 0 && filter.PersonScope == nil {
-		sourceClause, sourceArgs := messageExportInClause("s.id", filter.SourceIDs)
+		sourceClause, sourceArgs := dbcore.InClause("s.id", filter.SourceIDs)
 		query = `
 			SELECT s.id, s.source_type, s.identifier, COALESCE(s.display_name, '')
 			FROM sources s
@@ -196,7 +193,7 @@ func (s *Store) exportMessageSources(
 		`
 		args = messageArgs
 	}
-	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(query), args...)
+	rows, err := s.LoggedReader().QueryContext(ctx, s.Rebind(query), args...)
 	if err != nil {
 		return fmt.Errorf("query message export sources: %w", err)
 	}
@@ -226,15 +223,15 @@ func (s *Store) exportMessageSources(
 	for _, source := range selected {
 		var completedAt *time.Time
 		// A webhook run applies single changes, so it is no evidence of a sync.
-		run, err := s.GetLastSuccessfulSyncExcludingTypeContext(ctx, source.id, SyncTypeWebhook)
-		if err != nil && !errors.Is(err, ErrSyncRunNotFound) {
+		run, err := s.GetLastSuccessfulSyncExcludingTypeContext(ctx, source.id, store.SyncTypeWebhook)
+		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 			return fmt.Errorf("load message export source sync: %w", err)
 		}
 		if err == nil && run.CompletedAt.Valid {
 			value := run.CompletedAt.Time.UTC()
 			completedAt = &value
 		}
-		if err := sink.Source(MessageExportSource{
+		if err := sink.Source(messageExportSource{
 			SourceType:           source.sourceType,
 			Identifier:           source.identifier,
 			DisplayName:          source.displayName,
@@ -248,11 +245,11 @@ func (s *Store) exportMessageSources(
 }
 
 // messageExportConversationsQuery builds the conversation export query and its arguments.
-func messageExportConversationsQuery(filter MessageExportFilter) (string, []any) {
+func messageExportConversationsQuery(filter messageExportFilter) (string, []any) {
 	predicate, args := messageExportPredicate("m", filter, true)
 	var sourcePredicate string
 	if len(filter.SourceIDs) > 0 {
-		clause, sourceArgs := messageExportInClause("c.source_id", filter.SourceIDs)
+		clause, sourceArgs := dbcore.InClause("c.source_id", filter.SourceIDs)
 		sourcePredicate = " AND " + clause
 		args = append(args, sourceArgs...)
 	}
@@ -271,14 +268,15 @@ func messageExportConversationsQuery(filter MessageExportFilter) (string, []any)
 	`, args
 }
 
-func (s *Store) exportMessageConversations(
+func exportMessageConversations(
 	ctx context.Context,
-	filter MessageExportFilter,
-	sink MessageExportSink,
-	counts *MessageExportCounts,
+	s *store.Store,
+	filter messageExportFilter,
+	sink messageExportSink,
+	counts *messageExportCounts,
 ) error {
 	query, args := messageExportConversationsQuery(filter)
-	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(query), args...)
+	rows, err := s.LoggedReader().QueryContext(ctx, s.Rebind(query), args...)
 	if err != nil {
 		return fmt.Errorf("query message export conversations: %w", err)
 	}
@@ -308,7 +306,7 @@ func (s *Store) exportMessageConversations(
 				conversationID.String, err,
 			)
 		}
-		if err := sink.Conversation(MessageExportConversation{
+		if err := sink.Conversation(messageExportConversation{
 			SourceType:       sourceType,
 			SourceIdentifier: sourceIdentifier,
 			ID:               conversationID.String,
@@ -326,11 +324,12 @@ func (s *Store) exportMessageConversations(
 	return nil
 }
 
-func (s *Store) exportMessageRows(
+func exportMessageRows(
 	ctx context.Context,
-	filter MessageExportFilter,
-	sink MessageExportSink,
-	counts *MessageExportCounts,
+	s *store.Store,
+	filter messageExportFilter,
+	sink messageExportSink,
+	counts *messageExportCounts,
 ) error {
 	predicate, args := messageExportPredicate("m", filter, true)
 	// The window makes SQLite sort metadata before evaluating the body subquery.
@@ -342,7 +341,7 @@ func (s *Store) exportMessageRows(
 		fileArray = "json_agg(a.filename ORDER BY a.id)"
 	}
 	// The open cursor holds a SQLite read snapshot while a slow sink blocks.
-	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
+	rows, err := s.LoggedReader().QueryContext(ctx, s.Rebind(`
 		SELECT metadata.*,
 		       ROW_NUMBER() OVER (
 		           ORDER BY metadata.source_type, metadata.identifier, metadata.source_conversation_id,
@@ -401,7 +400,7 @@ func (s *Store) exportMessageRows(
 		if err != nil {
 			return fmt.Errorf("normalize message export author: %w", err)
 		}
-		if err := sink.Message(MessageExportMessage{
+		if err := sink.Message(messageExportMessage{
 			SourceType:        row.sourceType,
 			SourceIdentifier:  row.sourceIdentifier,
 			ID:                row.sourceMessageID,
@@ -431,7 +430,7 @@ func scanMessageExportRow(rows *sqltrace.Rows, text *sql.NullString) (messageExp
 	var (
 		row                                   messageExportMessageRow
 		sourceMessageID, sourceConversationID sql.NullString
-		occurredAt                            nullableTimestamp
+		occurredAt                            sqliteutil.NullableTimestamp
 		deletedFromSource                     sql.NullTime
 		reactionJSON, fileJSON                []byte
 		position                              int64
@@ -465,7 +464,7 @@ func scanMessageExportRow(rows *sqltrace.Rows, text *sql.NullString) (messageExp
 
 func messageExportPredicate(
 	alias string,
-	filter MessageExportFilter,
+	filter messageExportFilter,
 	includeSourceFilter bool,
 ) (string, []any) {
 	effectiveTimestamp := fmt.Sprintf(
@@ -479,12 +478,12 @@ func messageExportPredicate(
 	}
 	args := []any{filter.Start, filter.End}
 	if includeSourceFilter && len(filter.SourceIDs) > 0 {
-		clause, values := messageExportInClause(alias+".source_id", filter.SourceIDs)
+		clause, values := dbcore.InClause(alias+".source_id", filter.SourceIDs)
 		parts = append(parts, clause)
 		args = append(args, values...)
 	}
 	if len(filter.MessageTypes) > 0 {
-		clause, values := messageExportInClause(alias+".message_type", filter.MessageTypes)
+		clause, values := dbcore.InClause(alias+".message_type", filter.MessageTypes)
 		parts = append(parts, clause)
 		args = append(args, values...)
 	}
@@ -496,27 +495,17 @@ func messageExportPredicate(
 	return strings.Join(parts, " AND "), args
 }
 
-func messageExportInClause[T any](column string, values []T) (string, []any) {
-	placeholders := make([]string, len(values))
-	args := make([]any, len(values))
-	for i, value := range values {
-		placeholders[i] = "?"
-		args[i] = value
-	}
-	return column + " IN (" + strings.Join(placeholders, ", ") + ")", args
-}
-
 func normalizeMessageExportConversation(
 	sourceType, rawType, rawMetadata string,
-) (MessageExportConversationType, *string, error) {
+) (messageExportConversationType, *string, error) {
 	if sourceType == "discord" {
 		var metadata messageExportConversationMetadata
 		if err := json.Unmarshal([]byte(rawMetadata), &metadata); err != nil {
 			return "", nil, fmt.Errorf("decode metadata: %w", err)
 		}
-		conversationType := MessageExportConversationChannel
+		conversationType := messageExportConversationChannel
 		if metadata.DiscordChannelType >= 10 && metadata.DiscordChannelType <= 12 {
-			conversationType = MessageExportConversationThread
+			conversationType = messageExportConversationThread
 		}
 		var parentID *string
 		if metadata.ParentChannelID != "" {
@@ -526,28 +515,28 @@ func normalizeMessageExportConversation(
 		return conversationType, parentID, nil
 	}
 	switch rawType {
-	case string(AttributeFieldEmail), "email_thread":
-		return MessageExportConversationEmailThread, nil, nil
+	case string(store.AttributeFieldEmail), "email_thread":
+		return messageExportConversationEmailThread, nil, nil
 	case "channel":
-		return MessageExportConversationChannel, nil, nil
+		return messageExportConversationChannel, nil, nil
 	case "thread":
-		return MessageExportConversationThread, nil, nil
+		return messageExportConversationThread, nil, nil
 	case "direct_chat", "oneOnOne":
-		return MessageExportConversationDirectChat, nil, nil
+		return messageExportConversationDirectChat, nil, nil
 	case "group", "group_chat":
-		return MessageExportConversationGroupChat, nil, nil
+		return messageExportConversationGroupChat, nil, nil
 	case "meeting":
-		return MessageExportConversationMeeting, nil, nil
+		return messageExportConversationMeeting, nil, nil
 	case "calendar", "calendar_event":
-		return MessageExportConversationCalendar, nil, nil
+		return messageExportConversationCalendar, nil, nil
 	default:
-		return MessageExportConversationOther, nil, nil
+		return messageExportConversationOther, nil, nil
 	}
 }
 
 func normalizeMessageExportAuthor(
 	row messageExportMessageRow,
-) (*MessageExportAuthor, error) {
+) (*messageExportAuthor, error) {
 	displayName := strings.TrimSpace(row.personDisplayName)
 	if displayName == "" {
 		displayName = strings.TrimSpace(row.recipientDisplayName)
@@ -567,7 +556,7 @@ func normalizeMessageExportAuthor(
 		//nolint:nilnil
 		return nil, nil
 	}
-	return &MessageExportAuthor{
+	return &messageExportAuthor{
 		DisplayName: displayName,
 		Address:     row.senderAddress,
 	}, nil

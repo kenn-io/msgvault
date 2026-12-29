@@ -65,7 +65,7 @@ type MessagesExport struct {
 	release  func()
 	store    *store.Store
 	request  MessagesRequest
-	filter   store.MessageExportFilter
+	filter   messageExportFilter
 	personID *int64
 	empty    bool
 }
@@ -115,7 +115,7 @@ func OpenMessages(ctx context.Context, st *store.Store, request MessagesRequest)
 		release: release,
 		store:   st,
 		request: request,
-		filter: store.MessageExportFilter{
+		filter: messageExportFilter{
 			PersonScope:  scope,
 			Start:        request.Start,
 			End:          request.End,
@@ -147,21 +147,17 @@ func (e *MessagesExport) Write(w io.Writer, msgvaultVersion string) error {
 	}, json.Deterministic(true)); err != nil {
 		return fmt.Errorf("encode message export manifest: %w", err)
 	}
-	var counts store.MessageExportCounts
+	var counts messageExportCounts
 	if !e.empty {
 		var err error
-		counts, err = e.store.ExportMessages(e.ctx, e.filter, messagesJSONLSink{encoder: encoder})
+		counts, err = exportMessages(e.ctx, e.store, e.filter, messagesJSONLSink{encoder: encoder})
 		if err != nil {
 			return fmt.Errorf("export messages: %w", err)
 		}
 	}
 	if err := json.MarshalEncode(encoder, messagesComplete{
 		RecordType: "complete",
-		Counts: messagesCounts{
-			Sources:       counts.Sources,
-			Conversations: counts.Conversations,
-			Messages:      counts.Messages,
-		},
+		Counts:     counts,
 	}, json.Deterministic(true)); err != nil {
 		return fmt.Errorf("encode message export completion: %w", err)
 	}
@@ -196,13 +192,13 @@ type messagesSourceRecord struct {
 }
 
 type messagesConversationRecord struct {
-	RecordType       string                              `json:"record_type"`
-	SourceType       string                              `json:"source_type"`
-	SourceIdentifier string                              `json:"source_identifier"`
-	ID               string                              `json:"id"`
-	Title            string                              `json:"title"`
-	ConversationType store.MessageExportConversationType `json:"conversation_type"`
-	ParentID         *string                             `json:"parent_id"`
+	RecordType       string                        `json:"record_type"`
+	SourceType       string                        `json:"source_type"`
+	SourceIdentifier string                        `json:"source_identifier"`
+	ID               string                        `json:"id"`
+	Title            string                        `json:"title"`
+	ConversationType messageExportConversationType `json:"conversation_type"`
+	ParentID         *string                       `json:"parent_id"`
 }
 
 type messagesAuthorRecord struct {
@@ -229,11 +225,11 @@ type messagesMessageRecord struct {
 }
 
 type messagesComplete struct {
-	RecordType string         `json:"record_type"`
-	Counts     messagesCounts `json:"counts"`
+	RecordType string              `json:"record_type"`
+	Counts     messageExportCounts `json:"counts"`
 }
 
-type messagesCounts struct {
+type messageExportCounts struct {
 	Sources       int `json:"sources"`
 	Conversations int `json:"conversations"`
 	Messages      int `json:"messages"`
@@ -243,7 +239,7 @@ type messagesJSONLSink struct {
 	encoder *jsontext.Encoder
 }
 
-func (s messagesJSONLSink) Source(source store.MessageExportSource) error {
+func (s messagesJSONLSink) Source(source messageExportSource) error {
 	return json.MarshalEncode(s.encoder, messagesSourceRecord{
 		RecordType:           "source",
 		SourceType:           source.SourceType,
@@ -253,7 +249,7 @@ func (s messagesJSONLSink) Source(source store.MessageExportSource) error {
 	}, json.Deterministic(true))
 }
 
-func (s messagesJSONLSink) Conversation(conversation store.MessageExportConversation) error {
+func (s messagesJSONLSink) Conversation(conversation messageExportConversation) error {
 	return json.MarshalEncode(s.encoder, messagesConversationRecord{
 		RecordType:       "conversation",
 		SourceType:       conversation.SourceType,
@@ -265,7 +261,7 @@ func (s messagesJSONLSink) Conversation(conversation store.MessageExportConversa
 	}, json.Deterministic(true))
 }
 
-func (s messagesJSONLSink) Message(message store.MessageExportMessage) error {
+func (s messagesJSONLSink) Message(message messageExportMessage) error {
 	var author *messagesAuthorRecord
 	if message.Author != nil {
 		author = &messagesAuthorRecord{DisplayName: message.Author.DisplayName, Address: message.Author.Address}

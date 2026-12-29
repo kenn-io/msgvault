@@ -11,6 +11,17 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
+// InClause binds a nonempty list of values to the given SQL column.
+func InClause[T any](column string, values []T) (string, []any) {
+	placeholders := make([]string, len(values))
+	args := make([]any, len(values))
+	for i, value := range values {
+		placeholders[i] = "?"
+		args[i] = value
+	}
+	return column + " IN (" + strings.Join(placeholders, ", ") + ")", args
+}
+
 // Bind numbers placeholders before checking which parameters carry JSONB.
 func Bind(query string, args []any, rebind func(string) string, postgres bool) (string, []any) {
 	query = rebind(query)

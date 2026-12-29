@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 func BenchmarkConversationWindow(b *testing.B) {
@@ -15,7 +16,7 @@ func BenchmarkConversationWindow(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			require.NoError(b, s.InitSchema())
-			seedLiveMessages(b, s, size)
+			dbtest.SeedLiveMessages(b, s.DB(), size)
 			for _, anchor := range []struct {
 				name string
 				id   int64

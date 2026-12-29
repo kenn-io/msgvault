@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -320,7 +321,7 @@ func (s *Store) DuplicateConversationMessages(ctx context.Context, ids []int64, 
 	query := `SELECT m.id, m.conversation_id, m.sent_at FROM messages m WHERE ` + LiveMessagesWhere("m", true)
 	var args []any
 	if len(sourceIDs) > 0 {
-		filter, sources := messageExportInClause("m.source_id", sourceIDs)
+		filter, sources := dbcore.InClause("m.source_id", sourceIDs)
 		query += " AND " + filter
 		args = sources
 	}

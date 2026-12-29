@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store/sqliteplanner"
+	"go.kenn.io/msgvault/internal/testutil/dbtest"
 	"go.kenn.io/msgvault/internal/testutil/logtest"
 )
 
@@ -92,7 +93,7 @@ func TestOptimizeSQLiteStatisticsSingleTransaction(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(s.db.Close()) })
 	require.NoError(s.InitSchema())
-	seedLiveMessages(t, s, 4)
+	dbtest.SeedLiveMessages(t, s.DB(), 4)
 
 	conn, err := s.db.Conn(t.Context())
 	require.NoError(err)
@@ -241,7 +242,7 @@ func TestInitSchemaRefreshesSQLitePlannerStatistics(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
 
-	seedLiveMessages(t, s, 100)
+	dbtest.SeedLiveMessages(t, s.DB(), 100)
 	assert.Zero(messagePlannerStatisticCount(t, s),
 		"message statistics must be absent before the maintenance boundary")
 
@@ -259,7 +260,7 @@ func TestCompleteSyncAndUpdateSourceCursorRefreshesSQLitePlannerStatistics(t *te
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
 
-	seedLiveMessages(t, s, 2_000)
+	dbtest.SeedLiveMessages(t, s.DB(), 2_000)
 	assert.Zero(messagePlannerStatisticCount(t, s),
 		"message statistics must be absent before the maintenance boundary")
 
@@ -280,7 +281,7 @@ func TestSyncCheckpointDoesNotDrainSQLitePool(t *testing.T) {
 	require.NoError(s.InitSchema())
 	s.db.SetMaxOpenConns(2)
 	s.db.SetMaxIdleConns(2)
-	seedLiveMessages(t, s, 1)
+	dbtest.SeedLiveMessages(t, s.DB(), 1)
 
 	syncID, err := s.StartSync(1, "full")
 	require.NoError(err)
@@ -314,7 +315,7 @@ func TestOptimizeSQLiteReloadsEveryPooledConnection(t *testing.T) {
 	s.db.SetMaxOpenConns(2)
 	s.db.SetMaxIdleConns(2)
 	require.NoError(s.InitSchema())
-	seedLiveMessages(t, s, 2_000)
+	dbtest.SeedLiveMessages(t, s.DB(), 2_000)
 
 	args := make([]any, 51)
 	args[0] = 1
@@ -464,7 +465,7 @@ func TestCloseOptimizesWithoutDrainingSQLitePool(t *testing.T) {
 	_, err = s.db.ExecContext(t.Context(), "DROP TABLE IF EXISTS sqlite_stat1")
 	require.NoError(err)
 	const messageCount = 2_000
-	seedLiveMessages(t, s, messageCount)
+	dbtest.SeedLiveMessages(t, s.DB(), messageCount)
 	assert.Zero(messagePlannerStatisticCount(t, s))
 	// Short-lived stores can close without ever running InitSchema. Discard
 	// its connections so close cannot inherit their analysis_limit setting.
@@ -513,7 +514,7 @@ func TestSuccessfulSyncOptimizeThrottled(t *testing.T) {
 	require.NoError(err)
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
-	seedLiveMessages(t, s, 100)
+	dbtest.SeedLiveMessages(t, s.DB(), 100)
 	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	s.syncOptimizeNow = func() time.Time { return now }
 	runs := 0
@@ -545,7 +546,7 @@ func TestDailyMaintenanceOptimizesAndTruncatesWAL(t *testing.T) {
 	require.NoError(err)
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
-	seedLiveMessages(t, s, 100)
+	dbtest.SeedLiveMessages(t, s.DB(), 100)
 
 	report, err := s.RunDailyMaintenance(t.Context())
 	require.NoError(err)
@@ -565,7 +566,7 @@ func TestDailyMaintenanceRetriesBusyCheckpoint(t *testing.T) {
 	require.NoError(err)
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
-	seedLiveMessages(t, s, 10)
+	dbtest.SeedLiveMessages(t, s.DB(), 10)
 	s.checkpointRetryBackoff = []time.Duration{0, 0}
 	sqliteDialect, ok := s.dialect.(*SQLiteDialect)
 	require.True(ok)
@@ -599,7 +600,7 @@ func TestCheckpointWALContextInterruptsBusyCheckpoint(t *testing.T) {
 	require.NoError(err)
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
-	seedLiveMessages(t, s, 10)
+	dbtest.SeedLiveMessages(t, s.DB(), 10)
 	s.db.SetMaxOpenConns(1)
 
 	const deadlineBudget = 200 * time.Millisecond
@@ -717,7 +718,7 @@ func TestCheckpointWALIfOversized(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = s.Close() })
 	require.NoError(s.InitSchema())
-	seedLiveMessages(t, s, 20)
+	dbtest.SeedLiveMessages(t, s.DB(), 20)
 
 	walSize := s.WALBytes()
 	require.Positive(walSize, "seeded writes leave WAL frames")
@@ -827,7 +828,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 			s.db.SetMaxOpenConns(2)
 			s.db.SetMaxIdleConns(2)
 			require.NoError(s.InitSchema())
-			seedLiveMessages(t, s, 2_100)
+			dbtest.SeedLiveMessages(t, s.DB(), 2_100)
 			_, err = s.db.Exec(`INSERT INTO sources (id, source_type, identifier) VALUES
 				(2, 'gmail', 'second@example.com'), (3, 'gmail', 'third@example.com');
 				UPDATE messages SET source_id = (id % 3) + 1,

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 func TestSearchOperatorsLookupPlan(t *testing.T) {
@@ -18,7 +19,7 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 	checks := assert.New(t)
 	path := filepath.Join(t.TempDir(), "operators.db")
 	s := sqliteTestStoreAt(t, path)
-	seedLiveMessages(t, s, 2000)
+	dbtest.SeedLiveMessages(t, s.DB(), 2000)
 	_, err := s.db.Exec(`UPDATE messages SET deleted_from_source_at = NULL`)
 	require.NoError(err)
 	for _, stmt := range []string{

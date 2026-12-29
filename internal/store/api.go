@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -199,7 +200,7 @@ func listMessagesSourceFilter(ctx context.Context, sourceIDs []int64, column str
 	if sourceIDs != nil {
 		predicate := "0 = 1"
 		if len(sourceIDs) > 0 {
-			predicate, args = messageExportInClause(column, sourceIDs)
+			predicate, args = dbcore.InClause(column, sourceIDs)
 		}
 		clause = " AND " + predicate
 	}

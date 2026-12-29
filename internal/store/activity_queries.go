@@ -13,6 +13,8 @@ import (
 	"go.kenn.io/msgvault/internal/calevent"
 )
 
+const directChatConversationType = "direct_chat"
+
 // ActivityCounterpart is one participant on a candidate event, resolved to
 // the current curated person and to owner status for that event's source.
 type ActivityCounterpart struct {
@@ -24,7 +26,7 @@ type ActivityCounterpart struct {
 }
 
 func (c *ActivityCandidate) directChatReceived() bool {
-	return c.ConversationType == string(MessageExportConversationDirectChat) && !c.SourceIsFromMe && !c.directRecipientUnknown
+	return c.ConversationType == directChatConversationType && !c.SourceIsFromMe && !c.directRecipientUnknown
 }
 
 // ActivityQueueObservation is the exact durable queue generation observed

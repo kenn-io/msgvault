@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 func TestCaptureInitialIMAPBaselineSkipsReconciledHistory(t *testing.T) {
@@ -95,7 +96,7 @@ func TestIMAPMembershipMailboxesUsesMessageIndexWithStaleStatsSQLite(t *testing.
 	assertions := assert.New(t)
 	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "imap-mailboxes-plan.db"))
 	t.Cleanup(func() { requirements.NoError(st.Close()) })
-	seedLiveMessages(t, st, 2000)
+	dbtest.SeedLiveMessages(t, st.DB(), 2000)
 	_, err := st.db.Exec(`INSERT INTO imap_message_memberships (source_id, mailbox, uidvalidity, uid, message_id)
 		VALUES (1, 'INBOX', 1, 1, 1)`)
 	requirements.NoError(err)
