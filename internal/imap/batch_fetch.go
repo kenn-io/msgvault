@@ -341,7 +341,8 @@ func (c *Client) selectBatchMailbox(
 // fetchChunk runs one UID FETCH, reconnecting and retrying once on network
 // errors. fatal reports that the connection or selected mailbox could not be
 // re-established and the whole batch should be abandoned; otherwise a non-nil
-// error is local to this chunk.
+// error is local to this chunk. After a second network error the connection is
+// cleared, so the next command starts on a new one.
 func (c *Client) fetchChunk(
 	ctx context.Context,
 	mailbox string,
@@ -367,6 +368,9 @@ func (c *Client) fetchChunk(
 	msgs, err = c.fetchCommand(ctx, uidSet, fetchOpts)
 	if err != nil {
 		c.logger.Warn("UID FETCH failed after reconnect", "mailbox", mailbox, "error", err)
+		if isNetworkError(err) {
+			c.invalidateConnLocked(c.conn)
+		}
 		return nil, false, fmt.Errorf("UID FETCH after reconnect in mailbox %q: %w", mailbox, err)
 	}
 	return msgs, false, nil
@@ -467,7 +471,13 @@ func fetchMailboxItems(
 	return err
 }
 
-// fetchMailboxChunks retries refused chunks one UID at a time. Other
+// maxLoneFetchFailures is how many messages in a row may each fail on their own
+// with a network error before a pass stops asking the server.
+const maxLoneFetchFailures = 2
+
+// fetchMailboxChunks retries refused chunks one UID at a time. A chunk that
+// ends in a network error may be too large to finish before the server closes
+// the connection, so it is retried in halves, down to single messages. Other
 // non-fatal failures stop this pass, and fatal errors stop the batch. stopped
 // reports that the server denied or throttled the folder, so the caller must
 // not send it more requests.
@@ -478,16 +488,17 @@ func fetchMailboxChunks(
 	markError func([]batchFetchItem, error),
 	apply func([]batchFetchItem, []*imapclient.FetchMessageBuffer) (bool, error),
 ) (stopped bool, err error) {
-	singleUntil := 0
+	// Chunks before reducedUntil hold at most size items.
+	size, reducedUntil, loneFailures := fetchChunkSize, 0, 0
 	for chunkStart := 0; chunkStart < len(items); {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
 
-		end := min(chunkStart+fetchChunkSize, len(items))
-		if chunkStart < singleUntil {
-			end = chunkStart + 1
+		if chunkStart >= reducedUntil {
+			size = fetchChunkSize
 		}
+		end := min(chunkStart+size, len(items))
 		chunk := items[chunkStart:end]
 
 		var uidSet imap.UIDSet
@@ -499,11 +510,21 @@ func fetchMailboxChunks(
 		if fatal {
 			return false, err
 		}
-		if err != nil && fetchRefused(err) {
-			if len(chunk) > 1 {
-				singleUntil = end
-				continue
+		refused, dropped := fetchRefused(err), isNetworkError(err)
+		if (refused || dropped) && len(chunk) > 1 {
+			size = 1
+			if dropped {
+				size = len(chunk) / 2
 			}
+			reducedUntil = max(reducedUntil, end)
+			continue
+		}
+		if dropped {
+			loneFailures++
+		} else {
+			loneFailures = 0
+		}
+		if refused || dropped && loneFailures < maxLoneFetchFailures {
 			markError(chunk, err)
 			chunkStart = end
 			continue
