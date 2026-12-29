@@ -5049,7 +5049,8 @@ grant provider consent or enroll a person in briefs.
 | `person provider history [name] [--person <id>]` | Inspect redacted runs and attempts |
 | `person sweep run [--person <id>] [--limit 25] [--if-fingerprint <fingerprint>]` | Run a bounded maintenance pass for tracked people, or only the one named |
 | `person sweep status` | Read redacted progress and usage |
-| `person sweep history [--person <id>] [--limit 20]` | Read recent maintenance attempts |
+| `person sweep history [--person <id>] [--limit 20]` | List recent runs and attempts with their IDs, times, status, and counts. Leaves out profile values and message text |
+| `person sweep show <attempt-id> [--json]` | Show what one attempt decided and why, including profile values and message excerpts (owner only) |
 | `person facts catalog [--include-sensitive]` | List eligible fields, their keys, and revisions |
 | `person facts evidence <person-id>` | Inspect saved supporting evidence |
 | `person facts evidence-status <person-id>` | Inspect changes to evidence support |
