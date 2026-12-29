@@ -1,9 +1,10 @@
-package cmd
+package daemonjobs
 
 import (
 	"context"
 	"fmt"
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"log/slog"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -60,7 +61,7 @@ func TestFilenameDiscoverySchedulerOneBatch(t *testing.T) {
 		gate := &filenameSchedulerGate{waiting: make(chan struct{}), permit: make(chan struct{})}
 		sched := scheduler.New(nil).WithWorkTracker(gate)
 		t.Cleanup(func() { <-sched.Stop().Done() })
-		require.NoError(registerFilenameDiscoveryJob(sched, f.Store))
+		require.NoError(RegisterFilenameDiscovery(sched, f.Store))
 		var count int
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM filename_discovery_entries`).Scan(&count))
 		assert.Zero(count, "registration never bootstraps the archive")
@@ -93,7 +94,7 @@ func TestFilenameDiscoverySchedulerCancellation(t *testing.T) {
 
 		gate := &filenameSchedulerGate{waiting: make(chan struct{}), permit: make(chan struct{})}
 		sched := scheduler.New(nil).WithWorkTracker(gate)
-		require.NoError(registerFilenameDiscoveryJob(sched, f.Store))
+		require.NoError(RegisterFilenameDiscovery(sched, f.Store))
 		_, err := sched.StartJob("filename-discovery", false)
 		require.NoError(err)
 		<-gate.waiting
@@ -131,9 +132,9 @@ func TestFilenameDiscoveryWarmMaintenanceDoesNotExtendIdleTimeout(t *testing.T) 
 		timeout := 100 * time.Millisecond
 		fired := make(chan struct{})
 		idle := idletrack.New(timeout, func() { close(fired) })
-		sched, media := newServeSchedulers(nil, testDiscardLogger(), idle, nil, nil)
+		sched, media := New(nil, slog.New(slog.DiscardHandler), idle, nil, nil)
 		t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
-		require.NoError(registerFilenameDiscoveryJob(sched, f.Store))
+		require.NoError(RegisterFilenameDiscovery(sched, f.Store))
 		started := time.Now()
 		go idle.Run(t.Context())
 		synctest.Wait()
