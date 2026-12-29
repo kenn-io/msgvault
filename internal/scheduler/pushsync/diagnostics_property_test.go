@@ -1,6 +1,6 @@
 //go:build (linux && !android && (amd64 || arm64)) || (darwin && !ios && arm64) || (windows && (amd64 || arm64))
 
-package cmd
+package pushsync
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncerr"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
 type emailPushReleaseTracker struct {
@@ -34,7 +35,7 @@ func (t *emailPushReleaseTracker) BeginWorkContext(context.Context) (func(), boo
 
 func TestEmailPushFailureDiagnosticsRedactionProperty(t *testing.T) {
 	requirements := require.New(t)
-	st, cfg, src := emailPushFixture(t)
+	st, cfg, src := clitest.EmailPushFixture(t)
 	tracker := &emailPushReleaseTracker{released: make(chan struct{}, 1)}
 	results := make(chan error, 1)
 	s := scheduler.New(func(context.Context, string) error { return nil }).
@@ -49,7 +50,7 @@ func TestEmailPushFailureDiagnosticsRedactionProperty(t *testing.T) {
 		})
 	_, errs := s.AddAccountsFromConfig(cfg)
 	requirements.Empty(errs)
-	bindings, err := emailPushBindings(t.Context(), cfg, st, s, slog.New(slog.DiscardHandler))
+	bindings, err := Bind(t.Context(), cfg, st, s, slog.New(slog.DiscardHandler))
 	requirements.NoError(err)
 	t.Cleanup(func() { <-s.Stop().Done() })
 	hegel.Test(t, func(ht *hegel.T) {
@@ -67,12 +68,12 @@ func TestEmailPushFailureDiagnosticsRedactionProperty(t *testing.T) {
 			{errors.Join(errors.New(secret), context.DeadlineExceeded), "deadline exceeded"},
 			{errors.Join(errors.New(secret), context.Canceled), "canceled"},
 		} {
-			s.WithAccountWakeSyncFunc(emailPushWakeSync(bindings, st, func(context.Context, *store.Source) (*gmail.SyncSummary, error) { return nil, tc.cause }))
+			s.WithAccountWakeSyncFunc(bindings.WakeSync(st, func(context.Context, *store.Source) (*gmail.SyncSummary, error) { return nil, tc.cause }))
 			_, wakeErr := s.WakeAccount(src.Identifier)
 			requirements.NoError(wakeErr)
 			err := <-results
 			<-tracker.released
-			requirements.ErrorIs(err, errEmailPushIncomplete)
+			requirements.ErrorIs(err, ErrIncomplete)
 			requirements.ErrorContains(err, tc.reason)
 			requirements.ErrorContains(err, "source "+strconv.FormatInt(src.ID, 10))
 			assertions.NotContains(err.Error(), secret)

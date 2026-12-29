@@ -1,6 +1,6 @@
 //go:build (linux && !android && (amd64 || arm64)) || (darwin && !ios && arm64) || (windows && (amd64 || arm64))
 
-package cmd
+package pushsync
 
 import (
 	"testing"
@@ -21,7 +21,7 @@ func TestEmailPushBindingPreservesTransientStoreFailureProperty(t *testing.T) {
 		for range reads {
 			_, err := binding.current(t.Context(), st)
 			assertions.True(dialect.IsBusyError(err), "preserve the underlying retryable error")
-			assertions.NotErrorIs(err, errEmailPushBinding, "contention does not retire a source")
+			assertions.NotErrorIs(err, ErrBinding, "contention does not retire a source")
 		}
 	})
 	release()

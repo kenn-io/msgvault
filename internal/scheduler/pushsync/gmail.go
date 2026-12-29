@@ -1,16 +1,17 @@
-package cmd
+package pushsync
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/emailpush"
 	"go.kenn.io/msgvault/internal/gmail"
-	"go.kenn.io/msgvault/internal/oauth"
+	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -85,15 +86,14 @@ func gmailPushStopReason(err error) string {
 	return "source, authentication, or configuration unavailable"
 }
 
-func newGmailPushListenerForBinding(
+func (clients Clients) newGmailPushListenerForBinding(
 	ctx context.Context, entry config.GmailPushConfig, binding emailPushBinding,
-	st *store.Store, sched *scheduler.Scheduler, state *invocation,
-	getOAuthMgr func(context.Context, string) (*oauth.Manager, error),
+	st *store.Store, sched *scheduler.Scheduler, logger *slog.Logger,
 ) (*emailpush.GmailListener, io.Closer, error) {
 	if err := entry.Validate(); err != nil {
 		return nil, nil, &gmailPushStageError{stage: "Gmail push configuration", cause: err, permanent: true}
 	}
-	if st == nil || sched == nil || state == nil || state.cfg == nil || getOAuthMgr == nil {
+	if st == nil || sched == nil || clients.ResolveCredentialPath == nil || clients.OpenGmail == nil {
 		return nil, nil, &gmailPushStageError{stage: "Gmail push configuration", permanent: true}
 	}
 	current := func(ctx context.Context) (*store.Source, error) {
@@ -101,7 +101,7 @@ func newGmailPushListenerForBinding(
 			return nil, emailpush.ErrSourceUnavailable
 		}
 		src, err := binding.current(ctx, st)
-		if errors.Is(err, errEmailPushBinding) {
+		if errors.Is(err, ErrBinding) {
 			return nil, emailpush.ErrSourceUnavailable
 		}
 		return src, err
@@ -110,7 +110,7 @@ func newGmailPushListenerForBinding(
 	if err != nil {
 		return nil, nil, err
 	}
-	apiClient, serviceAccount, err := newDaemonGmailClient(ctx, source.Identifier, source, getOAuthMgr, state, oauth.Scopes)
+	apiClient, serviceAccount, err := clients.OpenGmail(ctx, source)
 	if err != nil {
 		return nil, nil, &gmailPushStageError{stage: "Gmail source credentials", cause: err, permanent: isPermanentGmailPushError(err)}
 	}
@@ -119,16 +119,16 @@ func newGmailPushListenerForBinding(
 		_ = apiClient.Close()
 		return nil, nil, &gmailPushStageError{stage: "Gmail watch capability", permanent: true}
 	}
-	credPath := state.cfg.ResolveCredentialPath(entry.CredentialsFile)
+	credPath := clients.ResolveCredentialPath(entry.CredentialsFile)
 	subscriber, err := emailpush.NewPubSubFromCredentials(ctx, credPath, entry.Subscription, entry.Topic)
 	if err != nil {
 		_ = client.Close()
 		return nil, nil, &gmailPushStageError{stage: "Gmail subscriber credentials", cause: err, permanent: isPermanentGmailPushError(err)}
 	}
 	var report func(error)
-	if state.logger != nil {
+	if logger != nil {
 		report = func(err error) {
-			state.logger.Warn("Gmail push is retrying; polling remains enabled", "source_id", binding.sourceID, "reason", gmailPushStopReason(err))
+			logger.Warn("Gmail push is retrying; polling remains enabled", "source_id", binding.sourceID, "reason", gmailPushStopReason(err))
 		}
 	}
 	listener := newBoundGmailPushListener(entry.Topic, client, subscriber, current, func() error {
@@ -180,12 +180,11 @@ func newBoundGmailPushListener(
 
 // runGmailPushListener owns the session and client lifetime. Transient setup
 // failures retry with bounded jitter; permanent failures leave polling enabled.
-func runGmailPushListener(ctx context.Context, entry config.GmailPushConfig, binding emailPushBinding,
-	st *store.Store, sched *scheduler.Scheduler, state *invocation,
-	getOAuthMgr func(context.Context, string) (*oauth.Manager, error),
+func (clients Clients) runGmailPushListener(ctx context.Context, entry config.GmailPushConfig, binding emailPushBinding,
+	st *store.Store, sched *scheduler.Scheduler, logger *slog.Logger,
 ) {
 	for attempt := 0; ctx.Err() == nil; attempt++ {
-		listener, closer, err := newGmailPushListenerForBinding(ctx, entry, binding, st, sched, state, getOAuthMgr)
+		listener, closer, err := clients.newGmailPushListenerForBinding(ctx, entry, binding, st, sched, logger)
 		if err == nil {
 			err = listener.Run(ctx)
 			_ = closer.Close()
@@ -194,13 +193,13 @@ func runGmailPushListener(ctx context.Context, entry config.GmailPushConfig, bin
 			return
 		}
 		if isPermanentGmailPushError(err) {
-			state.logger.Warn("Gmail push listener stopped; polling remains enabled. Restart the daemon after fixing the cause.",
+			logger.Warn("Gmail push listener stopped; polling remains enabled. Restart the daemon after fixing the cause.",
 				"source_id", binding.sourceID, "reason", gmailPushStopReason(err))
 			return
 		}
 		delay := imapPushRetryDelay(attempt)
-		state.logger.Warn("Gmail push listener reconnecting; polling remains enabled", "source_id", binding.sourceID, "retry_in", delay)
-		if !waitForRetry(ctx, delay) {
+		logger.Warn("Gmail push listener reconnecting; polling remains enabled", "source_id", binding.sourceID, "retry_in", delay)
+		if !httpretry.Wait(ctx, delay) {
 			return
 		}
 	}
