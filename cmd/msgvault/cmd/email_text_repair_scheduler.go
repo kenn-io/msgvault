@@ -14,7 +14,6 @@ func registerEmailTextRepairJob(sched *scheduler.Scheduler, st *store.Store, sta
 	return sched.AddJob(scheduler.Job{
 		Name:       daemonjobs.EmailTextRepairJobName,
 		Interval:   5 * time.Minute,
-		Background: true,
 		MaxRuntime: time.Second,
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
 			sources, err := st.ListSourcesContext(ctx, "")
