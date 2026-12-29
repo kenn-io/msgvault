@@ -1,6 +1,7 @@
 package deletioncmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -12,12 +13,15 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-// Runtime connects the manifest commands to the CLI's configuration and daemon runner.
+// Runtime connects the deletion commands to the CLI's configuration and daemon runner.
 type Runtime struct {
+	Open               func(context.Context, daemonanalytics.Intent) (*daemonclient.Client, error)
 	DataDir            func(*cobra.Command) (string, error)
 	IsDaemonSubprocess func() bool
 	RunDaemon          func(*cobra.Command, []string) error

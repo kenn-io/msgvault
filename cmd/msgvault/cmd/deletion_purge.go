@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -263,7 +264,7 @@ func buildDeletionPurgeRequest(cmd *cobra.Command, opts deletionPurgeOptions) (d
 		req.Labels = normalized
 	}
 	if idsChanged {
-		messageIDs, err := parseStageDeleteMessageIDs(opts.ids)
+		messageIDs, err := deletioncmd.ParseMessageIDs(opts.ids)
 		if err != nil {
 			return daemonclient.CLIDeletionPurgeRequest{}, validationErr(cmd, err)
 		}
