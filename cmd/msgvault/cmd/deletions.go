@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/deletioncmd"
@@ -31,6 +32,10 @@ import (
 )
 
 var deletionRuntime = deletioncmd.Runtime{
+	Open: func(ctx context.Context, intent daemonanalytics.Intent) (*daemonclient.Client, error) {
+		client, _, err := openHTTPStoreWithStartupCacheIntent(ctx, intent)
+		return client, err
+	},
 	DataDir: func(cmd *cobra.Command) (string, error) {
 		state := invocationFromCommand(cmd)
 		if state == nil || state.cfg == nil {
