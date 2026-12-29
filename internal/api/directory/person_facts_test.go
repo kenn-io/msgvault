@@ -1,4 +1,4 @@
-package api
+package directory_test
 
 import (
 	"context"
@@ -13,14 +13,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/directory"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
-
-var personFactAPINow = time.Date(2026, time.August, 22, 12, 0, 0, 0, time.UTC)
 
 func TestPersonFactCatalogHTTPDefaultsSensitiveAndSupportsExplicitInclude(t *testing.T) {
 	t.Parallel()
@@ -62,7 +61,7 @@ func TestPersonFactHistoryHTTPPaginationNoStoreAndClaimMetadata(t *testing.T) {
 	requirements := require.New(t)
 	srv, st, personID, targets := newPersonFactAPIFixture(t)
 	target := targets[store.AttributeSlugPrimaryChannel]
-	applyPersonFactAPIGeneration(t, st, personID, target, "second", `"phone"`)
+	apitest.ApplyPersonFactGeneration(t, st, personID, target, "second", `"phone"`)
 	targetQuery := personFactAPITargetQuery(target)
 
 	tests := []struct {
@@ -133,7 +132,7 @@ func TestPersonFactEvidenceHTTPFiltersByID(t *testing.T) {
 	t.Parallel()
 	srv, st, personID, targets := newPersonFactAPIFixture(t)
 	target := targets[store.AttributeSlugPrimaryChannel]
-	applyPersonFactAPIGeneration(t, st, personID, target, "second", `"phone"`)
+	apitest.ApplyPersonFactGeneration(t, st, personID, target, "second", `"phone"`)
 	rows, err := st.ListPersonFactEvidenceContext(t.Context(), personID, personfacts.EvidenceFilter{})
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
@@ -159,7 +158,7 @@ func TestPersonFactHistoryHTTPFiltersRealEmploymentTargetWithColonKey(t *testing
 	requirements.Equal(personfacts.TargetEmployment, target.Kind)
 	requirements.Equal("system:employment", target.Key)
 	requirements.Regexp(`^sha256:[0-9a-f]{64}$`, target.Revision)
-	applyPersonFactAPIGeneration(t, st, personID, target, "employment",
+	apitest.ApplyPersonFactGeneration(t, st, personID, target, "employment",
 		`{"organization":{"name":"Codec Company"},"title":"Engineer"}`)
 
 	encoded := "employment:system:employment:" + target.Revision
@@ -182,9 +181,9 @@ func TestPersonFactEvidenceStatusHTTPFiltersPaginatesAndExposesSafeReactivationH
 	requirements.NoError(err)
 	requirements.Len(evidence, 1)
 	key := evidence[0].Key
-	applyPersonFactAPIStatus(t, st, personID, key, "off", false,
+	apitest.ApplyPersonFactStatus(t, st, personID, key, "off", false,
 		personfacts.EvidenceStatusSourceDeleted)
-	applyPersonFactAPIStatus(t, st, personID, key, "on", true,
+	apitest.ApplyPersonFactStatus(t, st, personID, key, "on", true,
 		personfacts.EvidenceStatusSourceReimported)
 
 	path := fmt.Sprintf("/api/v1/people/%d/fact-evidence-status-events?evidence_key=%s&limit=1&offset=0",
@@ -234,7 +233,7 @@ func TestPersonFactPinHTTPUsesAPIActorAndReturnsOnlyFinalProjectionReferences(t 
 		Source: store.ProvenanceUser,
 	})
 	requirements.NoError(err)
-	applyPersonFactAPIGeneration(t, st, personID, target, "pin-candidate", `"chat"`)
+	apitest.ApplyPersonFactGeneration(t, st, personID, target, "pin-candidate", `"chat"`)
 
 	path := fmt.Sprintf("/api/v1/people/%d/fact-pins/%s/%s",
 		personID, target.Kind, target.Key)
@@ -319,7 +318,7 @@ func TestPersonFactEvidenceHTTPVisibleOnlyFollowsCurrentSensitivity(t *testing.T
 		}
 	}
 	requirements.NotEmpty(target.Key)
-	applyPersonFactAPIGeneration(t, st, personID, target, "visibility", `"chat"`)
+	apitest.ApplyPersonFactGeneration(t, st, personID, target, "visibility", `"chat"`)
 	evidenceCount := func(query string) int {
 		t.Helper()
 		response := apitest.DoRequest(t, srv.Router(), http.MethodGet,
@@ -362,16 +361,15 @@ func TestPersonFactHTTPMapsInvalidMissingConflictAndUnavailable(t *testing.T) {
 		"/api/v1/people/999999/fact-evidence", nil, nil)
 	assertions.Equal(http.StatusNotFound, missing.Code, missing.Body.String())
 
-	_, wrapped := newIdentityLinkTestServer(t)
-	conflicting := &personFactFailingStore{stubIdentityCacheStore: wrapped,
+	st := testutil.NewTestStore(t)
+	conflicting := &personFactFailingStore{Store: st,
 		pinErr: store.ErrPersonFactKeyCollision}
-	conflictServer := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		conflicting, nil, testLogger())
+	conflictServer := newDirectoryHTTPServer(t, conflicting)
 	catalog, err := conflicting.BuildPersonFactCatalogContext(t.Context(), true)
 	requirements.NoError(err)
 	requirements.NotEmpty(catalog.Targets)
-	conflictPerson := conflicting.mustParticipant(t, "conflict@example.test", "conflict", "example.test")
-	person, _, err := conflicting.Store.CreatePersonFromParticipant(conflictPerson)
+	conflictPerson := apitest.MustParticipant(t, st, "conflict@example.test", "conflict", "example.test")
+	person, _, err := st.CreatePersonFromParticipant(conflictPerson)
 	requirements.NoError(err)
 	target := catalog.Targets[0]
 	conflict := apitest.DoRequest(t, conflictServer.Router(), http.MethodPut,
@@ -379,7 +377,8 @@ func TestPersonFactHTTPMapsInvalidMissingConflictAndUnavailable(t *testing.T) {
 		[]byte(`{"pinned":true}`), nil)
 	assertions.Equal(http.StatusConflict, conflict.Code, conflict.Body.String())
 
-	unavailable, _ := newTestServerWithMockStore(t)
+	// Expose only the required message methods, without the optional facts backend.
+	unavailable := newDirectoryHTTPServer(t, struct{ api.MessageStore }{st})
 	serviceUnavailable := apitest.DoRequest(t, unavailable.Router(), http.MethodGet,
 		"/api/v1/person-fact-targets", nil, nil)
 	assertions.Equal(http.StatusServiceUnavailable, serviceUnavailable.Code,
@@ -388,9 +387,9 @@ func TestPersonFactHTTPMapsInvalidMissingConflictAndUnavailable(t *testing.T) {
 
 func TestPersonFactPinHTTPDecodesTargetKeyExactlyOnce(t *testing.T) {
 	t.Parallel()
-	_, wrapped := newIdentityLinkTestServer(t)
-	participantID := wrapped.mustParticipant(t, "encoded@example.test", "encoded", "example.test")
-	person, _, err := wrapped.Store.CreatePersonFromParticipant(participantID)
+	st := testutil.NewTestStore(t)
+	participantID := apitest.MustParticipant(t, st, "encoded@example.test", "encoded", "example.test")
+	person, _, err := st.CreatePersonFromParticipant(participantID)
 	require.NoError(t, err)
 	target := personfacts.TargetDescriptor{
 		Kind: personfacts.TargetAttribute, Key: "encoded%2Fkey", Revision: "revision-1",
@@ -398,10 +397,9 @@ func TestPersonFactPinHTTPDecodesTargetKeyExactlyOnce(t *testing.T) {
 		ValueType: personfacts.ValueText, Cardinality: personfacts.CardinalitySingle,
 		Choices: []personfacts.ChoiceDescriptor{}, Fields: []personfacts.FieldDescriptor{},
 	}
-	capturing := &personFactCapturingStore{stubIdentityCacheStore: wrapped,
+	capturing := &personFactCapturingStore{Store: st,
 		catalog: personfacts.Catalog{Version: "v1", Fingerprint: "fixture", Targets: []personfacts.TargetDescriptor{target}}}
-	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		capturing, nil, testLogger())
+	srv := newDirectoryHTTPServer(t, capturing)
 	response := apitest.DoRequest(t, srv.Router(), http.MethodPut,
 		fmt.Sprintf("/api/v1/people/%d/fact-pins/attribute/encoded%%252Fkey", person.ID),
 		[]byte(`{"pinned":true}`), nil)
@@ -410,7 +408,7 @@ func TestPersonFactPinHTTPDecodesTargetKeyExactlyOnce(t *testing.T) {
 }
 
 type personFactFailingStore struct {
-	*stubIdentityCacheStore
+	*store.Store
 
 	pinErr error
 }
@@ -422,7 +420,7 @@ func (s *personFactFailingStore) SetPersonFactPinContext(
 }
 
 type personFactCapturingStore struct {
-	*stubIdentityCacheStore
+	*store.Store
 
 	catalog personfacts.Catalog
 	target  personfacts.TargetRef
@@ -446,88 +444,21 @@ func (s *personFactCapturingStore) SetPersonFactPinContext(
 
 func newPersonFactAPIFixture(
 	t *testing.T,
-) (*Server, *store.Store, int64, map[string]personfacts.TargetDescriptor) {
+) (*api.Server, *store.Store, int64, map[string]personfacts.TargetDescriptor) {
 	t.Helper()
 	srv, st, personID, targets := newPersonFactAPIFixtureWithoutClaims(t)
-	applyPersonFactAPIGeneration(t, st, personID,
+	apitest.ApplyPersonFactGeneration(t, st, personID,
 		targets[store.AttributeSlugPrimaryChannel], "first", `"chat"`)
 	return srv, st, personID, targets
 }
 
 func newPersonFactAPIFixtureWithoutClaims(
 	t *testing.T,
-) (*Server, *store.Store, int64, map[string]personfacts.TargetDescriptor) {
+) (*api.Server, *store.Store, int64, map[string]personfacts.TargetDescriptor) {
 	t.Helper()
-	srv, wrapped := newIdentityLinkTestServer(t)
-	participantID := wrapped.mustParticipant(t, "facts@example.test", "facts", "example.test")
-	person, _, err := wrapped.Store.CreatePersonFromParticipant(participantID)
-	require.NoError(t, err)
-	_, err = wrapped.SetPersonTrackingContext(t.Context(), person.ID, true)
-	require.NoError(t, err)
-	catalog, err := wrapped.BuildPersonFactCatalogContext(t.Context(), true)
-	require.NoError(t, err)
-	targets := make(map[string]personfacts.TargetDescriptor)
-	for _, target := range catalog.Targets {
-		targets[target.Slug] = target
-	}
-	require.Contains(t, targets, store.AttributeSlugPrimaryChannel)
-	return srv, wrapped.Store, person.ID, targets
-}
-
-func applyPersonFactAPIGeneration(
-	t *testing.T, st *store.Store, personID int64, target personfacts.TargetDescriptor,
-	suffix, submitted string,
-) {
-	t.Helper()
-	subject := personID
-	_, err := st.ApplyPersonFactGenerationContext(t.Context(), personfacts.GenerationInput{
-		PersonID: personID,
-		SourceCursors: []personfacts.SourceCursor{{
-			Lane: "fixture", Start: suffix, End: suffix + "-end",
-		}},
-		ProgramID: "fixture-program", ProgramVersion: "v1",
-		ProgramFingerprint: strings.Repeat("a", 64), CatalogFingerprint: "fixture-catalog",
-		Provider: "fixture-provider-secret", ProviderVersion: "v1",
-		Model: "fixture-model", ModelVersion: "v1", ResolvedAt: personFactAPINow,
-		Policy: personfacts.PolicyContext{ProviderPolicyFingerprint: "fixture-policy"},
-		Claims: []personfacts.ProposedClaim{{
-			Target: target, Relation: personfacts.RelationSupport,
-			SubmittedValue: json.RawMessage(submitted), Origin: personfacts.OriginExtraction,
-			Confidence: personfacts.ConfidenceInputs{ReportedScore: 900},
-			Evidence: []personfacts.EvidenceInput{{
-				PersonID: personID, SourceClass: personfacts.EvidencePublic,
-				Directness: personfacts.DirectSelf, Authority: personfacts.AuthorityAuthoritative,
-				SourceURL: "https://example.test/" + suffix, SubjectPersonID: &subject,
-				SubjectRef: "synthetic-person", Excerpt: "Synthetic archive payload " + suffix,
-				SourceVersion: "source-v1", EventTime: personFactAPINow.Add(-time.Hour),
-				RecordedTime: personFactAPINow, IdentityScore: 990,
-			}},
-		}},
-	}, nil)
-	require.NoError(t, err)
-}
-
-func applyPersonFactAPIStatus(
-	t *testing.T, st *store.Store, personID int64, evidenceKey, suffix string,
-	supported bool, reason personfacts.EvidenceStatusReason,
-) {
-	t.Helper()
-	_, err := st.ApplyPersonFactGenerationContext(t.Context(), personfacts.GenerationInput{
-		PersonID: personID,
-		SourceCursors: []personfacts.SourceCursor{{
-			Lane: "fixture-status", Start: suffix, End: suffix + "-end",
-		}},
-		ProgramID: "fixture-program", ProgramVersion: "v1",
-		ProgramFingerprint: strings.Repeat("a", 64), CatalogFingerprint: "fixture-catalog",
-		Provider: "fixture-provider-secret", ProviderVersion: "v1",
-		ResolvedAt: personFactAPINow.Add(time.Duration(len(suffix)) * time.Minute),
-		Policy:     personfacts.PolicyContext{ProviderPolicyFingerprint: "fixture-policy"},
-		EvidenceStatusChanges: []personfacts.EvidenceStatusChange{{
-			EvidenceKey: evidenceKey, SourceVersion: "source-v1",
-			Supported: supported, Reason: reason,
-		}},
-	}, nil)
-	require.NoError(t, err)
+	srv, st := newOrganizationTestServerWithStore(t)
+	personID, targets := apitest.SeedPersonFactTargets(t, st)
+	return srv, st, personID, targets
 }
 
 func personFactAPITargetQuery(target personfacts.TargetDescriptor) string {
@@ -560,12 +491,12 @@ func TestPersonFactSummaryAndFilteredDecisionsHTTP(t *testing.T) {
 	assert.JSONEq(`{"claimed_fields":0,"latest_claim_at":null,"has_values":false,"has_fact_history":false}`, response.Body.String())
 
 	target := targets[store.AttributeSlugPrimaryChannel]
-	applyPersonFactAPIGeneration(t, st, personID, target, "first-summary", `"chat"`)
+	apitest.ApplyPersonFactGeneration(t, st, personID, target, "first-summary", `"chat"`)
 	claims, err := st.ListPersonFactClaimsContext(t.Context(), personID, personfacts.ClaimFilter{})
 	require.NoError(err)
 	require.Len(claims, 1)
 	claimKey := claims[0].ClaimKey
-	applyPersonFactAPIGeneration(t, st, personID, targets[store.AttributeSlugAskMeAbout], "second-summary", `"books"`)
+	apitest.ApplyPersonFactGeneration(t, st, personID, targets[store.AttributeSlugAskMeAbout], "second-summary", `"books"`)
 
 	response = apitest.DoRequest(t, srv.Router(), http.MethodGet, path+"/fact-decisions?limit=1&claim_key="+url.QueryEscape(claimKey), nil, nil)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
