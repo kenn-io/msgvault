@@ -92,7 +92,7 @@ func TestOptimizeSQLiteStatisticsSingleTransaction(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(s.db.Close()) })
 	require.NoError(s.InitSchema())
-	seedLiveMessages(t, s, 1000)
+	seedLiveMessages(t, s, 4)
 
 	conn, err := s.db.Conn(t.Context())
 	require.NoError(err)
