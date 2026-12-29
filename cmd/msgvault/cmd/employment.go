@@ -46,7 +46,7 @@ var employmentAddCmd = &cobra.Command{Use: "add", Short: "Add an employment reco
 }}
 
 var employmentShowCmd = &cobra.Command{Use: "show <id>", Short: "Show an employment record", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "employment")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ var employmentShowCmd = &cobra.Command{Use: "show <id>", Short: "Show an employm
 }}
 
 var employmentSetCmd = &cobra.Command{Use: "set <id>", Short: "Update an employment record's mutable fields", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "employment")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ var employmentSetCmd = &cobra.Command{Use: "set <id>", Short: "Update an employm
 }}
 
 var employmentEndCmd = &cobra.Command{Use: "end <id>", Short: "End an employment without deleting its history", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "employment")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}
@@ -126,7 +126,7 @@ var employmentEndCmd = &cobra.Command{Use: "end <id>", Short: "End an employment
 }}
 
 var employmentSetPrimaryCmd = &cobra.Command{Use: "set-primary <id>", Short: "Set the primary current employment", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "employment")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}
@@ -152,7 +152,7 @@ var employmentSetPrimaryCmd = &cobra.Command{Use: "set-primary <id>", Short: "Se
 }}
 
 var employmentDeleteCmd = &cobra.Command{Use: "delete <id>", Short: "Permanently delete an employment record", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "employment")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "employment")
 	if err != nil {
 		return err
 	}

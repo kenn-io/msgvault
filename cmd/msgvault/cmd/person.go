@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/enrichmentcmd"
+	"go.kenn.io/msgvault/internal/profilecmd"
 	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -55,7 +57,7 @@ the participants query in 'msgvault person --help'. Prints the person;
 	Example: `  msgvault person promote 1 --json`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		participantID, err := positivePersonCLIArg(cmd, args[0], "participant")
+		participantID, err := profileRuntime.PositiveID(cmd, args[0], "participant")
 		if err != nil {
 			return err
 		}
@@ -101,7 +103,7 @@ JSON includes contact_state when history is available.`,
 		}
 		var id int64
 		if uid == "" {
-			id, err = positivePersonCLIArg(cmd, args[0], personValue)
+			id, err = profileRuntime.PositiveID(cmd, args[0], personValue)
 			if err != nil {
 				return err
 			}
@@ -202,7 +204,7 @@ var personSetDisplayNameCmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], personValue)
+		id, err := profileRuntime.PositiveID(cmd, args[0], personValue)
 		if err != nil {
 			return err
 		}
@@ -251,7 +253,7 @@ var personDeleteCmd = &cobra.Command{
 		"the same cluster afterwards creates a new person with a new UID.",
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], personValue)
+		id, err := profileRuntime.PositiveID(cmd, args[0], personValue)
 		if err != nil {
 			return err
 		}
@@ -300,11 +302,11 @@ func newPersonMergeCommand() *cobra.Command {
 		Short: "Merge one durable person profile into another",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			survivorID, err := positivePersonCLIArg(cmd, args[0], "survivor person")
+			survivorID, err := profileRuntime.PositiveID(cmd, args[0], "survivor person")
 			if err != nil {
 				return err
 			}
-			absorbedID, err := positivePersonCLIArg(cmd, args[1], "absorbed person")
+			absorbedID, err := profileRuntime.PositiveID(cmd, args[1], "absorbed person")
 			if err != nil {
 				return err
 			}
@@ -370,7 +372,7 @@ func newPersonSplitCommand() *cobra.Command {
 		Short: "Reverse merged profile lineage into a new person",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sourceID, err := positivePersonCLIArg(cmd, args[0], "source person")
+			sourceID, err := profileRuntime.PositiveID(cmd, args[0], "source person")
 			if err != nil {
 				return err
 			}
@@ -433,7 +435,7 @@ func newPersonMergeHistoryCommand() *cobra.Command {
 		Short: "List merge and split history for a durable person",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, err := positivePersonCLIArg(cmd, args[0], "person")
+			personID, err := profileRuntime.PositiveID(cmd, args[0], "person")
 			if err != nil {
 				return err
 			}
@@ -469,7 +471,7 @@ func newPersonMergeShowCommand() *cobra.Command {
 		Short: "Inspect a durable person merge",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mergeID, err := positivePersonCLIArg(cmd, args[0], "merge")
+			mergeID, err := profileRuntime.PositiveID(cmd, args[0], "merge")
 			if err != nil {
 				return err
 			}
@@ -527,7 +529,7 @@ func newPersonMergeCandidateCommand() *cobra.Command {
 		Short: "Accept or reject a person merge review candidate",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			candidateID, err := positivePersonCLIArg(cmd, args[0], "candidate")
+			candidateID, err := profileRuntime.PositiveID(cmd, args[0], "candidate")
 			if err != nil {
 				return err
 			}
@@ -806,12 +808,22 @@ func personDisplayName(name *string) string {
 	return safe
 }
 
-func positivePersonCLIArg(cmd *cobra.Command, raw, kind string) (int64, error) {
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		return 0, usageErr(cmd, fmt.Errorf("%s ID must be a positive integer", kind))
+var profileRuntime = profilecmd.Runtime{
+	Open: func(ctx context.Context) (*daemonclient.Client, error) {
+		client, _, err := OpenHTTPStore(ctx)
+		return client, err
+	},
+	UsageError: usageErr,
+}
+
+func newPersonFactsCommand() *cobra.Command {
+	facts := &cobra.Command{
+		Use:   "facts",
+		Short: "Inspect person fact diagnostics and control pins",
 	}
-	return id, nil
+
+	facts.AddCommand(profileRuntime.FactCommands()...)
+	return facts
 }
 
 func init() {
@@ -825,8 +837,8 @@ func init() {
 	personCmd.AddCommand(newPersonSweepCommand(defaultPersonSweepCommandDeps()))
 	personCmd.AddCommand(newPersonTiersCommand(defaultPersonTiersCommandDeps()))
 	personCmd.AddCommand(enrichmentcmd.NewCommand(personEnrichmentRuntime()))
-	personCmd.AddCommand(newPersonBriefCommand())
-	personCmd.AddCommand(newPersonAgendaCommand())
+	personCmd.AddCommand(profileRuntime.Brief())
+	personCmd.AddCommand(profileRuntime.Agenda())
 	personCmd.AddCommand(newPersonScoringCommand())
 	personCmd.AddCommand(personPromoteCmd, personGetCmd, personListCmd,
 		personSetDisplayNameCmd, personDeleteCmd, personTrackCmd, personUntrackCmd,

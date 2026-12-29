@@ -110,7 +110,7 @@ func newPersonTiersExplainCommand(deps personTiersCommandDeps) *cobra.Command {
 		Short: "Show every count behind one person's tier",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			personID, err := positivePersonCLIArg(command, args[0], personValue)
+			personID, err := profileRuntime.PositiveID(command, args[0], personValue)
 			if err != nil {
 				return err
 			}

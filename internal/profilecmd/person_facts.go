@@ -1,9 +1,7 @@
-package cmd
+package profilecmd
 
 import (
 	"bytes"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
@@ -11,8 +9,10 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -27,20 +27,16 @@ type personFactsCLIOptions struct {
 	supported        bool
 }
 
-func newPersonFactsCommand() *cobra.Command {
+// FactCommands returns the subcommands that share the person facts flags.
+func (r Runtime) FactCommands() []*cobra.Command {
 	options := &personFactsCLIOptions{}
-	facts := &cobra.Command{
-		Use:   "facts",
-		Short: "Inspect person fact diagnostics and control pins",
-	}
-
 	catalog := &cobra.Command{
 		Use:   "catalog",
 		Short: "List the person fact catalog",
 		Long:  "List the person fact catalog. Sweeps never extract contact_frequency or personality, even when listed.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := r.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -64,7 +60,7 @@ func newPersonFactsCommand() *cobra.Command {
 			if options.jsonOutput {
 				return writePersonFactCLIRawJSON(cmd, response.Body)
 			}
-			writer := newTableWriter(cmd.OutOrStdout())
+			writer := textutil.NewTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "KIND\tSLUG\tKEY\tREVISION\tTYPE\tCARDINALITY\tSENSITIVE")
 			for _, target := range response.JSON200.Targets {
 				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\t%t\n",
@@ -82,11 +78,11 @@ func newPersonFactsCommand() *cobra.Command {
 		Short: "List immutable person fact evidence",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, query, err := personFactCLIHistoryQuery(cmd, args[0], options)
+			personID, query, err := r.personFactCLIHistoryQuery(cmd, args[0], options)
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := r.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -108,13 +104,13 @@ func newPersonFactsCommand() *cobra.Command {
 				return errors.New("person fact evidence response was empty")
 			}
 			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Evidence, json.Deterministic(true))
+				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), response.JSON200.Evidence)
 			}
-			writer := newTableWriter(cmd.OutOrStdout())
+			writer := textutil.NewTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "ID\tEVIDENCE KEY\tSOURCE\tSOURCE VERSION\tSUPPORTED\tRECORDED")
 			for _, item := range response.JSON200.Evidence {
 				_, _ = fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%t\t%s\n",
-					item.ID, item.EvidenceKey, item.SourceClass, pointerString(item.SourceVersion),
+					item.ID, item.EvidenceKey, item.SourceClass, clioutput.StringValue(item.SourceVersion),
 					item.Supported, item.RecordedTime.Format(time.RFC3339))
 			}
 			return writer.Flush()
@@ -126,11 +122,11 @@ func newPersonFactsCommand() *cobra.Command {
 		Short: "List immutable person fact evidence status events",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, err := positivePersonCLIArg(cmd, args[0], personValue)
+			personID, err := r.PositiveID(cmd, args[0], personValue)
 			if err != nil {
 				return err
 			}
-			page, err := personFactCLIPage(cmd, options)
+			page, err := r.personFactCLIPage(cmd, options)
 			if err != nil {
 				return err
 			}
@@ -144,7 +140,7 @@ func newPersonFactsCommand() *cobra.Command {
 				supported := options.supported
 				query.Supported = &supported
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := r.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -164,13 +160,13 @@ func newPersonFactsCommand() *cobra.Command {
 				return errors.New("person fact evidence status response was empty")
 			}
 			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Events, json.Deterministic(true))
+				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), response.JSON200.Events)
 			}
-			writer := newTableWriter(cmd.OutOrStdout())
+			writer := textutil.NewTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "ID\tGENERATION\tEVIDENCE KEY\tSOURCE VERSION\tSUPPORTED\tREASON\tTIMESTAMP")
 			for _, item := range response.JSON200.Events {
 				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%t\t%s\t%s\n",
-					item.ID, item.GenerationID, item.EvidenceKey, pointerString(item.SourceVersion),
+					item.ID, item.GenerationID, item.EvidenceKey, clioutput.StringValue(item.SourceVersion),
 					item.Supported, item.Reason, item.CreatedAt.Format(time.RFC3339))
 			}
 			return writer.Flush()
@@ -185,11 +181,11 @@ func newPersonFactsCommand() *cobra.Command {
 		Short: "List immutable person fact claims",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, query, err := personFactCLIHistoryQuery(cmd, args[0], options)
+			personID, query, err := r.personFactCLIHistoryQuery(cmd, args[0], options)
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := r.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -211,9 +207,9 @@ func newPersonFactsCommand() *cobra.Command {
 				return errors.New("person fact claims response was empty")
 			}
 			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Claims, json.Deterministic(true))
+				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), response.JSON200.Claims)
 			}
-			writer := newTableWriter(cmd.OutOrStdout())
+			writer := textutil.NewTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "ID\tGENERATION\tTARGET\tKIND\tSTATUS\tRELATION\tORIGIN\tCLAIM KEY\tCREATED")
 			for _, item := range response.JSON200.Claims {
 				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
@@ -229,11 +225,11 @@ func newPersonFactsCommand() *cobra.Command {
 		Short: "List immutable person fact decisions",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, query, err := personFactCLIHistoryQuery(cmd, args[0], options)
+			personID, query, err := r.personFactCLIHistoryQuery(cmd, args[0], options)
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := r.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -255,9 +251,9 @@ func newPersonFactsCommand() *cobra.Command {
 				return errors.New("person fact decisions response was empty")
 			}
 			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Decisions, json.Deterministic(true))
+				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), response.JSON200.Decisions)
 			}
-			writer := newTableWriter(cmd.OutOrStdout())
+			writer := textutil.NewTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "ID\tRESOLUTION\tCLAIM KEY\tACTION\tREASON\tPROJECTION\tCREATED")
 			for _, item := range response.JSON200.Decisions {
 				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n",
@@ -273,11 +269,11 @@ func newPersonFactsCommand() *cobra.Command {
 		Short: "List effective person fact pins",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, err := positivePersonCLIArg(cmd, args[0], personValue)
+			personID, err := r.PositiveID(cmd, args[0], personValue)
 			if err != nil {
 				return err
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := r.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -296,9 +292,9 @@ func newPersonFactsCommand() *cobra.Command {
 				return errors.New("person fact pins response was empty")
 			}
 			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Pins, json.Deterministic(true))
+				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), response.JSON200.Pins)
 			}
-			writer := newTableWriter(cmd.OutOrStdout())
+			writer := textutil.NewTableWriter(cmd.OutOrStdout())
 			_, _ = fmt.Fprintln(writer, "TARGET\tPINNED\tACTOR\tEVENT")
 			for _, item := range response.JSON200.Pins {
 				target, err := personFactCLITarget(item.Target)
@@ -313,10 +309,11 @@ func newPersonFactsCommand() *cobra.Command {
 		},
 	}
 
-	pin := newPersonFactPinCommand(options, true)
-	unpin := newPersonFactPinCommand(options, false)
+	pin := r.newPersonFactPinCommand(options, true)
+	unpin := r.newPersonFactPinCommand(options, false)
 
-	for _, command := range []*cobra.Command{catalog, evidence, status, claims, decisions, pins, pin, unpin} {
+	commands := []*cobra.Command{catalog, evidence, status, claims, decisions, pins, pin, unpin}
+	for _, command := range commands {
 		command.Flags().BoolVar(&options.jsonOutput, flagJSON, false, "Output as JSON")
 	}
 	for _, command := range []*cobra.Command{evidence, claims, decisions} {
@@ -325,11 +322,10 @@ func newPersonFactsCommand() *cobra.Command {
 		addPersonFactCLIPageFlags(command, options)
 	}
 	addPersonFactCLIPageFlags(status, options)
-	facts.AddCommand(catalog, evidence, status, claims, decisions, pins, pin, unpin)
-	return facts
+	return commands
 }
 
-func newPersonFactPinCommand(options *personFactsCLIOptions, pinned bool) *cobra.Command {
+func (r Runtime) newPersonFactPinCommand(options *personFactsCLIOptions, pinned bool) *cobra.Command {
 	action := "pin"
 	if !pinned {
 		action = "unpin"
@@ -339,20 +335,20 @@ func newPersonFactPinCommand(options *personFactsCLIOptions, pinned bool) *cobra
 		Short: strings.ToUpper(action[:1]) + action[1:] + " an automatic person fact target",
 		Args:  cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, err := positivePersonCLIArg(cmd, args[0], personValue)
+			personID, err := r.PositiveID(cmd, args[0], personValue)
 			if err != nil {
 				return err
 			}
 			kind := strings.TrimSpace(args[1])
 			if kind != string(generated.Attribute) &&
 				kind != string(generated.SetPersonFactPinPathKindEmployment) {
-				return usageErr(cmd, fmt.Errorf("unknown person fact target kind %q", args[1]))
+				return r.UsageError(cmd, fmt.Errorf("unknown person fact target kind %q", args[1]))
 			}
 			key := strings.TrimSpace(args[2])
 			if key == "" {
-				return usageErr(cmd, errors.New("person fact target key must not be empty"))
+				return r.UsageError(cmd, errors.New("person fact target key must not be empty"))
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := r.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -402,45 +398,45 @@ type personFactCLIPageQuery struct {
 	offset *int64
 }
 
-func personFactCLIHistoryQuery(
+func (r Runtime) personFactCLIHistoryQuery(
 	cmd *cobra.Command, personIDRaw string, options *personFactsCLIOptions,
 ) (int64, personFactCLIPageQuery, error) {
-	personID, err := positivePersonCLIArg(cmd, personIDRaw, personValue)
+	personID, err := r.PositiveID(cmd, personIDRaw, personValue)
 	if err != nil {
 		return 0, personFactCLIPageQuery{}, err
 	}
-	query, err := personFactCLIPage(cmd, options)
+	query, err := r.personFactCLIPage(cmd, options)
 	if err != nil {
 		return 0, query, err
 	}
 	if options.target != "" {
 		target, err := personfacts.DecodeTargetRef(options.target)
 		if err != nil {
-			return 0, query, usageErr(cmd, fmt.Errorf("--target: %w", err))
+			return 0, query, r.UsageError(cmd, fmt.Errorf("--target: %w", err))
 		}
 		encoded, err := personfacts.EncodeTargetRef(target)
 		if err != nil {
-			return 0, query, usageErr(cmd, fmt.Errorf("--target: %w", err))
+			return 0, query, r.UsageError(cmd, fmt.Errorf("--target: %w", err))
 		}
 		query.target = &encoded
 	}
 	return personID, query, nil
 }
 
-func personFactCLIPage(
+func (r Runtime) personFactCLIPage(
 	cmd *cobra.Command, options *personFactsCLIOptions,
 ) (personFactCLIPageQuery, error) {
 	query := personFactCLIPageQuery{}
 	if cmd.Flags().Changed("limit") {
 		if options.limit < 1 || options.limit > 200 {
-			return query, usageErr(cmd, errors.New("--limit must be between 1 and 200"))
+			return query, r.UsageError(cmd, errors.New("--limit must be between 1 and 200"))
 		}
 		limit := options.limit
 		query.limit = &limit
 	}
 	if cmd.Flags().Changed("offset") {
 		if options.offset < 0 {
-			return query, usageErr(cmd, errors.New("--offset must not be negative"))
+			return query, r.UsageError(cmd, errors.New("--offset must not be negative"))
 		}
 		offset := options.offset
 		query.offset = &offset

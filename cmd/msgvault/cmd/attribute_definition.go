@@ -106,7 +106,7 @@ var attributeDefinitionGetCmd = &cobra.Command{
 	Short: "Get one attribute definition",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "attribute definition")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "attribute definition")
 		if err != nil {
 			return err
 		}
@@ -173,7 +173,7 @@ var attributeDefinitionRenameCmd = &cobra.Command{
 		"and slug are immutable, so a rename never breaks a stored reference.",
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "attribute definition")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "attribute definition")
 		if err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ var attributeDefinitionDeleteCmd = &cobra.Command{
 		"that still have stored values.",
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "attribute definition")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "attribute definition")
 		if err != nil {
 			return err
 		}

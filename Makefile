@@ -217,6 +217,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/plaud \
 	./internal/pocket \
 	./internal/postgresprofile \
+	./internal/profilecmd \
 	./internal/provideridentity \
 	./internal/query \
 	./internal/query/analytics \

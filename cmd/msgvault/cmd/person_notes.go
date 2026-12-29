@@ -32,7 +32,7 @@ var personNotesGetCmd = &cobra.Command{
 	Short: "Get a person's notes",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		personID, err := positivePersonCLIArg(cmd, args[0], personValue)
+		personID, err := profileRuntime.PositiveID(cmd, args[0], personValue)
 		if err != nil {
 			return err
 		}
@@ -153,7 +153,7 @@ func openPersonNotesBackend(
 }
 
 func personNotesWriteInput(cmd *cobra.Command, args []string) (int64, string, error) {
-	personID, err := positivePersonCLIArg(cmd, args[0], personValue)
+	personID, err := profileRuntime.PositiveID(cmd, args[0], personValue)
 	if err != nil {
 		return 0, "", err
 	}

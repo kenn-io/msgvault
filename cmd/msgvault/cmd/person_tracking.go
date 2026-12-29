@@ -28,7 +28,7 @@ JSON object per line.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			personIDs := make([]int64, len(args))
 			for i, arg := range args {
-				personID, err := positivePersonCLIArg(cmd, arg, personValue)
+				personID, err := profileRuntime.PositiveID(cmd, arg, personValue)
 				if err != nil {
 					return err
 				}
