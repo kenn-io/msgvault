@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beepercmd"
 	"go.kenn.io/msgvault/internal/discord"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/teams"
@@ -23,7 +24,7 @@ func TestProviderSyncSummariesReportPolicySkips(t *testing.T) {
 		{
 			name: "beeper",
 			print: func(cmd *cobra.Command) {
-				printBeeperSummary(cmd.OutOrStdout(), "account", &beeper.ImportSummary{AttachmentsSkipped: 2})
+				beepercmd.WriteSummary(cmd.OutOrStdout(), "account", &beeper.ImportSummary{AttachmentsSkipped: 2})
 			},
 		},
 		{
@@ -58,19 +59,6 @@ func TestProviderSyncSummariesReportPolicySkips(t *testing.T) {
 	}
 }
 
-func TestBeeperSummariesReportUnavailableMedia(t *testing.T) {
-	sum := &beeper.ImportSummary{AttachmentsUnavailable: 3}
-	var syncOut bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetOut(&syncOut)
-	printBeeperSummary(cmd.OutOrStdout(), "account", sum)
-	assert.Contains(t, syncOut.String(), ", 3 media no longer available at source")
-
-	var backfillOut bytes.Buffer
-	writeBeeperMediaBackfillSummary(&backfillOut, "account", sum)
-	assert.Contains(t, backfillOut.String(), ", 3 media no longer available at source")
-}
-
 func TestRemainingProviderSummariesReportPolicySkips(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -93,7 +81,7 @@ func TestRemainingProviderSummariesReportPolicySkips(t *testing.T) {
 		{
 			name: "beeper backfill",
 			print: func(out *bytes.Buffer) {
-				writeBeeperMediaBackfillSummary(out, "account", &beeper.ImportSummary{AttachmentsSkipped: 2})
+				beepercmd.WriteBackfillSummary(out, "account", &beeper.ImportSummary{AttachmentsSkipped: 2})
 			},
 		},
 		{
@@ -162,48 +150,4 @@ func TestDiscordSyncRequestsCacheRefreshAfterPreSyncRepair(t *testing.T) {
 	assert.True(discordSummaryNeedsCacheRefresh(&discord.ImportSummary{SyncRunID: 1}))
 	assert.False(discordSummaryNeedsCacheRefresh(&discord.ImportSummary{}))
 	assert.False(discordSummaryNeedsCacheRefresh(nil))
-}
-
-func TestBeeperSummariesReportOverCapBytesSeparately(t *testing.T) {
-	tests := []struct {
-		name  string
-		sum   beeper.ImportSummary
-		print func(*bytes.Buffer, *beeper.ImportSummary)
-		want  string
-	}{
-		{
-			name: "sync exact size",
-			sum: beeper.ImportSummary{
-				AttachmentsSkipped:      3,
-				AttachmentsOverCap:      2,
-				AttachmentsOverCapBytes: 15 << 20,
-			},
-			print: func(out *bytes.Buffer, sum *beeper.ImportSummary) {
-				cmd := &cobra.Command{}
-				cmd.SetOut(out)
-				printBeeperSummary(cmd.OutOrStdout(), "account", sum)
-			},
-			want: "2 media over size cap (15.0M total), 1 media skipped by policy",
-		},
-		{
-			name: "backfill lower bound",
-			sum: beeper.ImportSummary{
-				AttachmentsSkipped:            1,
-				AttachmentsOverCap:            1,
-				AttachmentsOverCapBytes:       (5 << 20) + 1,
-				AttachmentsOverCapUnknownSize: 1,
-			},
-			print: func(out *bytes.Buffer, sum *beeper.ImportSummary) {
-				writeBeeperMediaBackfillSummary(out, "account", sum)
-			},
-			want: "1 media over size cap (at least 5.0M total)",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var output bytes.Buffer
-			tt.print(&output, &tt.sum)
-			assert.Contains(t, output.String(), tt.want)
-		})
-	}
 }

@@ -129,6 +129,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/backupcmd \
 	./internal/beeper \
 	./internal/beeper/bridge \
+	./internal/beepercmd \
 	./internal/bland \
 	./internal/cachebuild \
 	./internal/calcontrol \

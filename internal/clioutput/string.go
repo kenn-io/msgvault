@@ -25,3 +25,11 @@ func Truncate(s string, maxLen int) string {
 	}
 	return textcut.PrefixBytes(s, maxLen-3) + "..."
 }
+
+// Plural selects the singular form for one and the plural form otherwise.
+func Plural(n int64, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}

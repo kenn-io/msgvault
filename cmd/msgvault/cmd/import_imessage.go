@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/imessage"
@@ -511,7 +512,7 @@ func printImessageSummary(
 		fmt.Printf("  Attachments skipped: %d (media policy or path outside the Messages folder%s)\n", summary.AttachmentsSkipped, messagesRootHint())
 	}
 	if summary.BodiesUndecoded > 0 {
-		fmt.Printf("  Unreadable text:  %d %s\n", summary.BodiesUndecoded, plural(int64(summary.BodiesUndecoded), "error", "errors"))
+		fmt.Printf("  Unreadable text:  %d %s\n", summary.BodiesUndecoded, clioutput.Plural(int64(summary.BodiesUndecoded), "error", "errors"))
 	}
 	if summary.DatesCleared > 0 {
 		fmt.Printf("  Dates cleared:    %d\n", summary.DatesCleared)
