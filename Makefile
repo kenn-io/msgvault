@@ -159,6 +159,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/gcal \
 	./internal/githubsync \
 	./internal/gmail \
+	./internal/gmail/inventory \
 	./internal/googlechat \
 	./internal/granola \
 	./internal/gvoice \
@@ -268,6 +269,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil/carddavfixture \
 	./internal/testutil/clitest \
 	./internal/testutil/enrichmenttest \
+	./internal/testutil/gmailtest \
 	./internal/testutil/imaptest \
 	./internal/testutil/mediafixture \
 	./internal/testutil/packfixture \
