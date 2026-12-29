@@ -1,4 +1,4 @@
-package cmd
+package cliprogress
 
 import (
 	"strings"
@@ -97,7 +97,7 @@ func TestHumanizeDaemonLogLine(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, humanizeDaemonLogLine(tt.line))
+			assert.Equal(t, tt.want, HumanizeDaemonLogLine(tt.line))
 		})
 	}
 }
@@ -105,7 +105,7 @@ func TestHumanizeDaemonLogLine(t *testing.T) {
 func TestDaemonStartupProgressStateRepeatsActiveCacheBuild(t *testing.T) {
 	assert := assert.New(t)
 
-	state := daemonStartupProgressState{}
+	state := DaemonStartup{}
 	buildLine := `time=2026-07-01T12:00:00Z level=INFO msg="daemon startup step" step=build_analytics_cache reason="analytics cache schema is stale" full_rebuild=true`
 	assert.Equal(
 		"building the analytics cache (full rebuild: analytics cache schema is stale)",
@@ -123,7 +123,7 @@ func TestDaemonStartupProgressStateRepeatsActiveCacheBuild(t *testing.T) {
 }
 
 func TestDaemonStartupProgressStateClearsFailedCacheBuild(t *testing.T) {
-	state := daemonStartupProgressState{}
+	state := DaemonStartup{}
 	buildLine := `time=2026-07-01T12:00:00Z level=INFO msg="daemon startup step" step=build_analytics_cache reason="analytics cache schema is stale" full_rebuild=true`
 	assert.Equal(t,
 		"building the analytics cache (full rebuild: analytics cache schema is stale)",
@@ -141,7 +141,7 @@ func TestDaemonStartupProgressStateClearsFailedCacheBuild(t *testing.T) {
 func TestHumanizeDaemonLogLineTruncatesLongRawFallback(t *testing.T) {
 	line := `time=2026-07-14T19:35:11Z level=INFO msg="giant record" blob="` +
 		strings.Repeat("x", 4096) + `"`
-	got := humanizeDaemonLogLine(line)
+	got := HumanizeDaemonLogLine(line)
 	assert.LessOrEqual(t, len(got), maxDaemonLogLineLen+len("…"))
 	assert.True(t, strings.HasSuffix(got, "…"), "truncated line should end with an ellipsis: %q", got)
 	assert.True(t, strings.HasPrefix(got, `time=2026-07-14T19:35:11Z level=INFO msg="giant record"`),
