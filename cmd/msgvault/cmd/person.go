@@ -827,6 +827,10 @@ func newPersonFactsCommand() *cobra.Command {
 }
 
 func init() {
+	rootCmd.AddCommand(profileRuntime.Employment())
+	relationshipTypes, relationships := profileRuntime.Relationships(&personJSON)
+	rootCmd.AddCommand(relationshipTypes)
+	personCmd.AddCommand(relationships)
 	personCmd.AddCommand(
 		newPersonDeliveryPolicyCommand("read"),
 		newPersonDeliveryPolicyCommand("set"),

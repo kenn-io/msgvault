@@ -7,3 +7,11 @@ func StringValue(value *string) string {
 	}
 	return *value
 }
+
+// StringOrDash displays a dash for a missing or empty value.
+func StringOrDash(value *string) string {
+	if value == nil || *value == "" {
+		return "-"
+	}
+	return *value
+}

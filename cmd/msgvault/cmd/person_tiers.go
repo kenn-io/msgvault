@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -175,7 +176,7 @@ func writePersonTiersPreview(w io.Writer, preview *store.PersonTierPreview) erro
 	_, _ = fmt.Fprintln(table, "TIER\tPERSON\tNAME\tRULE\tTRACKED\tLAST COUNTED")
 	for _, row := range preview.People {
 		_, _ = fmt.Fprintf(table, "%d\t%d\t%s\t%s\t%t\t%s\n", row.Tier, row.PersonID,
-			personDisplayName(row.DisplayName), row.Rule, row.Tracked, optionalCLIString(row.LastContactDate))
+			personDisplayName(row.DisplayName), row.Rule, row.Tracked, clioutput.StringOrDash(row.LastContactDate))
 	}
 	if err := table.Flush(); err != nil {
 		return fmt.Errorf("write person tiers preview: %w", err)
@@ -186,8 +187,8 @@ func writePersonTiersPreview(w io.Writer, preview *store.PersonTierPreview) erro
 func writePersonTierExplanation(w io.Writer, e *store.PersonTierExplanation) error {
 	_, err := fmt.Fprintf(w, "Person: %d\nName: %s\nTier: %d\nRule: %s\nExclusion: %s\nTracked: %t\nLast counted: %s\nAs of: %s\nProjection: timezone %s, direct limit %d\n"+
 		"Answered calls: %d short window, %d long window\nExcluded list messages: %d\nLarge-audience inbound messages: %d\n",
-		e.PersonID, personDisplayName(e.DisplayName), e.Tier, e.Rule, optionalCLIString(e.Exclusion), e.Tracked,
-		optionalCLIString(e.LastContactDate), e.AsOf, e.Projection.Timezone, e.Projection.MaxDirect,
+		e.PersonID, personDisplayName(e.DisplayName), e.Tier, e.Rule, clioutput.StringOrDash(e.Exclusion), e.Tracked,
+		clioutput.StringOrDash(e.LastContactDate), e.AsOf, e.Projection.Timezone, e.Projection.MaxDirect,
 		e.Signals.CallsShort, e.Signals.CallsLong, e.Signals.ExcludedListEvents, e.Signals.LargeAudienceInboundEvents)
 	if err != nil {
 		return fmt.Errorf("write person tier explanation: %w", err)

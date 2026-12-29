@@ -303,7 +303,7 @@ func (r Runtime) FactCommands() []*cobra.Command {
 				}
 				_, _ = fmt.Fprintf(writer, "%s\t%t\t%s\t%s\n",
 					target, item.Pinned,
-					personFactCLIOptionalString(item.Actor), personFactCLIOptionalInt64(item.EventID))
+					clioutput.StringOrDash(item.Actor), personFactCLIOptionalInt64(item.EventID))
 			}
 			return writer.Flush()
 		},
@@ -468,13 +468,6 @@ func personFactCLIProjection(projection *generated.ProjectionRef) string {
 		return "-"
 	}
 	return projection.Kind + ":" + strconv.FormatInt(projection.RowID, 10)
-}
-
-func personFactCLIOptionalString(value *string) string {
-	if value == nil || *value == "" {
-		return "-"
-	}
-	return *value
 }
 
 func personFactCLIOptionalInt64(value *int64) string {
