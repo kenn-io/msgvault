@@ -1,4 +1,4 @@
-// Package backupcmd renders backup command progress for terminals and pipes.
+// Package backupcmd handles backup progress and restore target coordination.
 package backupcmd
 
 import (
