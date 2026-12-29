@@ -917,7 +917,10 @@ msgvault policy reset 1 example-room
 
 If you merge two accounts, an Outlook file import joins two mail threads, or
 an import moves messages to a new chat ID, the result stays `cold` if the
-previous conversation was set to `cold`.
+previous conversation was set to `cold`. The same applies when you merge chats
+in Beeper or split a merged chat. Each Beeper account keeps its own part of a
+merged chat, so a `cold` Signal chat does not make the WhatsApp messages `cold`.
+To include the new chat, set it to `full`.
 
 `list` prints JSON with source IDs, provider room IDs, roster status, effective
 tiers and selected overrides. Use its source ID and provider ID with `set` or

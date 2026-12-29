@@ -2,6 +2,7 @@ package beeper
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
@@ -314,6 +315,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		previous := state
 		state = NewSyncState()
 		state.Anchors = previous.Anchors
+		state.MergedInto = previous.MergedInto
 		// Keep known chat IDs so the full listing can reconcile disappearances.
 		// Each chat starts with empty progress so its history is fetched again.
 		for chatID, previousChat := range previous.Chats {
@@ -980,10 +982,63 @@ func chatActivityCutoff(opts ImportOptions, state *SyncState, reconcileCutoff ti
 	return cutoff
 }
 
+// carryMergedChatExclusions keeps an excluded chat excluded after Beeper merges
+// it into another chat or splits it off again. It must run before the visit
+// writes messages: new ones arrive first, and the archived ones that show where
+// the chat was before may come in a later run or not at all.
+func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int64, ch *wire.Chat, state *SyncState) error {
+	if ch.MergedIntoChatID != "" {
+		return nil // The container receives the messages.
+	}
+	if !isMergeContainer(ch) {
+		container := state.MergedInto[ch.ID]
+		if container == "" {
+			return nil
+		}
+		if err := imp.carryChatExclusion(ctx, sourceID, container, ch); err != nil {
+			return err
+		}
+		delete(state.MergedInto, ch.ID)
+		return nil
+	}
+	for _, memberID := range ch.Merge.ChatIDs {
+		previous := cmp.Or(state.MergedInto[memberID], memberID)
+		if previous == ch.ID {
+			continue
+		}
+		if err := imp.carryChatExclusion(ctx, sourceID, previous, ch); err != nil {
+			return err
+		}
+		state.setMergedInto(memberID, ch.ID)
+	}
+	return nil
+}
+
+func (imp *Importer) carryChatExclusion(ctx context.Context, sourceID int64, fromChatID string, to *wire.Chat) error {
+	from, archived, err := imp.store.LookupConversationIDContext(ctx, sourceID, fromChatID)
+	if err != nil {
+		return fmt.Errorf("look up Beeper chat %q: %w", fromChatID, err)
+	}
+	if !archived {
+		return nil
+	}
+	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, to.ID, conversationType(to.Type), to.Title)
+	if err != nil {
+		return fmt.Errorf("ensure conversation for Beeper chat %q: %w", to.ID, err)
+	}
+	if err := imp.store.CarryConversationExclusionContext(ctx, from, convID); err != nil {
+		return fmt.Errorf("carry policy of Beeper chat %q to %q: %w", fromChatID, to.ID, err)
+	}
+	return nil
+}
+
 // syncChat ensures the conversation and its participants, then backfills or
 // incrementally extends the chat's messages. Returns the processed message
 // count, whether the chat work completed, and any fatal error.
 func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *wire.Chat, opts ImportOptions, state *SyncState, reconcileCutoff time.Time, tailScan, tailOnly bool, sum *ImportSummary) (_ int64, chatComplete bool, err error) {
+	if err := imp.carryMergedChatExclusions(ctx, sourceID, ch, state); err != nil {
+		return 0, false, err
+	}
 	cs := state.EnsureChat(ch.ID)
 	cs.Merged = isMergeContainer(ch)
 	if cs.RosterWork == nil {
