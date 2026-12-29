@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
@@ -62,7 +63,7 @@ func TestMeetingRecordICSRangeEdit(t *testing.T) {
 			assert.Equal(t, time.Date(2027, 3, 3, 14, 0, 0, 0, time.UTC), *record.Links[0].Start)
 			require.NotNil(t, record.Links[0].End)
 			assert.Equal(t, time.Date(2027, 3, 3, 15, 0, 0, 0, time.UTC), *record.Links[0].End)
-			assert.Contains(t, record.Unexpandable, CalendarUnexpandable{MessageID: edit, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
+			assert.Contains(t, record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: edit, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
 			from := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
 			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 2))
 			require.NoError(t, err)
@@ -95,7 +96,7 @@ func TestMeetingRecordICSSeparateEditWithRange(t *testing.T) {
 		assert.Equal(t, []int64{note}, record.MessageIDs)
 		require.NotNil(t, record.Links[0].Start)
 		assert.Equal(t, time.Date(2027, 3, 4, 15, 0, 0, 0, time.UTC), *record.Links[0].Start)
-		assert.Contains(t, record.Unexpandable, CalendarUnexpandable{MessageID: ids[1], Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
+		assert.Contains(t, record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: ids[1], Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
 	}
 	from := time.Date(2027, 3, 4, 0, 0, 0, 0, time.UTC)
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
@@ -122,7 +123,7 @@ func TestMeetingRecordICSProjectionUpgrade(t *testing.T) {
 		row := calendarRows(t, st, id)[0]
 		assert.Equal(t, "family@example.com", row.Event.ICalUID)
 		assert.NotEmpty(t, row.Event.ProviderEventID)
-		if row.Event.Kind == calendarExceptionKind {
+		if row.Event.Kind == calendarwindow.ExceptionKind {
 			assert.NotEmpty(t, row.Event.SeriesProviderID)
 		}
 	}
@@ -255,7 +256,7 @@ func TestFrozenICSArchivedExceptions(t *testing.T) {
 					assert.Equal(t, expectedRef, record.Links[0].Ref)
 					assert.Equal(t, tc.bounds, record.Links[0].Start != nil)
 					assert.Equal(t, tc.bounds, record.Links[0].End != nil)
-					assert.Contains(t, record.Unexpandable, CalendarUnexpandable{MessageID: rangeID, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
+					assert.Contains(t, record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: rangeID, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
 					if note != 0 && (!tc.allDay || withMaster) {
 						assert.Contains(t, record.MessageIDs, note)
 					} else if note != 0 {
@@ -276,7 +277,7 @@ func TestFrozenICSArchivedExceptions(t *testing.T) {
 				if withMaster {
 					warningID = ids[0]
 				}
-				assert.Contains(t, page.Unexpandable, CalendarUnexpandable{MessageID: warningID, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
+				assert.Contains(t, page.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: warningID, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
 			})
 		}
 	}

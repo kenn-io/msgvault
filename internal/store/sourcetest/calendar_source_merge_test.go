@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -39,7 +40,7 @@ func TestListCalendarOccurrencesSourceMergeArchiveOnly(t *testing.T) {
 	window := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	before, err := st.ListCalendarOccurrencesContext(t.Context(), window, window.AddDate(0, 2, 0))
 	requirements.NoError(err)
-	var want []store.CalendarOccurrence
+	var want []calendarwindow.CalendarOccurrence
 	for _, occurrence := range before.Occurrences {
 		if occurrence.SourceID == into.ID {
 			want = append(want, occurrence)

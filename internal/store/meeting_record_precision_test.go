@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
 	"go.kenn.io/msgvault/internal/meetinglink"
@@ -64,7 +65,7 @@ func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
 					id    int64
 					nanos int
 				}{{edit, tc.nanoseconds}, {sibling, 0}} {
-					var listed CalendarOccurrence
+					var listed calendarwindow.CalendarOccurrence
 					for _, occurrence := range page.Occurrences {
 						if occurrence.MessageID == item.id {
 							listed = occurrence
@@ -72,7 +73,7 @@ func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
 						}
 					}
 					require.NotEmpty(listed.Ref)
-					require.Equal(item.nanos, listed.original.Instant.Nanosecond())
+					require.Equal(item.nanos, listed.Original.Instant.Nanosecond())
 					id, key, hasKey := strings.Cut(strings.TrimPrefix(listed.Ref, "evt:"), "@")
 					messageID, err := strconv.ParseInt(id, 10, 64)
 					require.NoError(err)

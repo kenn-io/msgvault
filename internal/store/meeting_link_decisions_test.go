@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -463,7 +464,7 @@ func TestMeetingLinkDecisionUnsupportedSeries(t *testing.T) {
 			if tc.warnings {
 				record, err := st.MeetingRecordContext(t.Context(), noteRef)
 				r.NoError(err)
-				assert.Equal(t, []CalendarUnexpandable{{MessageID: event, Reason: "unsupported recurrence"}}, record.Unexpandable)
+				assert.Equal(t, []calendarwindow.CalendarUnexpandable{{MessageID: event, Reason: "unsupported recurrence"}}, record.Unexpandable)
 				return
 			}
 			otherDate := meetinglink.Ref{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, "20270321T100000Z")}
@@ -1051,7 +1052,7 @@ func TestMeetingTranscriptGroupsRejectIncompleteRecurrenceExpansion(t *testing.T
 	r.NoError(err)
 
 	groups, err := st.MeetingTranscriptGroupsContext(t.Context(), secondNote)
-	r.ErrorIs(err, ErrQueryTooBroad)
+	r.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 	r.Nil(groups)
 }
 

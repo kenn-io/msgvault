@@ -5,10 +5,10 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 )
 
-func (a *storeAPIAdapter) ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (store.CalendarOccurrencePage, error) {
+func (a *storeAPIAdapter) ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (calendarwindow.CalendarOccurrencePage, error) {
 	return a.store.ListCalendarOccurrencesContext(ctx, from, to)
 }
 
