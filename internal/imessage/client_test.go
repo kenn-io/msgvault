@@ -2034,6 +2034,12 @@ func TestImportLaterSharedMessageKeepsOtherChatFull(t *testing.T) {
 				SELECT p.email_address FROM messages m JOIN message_recipients r ON r.message_id = m.id JOIN participants p ON p.id = r.participant_id
 				WHERE m.source_id = ? AND m.source_message_id = '1' AND r.recipient_type = 'to'`), src.ID).Scan(&recipient))
 			assert.Equal(t, "peer@example.test", recipient)
+			var id int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+				`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '1'`), src.ID).Scan(&id))
+			raw, err := st.GetMessageRawContext(t.Context(), id)
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), `"chat_identifier":"chat-a"`)
 		})
 	}
 }

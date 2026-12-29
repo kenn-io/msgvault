@@ -621,6 +621,20 @@ func (c *Client) importMessage(
 	ownerPID int64,
 	summary *ImportSummary, batch *[]pendingMessage,
 ) error {
+	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
+	existing, exists := stored[sourceMessageID]
+	if exists {
+		inArchivedChat, err := c.inArchivedChat(ctx, s, sourceID, msg, existing.ConversationID, convCache)
+		if err != nil {
+			return err
+		}
+		if inArchivedChat == nil {
+			summary.MessagesImported++
+			return nil
+		}
+		msg = inArchivedChat
+	}
+
 	// Determine conversation
 	chatGUID := "no-chat-" + strconv.FormatInt(msg.ROWID, 10)
 	if msg.ChatGUID != nil {
@@ -636,34 +650,6 @@ func (c *Client) importMessage(
 	}
 	if isNewConv {
 		summary.ConversationsImported++
-	}
-
-	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
-	existing, exists := stored[sourceMessageID]
-	keepArchivedChat := false
-	if exists && existing.ConversationID != convID {
-		others, err := c.otherChats(ctx, msg)
-		if err != nil {
-			return err
-		}
-		if len(others) > 0 {
-			// A message in two chats stays in the one that archived it. A move
-			// would take the policy of that chat to the other one.
-			convID, keepArchivedChat = existing.ConversationID, true
-		}
-		for _, other := range others {
-			if other.ChatGUID == nil {
-				continue
-			}
-			id, found, err := s.LookupConversationIDContext(ctx, sourceID, *other.ChatGUID)
-			if err != nil {
-				return fmt.Errorf("look up chat of message %d: %w", msg.ROWID, err)
-			}
-			if found && id == convID {
-				msg, keepArchivedChat = other, false
-				break
-			}
-		}
 	}
 
 	// Resolve sender
@@ -781,11 +767,6 @@ func (c *Client) importMessage(
 	recipients, err := c.messageRecipients(ctx, s, sourceID, msg, senderID, ownerPID, phoneCache, emailCache, summary)
 	if err != nil {
 		return fmt.Errorf("resolve message recipients: %w", err)
-	}
-	if keepArchivedChat && msg.IsFromMe != 0 {
-		// The chat that archived the message has a new GUID or is gone, so its
-		// members are not known. Keep the recipients that were saved.
-		recipients = slices.DeleteFunc(recipients, func(set store.RecipientSet) bool { return set.Type == "to" })
 	}
 	labels := storedLabels[existing.ID]
 	if exists && existing.Matches(message, raw) && slices.Contains(labels, labelID) {
@@ -1079,6 +1060,48 @@ func (c *Client) chatMessagesNewestFirst(ctx context.Context, chatROWID int64) i
 			yield(nil, fmt.Errorf("read messages of chat %d: %w", chatROWID, err))
 		}
 	}
+}
+
+// inArchivedChat returns an archived message as it is in the chat that it was
+// archived from, even if it is in a higher-numbered chat too. A move would take
+// the policy of the first chat to the other one. A message in one chat is
+// returned as it is, because that chat can have a new GUID.
+//
+// It returns nil if the message is in several chats and none is the archived
+// one. Which of them has a new GUID is not known, so the archived message must
+// stay as it is.
+func (c *Client) inArchivedChat(
+	ctx context.Context, s *store.Store, sourceID int64, msg *messageRow, archivedID int64, convCache map[string]int64,
+) (*messageRow, error) {
+	isArchived := func(row *messageRow) (bool, error) {
+		if row.ChatGUID == nil {
+			return false, nil
+		}
+		if id, ok := convCache[*row.ChatGUID]; ok {
+			return id == archivedID, nil
+		}
+		id, found, err := s.LookupConversationIDContext(ctx, sourceID, *row.ChatGUID)
+		if err != nil {
+			return false, fmt.Errorf("look up chat of message %d: %w", msg.ROWID, err)
+		}
+		return found && id == archivedID, nil
+	}
+	if found, err := isArchived(msg); found || err != nil {
+		return msg, err
+	}
+	others, err := c.otherChats(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range others {
+		if found, err := isArchived(other); found || err != nil {
+			return other, err
+		}
+	}
+	if len(others) > 0 {
+		return nil, nil
+	}
+	return msg, nil
 }
 
 // otherChats returns the message as it is in each of its chats besides
