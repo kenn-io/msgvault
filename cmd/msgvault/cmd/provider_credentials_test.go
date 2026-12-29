@@ -147,28 +147,6 @@ func TestStoredSuppressionLookupFeedsReservedRuntimeEnvironmentAndFailsClosed(t 
 	assertions.Empty(value)
 }
 
-func TestDefaultPersonEnrichmentLookupReadsRuntimeConfig(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	configured := config.NewDefaultConfig()
-	configured.Data.DataDir = t.TempDir()
-	configured.People.Enrichment.SuppressionKeyEnv = providercredentials.StoredSuppressionEnvironment
-	empty, err := providercredentials.Read(configured.TokensDir())
-	requirements.NoError(err)
-	_, err = providercredentials.PutSuppression(
-		configured.TokensDir(), empty.ETag, "runtime-suppression-key-0123456789012345",
-	)
-	requirements.NoError(err)
-
-	testCtx := withTestConfig(t, configured)
-	_ = testCtx
-	deps := defaultPersonEnrichmentCommandDeps(testCtx)
-
-	value, ok := deps.lookupEnv(providercredentials.StoredSuppressionEnvironment)
-	assertions.True(ok)
-	assertions.Equal("runtime-suppression-key-0123456789012345", value)
-}
-
 func TestPersonEnrichmentGateLoadsStableStoredCredentialOnlyAfterSuppression(t *testing.T) {
 	requirements := require.New(t)
 	t.Setenv("SCHEDULE_PROVIDER_KEY", "")
@@ -213,11 +191,8 @@ func TestDefaultCLIProxyLookupsNeverForwardStoredCredentials(t *testing.T) {
 	requirements := require.New(t)
 	t.Setenv("TEST_PROVIDER_KEY", "")
 	cfg := config.NewDefaultConfig()
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
 	cfg.Data.DataDir = t.TempDir()
 	cfg.People.Sweep = personProviderTestConfig()
-	cfg.People.Enrichment = personEnrichmentCLIConfig(providercredentials.StoredSuppressionEnvironment)
 	sweepName, sweepProvider, err := cfg.People.Sweep.ActiveProviderConfig()
 	requirements.NoError(err)
 	sweepProvider.Credential = peoplesweep.CredentialStored
@@ -225,21 +200,6 @@ func TestDefaultCLIProxyLookupsNeverForwardStoredCredentials(t *testing.T) {
 	cfg.People.Sweep.Providers[sweepName] = sweepProvider
 	savePeopleCredentialForTest(t, peoplesweep.NewStoredCredentials(cfg.TokensDir()),
 		sweepName, sweepProvider.Endpoint, "stored-sweep-secret")
-	empty, err := providercredentials.Read(cfg.TokensDir())
-	requirements.NoError(err)
-	stored, err := providercredentials.PutSuppression(cfg.TokensDir(), empty.ETag, "stored-suppression-secret-0123456789")
-	requirements.NoError(err)
-	_, err = providercredentials.Put(cfg.TokensDir(), stored.ETag,
-		providercredentials.PersonEnrichmentID(cfg.People.Enrichment.Providers[0].Name),
-		cfg.People.Enrichment.Providers[0].Endpoint, "stored-enrichment-secret")
-	requirements.NoError(err)
-	testCtx = withTestConfig(t, cfg)
-	_ = testCtx
-
 	sweepDeps := defaultPersonSweepCommandDeps()
 	assertions.Empty(personSweepForwardEnv(cfg.People.Sweep, sweepDeps.lookupEnv))
-	enrichmentDeps := defaultPersonEnrichmentCommandDeps(testCtx)
-	value, ok := enrichmentDeps.proxyLookupEnv(providercredentials.StoredSuppressionEnvironment)
-	assertions.False(ok)
-	assertions.Empty(value)
 }
