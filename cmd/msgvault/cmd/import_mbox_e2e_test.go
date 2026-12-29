@@ -226,7 +226,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
 		tmp := t.TempDir()
 		zipPath := filepath.Join(tmp, "export.zip")
-		writeZipFile(t, zipPath, map[string]string{
+		email.WriteZip(t, zipPath, map[string]string{
 			"a.mbox": "From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n",
 			"b.mbox": "From b@example.com Mon Jan 1 00:00:00 2024\nSubject: Two\n\nBody\n",
 		})
@@ -260,7 +260,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		one := "From alice@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <one@example.com>\nSubject: One\n\nOne\n"
 		two := "From bob@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <two@example.com>\nSubject: Two\n\nTwo\n"
 		added := "From carol@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <new@example.com>\nSubject: New\n\nNew\n"
-		writeZipFile(t, zipPath, map[string]string{"a.mbox": one, "b.mbox": two})
+		email.WriteZip(t, zipPath, map[string]string{"a.mbox": one, "b.mbox": two})
 		files, err := mboxzip.ResolveMboxExport(t.Context(), zipPath, tmp, nil)
 		require.NoError(t, err)
 		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
@@ -275,7 +275,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, summary.HardErrors)
 		require.NoError(t, st.Close())
-		writeZipFile(t, zipPath, map[string]string{"a.mbox": added + one, "b.mbox": two})
+		email.WriteZip(t, zipPath, map[string]string{"a.mbox": added + one, "b.mbox": two})
 		rootCmd.SetOut(io.Discard)
 		rootCmd.SetErr(io.Discard)
 		rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", zipPath, "--source-type", "mbox", "--no-attachments"})
@@ -449,7 +449,7 @@ func TestImportMboxCmd_TildeZip(t *testing.T) {
 
 	name := "takeout-20261213T100000Z-001.zip"
 	require.NoError(os.Mkdir(filepath.Join(home, "Downloads"), 0o700))
-	writeZipFile(t, filepath.Join(home, "Downloads", name), map[string]string{
+	email.WriteZip(t, filepath.Join(home, "Downloads", name), map[string]string{
 		"Takeout/Mail/All mail.mbox": "From a@example.com Mon Jan 1 00:00:00 2024\n" +
 			"From: a@example.com\nSubject: hi\nMessage-ID: <one@example.com>\n\nbody\n",
 	})
@@ -494,7 +494,7 @@ func TestImportMboxCmd_DeletedInThunderbird(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "export.zip")
 	const deleted = "From a@example.com Mon Jan 1 00:00:00 2024\nX-Mozilla-Status: 0009\nX-Mozilla-Status2: 00000000\nSubject: Deleted\n\nBody\n"
-	writeZipFile(t, path, map[string]string{
+	email.WriteZip(t, path, map[string]string{
 		"a.mbox": deleted,
 		"b.mbox": deleted,
 	})
