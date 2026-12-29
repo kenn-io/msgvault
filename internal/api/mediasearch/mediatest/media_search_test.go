@@ -2,6 +2,7 @@ package mediatest
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -81,6 +82,21 @@ func TestMediaSearchEmptyAndCoverage(t *testing.T) {
 	assert.Equal([]string{seed.ContentVersionID}, f.Requests[0].Fence.ContentVersionIDs)
 }
 
+// Observe both population reads through the real route. A worker LIMIT can
+// silently drop searchable recordings even when the result limit is small.
+type populationReader struct {
+	store.SQLReader
+
+	queries []string
+}
+
+func (r *populationReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(strings.ToLower(query), "from beeper_media_occurrences") {
+		r.queries = append(r.queries, query)
+	}
+	return r.SQLReader.QueryContext(ctx, query, args...)
+}
+
 func TestMediaSearchCompletePopulation(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -89,17 +105,22 @@ func TestMediaSearchCompletePopulation(t *testing.T) {
 	f := NewSearchFixture(t)
 	first := f.retained(t, "first")
 	match := f.Match(t, "second")
-	page, err := f.Archive.Store.ListLiveBeeperMediaMappings(t.Context(), destination, "", 1)
-	require.NoError(err)
-	require.Len(page, 1)
-	require.Equal(first.ContentVersionID, page[0].ContentVersionID)
-
-	// The search fence must include the match beyond the first worker page.
 	f.Report.Coverage = docbankmedia.SearchCoverage{State: "incomplete", ScopedDocuments: 2, CompleteDocuments: 1}
 	opts := f.options(true)
 	opts.MessageRecordings.MaxSearchVersions = 2
-	status, response, raw := Search(t, api.NewServerWithOptions(opts).Router(), "q=quarterly+numbers&limit=1")
+	router := api.NewServerWithOptions(opts).Router()
+	db := f.Archive.Store.DB()
+	reads := &populationReader{SQLReader: db}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithReadSnapshotReaderContext(r.Context(), db, reads)
+		router.ServeHTTP(w, r.WithContext(ctx))
+	})
+	status, response, raw := Search(t, handler, "q=quarterly+numbers&limit=1")
 	require.Equal(http.StatusOK, status, raw)
+	require.Len(reads.queries, 2)
+	for _, query := range reads.queries {
+		assert.NotRegexp(`(?i)\blimit\b`, query)
+	}
 	require.Len(response.Results, 1)
 	assert.Equal(match.MessageID, response.Results[0].MessageID)
 	require.Len(f.Requests, 1)
