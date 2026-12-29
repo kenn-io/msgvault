@@ -17,10 +17,11 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -245,7 +246,7 @@ func TestPersonEnrichmentSuppressPersonPersistsCurrentIdentityDigests(t *testing
 	participantID := f.EnsureParticipant("person@example.test", "Test Person", "example.test")
 	person, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
 	requirements.NoError(err)
-	provider, profile, _ := scheduleWorkerProfile(t, f, "suppression-provider", "TEST_PROVIDER_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "suppression-provider", "TEST_PROVIDER_KEY")
 	config := personenrichment.Config{
 		Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY",
 		Providers: []personenrichment.ProviderConfig{provider},
@@ -467,7 +468,7 @@ func TestPersonEnrichmentConsentProfilesStatusAndRevoke(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
 	f := storetest.New(t)
-	provider, profile, _ := scheduleWorkerProfile(t, f, "cli-controls", "TEST_CLI_PROVIDER_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "cli-controls", "TEST_CLI_PROVIDER_KEY")
 	config := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
 	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
 
@@ -495,7 +496,7 @@ func TestPersonEnrichmentManualRunPersistsAndReusesRunIDBeforeWork(t *testing.T)
 	requirements.NoError(err)
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 	requirements.NoError(err)
-	provider, profile, _ := scheduleWorkerProfile(t, f, "manual-provider", "TEST_MANUAL_PROVIDER_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "manual-provider", "TEST_MANUAL_PROVIDER_KEY")
 	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	requirements.NoError(err)
 	config := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
@@ -503,7 +504,7 @@ func TestPersonEnrichmentManualRunPersistsAndReusesRunIDBeforeWork(t *testing.T)
 	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
 	now := time.Date(2026, 8, 23, 20, 0, 0, 0, time.UTC)
 	deps.clock = func() time.Time { return now }
-	deps.newManualWorker = func(st *store.Store, _ manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(st *store.Store, _ manualEnrichmentWorker) (enrichmentjob.Worker, error) {
 		return personEnrichmentManualWorkerFunc(func(ctx context.Context, runID int64) (bool, error) {
 			run, getErr := st.GetPersonEnrichmentRunContext(ctx, runID)
 			require.NoError(t, getErr)
@@ -550,12 +551,12 @@ func TestPersonEnrichmentManualRunRejectsUntrackedPersonWithoutRunOrWork(t *test
 	participantID := f.EnsureParticipant("untracked@example.test", "Untracked Person", "example.test")
 	person, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
 	requirements.NoError(err)
-	provider, profile, _ := scheduleWorkerProfile(t, f, "manual-untracked", "TEST_MANUAL_PROVIDER_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "manual-untracked", "TEST_MANUAL_PROVIDER_KEY")
 	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	requirements.NoError(err)
 	config := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
 	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
-	deps.newManualWorker = func(*store.Store, manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(*store.Store, manualEnrichmentWorker) (enrichmentjob.Worker, error) {
 		require.FailNow(t, "untracked manual run must not construct a worker")
 		return nil, errors.New("unreachable test worker construction")
 	}
@@ -581,7 +582,7 @@ func TestPersonEnrichmentManualRunRejectsGloballyDisabledEnrichment(t *testing.T
 	requirements.NoError(err)
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 	requirements.NoError(err)
-	provider, profile, _ := scheduleWorkerProfile(t, f, "manual-disabled", "TEST_MANUAL_PROVIDER_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "manual-disabled", "TEST_MANUAL_PROVIDER_KEY")
 	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	requirements.NoError(err)
 	config := personenrichment.Config{
@@ -592,7 +593,7 @@ func TestPersonEnrichmentManualRunRejectsGloballyDisabledEnrichment(t *testing.T
 	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 		`SELECT COUNT(*) FROM person_enrichment_work WHERE person_id = ?`), person.ID).Scan(&workBefore))
 	deps := testPersonEnrichmentCommandDeps(t, config, f.Store)
-	deps.newManualWorker = func(*store.Store, manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(*store.Store, manualEnrichmentWorker) (enrichmentjob.Worker, error) {
 		require.FailNow(t, "disabled manual enrichment must not construct a worker")
 		return nil, errors.New("unreachable test worker construction")
 	}
@@ -618,7 +619,7 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	requirements.NoError(err)
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 	requirements.NoError(err)
-	provider, profile, _ := scheduleWorkerProfile(t, f, "manual-finished", "TEST_MANUAL_PROVIDER_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "manual-finished", "TEST_MANUAL_PROVIDER_KEY")
 	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	requirements.NoError(err)
 	config := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
@@ -632,7 +633,7 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	}
 	var attemptID, durableRunID int64
 	var calls int
-	deps.newManualWorker = func(st *store.Store, _ manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(st *store.Store, _ manualEnrichmentWorker) (enrichmentjob.Worker, error) {
 		return personEnrichmentManualWorkerFunc(func(ctx context.Context, runID int64) (bool, error) {
 			calls++
 			if calls > 1 {
@@ -726,25 +727,6 @@ func personEnrichmentCLIConfig(suppressionEnv string) personenrichment.Config {
 	return personenrichment.Config{Enabled: true, SuppressionKeyEnv: suppressionEnv, Providers: []personenrichment.ProviderConfig{provider}}
 }
 
-// providerCredentialTestConfig returns a config whose data directory is a
-// private temporary tree, so the daemon's credential lookups read a throwaway
-// provider credential store and fall back to the test environment.
-func providerCredentialTestConfig(t *testing.T) *config.Config {
-	t.Helper()
-	testConfig := config.NewDefaultConfig()
-	testConfig.Data.DataDir = t.TempDir()
-	return testConfig
-}
-
-func testPersonEnrichmentRuntimeCredentials(t *testing.T) personEnrichmentRuntimeCredentials {
-	t.Helper()
-	testConfig := providerCredentialTestConfig(t)
-	return personEnrichmentRuntimeCredentials{
-		Suppression: personEnrichmentEnvironmentLookup(testConfig),
-		Provider:    personEnrichmentProviderCredentialLookup(testConfig),
-	}
-}
-
 // testPersonEnrichmentCommandDeps composes the production command
 // dependencies against an already open store. Credential lookups are the ones
 // the daemon builds; only the store, config source, and daemon-subprocess
@@ -756,9 +738,9 @@ func testPersonEnrichmentCommandDeps(
 	cfg := testConfigValue()
 	saved := cfg
 	t.Cleanup(func() { cfg = saved })
-	cfg = providerCredentialTestConfig(t)
+	cfg = enrichmenttest.Config(t)
 	deps := defaultPersonEnrichmentCommandDeps()
-	deps.lookupProvider = personEnrichmentProviderCredentialLookup(cfg)
+	deps.lookupProvider = enrichmentjob.ProviderLookup(cfg)
 	enrichment.ApplyDefaults()
 	if enrichment.SuppressionKeyEnv == "TEST_SUPPRESSION_KEY" {
 		t.Setenv("TEST_SUPPRESSION_KEY", strings.Repeat("s", 32))
@@ -821,10 +803,10 @@ func TestPersonEnrichmentHistoryLabelsEstimatedCost(t *testing.T) {
 func TestPersonEnrichmentUnsentLookupCostIsNotAnEstimate(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
-	provider, profile, _ := scheduleWorkerProfile(t, f, "unsent", "TEST_UNSENT_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "unsent", "TEST_UNSENT_KEY")
 	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
-	person := scheduleTestPerson(t, f, "unsent@example.test")
+	person := enrichmenttest.Person(t, f, "unsent@example.test")
 	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
 	require.NoError(t, err)
 	person, err = f.Store.GetPersonContext(ctx, person.ID)
@@ -868,10 +850,10 @@ func TestPersonEnrichmentUnsentLookupCostIsNotAnEstimate(t *testing.T) {
 func TestPersonEnrichmentStatusCostLabels(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
-	provider, profile, _ := scheduleWorkerProfile(t, f, "free", "TEST_FREE_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "free", "TEST_FREE_KEY")
 	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
-	person := scheduleTestPerson(t, f, "free@example.test")
+	person := enrichmenttest.Person(t, f, "free@example.test")
 	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
 	require.NoError(t, err)
 	t.Setenv(provider.APIKeyEnv, "test-key")
@@ -884,7 +866,7 @@ func TestPersonEnrichmentStatusCostLabels(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
 			Body: io.NopCloser(strings.NewReader(`{"requestId":"free","results":[],"costDollars":{"total":0}}`))}, nil
 	})}
-	deps.newManualWorker = func(st *store.Store, setup manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(st *store.Store, setup manualEnrichmentWorker) (enrichmentjob.Worker, error) {
 		gate, err := personenrichment.NewProviderBoundEgressGate(st, st, setup.hasher, setup.lookup)
 		require.NoError(t, err)
 		return personenrichment.NewWorker(st, st, *gate, map[string]personenrichment.ProviderFactory{provider.Name: func(config personenrichment.ProviderConfig, credential string) (personenrichment.Provider, error) {
@@ -911,10 +893,10 @@ func TestPersonEnrichmentStatusCostLabels(t *testing.T) {
 func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
-	provider, profile, _ := scheduleWorkerProfile(t, f, "limited", "TEST_LIMITED_PROVIDER_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "limited", "TEST_LIMITED_PROVIDER_KEY")
 	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
-	person := scheduleTestPerson(t, f, "limited@example.test")
+	person := enrichmenttest.Person(t, f, "limited@example.test")
 	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
 	require.NoError(t, err)
 	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`INSERT INTO person_enrichment_day_counters(profile_fingerprint,utc_day,requests_started) VALUES (?,?,?)`), profile.Fingerprint, time.Now().UTC().Format(time.DateOnly), profile.MaxRequestsPerDay)
@@ -970,7 +952,7 @@ func TestPersonEnrichmentHistoryRejectsInvalidFiltersBeforeProxy(t *testing.T) {
 
 func TestPersonEnrichmentRenamedProvider(t *testing.T) {
 	f := storetest.New(t)
-	provider, profile, _ := scheduleWorkerProfile(t, f, "original", "TEST_PROVIDER_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "original", "TEST_PROVIDER_KEY")
 	_, _, err := f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(t, err)
 	provider.Name = "renamed"
@@ -995,7 +977,7 @@ func TestPersonEnrichmentInvalidEndpoint(t *testing.T) {
 func TestPersonEnrichmentDeepInputs(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
-	provider, _, target := scheduleWorkerProfile(t, f, "deep", "TEST_DEEP_KEY")
+	provider, _, target := enrichmenttest.WorkerProfile(t, f, "deep", "TEST_DEEP_KEY")
 	provider.Mode = "deep"
 	provider.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany}
 	profile, err := provider.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{target}})
@@ -1004,7 +986,7 @@ func TestPersonEnrichmentDeepInputs(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
-	person := scheduleTestPerson(t, f, "deep@example.test")
+	person := enrichmenttest.Person(t, f, "deep@example.test")
 	_, err = f.Store.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressURL, OriginalValue: "https://profiles.example.test/person",
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
@@ -1061,7 +1043,7 @@ func TestEnrichmentDuplicatePolicy(t *testing.T) {
 	copyProvider.Name = "copy"
 	cfg.Providers = append(cfg.Providers, copyProvider)
 	cfg.ApplyDefaults()
-	_, _, err := preparePersonEnrichment(t.Context(), f.Store, cfg, func(string) (string, bool) { return strings.Repeat("s", 32), true })
+	_, _, err := enrichmentjob.Prepare(t.Context(), f.Store, cfg, func(string) (string, bool) { return strings.Repeat("s", 32), true })
 	require.ErrorContains(t, err, "exa-default")
 	assert.ErrorContains(t, err, "copy")
 }
@@ -1075,11 +1057,11 @@ func TestEnrichmentUnavailableHistory(t *testing.T) {
 func TestPersonEnrichmentManualRetryAfterInterveningKeyRejection(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
-	provider, profile, _ := scheduleWorkerProfile(t, f, "retry", "TEST_RETRY_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "retry", "TEST_RETRY_KEY")
 	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
-	first := scheduleTestPerson(t, f, "first@example.test")
-	second := scheduleTestPerson(t, f, "second@example.test")
+	first := enrichmenttest.Person(t, f, "first@example.test")
+	second := enrichmenttest.Person(t, f, "second@example.test")
 	for _, person := range []*store.Person{first, second} {
 		_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
 		require.NoError(t, err)
@@ -1092,7 +1074,7 @@ func TestPersonEnrichmentManualRetryAfterInterveningKeyRejection(t *testing.T) {
 	deps.clock = func() time.Time { return now }
 	var keys []string
 	var factory personenrichment.ProviderFactory = func(_ personenrichment.ProviderConfig, key string) (personenrichment.Provider, error) {
-		return &scheduleFunctionProvider{start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+		return &enrichmenttest.Provider{StartFunc: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
 			keys = append(keys, key)
 			if len(keys) == 1 {
 				return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureRateLimited, Status: 429, RetryAfter: "10"}
@@ -1100,11 +1082,11 @@ func TestPersonEnrichmentManualRetryAfterInterveningKeyRejection(t *testing.T) {
 			if key == "old-key" {
 				return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureCredentialRejected, Status: 401}
 			}
-			result := scheduleWorkerResult(t, request, request.Targets[0], "retry-request", "")
-			return personenrichment.Attempt{State: personenrichment.AttemptComplete, RequestID: result.RequestID, AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion, ProgramFingerprint: scheduleWorkerProgramFingerprint(t), Result: &result}, nil
+			result := enrichmenttest.Result(t, request, request.Targets[0], "retry-request", "")
+			return personenrichment.Attempt{State: personenrichment.AttemptComplete, RequestID: result.RequestID, AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion, ProgramFingerprint: enrichmenttest.ProgramFingerprint(t), Result: &result}, nil
 		}}, nil
 	}
-	deps.newManualWorker = func(st *store.Store, setup manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(st *store.Store, setup manualEnrichmentWorker) (enrichmentjob.Worker, error) {
 		gate, err := personenrichment.NewProviderBoundEgressGate(st, st, setup.hasher, setup.lookup)
 		require.NoError(t, err)
 		return personenrichment.NewWorker(st, st, *gate, map[string]personenrichment.ProviderFactory{provider.Name: factory}, personenrichment.WorkerOptions{
@@ -1135,19 +1117,19 @@ func TestPersonEnrichmentManualRetryAfterInterveningKeyRejection(t *testing.T) {
 func TestPersonEnrichmentHistoryUncertainStart(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
-	provider, profile, _ := scheduleWorkerProfile(t, f, "dropped", "TEST_DROPPED_KEY")
+	provider, profile, _ := enrichmenttest.WorkerProfile(t, f, "dropped", "TEST_DROPPED_KEY")
 	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
-	person := scheduleTestPerson(t, f, "dropped@example.test")
+	person := enrichmenttest.Person(t, f, "dropped@example.test")
 	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
 	require.NoError(t, err)
 	t.Setenv(provider.APIKeyEnv, "test-key")
 	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}, f.Store)
-	deps.newManualWorker = func(st *store.Store, setup manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+	deps.newManualWorker = func(st *store.Store, setup manualEnrichmentWorker) (enrichmentjob.Worker, error) {
 		gate, err := personenrichment.NewProviderBoundEgressGate(st, st, setup.hasher, setup.lookup)
 		require.NoError(t, err)
 		return personenrichment.NewWorker(st, st, *gate, map[string]personenrichment.ProviderFactory{provider.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
-			return &scheduleFunctionProvider{start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+			return &enrichmenttest.Provider{StartFunc: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
 				return personenrichment.Attempt{}, errors.New("connection dropped")
 			}}, nil
 		}}, personenrichment.WorkerOptions{

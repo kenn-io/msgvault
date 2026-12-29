@@ -39,6 +39,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
 	"go.kenn.io/msgvault/internal/testutil/packfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -49,7 +50,7 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	participantID := f.EnsureParticipant("Delete.Person@Example.test", "Delete Person", "example.test")
 	person, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
 	require.NoError(err)
-	_, profile, _ := scheduleWorkerProfile(t, f, "deletion-provider", "TEST_DELETE_PROVIDER_KEY")
+	_, profile, _ := enrichmenttest.WorkerProfile(t, f, "deletion-provider", "TEST_DELETE_PROVIDER_KEY")
 	key := strings.Repeat("d", 32)
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 	require.NoError(err)
@@ -176,7 +177,7 @@ func TestStoreAPIAdapterDeletePersonFailsClosedWithoutMatchingSuppressionKey(t *
 			participantID := f.EnsureParticipant("closed@example.test", "Closed Person", "example.test")
 			person, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
 			require.NoError(t, err)
-			_, profile, _ := scheduleWorkerProfile(t, f, "closed-provider", "TEST_CLOSED_PROVIDER_KEY")
+			_, profile, _ := enrichmenttest.WorkerProfile(t, f, "closed-provider", "TEST_CLOSED_PROVIDER_KEY")
 			if test.setup != nil {
 				test.setup(t, f, profile)
 			}
@@ -203,7 +204,7 @@ func TestStoreAPIAdapterDeletePersonRejectsRecordedAttemptKeyMismatch(t *testing
 	require.NoError(err)
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 	require.NoError(err)
-	_, profile, _ := scheduleWorkerProfile(t, f, "attempt-key-provider", "TEST_ATTEMPT_PROVIDER_KEY")
+	_, profile, _ := enrichmenttest.WorkerProfile(t, f, "attempt-key-provider", "TEST_ATTEMPT_PROVIDER_KEY")
 	now := time.Date(2026, 8, 23, 22, 0, 0, 0, time.UTC)
 	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)

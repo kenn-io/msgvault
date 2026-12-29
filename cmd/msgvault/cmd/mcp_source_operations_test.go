@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -317,7 +318,7 @@ func TestMCPPersonNameRetainsEnrichmentDispatchRefusal(t *testing.T) {
 	requirements.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
 	requirements.NoError(err)
-	profile := scheduleTestEnrichmentProfile(t)
+	profile := enrichmenttest.Profile(t)
 	_, err = st.EnsurePersonEnrichmentProfile(t.Context(), profile)
 	requirements.NoError(err)
 	_, _, err = st.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
@@ -329,7 +330,7 @@ func TestMCPPersonNameRetainsEnrichmentDispatchRefusal(t *testing.T) {
 		Kind: "scheduled", RequestedBy: "mcp-dispatch-test", RequestedAt: now,
 	})
 	requirements.NoError(err)
-	attempt := scheduleTestAttempt(t, st, profile, run.ID, person, now, "mcp-worker", "a")
+	attempt := enrichmenttest.Attempt(t, st, profile, run.ID, person, now, "mcp-worker", "a")
 	requirements.NoError(st.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
 		Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler),

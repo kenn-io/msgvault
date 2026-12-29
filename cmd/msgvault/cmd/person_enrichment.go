@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -40,7 +41,7 @@ type personEnrichmentCommandDeps struct {
 	proxyLookupEnv     personenrichment.CredentialLookup
 	isDaemonSubprocess func() bool
 	proxyArgs          func(*cobra.Command, []string, map[string]string) error
-	newManualWorker    func(*store.Store, manualEnrichmentWorker) (personEnrichmentScheduleWorker, error)
+	newManualWorker    func(*store.Store, manualEnrichmentWorker) (enrichmentjob.Worker, error)
 	clock              func() time.Time
 }
 
@@ -66,9 +67,9 @@ func defaultPersonEnrichmentCommandDeps(contexts ...context.Context) personEnric
 				}
 				return currentCfg.People.Enrichment
 			}
-			deps.lookupProvider = personEnrichmentProviderCredentialLookup(currentCfg)
+			deps.lookupProvider = enrichmentjob.ProviderLookup(currentCfg)
 			deps.lookupEnv = func(name string) (string, bool) {
-				return personEnrichmentEnvironmentLookup(currentCfg)(name)
+				return enrichmentjob.EnvironmentLookup(currentCfg)(name)
 			}
 			deps.openStore = func() (*store.Store, func(), error) {
 				return openWritableStoreAndInitForInvocation(ctx, state)
@@ -82,9 +83,9 @@ func defaultPersonEnrichmentCommandDeps(contexts ...context.Context) personEnric
 			return nil, nil, errors.New("configuration is unavailable")
 		},
 		lookupEnv: func(name string) (string, bool) {
-			return personEnrichmentEnvironmentLookup(nil)(name)
+			return enrichmentjob.EnvironmentLookup(nil)(name)
 		},
-		lookupProvider:     personEnrichmentProviderCredentialLookup(nil),
+		lookupProvider:     enrichmentjob.ProviderLookup(nil),
 		proxyLookupEnv:     os.LookupEnv,
 		isDaemonSubprocess: isDaemonCLISubprocess,
 		proxyArgs: func(command *cobra.Command, args []string, env map[string]string) error {
@@ -395,7 +396,7 @@ func runPersonEnrichmentManual(
 	if !ok {
 		return fmt.Errorf("person enrichment provider %q is not enabled", providerName)
 	}
-	hasher, profiles, err := preparePersonEnrichment(command.Context(), st, config, deps.lookupEnv)
+	hasher, profiles, err := enrichmentjob.Prepare(command.Context(), st, config, deps.lookupEnv)
 	if err != nil {
 		return err
 	}
@@ -651,7 +652,7 @@ func persistPersonEnrichmentDigest(
 	if actor != personEnrichmentConsentActor {
 		return errors.New("suppression actor is invalid")
 	}
-	hasher, err := loadPersonEnrichmentSuppressionHasher(
+	hasher, err := enrichmentjob.LoadSuppressionHasher(
 		command.Context(), st, deps.config(), deps.lookupEnv)
 	if err != nil {
 		return err
@@ -693,7 +694,7 @@ func suppressPersonEnrichmentPerson(
 	command *cobra.Command, deps personEnrichmentCommandDeps, st *store.Store,
 	personID int64, reason store.PersonEnrichmentSuppressionReason,
 ) error {
-	hasher, err := loadPersonEnrichmentSuppressionHasher(command.Context(), st, deps.config(), deps.lookupEnv)
+	hasher, err := enrichmentjob.LoadSuppressionHasher(command.Context(), st, deps.config(), deps.lookupEnv)
 	if err != nil {
 		return err
 	}
@@ -736,36 +737,6 @@ func suppressPersonEnrichmentPerson(
 	return nil
 }
 
-func loadPersonEnrichmentSuppressionHasher(
-	ctx context.Context, st *store.Store, config personenrichment.Config,
-	lookup personenrichment.CredentialLookup,
-) (*personenrichment.SuppressionHasher, error) {
-	key, ok := lookup(config.SuppressionKeyEnv)
-	if !ok || key == "" {
-		return nil, fmt.Errorf("person enrichment suppression key environment %q is not set", config.SuppressionKeyEnv)
-	}
-	keyBytes := []byte(key)
-	hasher, err := personenrichment.NewSuppressionHasher(keyBytes)
-	clear(keyBytes)
-	if err != nil {
-		return nil, err
-	}
-	configuredKeyID, err := hasher.KeyID()
-	if err != nil {
-		return nil, err
-	}
-	keyIDs, err := st.ListPersonEnrichmentSuppressionKeyIDsContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, keyID := range keyIDs {
-		if keyID != configuredKeyID {
-			return nil, personenrichment.ErrSuppressionKeyMismatch
-		}
-	}
-	return hasher, nil
-}
-
 func personEnrichmentCLIReason(value string) (store.PersonEnrichmentSuppressionReason, error) {
 	reason := store.PersonEnrichmentSuppressionReason(strings.TrimSpace(value))
 	if reason != store.PersonEnrichmentSuppressionOptOut && reason != store.PersonEnrichmentSuppressionDataSubjectRequest {
@@ -794,7 +765,7 @@ type manualEnrichmentWorker struct {
 	since    time.Time
 }
 
-func newPersonEnrichmentCLIWorker(st *store.Store, setup manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+func newPersonEnrichmentCLIWorker(st *store.Store, setup manualEnrichmentWorker) (enrichmentjob.Worker, error) {
 	provider := setup.provider
 	factories := make(map[string]personenrichment.ProviderFactory)
 	switch provider.Kind {
@@ -821,7 +792,7 @@ func newPersonEnrichmentCLIWorker(st *store.Store, setup manualEnrichmentWorker)
 }
 
 func personEnrichmentStates(ctx context.Context, st *store.Store, cfg personenrichment.Config, lookup personenrichment.CredentialLookup, credentials personenrichment.ProviderCredentialLookup) ([]store.PersonEnrichmentProviderState, string, error) {
-	_, profiles, err := preparePersonEnrichment(ctx, st, cfg, lookup)
+	_, profiles, err := enrichmentjob.Prepare(ctx, st, cfg, lookup)
 	var problem string
 	if err != nil {
 		problem = "No lookups will run after a restart until this is fixed: " + err.Error()
