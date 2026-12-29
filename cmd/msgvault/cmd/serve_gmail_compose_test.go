@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
@@ -243,9 +244,9 @@ func TestGmailForwardRetainsAttachmentsThroughEdit(t *testing.T) {
 	for _, write := range writes {
 		require.NoError(f.store.UpsertAttachmentRecord(t.Context(), f.parentID, write))
 	}
-	maintenance, err := newAttachmentMaintenance(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
+	maintenance, err := attachmentjobs.New(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
 	require.NoError(err)
-	t.Cleanup(func() { _ = maintenance.close() })
+	t.Cleanup(func() { _ = maintenance.Close() })
 	f.adapter.attachmentMaintenance = maintenance
 
 	var events []api.CLIRunEvent
@@ -315,9 +316,9 @@ func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
 			writes[0].Metadata = `{"camera":"test"}`
 			writes[0].State = attachmentpolicy.StateStored
 			require.NoError(f.store.UpsertAttachmentRecord(t.Context(), f.parentID, writes[0]))
-			maintenance, err := newAttachmentMaintenance(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
+			maintenance, err := attachmentjobs.New(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
 			require.NoError(err)
-			t.Cleanup(func() { _ = maintenance.close() })
+			t.Cleanup(func() { _ = maintenance.Close() })
 			f.adapter.attachmentMaintenance = maintenance
 
 			var events []api.CLIRunEvent
@@ -470,9 +471,9 @@ func TestGmailForwardExternalAttachmentEditWhenSynced(t *testing.T) {
 		parentWrites[0].Metadata = `{"camera":"test"}`
 		parentWrites[0].State = attachmentpolicy.StateStored
 		require.NoError(f.store.UpsertAttachmentRecord(t.Context(), f.parentID, parentWrites[0]))
-		maintenance, err := newAttachmentMaintenance(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
+		maintenance, err := attachmentjobs.New(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
 		require.NoError(err)
-		t.Cleanup(func() { _ = maintenance.close() })
+		t.Cleanup(func() { _ = maintenance.Close() })
 		f.adapter.attachmentMaintenance = maintenance
 
 		var events []api.CLIRunEvent
@@ -582,9 +583,9 @@ func TestGmailForwardExternalAttachmentEditWhenSynced(t *testing.T) {
 		parentWrites, err := gmailDraftAttachmentWrites(f.adapter.config, parsedParent.Attachments)
 		require.NoError(err)
 		require.NoError(f.store.UpsertAttachmentRecord(t.Context(), f.parentID, parentWrites[0]))
-		maintenance, err := newAttachmentMaintenance(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
+		maintenance, err := attachmentjobs.New(f.store, f.adapter.config.AttachmentsDir(), testLoggerValue(), true)
 		require.NoError(err)
-		t.Cleanup(func() { _ = maintenance.close() })
+		t.Cleanup(func() { _ = maintenance.Close() })
 		f.adapter.attachmentMaintenance = maintenance
 
 		var events []api.CLIRunEvent

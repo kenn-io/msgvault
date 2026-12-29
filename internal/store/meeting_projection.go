@@ -10,6 +10,8 @@ import (
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/meetingcontent"
+	"go.kenn.io/msgvault/internal/meetinglink"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const meetingProjectionVersion = 2
@@ -75,7 +77,7 @@ func (s *Store) refreshMeetingProjectionWith(ctx context.Context, tx *loggedTx, 
 	if s.maxMeetingRawBytesOverride > 0 {
 		maxRawBytes = s.maxMeetingRawBytesOverride
 	}
-	raw, _, decodeErr := decodeMessageRawBounded(stored, compression, maxRawBytes, errMeetingRawTooLarge)
+	raw, _, decodeErr := rawmessage.DecodeBounded(stored, compression, maxRawBytes, errMeetingRawTooLarge)
 	content := meetingcontent.Decode(format.String, raw, []byte(metadata.String))
 	if decodeErr != nil {
 		reason := "invalid_raw"
@@ -91,10 +93,10 @@ func (s *Store) refreshMeetingProjectionWith(ctx context.Context, tx *loggedTx, 
 			ActionReason:   reason,
 		}
 	}
-	key := deriveMeetingLinkKey(content)
+	key := meetinglink.ContentKey(content)
 	full, err := json.Marshal(struct {
 		Content meetingcontent.Content
-		Key     meetingLinkKey
+		Key     meetinglink.Key
 	}{content, key})
 	if err != nil {
 		return fmt.Errorf("marshal meeting content hash: %w", err)
@@ -112,7 +114,7 @@ func (s *Store) refreshMeetingProjectionWith(ctx context.Context, tx *loggedTx, 
 	}
 	var linkKey any
 	if key[0] != "" {
-		linkKey = key.text()
+		linkKey = key.Text()
 	}
 	compact, err := json.Marshal(meetingcontent.ProjectionContent(content))
 	if err != nil {

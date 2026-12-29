@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle regresses the
@@ -114,7 +115,7 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 			FOR EACH ROW EXECUTE FUNCTION park_reclaimed_batch_update()`)
 		requirements.NoError(err)
 
-		waitingBefore := postgreSQLWaitingLockCount(t, f.store)
+		waitingBefore := storetest.PostgreSQLWaitingLockCount(t, f.store)
 		claimDone := make(chan *peoplesweep.Lease, 1)
 		claimErrs := make(chan error, 1)
 		claimStarted = true
@@ -127,7 +128,7 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 			claimErrs <- claimErr
 		}()
 		requirements.Eventually(func() bool {
-			return postgreSQLWaitingLockCount(t, f.store) >= waitingBefore+1
+			return storetest.PostgreSQLWaitingLockCount(t, f.store) >= waitingBefore+1
 		}, 5*time.Second, 10*time.Millisecond,
 			"the reclaim did not park on the batch update trigger")
 
@@ -139,7 +140,7 @@ func TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle(t *testing.T) 
 				reservation, staleLease)
 		}()
 		requirements.Eventually(func() bool {
-			return postgreSQLWaitingLockCount(t, f.store) >= waitingBefore+2
+			return storetest.PostgreSQLWaitingLockCount(t, f.store) >= waitingBefore+2
 		}, 5*time.Second, 10*time.Millisecond,
 			"the mark did not park behind the reclaim's batch row lock")
 		_, err = holder.ExecContext(t.Context(), `SELECT pg_advisory_unlock($1)`, advisoryKey)
@@ -207,7 +208,7 @@ func forcePersonSweepReclaimLockCycle(
 	markDone := make(chan error, 1)
 	go func() { markDone <- mark() }()
 	requirements.Eventually(func() bool {
-		return postgreSQLWaitingLockCount(t, f.store) >= 1
+		return storetest.PostgreSQLWaitingLockCount(t, f.store) >= 1
 	}, 5*time.Second, 10*time.Millisecond, "the mark did not park behind the work row lock")
 
 	blockerDone := make(chan error, 1)

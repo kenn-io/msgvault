@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"go.kenn.io/msgvault/internal/export"
@@ -34,7 +35,7 @@ func NewImporter(s *store.Store, progress ImportProgress) *Importer {
 }
 
 // Import detects the WhatsApp database schema and imports its messages.
-func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOptions) (*ImportSummary, error) {
+func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOptions) (_ *ImportSummary, retErr error) {
 	startTime := time.Now()
 	summary := &ImportSummary{}
 
@@ -80,12 +81,29 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	scoped := *imp
 	scoped.store = imp.store.ScopedToSync(source.ID, syncID)
 	imp = &scoped
+	var unknownReactions int
+	unknownChats := make(map[int64]struct{})
+	checkpoint := func() error {
+		return imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+			MessagesProcessed: summary.MessagesProcessed,
+			MessagesAdded:     summary.MessagesAdded,
+			ErrorsCount:       summary.Errors,
+		})
+	}
 
 	// Ensure we complete/fail the sync run on exit.
-	var syncErr error
 	defer func() {
-		if syncErr != nil {
-			_ = imp.store.FailSync(syncID, syncErr.Error())
+		// Save the group last so it stays visible even on a canceled run.
+		if unknownReactions > 0 {
+			message := fmt.Errorf("%s in %s from members whose number isn't in the backup", countOf(unknownReactions, "reaction"), countOf(len(unknownChats), "chat"))
+			summary.failures = append(summary.failures, store.ImportError{Err: message})
+		}
+		if err := imp.store.RecordImportFailuresContext(context.WithoutCancel(ctx), syncID, summary.failures); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+		retErr = errors.Join(retErr, checkpoint())
+		if retErr != nil {
+			_ = imp.store.FailSync(syncID, retErr.Error())
 		} else {
 			_ = imp.store.CompleteSync(syncID, "")
 		}
@@ -96,7 +114,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// Create participant for the phone owner (self).
 	selfParticipantID, err := ensureSelf(ctx, imp.store, source.ID, opts)
 	if err != nil {
-		syncErr = err
 		return nil, fmt.Errorf("ensure self participant: %w", err)
 	}
 	summary.Participants++
@@ -104,14 +121,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// Fetch all chats from WhatsApp DB.
 	chats, err := fetchChats(ctx, waDB)
 	if err != nil {
-		syncErr = err
 		return nil, fmt.Errorf("fetch chats: %w", err)
 	}
 
 	// Load lid → phone mapping for resolving "lid" senders.
 	lidMap, err := fetchLidMap(ctx, waDB)
 	if err != nil {
-		syncErr = err
 		return nil, fmt.Errorf("fetch lid map: %w", err)
 	}
 
@@ -136,7 +151,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		// Clear reply map per chat to prevent unbounded growth.
 		clear(keyIDToMsgID)
 		if ctx.Err() != nil {
-			syncErr = ctx.Err()
 			return nil, ctx.Err()
 		}
 
@@ -152,6 +166,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		conversationID, err := imp.store.EnsureConversationWithTypeContext(ctx, source.ID, sourceConvID, convType, title)
 		if err != nil {
 			summary.Errors++
+			summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 			imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
 			continue
 		}
@@ -212,7 +227,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 		for {
 			if ctx.Err() != nil {
-				syncErr = ctx.Err()
 				return nil, ctx.Err()
 			}
 
@@ -231,6 +245,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			messages, err := fetchMessages(ctx, waDB, chat.RowID, afterID, remaining)
 			if err != nil {
 				summary.Errors++
+				summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch messages for chat %s after %d: %w", sourceConvID, afterID, err))
 				break
 			}
@@ -248,7 +263,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			}
 			stored, err := imp.store.StoredMessagesContext(ctx, source.ID, "whatsapp_json", keyIDs)
 			if err != nil {
-				syncErr = err
 				return nil, fmt.Errorf("load stored messages: %w", err)
 			}
 
@@ -256,6 +270,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			mediaMap, err := fetchMedia(ctx, waDB, msgRowIDs)
 			if err != nil {
 				summary.Errors++
+				summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch media: %w", err))
 				mediaMap = make(map[int64]waMedia)
 			}
@@ -263,6 +278,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			reactionMap, err := fetchReactions(ctx, waDB, msgRowIDs)
 			if err != nil {
 				summary.Errors++
+				summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch reactions: %w", err))
 				reactionMap = make(map[int64][]waReaction)
 			}
@@ -378,7 +394,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					if starredLabelID == 0 {
 						starredLabelID, err = imp.store.EnsureLabel(ctx, source.ID, "STARRED", "STARRED", "system")
 						if err != nil {
-							syncErr = err
 							return nil, fmt.Errorf("ensure starred label: %w", err)
 						}
 					}
@@ -416,6 +431,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						updated, err := imp.storeMedia(ctx, messageID, write, inserted)
 						if err != nil {
 							summary.Errors++
+							summary.failures = append(summary.failures, store.ImportError{Name: write.Filename, Err: err})
 							imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
 						}
 						recount = !inserted && !updated
@@ -447,7 +463,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					}
 					if replyToMsgID > 0 {
 						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
-							syncErr = err
 							return nil, fmt.Errorf("link reply: %w", err)
 						}
 					}
@@ -479,6 +494,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							}
 							if phone == "" {
 								summary.Errors++
+								unknownReactions++
+								unknownChats[chat.RowID] = struct{}{}
 								imp.progress.OnError(fmt.Errorf("skipped reaction on message %d: unknown sender", r.MessageRowID))
 								continue
 							}
@@ -510,10 +527,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			// Update sync run progress counters (for monitoring, not resume).
 			// Resume is not implemented yet — re-running is safe due to upsert dedup.
-			_ = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-				MessagesProcessed: summary.MessagesProcessed,
-				MessagesAdded:     summary.MessagesAdded,
-			})
+			_ = checkpoint()
 
 			imp.progress.OnProgress(summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesSkipped)
 
@@ -543,7 +557,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// errors, past the cancellation checks above. Report it so the run is
 	// not recorded as completed.
 	if err := ctx.Err(); err != nil {
-		syncErr = err
 		return nil, err
 	}
 
@@ -579,14 +592,27 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 
 	var file *os.File
 	var info os.FileInfo
-	var err error
+	report := func(err error) {
+		failure := store.ImportError{Name: relPath, Err: err}
+		summary.Errors++
+		summary.failures = append(summary.failures, failure)
+		imp.progress.OnError(failure)
+	}
+	var err, readErr error
 	for _, candidate := range candidates {
 		if file, info, err = fileutil.OpenRegularInDir(opts.MediaDir, candidate); err == nil {
 			break
 		}
+		if readErr == nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			readErr = err
+		}
 	}
 	if err != nil {
-		summary.MediaMissing++
+		if readErr != nil {
+			report(readErr)
+		} else {
+			summary.MediaMissing++
+		}
 		return "", "", 0
 	}
 	defer func() { _ = file.Close() }()
@@ -597,13 +623,13 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 	}
 	if info.Size() > maxSize {
 		summary.MediaOversized++
+		report(fmt.Errorf("%d bytes (max %d)", info.Size(), maxSize))
 		return "", "", 0
 	}
 
 	relStoragePath, contentHash, storedSize, err := export.StoreAttachmentFromFile(ctx, opts.AttachmentsDir, file, maxSize)
 	if err != nil {
-		summary.Errors++
-		imp.progress.OnError(fmt.Errorf("copy media file %q: %w", relPath, err))
+		report(err)
 		// contentHash is non-empty when hashing succeeded but storage failed;
 		// callers use it to attach metadata to the unstored attachment row.
 		return "", contentHash, 0
@@ -731,4 +757,11 @@ func observeOwnPhone(ctx context.Context, s *store.Store, sourceID, participantI
 		return 0, err
 	}
 	return participantID, nil
+}
+
+func countOf(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return fmt.Sprintf("%d %s", n, noun)
 }

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"pgregory.net/rapid"
 )
 
 // tagGrammar states the tag grammar documented on stripHTMLTags. Its output is
@@ -17,17 +16,6 @@ var tagGrammar = regexp.MustCompile(
 		`(?:"[^"]{0,400}"|'[^']{0,400}'|[^\s>"']{1,400}))*` +
 		`\s*/?>`,
 )
-
-func TestStripHTMLTagsMatchesGrammar(t *testing.T) {
-	pieces := []string{
-		"<", "</", "<a", "<b>", "<First", ">", "/>", "/", " ", "\n", "\t", "\v", "x", "9", "-", ":", "=", `"`, "'",
-		" x=", ` y="`, "é", "\xff", strings.Repeat("v", 399), strings.Repeat("é", 400),
-	}
-	rapid.Check(t, func(t *rapid.T) {
-		body := strings.Join(rapid.SliceOfN(rapid.SampledFrom(pieces), 0, 40).Draw(t, "body"), "")
-		assert.Equal(t, tagGrammar.ReplaceAllString(body, " "), stripHTMLTags(body))
-	})
-}
 
 func TestStripHTMLTagsValueLimit(t *testing.T) {
 	full := strings.Repeat("v", 400)

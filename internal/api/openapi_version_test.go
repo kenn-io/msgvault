@@ -177,7 +177,7 @@ func checkAPIContract(version, digest string, markers, base []string) error {
 
 func TestAPISchemaVersionContract(t *testing.T) {
 	require := require.New(t)
-	digest := apiContractDigest(t, OpenAPIDocument(), openAPIClientDocument())
+	digest := apiContractDigest(t, OpenAPIDocument(), OpenAPIClientDocument())
 	entries, err := os.ReadDir(apiContractsDir)
 	require.NoError(err)
 	markers := make([]string, 0, len(entries))

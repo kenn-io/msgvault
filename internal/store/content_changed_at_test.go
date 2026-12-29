@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -33,10 +34,10 @@ func TestMessagesColumnClassificationIsExhaustive(t *testing.T) {
 	require.NotEmpty(actual)
 
 	classified := map[string]int{}
-	for _, c := range store.MessagesContentColumns {
+	for _, c := range dbschema.MessagesContentColumns {
 		classified[c]++
 	}
-	for _, c := range store.MessagesNonContentColumns {
+	for _, c := range dbschema.MessagesNonContentColumns {
 		classified[c]++
 	}
 
@@ -238,7 +239,7 @@ func updateMessageColumn(t *testing.T, st *store.Store, id int64, col string) er
 // from the trigger fails here.
 func TestContentChangedAt_ContentColumnUpdateBumps(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	for i, col := range store.MessagesContentColumns {
+	for i, col := range dbschema.MessagesContentColumns {
 		t.Run(col, func(t *testing.T) {
 			id := seedMessage(t, st, i+1)
 			base := stampContentChangedAt(t, st, id)
@@ -492,7 +493,7 @@ func dropContentChangedAtColumn(t *testing.T, st *store.Store) {
 // contentChangedBackfillMigration is the ledger name InitSchema records once the
 // content_changed_at backfill has run.
 const contentChangedBackfillMigration = "messages_content_changed_at_backfill"
-const messageWatermarkTriggersMigration = "message_and_attachment_triggers_v12"
+const messageWatermarkTriggersMigration = "message_and_attachment_triggers_v14"
 
 // clearContentChangedBackfillLedger deletes that row from applied_migrations so
 // InitSchema treats the migration as never having run -- the ledger state of

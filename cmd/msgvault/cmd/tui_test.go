@@ -34,7 +34,7 @@ func TestOpenTUIEngineUsesConfiguredRemoteHTTP(t *testing.T) {
 	require := require.New(t)
 
 	var requests atomic.Int32
-	srv := httptest.NewServer(tuiAccountsHandler(&requests, "remote@example.com"))
+	srv := httptest.NewServer(tuiAccountsHandler(t, &requests, "remote@example.com"))
 	t.Cleanup(srv.Close)
 	ctx := withTUIConfig(t, cfg)
 	cfg.Remote.URL = srv.URL
@@ -76,7 +76,7 @@ func TestOpenTUIEngineLocalFlagUsesLocalDaemonHTTP(t *testing.T) {
 	forceLocalTUI = true
 
 	var requests atomic.Int32
-	srv := httptest.NewServer(tuiAccountsHandler(&requests, "local@example.com"))
+	srv := httptest.NewServer(tuiAccountsHandler(t, &requests, "local@example.com"))
 	t.Cleanup(srv.Close)
 	host, portText, err := net.SplitHostPort(srv.Listener.Addr().String())
 	require.NoError(
@@ -137,7 +137,8 @@ func withTUIConfig(t *testing.T, c *config.Config) context.Context {
 	return testInvocationContext(t.Context(), c, invocationOptions{})
 }
 
-func tuiAccountsHandler(requests *atomic.Int32, email string) http.Handler {
+func tuiAccountsHandler(t *testing.T, requests *atomic.Int32, email string) http.Handler {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
 		Service: daemonService,
@@ -154,7 +155,7 @@ func tuiAccountsHandler(requests *atomic.Int32, email string) http.Handler {
 	mux.HandleFunc("/api/v1/cli/accounts", func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"accounts": []map[string]any{{
 				"id":            1,
 				"email":         email,
@@ -162,7 +163,7 @@ func tuiAccountsHandler(requests *atomic.Int32, email string) http.Handler {
 				"display_name":  "Test Account",
 				"message_count": 42,
 			}},
-		})
+		}))
 	})
 	return mux
 }
@@ -187,11 +188,11 @@ func TestTUISemanticSearcherFollowsIndexScope(t *testing.T) {
 				if tt.schemaVersion != "" {
 					body["api_schema_version"] = tt.schemaVersion
 				}
-				_ = json.NewEncoder(w).Encode(body)
+				assert.NoError(t, json.NewEncoder(w).Encode(body))
 			})
 			mux.HandleFunc("/api/v1/stats", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(tt.stats)
+				assert.NoError(t, json.NewEncoder(w).Encode(tt.stats))
 			})
 			srv := httptest.NewServer(mux)
 			t.Cleanup(srv.Close)
@@ -243,7 +244,7 @@ func TestAnalyticsCacheNotice(t *testing.T) {
 				if tt.mode != "" {
 					body["analytics_engine"] = tt.mode
 				}
-				_ = json.NewEncoder(w).Encode(body)
+				assert.NoError(t, json.NewEncoder(w).Encode(body))
 			})
 			srv := httptest.NewServer(mux)
 			t.Cleanup(srv.Close)
@@ -272,10 +273,10 @@ func TestAnalyticsCacheNoticeClearsAfterBackgroundSwap(t *testing.T) {
 			mode = api.AnalyticsModeDuckDB
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 			"status":           "ok",
 			"analytics_engine": mode,
-		})
+		}))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -309,7 +310,7 @@ func TestTUITimelineBackendRequiresTimelineSchema(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal("/api/v1/health", r.URL.Path)
-				_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": version})
+				assert.NoError(json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": version}))
 			}))
 			t.Cleanup(srv.Close)
 			client, err := daemonclient.New(daemonclient.Config{URL: srv.URL, AllowInsecure: true})

@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 )
@@ -213,7 +214,7 @@ func daemonCLIChildEnv(base []string, parentPID int, extra map[string]string) []
 			continue
 		}
 		if key, ok := splitEnvEntry(entry); ok {
-			if strings.EqualFold(key, remoteDeleteEnvVar) {
+			if strings.EqualFold(key, deletioncmd.RemoteDeleteEnvVar) {
 				continue
 			}
 			if extraValue, exists := extra[key]; exists {
@@ -230,9 +231,9 @@ func daemonCLIChildEnv(base []string, parentPID int, extra map[string]string) []
 		out = append(out, value)
 	}
 	for _, key := range sortedEnvKeys(extra) {
-		if strings.EqualFold(key, remoteDeleteEnvVar) {
-			if key == remoteDeleteEnvVar {
-				out = append(out, remoteDeleteEnvVar+"="+extra[key])
+		if strings.EqualFold(key, deletioncmd.RemoteDeleteEnvVar) {
+			if key == deletioncmd.RemoteDeleteEnvVar {
+				out = append(out, deletioncmd.RemoteDeleteEnvVar+"="+extra[key])
 			}
 			continue
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -137,7 +138,7 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 						message = test.wantErr
 					}
 					w.WriteHeader(http.StatusServiceUnavailable)
-					assert.NoError(json.NewEncoder(w).Encode(api.ErrorResponse{Error: "engine_unavailable", Message: message}))
+					assert.NoError(json.NewEncoder(w).Encode(apiwire.ErrorResponse{Error: "engine_unavailable", Message: message}))
 					return
 				}
 				if attempt == test.startupAttempts+1 {

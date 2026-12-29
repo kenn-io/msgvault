@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -264,7 +265,7 @@ func assertExploreError(t *testing.T, response interface {
 	result := response.Result()
 	defer func() { require.NoError(t, result.Body.Close()) }()
 	require.Equal(t, status, result.StatusCode)
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(result.Body).Decode(&body))
 	assert.Equal(t, code, body.Error)
 }

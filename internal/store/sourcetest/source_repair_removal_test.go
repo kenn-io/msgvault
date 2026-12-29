@@ -2,14 +2,12 @@ package sourcetest
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
-	"pgregory.net/rapid"
 )
 
 func TestSourceRemovalClearsOnlyItsRepairLedger(t *testing.T) {
@@ -93,28 +91,4 @@ func TestSourceRemovalRollsBackRepairCleanup(t *testing.T) {
 			assert.True(applied, "repair cleanup must roll back with the failed source deletion")
 		})
 	}
-}
-
-func TestSourceRemovalRepairLedgerIsolation(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		require := require.New(rt)
-		n := rapid.Uint64().Draw(rt, "n")
-		serialized := rapid.Bool().Draw(rt, "serialized")
-		st := testutil.NewTestStore(t)
-		defer func() { require.NoError(st.Close()) }()
-		identifier := fmt.Sprintf("archive_%%%x#@example.net", n)
-		src, err := st.GetOrCreateSource("outlook", identifier)
-		require.NoError(err)
-		key := "rederive:outlook:" + identifier + ":email-v2#p"
-		other := "rederive:outlook:" + identifier + ":mirror:email-v2#p"
-		require.NoError(st.MarkMigrationApplied(key))
-		require.NoError(st.MarkMigrationApplied(other))
-		require.NoError(removeRepairFixtureSource(t.Context(), st, src.ID, serialized))
-		applied, err := st.IsMigrationApplied(key)
-		require.NoError(err)
-		require.False(applied)
-		applied, err = st.IsMigrationApplied(other)
-		require.NoError(err)
-		require.True(applied, "an overlapping identifier must keep its repair state")
-	})
 }

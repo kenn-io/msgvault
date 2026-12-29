@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-26"
+last_edited: "2026-12-29"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -179,8 +179,8 @@ min_meeting_days_long = 2
 |---|---|---|
 | `short_window_days` | `90` | Days counted for tier 1. At least 1 and at most `long_window_days`. |
 | `long_window_days` | `365` | Days counted for tier 2. At most 3650. |
-| `exclude_list_messages` | `true` | Ignore messages that carry a mailing-list ID. |
-| `exclude_address_patterns` | `noreply`, `notifications`, `alerts`, and similar | Lower-case local parts of automated addresses. A trailing `*` matches a prefix. A person whose addresses all match, and who has no phone or chat identity, is never listed. |
+| `exclude_list_messages` | `true` | Ignore messages that carry a mailing-list ID. [People sweeps and person briefs](usage/people-automation.md) leave them out too. |
+| `exclude_address_patterns` | `noreply`, `notifications`, `alerts`, and similar | Lower-case local parts of automated addresses. A trailing `*` matches a prefix. A person whose addresses all match, and who has no phone or chat identity, is never listed. [People sweeps and person briefs](usage/people-automation.md) also skip email from matching senders, and from any sender whose local part contains `noreply`, `no-reply`, `donotreply`, or `do-not-reply`. |
 | `exclude_domain_patterns` | `resource.calendar.google.com` | Lower-case domains of rooms and resources. A person whose addresses all match is never listed. See [People's room exclusions](/docs/usage/people/). |
 | `min_call_seconds` | `120` | How long an answered Synctech or Google Voice call must stay connected to count. Each counted call adds one to the outbound and inbound counts and is its own channel. `0` stops calls from counting. |
 | `tier1.min_outbound_short`, `tier1.min_inbound_short` | `2`, `2` | Messages you sent to the person and they sent to you in the short window, plus counted calls. Both are required, so one-way mail never qualifies. |
@@ -1160,7 +1160,7 @@ setup, see [MCP Server](/docs/usage/chat/#streamablehttp-transport), or fetch
 
 | Key | Default | Description |
 |---|---|---|
-| `api_port` | `0` (auto-select) | Port the server listens on; `0` picks an open port at startup and clients discover it automatically. Set a fixed port for remote/NAS deployments. |
+| `api_port` | `0` (auto-select) | With `0`, msgvault reuses the last automatic port if available. Otherwise it picks and saves a new one. Clients discover the port automatically. Set a fixed port for remote/NAS deployments. |
 | `bind_addr` | `127.0.0.1` | Bind address, or `iface:NAME` to bind an address on a named interface |
 | `api_key` | — | API key for daemon/API authentication and bearer authentication on `msgvault mcp --http`; also authenticates native `/mcp` |
 | `api_key_file` | — | Owner-only file holding the API key |
@@ -1545,7 +1545,17 @@ synced archives. Restart the daemon for `[analytics]` changes to take effect.
 These settings control aggregate views (Senders, Domains, Labels, and Time) on
 SQLite and are ignored when `[data].database_url` points at PostgreSQL, because
 a PostgreSQL backend always uses live SQL for those views and `build-cache`
-refuses to run against it. In `auto` mode on SQLite, **Messages** serves live
+refuses to run against it.
+
+On SQLite, open or reload **Messages** without filters or a search, newest
+first, to see newly saved email before the cache updates. If more than 500
+emails have arrived since the last build, the whole batch waits for the next
+build. The batch also waits if it includes an email you purged and synced
+again while its old copy was still in the cache. Email dated earlier than the
+first page also waits. To select new email for bulk actions, reload after the
+cache updates.
+
+In `auto` mode on SQLite without a usable cache, **Messages** serves live
 archive rows while the cache rebuilds and after a failed build, showing a
 recovery notice if a build fails. Grouping, person filters, semantic search,
 per-row exact-match counts, bulk actions, **Files**, **People/domains**, and
@@ -1576,11 +1586,32 @@ tells you to upgrade the daemon. The same rule applies to the daemon named by
 
 | Key | Default | Description |
 |---|---|---|
-| `url` | — | Remote API base URL (e.g. `http://nas-ip:8080`) |
+| `url` | — | Remote API base URL, such as `https://mail.example.test` |
 | `api_key` | — | API key used by remote commands |
 | `api_key_file` | — | Owner-only file holding the remote API key |
 | `api_key_env` | — | Name of an environment variable holding the remote API key |
-| `allow_insecure` | `false` | Allow HTTP remote connections |
+| `credential_provider` | — | Trusted executable and arguments for a [renewable API token](guides/credential-providers.md#supply-a-remote-api-token). Excludes all three API key settings. |
+| `certificate` | — | One or more PEM-encoded X.509 certificates to trust for this HTTPS origin |
+| `allow_insecure` | `false` | Allow HTTP remote connections without a certificate pin |
+
+Use [`msgvault remote configure`](cli-reference.md#remote) to replace the
+default remote from JSON. You can also set `certificate` in a multiline
+TOML string. Include the complete `BEGIN CERTIFICATE` and `END CERTIFICATE`
+lines. Private keys, other PEM block types and extra text are rejected.
+
+With `certificate` set, msgvault trusts only the listed certificates for
+that origin. You can pin a self-signed server certificate or trust a CA
+that signs server certificates. TLS 1.2 or newer is required. The server
+certificate must cover the URL's hostname or IP address in its subject
+alternative names. A loopback URL such as `https://127.0.0.1:8443` needs
+an IP entry for `127.0.0.1`. To rotate a pin, include both certificates
+during the change, then remove the old one. Omit `certificate` to use
+system roots.
+
+The client refuses redirects. With a pin or a non-delegated helper,
+`MSGVAULT_REMOTE_URL` cannot switch the saved origin. Select a named
+remote for a different server. A helper takes precedence over runtime
+API key variables and never falls back to them.
 
 Commands that use `[remote]` include `search` (FTS mode), `query`,
 `show-message`, `stats`, `list-accounts`, `list-senders`, `list-domains`,
@@ -1623,10 +1654,13 @@ fails the command.
 
 #### Credential helper
 
-A hosted archive can issue short-lived bearer tokens instead of a static API
-key. Set `credential_provider` to a trusted local helper (as an executable and
-arguments) and describe the approved access in a `delegation` table. The
-hosting service's setup tool usually writes both blocks for you:
+Without a `delegation` table, the [remote token helper](guides/credential-providers.md#supply-a-remote-api-token)
+can supply credentials for all remote commands. The server determines what
+the token can do.
+
+For a hosted archive that grants scoped read access, set both
+`credential_provider` and `delegation`. The hosting service's setup tool
+usually writes both blocks for you.
 
 ```toml
 [remotes.hosted]
@@ -1891,8 +1925,8 @@ whatsapp_bridge_db = ""           # mautrix-whatsapp database; empty = off
 |---|---|---|
 | `enabled` | `false` | Whether the daemon schedules Matrix sync |
 | `schedule` | — | Cron expression used by `msgvault serve` |
-| `rooms` | all joined rooms | Exact Matrix room IDs to sync |
-| `exclude_rooms` | — | Exact Matrix room IDs to skip; exclusions win over inclusions |
+| `rooms` | all joined rooms | Exact Matrix room IDs to sync (also covers rooms upgraded to a newer version; unknown IDs [stop sync](#filters-that-match-nothing)) |
+| `exclude_rooms` | — | Exact Matrix room IDs to skip; exclusions win over inclusions (also covers upgraded rooms; unknown IDs [stop sync](#filters-that-match-nothing)) |
 | `media` | `true` | Download attachment bytes during sync |
 | `media_scope` | `all` | `all`, `direct` for rooms listed in `m.direct`, or `none`; `direct` excludes group rooms absent from `m.direct`. See [Media policy](#media-policy) |
 | `media_max_participants` | `20` | Skip media from rooms above this many joined members; `0` = no cap |
@@ -1922,8 +1956,8 @@ max_media_mb = 8    # largest file to download, in MiB
 |---|---|---|
 | `enabled` | `false` | Whether the daemon schedules Telegram sync |
 | `schedule` | — | Cron expression used by `msgvault serve` |
-| `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
-| `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
+| `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` (follows basic-group-to-supergroup upgrades; unknown keys [stop sync](#filters-that-match-nothing)) |
+| `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` (follows basic-group-to-supergroup upgrades; unknown keys [stop sync](#filters-that-match-nothing)) |
 | `channels` | `false` | With an empty `chats`, also sync broadcast channels; a channel that `chats` lists always syncs |
 | `media` | `false` | Download media of the synced chats. With `false`, media of new messages is marked skipped |
 | `max_media_mb` | `8` | Largest media file to download, in MiB, the same default as Telegram Desktop export; `0` uses the default |
@@ -2432,6 +2466,17 @@ canonical instance/account pairs. Normalization of scheme, host, default port,
 and trailing slashes keeps instance identities consistent. Add another
 `[[chatwoot]]` block for each additional account or instance.
 
+### Filters that match nothing
+
+This applies to the chat, room, and channel lists of `[matrix]`, `[telegram]`,
+and `[slack]`. With one account of a type, an entry that matches nothing stops
+the sync before it archives messages, so a mistyped exclusion can't archive a
+private chat. The error names the entry.
+
+Several accounts of a type share the lists, and an entry can belong to only one
+of them. Sync then continues, and the log warns about each entry that an account
+doesn't have. Check that warning after you change an exclusion.
+
 ### `[slack]`
 
 Archive [Slack workspaces](/docs/usage/slack/). Authorize each workspace first
@@ -2460,8 +2505,8 @@ max_media_mb = 250                # per-file download cap (MiB)
 |---|---|---|
 | `enabled` | `false` | Whether the daemon schedules Slack sync |
 | `schedule` | — | Cron expression used by `msgvault serve` |
-| `channels` | all | Channel names to sync (include filter; never applies to DMs or group DMs) |
-| `exclude_channels` | — | Channel names to skip (wins over `channels`) |
+| `channels` | all | Channel names to sync (include filter; never applies to DMs or group DMs; follows renames by remembered channel ID and Slack's previous names; unknown names [stop sync](#filters-that-match-nothing)) |
+| `exclude_channels` | — | Channel names to skip (wins over `channels`; follows renames by remembered channel ID and Slack's previous names; unknown names [stop sync](#filters-that-match-nothing)) |
 | `private_channels` | `true` | Sync private channels; `false` pauses them without removing archived messages or affecting DMs |
 | `dms` | `true` | Sync one-to-one DMs; `false` pauses them without removing archived messages |
 | `group_dms` | `true` | Sync group DMs; `false` pauses them without removing archived messages |
@@ -2877,7 +2922,7 @@ schedule = "*/30 * * * *"
 |---|---|---|
 | `identifier` | `default` for one entry | Stable source label; required with multiple entries |
 | `account_email` | Required | Recorder identity, used as the meeting organizer |
-| `meetings_dir` | OS-specific Hex store | Folder containing schema-1 meeting folders; `~` expands and relative paths resolve against the config directory |
+| `meetings_dir` | OS-specific Hex store | Folder containing schema-1 meeting folders; `~` expands and relative paths resolve against the config directory, or against the `--home` directory if you pass one. If set, the folder must exist; if it does not, `add-hex` and sync fail and report the full path |
 | `enabled` | `false` | Enables scheduled scans |
 | `schedule` | Empty | Five-field cron; daemon schedule or recorder-side `sync-hex --watch` |
 | `recordings` | Follows **Keep audio** in Hex's default store | Set `true` to archive available WAV tracks or `false` to skip audio, regardless of Hex's setting |
@@ -2981,7 +3026,7 @@ workflow, see [Vector Search](/docs/usage/vector-search/).
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `false` | Turn on vector and hybrid search. When `false`, `mode=vector` and `mode=hybrid` return `vector_not_enabled`. |
+| `enabled` | `false` | Turn on vector and hybrid search. When explicitly set to `false`, `mode=vector` and `mode=hybrid` return `vector_not_enabled` and msgvault does not auto-enable a shared embedding server or shared built-in choice at startup. |
 | `backend` | `sqlite-vec` | Backend marker. Supported values are `sqlite-vec` and `pgvector`; the concrete backend is selected from `[data].database_url`. |
 | `db_path` | `<data_dir>/vectors.db` | SQLite vector database path. Ignored by the PostgreSQL pgvector backend. |
 | `skip_extension_create` | `false` | PostgreSQL only. Skip `CREATE EXTENSION IF NOT EXISTS vector` when pgvector is already installed by an administrator. |
@@ -2989,15 +3034,16 @@ workflow, see [Vector Search](/docs/usage/vector-search/).
 #### `[vector.embeddings]`
 
 Text embeddings use either a configured endpoint or the shared local
-`kennembed` server. To install the local server (after confirming any missing
-downloads), run `msgvault setup providers --local-embeddings`. When msgvault
-has no text embedding provider of its own configured on a SQLite archive, it
-also follows a shared embedding server recorded for msgvault by another app:
-msgvault enables it on next start, rebuilds the message index when that server
-or its model changes, and displays the server in **Settings**. A configured
-provider takes precedence. Local requests ignore saved and environment API
-keys. Local and self-hosted endpoints keep text on your machine or network,
-whereas hosted endpoints receive the text being embedded.
+`kennembed` server. To install the local server and download missing files
+without a prompt, run `msgvault setup providers --local-embeddings`. When msgvault
+has no text embedding provider of its own configured on a SQLite archive and
+`[vector] enabled` is unset, it also follows a shared embedding server recorded
+for msgvault by another app: msgvault enables it on next start, rebuilds the
+message index when that server or its model changes, and displays the server in
+**Settings**. A configured provider or an explicit `[vector] enabled = false`
+takes precedence. Local requests ignore saved and environment API keys. Local
+and self-hosted endpoints keep text on your machine or network, whereas hosted
+endpoints receive the text being embedded.
 
 | Key | Default | Description |
 |---|---|---|
@@ -3475,8 +3521,8 @@ rate_limit_qps = 5
 
 [server]
 # API server settings (used by `msgvault serve` and `msgvault daemon`)
-# api_port is optional; omit it (or set 0) to auto-select an open port that
-# clients discover automatically. Set a fixed port for remote/NAS deployments.
+# Omit api_port or set it to 0 to reuse the last automatic port when available.
+# Clients discover the port automatically. Set a fixed port for remote/NAS deployments.
 api_port = 0
 bind_addr = "127.0.0.1"
 api_key = "your-secret-key"

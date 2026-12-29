@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
 
 const telemetryEventsPath = "/api/v1/telemetry/events"
@@ -21,9 +23,9 @@ type TelemetryEventResponse struct {
 
 func registerTelemetryRoutes(apiV1 huma.API) {
 	op := rawAPIV1Operation("captureTelemetryEvent", http.MethodPost, "/telemetry/events", "Record an interface event")
-	op.RequestBody = jsonRequestBodyFor[TelemetryEventRequest](apiV1)
-	op.Responses = jsonResponsesFor[TelemetryEventResponse](apiV1, http.StatusAccepted)
+	op.RequestBody = apiwire.JSONRequestBodyFor[TelemetryEventRequest](apiV1)
+	op.Responses = apiwire.JSONResponsesFor[TelemetryEventResponse](apiV1, http.StatusAccepted)
 	// kit writes plain-text errors and the auth layer writes ErrorResponse, so the error body stays undeclared.
 	op.Responses["default"] = &huma.Response{Description: "Error"}
-	registerRawHumaRoute(apiV1, op, withServer(func(s *Server, w http.ResponseWriter, r *http.Request) { s.telemetryCapture.ServeHTTP(w, r) }))
+	apiwire.RegisterRawRoute(apiV1, op, withServer(func(s *Server, w http.ResponseWriter, r *http.Request) { s.telemetryCapture.ServeHTTP(w, r) }))
 }

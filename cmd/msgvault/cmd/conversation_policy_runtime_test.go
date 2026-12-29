@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -349,12 +351,12 @@ func TestConversationPolicyPreviewPreservesArchive(t *testing.T) {
 		return hash
 	}
 	packedHash := addBlob("synthetic packed preview content")
-	maintenance, err := newAttachmentMaintenance(st, cfg.AttachmentsDir(), nil, true)
+	maintenance, err := attachmentjobs.New(st, cfg.AttachmentsDir(), nil, true)
 	requirements.NoError(err)
-	packed, err := maintenance.pack(ctx, 0)
+	packed, err := maintenance.Pack(ctx, 0)
 	requirements.NoError(err)
 	requirements.Equal(1, packed.BlobsPacked)
-	requirements.NoError(maintenance.close())
+	requirements.NoError(maintenance.Close())
 	addBlob("synthetic loose preview content")
 	files := func() map[string][32]byte {
 		result := make(map[string][32]byte)
@@ -399,7 +401,7 @@ func TestConversationPolicyPreviewPreservesArchive(t *testing.T) {
 	requirements.NoError(err)
 	target, pending, err := st.ConversationPolicyCleanupPending(ctx)
 	requirements.NoError(err)
-	preview := newPurgeExcludedMediaLocalCmd(defaultPurgeExcludedMediaDeps(ctx))
+	preview := mediapurge.Runtime{Open: openMediaPurgeArchive}.Command()
 	preview.SetArgs([]string{"--dry-run"})
 	requirements.NoError(preview.ExecuteContext(ctx))
 	after, err := st.ListConversationPolicies(ctx)

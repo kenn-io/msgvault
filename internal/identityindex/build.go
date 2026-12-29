@@ -635,19 +635,40 @@ func conversationParticipantsFingerprint(
 	db sqlExecutor,
 	path string,
 ) (string, error) {
-	// FingerprintConversationParticipants consumes these rows and checks rows.Err.
-	//nolint:rowserrcheck // the helper owns iteration and error checking
-	rows, err := db.QueryContext(ctx, `
+	return FingerprintDuckDB(ctx, db, FingerprintConversationParticipants, `
 		SELECT conversation_id::BIGINT, participant_id::BIGINT
 		FROM read_parquet(?)
 		ORDER BY conversation_id, participant_id
 	`, path)
+}
+
+// FingerprintDuckDB streams an ordered query on the build's private DuckDB.
+// With insertion order disabled, parallel ORDER BY can deliver separately
+// sorted runs. Preserve order only for the hash so it matches SQLite.
+func FingerprintDuckDB(
+	ctx context.Context,
+	db sqlExecutor,
+	fingerprint func(FingerprintRows) (string, error),
+	query string,
+	args ...any,
+) (result string, err error) {
+	if _, err := db.ExecContext(ctx, "SET preserve_insertion_order = true"); err != nil {
+		return "", fmt.Errorf("preserve fingerprint order: %w", err)
+	}
+	defer func() {
+		// Restore the build policy even if the query was canceled.
+		if _, restoreErr := db.ExecContext(context.WithoutCancel(ctx), "SET preserve_insertion_order = false"); restoreErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore DuckDB ordering: %w", restoreErr))
+		}
+	}()
+
+	//nolint:rowserrcheck // The fingerprint function consumes the rows and checks rows.Err.
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return "", fmt.Errorf("fingerprint conversation participants: %w", err)
+		return "", fmt.Errorf("query fingerprint rows: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-
-	return FingerprintConversationParticipants(rows)
+	return fingerprint(rows)
 }
 
 func collectCacheStats(

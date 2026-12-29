@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+const minInlineImageSide = 240
 const defaultMaxMediaBytes int64 = 20 << 20
 const defaultMaxPixels int64 = 16_000_000
 
@@ -115,10 +116,11 @@ func InspectMedia(
 	occurrence Occurrence,
 	policy MediaPolicy,
 ) (Eligibility, error) {
-	if occurrence.Role == store.AttachmentRoleUnknown || !authoritativeRoleSource(occurrence.RoleSource) {
+	if occurrence.Role == store.AttachmentRoleUnknown || !store.AuthoritativeVisualRoleSource(occurrence.RoleSource) {
 		return Eligibility{Reason: ReasonRoleUnknown}, nil
 	}
-	if occurrence.Role != store.AttachmentRoleStandalone {
+	if !store.EligibleVisualRole(occurrence.Role, occurrence.RoleSource) ||
+		(occurrence.Role == store.AttachmentRoleInline && !policy.IncludeImages) {
 		return Eligibility{Reason: ReasonRoleIneligible}, nil
 	}
 	hash := strings.ToLower(occurrence.BlobHash)
@@ -154,6 +156,10 @@ func InspectMedia(
 	metadata, reason := media.InspectBytes(data, occurrence.DeclaredMIME, documentPolicy)
 	if reason != media.ReasonEligible {
 		return Eligibility{Reason: eligibilityReason(reason)}, nil
+	}
+	if occurrence.Role == store.AttachmentRoleInline && (metadata.Kind != media.KindImage ||
+		metadata.Format == media.FormatGIF || min(metadata.Width, metadata.Height) < minInlineImageSide) {
+		return Eligibility{Reason: ReasonEmptyOrExcludedAsset}, nil
 	}
 	if exceedsImageAxis(metadata, policy.MaxImageAxis) {
 		return Eligibility{Reason: ReasonPixelLimit}, nil
@@ -205,18 +211,6 @@ func mediaInputFrom(metadata media.Metadata) *MediaInput {
 		Kind: kind, Format: metadata.Format, MIMEType: metadata.MediaType,
 		Width: metadata.Width, Height: metadata.Height,
 		DurationMS: durationMS, Animated: metadata.Animated,
-	}
-}
-
-func authoritativeRoleSource(source store.AttachmentRoleSource) bool {
-	switch source {
-	case store.AttachmentRoleSourceMIMEDisposition,
-		store.AttachmentRoleSourceProviderExplicit,
-		store.AttachmentRoleSourceImporterSemantics,
-		store.AttachmentRoleSourceRawMIMERepair:
-		return true
-	default:
-		return false
 	}
 }
 

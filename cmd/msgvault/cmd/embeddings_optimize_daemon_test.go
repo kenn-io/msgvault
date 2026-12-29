@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
@@ -157,7 +158,7 @@ func newDaemonOptimizeFixture(t *testing.T) (*config.Config, vector.GenerationID
 
 func TestDaemonOptimizeYieldsAndRestartsChangedSource(t *testing.T) {
 	cfg, gen := newDaemonOptimizeFixture(t)
-	owner, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, owner.Close()) }()
 	gate := api.NewSerialOperationGate()

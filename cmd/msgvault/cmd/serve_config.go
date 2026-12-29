@@ -13,7 +13,7 @@ func addServeConfigFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("mcp-allow-writes", false, "Expose the independent /mcp/writes catalog for trusted owner bearer clients")
 	addMCPWriteFlags(cmd, "mcp-")
 	cmd.Flags().String("bind", "", "Bind address or iface:NAME (overrides environment and config)")
-	cmd.Flags().Int("port", 0, "HTTP API port (0 chooses an open port; overrides environment and config)")
+	cmd.Flags().Int("port", 0, "HTTP API port (0 reuses the last automatic port if available; overrides environment and config)")
 }
 
 func serveRuntimeOverrides(cmd *cobra.Command) config.RuntimeOverrides {

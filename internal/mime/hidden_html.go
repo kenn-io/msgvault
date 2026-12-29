@@ -13,6 +13,7 @@ import (
 	"github.com/aymerick/douceur/css"
 	"github.com/aymerick/douceur/parser"
 	"github.com/gorilla/css/scanner"
+	"go.kenn.io/kit/htmltext"
 	"golang.org/x/image/colornames"
 	"golang.org/x/net/html"
 )
@@ -25,7 +26,26 @@ func HTMLHasHiddenText(rawHTML string) bool {
 		return false
 	}
 	doc, err := html.Parse(strings.NewReader(rawHTML))
-	return err != nil || htmlHasHiddenText(doc, htmlTextState{}, &inlineStyles{parsed: map[string][]inlineDeclaration{}})
+	return err != nil || findHiddenHTMLText(doc, htmlTextState{}, &inlineStyles{parsed: map[string][]inlineDeclaration{}}, false)
+}
+
+// HTMLVisibleText is HTMLBodyText without the text that HTMLHasHiddenText
+// looks for. It returns "" for HTML it can't check.
+func HTMLVisibleText(rawHTML string) string {
+	doc, err := html.Parse(strings.NewReader(strings.TrimPrefix(rawHTML, "\ufeff")))
+	if err != nil {
+		return ""
+	}
+	findHiddenHTMLText(doc, htmlTextState{}, &inlineStyles{parsed: map[string][]inlineDeclaration{}}, true)
+	var visible strings.Builder
+	if err := html.Render(&visible, doc); err != nil {
+		return ""
+	}
+	text, err := htmltext.Convert(visible.String(), htmltext.Options{KeepLinks: true})
+	if err != nil {
+		return ""
+	}
+	return text
 }
 
 // htmlTextState is what an element passes to its descendants. Hidden covers the whole subtree;
@@ -35,25 +55,36 @@ type htmlTextState struct {
 	color, background       string
 }
 
-func htmlHasHiddenText(node *html.Node, state htmlTextState, styles *inlineStyles) bool {
+// findHiddenHTMLText reports whether node holds hidden text. With remove set, it
+// blanks all the hidden text instead and returns false.
+func findHiddenHTMLText(node *html.Node, state htmlTextState, styles *inlineStyles, remove bool) bool {
 	if node.Type == html.ElementNode {
 		state = hiddenHTMLElement(node, state, styles)
 	}
 	if state.hidden || state.invisible || state.tiny || state.color == "transparent" || state.color != "" && state.color == state.background {
-		if node.Type == html.TextNode && readableHTMLText(node.Data) && node.Parent != nil && node.Parent.Data != "style" && node.Parent.Data != "script" {
-			return true
-		}
-	}
-	// A zero font size leaves an image or link visible.
-	if state.hidden || state.invisible || state.color == "transparent" || state.color != "" && state.color == state.background {
-		for _, attr := range node.Attr {
-			if (node.Data == "img" && attr.Key == "alt" || node.Data == "a" && attr.Key == "href") && readableHTMLText(attr.Val) {
+		if node.Type == html.TextNode && node.Parent != nil && node.Parent.Data != "style" && node.Parent.Data != "script" {
+			if remove {
+				node.Data = " "
+			} else if readableHTMLText(node.Data) {
 				return true
 			}
 		}
 	}
+	// A zero font size leaves an image or link visible. Removal can't tell
+	// whether the address or alt text shows, so it drops them.
+	if remove && state.tiny || state.hidden || state.invisible || state.color == "transparent" || state.color != "" && state.color == state.background {
+		for i, attr := range node.Attr {
+			if node.Data == "img" && attr.Key == "alt" || node.Data == "a" && attr.Key == "href" {
+				if remove {
+					node.Attr[i].Val = ""
+				} else if readableHTMLText(attr.Val) {
+					return true
+				}
+			}
+		}
+	}
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
-		if htmlHasHiddenText(child, state, styles) {
+		if findHiddenHTMLText(child, state, styles, remove) {
 			return true
 		}
 	}

@@ -17,7 +17,7 @@ Three architectural boundaries guide most engineering decisions here:
 | When touching... | Read first |
 | --- | --- |
 | Architecture, daemon ownership, data flow, storage (`message_bodies`, Parquet, packs), PostgreSQL scope | [Architecture](docs/architecture/overview.md), [Storage](docs/architecture/storage.md), [PostgreSQL](docs/architecture/postgresql.md) |
-| Build prerequisites, test scheduling, PostgreSQL/no-CGO tests, rapid property tests, `synctest` timing, benchmarks, CI & merge queue | [Development](docs/development.md) |
+| Build prerequisites, test scheduling, PostgreSQL/no-CGO tests, Hegel property tests, `synctest` timing, benchmarks, CI & merge queue | [Development](docs/development.md) |
 | Archive & HTTP API schema versions, `/api/v1/` authorization, cron schedule grammar, SQL & code conventions | [Archive schema](docs/development.md#archive-schema-version-maintenance), [API schema](docs/development.md#api-schema-version-maintenance), [Code conventions](docs/development.md#code-conventions), [SQL guidelines](docs/development.md#sql-guidelines) |
 | CLI commands, flags, defaults, runtime paths, HTTP API | [CLI reference](docs/cli-reference.md), [Configuration](docs/configuration.md), [API server](docs/api-server.md) |
 | Public/internal docs, writing style, changelog fragments (`docs/changelog.d/`), media/screenshots, Vercel deploy | [Docs contributor guide](docs/README.md), [Engineering records](docs/internal/README.md) |

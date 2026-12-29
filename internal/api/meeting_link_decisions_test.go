@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -17,11 +18,11 @@ type meetingDecisionTestStore struct {
 	*mockStore
 
 	err         error
-	left, right store.MeetingLinkRef
+	left, right meetinglink.Ref
 	decision    string
 }
 
-func (s *meetingDecisionTestStore) DecideMeetingLinkContext(_ context.Context, left, right store.MeetingLinkRef, decision string) (store.MeetingLinkDecisionResult, error) {
+func (s *meetingDecisionTestStore) DecideMeetingLinkContext(_ context.Context, left, right meetinglink.Ref, decision string) (store.MeetingLinkDecisionResult, error) {
 	s.left, s.right, s.decision = left, right, decision
 	return store.MeetingLinkDecisionResult{Left: "msg:1", Right: "msg:2", State: "link"}, s.err
 }
@@ -40,8 +41,8 @@ func TestMeetingDecisionOwnerHTTP(t *testing.T) {
 		srv.Router().ServeHTTP(w, req)
 		requirements.Equal(http.StatusOK, w.Code, w.Body.String())
 		assertions.Contains(w.Body.String(), `"state":"link"`)
-		assertions.Equal(store.MeetingLinkRef{Kind: "msg", MessageID: 1}, backend.left)
-		assertions.Equal(store.MeetingLinkRef{Kind: "msg", MessageID: 2}, backend.right)
+		assertions.Equal(meetinglink.Ref{Kind: "msg", MessageID: 1}, backend.left)
+		assertions.Equal(meetinglink.Ref{Kind: "msg", MessageID: 2}, backend.right)
 		assertions.Equal("link", backend.decision)
 	})
 	for _, tc := range []struct {

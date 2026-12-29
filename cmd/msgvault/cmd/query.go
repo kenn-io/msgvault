@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kit/tui/termtext"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -83,7 +84,7 @@ func runHTTPQuery(cmd *cobra.Command, sqlStr string) error {
 				}
 				reportedStartup = true
 			}
-			if !waitForRetry(cmd.Context(), 250*time.Millisecond) {
+			if !httpretry.Wait(cmd.Context(), 250*time.Millisecond) {
 				return fmt.Errorf("query: %w", cmd.Context().Err())
 			}
 			continue

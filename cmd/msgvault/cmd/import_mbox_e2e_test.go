@@ -214,7 +214,7 @@ func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 		"--checkpoint-interval", "1",
 	})
 
-	require.ErrorContains(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 errors")
+	require.EqualError(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 error")
 	assert.Contains(t, stdout.String(), "Import complete (with errors).\nResult: added=0 with_errors=true file=export.mbox\n")
 }
 
@@ -226,7 +226,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
 		tmp := t.TempDir()
 		zipPath := filepath.Join(tmp, "export.zip")
-		writeZipFile(t, zipPath, map[string]string{
+		email.WriteZip(t, zipPath, map[string]string{
 			"a.mbox": "From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n",
 			"b.mbox": "From b@example.com Mon Jan 1 00:00:00 2024\nSubject: Two\n\nBody\n",
 		})
@@ -260,7 +260,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		one := "From alice@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <one@example.com>\nSubject: One\n\nOne\n"
 		two := "From bob@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <two@example.com>\nSubject: Two\n\nTwo\n"
 		added := "From carol@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <new@example.com>\nSubject: New\n\nNew\n"
-		writeZipFile(t, zipPath, map[string]string{"a.mbox": one, "b.mbox": two})
+		email.WriteZip(t, zipPath, map[string]string{"a.mbox": one, "b.mbox": two})
 		files, err := mboxzip.ResolveMboxExport(t.Context(), zipPath, tmp, nil)
 		require.NoError(t, err)
 		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
@@ -275,7 +275,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, summary.HardErrors)
 		require.NoError(t, st.Close())
-		writeZipFile(t, zipPath, map[string]string{"a.mbox": added + one, "b.mbox": two})
+		email.WriteZip(t, zipPath, map[string]string{"a.mbox": added + one, "b.mbox": two})
 		rootCmd.SetOut(io.Discard)
 		rootCmd.SetErr(io.Discard)
 		rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", zipPath, "--source-type", "mbox", "--no-attachments"})
@@ -449,7 +449,7 @@ func TestImportMboxCmd_TildeZip(t *testing.T) {
 
 	name := "takeout-20261213T100000Z-001.zip"
 	require.NoError(os.Mkdir(filepath.Join(home, "Downloads"), 0o700))
-	writeZipFile(t, filepath.Join(home, "Downloads", name), map[string]string{
+	email.WriteZip(t, filepath.Join(home, "Downloads", name), map[string]string{
 		"Takeout/Mail/All mail.mbox": "From a@example.com Mon Jan 1 00:00:00 2024\n" +
 			"From: a@example.com\nSubject: hi\nMessage-ID: <one@example.com>\n\nbody\n",
 	})
@@ -494,7 +494,7 @@ func TestImportMboxCmd_DeletedInThunderbird(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "export.zip")
 	const deleted = "From a@example.com Mon Jan 1 00:00:00 2024\nX-Mozilla-Status: 0009\nX-Mozilla-Status2: 00000000\nSubject: Deleted\n\nBody\n"
-	writeZipFile(t, path, map[string]string{
+	email.WriteZip(t, path, map[string]string{
 		"a.mbox": deleted,
 		"b.mbox": deleted,
 	})
@@ -504,4 +504,44 @@ func TestImportMboxCmd_DeletedInThunderbird(t *testing.T) {
 	rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", path, "--no-attachments"})
 	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
 	assert.Contains(t, stdout.String(), "  Deleted or moved in Thunderbird: 2 messages (not imported)\n")
+}
+
+func TestImportMboxCmd_CheckpointError(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	const start = "From a@example.test Mon Jan 1 00:00:00 2024\nSubject: "
+	require.NoError(t, os.WriteFile(path, []byte(start+"First\n\nGood\n"+start+"Last\n\nAlso good\n"), 0600))
+	for _, mode := range []string{"complete", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := lifecycleTestConfig(t.TempDir())
+			st, err := store.Open(cfg.DatabaseDSN())
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, st.Close()) })
+			require.NoError(t, st.InitSchemaContext(t.Context()))
+			_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_checkpoint
+				BEFORE UPDATE OF messages_processed ON sync_runs
+				WHEN NEW.messages_processed > 0 AND NEW.errors_count = 0
+				BEGIN SELECT RAISE(FAIL, 'checkpoint failed'); END`)
+			require.NoError(t, err)
+			recordCacheRebuilds(t, cfg)
+			ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
+			defer cancel()
+			if mode == "cancel" {
+				invocationFromContext(ctx).logger = slog.New(&cancelOnLogMessageHandler{Handler: slog.DiscardHandler, message: "failed to save checkpoint", cancel: cancel})
+			}
+			cmd := &cobra.Command{Use: "import-mbox"}
+			cmd.SetContext(ctx)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err = importMboxCmd.RunE(cmd, []string{"archive@example.test", path})
+			if mode == "cancel" {
+				var interrupted *mailImportInterruptedError
+				require.ErrorAs(t, err, &interrupted)
+				return
+			}
+			require.EqualError(t, err, "import completed with 1 error")
+			assert.Contains(t, out.String(), "Added:          2 messages")
+		})
+	}
 }

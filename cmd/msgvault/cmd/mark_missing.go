@@ -20,7 +20,7 @@ const markMissingSampleSize = 20
 
 func newMarkMissingCmd() *cobra.Command {
 	var sourceID int64
-	var dryRun bool
+	var dryRun, notmuch bool
 	var maxFraction float64
 	cmd := &cobra.Command{
 		Use:   "mark-missing <message-ids-file>",
@@ -30,7 +30,13 @@ complete listing of the Message-IDs the source still holds, one per line (angle
 brackets and a notmuch "id:" prefix are accepted). Messages whose Message-ID is
 absent are marked deleted at the source: search stops showing them, and
 'msgvault gc' purges them later. A marked message whose Message-ID is listed
-again is unmarked. Messages without a Message-ID are never marked.
+again is unmarked.
+
+Messages without a usable Message-ID are skipped rather than marked. For a
+listing from 'notmuch search', pass --notmuch to mark them too: notmuch lists
+such a Maildir message under a hash, which this command works out as well.
+Messages without a From, To, and Subject are always skipped, because notmuch
+does not list them.
 
 The listing must cover every folder and file ever imported into the source.
 Import first, then make the listing, then run this command, so mail that
@@ -43,7 +49,7 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 'msgvault deletion mark --undo' or run again with a complete listing.`,
 		Example: `  notmuch new
   notmuch search --exclude=false --output=messages '*' > present.txt
-  msgvault deletion mark-missing present.txt --source-id 1 --dry-run`,
+  msgvault deletion mark-missing present.txt --source-id 1 --notmuch --dry-run`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !isDaemonCLISubprocess() {
@@ -60,12 +66,12 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 			if err != nil {
 				return err
 			}
-			listed, err := importer.ReadMessageIDs(f)
+			listed, err := importer.ReadMessageIDs(f, notmuch)
 			_ = f.Close()
 			if err != nil {
 				return fmt.Errorf("read %s: %w", args[0], err)
 			}
-			if len(listed) == 0 {
+			if len(listed.IDs) == 0 {
 				return fmt.Errorf("%s lists no Message-IDs", args[0])
 			}
 			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
@@ -82,13 +88,14 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 	}
 	cmd.Flags().Int64Var(&sourceID, "source-id", 0, "source to compare (see account list)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "list every message that would be marked, without changing anything")
+	cmd.Flags().BoolVar(&notmuch, "notmuch", false, "the listing is from notmuch search; also mark messages without a usable Message-ID")
 	cmd.Flags().Float64Var(&maxFraction, "max-fraction", 0.02, "refuse to mark more than this share of live messages (above 0, at most 1)")
 	return cmd
 }
 
 // markMissing reports what the listing changes and, unless dryRun is set,
 // applies it. changed is true once a write was attempted.
-func markMissing(ctx context.Context, out io.Writer, s *store.Store, sourceID int64, listed map[string]struct{}, maxFraction float64, dryRun bool) (changed bool, err error) {
+func markMissing(ctx context.Context, out io.Writer, s *store.Store, sourceID int64, listed importer.MessagePresenceListing, maxFraction float64, dryRun bool) (changed bool, err error) {
 	plan, planErr := importer.PlanMissingByMessageID(ctx, s, sourceID, listed, maxFraction)
 	if planErr != nil && !errors.Is(planErr, importer.ErrTooManyMissing) {
 		return false, planErr

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/filenamediscovery"
 	"go.kenn.io/msgvault/internal/personscope"
@@ -69,7 +70,7 @@ func newPersonFilesCommand(deps personFilesCommandDeps) *cobra.Command {
 		Short: "Retrieve files related to one durable person",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			personID, err := positivePersonCLIArg(command, args[0], personValue)
+			personID, err := profileRuntime.PositiveID(command, args[0], personValue)
 			if err != nil {
 				return err
 			}
@@ -230,7 +231,7 @@ func writePersonFilenameSuggestionsOutput(command *cobra.Command, response gener
 	for _, row := range response.Suggestions {
 		_, _ = fmt.Fprintf(w, "%d\t%d\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%s\t%v\t%v\t%v\n",
 			row.ID, row.MessageID, row.ConversationID, row.SourceID, personFilesTimestamp(row.OccurredAt),
-			textutil.SanitizeTerminal(row.Filename), pointerString(row.MimeType), row.SizeBytes, row.ContentState, row.FilenameMatch,
+			textutil.SanitizeTerminal(row.Filename), clioutput.StringValue(row.MimeType), row.SizeBytes, row.ContentState, row.FilenameMatch,
 			row.PersonProvenance.ParticipantIds, row.PersonProvenance.Roles, row.PersonProvenance.Directions)
 	}
 	if err := w.Flush(); err != nil {
@@ -302,7 +303,7 @@ func writePersonFilesOutput(command *cobra.Command, output personFilesOutput) er
 		for i, result := range output.Metadata.Files {
 			_, _ = fmt.Fprintf(w, "metadata\t%d\t%d\t%d\t%d\t%d\t%s\t-\t%s\t%s\t%v\t%v\t%v\t-\n",
 				i+1, result.ID, result.MessageID, result.ConversationID, result.SourceID, result.EntryKey,
-				personFilesTimestamp(&result.OccurredAt), textutil.SanitizeTerminal(pointerString(result.Filename)),
+				personFilesTimestamp(&result.OccurredAt), textutil.SanitizeTerminal(clioutput.StringValue(result.Filename)),
 				result.PersonProvenance.ParticipantIds, result.PersonProvenance.Roles,
 				result.PersonProvenance.Directions)
 		}
@@ -334,11 +335,4 @@ func personProvenanceColumns(provenance *personscope.Provenance) ([]int64, []per
 		return nil, nil, nil
 	}
 	return provenance.ParticipantIDs, provenance.Roles, provenance.Directions
-}
-
-func pointerString(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }

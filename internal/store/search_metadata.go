@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -39,7 +40,7 @@ func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Qu
 	}
 	err := queryInChunksContext(ctx, db, ids, nil, `SELECT m.id, COALESCE(m.attachment_count, 0), a.id IS NOT NULL, COALESCE(a.filename, '')
 		FROM messages m LEFT JOIN attachments a ON a.message_id = m.id
-		WHERE m.id IN (%s) ORDER BY m.id, a.id`, func(rows *loggedRows) error {
+		WHERE m.id IN (%s) ORDER BY m.id, a.id`, func(rows *sqltrace.Rows) error {
 		var id int64
 		var count int
 		var hasRow bool
@@ -78,7 +79,7 @@ func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Qu
 		return result, nil
 	}
 	minID, maxID := slices.Min(ids), slices.Max(ids)
-	err = queryInChunksContext(ctx, db, ids, []any{expression, minID, maxID}, searchMetadataSnippetSQL, func(rows *loggedRows) error {
+	err = queryInChunksContext(ctx, db, ids, []any{expression, minID, maxID}, searchMetadataSnippetSQL, func(rows *sqltrace.Rows) error {
 		var id int64
 		var excerpt string
 		if err := rows.Scan(&id, &excerpt); err != nil {

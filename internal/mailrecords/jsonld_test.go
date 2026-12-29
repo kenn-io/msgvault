@@ -240,7 +240,9 @@ func FuzzJSONLDClaims(f *testing.F) {
 		var decoded any
 		var canonical []byte
 		if json.Unmarshal([]byte(body), &decoded, jsonexact.PreserveNumbers) == nil {
-			canonical, _ = json.Marshal(decoded)
+			var err error
+			canonical, err = json.Marshal(decoded)
+			require.NoError(t, err)
 		}
 		assert.LessOrEqual(t, len(result.Records), MaxRecords)
 		count := 0

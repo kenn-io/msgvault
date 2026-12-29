@@ -6,12 +6,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/subsetcopy"
 )
 
 func TestCopySubsetPreservesInferenceDebtWithoutApproval(t *testing.T) {
 	tests := []struct {
 		name        string
-		options     CopySubsetOptions
+		options     subsetcopy.Options
 		legacy      string
 		employment  bool
 		historical  bool
@@ -20,14 +21,14 @@ func TestCopySubsetPreservesInferenceDebtWithoutApproval(t *testing.T) {
 		revision    int64
 		want        int64
 	}{
-		{name: "approved attributes", options: CopySubsetOptions{IncludeAttributes: true}, revision: 9, want: 9},
-		{name: "historical debt", options: CopySubsetOptions{IncludeAttributes: true}, historical: true, revision: 7, want: 7},
-		{name: "legacy attributes without table", options: CopySubsetOptions{IncludeAttributes: true}, legacy: "table", want: 1},
-		{name: "legacy attributes without state", options: CopySubsetOptions{IncludeAttributes: true}, legacy: "row", want: 1},
-		{name: "approved employment", options: CopySubsetOptions{IncludeProfiles: true}, employment: true, revision: 6, want: 6},
-		{name: "legacy employment", options: CopySubsetOptions{IncludeProfiles: true}, employment: true, legacy: "table", want: 1},
-		{name: "manual profiles", options: CopySubsetOptions{IncludeProfiles: true, IncludeAttributes: true}, employment: true, manual: true},
-		{name: "nonportable inferred attribute", options: CopySubsetOptions{IncludeAttributes: true}, nonportable: true},
+		{name: "approved attributes", options: subsetcopy.Options{IncludeAttributes: true}, revision: 9, want: 9},
+		{name: "historical debt", options: subsetcopy.Options{IncludeAttributes: true}, historical: true, revision: 7, want: 7},
+		{name: "legacy attributes without table", options: subsetcopy.Options{IncludeAttributes: true}, legacy: "table", want: 1},
+		{name: "legacy attributes without state", options: subsetcopy.Options{IncludeAttributes: true}, legacy: "row", want: 1},
+		{name: "approved employment", options: subsetcopy.Options{IncludeProfiles: true}, employment: true, revision: 6, want: 6},
+		{name: "legacy employment", options: subsetcopy.Options{IncludeProfiles: true}, employment: true, legacy: "table", want: 1},
+		{name: "manual profiles", options: subsetcopy.Options{IncludeProfiles: true, IncludeAttributes: true}, employment: true, manual: true},
+		{name: "nonportable inferred attribute", options: subsetcopy.Options{IncludeAttributes: true}, nonportable: true},
 		{name: "identity only", revision: 9},
 	}
 	for _, test := range tests {
@@ -135,10 +136,10 @@ func TestCopySubsetPreservesInferenceDebtWithoutApproval(t *testing.T) {
 func TestCopySubsetPreservesInferredDisplayNameOwner(t *testing.T) {
 	tests := []struct {
 		name        string
-		options     CopySubsetOptions
+		options     subsetcopy.Options
 		wantRetired bool
 	}{
-		{name: "profiles", options: CopySubsetOptions{IncludeProfiles: true}, wantRetired: true},
+		{name: "profiles", options: subsetcopy.Options{IncludeProfiles: true}, wantRetired: true},
 		{name: "identity only"},
 	}
 	for _, test := range tests {

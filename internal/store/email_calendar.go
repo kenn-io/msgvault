@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // Match the MIME type without allocating a lowercase copy of the email.
@@ -77,7 +78,7 @@ func upsertEmailRaw(q querier, messageID int64, rawData []byte, format string) e
 func (s *Store) UnsentMessagesContext(ctx context.Context, sourceID int64, keys []string) (map[string]bool, error) {
 	unsent := make(map[string]bool)
 	err := queryInChunksContext(ctx, s.db, keys, []any{sourceID},
-		"SELECT m.source_message_id FROM messages m WHERE m.is_sent=FALSE AND m.source_id=? AND m.source_message_id IN (%s)", func(rows *loggedRows) error {
+		"SELECT m.source_message_id FROM messages m WHERE m.is_sent=FALSE AND m.source_id=? AND m.source_message_id IN (%s)", func(rows *sqltrace.Rows) error {
 			var key string
 			if err := rows.Scan(&key); err != nil {
 				return err

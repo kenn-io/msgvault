@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -533,6 +534,7 @@ func TestResolveMessageID(t *testing.T) {
 	numeric := f.CreateMessage("999999")
 	deleted := f.CreateMessage("source-deleted")
 	loser := f.CreateMessage("dedup-loser")
+	f.CreateMessage(strconv.FormatInt(loser, 10))
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`), deleted)
 	must.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`), loser)
@@ -552,7 +554,7 @@ func TestResolveMessageID(t *testing.T) {
 		{name: "internal before provider", ref: strconv.FormatInt(internal, 10), want: internal},
 		{name: "numeric provider fallback", ref: "999999", want: numeric},
 		{name: "source-deleted retained", ref: "source-deleted", want: deleted},
-		{name: "dedup internal hidden", ref: strconv.FormatInt(loser, 10), wantErr: store.ErrMessageNotFound},
+		{name: "hidden internal before provider", ref: strconv.FormatInt(loser, 10), wantErr: visibility.ErrMessageHidden},
 		{name: "ambiguous provider", ref: "shared", wantErr: query.ErrAmbiguousReference},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

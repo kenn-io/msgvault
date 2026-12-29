@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/calcontrol"
 	"go.kenn.io/msgvault/internal/config"
@@ -300,7 +301,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	primaryResponse := httptest.NewRecorder()
 	server.Router().ServeHTTP(primaryResponse, primaryRequest)
 	assertions.Equal(http.StatusForbidden, primaryResponse.Code)
-	var primaryError api.ErrorResponse
+	var primaryError apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(primaryResponse.Body.Bytes(), &primaryError))
 	assertions.Equal(calcontrol.ErrDenied.Error(), primaryError.Message)
 	request.CalendarID = "other@example.com"
@@ -395,7 +396,7 @@ func TestCalendarControlDelegatedSetupHidesConfiguration(t *testing.T) {
 			response := httptest.NewRecorder()
 			server.Router().ServeHTTP(response, request)
 			assertions.Equal(http.StatusForbidden, response.Code, response.Body.String())
-			var result api.ErrorResponse
+			var result apiwire.ErrorResponse
 			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &result))
 			assertions.Equal(calcontrol.ErrDenied.Error(), result.Message)
 			assertions.NotContains(response.Body.String(), credentialPath)

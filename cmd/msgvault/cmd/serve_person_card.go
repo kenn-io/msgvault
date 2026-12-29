@@ -4,13 +4,13 @@ import (
 	"context"
 	"time"
 
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
-	_ api.PersonCardStore         = (*storeAPIAdapter)(nil)
-	_ api.PersonCardMeetingsStore = (*storeAPIAdapter)(nil)
+	_ directory.PersonCardStore         = (*storeAPIAdapter)(nil)
+	_ directory.PersonCardMeetingsStore = (*storeAPIAdapter)(nil)
 )
 
 func (a *storeAPIAdapter) ResolveEmailMatchesContext(ctx context.Context, email string) (store.PersonEmailMatches, error) {

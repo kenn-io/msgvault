@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 // VisualPolicyCleanupCursor follows the existing publication primary key.
@@ -23,7 +25,7 @@ type VisualPolicyCleanupPage struct {
 }
 
 func visualPolicyOwnerCurrentSQL(alias string) string {
-	return fmt.Sprintf(`g.state<>'retired' AND EXISTS(SELECT 1 FROM messages m WHERE m.id=%[1]s.message_id AND `+LiveMessagesWhere("m", true)+` AND `+FullMessageWhere("m")+` AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id AND a.attachment_role='standalone' AND a.role_source IN ('mime_disposition','provider_explicit','importer_semantics','raw_mime_repair') AND (LOWER(COALESCE(a.content_hash,''))=%[1]s.blob_hash OR (COALESCE(a.content_hash,'')='' AND LOWER(a.storage_path)=SUBSTR(%[1]s.blob_hash,1,2)||'/'||%[1]s.blob_hash))))`, alias)
+	return fmt.Sprintf(`g.state<>'retired' AND EXISTS(SELECT 1 FROM messages m WHERE m.id=%[1]s.message_id AND `+LiveMessagesWhere("m", true)+` AND `+FullMessageWhere("m")+` AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id AND `+dbschema.VisualRoleWhere("a")+` AND (LOWER(COALESCE(a.content_hash,''))=%[1]s.blob_hash OR (COALESCE(a.content_hash,'')='' AND LOWER(a.storage_path)=SUBSTR(%[1]s.blob_hash,1,2)||'/'||%[1]s.blob_hash))))`, alias)
 }
 
 // VisualPolicyTokensCurrent returns which tokens current publication/claim

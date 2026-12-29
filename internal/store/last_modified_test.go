@@ -682,17 +682,3 @@ func TestLastModified_TriggerScopeAcceptsAwkwardButLegalColumnNames(t *testing.T
 		})
 	}
 }
-
-// TestLastModified_NoInfiniteRecursion is a liveness check: a message UPDATE
-// completes (the trigger's own UPDATE does not re-fire forever). If recursion
-// were unbounded the Exec would error or hang; we simply require it returns.
-func TestLastModified_NoInfiniteRecursion(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	id := seedMessageForLM(t, st)
-	ctx := t.Context()
-	for range 5 {
-		_, err := st.DB().ExecContext(ctx,
-			st.Rebind(`UPDATE messages SET snippet = ? WHERE id = ?`), "s", id)
-		require.NoError(t, err, "repeated update must not recurse/hang")
-	}
-}

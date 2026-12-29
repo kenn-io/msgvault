@@ -13,6 +13,8 @@ import (
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const meetingResultSchemaVersion = 1
@@ -334,7 +336,7 @@ func (s *Store) loadMeetingRaw(ctx context.Context, tx *loggedTx, id int64) (str
 	if err != nil {
 		return "", nil, fmt.Errorf("load meeting transcript %d: %w", id, err)
 	}
-	raw, _, err := decodeMessageRawBounded(compressed, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
+	raw, _, err := rawmessage.DecodeBounded(compressed, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
 	if errors.Is(err, errMeetingRawTooLarge) {
 		return "", nil, err
 	}
@@ -577,7 +579,7 @@ func nullableFloatPointer(value sql.NullFloat64) *float64 {
 	return &result
 }
 func loadMeetingContextParticipantsPage(ctx context.Context, r interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
 }, ids []int64) (map[int64][]meetingcontent.Participant, error) {
 	out := make(map[int64][]meetingcontent.Participant, len(ids))
 	if len(ids) == 0 {

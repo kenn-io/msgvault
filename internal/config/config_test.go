@@ -669,24 +669,6 @@ enabled = false
 	assert.True(cfg.Accounts[0].Enabled)
 }
 
-func TestLoadWithServerDaemonIdleTimeout(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := t.TempDir()
-
-	configContent := `
-[server]
-daemon_idle_timeout = "6h"
-`
-	configPath := filepath.Join(tmpDir, "config.toml")
-	require.NoError(os.WriteFile(configPath, []byte(configContent), 0o644), "WriteFile()")
-
-	cfg, err := Load(configPath, "")
-	require.NoError(err, "Load()")
-
-	assert.Equal(6*time.Hour, cfg.Server.DaemonIdleTimeout)
-}
-
 func TestLoadWithServerDaemonAutoStart(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -2282,6 +2264,43 @@ func TestLoadMultimodalSectionPresence(t *testing.T) {
 	}
 }
 
+func TestLoadVectorEnabledPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, content                        string
+		missingFile                          bool
+		wantEnabled, wantSet, wantExplicitly bool
+	}{
+		{name: "missing file", missingFile: true},
+		{name: "empty file"},
+		{name: "vector table without enabled", content: "[vector]\nbackend = \"sqlite-vec\"\n"},
+		{name: "multimodal disabled leaves vector enabled unset", content: "[vector.multimodal]\nenabled = false\n"},
+		{name: "explicit false", content: "[vector]\nenabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "mixed-case false", content: "[vector]\nEnabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "mixed-case table and key false", content: "[Vector]\nEnabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "dotted explicit false", content: "vector.enabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "dotted mixed-case false", content: "Vector.Enabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "explicit true", content: "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"test-model\"\ndimension = 384\n", wantEnabled: true, wantSet: true},
+		{name: "mixed-case true", content: "[vector]\nEnabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"test-model\"\ndimension = 384\n", wantEnabled: true, wantSet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var cfg *Config
+			var err error
+			if tc.missingFile {
+				cfg, err = Load("", dir)
+			} else {
+				path := filepath.Join(dir, "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+				cfg, err = Load(path, "")
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantEnabled, cfg.Vector.Enabled)
+			assert.Equal(t, tc.wantSet, cfg.Vector.EnabledSet)
+			assert.Equal(t, tc.wantExplicitly, cfg.Vector.ExplicitlyDisabled())
+		})
+	}
+}
+
 func TestLoadRejectsInvalidEnabledMultimodalConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.toml")
@@ -2617,6 +2636,24 @@ zstd_level = 20
 // same tilde-expansion pass every other configured path gets (mirrors
 // TestLoadExpandsVectorDBPath). Before the fix, repo = "~/backups" stayed
 // literal instead of resolving to the user's home directory.
+func TestLoadExpandsSynctechSMSSourcePathTilde(t *testing.T) {
+	require := require.New(t)
+
+	home, err := os.UserHomeDir()
+	require.NoError(err)
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(os.WriteFile(configPath, []byte(`
+[[synctech_sms.sources]]
+name = "phone"
+path = "~/sms"
+`), 0o600))
+
+	cfg, err := Load(configPath, "")
+	require.NoError(err)
+	require.Len(cfg.SynctechSMS.Sources, 1)
+	assert.Equal(t, filepath.Join(home, "sms"), cfg.SynctechSMS.Sources[0].Path)
+}
+
 func TestLoadExpandsBackupRepoTilde(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

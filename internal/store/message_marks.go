@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 type MessageReaction struct {
@@ -98,11 +100,13 @@ func deletedDraftSQL(dialect Dialect) string {
  AND src.source_type <> 'msmail' AND ` + imapContentOriginSQL(dialect, "m") + ` <> 'outgoing')`
 }
 
+// maildirDraftSQL matches a message whose Maildir file has the draft flag.
+const maildirDraftSQL = `(src.source_type='maildir' AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id=ml.label_id
+ WHERE ml.message_id=m.id AND l.source_id=m.source_id AND l.label_type='system' AND l.source_label_id='DRAFT'))`
+
 func draftColumnsSQL(dialect Dialect) string {
 	const text = "src.source_type = 'synctech_sms' AND m.is_sent = FALSE"
-	return `(src.source_type NOT IN ('signal', 'synctech_sms') AND (` + deletedDraftSQL(dialect) + ` OR NOT COALESCE(m.is_sent, TRUE) OR ` + draftEvidenceInSchemaSQL("", "m", "src") + ` OR
- (src.source_type='maildir' AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id=ml.label_id
- WHERE ml.message_id=m.id AND l.source_id=m.source_id AND l.label_type='system' AND l.source_label_id='DRAFT')))
+	return `(src.source_type NOT IN ('signal', 'synctech_sms') AND (` + deletedDraftSQL(dialect) + ` OR NOT COALESCE(m.is_sent, TRUE) OR ` + draftEvidenceInSchemaSQL("", "m", "src") + ` OR ` + maildirDraftSQL + `)
  AND NOT ` + SentConfirmedSQL(dialect, "", "m", "src") + `),
 		CASE WHEN ` + text + ` THEN (SELECT raw_data FROM message_raw WHERE message_id = m.id) END,
 		CASE WHEN ` + text + ` THEN (SELECT compression FROM message_raw WHERE message_id = m.id) END`
@@ -118,7 +122,7 @@ func (d draftEvidence) IsDraft() bool {
 	if d.Raw == nil {
 		return d.Unsent
 	}
-	raw, err := decodeMessageRaw(d.Raw, d.Compression)
+	raw, err := rawmessage.Decode(d.Raw, d.Compression)
 	if err != nil {
 		return false
 	}

@@ -6,11 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -1103,6 +1108,38 @@ func (s *Store) PinSyncHandoffCursorContext(ctx context.Context, syncID int64, c
 	})
 }
 
+// ImportError identifies an item left out of a local import.
+type ImportError struct {
+	Name string
+	Err  error
+}
+
+func (f ImportError) Error() string {
+	message := f.Err.Error()
+	if e, ok := errors.AsType[*os.PathError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
+	} else if e, ok := errors.AsType[*os.LinkError](f.Err); ok {
+		message = strings.Replace(message, e.Error(), e.Err.Error(), 1)
+	}
+	if f.Name == "" {
+		return message
+	}
+	return f.Name + ": " + message
+}
+
+// RecordImportFailuresContext saves display-only failures outside mail retry phases.
+func (s *Store) RecordImportFailuresContext(ctx context.Context, syncID int64, failures []ImportError) error {
+	for _, failure := range failures {
+		if err := s.RecordSyncRunItemContext(ctx, SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: uuid.NewString(), Phase: "import",
+			Status: SyncRunItemStatusError, ErrorKind: "import_error", ErrorMessage: textutil.SanitizeTerminal(failure.Error()),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RecordSyncRunItem records a per-item outcome. Gmail also uses acquisition
 // errors as retry debt, so callers must not advance past an acquisition whose
 // error could not be recorded.
@@ -1184,10 +1221,10 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		args = append(args, status)
 	}
 	if status == SyncRunItemStatusError {
-		// Recognize the synthetic marker text without hiding genuine
-		// failures, even if a later attempt repaired the files.
-		// A PST import's pending save ("#saving") is no failure once it settles.
-		query += ` AND NOT (
+		// Hide settled synthetic markers and PST "#saving" entries, not genuine
+		// failures, even if repaired. A saved SyncTech message with a file left
+		// out isn't a failure either; Sources lists it as unresolved.
+		query += ` AND COALESCE(error_kind, '') NOT IN ('` + SynctechAttachmentsTooLarge + `', '` + SynctechAttachmentsDamaged + `') AND NOT (
 			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
 			  AND COALESCE(error_message, '') = ?
 			  OR source_message_id LIKE '%#saving')
@@ -1336,7 +1373,7 @@ func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int
 	return scanSyncRunItems(rows)
 }
 
-func scanSyncRunItems(rows *loggedRows) ([]SyncRunItem, error) {
+func scanSyncRunItems(rows *sqltrace.Rows) ([]SyncRunItem, error) {
 	items := make([]SyncRunItem, 0)
 	for rows.Next() {
 		var item SyncRunItem
@@ -2221,7 +2258,7 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 			return nil, ctx.Err()
 		}
 		slog.Warn("failed to add source to default collection (self-heals on next InitSchema)",
-			sourceIDColumnName, source.ID,
+			dbschema.SourceIDColumnName, source.ID,
 			"identifier", identifier,
 			"error", err,
 		)
@@ -2300,10 +2337,27 @@ func (s *Store) ListSources(sourceType string) ([]*Source, error) {
 	return s.ListSourcesContext(context.Background(), sourceType)
 }
 
+// HasSeveralAccounts reports whether more than one account of a source type
+// syncs. They share the settings of that type, so a chat filter meant for one
+// can match nothing in another.
+func (s *Store) HasSeveralAccounts(ctx context.Context, sourceType string) (bool, error) {
+	sources, err := s.ListSourcesContext(ctx, sourceType)
+	if err != nil {
+		return false, err
+	}
+	accounts := 0
+	for _, source := range sources {
+		if !source.HistoryOnly && source.MergedIntoSourceID == 0 {
+			accounts++
+		}
+	}
+	return accounts > 1, nil
+}
+
 // ListSourcesContext is the request-aware form of ListSources.
 func (s *Store) ListSourcesContext(ctx context.Context, sourceType string) ([]*Source, error) {
 	scope, scopeArgs := sourceScopeClause(ctx, "id")
-	var rows *loggedRows
+	var rows *sqltrace.Rows
 	var err error
 
 	if sourceType != "" {

@@ -18,6 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
+	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"golang.org/x/oauth2"
@@ -33,7 +35,7 @@ func TestRunConfiguredInlineSyncRotatesAccountsAfterYield(t *testing.T) {
 			checks := assert.New(t)
 			requires := require.New(t)
 			previousRotation := scheduledInlineRotation
-			scheduledInlineRotation = &scheduledAccountRotation{}
+			scheduledInlineRotation = &syncattempt.Rotation{Record: recordSyncAttempt}
 			t.Cleanup(func() { scheduledInlineRotation = previousRotation })
 			st := testutil.NewTestStore(t)
 			cfg := config.NewDefaultConfig()
@@ -114,7 +116,7 @@ func TestRunConfiguredInlineSyncRotatesAccountsAfterYield(t *testing.T) {
 
 func TestScheduledInlineSharesGateAndFinishesContinuation(t *testing.T) {
 	previousRotation := scheduledInlineRotation
-	scheduledInlineRotation = &scheduledAccountRotation{}
+	scheduledInlineRotation = &syncattempt.Rotation{Record: recordSyncAttempt}
 	t.Cleanup(func() { scheduledInlineRotation = previousRotation })
 	st := testutil.NewTestStore(t)
 	cfg := config.NewDefaultConfig()
@@ -132,7 +134,7 @@ func TestScheduledInlineSharesGateAndFinishesContinuation(t *testing.T) {
 	}
 	t.Cleanup(func() { close(fixture.release) })
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "scheduled sync")).WithYieldPollInterval(10 * time.Millisecond).WithLogger(testDiscardLogger())
+	sched := scheduler.New(nil).WithWorkTracker(daemonjobs.Label(gate, "scheduled sync")).WithYieldPollInterval(10 * time.Millisecond).WithLogger(testDiscardLogger())
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	require.NoError(t, sched.AddJob(scheduler.Job{Name: "inline", Schedule: "55 * * * *", Preemptible: true, Run: func(ctx context.Context) error {
 		return runConfiguredInlineSync(testInvocationContext(ctx, cfg, invocationOptions{}), st)

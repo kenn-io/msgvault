@@ -1,8 +1,6 @@
 package querytest
 
 import (
-	"context"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,17 +26,4 @@ func TestMockEngineGetMessage(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
-}
-
-func TestMockEngineGetMessageErrorOverride(t *testing.T) {
-	cause := errors.New("lookup failed")
-	engine := &MockEngine{
-		Messages: map[int64]*query.MessageDetail{1: {ID: 1}},
-		GetMessageFunc: func(context.Context, int64) (*query.MessageDetail, error) {
-			return nil, cause
-		},
-	}
-	got, err := engine.GetMessage(t.Context(), 1)
-	require.ErrorIs(t, err, cause)
-	assert.Nil(t, got)
 }

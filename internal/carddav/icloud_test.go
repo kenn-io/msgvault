@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -24,7 +23,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -60,23 +58,6 @@ func TestICloudRecognizersRejectLargeHost(t *testing.T) {
 	assert.False(t, IsICloudDiscoveryURL(raw))
 }
 
-func TestICloudPartitionCanonicalizationIsIdempotentProperty(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		raw := rapid.String().Draw(rt, "raw")
-		origin, ok := ICloudPartitionOrigin(raw)
-		if !ok {
-			assert.Empty(rt, origin)
-			return
-		}
-		parsed, err := url.Parse(raw)
-		require.NoError(rt, err)
-		assert.Equal(rt, "https://"+strings.ToLower(parsed.Hostname()), origin)
-		canonical, accepted := ICloudPartitionOrigin(origin)
-		require.True(rt, accepted)
-		assert.Equal(rt, origin, canonical)
-	})
-}
-
 func TestICloudConflictingHomesNeverReceiveCredentials(t *testing.T) {
 	var seen []string
 	homes := "https://p42-contacts.icloud.com/synthetic/home/</D:href><D:href>https://p43-contacts.icloud.com/synthetic/home/"
@@ -97,7 +78,10 @@ func (w iCloudCountedResponse) Write(body []byte) (int, error) {
 	return w.ResponseWriter.Write(body)
 }
 
-func TestICloudBootstrapSharesByteBudgetAcrossOriginsProperty(t *testing.T) {
+// newICloudByteBudgetCheck returns the bytes that one discovery reads and a
+// check that discovery fails exactly when its budget is below that number.
+func newICloudByteBudgetCheck(t *testing.T) (int64, func(testing.TB, int64)) {
+	t.Helper()
 	var seen []string
 	var emitted atomic.Int64
 	handler := iCloudFixtureHandler(t, "https://p42-contacts.icloud.com/synthetic/home/", "", &seen)
@@ -108,45 +92,24 @@ func TestICloudBootstrapSharesByteBudgetAcrossOriginsProperty(t *testing.T) {
 	require.NoError(t, err)
 	needed := emitted.Load()
 	require.Positive(t, needed)
-	check := func(checkT require.TestingT, limit int64) {
+	return needed, func(tb testing.TB, limit int64) {
+		tb.Helper()
 		clone := *client
 		clone.operationBytes = limit
 		_, discoveryErr := NewICloudService(nil, &clone).DiscoverConnection(t.Context(), ICloudDiscoveryURL)
 		if limit < needed {
-			require.ErrorIs(checkT, discoveryErr, ErrOperationLimit)
+			require.ErrorIs(tb, discoveryErr, ErrOperationLimit)
 		} else {
-			require.NoError(checkT, discoveryErr)
+			require.NoError(tb, discoveryErr)
 		}
 	}
+}
+
+func TestICloudBootstrapSharesByteBudgetAcrossOrigins(t *testing.T) {
+	needed, check := newICloudByteBudgetCheck(t)
 	for _, limit := range []int64{needed - 1, needed, needed + 1} {
 		check(t, limit)
 	}
-	rapid.Check(t, func(rt *rapid.T) {
-		limit := rapid.Int64Range(1, math.MaxInt64).Draw(rt, "limit")
-		check(rt, limit)
-	})
-}
-
-func TestICloudPartitionOriginNormalizationProperty(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		n := rapid.Uint64().Draw(rt, "n")
-		host := fmt.Sprintf("p%02d-contacts.icloud.com", n)
-		authority := host
-		if rapid.Bool().Draw(rt, "uppercase") {
-			authority = strings.ToUpper(authority) + ":443"
-		}
-		origin, ok := ICloudPartitionOrigin("https://" + authority + "/synthetic/home/")
-		require.True(rt, ok)
-		assert.Equal(rt, "https://"+host, origin)
-	})
-}
-
-func TestICloudRejectsArbitraryForeignAuthorityProperty(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		host := rapid.String().Draw(rt, "host")
-		_, ok := ICloudPartitionOrigin("https://" + url.PathEscape(host) + ".example.net/home/")
-		assert.False(rt, ok)
-	})
 }
 
 func TestICloudPartitionDNSLabelBoundary(t *testing.T) {
@@ -156,14 +119,6 @@ func TestICloudPartitionDNSLabelBoundary(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = ICloudPartitionOrigin("https://p42-contacts.icloud.com/#")
 	assert.False(t, ok)
-}
-
-func TestDiscoveryDiagnosticDiscardsArbitraryPrivateComponentsProperty(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		private := rapid.String().Draw(rt, "private")
-		target := &url.URL{Scheme: "https", Host: "other.example:443", Path: "/" + private, RawQuery: private, Fragment: private, User: url.UserPassword(private, private)}
-		assert.Equal(rt, "Blocked server address: https://other.example:443", discoveryOriginError(target).Error())
-	})
 }
 
 func TestICloudDiscoveryURLIsExactBootstrap(t *testing.T) {

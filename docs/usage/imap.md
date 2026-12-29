@@ -79,6 +79,15 @@ go-imap `CAPABILITY` commands and transport negotiation are outside this cap,
 and msgvault never retries authentication or commands that modify server
 messages automatically.
 
+## Download over slow connections
+
+Some servers close a connection after a fixed time. Yahoo appears to do so after
+about five minutes. When a group of messages can't download in that time, sync
+reconnects and tries the group once more, then asks for half as many messages,
+down to one at a time. A message that can't download on its own is reported as
+failed, and the next sync tries it again. After two such messages in a row, sync
+skips the rest of that group until the next sync.
+
 ## Choose folders
 
 By default, msgvault scans every selectable folder. Folder filters let you start

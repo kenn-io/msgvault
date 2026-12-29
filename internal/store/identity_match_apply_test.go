@@ -633,7 +633,7 @@ func TestUnlinkSystemAcceptedIdentityMatchSuppressesReplay(t *testing.T) {
 	candidate := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
 	require.NoError(err, "accept system candidate")
-	lo, hi := normalizeEdgeForTest(left, right)
+	lo, hi := storetest.NormalizeEdge(left, right)
 	var owner int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT identity_match_candidate_id FROM participant_links
@@ -687,7 +687,7 @@ func TestUnlinkManualLinkLeavesUnrelatedCandidateAccepted(t *testing.T) {
 	require.NoError(err, "accept unrelated candidate")
 
 	var owner sql.NullInt64
-	lo, hi := normalizeEdgeForTest(manualLeft, manualRight)
+	lo, hi := storetest.NormalizeEdge(manualLeft, manualRight)
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT identity_match_candidate_id FROM participant_links
 		WHERE participant_a = ? AND participant_b = ?`), lo, hi).Scan(&owner),

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -252,7 +253,7 @@ func TestCardDAVInferenceMigrationV2FindsPendingUpdateMappingsForRetiredInferred
 	}
 	require.NotEmpty(emailIdentity)
 	envelope.NativeMappings = []vcard.NativeMapping{{
-		Identity: emailIdentity, Table: personContactPointsTableName, RowID: contact.Envelope.ID,
+		Identity: emailIdentity, Table: personmerge.PersonContactPointsTableName, RowID: contact.Envelope.ID,
 		Field: "original_value", Kind: vcard.HandlingNative,
 	}}
 	envelope.Residue = vcard.ResidueWithMappings(envelope.PropertyTree, envelope.NativeMappings)
@@ -516,7 +517,7 @@ func TestCardDAVInferenceMigrationV3BoundRetiredContact(t *testing.T) {
 				envelope.SourceResourceUID = fmt.Sprintf("%s%d.vcf", book.CanonicalURL, personID)
 				for _, property := range envelope.PropertyTree {
 					if property.Property.Name == "EMAIL" {
-						envelope.NativeMappings = []vcard.NativeMapping{{Identity: property.Identity, Table: personContactPointsTableName, RowID: contact.Envelope.ID, Field: "original_value", Kind: vcard.HandlingNative}}
+						envelope.NativeMappings = []vcard.NativeMapping{{Identity: property.Identity, Table: personmerge.PersonContactPointsTableName, RowID: contact.Envelope.ID, Field: "original_value", Kind: vcard.HandlingNative}}
 					}
 				}
 				if tc.differentMapping {

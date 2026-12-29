@@ -38,11 +38,14 @@ func renderCLIError(w io.Writer, err *cliError, jsonMode bool) {
 			Hint:     err.Hint,
 			ExitCode: err.ExitCode,
 		}
-		_ = json.MarshalWrite(w, struct {
+		encoded, encodeErr := json.Marshal(struct {
 			Error cliErrorRecord `json:"error"`
 		}{record}, jsontext.AllowInvalidUTF8(true))
-		_, _ = fmt.Fprintln(w)
-		return
+		if encodeErr == nil {
+			_, _ = fmt.Fprintf(w, "%s\n", encoded)
+			return
+		}
+		// Report the original error as text rather than lose it.
 	}
 	var out strings.Builder
 	out.WriteString("Error: ")

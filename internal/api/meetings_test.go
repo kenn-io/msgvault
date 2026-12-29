@@ -13,6 +13,7 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/query"
@@ -96,7 +97,7 @@ func newMeetingRouteTestServer(t *testing.T, st *meetingRouteStore, engine query
 
 func meetingRouteRequest(ctx context.Context, path, body string) *http.Request {
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
-	request.Header.Set("Content-Type", applicationJSONMediaType)
+	request.Header.Set("Content-Type", apiwire.JSONMediaType)
 	return request
 }
 
@@ -387,7 +388,7 @@ func TestMeetingExploreContextRechecksSourceDeletion(t *testing.T) {
 			srv.Router().ServeHTTP(response, meetingRouteRequest(t.Context(), "/api/v1/meetings/context", body))
 			requirements.Equal(tc.wantStatus, response.Code, response.Body.String())
 			if tc.wantStatus == http.StatusConflict {
-				var failure ErrorResponse
+				var failure apiwire.ErrorResponse
 				requirements.NoError(json.Unmarshal(response.Body.Bytes(), &failure))
 				assertions.Equal("meeting_scope_changed", failure.Error)
 			} else {
@@ -406,10 +407,10 @@ func TestMeetingRoutesRejectMalformedAndOversizedBodiesBeforeStoreWork(t *testin
 		name, path, body, contentType string
 		wantStatus                    int
 	}{
-		{name: "unknown field", path: "/api/v1/meetings/metrics", body: `{"surprise":true}`, contentType: applicationJSONMediaType, wantStatus: http.StatusBadRequest},
-		{name: "trailing JSON", path: "/api/v1/meetings/metrics", body: `{}{}`, contentType: applicationJSONMediaType, wantStatus: http.StatusBadRequest},
+		{name: "unknown field", path: "/api/v1/meetings/metrics", body: `{"surprise":true}`, contentType: apiwire.JSONMediaType, wantStatus: http.StatusBadRequest},
+		{name: "trailing JSON", path: "/api/v1/meetings/metrics", body: `{}{}`, contentType: apiwire.JSONMediaType, wantStatus: http.StatusBadRequest},
 		{name: "wrong media", path: "/api/v1/meetings/metrics", body: `{}`, contentType: "text/plain", wantStatus: http.StatusUnsupportedMediaType},
-		{name: "oversized", path: "/api/v1/meetings/metrics", body: strings.Repeat(" ", (1<<20)+1), contentType: applicationJSONMediaType, wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "oversized", path: "/api/v1/meetings/metrics", body: strings.Repeat(" ", (1<<20)+1), contentType: apiwire.JSONMediaType, wantStatus: http.StatusRequestEntityTooLarge},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -526,7 +527,7 @@ func TestMeetingExploreScopeRejectsMixedSelectionsAndBindsExactAuthority(t *test
 	response := httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, meetingRouteRequest(t.Context(), "/api/v1/meetings/context", selection))
 	requirements.Equal(http.StatusBadRequest, response.Code, response.Body.String())
-	var failure ErrorResponse
+	var failure apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &failure))
 	assertions.Equal("selection_not_all_meetings", failure.Error)
 	assertions.Zero(st.contextCalls)
@@ -608,7 +609,7 @@ func TestMeetingExploreScopeUsesSemanticSnapshotAndRejectsSaturatedPool(t *testi
 		"/api/v1/meetings/actions", strings.Replace(body, snapshotID, saturatedID, 1),
 	))
 	requirements.Equal(http.StatusConflict, response.Code, response.Body.String())
-	var failure ErrorResponse
+	var failure apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &failure))
 	assertions.Equal("candidate_pool_saturated", failure.Error)
 	assertions.Equal(1, engine.calls, "saturated scope never reaches the exact resolver")
@@ -642,7 +643,7 @@ func TestMeetingExploreScopeMapsPopulationAndRevisionFailures(t *testing.T) {
 			response := httptest.NewRecorder()
 			srv.Router().ServeHTTP(response, meetingRouteRequest(t.Context(), path, body))
 			require.Equal(t, test.wantStatus, response.Code, response.Body.String())
-			var failure ErrorResponse
+			var failure apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
 			assert.Equal(t, test.wantCode, failure.Error)
 		})
@@ -664,7 +665,7 @@ func TestMeetingExploreContextMapsEligibilityDriftToScopeChanged(t *testing.T) {
 	))
 
 	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
-	var failure ErrorResponse
+	var failure apiwire.ErrorResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
 	assert.Equal(t, "meeting_scope_changed", failure.Error)
 }
@@ -693,7 +694,7 @@ func TestMeetingStoreErrorsUseStableHTTPContracts(t *testing.T) {
 				"/api/v1/meetings/context", `{"message_ids":[1]}`,
 			))
 			require.Equal(t, test.wantStatus, response.Code, response.Body.String())
-			var failure ErrorResponse
+			var failure apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
 			assert.Equal(t, test.wantCode, failure.Error)
 		})
@@ -740,7 +741,7 @@ func TestMeetingSubtitleMissingRecordingStart(t *testing.T) {
 		response := httptest.NewRecorder()
 		srv.Router().ServeHTTP(response, meetingRouteRequest(t.Context(), "/api/v1/meetings/context", fmt.Sprintf(`{"format":"srt","message_ids":[%d]}`, id)))
 		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-		var failure ErrorResponse
+		var failure apiwire.ErrorResponse
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
 		assert.Equal(t, "invalid_meeting_subtitles", failure.Error)
 		assert.Equal(t, "invalid meeting subtitles: recording start is unknown", failure.Message)
@@ -752,7 +753,7 @@ func TestMeetingSubtitleMissingRecordingStart(t *testing.T) {
 		response := httptest.NewRecorder()
 		srv.Router().ServeHTTP(response, meetingRouteRequest(t.Context(), "/api/v1/meetings/context", `{"format":"srt","selection":{"mode":"all_matching","predicate":{},"cache_revision":"r","search_provenance":{}}}`))
 		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-		var failure ErrorResponse
+		var failure apiwire.ErrorResponse
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
 		assert.Equal(t, "invalid_meeting_subtitles", failure.Error)
 	})
@@ -768,7 +769,7 @@ func TestMeetingSubtitleMissingRecordingStart(t *testing.T) {
 		response := httptest.NewRecorder()
 		srv.Router().ServeHTTP(response, meetingRouteRequest(t.Context(), "/api/v1/meetings/context", fmt.Sprintf(`{"format":"vtt","message_ids":[%d],"max_bytes":4096}`, id)))
 		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-		var failure ErrorResponse
+		var failure apiwire.ErrorResponse
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &failure))
 		assert.Equal(t, "context_budget_too_small", failure.Error)
 		assert.Equal(t, "Subtitle output exceeds max_bytes; increase max_bytes up to 1048576", failure.Message)

@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/gmail"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	msgsync "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -240,7 +241,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 func TestImportFailureWhileWriteWaits(t *testing.T) {
 	gate := api.NewSerialOperationGate()
 	logger := slog.New(slog.DiscardHandler)
-	sched, media := newServeSchedulers(nil, logger, noopWorkTracker{}, gate, nil)
+	sched, media := daemonjobs.New(nil, logger, daemonjobs.Combine(), gate, nil)
 	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
 	a := &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), embeddingsScheduler: sched, logger: logger}
 	source, err := a.store.GetOrCreateSource("gmail", "archive@example.com")

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/hex"
 )
 
@@ -17,10 +18,10 @@ type HexImporter interface {
 func registerHexImportRoute(api huma.API) {
 	registerHexRecordingRoute(api)
 	op := rawAPIV1Operation("importHex", http.MethodPost, "/import/hex", "Import one recorder-local Hex meeting")
-	op.RequestBody = jsonRequestBodyFor[hex.RemoteRequest](api)
-	op.Responses = jsonResponsesFor[hex.RemoteResult](api, http.StatusOK, http.StatusCreated)
+	op.RequestBody = apiwire.JSONRequestBodyFor[hex.RemoteRequest](api)
+	op.Responses = apiwire.JSONResponsesFor[hex.RemoteResult](api, http.StatusOK, http.StatusCreated)
 	op.Errors = []int{400, 401, 404, 413, 415, 422, 500, 503}
-	registerRawHumaRoute(api, op, withServer((*Server).handleHexImport))
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleHexImport))
 }
 
 var hexImportErrors = recorderImportErrors{"Hex", hex.ErrRemoteMalformed, hex.ErrRemoteTooLarge, hex.ErrRemoteValidation, hex.ErrRemoteRecordValidation}

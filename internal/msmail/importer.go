@@ -100,19 +100,29 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		return nil, err
 	}
 	st = st.ScopedToSync(src.ID, syncID)
-	checkpoint := func() *store.Checkpoint {
-		blob, _ := json.Marshal(cursors, json.Deterministic(true))
+	checkpoint := func() (*store.Checkpoint, error) {
+		blob, err := json.Marshal(cursors, json.Deterministic(true))
+		if err != nil {
+			return nil, fmt.Errorf("encode mail folder cursors: %w", err)
+		}
 		return &store.Checkpoint{
 			PageToken:         string(blob),
 			MessagesProcessed: int64(sum.Added + sum.Updated + sum.Moved + sum.Deleted),
 			MessagesAdded:     int64(sum.Added),
 			MessagesUpdated:   int64(sum.Updated),
 			ErrorsCount:       int64(sum.Errors),
-		}
+		}, nil
 	}
 	defer func() {
 		if err != nil {
-			_ = st.FailSyncWithCheckpoint(syncID, err.Error(), checkpoint())
+			cp, cpErr := checkpoint()
+			if cpErr != nil {
+				// Keep the last saved cursors instead of replacing them.
+				err = errors.Join(err, cpErr)
+				_ = st.FailSync(syncID, err.Error())
+				return
+			}
+			_ = st.FailSyncWithCheckpoint(syncID, err.Error(), cp)
 		}
 	}()
 
@@ -233,7 +243,11 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 			case seen != nil && page.NextLink != "":
 				cursors[f.ID] = walkPrefix + link
 			}
-			if err = st.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
+			cp, cpErr := checkpoint()
+			if cpErr != nil {
+				return sum, cpErr
+			}
+			if err = st.UpdateSyncCheckpoint(syncID, cp); err != nil {
 				return sum, err
 			}
 			if page.NextLink == "" {
@@ -251,7 +265,10 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	if err = st.RecomputeConversationStatsContext(ctx, src.ID); err != nil {
 		return sum, err
 	}
-	cp := checkpoint()
+	cp, err := checkpoint()
+	if err != nil {
+		return sum, err
+	}
 	// Complete through the source so last_sync_at moves. The cursors live in
 	// the run's checkpoint, so the source cursor stays unchanged.
 	if err = st.CompleteSyncAndPreserveSourceCursorContext(ctx, syncID, src.ID, cp.PageToken); err != nil {

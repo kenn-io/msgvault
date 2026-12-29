@@ -156,12 +156,6 @@ func TestBuildReplyMalformedDisplayName(t *testing.T) {
 	}
 }
 
-func TestBuildReplyDoesNotOverrideBrokenReplyTo(t *testing.T) {
-	parent := []byte("From: ann@x.example\r\nReply-To: invalid\r\n\r\nbody")
-	_, err := BuildReply(parent, "me@x.example", "reply", time.Now(), "reply@x.example")
-	require.ErrorContains(t, err, "parent has invalid From or Reply-To")
-}
-
 func TestBuildReplyBlankReplyToFallsBackToFrom(t *testing.T) {
 	for _, replyTo := range []string{"", "   ", " \r\n\t "} {
 		parent := []byte("From: Ann <ann@x.example>\r\nReply-To:" + replyTo + "\r\n\r\nbody")

@@ -545,10 +545,11 @@ type RemoteConfig struct {
 	APIKeyFile    string `toml:"api_key_file"`
 	APIKeyEnv     string `toml:"api_key_env"`
 	credential    runtimeCredential
-	AllowInsecure bool `toml:"allow_insecure"` // Allow HTTP (insecure) for trusted networks
+	Certificate   string `toml:"certificate,omitempty"` // PEM trust anchors for this HTTPS origin only
+	AllowInsecure bool   `toml:"allow_insecure"`        // Allow HTTP (insecure) for trusted networks
 	// CredentialProvider runs a trusted local helper, as a command and its
-	// arguments, for a short-lived bearer instead of using an API key. It
-	// needs Delegation and excludes every api_key setting.
+	// arguments, for a bearer instead of using an API key. Delegation selects
+	// the scoped HTTP read protocol instead of the simple token response.
 	CredentialProvider []string          `toml:"credential_provider,omitempty"`
 	Delegation         *RemoteDelegation `toml:"delegation,omitempty"`
 }
@@ -556,10 +557,10 @@ type RemoteConfig struct {
 // RemoteDelegation names the access a hosting service approved for this
 // client. The credential helper is asked for exactly this access.
 type RemoteDelegation struct {
-	ArchiveID    string    `toml:"archive_id"`
-	ClientID     uuid.UUID `toml:"client_id"`
-	DelegationID uuid.UUID `toml:"delegation_id"`
-	SourceIDs    []int64   `toml:"source_ids"`
+	ArchiveID    string    `toml:"archive_id" json:"archive_id"`
+	ClientID     uuid.UUID `toml:"client_id" json:"client_id"`
+	DelegationID uuid.UUID `toml:"delegation_id" json:"delegation_id"`
+	SourceIDs    []int64   `toml:"source_ids" json:"source_ids"`
 }
 
 // IdentityConfig holds the user's curated identity addresses.
@@ -1167,7 +1168,20 @@ func NewDefaultConfig() *Config {
 	return cfg
 }
 
-// Load reads the configuration from the specified file.
+// ConfigPath resolves the path selected by --config or --home even before
+// the file exists. An empty home uses MSGVAULT_HOME or the default directory.
+// The home directory can come from this path, so a relative one becomes absolute.
+func ConfigPath(path, home string) string {
+	if path != "" {
+		return expandHomePath(path)
+	}
+	if home == "" {
+		home = DefaultHome()
+	}
+	return filepath.Join(expandHomePath(home), "config.toml")
+}
+
+// loadWithOverrides reads the configuration from the specified file.
 // If path is empty, uses the default location (~/.msgvault/config.toml),
 // which is optional (missing file returns defaults).
 // If path is explicitly provided, the file must exist.
@@ -1186,14 +1200,7 @@ func loadWithOverrides(path, homeDir string, overrides RuntimeOverrides) (*Confi
 		cfg.Data.DataDir = homeDir
 	}
 
-	if !explicit {
-		path = filepath.Join(cfg.HomeDir, "config.toml")
-	} else {
-		// Expand ~ for explicit paths (e.g. --config "~/.msgvault/config.toml"
-		// where the shell didn't expand it, or on Windows where ~ is never expanded).
-		// The home directory can come from this path, so it is absolute too.
-		path = expandHomePath(path)
-	}
+	path = ConfigPath(path, cfg.HomeDir)
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		if explicit {
@@ -1282,6 +1289,21 @@ func loadConfigFileLenient(snapshot ConfigFile, homeDir string, overrides *Runti
 	return decodeConfig(cfg, decodePath, true, homeDir != "", snapshot.Content, overrides)
 }
 
+// tomlKeyDefinedFold reports whether metadata defines a key matching path
+// case-insensitively, matching BurntSushi/toml's struct field decoding.
+func tomlKeyDefinedFold(metadata toml.MetaData, table, name string) bool {
+	for _, key := range metadata.Keys() {
+		if tomlKeyMatchesFold(key, table, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func tomlKeyMatchesFold(key toml.Key, table, name string) bool {
+	return len(key) == 2 && strings.EqualFold(key[0], table) && strings.EqualFold(key[1], name)
+}
+
 func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content []byte, overrides *RuntimeOverrides) (*Config, error) {
 	cfg.configPath = path
 
@@ -1317,6 +1339,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
+	cfg.Vector.EnabledSet = tomlKeyDefinedFold(metadata, "vector", "enabled")
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
 	activityTimezoneSet := cfg.Activity.Timezone != ""
 	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&
@@ -1415,8 +1438,15 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 	}
 	cfg.Backup.Repo = expandPath(cfg.Backup.Repo)
+	for i := range cfg.SynctechSMS.Sources {
+		cfg.SynctechSMS.Sources[i].Path = expandPath(cfg.SynctechSMS.Sources[i].Path)
+	}
 	for i := range cfg.Hex {
-		cfg.Hex[i].MeetingsDir = expandPath(cfg.Hex[i].MeetingsDir)
+		dir, err := absoluteHexDir(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Hex meetings_dir: %w", err)
+		}
+		cfg.Hex[i].resolvedMeetingsDir = dir
 	}
 	for i := range cfg.Muesli {
 		cfg.Muesli[i].DBPath = expandPath(cfg.Muesli[i].DBPath)
@@ -1456,9 +1486,6 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 			cfg.WhatsAppApple[i].Path = resolveRelative(cfg.WhatsAppApple[i].Path, cfg.HomeDir)
 		}
 		cfg.Backup.Repo = resolveRelative(cfg.Backup.Repo, cfg.HomeDir)
-		for i := range cfg.Hex {
-			cfg.Hex[i].MeetingsDir = resolveRelative(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
-		}
 		for i := range cfg.Muesli {
 			cfg.Muesli[i].DBPath = resolveRelative(cfg.Muesli[i].DBPath, cfg.HomeDir)
 			cfg.Muesli[i].ContactsPath = resolveRelative(cfg.Muesli[i].ContactsPath, cfg.HomeDir)

@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/circleback"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/plaud"
 	"go.kenn.io/msgvault/internal/store"
@@ -162,7 +163,7 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	_, err := plaud.RegisterSource(t.Context(), st, "work", "owner@example.com")
 	require.NoError(err)
 	require.NoError(st.Close())
-	owner, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	require.NoError(err)
 	t.Cleanup(func() { _ = owner.Close() })
 	require.NoError(os.MkdirAll(cfg.TokensDir(), 0700))

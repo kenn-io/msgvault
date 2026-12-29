@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 func (s *Store) migrateAttributeValueJSON(ctx context.Context) error {
@@ -76,7 +78,7 @@ func migrateAttributeValueJSONTables(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return fmt.Errorf("inspect %s indexes: %w", table, err)
 		}
-		columns, err := schemaColumns(ctx, tx, "main", table)
+		columns, err := dbschema.SQLiteColumns(ctx, tx, "main", table)
 		if err != nil {
 			return err
 		}
@@ -86,13 +88,13 @@ func migrateAttributeValueJSONTables(ctx context.Context, tx *sql.Tx) error {
 		}
 		temp := table + "_json_upgrade"
 		definition = "CREATE TABLE " + temp + " " + strings.Replace(definition[start:], "value_json        JSON", "value_json        TEXT", 1)
-		columnList := strings.Join(quoteIdentifiers(columns), ", ")
+		columnList := strings.Join(dbschema.QuoteIdentifiers(columns), ", ")
 		for _, statement := range []string{definition, `INSERT INTO ` + temp + ` (` + columnList + `) SELECT ` + columnList + ` FROM ` + table, `UPDATE ` + temp + ` SET value_json = CAST(value_json AS TEXT) WHERE value_json IS NOT NULL`, `DROP TABLE ` + table, `ALTER TABLE ` + temp + ` RENAME TO ` + table} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("rebuild %s: %w", table, err)
 			}
 		}
-		if err := advanceSubsetSQLiteSequence(ctx, tx, table, sequence); err != nil {
+		if err := dbschema.AdvanceSQLiteSequence(ctx, tx, table, sequence); err != nil {
 			return fmt.Errorf("restore %s sequence: %w", table, err)
 		}
 		for _, index := range indexes {
