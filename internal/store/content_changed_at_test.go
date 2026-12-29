@@ -1154,6 +1154,8 @@ func TestContentChangedAt_InsertNeedsNoWatermarkTrigger(t *testing.T) {
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS trg_cache_message_facts_insert`)
 	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS trg_chat_message_participants_sender_insert`)
+	require.NoError(err)
 
 	const insert = `INSERT INTO messages (source_id, source_message_id, conversation_id, message_type, subject)
 		 VALUES (?,?,?,?,?)`

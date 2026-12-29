@@ -3463,8 +3463,13 @@ func TestCopySubset_LegacySourceWithoutOAuthApp(t *testing.T) {
 	db, err := sql.Open(sqliteutil.DriverName(), srcDB+"?_foreign_keys=OFF")
 	require.NoError(err)
 	// SQLite doesn't support DROP COLUMN before 3.35. Rebuild the
-	// table without oauth_app to simulate an old schema.
+	// table without oauth_app to simulate an old schema, which had no
+	// triggers that read sources.
 	_, err = db.ExecContext(t.Context(), `
+		DROP TRIGGER trg_chat_message_participants_sender_insert;
+		DROP TRIGGER trg_chat_message_participants_sender_update;
+		DROP TRIGGER trg_chat_message_participants_recipient_insert;
+		DROP TRIGGER trg_chat_message_participants_recipient_update;
 		CREATE TABLE sources_old AS
 			SELECT id, source_type, identifier, display_name,
 			       google_user_id, last_sync_at, sync_cursor,
