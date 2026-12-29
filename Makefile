@@ -262,6 +262,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil/carddavfixture \
 	./internal/testutil/clitest \
 	./internal/testutil/imaptest \
+	./internal/testutil/mediafixture \
 	./internal/testutil/packfixture \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \

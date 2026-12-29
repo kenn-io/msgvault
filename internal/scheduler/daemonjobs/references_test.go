@@ -1,4 +1,4 @@
-package cmd
+package daemonjobs
 
 import (
 	"context"
@@ -35,7 +35,7 @@ func TestRecordingReferenceJob(t *testing.T) {
 		s := scheduler.New(nil)
 		defer func() { <-s.Stop().Done() }()
 		for _, cfg := range []config.DocbankIntegrationConfig{{}, {Enabled: true}, {Enabled: true, AllSourcesUploadConsent: true}, {ReferenceConsent: true}} {
-			require.NoError(configureRecordingReferenceJob(t.Context(), s, nil, f.Store, cfg, nil))
+			require.NoError(ConfigureRecordingReferences(t.Context(), s, nil, f.Store, cfg, nil))
 			assert.False(s.IsJobScheduled(recordingReferenceJob))
 		}
 	})
@@ -60,7 +60,7 @@ func TestRecordingReferenceJob(t *testing.T) {
 		gate := &recordingReferenceTestGate{SerialOperationGate: api.NewSerialOperationGate(), labels: make(chan string, 20)}
 		s := scheduler.New(nil)
 		defer func() { <-s.Stop().Done() }()
-		require.NoError(configureRecordingReferenceJob(t.Context(), s, gate, f.Store, config.DocbankIntegrationConfig{Enabled: true, ReferenceConsent: true, URL: server.URL, APIKeyEnv: "MSGVAULT_TEST_REFERENCE_KEY"}, nil))
+		require.NoError(ConfigureRecordingReferences(t.Context(), s, gate, f.Store, config.DocbankIntegrationConfig{Enabled: true, ReferenceConsent: true, URL: server.URL, APIKeyEnv: "MSGVAULT_TEST_REFERENCE_KEY"}, nil))
 		assert.True(s.IsJobScheduled(recordingReferenceJob))
 		for len(gate.labels) > 0 {
 			assert.Equal(recordingReferenceGateLabel, <-gate.labels)
