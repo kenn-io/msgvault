@@ -10902,21 +10902,7 @@ func (c *Client) DisableLocalEmbeddingsWithResponse(ctx context.Context, reqEdit
 	}
 
 	switch resp.StatusCode {
-	case 200:
-		out.JSON200 = new(DisableLocalEmbeddingsResponse)
-		bodyBytes := resp.Content
-		if len(bodyBytes) > 0 {
-			if err := json.Unmarshal(bodyBytes, out.JSON200); err != nil {
-				return out, &runtime.ResponseDecodeError{
-					StatusCode:    resp.StatusCode,
-					ContentType:   resp.Headers.Get("Content-Type"),
-					ContentLength: len(bodyBytes),
-					TargetType:    "DisableLocalEmbeddingsResponse",
-					Body:          bodyBytes,
-					Err:           err,
-				}
-			}
-		}
+	case 204:
 		return out, nil
 	case 401:
 		out.JSON401 = new(DisableLocalEmbeddingsErrorResponse)

@@ -215,11 +215,11 @@
     localGeneration += 1;
     error = '';
     try {
-      const { data, response, error: failed } = await disableLocalEmbeddings(client);
-      if (!response.ok || !data) throw new Error(failed?.message || "Couldn't turn off search by meaning.");
+      const { response, error: failed } = await disableLocalEmbeddings(client);
+      if (!response.ok) throw new Error(failed?.message || "Couldn't turn off search by meaning.");
       localTurningOff = false;
-      localStatus = data;
-      localError = '';
+      localStatus = undefined;
+      void loadLocalSearch();
       refreshFeatureStatus();
       if (!configSaving) await loadSettings(true);
     } catch (cause) {

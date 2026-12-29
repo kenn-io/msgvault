@@ -484,7 +484,7 @@ type ClientInterface interface {
 	GetDomainTimelineWithResponse(ctx context.Context, options *GetDomainTimelineRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDomainTimelineResp, error)
 
 	// DisableLocalEmbeddings Turn off search by meaning
-	DisableLocalEmbeddings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*DisableLocalEmbeddingsResponse, error)
+	DisableLocalEmbeddings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error)
 	DisableLocalEmbeddingsWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*DisableLocalEmbeddingsResp, error)
 
 	// GetLocalEmbeddings Get local search setup
@@ -8269,7 +8269,7 @@ func (c *Client) GetDomainTimeline(ctx context.Context, options *GetDomainTimeli
 }
 
 // DisableLocalEmbeddings Turn off search by meaning
-func (c *Client) DisableLocalEmbeddings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*DisableLocalEmbeddingsResponse, error) {
+func (c *Client) DisableLocalEmbeddings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/embeddings/local",
@@ -8281,9 +8281,9 @@ func (c *Client) DisableLocalEmbeddings(ctx context.Context, reqEditors ...runti
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*DisableLocalEmbeddingsResponse, error) {
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*struct{}, error) {
 		bodyBytes := resp.Content
-		if resp.StatusCode != 200 {
+		if resp.StatusCode != 204 {
 			target := new(DisableLocalEmbeddingsErrorResponse)
 			// Handle empty error response body gracefully - skip unmarshal if no content
 			if len(bodyBytes) > 0 {
@@ -8305,22 +8305,7 @@ func (c *Client) DisableLocalEmbeddings(ctx context.Context, reqEditors ...runti
 			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
 				runtime.WithStatusCode(resp.StatusCode))
 		}
-		target := new(DisableLocalEmbeddingsResponse)
-		// Handle empty response body gracefully
-		if len(bodyBytes) == 0 {
-			return target, nil
-		}
-		if err = json.Unmarshal(bodyBytes, target); err != nil {
-			return nil, &runtime.ResponseDecodeError{
-				StatusCode:    resp.StatusCode,
-				ContentType:   resp.Headers.Get("Content-Type"),
-				ContentLength: len(bodyBytes),
-				TargetType:    "DisableLocalEmbeddingsResponse",
-				Body:          bodyBytes,
-				Err:           err,
-			}
-		}
-		return target, nil
+		return nil, nil
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/embeddings/local")

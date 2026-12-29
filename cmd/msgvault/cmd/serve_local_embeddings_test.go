@@ -2113,6 +2113,9 @@ func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
 	visualBefore := f.handle.vf.Visual
 	require.NoError(t, f.controller.Disable(f.ctx))
 	assert.Same(t, visualBefore, f.handle.vf.Visual)
+	rec := f.request(t, http.MethodGet, "/api/v1/embeddings/status")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Contains(t, rec.Body.String(), "choose Turn on")
 	status, _ := f.server.VectorStatus()
 	assert.Equal(t, api.VectorStatusReady, status)
 	f.restart(t)
@@ -2137,6 +2140,72 @@ func (f *localActivationFixture) restart(t *testing.T) {
 	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler, f.controller.openers...)
 	require.True(t, f.handle.WaitContext(t.Context()))
 	f.controller.handle = f.handle
+}
+
+func (f *localActivationFixture) request(t *testing.T, method, url string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), method, url, nil)
+	req.Header.Set("Authorization", "Bearer owner")
+	req.RemoteAddr = "127.0.0.1:1234"
+	rec := httptest.NewRecorder()
+	f.server.Router().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestLocalEmbeddingsTurnOffWithoutModelAccess(t *testing.T) {
+	f := newLocalActivationFixture(t, "custom-model")
+	f.start(t)
+	f.server.SetLocalEmbeddings(f.controller)
+	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{}, os.ErrPermission
+	}
+	rec := f.request(t, http.MethodDelete, "/api/v1/embeddings/local")
+	assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	assert.Empty(t, rec.Body.String())
+	assert.False(t, f.handle.vf.Cfg.Enabled)
+}
+
+func TestLocalEmbeddingsTurnOffDuringStartup(t *testing.T) {
+	cfg := newLocalActivationFixture(t, "custom-model").cfg
+	synctest.Test(t, func(t *testing.T) {
+		f := &localActivationFixture{cfg: cfg}
+		f.initDaemon(t)
+		defer func() {
+			_ = f.server.Shutdown(t.Context())
+			<-f.scheduler.Stop().Done()
+		}()
+		done := make(chan struct{})
+		f.controller.handle = &vectorInitHandle{done: done}
+		f.server.SetLocalEmbeddings(f.controller)
+		f.server.StartLocalEmbeddings(f.controller.Start)
+		synctest.Wait()
+		time.AfterFunc(61*time.Second, func() { close(done) })
+		rec := f.request(t, http.MethodDelete, "/api/v1/embeddings/local")
+		assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		<-done
+		file, err := config.ReadConfigFile(cfg.ConfigFilePath())
+		require.NoError(t, err)
+		saved, err := cfg.ReloadConfigFile(file)
+		require.NoError(t, err)
+		assert.True(t, saved.Vector.ExplicitlyDisabled())
+	})
+}
+
+func TestLocalEmbeddingsTurnOffAfterFailedNemotronStartup(t *testing.T) {
+	f := newLocalActivationFixture(t, "nomic-embed-text")
+	f.useBuiltin(t)
+	requestNemotron(t, f, "http://localhost:4600")
+	endpoint := localEmbeddingEndpoint
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+	require.Nil(t, f.handle.vf)
+	localEmbeddingEndpoint = endpoint
+	require.NoError(t, f.controller.Disable(f.ctx))
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	require.NotNil(t, f.handle.vf)
+	assert.True(t, f.handle.vf.Cfg.Enabled)
 }
 
 func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
@@ -2166,6 +2235,8 @@ func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
 			status, _ := f.server.VectorStatus()
 			assert.Equal(t, api.VectorStatusDisabled, status)
 			f.restart(t)
+			err := f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build"}}, nil)
+			require.ErrorContains(t, err, "choose Turn on in Settings")
 			f.controller.serverFor = shared
 			f.controller.choice = func() (bool, error) { return true, nil }
 			require.NoError(t, f.controller.Start(f.ctx, report))
@@ -2268,11 +2339,7 @@ func TestLocalEmbeddingsTurnOffDuringBuild(t *testing.T) {
 	const path = "/api/v1/embeddings/local"
 	request := func(method, url string, code int) []byte {
 		t.Helper()
-		req := httptest.NewRequestWithContext(t.Context(), method, url, nil)
-		req.Header.Set("Authorization", "Bearer owner")
-		req.RemoteAddr = "127.0.0.1:1234"
-		rec := httptest.NewRecorder()
-		f.server.Router().ServeHTTP(rec, req)
+		rec := f.request(t, method, url)
 		require.Equal(t, code, rec.Code, rec.Body.String())
 		return rec.Body.Bytes()
 	}
@@ -2282,7 +2349,7 @@ func TestLocalEmbeddingsTurnOffDuringBuild(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		require.FailNowf(t, "second input missing", "%s", request(http.MethodGet, path, http.StatusOK))
 	}
-	request(http.MethodDelete, path, http.StatusOK)
+	request(http.MethodDelete, path, http.StatusNoContent)
 	backend := f.handle.vf.Backend
 	partial, err := backend.BuildingGeneration(f.ctx)
 	require.NoError(t, err)

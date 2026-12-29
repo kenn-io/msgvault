@@ -219,18 +219,20 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 	live := c.handle.vf
 	c.handle.mu.Unlock()
 	edits := []config.TableEdit{{Path: []string{tomlTableVector}, Values: map[string]any{"enabled": false}}}
-	// Startup can adopt the shared built-in model without saving its recipe.
-	if live != nil && live.Cfg.Embeddings.LocalOnly && !loaded.Vector.TextProviderConfigured() {
-		e := live.Cfg.Embeddings
-		recipe := config.BuiltinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
-		recipe.Values["local_only"] = true
-		edits = append(edits, recipe)
+	if _, marker, err := config.GraniteMigrationDigest(snapshot); err == nil && marker["target"] == "nemotron" {
+		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "granite_migration"}, Remove: true})
 	}
-	// Built-in photos default to on only while text search is enabled.
 	photos := loaded.Vector.Multimodal
 	if live != nil {
 		photos = live.Cfg.Multimodal
+		// Startup can adopt the shared built-in model without saving its recipe.
+		if e := live.Cfg.Embeddings; e.LocalOnly && !loaded.Vector.TextProviderConfigured() {
+			recipe := config.BuiltinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
+			recipe.Values["local_only"] = true
+			edits = append(edits, recipe)
+		}
 	}
+	// Built-in photos default to on only while text search is enabled.
 	if photos.Enabled && photos.Provider == "builtin" && !keys.IsDefined(tomlTableVector, "multimodal", "provider") {
 		values := map[string]any{"provider": "builtin"}
 		if !keys.IsDefined(tomlTableVector, "multimodal", "enabled") {
@@ -257,11 +259,9 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 		cfg.Enabled, cfg.EnabledSet, cfg.Embeddings = false, loaded.Vector.EnabledSet, loaded.Vector.Embeddings
 		c.handle.vf = &vectorFeatures{Cfg: cfg, Backend: live.Backend, Visual: live.Visual, Close: live.Close, configureText: live.configureText}
 	}
-	c.followed, c.followedURL = "", ""
 	c.handle.mu.Unlock()
 	c.server.SetVectorFeatures(nil, nil, nil, cfg)
 	c.server.SetVectorDisabled()
-	c.server.SetVectorScopeCheck(nil)
 	c.server.SetEmbeddingStatus(nil, 0)
 	return c.scheduler.SetEmbedJob(nil, "", false)
 }

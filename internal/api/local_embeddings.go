@@ -48,7 +48,7 @@ func registerLocalEmbeddingsRoutes(api huma.API) {
 	apiwire.AddErrorResponses(api, post.Responses, http.StatusUnauthorized, http.StatusServiceUnavailable)
 	apiwire.RegisterRawRoute(api, post, withServer((*Server).handleEnableLocalEmbeddings))
 	off := rawAPIV1Operation("disableLocalEmbeddings", http.MethodDelete, "/embeddings/local", "Turn off search by meaning")
-	off.Responses = apiwire.JSONResponsesFor[LocalEmbeddingsStatus](api)
+	off.Responses = map[string]*huma.Response{"204": {Description: http.StatusText(http.StatusNoContent)}, "default": apiwire.ErrorResponseFor(api)}
 	apiwire.AddErrorResponses(api, off.Responses, http.StatusUnauthorized, http.StatusServiceUnavailable)
 	apiwire.RegisterRawRoute(api, off, withServer((*Server).handleDisableLocalEmbeddings))
 }
@@ -83,7 +83,7 @@ func (s *Server) handleDisableLocalEmbeddings(w http.ResponseWriter, r *http.Req
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 		return
 	}
-	s.handleGetLocalEmbeddings(w, r)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleGetLocalEmbeddings(w http.ResponseWriter, r *http.Request) {

@@ -71,14 +71,14 @@ func (s *Server) loadEmbeddingStatus(ctx context.Context, sourceID int64) (vecto
 	const unavailable = "embedding status is unavailable; initialize or upgrade the archive with the daemon and retry"
 	s.vectorMu.RLock()
 	read, etaWindow := s.embeddingStatus, s.embeddingETAWindow
-	vectorStatus := s.vectorStatus
+	disabled := s.vectorCfg.ExplicitlyDisabled() || s.vectorStatus == VectorStatusDisabled
 	s.vectorMu.RUnlock()
 	status := vector.EmbeddingStatus{
 		Generation: vector.EmbeddingGenerationStatus{State: "not_initialized"},
 		Job:        vector.EmbeddingJobState{State: "idle"},
 	}
 	if read == nil {
-		if vectorStatus == VectorStatusDisabled {
+		if disabled {
 			return status, etaWindow, errors.New("vector search is disabled; choose Turn on beside Search by meaning in Settings")
 		}
 		return status, etaWindow, errors.New(unavailable)

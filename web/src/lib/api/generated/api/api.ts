@@ -1795,9 +1795,9 @@ export const getDomain = (
  * @summary Turn off search by meaning
  */
 export const disableLocalEmbeddings = (
-  options?: SecondParameter<typeof orvalFetch<LocalEmbeddingsStatus>>,
+  options?: SecondParameter<typeof orvalFetch<void>>,
 ) => {
-  return orvalFetch<LocalEmbeddingsStatus>(
+  return orvalFetch<void>(
     { url: `/api/v1/embeddings/local`, method: "DELETE" },
     options,
   );

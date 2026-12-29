@@ -4540,8 +4540,8 @@ they're missing, because photos are on by default only while search by meaning i
 
 All three routes require owner access. `POST` returns `202` for a new or
 already-running setup, or `503 unavailable` when setup cannot be admitted,
-including while a `DELETE` is in progress. `DELETE` returns `200` with the same
-body as `GET`, or `503 unavailable` when another `DELETE` is in progress, the
+including while a `DELETE` is in progress. `DELETE` returns `204 No Content` on success,
+or `503 unavailable` when another `DELETE` is in progress, the
 settings cannot be saved, or local setup is unavailable. If the save fails,
 search stays on, but a setup it already stopped does not resume.
 `GET` returns `503 unavailable` when inspection fails or local setup is

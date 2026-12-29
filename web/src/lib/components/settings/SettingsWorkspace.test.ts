@@ -1721,7 +1721,7 @@ it.each([
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
     if (path === '/api/v1/search/coverage') return Response.json(readyCoverage);
     if (path !== '/api/v1/embeddings/local') return;
-    if (request.method === 'DELETE') { await stopped; off = true; }
+    if (request.method === 'DELETE') { await stopped; off = true; return new Response(null, { status: 204 }); }
     return Response.json(localStatus(off ? { provider: local.provider, download_bytes: 0 } : local));
   });
   render(SettingsWorkspace, { client, operationsController });
@@ -1732,6 +1732,8 @@ it.each([
   finish();
   await within(searchRow()).findByRole('button', { name: 'Turn on' });
   expect(within(searchRow()).queryByRole('button', { name: 'Turn off, Search by meaning' })).toBeNull();
+  expect(seen.filter(request => request.method === 'GET' && request.path === '/api/v1/settings').length).toBeGreaterThan(1);
+  expect(screen.queryByRole('alert')).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/embeddings/local' && request.method === 'DELETE')).toHaveLength(1);
   expect(localPosts(seen)).toEqual([]);
 });

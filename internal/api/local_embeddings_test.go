@@ -121,9 +121,8 @@ func TestLocalEmbeddingsJobLifecycle(t *testing.T) {
 					checks.True(status().Running)
 					close(controller.rollback)
 					<-done
-					must.Equal(http.StatusOK, response.Code)
-					var off LocalEmbeddingsStatus
-					must.NoError(json.Unmarshal(response.Body.Bytes(), &off))
+					must.Equal(http.StatusNoContent, response.Code)
+					off := status()
 					checks.False(off.Running)
 					checks.Empty(off.Error)
 				case "shutdown join":

@@ -133,7 +133,7 @@ func validateEmbeddingBuildConfig(state *invocation) error {
 	}
 	cfg := state.cfg
 	if !cfg.Vector.Enabled {
-		return errors.New("vector search not enabled; add [vector] enabled=true to config.toml first")
+		return errors.New("vector search not enabled; choose Turn on in Settings to build its index")
 	}
 	if (!cfg.Vector.Embeddings.LocalOnly && cfg.Vector.Embeddings.Endpoint == "") || cfg.Vector.Embeddings.Model == "" {
 		return errors.New("[vector.embeddings] endpoint and model are required")

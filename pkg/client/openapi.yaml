@@ -25269,12 +25269,8 @@ paths:
     delete:
       operationId: disableLocalEmbeddings
       responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/LocalEmbeddingsStatus"
-          description: OK
+        "204":
+          description: No Content
         "401":
           content:
             application/json:
