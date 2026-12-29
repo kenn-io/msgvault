@@ -901,7 +901,8 @@ func TestMailboxFetchErrorsStopFolder(t *testing.T) {
 				if calls < wantCalls {
 					return nil, false, nil
 				}
-				return nil, false, &response
+				// The folder name must not make a refusal look like a lost connection.
+				return nil, false, fmt.Errorf("UID FETCH in mailbox %q: %w", "EOF", &response)
 			}
 			results := newLabelBatchResults(make([]string, len(items)))
 			err := fetchMailboxItems(t.Context(), items, fetch,
