@@ -13,6 +13,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -253,7 +254,7 @@ func TestCardDAVSyncRunTerminalTransitionsSurvivePruneFailure(t *testing.T) {
 	require.NoError(err)
 	var updated, pruned atomic.Bool
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok)
 		sqliteConn.RegisterAuthorizer(func(action int, table, column, _ string) int {
 			if table == "carddav_sync_runs" {

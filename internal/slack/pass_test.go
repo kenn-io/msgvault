@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -327,7 +328,7 @@ func TestFinalCheckpointYieldPreservesEarlierFetchFailure(t *testing.T) {
 	conn, err := imp.store.DB().Conn(t.Context())
 	require.NoError(err)
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok, "cancellation trigger requires SQLite")
 		return sqliteConn.RegisterFunc("yield_final_checkpoint", func() int {
 			cancel(jobctx.ErrYieldedToWaiter)
@@ -382,7 +383,7 @@ func TestScheduledYieldDuringFTSWrite(t *testing.T) {
 			conn, err := imp.store.DB().Conn(t.Context())
 			require.NoError(err)
 			require.NoError(conn.Raw(func(driverConn any) error {
-				sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+				sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 				require.True(ok)
 				sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 					if action == sqlite3.SQLITE_INSERT && table == "messages_fts" && reachedFTS.CompareAndSwap(false, true) {

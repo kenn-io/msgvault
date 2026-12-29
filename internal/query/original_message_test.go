@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -501,7 +502,7 @@ func TestListThreadAll(t *testing.T) {
 		conn, err := f.Store.DB().Conn(t.Context())
 		must.NoError(err)
 		must.NoError(conn.Raw(func(driverConn any) error {
-			sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+			sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 			must.True(ok)
 			sqliteConn.SetLimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 1000)
 			return nil

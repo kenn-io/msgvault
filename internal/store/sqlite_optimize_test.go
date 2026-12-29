@@ -16,6 +16,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 	"go.kenn.io/msgvault/internal/testutil/logtest"
 )
@@ -102,7 +103,7 @@ func TestOptimizeSQLiteStatisticsSingleTransaction(t *testing.T) {
 
 	var commits int
 	require.NoError(conn.Raw(func(raw any) error {
-		c, ok := raw.(*sqlite3.SQLiteConn)
+		c, ok := sqliteutil.SQLiteConnection(raw)
 		require.True(ok)
 		c.RegisterCommitHook(func() int {
 			commits++
@@ -112,7 +113,7 @@ func TestOptimizeSQLiteStatisticsSingleTransaction(t *testing.T) {
 	}))
 	t.Cleanup(func() {
 		require.NoError(conn.Raw(func(raw any) error {
-			c, ok := raw.(*sqlite3.SQLiteConn)
+			c, ok := sqliteutil.SQLiteConnection(raw)
 			require.True(ok)
 			c.RegisterCommitHook(nil)
 			return nil
@@ -614,7 +615,7 @@ func TestCheckpointWALContextInterruptsBusyCheckpoint(t *testing.T) {
 	conn, err := s.db.Conn(t.Context())
 	require.NoError(err)
 	require.NoError(conn.Raw(func(raw any) error {
-		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
 		require.True(ok)
 		sqliteConn.RegisterAuthorizer(func(action int, arg1, arg2, _ string) int {
 			if action == sqlite3.SQLITE_PRAGMA && arg1 == "busy_timeout" && arg2 != "" {
@@ -681,7 +682,7 @@ func TestCheckpointWALContextUsesConfiguredBusyCap(t *testing.T) {
 	conn, err := s.db.Conn(t.Context())
 	require.NoError(err)
 	require.NoError(conn.Raw(func(raw any) error {
-		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
 		require.True(ok)
 		sqliteConn.RegisterAuthorizer(func(action int, arg1, arg2, _ string) int {
 			if action == sqlite3.SQLITE_PRAGMA && arg1 == "busy_timeout" && arg2 != "" {
@@ -858,7 +859,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 					_, err = conn.ExecContext(t.Context(), "ANALYZE sqlite_schema")
 					require.NoError(err)
 					require.NoError(conn.Raw(func(raw any) error {
-						c, ok := raw.(*sqlite3.SQLiteConn)
+						c, ok := sqliteutil.SQLiteConnection(raw)
 						require.True(ok)
 						c.RegisterAuthorizer(func(action int, table, _, _ string) int {
 							if action == sqlite3.SQLITE_ANALYZE && table == "messages" {
