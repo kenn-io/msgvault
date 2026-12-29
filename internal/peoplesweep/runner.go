@@ -883,11 +883,23 @@ func (config Config) RequireSharedOffer(ctx context.Context, profile ProviderPro
 		}
 	}
 
-	if _, err := authority.RevokePersonInferenceConsent(ctx, profile.Fingerprint, "offer-withdrawn"); err != nil {
-		return fmt.Errorf("revoke shared people provider consent: %w", err)
-	}
-	if _, err := authority.InvalidatePersonInferenceCheck(ctx, profile.Fingerprint); err != nil {
-		return fmt.Errorf("invalidate shared people provider check: %w", err)
+	if err := RevokeProviderAuthority(ctx, authority, "offer-withdrawn", profile.Fingerprint); err != nil {
+		return err
 	}
 	return ErrSharedOfferUnavailable
+}
+
+// RevokeProviderAuthority retires both consent and proof before a credential
+// changes. A missing grant can still have a valid check. Keep earlier
+// revocations effective even if deleting a check or changing the key fails.
+func RevokeProviderAuthority(ctx context.Context, st ProviderAuthority, actor string, fingerprints ...string) error {
+	for _, fingerprint := range fingerprints {
+		if _, err := st.RevokePersonInferenceConsent(ctx, fingerprint, actor); err != nil {
+			return fmt.Errorf("revoke people provider consent: %w", err)
+		}
+		if _, err := st.InvalidatePersonInferenceCheck(ctx, fingerprint); err != nil {
+			return fmt.Errorf("invalidate people provider check: %w", err)
+		}
+	}
+	return nil
 }

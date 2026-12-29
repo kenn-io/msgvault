@@ -285,6 +285,7 @@ type Server struct {
 	store                  MessageStore
 	analyticsState         atomic.Pointer[analyticsEngineState]
 	savedViewStore         SavedViewStore
+	peopleInferenceStore   PeopleInferenceStore
 	sqlQueryRunner         SQLQueryRunner
 	archiveSQLQueryRunner  SQLQueryRunner
 	cacheBuildStatusReader CacheBuildStatusReader
@@ -587,6 +588,7 @@ type ServerOptions struct {
 	// from the minimal MessageStore so API consumers do not need to implement
 	// unrelated persistence methods.
 	SavedViewStore         SavedViewStore
+	PeopleInferenceStore   PeopleInferenceStore
 	Engine                 query.Engine // Optional: query engine for aggregates and TUI support
 	SQLQueryRunner         SQLQueryRunner
 	ArchiveSQLQueryRunner  SQLQueryRunner
@@ -718,6 +720,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		senderAuthPins:            opts.Config.SenderAuth.Pins(),
 		store:                     opts.Store,
 		savedViewStore:            opts.SavedViewStore,
+		peopleInferenceStore:      opts.PeopleInferenceStore,
 		sqlQueryRunner:            opts.SQLQueryRunner,
 		archiveSQLQueryRunner:     opts.ArchiveSQLQueryRunner,
 		cacheBuildStatusReader:    opts.CacheBuildStatusReader,

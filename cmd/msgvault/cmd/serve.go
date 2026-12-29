@@ -68,7 +68,6 @@ import (
 	"go.kenn.io/msgvault/internal/notionmeetings"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
@@ -1244,10 +1243,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Create and start API server
 	var apiServer *api.Server
 	apiOpts := api.ServerOptions{
-		Config:         cfg,
-		Store:          storeAdapter,
-		SavedViewStore: s,
-		Engine:         engine,
+		Config:               cfg,
+		Store:                storeAdapter,
+		SavedViewStore:       s,
+		PeopleInferenceStore: s,
+		Engine:               engine,
 		SQLQueryRunner: func(requestCtx context.Context, sql string, fresh bool) (*query.QueryResult, *api.CacheBuildAccepted, error) {
 			if apiServer == nil {
 				return nil, nil, errors.New("daemon API server unavailable")
@@ -3438,38 +3438,6 @@ func (a *storeAPIAdapter) GetPersonContext(ctx context.Context, id int64) (*stor
 
 func (a *storeAPIAdapter) GetPersonByUIDContext(ctx context.Context, uid string) (*store.Person, error) {
 	return a.store.GetPersonByUIDContext(ctx, uid)
-}
-
-func (a *storeAPIAdapter) EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error) {
-	return a.store.EnsurePersonInferenceProfile(ctx, profile)
-}
-
-func (a *storeAPIAdapter) RecordPersonInferenceCheck(ctx context.Context, check store.PersonInferenceCheck) error {
-	return a.store.RecordPersonInferenceCheck(ctx, check)
-}
-
-func (a *storeAPIAdapter) HasSuccessfulPersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error) {
-	return a.store.HasSuccessfulPersonInferenceCheck(ctx, fingerprint)
-}
-
-func (a *storeAPIAdapter) ListPersonInferenceProfiles(ctx context.Context) ([]peoplesweep.ProviderProfile, error) {
-	return a.store.ListPersonInferenceProfiles(ctx)
-}
-
-func (a *storeAPIAdapter) InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error) {
-	return a.store.InvalidatePersonInferenceCheck(ctx, fingerprint)
-}
-
-func (a *storeAPIAdapter) GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error) {
-	return a.store.GrantPersonInferenceConsent(ctx, fingerprint, actor)
-}
-
-func (a *storeAPIAdapter) HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error) {
-	return a.store.HasActivePersonInferenceConsent(ctx, fingerprint)
-}
-
-func (a *storeAPIAdapter) RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error) {
-	return a.store.RevokePersonInferenceConsent(ctx, fingerprint, actor)
 }
 
 func (a *storeAPIAdapter) GetPersonTrackingContext(

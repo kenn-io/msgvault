@@ -1303,7 +1303,7 @@ func personProviderMutationNoticeFixture(
 		configHomeDir: func() string { return filepath.Dir(path) },
 		removeWithDaemon: func(ctx context.Context, name, etag string) error {
 			record("daemon-remove")
-			_, err := personenrollment.NewService(path, st).RemoveProfile(ctx, etag, name, "", "cli", nil)
+			_, err := personenrollment.NewService(&config.Config{HomeDir: filepath.Dir(path)}, st, "cli").RemoveProfile(ctx, etag, name, nil)
 			return err
 		},
 		proxy: func(*cobra.Command, []string, map[string]string) error {
