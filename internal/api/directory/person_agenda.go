@@ -1,16 +1,12 @@
-package api
+package directory
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
-	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
@@ -64,54 +60,50 @@ type PersonAgendaUpdateRequest struct {
 	List *string `json:"list" nullable:"false"`
 }
 
-func registerPersonAgendaRoutes(api huma.API) {
-	registerAPIV1RawHumaJSONRoute[TaskIntegrationStatusResponse](api,
-		"getKataIntegrationStatus", http.MethodGet, "/integrations/kata/status",
-		"Get Kata person agenda availability", withServer((*Server).handleKataIntegrationStatus))
-
-	list := rawAPIV1Operation("listPersonAgenda", http.MethodGet, "/people/{id}/agenda", "List a person's live Kata agenda")
-	directory.AddPersonIDParameter(&list)
+func (resolve Routes) RegisterPersonAgendaRoutes(api huma.API) {
+	list := apiwire.NewOperation("listPersonAgenda", http.MethodGet, "/people/{id}/agenda", "List a person's live Kata agenda")
+	AddPersonIDParameter(&list)
 	list.Responses = apiwire.JSONResponsesFor[PersonAgendaResult](api)
 	apiwire.AddErrorResponses(api, list.Responses, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListPersonAgenda))
+	apiwire.RegisterRawRoute(api, list, resolve.bind((*Handler).handleListPersonAgenda))
 
-	create := rawAPIV1Operation("createPersonAgendaItem", http.MethodPost, "/people/{id}/agenda", "Create a live Kata item for a person")
-	directory.AddPersonIDParameter(&create)
-	directory.AddIdempotencyKeyParameter(&create)
+	create := apiwire.NewOperation("createPersonAgendaItem", http.MethodPost, "/people/{id}/agenda", "Create a live Kata item for a person")
+	AddPersonIDParameter(&create)
+	AddIdempotencyKeyParameter(&create)
 	create.RequestBody = apiwire.JSONRequestBodyFor[PersonAgendaCreateRequest](api)
 	create.Responses = apiwire.JSONResponsesFor[PersonAgendaMutationResponse](api, http.StatusCreated)
 	apiwire.AddErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusPreconditionRequired, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreatePersonAgendaItem))
+	apiwire.RegisterRawRoute(api, create, resolve.bind((*Handler).handleCreatePersonAgendaItem))
 
-	link := rawAPIV1Operation("linkPersonAgendaItem", http.MethodPost, "/people/{id}/agenda/links", "Link an existing Kata item to a person")
-	directory.AddPersonIDParameter(&link)
+	link := apiwire.NewOperation("linkPersonAgendaItem", http.MethodPost, "/people/{id}/agenda/links", "Link an existing Kata item to a person")
+	AddPersonIDParameter(&link)
 	link.RequestBody = apiwire.JSONRequestBodyFor[PersonAgendaLinkRequest](api)
 	link.Responses = apiwire.JSONResponsesFor[PersonAgendaMutationResponse](api, http.StatusCreated)
 	apiwire.AddErrorResponses(api, link.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, link, withServer((*Server).handleLinkPersonAgendaItem))
+	apiwire.RegisterRawRoute(api, link, resolve.bind((*Handler).handleLinkPersonAgendaItem))
 
-	update := rawAPIV1Operation("updatePersonAgendaItem", http.MethodPatch, "/people/{id}/agenda/{ref}", "Move a linked Kata item to another list")
-	directory.AddPersonIDParameter(&update)
+	update := apiwire.NewOperation("updatePersonAgendaItem", http.MethodPatch, "/people/{id}/agenda/{ref}", "Move a linked Kata item to another list")
+	AddPersonIDParameter(&update)
 	update.Parameters = append(update.Parameters, &huma.Param{Name: "ref", In: apiwire.PathKey, Required: true, Description: "Kata issue ref or canonical UID", Schema: &huma.Schema{Type: huma.TypeString}})
 	update.RequestBody = apiwire.JSONRequestBodyFor[PersonAgendaUpdateRequest](api)
 	update.Responses = apiwire.JSONResponsesFor[PersonAgendaMutationResponse](api)
 	apiwire.AddErrorResponses(api, update.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, update, withServer((*Server).handleUpdatePersonAgendaItem))
+	apiwire.RegisterRawRoute(api, update, resolve.bind((*Handler).handleUpdatePersonAgendaItem))
 
-	unlink := rawAPIV1Operation("unlinkPersonAgendaItem", http.MethodDelete, "/people/{id}/agenda/{ref}", "Unlink a live Kata item from a person")
-	directory.AddPersonIDParameter(&unlink)
+	unlink := apiwire.NewOperation("unlinkPersonAgendaItem", http.MethodDelete, "/people/{id}/agenda/{ref}", "Unlink a live Kata item from a person")
+	AddPersonIDParameter(&unlink)
 	unlink.Parameters = append(unlink.Parameters, &huma.Param{Name: "ref", In: apiwire.PathKey, Required: true, Description: "Kata issue ref or canonical UID", Schema: &huma.Schema{Type: huma.TypeString}})
 	unlink.Responses = apiwire.JSONResponsesFor[PersonAgendaMutationResponse](api)
 	apiwire.AddErrorResponses(api, unlink.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	apiwire.RegisterRawRoute(api, unlink, withServer((*Server).handleUnlinkPersonAgendaItem))
+	apiwire.RegisterRawRoute(api, unlink, resolve.bind((*Handler).handleUnlinkPersonAgendaItem))
 }
 
-func (s *Server) handleListPersonAgenda(w http.ResponseWriter, r *http.Request) {
-	personID, ok := directory.PersonProfileID(w, r)
+func (s *Handler) handleListPersonAgenda(w http.ResponseWriter, r *http.Request) {
+	personID, ok := PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}
-	result, err := s.personAgendaOperations.List(r.Context(), personID)
+	result, err := s.Agenda.List(r.Context(), personID)
 	if err != nil {
 		writePersonAgendaError(w, err)
 		return
@@ -124,12 +116,12 @@ func (s *Server) handleListPersonAgenda(w http.ResponseWriter, r *http.Request) 
 	apiwire.WriteJSON(w, http.StatusOK, PersonAgendaResult{Project: result.Project, PersonUID: result.PersonUID, PersonUIDs: result.PersonUIDs, Truncated: result.Truncated, Items: items})
 }
 
-func (s *Server) handleCreatePersonAgendaItem(w http.ResponseWriter, r *http.Request) {
-	personID, ok := directory.PersonProfileID(w, r)
+func (s *Handler) handleCreatePersonAgendaItem(w http.ResponseWriter, r *http.Request) {
+	personID, ok := PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}
-	idempotencyKey, ok := directory.PersonOperationIdempotencyKey(w, r)
+	idempotencyKey, ok := PersonOperationIdempotencyKey(w, r)
 	if !ok {
 		return
 	}
@@ -141,7 +133,7 @@ func (s *Server) handleCreatePersonAgendaItem(w http.ResponseWriter, r *http.Req
 		apiwire.WriteError(w, http.StatusBadRequest, "title_required", "Task title is required")
 		return
 	}
-	item, err := s.personAgendaOperations.Create(r.Context(), personID, idempotencyKey, personagenda.CreateInput{Title: request.Title, Body: request.Body, List: request.List, PriorityValue: request.Priority, Labels: request.Labels})
+	item, err := s.Agenda.Create(r.Context(), personID, idempotencyKey, personagenda.CreateInput{Title: request.Title, Body: request.Body, List: request.List, PriorityValue: request.Priority, Labels: request.Labels})
 	if err != nil {
 		writePersonAgendaError(w, err)
 		return
@@ -149,8 +141,8 @@ func (s *Server) handleCreatePersonAgendaItem(w http.ResponseWriter, r *http.Req
 	apiwire.WriteJSON(w, http.StatusCreated, PersonAgendaMutationResponse{Item: personAgendaItem(item)})
 }
 
-func (s *Server) handleLinkPersonAgendaItem(w http.ResponseWriter, r *http.Request) {
-	personID, ok := directory.PersonProfileID(w, r)
+func (s *Handler) handleLinkPersonAgendaItem(w http.ResponseWriter, r *http.Request) {
+	personID, ok := PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}
@@ -162,7 +154,7 @@ func (s *Server) handleLinkPersonAgendaItem(w http.ResponseWriter, r *http.Reque
 		apiwire.WriteError(w, http.StatusBadRequest, "ref_required", "Task ref is required")
 		return
 	}
-	item, err := s.personAgendaOperations.Link(r.Context(), personID, request.Ref, request.List)
+	item, err := s.Agenda.Link(r.Context(), personID, request.Ref, request.List)
 	if err != nil {
 		writePersonAgendaError(w, err)
 		return
@@ -170,8 +162,8 @@ func (s *Server) handleLinkPersonAgendaItem(w http.ResponseWriter, r *http.Reque
 	apiwire.WriteJSON(w, http.StatusCreated, PersonAgendaMutationResponse{Item: personAgendaItem(item)})
 }
 
-func (s *Server) handleUpdatePersonAgendaItem(w http.ResponseWriter, r *http.Request) {
-	personID, ok := directory.PersonProfileID(w, r)
+func (s *Handler) handleUpdatePersonAgendaItem(w http.ResponseWriter, r *http.Request) {
+	personID, ok := PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}
@@ -188,7 +180,7 @@ func (s *Server) handleUpdatePersonAgendaItem(w http.ResponseWriter, r *http.Req
 		apiwire.WriteError(w, http.StatusBadRequest, "list_required", "List is required; edit task content in Kata")
 		return
 	}
-	item, err := s.personAgendaOperations.Update(r.Context(), personID, ref, personagenda.UpdateInput{List: request.List})
+	item, err := s.Agenda.Update(r.Context(), personID, ref, personagenda.UpdateInput{List: request.List})
 	if err != nil {
 		writePersonAgendaError(w, err)
 		return
@@ -196,8 +188,8 @@ func (s *Server) handleUpdatePersonAgendaItem(w http.ResponseWriter, r *http.Req
 	apiwire.WriteJSON(w, http.StatusOK, PersonAgendaMutationResponse{Item: personAgendaItem(item)})
 }
 
-func (s *Server) handleUnlinkPersonAgendaItem(w http.ResponseWriter, r *http.Request) {
-	personID, ok := directory.PersonProfileID(w, r)
+func (s *Handler) handleUnlinkPersonAgendaItem(w http.ResponseWriter, r *http.Request) {
+	personID, ok := PersonProfileID(w, r)
 	if !ok || !s.requirePersonAgenda(w) {
 		return
 	}
@@ -206,7 +198,7 @@ func (s *Server) handleUnlinkPersonAgendaItem(w http.ResponseWriter, r *http.Req
 		apiwire.WriteError(w, http.StatusBadRequest, "ref_required", "Task ref is required")
 		return
 	}
-	item, err := s.personAgendaOperations.Unlink(r.Context(), personID, ref)
+	item, err := s.Agenda.Unlink(r.Context(), personID, ref)
 	if err != nil {
 		writePersonAgendaError(w, err)
 		return
@@ -214,8 +206,8 @@ func (s *Server) handleUnlinkPersonAgendaItem(w http.ResponseWriter, r *http.Req
 	apiwire.WriteJSON(w, http.StatusOK, PersonAgendaMutationResponse{Item: personAgendaItem(item)})
 }
 
-func (s *Server) requirePersonAgenda(w http.ResponseWriter) bool {
-	if s.personAgendaOperations != nil {
+func (s *Handler) requirePersonAgenda(w http.ResponseWriter) bool {
+	if s.Agenda != nil {
 		return true
 	}
 	apiwire.WriteError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task integration is unavailable")
@@ -223,21 +215,7 @@ func (s *Server) requirePersonAgenda(w http.ResponseWriter) bool {
 }
 
 func decodePersonAgendaRequest(w http.ResponseWriter, r *http.Request, target any, message string) bool {
-	return decodeBoundedRequest(w, r, target, message, maxPersonAgendaRequestBytes)
-}
-
-func decodeBoundedRequest(w http.ResponseWriter, r *http.Request, target any, message string, limit int64) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	decoder := jsontext.NewDecoder(r.Body, json.RejectUnknownMembers(true))
-	if err := json.UnmarshalDecode(decoder, target); err != nil {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", message)
-		return false
-	}
-	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "Agenda request must contain exactly one JSON value")
-		return false
-	}
-	return true
+	return apiwire.DecodeBoundedRequest(w, r, target, message, maxPersonAgendaRequestBytes)
 }
 
 func personAgendaItem(item personagenda.Item) PersonAgendaItem {
@@ -276,14 +254,4 @@ func writePersonAgendaError(w http.ResponseWriter, err error) {
 	default:
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task service is unavailable")
 	}
-}
-
-func (s *Server) handleKataIntegrationStatus(w http.ResponseWriter, r *http.Request) {
-	cfg := s.cfg.Integrations.Kata
-	status := taskclient.EvaluateKata(r.Context(), taskclient.IntegrationConfig{
-		TrustPrivateNetwork: cfg.TrustPrivateNetwork,
-		Enabled:             cfg.Enabled, Endpoint: cfg.Endpoint, APIKey: cfg.APIKey, DefaultProject: cfg.DefaultProject,
-	})
-	w.Header().Set("Cache-Control", "no-store")
-	apiwire.WriteJSON(w, http.StatusOK, TaskIntegrationStatusResponse{State: status.State, Project: status.Project, Message: status.Message, SecurityNote: status.SecurityNote})
 }

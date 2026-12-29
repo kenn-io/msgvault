@@ -363,7 +363,11 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	directoryRoutes.RegisterPersonTierRoutes(apiV1)
 	registerEmailTagRoutes(apiV1)
 	registerMessageArchiveRoute(apiV1)
-	registerPersonAgendaRoutes(apiV1)
+	registerAPIV1RawHumaJSONRoute[TaskIntegrationStatusResponse](apiV1,
+		"getKataIntegrationStatus", http.MethodGet, "/integrations/kata/status",
+		"Get Kata person agenda availability", withServer((*Server).handleKataIntegrationStatus))
+
+	directoryRoutes.RegisterPersonAgendaRoutes(apiV1)
 	registerKataIssueRoutes(apiV1)
 	directoryRoutes.RegisterPersonBriefRoutes(apiV1)
 	registerPersonCardRoutes(apiV1)

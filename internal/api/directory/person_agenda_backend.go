@@ -1,4 +1,4 @@
-package api
+package directory
 
 import (
 	"context"
@@ -9,12 +9,20 @@ import (
 	"go.kenn.io/msgvault/internal/taskclient"
 )
 
+type PersonAgendaOperations interface {
+	List(ctx context.Context, personID int64) (personagenda.Result, error)
+	Create(ctx context.Context, personID int64, idempotencyKey string, input personagenda.CreateInput) (personagenda.Item, error)
+	Link(ctx context.Context, personID int64, taskID, list string) (personagenda.Item, error)
+	Update(ctx context.Context, personID int64, taskID string, input personagenda.UpdateInput) (personagenda.Item, error)
+	Unlink(ctx context.Context, personID int64, taskID string) (personagenda.Item, error)
+}
+
 type personAgendaBackend struct {
 	config config.TaskIntegrationConfig
 	people personagenda.IdentityStore
 }
 
-func newPersonAgendaBackend(cfg *config.Config, messageStore MessageStore) PersonAgendaOperations {
+func NewPersonAgendaBackend(cfg *config.Config, messageStore any) PersonAgendaOperations {
 	people, ok := messageStore.(personagenda.IdentityStore)
 	if !ok || cfg == nil {
 		return nil
@@ -22,8 +30,8 @@ func newPersonAgendaBackend(cfg *config.Config, messageStore MessageStore) Perso
 	return &personAgendaBackend{config: cfg.Integrations.Kata, people: people}
 }
 
-// connectKata opens the configured Kata integration for agenda and issue writes.
-func connectKata(ctx context.Context, cfg config.TaskIntegrationConfig) (*taskclient.KataClient, error) {
+// ConnectKata opens the configured Kata integration for agenda and issue writes.
+func ConnectKata(ctx context.Context, cfg config.TaskIntegrationConfig) (*taskclient.KataClient, error) {
 	if !cfg.Enabled {
 		return nil, taskclient.ErrUnreachable
 	}
@@ -31,7 +39,7 @@ func connectKata(ctx context.Context, cfg config.TaskIntegrationConfig) (*taskcl
 }
 
 func (b *personAgendaBackend) service(ctx context.Context) (personagenda.Service, error) {
-	client, err := connectKata(ctx, b.config)
+	client, err := ConnectKata(ctx, b.config)
 	if err != nil {
 		return personagenda.Service{}, err
 	}

@@ -17,6 +17,7 @@ import (
 // servers continue to return the route's feature-unavailable response.
 type Handler struct {
 	Store                any
+	Agenda               PersonAgendaOperations
 	BriefGenerator       func() PersonBriefGenerator
 	SenderAuth           func(ctx context.Context, id, sourceID int64, messageType, from string) *senderauth.Verdict
 	ClockNow             func() time.Time
