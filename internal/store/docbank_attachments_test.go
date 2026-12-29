@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -125,7 +126,7 @@ func TestDocbankAttachmentPagesAndBackfill(t *testing.T) {
 	require.NoError(err)
 	assert.NotEmpty(reset.Generation)
 	assert.NotEqual(page.After.Generation, reset.Generation)
-	assert.Equal(store.BeeperMediaScan{DestinationKey: "dest", Generation: reset.Generation}, reset)
+	assert.Equal(mediadelivery.Scan{DestinationKey: "dest", Generation: reset.Generation}, reset)
 	swapped, err = f.Store.AdvanceDocbankAttachmentScan(t.Context(), "dest", page.After, before)
 	require.NoError(err)
 	assert.False(swapped, "backfill rejects a stale page after reloading its checkpoint")

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 // IMAPMembershipObservation records one observed mailbox UID and its message identity.
@@ -1503,7 +1505,7 @@ func (r *imapMembershipResolver) resolveRawSHA256(
 			if err := rows.Scan(&messageID, &rawData, &compression); err != nil {
 				return 0, false, fmt.Errorf("scan IMAP raw membership identity: %w", err)
 			}
-			decoded, err := decodeMessageRaw(rawData, compression)
+			decoded, err := rawmessage.Decode(rawData, compression)
 			if err != nil {
 				return 0, false, fmt.Errorf("decode IMAP raw membership identity: %w", err)
 			}

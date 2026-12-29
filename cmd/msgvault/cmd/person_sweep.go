@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -17,6 +18,7 @@ import (
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/profilecmd"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -435,13 +437,13 @@ func writePersonSweepTimeline(w io.Writer, runs []peoplesweep.RunSummary, attemp
 	_, _ = fmt.Fprintln(table, "TYPE\tID\tRUN\tSTARTED\tCOMPLETED\tSTATUS\tMODE\tPERSON\tFAILURE\tATTEMPTS\tWRITES")
 	for _, run := range runs {
 		_, _ = fmt.Fprintf(table, "run\t%s\t-\t%s\t%s\t%s\t%s\t-\t-\t%d\t%d\n",
-			textutil.SanitizeTerminal(run.ID), run.StartedAt.Format(time.RFC3339), formatCLIOptionalTime(run.CompletedAt),
+			textutil.SanitizeTerminal(run.ID), run.StartedAt.Format(time.RFC3339), profilecmd.FormatOptionalTime(run.CompletedAt),
 			run.Status, run.Mode, run.Attempts, run.ProjectedWrites)
 	}
 	for _, a := range attempts {
 		_, _ = fmt.Fprintf(table, "attempt\t%s\t%s\t%s\t%s\t%s\t-\t%d\t%s\t-\t%d\n",
 			textutil.SanitizeTerminal(a.ID), textutil.SanitizeTerminal(a.RunID), a.StartedAt.Format(time.RFC3339),
-			formatCLIOptionalTime(a.CompletedAt), a.Status, a.PersonID, a.FailureClass, a.ProjectedWrites)
+			profilecmd.FormatOptionalTime(a.CompletedAt), a.Status, a.PersonID, a.FailureClass, a.ProjectedWrites)
 	}
 	if err := table.Flush(); err != nil {
 		return fmt.Errorf("write person sweep history: %w", err)
@@ -493,7 +495,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 	clean := textutil.SanitizeTerminal
 	var b strings.Builder
 	fmt.Fprintf(&b, "Attempt %s  Run %s  Person %d\nStatus: %s  Started: %s  Completed: %s\n",
-		clean(a.ID), clean(a.RunID), a.PersonID, a.Status, a.StartedAt.Format(time.RFC3339), formatCLIOptionalTime(a.CompletedAt))
+		clean(a.ID), clean(a.RunID), a.PersonID, a.Status, a.StartedAt.Format(time.RFC3339), profilecmd.FormatOptionalTime(a.CompletedAt))
 	if a.FailureClass != "" {
 		fmt.Fprintf(&b, "Failure: %s\n", a.FailureClass)
 	}
@@ -534,7 +536,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 				fmt.Fprintf(&b, "  submitted: %s", clean(d.Value))
 			}
 			fmt.Fprintf(&b, "  reason: %s  outcome: %s\n    claim: %s  competing claim: %s\n",
-				d.Reason, outcome, clean(d.ClaimKey), dashIfEmpty(clean(d.CompetingClaimKey)))
+				d.Reason, outcome, clean(d.ClaimKey), cmp.Or(clean(d.CompetingClaimKey), "-"))
 			if p := d.Projection; p != nil {
 				state := p.State
 				if d.Outcome != nil && *d.Outcome == personfacts.OutcomeValueRetired {

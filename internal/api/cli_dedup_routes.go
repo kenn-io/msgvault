@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/opserr"
 )
@@ -35,7 +36,7 @@ type cliDeleteDedupedExecuteOutput struct {
 }
 
 func registerCLIDedupHumaRoutes(api huma.API) {
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "planCLIDeduplicate",
 		Method:           http.MethodPost,
 		Path:             "/cli/deduplicate/plan",
@@ -67,7 +68,7 @@ func registerCLIDedupHumaRoutes(api huma.API) {
 		return &cliDeduplicatePlanOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "planCLIDeleteDeduped",
 		Method:           http.MethodPost,
 		Path:             "/cli/delete-deduped/plan",
@@ -84,7 +85,7 @@ func registerCLIDedupHumaRoutes(api huma.API) {
 		return &cliDeleteDedupedPlanOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "executeCLIDeleteDeduped",
 		Method:           http.MethodPost,
 		Path:             "/cli/delete-deduped",

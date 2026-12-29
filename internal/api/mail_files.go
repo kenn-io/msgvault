@@ -11,6 +11,8 @@ import (
 
 	"github.com/adrg/xdg"
 	"github.com/danielgtaylor/huma/v2"
+
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
 
 type mailFile struct {
@@ -25,9 +27,9 @@ type mailFilesResponse struct {
 
 func registerMailFileRoutes(api huma.API) {
 	op := rawAPIV1Operation("listMailFiles", http.MethodGet, "/mail-files", "List mail files in Downloads")
-	op.Responses = jsonResponsesFor[mailFilesResponse](api)
-	addErrorResponses(api, op.Responses, http.StatusUnauthorized, http.StatusInternalServerError)
-	registerRawHumaRoute(api, op, withServer((*Server).handleListMailFiles))
+	op.Responses = apiwire.JSONResponsesFor[mailFilesResponse](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusUnauthorized, http.StatusInternalServerError)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleListMailFiles))
 }
 
 func (s *Server) handleListMailFiles(w http.ResponseWriter, r *http.Request) {
@@ -37,10 +39,10 @@ func (s *Server) handleListMailFiles(w http.ResponseWriter, r *http.Request) {
 func writeMailFiles(w http.ResponseWriter, downloads string) {
 	files, err := listMailFiles(downloads)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "mail_files_failed", "Msgvault can't read Downloads. Allow access in system settings, or enter the file location.")
+		apiwire.WriteError(w, http.StatusInternalServerError, "mail_files_failed", "Msgvault can't read Downloads. Allow access in system settings, or enter the file location.")
 		return
 	}
-	writeJSON(w, http.StatusOK, mailFilesResponse{Files: files})
+	apiwire.WriteJSON(w, http.StatusOK, mailFilesResponse{Files: files})
 }
 
 func listMailFiles(downloads string) ([]mailFile, error) {

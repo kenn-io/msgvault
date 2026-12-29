@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
+	"go.kenn.io/msgvault/internal/synccmd"
 	"golang.org/x/oauth2"
 )
 
@@ -344,7 +345,7 @@ func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ct
 	// Create syncer with progress reporter
 	syncer := newMessageSyncer(client, s, opts, state).
 		WithLogger(logger).
-		WithProgress(&CLIProgress{})
+		WithProgress(&synccmd.Progress{})
 
 	// Run incremental sync
 	startTime := time.Now()

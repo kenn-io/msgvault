@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -150,7 +151,7 @@ func TestRemoteClientRoutes(t *testing.T) { //nolint:paralleltest // swaps the p
 	}
 	w := writer.do(t, remoteClientTestReaderKey, http.MethodPost, "/api/v1/cli/collections", create)
 	require.Equal(http.StatusServiceUnavailable, w.Code, w.Body.String())
-	var busy ErrorResponse
+	var busy apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &busy))
 	assert.Equal("another operation is running", busy.Message)
 	w = writer.do(t, remoteClientTestOwnerKey, http.MethodPost, "/api/v1/cli/collections", create)

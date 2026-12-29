@@ -220,6 +220,7 @@ type Run struct {
 }
 
 type StartAttempt struct {
+	Recheck        ApplyMutationMetadata
 	ID             string
 	RunID          string
 	PersonID       int64

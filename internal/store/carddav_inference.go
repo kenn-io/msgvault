@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -491,7 +493,7 @@ func contactFallbackCandidates(
 			}
 			if value != "" {
 				candidates = append(candidates, fallbackFullNameCandidate{
-					Table: personContactPointsTableName, RowID: point.Envelope.ID, Value: value,
+					Table: personmerge.PersonContactPointsTableName, RowID: point.Envelope.ID, Value: value,
 					Inferred: provenanceIsInferred(point.Envelope.Source),
 				})
 			}
@@ -823,7 +825,7 @@ func (s *Store) personHasPendingUpdateInferenceTx(
 func inferredContactRows(projection personInferenceExportProjection) map[string]map[int64]bool {
 	byTable := map[string]map[int64]bool{}
 	for table, components := range map[string][]personInferenceExportComponent{
-		personNamesTableName: projection.Names, personContactPointsTableName: projection.ContactPoints,
+		personNamesTableName: projection.Names, personmerge.PersonContactPointsTableName: projection.ContactPoints,
 		personAddressesTableName: projection.Addresses,
 	} {
 		byTable[table] = make(map[int64]bool)
@@ -1265,15 +1267,22 @@ func CardDAVBodySHA256(body []byte) string {
 
 // CardDAVReviewToken uses a versioned struct encoding, including explicit null
 // optional fences. It is separate from the persisted native vCard fingerprint.
-func CardDAVReviewToken(fence CardDAVReviewArtifactFence) string {
-	body, _ := json.Marshal(struct { // fixed struct of scalars and pointers cannot fail to encode
+//
+// Servers choose the ETag and href bytes, and an ETag header need not be valid
+// UTF-8. The encoding replaces invalid bytes, so such a fence still binds the
+// approval to its other fields.
+func CardDAVReviewToken(fence CardDAVReviewArtifactFence) (string, error) {
+	body, err := json.Marshal(struct {
 		Version int                        `json:"version"`
 		Fence   CardDAVReviewArtifactFence `json:"fence"`
-	}{Version: 1, Fence: fence}, json.Deterministic(true))
-	return CardDAVBodySHA256(body)
+	}{Version: 1, Fence: fence}, json.Deterministic(true), jsontext.AllowInvalidUTF8(true))
+	if err != nil {
+		return "", fmt.Errorf("encode CardDAV review fence: %w", err)
+	}
+	return CardDAVBodySHA256(body), nil
 }
 
-func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []byte, href string) CardDAVReviewArtifactFence {
+func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []byte, href string) (CardDAVReviewArtifactFence, error) {
 	fence := CardDAVReviewArtifactFence{
 		Kind: CardDAVReviewCurrent, PersonID: source.Person.ID, BodySHA256: CardDAVBodySHA256(body),
 		PersonFingerprint: source.Snapshot.Fingerprint, InferenceRevision: source.Inference.InferenceRevision,
@@ -1283,7 +1292,10 @@ func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []by
 	if len(source.InitialContacts) != 0 {
 		// The prepare transaction checks the proposed body, so fence its
 		// observed inputs independently of the curated profile fingerprint.
-		contacts, _ := json.Marshal(source.InitialContacts, json.Deterministic(true))
+		contacts, err := json.Marshal(source.InitialContacts, json.Deterministic(true), jsontext.AllowInvalidUTF8(true))
+		if err != nil {
+			return CardDAVReviewArtifactFence{}, fmt.Errorf("encode CardDAV initial contacts: %w", err)
+		}
 		fence.InitialContactsHash = CardDAVBodySHA256(contacts)
 	}
 	if source.Resource != nil {
@@ -1295,7 +1307,7 @@ func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []by
 		revision := source.Publication.MutationRevision
 		fence.MutationRevision = &revision
 	}
-	return fence
+	return fence, nil
 }
 
 func (s *Store) PrepareReviewedCardDAVPublicationContext(ctx context.Context, plan CardDAVReviewedPublicationPlan) (*CardDAVPublication, error) {

@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -89,7 +90,7 @@ func (p inboxProvider) importProfile(ctx context.Context, st *store.Store, profi
 }
 
 // scheduleJobs adds a sync job for each enabled profile with a schedule.
-func (p inboxProvider) scheduleJobs(sched *scheduler.Scheduler, cfg *config.Config, st *store.Store, maintenance *attachmentMaintenance, inv *invocation) []error {
+func (p inboxProvider) scheduleJobs(sched *scheduler.Scheduler, cfg *config.Config, st *store.Store, maintenance *attachmentjobs.Maintenance, inv *invocation) []error {
 	var errs []error
 	for _, profile := range p.profiles(cfg) {
 		if !profile.enabled || profile.schedule == "" {
@@ -104,7 +105,7 @@ func (p inboxProvider) scheduleJobs(sched *scheduler.Scheduler, cfg *config.Conf
 			return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), job))
 		})
 		err := sched.AddJob(scheduler.Job{Name: job, Schedule: profile.schedule, Run: projectionAfterScheduledSource(sched, func(ctx context.Context) error {
-			return runScheduledSource(ctx, maintenance, false, run)
+			return attachmentjobs.RunScheduledSource(ctx, maintenance, false, run)
 		})})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("schedule %s profile %s: %w", p.section, profile.identifier, err))

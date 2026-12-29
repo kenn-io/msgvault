@@ -1,6 +1,7 @@
 package mime
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/jhillyerd/enmime/v2"
@@ -8,7 +9,7 @@ import (
 
 // AutomationEvidenceVersion changes when parsing or classifying automation
 // signals changes, so persisted loop evidence is recomputed with the new rules.
-const AutomationEvidenceVersion = 6
+const AutomationEvidenceVersion = 7
 
 // AutomationSignals records MIME evidence rather than deciding whether a
 // conversation deserves a reply. The parser owns this value type so archive
@@ -24,6 +25,10 @@ type AutomationSignals struct {
 	ReplyToNoReply  bool
 }
 
+// NoReplyMarkers are the parts of a lower-case local part that IsNoReplyAddress
+// recognizes. They hold no SQL LIKE wildcards.
+var NoReplyMarkers = []string{"noreply", "no-reply", "donotreply", "do-not-reply"}
+
 // IsNoReplyAddress recognizes explicit no-reply markers. Other service
 // addresses such as support@example.test may accept replies, so they are not
 // enough to disqualify a message by Reply-To.
@@ -34,8 +39,7 @@ func IsNoReplyAddress(address string) bool {
 		return false
 	}
 	local = strings.ToLower(local)
-	return strings.Contains(local, "noreply") || strings.Contains(local, "no-reply") ||
-		strings.Contains(local, "donotreply") || strings.Contains(local, "do-not-reply")
+	return slices.ContainsFunc(NoReplyMarkers, func(marker string) bool { return strings.Contains(local, marker) })
 }
 
 // AutomationSignals returns the header and part facts available to downstream
@@ -120,7 +124,9 @@ func hasIndependentBody(part *enmime.Part) bool {
 		return false
 	}
 	for sibling := part.Parent.FirstChild; sibling != nil; sibling = sibling.NextSibling {
-		if sibling != part && sibling.DepthMatchFirst(isInlineBody) != nil {
+		// DepthMatchFirst would leave the sibling's subtree: from a part with a next
+		// sibling, it walks on past the root and dereferences a nil parent.
+		if sibling != part && sibling.BreadthMatchFirst(isInlineBody) != nil {
 			return true
 		}
 	}

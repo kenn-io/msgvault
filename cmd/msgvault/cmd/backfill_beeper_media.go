@@ -3,11 +3,9 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"io"
-	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beepercmd"
 )
 
 var backfillBeeperMediaAccounts []string
@@ -46,7 +44,7 @@ Examples:
 			defer stop()
 
 			for _, accountID := range accountIDs {
-				opts := beeperImportOptions(accountID, state.cfg)
+				opts := beepercmd.ImportOptions(accountID, state.cfg)
 				opts.Progress = func(s string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+s) }
 				sum, err := imp.BackfillMedia(ctx, opts)
 				if ctx.Err() != nil {
@@ -59,8 +57,8 @@ Examples:
 						rebuildCacheAfterWrite(ctx, dbPath, state),
 					)
 				}
-				writeBeeperMediaBackfillSummary(cmd.OutOrStdout(), accountID, sum)
-				writeBeeperRunFailures(ctx, cmd.OutOrStdout(), s, sum, accountID, "backfill-beeper-media")
+				beepercmd.WriteBackfillSummary(cmd.OutOrStdout(), accountID, sum)
+				beepercmd.WriteRunFailures(ctx, cmd.OutOrStdout(), s, sum, accountID, "backfill-beeper-media")
 			}
 
 			return rebuildCacheAfterWrite(ctx, dbPath, state)
@@ -68,14 +66,6 @@ Examples:
 	}
 	cmd.Flags().StringArrayVar(&backfillBeeperMediaAccounts, "account", nil, "Beeper accountID to backfill (repeatable; default: all registered accounts)")
 	return cmd
-}
-
-func writeBeeperMediaBackfillSummary(out io.Writer, accountID string, sum *beeper.ImportSummary) {
-	_, _ = fmt.Fprintf(out,
-		"%s: %d messages checked, %d attachments downloaded, %d still pending",
-		accountID, sum.MessagesProcessed, sum.AttachmentsDownloaded, sum.AttachmentsPending)
-	writeBeeperMediaSkipSummary(out, sum)
-	_, _ = fmt.Fprintf(out, " (%s)\n", sum.Duration.Round(time.Second))
 }
 
 func init() {

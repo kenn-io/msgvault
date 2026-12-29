@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/kataissues"
@@ -167,17 +169,17 @@ func TestKataIssueHTTP(t *testing.T) {
 		assert.Equal(tc.status, failed.Code)
 		assert.Contains(failed.Body.String(), tc.code)
 		if tc.message != "" {
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(failed.Body.Bytes(), &body))
 			assert.Equal(tc.message, body.Message)
 		}
 		if errors.Is(tc.err, taskclient.ErrInvalidRef) {
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(failed.Body.Bytes(), &body))
 			assert.Equal("Kata issue ref is malformed", body.Message)
 		}
 		if tc.code == "invalid_evidence" {
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(failed.Body.Bytes(), &body))
 			if errors.Is(tc.err, kataevidence.ErrDocbankLimit) {
 				assert.Equal("a request can cite at most 4 Docbank transcript references", body.Message)
@@ -271,7 +273,7 @@ func TestKataIssueBackendOpenListsAndSearches(t *testing.T) {
 	server := httptest.NewServer(native.Service.Handler())
 	t.Cleanup(server.Close)
 	cfg := config.TaskIntegrationConfig{Enabled: true, Endpoint: server.URL, APIKey: katatest.Token, DefaultProject: katatest.Project}
-	client, err := connectKata(t.Context(), cfg)
+	client, err := directory.ConnectKata(t.Context(), cfg)
 	require.NoError(err)
 	older, err := client.CreateTask(t.Context(), katatest.Project, "older", taskclient.KataCreate{Title: "Review winter budget"})
 	require.NoError(err)

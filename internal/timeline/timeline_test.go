@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -600,9 +601,9 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			RawFormat: "granola_json",
 		})
 		require.NoError(err)
-		parsedEv, err := store.ParseMeetingLinkRef(evtRef)
+		parsedEv, err := meetinglink.Parse(evtRef)
 		require.NoError(err)
-		parsedTr, err := store.ParseMeetingLinkRef("msg:" + strconv.FormatInt(linkedTrID, 10))
+		parsedTr, err := meetinglink.Parse("msg:" + strconv.FormatInt(linkedTrID, 10))
 		require.NoError(err)
 		_, err = f.Store.DecideMeetingLinkContext(t.Context(), parsedEv, parsedTr, "link")
 		require.NoError(err)

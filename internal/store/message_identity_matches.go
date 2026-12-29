@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // ErrAccountIdentityNotFound is returned when an identifier is not confirmed
@@ -183,7 +185,7 @@ func matchMessageIdentitiesWith(
 		LEFT JOIN participants p ON p.id = cl.participant_id
 		LEFT JOIN participant_identifiers pi ON pi.participant_id = p.id
 		ORDER BY cl.message_id, cl.recipient_type, cl.participant_id, pi.id
-	`, func(rows *loggedRows) error {
+	`, func(rows *sqltrace.Rows) error {
 		var (
 			messageID       int64
 			sourceID        int64
@@ -255,7 +257,7 @@ func matchMessageIdentitiesWith(
 		FROM account_identities
 		WHERE source_id IN (%s)
 		ORDER BY source_id, address
-	`, func(rows *loggedRows) error {
+	`, func(rows *sqltrace.Rows) error {
 		var sourceID int64
 		var address string
 		if err := rows.Scan(&sourceID, &address); err != nil {

@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 func TestSnapshotCacheFastComputeIsFresh(t *testing.T) {
@@ -35,7 +35,7 @@ func TestSnapshotCacheKeepsRequestIDWithServerLifetime(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		var cache SnapshotCache[int]
-		reqCtx, cancelRequest := context.WithCancel(store.WithRequestID(t.Context(), "stats-request"))
+		reqCtx, cancelRequest := context.WithCancel(sqltrace.WithRequestID(t.Context(), "stats-request"))
 		defer cancelRequest()
 		serverCtx, cancelServer := context.WithCancel(t.Context())
 		defer cancelServer()
@@ -52,7 +52,7 @@ func TestSnapshotCacheKeepsRequestIDWithServerLifetime(t *testing.T) {
 			returned <- err
 		}()
 		computeCtx := <-started
-		assert.Equal("stats-request", store.RequestIDFromContext(computeCtx))
+		assert.Equal("stats-request", sqltrace.RequestIDFromContext(computeCtx))
 		cancelRequest()
 		require.ErrorIs(<-returned, context.Canceled)
 		synctest.Wait()

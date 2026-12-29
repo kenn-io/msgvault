@@ -13,7 +13,7 @@ import (
 )
 
 // waitForPostgreSQLBlockedBy waits for any backend to be blocked by blockerPID
-// on a statement containing queryFragment. Unlike waitForPostgreSQLBlockedPID
+// on a statement containing queryFragment. Unlike storetest.WaitForPostgreSQLBlockedPID
 // it reports rather than asserts, for interleavings where the wait is the
 // expected behavior of a fixed build but its absence is the symptom under test
 // rather than a broken fixture.

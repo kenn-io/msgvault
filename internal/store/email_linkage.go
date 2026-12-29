@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	internalmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // Email linkage indexes the identifiers an archived email names in its
@@ -131,7 +133,7 @@ func (s *Store) storedEmailLinkage(ctx context.Context, tx *loggedTx, messageID 
 	case compression.Valid && compression.String != "" && compression.String != "none" && compression.String != "zlib":
 		linkage.Outcome = "invalid_raw"
 	default:
-		raw, _, decodeErr := decodeMessageRawBounded(compressed, compression, internalmime.EmailLinkageMaxBytes, errEmailLinkageRawTooLarge)
+		raw, _, decodeErr := rawmessage.DecodeBounded(compressed, compression, internalmime.EmailLinkageMaxBytes, errEmailLinkageRawTooLarge)
 		switch {
 		case errors.Is(decodeErr, errEmailLinkageRawTooLarge):
 			linkage.Outcome = "size_limit"
@@ -158,7 +160,7 @@ func (s *Store) RepairEmailLinkageContext(
 	scanned, incomplete, err := s.derivePagesContext(ctx, sourceID, "derive email linkage", false,
 		func(tx *loggedTx, after int64, limit int) ([]int64, error) {
 			var ids []int64
-			err := scanIDsTx(ctx, tx, func(rows *loggedRows) error {
+			err := scanIDsTx(ctx, tx, func(rows *sqltrace.Rows) error {
 				var id int64
 				if err := rows.Scan(&id); err != nil {
 					return err

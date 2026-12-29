@@ -5082,6 +5082,7 @@ type EntryRow struct {
 	MatchedSenderIdentities    []string            `json:"matched_sender_identities" validate:"required"`
 	MessageCount               int64               `json:"message_count"`
 	MessageType                string              `json:"message_type" validate:"required"`
+	NotInCache                 *bool               `json:"not_in_cache,omitempty"`
 	OccurredAt                 time.Time           `json:"occurred_at" validate:"required"`
 	ParticipantIds             []int64             `json:"participant_ids,omitempty"`
 	ParticipantLabels          []string            `json:"participant_labels,omitempty"`

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 // backfillAppleParticipantNamesContext preserves only names the archived Apple
@@ -44,7 +46,7 @@ func (s *Store) backfillAppleParticipantNamesContext(ctx context.Context) error 
 				return fmt.Errorf("scan Apple name provenance: %w", err)
 			}
 			count++
-			raw, _, err := decodeMessageRawBounded(compressed, compression, 64<<20, errTooLarge)
+			raw, _, err := rawmessage.DecodeBounded(compressed, compression, 64<<20, errTooLarge)
 			if err != nil {
 				continue
 			}

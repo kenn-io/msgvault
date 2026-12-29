@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -804,7 +805,7 @@ func TestEmailCalendarOverflowingIntervalKeepsEmail(t *testing.T) {
 	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
 	require.NoError(t, err)
-	assert.Equal(t, []CalendarUnexpandable{{MessageID: events[0], Reason: "unsupported recurrence"}}, page.Unexpandable)
+	assert.Equal(t, []calendarwindow.CalendarUnexpandable{{MessageID: events[0], Reason: "unsupported recurrence"}}, page.Unexpandable)
 }
 
 func TestEmailCalendarLimitsEventsAndAttendees(t *testing.T) {
@@ -861,7 +862,7 @@ func TestEmailedSeriesDoNotCrowdOutCalendarSeries(t *testing.T) {
 		shown = append(shown, occurrence.MessageID)
 	}
 	assertions.ElementsMatch([]int64{synced, emailed[2], emailed[3]}, shown)
-	assertions.Equal([]CalendarUnexpandable{{MessageID: emailed[1], Reason: "this and older emailed series are not shown; more than 3 recurring series overlap the window"}}, page.Unexpandable)
+	assertions.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: emailed[1], Reason: "this and older emailed series are not shown; more than 3 recurring series overlap the window"}}, page.Unexpandable)
 }
 
 // A synced series that ended still has to show an occurrence moved into the window.

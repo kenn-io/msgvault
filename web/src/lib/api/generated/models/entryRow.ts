@@ -27,6 +27,7 @@ export interface EntryRow {
   matched_sender_identities: string[];
   message_count: number;
   message_type: string;
+  not_in_cache?: boolean;
   occurred_at: string;
   participant_ids?: number[];
   participant_labels?: string[];

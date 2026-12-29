@@ -3,39 +3,11 @@ package config
 import (
 	"fmt"
 	"net/url"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 )
-
-func TestKataPrivateNetworkConfigProperty(t *testing.T) {
-	t.Setenv("MSGVAULT_HOME", t.TempDir())
-	path := filepath.Join(t.TempDir(), "config.toml")
-	rapid.Check(t, func(rt *rapid.T) {
-		n := rapid.Uint64().Draw(rt, "n")
-		endpoint := fmt.Sprintf("http://service-%d.example.test:7777/api", n)
-		mode := rapid.IntRange(0, 2).Draw(rt, "mode")
-		docbankTrust := rapid.Bool().Draw(rt, "docbankTrust")
-		trust := ""
-		if mode != 0 {
-			trust = fmt.Sprintf("trust_private_network = %t\n", mode == 2)
-		}
-		content := fmt.Sprintf("[integrations.kata]\nenabled = true\nendpoint = %q\n%s[integrations.docbank]\ntrust_private_network = %t\n", endpoint, trust, docbankTrust)
-		require.NoError(rt, os.WriteFile(path, []byte(content), 0o600))
-		cfg, err := Load(path, "")
-		if mode != 2 {
-			require.Error(rt, err)
-			return
-		}
-		require.NoError(rt, err)
-		assert.True(rt, cfg.Integrations.Kata.TrustPrivateNetwork)
-		assert.Equal(rt, docbankTrust, cfg.Integrations.Docbank.TrustPrivateNetwork)
-	})
-}
 
 func TestPrivateNetworkConfigStrictness(t *testing.T) {
 	assertions := assert.New(t)

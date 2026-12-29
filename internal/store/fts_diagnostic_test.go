@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -95,10 +96,10 @@ func TestFTSDiagnosticDocuments(t *testing.T) {
 }
 
 func TestFTSDiagnosticVoiceTranscript(t *testing.T) {
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 	st := f.Store
-	audio := addBeeperAudio(t, st, f.Source.ID, f.ConvID, "voice", strings.Repeat("a", 64))
-	retainAudio(t, st, audio.mapping("destination", "revision", ""), "occurrence")
+	audio := mediafixture.AddBeeperAudio(t, st, f.Source.ID, f.ConvID, "voice", strings.Repeat("a", 64))
+	mediafixture.RetainAudio(t, st, audio.Mapping("destination", "revision", ""), "occurrence")
 	require.NoError(t, st.SetVoiceTranscriptSearch(t.Context(), true))
 	mappings, err := st.VoiceTranscriptMappings(t.Context(), "destination", 0, 8)
 	require.NoError(t, err)

@@ -12,6 +12,15 @@ import (
 	"go.kenn.io/kit/embedlocal"
 )
 
+func TestMultimodalPolicyFingerprint(t *testing.T) {
+	var cfg Config
+	cfg.Multimodal.Enabled = true
+	assert.Empty(t, cfg.MultimodalPolicyFingerprint(""))
+	assert.NotEqual(t, "provider", cfg.MultimodalPolicyFingerprint("provider"))
+	cfg.Multimodal.IncludeImages = new(false)
+	assert.Equal(t, "provider", cfg.MultimodalPolicyFingerprint("provider"))
+}
+
 func TestBuiltinTextModelCompatibility(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -107,7 +106,7 @@ func TestSlackCallerSelectsPrivateConversation(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(runtime.Close()) })
 	peer := &slackPeer{rootTS: fmt.Sprintf("%d.000001", time.Now().Add(-time.Hour).Unix())}
-	server := httptest.NewServer(http.HandlerFunc(peer.serve))
+	server := httptest.NewServer(peer.handler(t))
 	defer server.Close()
 	credential := archive.SlackCredential{Token: "broad", BaseURL: server.URL}
 	channels, err := archive.SlackChannels(t.Context(), credential, "TPUBLIC")

@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 )
 
 func TestHexRecorderToHTTPArchiveAndMeetingContext(t *testing.T) {
@@ -54,7 +55,7 @@ func TestHexRecorderToHTTPArchiveAndMeetingContext(t *testing.T) {
 	must.NoError(os.WriteFile(filepath.Join(dir, "transcript.ndjson"), []byte("{\"source\":\"system\",\"start_ms\":1200,\"end_ms\":2000,\"text\":\"HTTP fixture transcript\"}\n"), 0600))
 	for _, track := range []string{"system", "microphone"} {
 		path := filepath.Join(dir, track+".wav")
-		must.NoError(os.WriteFile(path, testWAV(), 0600))
+		must.NoError(os.WriteFile(path, mediafixture.VoiceNoteWAV(), 0600))
 		old := time.Now().Add(-time.Minute)
 		must.NoError(os.Chtimes(path, old, old))
 	}
@@ -117,7 +118,7 @@ func TestHexSyncFollowsFolderLinkBeforeParent(t *testing.T) {
 		"manifest.json":     []byte(`{"schema_version":1,"id":"finished","title":"Finished","status":"complete","created_at_ms":1790000000123}`),
 		"transcript.ndjson": []byte(`{"source":"system","start_ms":0,"end_ms":1000,"text":"Synthetic transcript"}` + "\n"),
 		"active.lock":       nil,
-		"system.wav":        testWAV(),
+		"system.wav":        mediafixture.VoiceNoteWAV(),
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(meeting, name), data, 0600))
 	}

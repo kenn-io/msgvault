@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,10 +16,11 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/imessage"
-	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/scheduler/applejob"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vcard"
 )
@@ -89,9 +89,8 @@ func validateImessageFlags(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// imessageMediaPolicy is the media policy for Messages, shared by import and
-// purge. It applies the [imessage] config limits and lets a positive
-// --max-media-mb override the size cap (import passes 0 for no override).
+// imessageMediaPolicy applies the [imessage] limits to manual and scheduled
+// imports. A positive --max-media-mb overrides the size cap.
 func imessageMediaPolicy(overrideMB int64, cfg *config.Config) attachmentpolicy.Policy {
 	policy := cfg.IMessage.MediaPolicy()
 	if overrideMB > 0 {
@@ -144,7 +143,7 @@ func runImportImessage(cmd *cobra.Command, args []string) error {
 	}
 	defer func() { _ = client.Close() }()
 
-	src, err := resolveImessageSource(s)
+	src, err := applejob.ResolveIMessageSource(cmd.Context(), s)
 	if err != nil {
 		return fmt.Errorf("get or create source: %w", err)
 	}
@@ -175,7 +174,7 @@ func runImportImessage(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 
-	summary, err := importImessageRecorded(ctx, s, client, src.ID)
+	summary, err := applejob.ImportIMessage(ctx, s, client, src.ID)
 	if err != nil {
 		if ctx.Err() != nil {
 			fmt.Println("\nImport interrupted.")
@@ -367,70 +366,6 @@ func defaultChatDBPath() (string, error) {
 	return filepath.Join(home, "Library", "Messages", "chat.db"), nil
 }
 
-// importImessageRecorded preserves partial progress even when an import fails.
-func importImessageRecorded(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64) (summary *imessage.ImportSummary, retErr error) {
-	syncID, err := s.StartSync(sourceID, "imessage_import")
-	if err != nil {
-		return nil, fmt.Errorf("start sync: %w", err)
-	}
-	scoped := s.ScopedToSync(sourceID, syncID)
-	record := func(sum imessage.ImportSummary) error {
-		return scoped.UpdateSyncCheckpoint(syncID, imessageCheckpoint(sum))
-	}
-	defer func() {
-		if summary != nil {
-			recordUnreadable(ctx, scoped, syncID, summary.Unreadable)
-			if err := record(*summary); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("record sync progress: %w", err))
-			}
-		}
-		if retErr != nil && !importer.OnlyErrorsOf(retErr, imessage.ErrAttachmentImport) {
-			if summary != nil {
-				retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(syncID, retErr.Error(), imessageCheckpoint(*summary)))
-			} else {
-				retErr = errors.Join(retErr, scoped.FailSync(syncID, retErr.Error()))
-			}
-			return
-		}
-		if err := scoped.CompleteSyncAndPreserveSourceCursorContext(context.WithoutCancel(ctx), syncID, sourceID, ""); err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("complete sync: %w", err))
-		}
-	}()
-	return client.ImportWithProgress(ctx, scoped, sourceID, func(sum imessage.ImportSummary) {
-		_ = record(sum)
-	})
-}
-
-func recordUnreadable(ctx context.Context, s *store.Store, syncID int64, items []imessage.UnreadableMessage) {
-	// Preserve run details even when the import was canceled.
-	ctx = context.WithoutCancel(ctx)
-	for _, item := range items {
-		message := "Couldn't read the text of a message"
-		if item.ChatName != "" {
-			message += " in " + item.ChatName
-		}
-		if !item.Date.IsZero() {
-			message += " on " + item.Date.Local().Format("2006-01-02")
-		}
-		if err := s.RecordSyncRunItemContext(ctx, store.SyncRunItem{
-			SyncRunID: syncID, SourceMessageID: strconv.FormatInt(item.RowID, 10),
-			Phase: "ingest", Status: store.SyncRunItemStatusError,
-			ErrorKind: "imessage_text_unreadable", ErrorMessage: message,
-		}); err != nil {
-			slog.WarnContext(ctx, "failed to record unreadable message", "error", err)
-		}
-	}
-}
-
-func imessageCheckpoint(sum imessage.ImportSummary) *store.Checkpoint {
-	return &store.Checkpoint{
-		MessagesProcessed: int64(sum.MessagesImported + sum.Skipped),
-		MessagesAdded:     int64(sum.MessagesAdded),
-		MessagesUpdated:   int64(sum.MessagesUpdated),
-		ErrorsCount:       int64(sum.Errors()),
-	}
-}
-
 func buildImessageOpts(logger *slog.Logger, attachmentsDir, messagesRoot string, noAttachments bool, policy attachmentpolicy.Policy) ([]imessage.ClientOption, error) {
 	if noAttachments {
 		attachmentsDir, messagesRoot = "", ""
@@ -511,7 +446,7 @@ func printImessageSummary(
 		fmt.Printf("  Attachments skipped: %d (media policy or path outside the Messages folder%s)\n", summary.AttachmentsSkipped, messagesRootHint())
 	}
 	if summary.BodiesUndecoded > 0 {
-		fmt.Printf("  Unreadable text:  %d %s\n", summary.BodiesUndecoded, plural(int64(summary.BodiesUndecoded), "error", "errors"))
+		fmt.Printf("  Unreadable text:  %d %s\n", summary.BodiesUndecoded, clioutput.Plural(int64(summary.BodiesUndecoded), "error", "errors"))
 	}
 	if summary.DatesCleared > 0 {
 		fmt.Printf("  Dates cleared:    %d\n", summary.DatesCleared)
@@ -533,20 +468,6 @@ func messagesRootHint() string {
 		return ", or pass --messages-root for a copied Messages folder"
 	}
 	return ""
-}
-
-// resolveImessageSource finds or creates the apple_messages source.
-// Among non-"local" sources, prefers the one with the highest ID
-// (most recently created), which is more likely in active use.
-func resolveImessageSource(s *store.Store) (*store.Source, error) {
-	sources, err := s.ListSources(sourceTypeAppleMessages)
-	if err != nil {
-		return nil, err
-	}
-	if src := store.SelectImessageSource(sources); src != nil {
-		return src, nil
-	}
-	return s.GetOrCreateSource(sourceTypeAppleMessages, localValue)
 }
 
 func init() {

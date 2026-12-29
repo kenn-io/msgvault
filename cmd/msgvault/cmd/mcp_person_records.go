@@ -11,14 +11,14 @@ import (
 	"slices"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-const maxPersonRecordDisclosureBytes = api.MaxPersonProfilePatchBytes + (1 << 20)
+const maxPersonRecordDisclosureBytes = directory.MaxPersonProfilePatchBytes + (1 << 20)
 
 func personRecordCapabilities(hasRoute mcpRouteCheck, caps *apiprotocol.MCPCapabilities) []string {
 	var names []string
@@ -149,7 +149,7 @@ func (b *daemonMCPOperations) personRecordDisclosure(ctx context.Context, name s
 	if err != nil {
 		return "", true, &mcpserver.OperationRefusalError{Code: invalidArguments}
 	}
-	if len(encodedPatch) > api.MaxPersonProfilePatchBytes {
+	if len(encodedPatch) > directory.MaxPersonProfilePatchBytes {
 		return "", true, &mcpserver.OperationRefusalError{Code: "profile_patch_too_large"}
 	}
 	type mediaAdd struct {

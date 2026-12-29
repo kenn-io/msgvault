@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -77,11 +78,11 @@ func TestMigrateRefusesOwnersBeforeCreatingArchive(t *testing.T) {
 			assert := assert.New(t)
 			conf := lifecycleTestConfig(t.TempDir())
 			if kind == "daemon" {
-				owner, err := tryAcquireDaemonOwnerLock(conf.Data.DataDir)
+				owner, err := cliarchive.TryAcquireDaemonOwnerLock(conf.Data.DataDir)
 				require.NoError(err)
 				t.Cleanup(func() { require.NoError(owner.Close()) })
 			} else {
-				owner, err := tryAcquireWriteOwnerLock(conf.Data.DataDir)
+				owner, err := cliarchive.TryAcquireWriteOwnerLock(conf.Data.DataDir)
 				require.NoError(err)
 				t.Cleanup(func() { require.NoError(owner.Close()) })
 			}
@@ -149,10 +150,10 @@ func TestMigrateFailureReleasesLocks(t *testing.T) {
 				require.ErrorContains(cmd.Execute(), "newer")
 			}
 			assert.Empty(out.String())
-			daemon, err := tryAcquireDaemonOwnerLock(conf.Data.DataDir)
+			daemon, err := cliarchive.TryAcquireDaemonOwnerLock(conf.Data.DataDir)
 			require.NoError(err)
 			require.NoError(daemon.Close())
-			writer, err := tryAcquireWriteOwnerLock(conf.Data.DataDir)
+			writer, err := cliarchive.TryAcquireWriteOwnerLock(conf.Data.DataDir)
 			require.NoError(err)
 			require.NoError(writer.Close())
 		})

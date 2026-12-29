@@ -28,7 +28,6 @@ func lintRun(t *testing.T, a *storeAPIAdapter, grant *agentgrant.Grant, args ...
 	t.Helper()
 	var events []api.CLIRunEvent
 	req := api.CLIRunRequest{Args: args, Grant: grant}
-	//nolint:unparam // The event callback contract requires an error return.
 	var emit = func(e api.CLIRunEvent) error { events = append(events, e); return nil }
 	switch args[0] {
 	case "draft-reply":

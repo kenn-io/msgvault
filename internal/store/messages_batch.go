@@ -2,18 +2,18 @@ package store
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 var (
@@ -73,7 +73,6 @@ type batchPriorMessageState struct {
 	bodyHTML              sql.NullString
 	hasAttachments        bool
 	attachmentCount       int64
-	isSent                bool
 	hasStoredFromEnvelope bool
 }
 
@@ -453,13 +452,8 @@ func (s *Store) persistMessagesBatchPG(
 		var recCols batchRecipientColumns
 
 		var compressed bytes.Buffer
-		var zw *zlib.Writer
-		defer func() {
-			if zw != nil {
-				zw.Reset(io.Discard)
-				rawZlibWriterPool.Put(zw)
-			}
-		}()
+		var encoder rawmessage.Encoder
+		defer encoder.Release()
 
 		convSeen := make(map[int64]struct{}, 4)
 		convIDs := make([]int64, 0, 4)
@@ -484,7 +478,7 @@ func (s *Store) persistMessagesBatchPG(
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := compressRawPayload(&compressed, &zw, d.RawMIME); err != nil {
+				if err := encoder.Compress(&compressed, d.RawMIME); err != nil {
 					return err
 				}
 				rawFormat := d.RawFormat
@@ -592,7 +586,7 @@ func (s *Store) persistMessagesBatchPG(
 		if len(convIDs) > 0 {
 			b.Queue(
 				`INSERT INTO chat_members_dirty (conversation_id)
-				 SELECT id FROM conversations WHERE id = ANY($1::bigint[]) AND conversation_type IN `+chatConversationTypesSQL+`
+				 SELECT id FROM conversations WHERE id = ANY($1::bigint[]) AND conversation_type IN `+identityindex.ChatConversationTypesSQL+`
 				 ON CONFLICT (conversation_id) DO UPDATE SET conversation_id = excluded.conversation_id`, convIDs,
 			)
 			execCount++
@@ -774,7 +768,7 @@ func changedRawIDsPG(ctx context.Context, conn *pgx.Conn, ids []int64, compresse
 		if err := rows.Scan(&pos, &stored, &compression); err != nil {
 			return nil, fmt.Errorf("scan stored raw payload: %w", err)
 		}
-		if rawPayloadChanged(stored, compression, plain[pos-1], formats[pos-1]) {
+		if rawmessage.Changed(stored, compression, plain[pos-1], formats[pos-1]) {
 			changed = append(changed, ids[pos-1])
 		}
 	}

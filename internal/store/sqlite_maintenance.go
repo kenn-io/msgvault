@@ -9,12 +9,10 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 )
 
-// Daily maintenance budgets. The daemon runs it off-peak under the operation
-// gate, so it can afford to wait for the connection pool and the checkpoint.
 const (
-	dailyOptimizeTimeout = 90 * time.Second
 	// defaultWALTruncateThreshold triggers an out-of-band TRUNCATE checkpoint
 	// once the SQLite -wal file reaches 256 MiB, so WAL growth does not wait
 	// until the daily maintenance window.
@@ -52,8 +50,8 @@ func (s *Store) RunDailyMaintenance(ctx context.Context) (MaintenanceReport, err
 	if s.IsPostgreSQL() || s.readOnly {
 		return report, nil
 	}
-	report.OptimizeErr = s.optimizeSQLiteWithin(ctx, dailyOptimizeTimeout, true)
-	logSQLiteOptimizeError("daily maintenance", report.OptimizeErr)
+	report.OptimizeErr = s.optimizeSQLiteWithin(ctx, sqliteplanner.FullTimeout, true)
+	sqliteplanner.LogError("daily maintenance", report.OptimizeErr)
 
 	report.WALBytesBefore = s.walBytes()
 	delays := s.checkpointRetryBackoff
@@ -161,7 +159,7 @@ func (s *Store) CheckpointWALIfOversized(ctx context.Context) (bool, error) {
 	err := s.CheckpointWALContext(ctx)
 	after := s.walBytes()
 	if err != nil {
-		if isSQLiteContention(err) || errors.Is(err, errWALCheckpointBusy) {
+		if sqliteplanner.IsContention(err) || errors.Is(err, errWALCheckpointBusy) {
 			slog.Debug("oversized SQLite WAL checkpoint busy",
 				"wal_bytes_before", before,
 				"wal_bytes_after", after,

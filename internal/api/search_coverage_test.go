@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/vector"
@@ -368,7 +369,7 @@ func TestSearchCoverageOpenAPIContract(t *testing.T) {
 	for _, status := range []string{"200", "400", "503"} {
 		assert.Contains(op.Responses, status)
 	}
-	unavailable := op.Responses["503"].Content[applicationJSONMediaType].Schema
+	unavailable := op.Responses["503"].Content[apiwire.JSONMediaType].Schema
 	require.Len(unavailable.AnyOf, 2)
 	assert.ElementsMatch([]string{
 		"#/components/schemas/ExploreCacheUnavailableResponse",
@@ -634,7 +635,7 @@ func TestSearchCoverageRejectsGenerationActivationDuringScan(t *testing.T) {
 	response := postExploreJSON(t, srv, "/api/v1/search/coverage", `{}`)
 
 	assert.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	assert.Equal("vector_generation_changed", body.Error)
 	require.Len(backend.countCalls, 2)

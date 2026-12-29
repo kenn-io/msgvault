@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -39,15 +40,6 @@ func TestExploreMailingListFilterAcceptsValuesAndConjoinsRepeats(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"<one@example.test>", "<two@example.test>"}, context.MailingLists)
 	assert.Equal(t, [][]string{{"<ONE@EXAMPLE.TEST>"}}, context.AdditionalMailingListGroups)
-}
-
-func TestParseMessageFilterPreservesExactListID(t *testing.T) {
-	t.Parallel()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-		"/api/v1/messages/filter?list_id=%3CDev_1%40Example.Test%3E", nil)
-	filter, err := parseMessageFilter(request)
-	require.NoError(t, err)
-	assert.Equal(t, "<Dev_1@Example.Test>", filter.ListID)
 }
 
 func TestExploreCursorAcceptsCanonicalFilterValueOrdering(t *testing.T) {
@@ -134,6 +126,17 @@ func TestExploreRejectsOldestFirstRelevanceSearch(t *testing.T) {
 			assert.Contains(t, response.Body.String(), "invalid_sort")
 		})
 	}
+}
+
+func TestExploreHybridUnavailable(t *testing.T) {
+	t.Parallel()
+	srv := newTestServerWithEngine(t, newExploreDuckDBFixture(t))
+	srv.SetVectorInitializing()
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"invoice","search_mode":"hybrid"}`)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	var body apiwire.ErrorResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.Equal(t, "vector_initializing", body.Error)
 }
 
 func TestExploreUnavailableReturnsNamedReadinessAndRecovery(t *testing.T) {

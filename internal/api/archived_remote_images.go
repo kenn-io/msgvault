@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	msgexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
@@ -37,17 +38,17 @@ func (s *Server) archivedRemoteImageHTML(ctx context.Context, id int64, body str
 func (s *Server) serveArchivedRemoteImage(w http.ResponseWriter, r *http.Request, id int64, cid string) {
 	reader, ok := s.store.(archivedRemoteImageReader)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Archived images unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Archived images unavailable")
 		return
 	}
 	refs, err := reader.MessageRemoteImagesContext(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Cannot read archived images")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Cannot read archived images")
 		return
 	}
 	ref, ok := refs[cid]
 	if !ok || ref.ContentID != cid || ref.StoragePath == "" || msgexport.ValidateContentHash(ref.ContentHash) != nil {
-		writeError(w, http.StatusNotFound, "not_found", "Archived image not found")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Archived image not found")
 		return
 	}
 	releaseReadSnapshot(r)
@@ -65,31 +66,31 @@ func (s *Server) serveArchivedRemoteImage(w http.ResponseWriter, r *http.Request
 		err = errors.New("attachment store unavailable")
 	}
 	if err != nil {
-		writeError(w, http.StatusNotFound, "not_found", "Archived image bytes unavailable")
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Archived image bytes unavailable")
 		return
 	}
 	body, readErr := io.ReadAll(io.LimitReader(stream, remoteimage.MaxImageBytes+1))
 	if err := errors.Join(readErr, stream.Close()); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Cannot read archived image")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Cannot read archived image")
 		return
 	}
 	if len(body) > remoteimage.MaxImageBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Archived image exceeds size cap")
+		apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large", "Archived image exceeds size cap")
 		return
 	}
 	sum := sha256.Sum256(body)
 	if hex.EncodeToString(sum[:]) != ref.ContentHash {
-		writeError(w, http.StatusInternalServerError, "invalid_content", "Archived image bytes failed verification")
+		apiwire.WriteError(w, http.StatusInternalServerError, "invalid_content", "Archived image bytes failed verification")
 		return
 	}
 	switch ref.MimeType {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 	default:
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "Archived image type not permitted")
+		apiwire.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_type", "Archived image type not permitted")
 		return
 	}
 	if http.DetectContentType(body) != ref.MimeType {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_type", "Archived image type does not match its bytes")
+		apiwire.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_type", "Archived image type does not match its bytes")
 		return
 	}
 	w.Header().Set("Content-Type", ref.MimeType)

@@ -21,7 +21,9 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -44,7 +46,7 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 	require.NoError(err)
 	absorbedUID := absorbed.VCardUID
 	rawVCard := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Absorbed\r\nEND:VCARD\r\n")
-	envelope := parseStoreEnvelope(t, rawVCard, "merge-book", "absorbed-card")
+	envelope := storetest.ParseEnvelope(t, rawVCard, "merge-book", "absorbed-card")
 	envelope.CanonicalPersonUID = absorbedUID
 	storedEnvelope, err := f.Store.PutVCardResourceEnvelopeContext(
 		t.Context(), store.VCardResourceEnvelopeInput{
@@ -156,8 +158,8 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		assert := assert.New(t)
 		ctx := t.Context()
 		st, _, book := storetest.NewCardDAVStore(t)
-		survivor := mustPromotedPerson(t.Context(), t, st, "carddav-merge-survivor@example.com", "Survivor")
-		absorbed := mustPromotedPerson(t.Context(), t, st, "carddav-merge-absorbed@example.com", "Absorbed")
+		survivor := storetest.MustPromotedPerson(t.Context(), t, st, "carddav-merge-survivor@example.com", "Survivor")
+		absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "carddav-merge-absorbed@example.com", "Absorbed")
 		require.NoError(st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, survivor.ID))
 
 		var resourceID int64
@@ -201,7 +203,7 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		ctx := t.Context()
 		var bookID int64
 		f := newPersonSplitFixtureWithAbsorbedSetup(t, func(st *store.Store, absorbed *store.Person) {
-			_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+			_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, carddavfixture.RoleDiscovery())
 			require.NoError(t, err)
 			bookID = books[0].ID
 			require.NoError(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, bookID, absorbed.ID))
@@ -230,8 +232,8 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		require := require.New(t)
 		ctx := t.Context()
 		st, _, _ := storetest.NewCardDAVStore(t)
-		survivor := mustPromotedPerson(t.Context(), t, st, "carddav-published-survivor@example.com", "Survivor")
-		absorbed := mustPromotedPerson(t.Context(), t, st, "carddav-published-absorbed@example.com", "Absorbed")
+		survivor := storetest.MustPromotedPerson(t.Context(), t, st, "carddav-published-survivor@example.com", "Survivor")
+		absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "carddav-published-absorbed@example.com", "Absorbed")
 		_, err := st.DB().ExecContext(ctx, st.Rebind(
 			`INSERT INTO carddav_publications (person_id, desired) VALUES (?, TRUE)`), absorbed.ID)
 		require.NoError(err)
@@ -262,14 +264,14 @@ func newPersonMergeInspectionFixture(t *testing.T, key string) personMergeInspec
 	require := require.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, key+"-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, key+"-absorbed@example.com", "Absorbed")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, key+"-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, key+"-absorbed@example.com", "Absorbed")
 	absorbedAlias, err := st.EnsureParticipant(
 		key+"-absorbed-alias@example.com", "Absorbed Alias", "example.com")
 	require.NoError(err)
 	_, err = st.LinkParticipants(absorbed.ParticipantIDs[0], absorbedAlias)
 	require.NoError(err)
-	unrelated := mustPromotedPerson(t.Context(), t, st, key+"-unrelated@example.com", "Unrelated")
+	unrelated := storetest.MustPromotedPerson(t.Context(), t, st, key+"-unrelated@example.com", "Unrelated")
 	_, err = st.AddPersonNameContext(ctx, absorbed.ID, store.PersonNameInput{
 		NameKind: store.PersonNameFormatted, Formatted: new("Absorbed Name"),
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
@@ -320,13 +322,13 @@ func newPersonMergeRecordReferenceFixture(
 	require := require.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, key+"-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, key+"-absorbed@example.com", "Absorbed")
-	survivorTarget := mustPromotedPerson(t.Context(), t, st,
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, key+"-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, key+"-absorbed@example.com", "Absorbed")
+	survivorTarget := storetest.MustPromotedPerson(t.Context(), t, st,
 		key+"-survivor-target@example.com", "Survivor Target")
-	absorbedTarget := mustPromotedPerson(t.Context(), t, st,
+	absorbedTarget := storetest.MustPromotedPerson(t.Context(), t, st,
 		key+"-absorbed-target@example.com", "Absorbed Target")
-	definition := personTextDefinition(strings.ReplaceAll(key, "-", "_") + "_record_reference")
+	definition := storetest.PersonTextDefinition(strings.ReplaceAll(key, "-", "_") + "_record_reference")
 	definition.ValueType = store.AttributeValueRecordReference
 	definition.FieldType = store.AttributeFieldPerson
 	definition.RecordTarget = new("person")
@@ -423,10 +425,10 @@ func TestPersonMerge_InspectOrderAndPageLimit(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "inspect-order-survivor@example.com", "Survivor")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "inspect-order-survivor@example.com", "Survivor")
 	mergeIDs := []int64{}
 	for index := range 3 {
-		absorbed := mustPromotedPerson(t.Context(), t, st,
+		absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 			fmt.Sprintf("inspect-order-%d@example.com", index), "Absorbed")
 		survivor, _ = st.GetPersonContext(ctx, survivor.ID)
 		merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
@@ -460,7 +462,7 @@ func TestPersonMerge_Snapshot(t *testing.T) {
 		SET snapshot_blob = ? WHERE id = ?`), []byte("corrupt"), f.merge.Merge.ID)
 	require.NoError(t, err)
 	_, err = f.store.GetPersonMergeSnapshotContext(ctx, f.merge.Merge.ID)
-	require.ErrorIs(t, err, store.ErrPersonMergeSnapshotCorrupt)
+	require.ErrorIs(t, err, personmerge.ErrSnapshotCorrupt)
 }
 
 func TestPersonMerge_LabelReadStates(t *testing.T) {
@@ -779,7 +781,7 @@ func TestMergePersons_Facts(t *testing.T) {
 		Source:  store.ProvenanceUser,
 	})
 	require.NoError(err)
-	jsonDefinition := personTextDefinition("merge_json_equivalence")
+	jsonDefinition := storetest.PersonTextDefinition("merge_json_equivalence")
 	jsonDefinition.UniversalID = "test-merge-json-equivalence"
 	jsonDefinition.ValueType = store.AttributeValueJSON
 	jsonDefinition.FieldType = store.AttributeFieldJSON
@@ -796,7 +798,7 @@ func TestMergePersons_Facts(t *testing.T) {
 		})
 		require.NoError(err)
 	}
-	relatedDefinition := personTextDefinition("merge_related_person")
+	relatedDefinition := storetest.PersonTextDefinition("merge_related_person")
 	relatedDefinition.UniversalID = "test-merge-related-person"
 	relatedDefinition.ValueType = store.AttributeValueRecordReference
 	relatedDefinition.FieldType = store.AttributeFieldPerson
@@ -960,9 +962,9 @@ func TestMergePersons_RelationshipsAndReviews(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "merge-rel-survivor@example.com", "Survivor")
-	other := mustPromotedPerson(t.Context(), t, st, "merge-rel-other@example.com", "Other")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "merge-rel-absorbed@example.com", "Absorbed")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "merge-rel-survivor@example.com", "Survivor")
+	other := storetest.MustPromotedPerson(t.Context(), t, st, "merge-rel-other@example.com", "Other")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "merge-rel-absorbed@example.com", "Absorbed")
 
 	related := func(personID int64) *store.RelatedResolution {
 		t.Helper()
@@ -1101,11 +1103,11 @@ func TestMergePersons_Employments(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "merge-job-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "merge-job-absorbed@example.com", "Absorbed")
-	sharedOrg := mustOrganization(t, st, "Shared Merge Employer")
-	absorbedPrimaryOrg := mustOrganization(t, st, "Absorbed Primary Employer")
-	historicalOrg := mustOrganization(t, st, "Historical Merge Employer")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "merge-job-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "merge-job-absorbed@example.com", "Absorbed")
+	sharedOrg := storetest.MustOrganization(t, st, "Shared Merge Employer")
+	absorbedPrimaryOrg := storetest.MustOrganization(t, st, "Absorbed Primary Employer")
+	historicalOrg := storetest.MustOrganization(t, st, "Historical Merge Employer")
 
 	survivorPrimary, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 		PersonID: survivor.ID, OrganizationID: sharedOrg.ID, Title: new("Engineer"),
@@ -1171,17 +1173,17 @@ func TestMergePersons_InboundReferences(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "merge-ref-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "merge-ref-absorbed@example.com", "Absorbed")
-	observer := mustPromotedPerson(t.Context(), t, st, "merge-ref-observer@example.com", "Observer")
-	organization := mustOrganization(t, st, "Merge Reference Organization")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "merge-ref-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "merge-ref-absorbed@example.com", "Absorbed")
+	observer := storetest.MustPromotedPerson(t.Context(), t, st, "merge-ref-observer@example.com", "Observer")
+	organization := storetest.MustOrganization(t, st, "Merge Reference Organization")
 	_, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 		PersonID: observer.ID, OrganizationID: organization.ID,
 		Title: new("Observer"), Source: store.ProvenanceUser,
 	})
 	require.NoError(err)
 
-	definition := organizationTextDefinition("merge_related_person")
+	definition := storetest.OrganizationTextDefinition("merge_related_person")
 	definition.ValueType = store.AttributeValueRecordReference
 	definition.FieldType = store.AttributeFieldPerson
 	definition.RecordTarget = new("person")
@@ -1237,9 +1239,9 @@ func TestMergePersons_IdentityCandidates(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "merge-candidate-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "merge-candidate-absorbed@example.com", "Absorbed")
-	other := mustPromotedPerson(t.Context(), t, st, "merge-candidate-other@example.com", "Other")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "merge-candidate-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "merge-candidate-absorbed@example.com", "Absorbed")
+	other := storetest.MustPromotedPerson(t.Context(), t, st, "merge-candidate-other@example.com", "Other")
 	source, err := st.GetOrCreateSource("gmail", "merge-candidates")
 	require.NoError(err)
 	input := func(personID int64) store.IdentityMatchCandidateInput {
@@ -1359,8 +1361,8 @@ func TestMergePersons_DailyNotes(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "merge-note-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "merge-note-absorbed@example.com", "Absorbed")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "merge-note-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "merge-note-absorbed@example.com", "Absorbed")
 	shared, err := st.CreateDailyNoteEntryContext(ctx, store.DailyNoteEntryInput{
 		LocalDate: "2026-08-19", Body: "shared", Author: "test",
 		PersonIDs: []int64{survivor.ID, absorbed.ID},
@@ -1862,8 +1864,8 @@ func TestPersonMergeRollbackStages(t *testing.T) {
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
 			key := fmt.Sprintf("rollback-stage-%d", index)
-			survivor := mustPromotedPerson(t.Context(), t, st, key+"-survivor@example.com", "Survivor")
-			absorbed := mustPromotedPerson(t.Context(), t, st, key+"-absorbed@example.com", "Absorbed")
+			survivor := storetest.MustPromotedPerson(t.Context(), t, st, key+"-survivor@example.com", "Survivor")
+			absorbed := storetest.MustPromotedPerson(t.Context(), t, st, key+"-absorbed@example.com", "Absorbed")
 			switch stage.prepare {
 			case "name":
 				_, err := st.AddPersonNameContext(ctx, absorbed.ID, store.PersonNameInput{
@@ -2135,8 +2137,8 @@ func newPersonMergeConcurrencyFixture(
 ) (*store.Store, *store.Person, *store.Person) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, key+"-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, key+"-absorbed@example.com", "Absorbed")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, key+"-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, key+"-absorbed@example.com", "Absorbed")
 	return st, survivor, absorbed
 }
 
@@ -2260,7 +2262,7 @@ func TestPostgresMergePersonsReconcilesSingleAttributes(t *testing.T) {
 		})
 		require.NoError(err)
 	}
-	jsonDefinition := personTextDefinition("postgres_merge_json_equivalence")
+	jsonDefinition := storetest.PersonTextDefinition("postgres_merge_json_equivalence")
 	jsonDefinition.UniversalID = "test-postgres-merge-json-equivalence"
 	jsonDefinition.ValueType = store.AttributeValueJSON
 	jsonDefinition.FieldType = store.AttributeFieldJSON
@@ -2313,13 +2315,13 @@ func TestPostgresMergePersonsFencesConcurrentEnvelopeWriter(t *testing.T) {
 	absorbed, _, err := st.CreatePersonFromParticipant(absorbedParticipant)
 	require.NoError(err)
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Absorbed\r\nEND:VCARD\r\n")
-	envelope := parseStoreEnvelope(t, raw, "pg-merge-book", "pg-merge-envelope")
+	envelope := storetest.ParseEnvelope(t, raw, "pg-merge-book", "pg-merge-envelope")
 	envelope.CanonicalPersonUID = absorbed.VCardUID
 	stored, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
 		PersonID: absorbed.ID, Envelope: envelope,
 	})
 	require.NoError(err)
-	replacement := replaceStoreFormattedName(t, stored.ResourceEnvelope, "Stale Replacement")
+	replacement := storetest.ReplaceFormattedName(t, stored.ResourceEnvelope, "Stale Replacement")
 
 	gate := openPostgreSQLUpdateGate(ctx, t, st, 638901,
 		"vcard_resource_envelopes", stored.ID, "wait_for_person_merge_envelope_move")
@@ -2337,7 +2339,7 @@ func TestPostgresMergePersonsFencesConcurrentEnvelopeWriter(t *testing.T) {
 		})
 		mergeDone <- mergeOutcome{result: result, err: mergeErr}
 	})
-	mergePID := waitForPostgreSQLBlockedPID(ctx, t, st, gate.holderPID,
+	mergePID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, gate.holderPID,
 		"UPDATE vcard_resource_envelopes", "merge did not reach the envelope ownership move")
 
 	writerDone := make(chan error, 1)
@@ -2370,13 +2372,13 @@ func TestPostgresMergePersonsFencesConcurrentReferenceSupersede(t *testing.T) {
 		t.Skip("PostgreSQL merge/reference supersede interleaving regression")
 	}
 	ctx := t.Context()
-	survivor := mustPromotedPerson(t.Context(), t, st,
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 		"pg-reference-merge-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st,
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 		"pg-reference-merge-absorbed@example.com", "Absorbed")
-	observer := mustPromotedPerson(t.Context(), t, st,
+	observer := storetest.MustPromotedPerson(t.Context(), t, st,
 		"pg-reference-merge-observer@example.com", "Observer")
-	definition := personTextDefinition("pg_merge_reference_supersede")
+	definition := storetest.PersonTextDefinition("pg_merge_reference_supersede")
 	definition.ValueType = store.AttributeValueRecordReference
 	definition.FieldType = store.AttributeFieldPerson
 	definition.RecordTarget = new("person")
@@ -2543,9 +2545,9 @@ func TestMergePersons_MovesBriefEnrollmentToSurvivor(t *testing.T) {
 			assert := assert.New(t)
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
-			survivor := mustPromotedPerson(t.Context(), t, st,
+			survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 				"brief-survivor-"+test.name+"@example.com", "Survivor")
-			absorbed := mustPromotedPerson(t.Context(), t, st,
+			absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 				"brief-absorbed-"+test.name+"@example.com", "Absorbed")
 			if test.enrollSurvivor {
 				_, err := st.SetPersonBriefEnrollmentContext(ctx, survivor.ID, true, "owner", true)
@@ -2589,7 +2591,7 @@ func TestPersonMerge_DetailAddressLabels(t *testing.T) {
 		require.NoError(err)
 		owner, _, err := st.CreatePersonFromParticipantContext(t.Context(), nameOnlyID)
 		require.NoError(err)
-		guest := mustPromotedPerson(t.Context(), t, st, "guest@example.org", "Guest")
+		guest := storetest.MustPromotedPerson(t.Context(), t, st, "guest@example.org", "Guest")
 		merged, err := st.MergePersonsContext(t.Context(), store.PersonMergeRequest{SurvivorID: owner.ID, AbsorbedID: guest.ID, ExpectedSurvivorRevision: owner.Revision, ExpectedAbsorbedRevision: guest.Revision, IdempotencyKey: "name-only-labels", Actor: "test"})
 		require.NoError(err)
 		detail, err := st.GetPersonMergeContext(t.Context(), merged.Merge.ID)
@@ -2621,7 +2623,7 @@ func TestPersonMerge_DetailAddressLabels(t *testing.T) {
 		require := require.New(t)
 		st := testutil.NewTestStore(t)
 		ctx := t.Context()
-		owner := mustPromotedPerson(ctx, t, st, "owner@example.org", "Owner")
+		owner := storetest.MustPromotedPerson(ctx, t, st, "owner@example.org", "Owner")
 		participant, _ := migratedBeeperParticipant(ctx, t, st)
 		guest, _, err := st.CreatePersonFromParticipant(participant)
 		require.NoError(err)
@@ -2678,7 +2680,7 @@ func TestPersonMerge_DetailAddressLabels(t *testing.T) {
 		require.NoError(err)
 		guest, err = st.GetPersonContext(ctx, guest.ID)
 		require.NoError(err)
-		owner := mustPromotedPerson(ctx, t, st, "owner@example.org", "Owner")
+		owner := storetest.MustPromotedPerson(ctx, t, st, "owner@example.org", "Owner")
 		merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{SurvivorID: owner.ID, AbsorbedID: guest.ID, ExpectedSurvivorRevision: owner.Revision, ExpectedAbsorbedRevision: guest.Revision, IdempotencyKey: "saved-whatsapp", Actor: "test"})
 		require.NoError(err)
 		detail, err := st.GetPersonMergeContext(ctx, merged.Merge.ID)
@@ -2820,8 +2822,8 @@ func TestPersonMergeHistoryKeepsSavedContacts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := storetest.New(t).Store
-			owner := mustPromotedPerson(t.Context(), t, st, "owner@example.org", "Owner")
-			guest := mustPromotedPerson(t.Context(), t, st, "guest@example.org", "Guest")
+			owner := storetest.MustPromotedPerson(t.Context(), t, st, "owner@example.org", "Owner")
+			guest := storetest.MustPromotedPerson(t.Context(), t, st, "guest@example.org", "Guest")
 			afterMerge := tc.prepare(t, st, guest.ID)
 			points, err := savedMergeContacts(t.Context(), st, owner, guest, tc.inputs, afterMerge)
 			require.NoError(t, err)
@@ -2872,8 +2874,8 @@ func TestPersonMergeCountsNewAddresses(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
 			st := testutil.NewTestStore(t)
 			ctx := t.Context()
-			owner := mustPromotedPerson(ctx, t, st, "a@example.org", "Owner")
-			guest := mustPromotedPerson(ctx, t, st, "b@example.org", "Guest")
+			owner := storetest.MustPromotedPerson(ctx, t, st, "a@example.org", "Owner")
+			guest := storetest.MustPromotedPerson(ctx, t, st, "b@example.org", "Guest")
 			for id, value := range map[int64]string{owner.ID: tc.survivorSaved, guest.ID: tc.absorbedSaved} {
 				if value != "" {
 					_, err := st.AddPersonContactPointContext(ctx, id, store.PersonContactPointInput{AddressKind: store.ContactAddressEmail, OriginalValue: value, Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser}})
@@ -3012,7 +3014,7 @@ func TestPersonMerge_BeeperObservations(t *testing.T) {
 	require.NoError(err)
 	guest, _, err := st.CreatePersonFromParticipantContext(ctx, participant)
 	require.NoError(err)
-	owner := mustPromotedPerson(ctx, t, st, "owner@example.org", "Owner")
+	owner := storetest.MustPromotedPerson(ctx, t, st, "owner@example.org", "Owner")
 	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{SurvivorID: owner.ID, AbsorbedID: guest.ID, ExpectedSurvivorRevision: owner.Revision, ExpectedAbsorbedRevision: guest.Revision, IdempotencyKey: "beeper-observations", Actor: "test"})
 	require.NoError(err)
 	detail, err := st.GetPersonMergeContext(ctx, merged.Merge.ID)

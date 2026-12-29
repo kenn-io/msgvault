@@ -32,8 +32,10 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
 )
 
 func TestDraftForwardAuthorizationPrecedesContentIO(t *testing.T) {
@@ -147,9 +149,9 @@ func TestDraftForwardHTTPPublishesManagedDraft(t *testing.T) {
 	parentRefs, err := fixture.store.MessageMIMEAttachmentsContext(t.Context(), fixture.parentID)
 	requirements.NoError(err)
 	requirements.Len(parentRefs, 1)
-	maintenance, err := newAttachmentMaintenance(fixture.store, attachmentDir, slog.New(slog.DiscardHandler), true)
+	maintenance, err := attachmentjobs.New(fixture.store, attachmentDir, slog.New(slog.DiscardHandler), true)
 	requirements.NoError(err)
-	t.Cleanup(func() { _ = maintenance.close() })
+	t.Cleanup(func() { _ = maintenance.Close() })
 	adapter := fixture.grantedAdapter()
 	adapter.attachmentMaintenance = maintenance
 	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{
@@ -157,7 +159,7 @@ func TestDraftForwardHTTPPublishesManagedDraft(t *testing.T) {
 			HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: dataDir},
 			Server: config.ServerConfig{APIKey: "owner-test-key"},
 		},
-		Store: adapter, Engine: query.NewEngine(fixture.store.DB(), fixture.store.IsPostgreSQL()), BlobStore: maintenance.blob,
+		Store: adapter, Engine: query.NewEngine(fixture.store.DB(), fixture.store.IsPostgreSQL()), BlobStore: maintenance.Blob,
 		Logger: slog.New(slog.DiscardHandler),
 	}).Router())
 	t.Cleanup(server.Close)
@@ -367,9 +369,9 @@ func TestDraftForwardIgnoresPreservedHistoricalMIMEAttachments(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Equal(int64(1), mergeResult.DuplicatesHidden)
 
-	maintenance, err := newAttachmentMaintenance(fixture.store, attachmentDir, slog.New(slog.DiscardHandler), true)
+	maintenance, err := attachmentjobs.New(fixture.store, attachmentDir, slog.New(slog.DiscardHandler), true)
 	requirements.NoError(err)
-	t.Cleanup(func() { _ = maintenance.close() })
+	t.Cleanup(func() { _ = maintenance.Close() })
 	adapter := fixture.grantedAdapter()
 	adapter.attachmentMaintenance = maintenance
 	refs, err := fixture.store.MessageMIMEAttachmentsContext(t.Context(), fixture.parentID)
@@ -418,9 +420,9 @@ func TestDraftForwardRefusesCorruptStoredAttachmentBeforeAppend(t *testing.T) {
 		Role: role, RoleSource: roleSource, SourcePartKey: parsed.Attachments[0].PartKey,
 		State: attachmentpolicy.StateStored,
 	}))
-	maintenance, err := newAttachmentMaintenance(fixture.store, attachmentDir, nil, true)
+	maintenance, err := attachmentjobs.New(fixture.store, attachmentDir, nil, true)
 	requirements.NoError(err)
-	t.Cleanup(func() { _ = maintenance.close() })
+	t.Cleanup(func() { _ = maintenance.Close() })
 	adapter := fixture.grantedAdapter()
 	adapter.attachmentMaintenance = maintenance
 	var events []api.CLIRunEvent
@@ -460,9 +462,9 @@ func TestDraftForwardRefusesCorruptStoredAttachmentBeforeAppend(t *testing.T) {
 func TestDraftForwardLooseAndPackedAttachments(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	fixture := newAttachmentMaintenanceFixture(t)
+	fixture := packfixture.New(t, attachmentjobs.New, true)
 	content := []byte("same archived bytes")
-	firstHash := fixture.addLoose(content)
+	firstHash := fixture.AddLoose(content)
 
 	draft, err := imaplib.BuildForward(imaplib.ForwardOptions{
 		From: "sender@example.test", To: []string{"recipient@example.test"}, Subject: "Archived",
@@ -471,9 +473,9 @@ func TestDraftForwardLooseAndPackedAttachments(t *testing.T) {
 		},
 	}, time.Now(), "forward@example.test")
 	requirements.NoError(err)
-	refs, err := fixture.store.MessageMIMEAttachmentsContext(t.Context(), fixture.messageID)
+	refs, err := fixture.Store.MessageMIMEAttachmentsContext(t.Context(), fixture.MessageID)
 	requirements.NoError(err)
-	adapter := &storeAPIAdapter{attachmentMaintenance: fixture.maintenance}
+	adapter := &storeAPIAdapter{attachmentMaintenance: fixture.Maintenance}
 	read := func() {
 		attachments, problems := adapter.readForwardAttachments(t.Context(), draft.Parsed, refs)
 		requirements.Empty(problems)
@@ -481,9 +483,9 @@ func TestDraftForwardLooseAndPackedAttachments(t *testing.T) {
 		assertions.Equal(content, attachments[0].Content)
 	}
 	read()
-	_, err = fixture.maintenance.pack(t.Context(), 0)
+	_, err = fixture.Maintenance.Pack(t.Context(), 0)
 	requirements.NoError(err)
-	requirements.NotNil(fixture.packedEntry(firstHash))
+	requirements.NotNil(fixture.PackedEntry(firstHash))
 	read()
 }
 
@@ -523,9 +525,9 @@ func TestDraftForwardAttachmentAvailability(t *testing.T) {
 func TestDraftForwardReportsUnrepresentableAttachment(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	fixture := newAttachmentMaintenanceFixture(t)
+	fixture := packfixture.New(t, attachmentjobs.New, true)
 	content := []byte("Subject: Original\r\n\r\nzero\x00byte")
-	fixture.addLoose(content)
+	fixture.AddLoose(content)
 	raw := []byte("From: sender@example.test\r\nMIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/mixed; boundary=original\r\n\r\n" +
 		"--original\r\nContent-Type: text/plain\r\n\r\nbody\r\n" +
@@ -534,9 +536,9 @@ func TestDraftForwardReportsUnrepresentableAttachment(t *testing.T) {
 		string(content) + "\r\n--original--\r\n")
 	parent, err := msgmime.Parse(raw)
 	requirements.NoError(err)
-	refs, err := fixture.store.MessageMIMEAttachmentsContext(t.Context(), fixture.messageID)
+	refs, err := fixture.Store.MessageMIMEAttachmentsContext(t.Context(), fixture.MessageID)
 	requirements.NoError(err)
-	adapter := &storeAPIAdapter{attachmentMaintenance: fixture.maintenance}
+	adapter := &storeAPIAdapter{attachmentMaintenance: fixture.Maintenance}
 	attachments, problems := adapter.readForwardAttachments(t.Context(), parent, refs)
 	assertions.Empty(attachments)
 	requirements.Len(problems, 1)
@@ -631,15 +633,15 @@ func TestDraftForwardEditRecoveryRetainsAttachments(t *testing.T) {
 func TestDraftForwardAttachmentsSurviveParentRemoval(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	fixture := newAttachmentMaintenanceFixture(t)
+	fixture := packfixture.New(t, attachmentjobs.New, true)
 	content := []byte("retained draft bytes")
-	hash := fixture.addLoose(content)
-	source, err := fixture.store.GetOrCreateSource("imap", "retained-draft@example.test")
+	hash := fixture.AddLoose(content)
+	source, err := fixture.Store.GetOrCreateSource("imap", "retained-draft@example.test")
 	requirements.NoError(err)
-	conversationID, err := fixture.store.EnsureConversation(t.Context(), source.ID, "retained-draft", "Retained draft")
+	conversationID, err := fixture.Store.EnsureConversation(t.Context(), source.ID, "retained-draft", "Retained draft")
 	requirements.NoError(err)
 	receipt := store.IMAPDraftReceipt{SourceID: source.ID, Mailbox: "Drafts", UIDValidity: 1, UID: 1}
-	draft, err := fixture.store.PersistIMAPDraftContext(t.Context(), receipt, nil, func(_ []int64) *store.MessagePersistData {
+	draft, err := fixture.Store.PersistIMAPDraftContext(t.Context(), receipt, nil, func(_ []int64) *store.MessagePersistData {
 		return &store.MessagePersistData{
 			Message: &store.Message{
 				SourceID: source.ID, SourceMessageID: store.IMAPDraftSourceMessageID(receipt),
@@ -657,13 +659,13 @@ func TestDraftForwardAttachmentsSurviveParentRemoval(t *testing.T) {
 	})
 	requirements.NoError(err)
 	requirements.NotEmpty(draft.DraftID)
-	_, err = fixture.maintenance.pack(t.Context(), 0)
+	_, err = fixture.Maintenance.Pack(t.Context(), 0)
 	requirements.NoError(err)
-	_, err = fixture.store.DB().ExecContext(t.Context(), fixture.store.Rebind("DELETE FROM messages WHERE id = ?"), fixture.messageID)
+	_, err = fixture.Store.DB().ExecContext(t.Context(), fixture.Store.Rebind("DELETE FROM messages WHERE id = ?"), fixture.MessageID)
 	requirements.NoError(err)
-	_, err = fixture.maintenance.repack(t.Context(), 0)
+	_, err = fixture.Maintenance.Repack(t.Context(), 0)
 	requirements.NoError(err)
-	reader, _, err := fixture.maintenance.blob.OpenStream(t.Context(), hash)
+	reader, _, err := fixture.Maintenance.Blob.OpenStream(t.Context(), hash)
 	requirements.NoError(err)
 	got, err := io.ReadAll(reader)
 	requirements.NoError(err)

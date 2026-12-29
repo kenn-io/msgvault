@@ -124,7 +124,7 @@ func publishVisualImage(
 	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
 		Filename: filename, MIMEType: "application/octet-stream", ContentHash: hash,
 		StoragePath: hash[:2] + "/" + hash, Size: 10, SourcePartKey: "part:1",
-		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
+		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceMIMEDisposition,
 	}))
 	var attachmentID int64
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT id FROM attachments WHERE message_id = ?`), messageID).Scan(&attachmentID))
@@ -143,7 +143,7 @@ func publishVisualImage(
 	require.True(t, acquired)
 	token, err := f.Store.PrepareVisualPublication(t.Context(), store.PreparedVisualPublication{
 		Claim: claim, RepresentativeAttachmentID: attachmentID,
-		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
+		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceMIMEDisposition,
 	})
 	require.NoError(t, err)
 	require.NoError(t, f.Store.CommitVisualPublication(t.Context(), claim, token))

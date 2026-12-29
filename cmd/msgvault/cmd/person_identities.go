@@ -24,7 +24,7 @@ supported); supported means the value can be a draft recipient.`,
 		Example: `  msgvault person identities 1 --json`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := positivePersonCLIArg(cmd, args[0], personValue)
+			id, err := profileRuntime.PositiveID(cmd, args[0], personValue)
 			if err != nil {
 				return err
 			}

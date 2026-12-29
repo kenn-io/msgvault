@@ -268,7 +268,7 @@ func messageHTTPDaemon(t *testing.T, bodyHTML string, hidden bool) (*httptest.Se
 		}
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"id":                42,
 			"source_message_id": "remote-42",
 			"rfc822_message_id": "Case-ID@example.test",
@@ -289,7 +289,7 @@ func messageHTTPDaemon(t *testing.T, bodyHTML string, hidden bool) (*httptest.Se
 			"body_text":           "Hello over HTTP",
 			"body_html":           bodyHTML,
 			"hidden_text_present": hidden,
-		})
+		}))
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)

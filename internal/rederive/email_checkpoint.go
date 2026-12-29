@@ -4,9 +4,13 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/jobctx"
 )
 
-const emailCheckpointRows = 128
+// Tests can shorten the interval to exercise checkpoint and resume on a small archive.
+var emailCheckpointRows = 128
+
 const emailCursor = "#c"
 
 // restore accepts only a cursor whose failed-row coverage can be reconstructed.
@@ -106,5 +110,6 @@ func (w *emailWalk) checkpoint(ctx context.Context) error {
 		return err
 	}
 	w.cursor, w.savedID = key, w.afterID
+	jobctx.RecordProgress(ctx)
 	return nil
 }

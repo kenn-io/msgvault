@@ -95,3 +95,15 @@ func newLogsRoutingTestCommand() *cobra.Command {
 		"print the log directory path and exit")
 	return cmd
 }
+
+func TestLogsRejectsInvalidLevel(t *testing.T) {
+	require := require.New(t)
+	saved := logsLevel
+	t.Cleanup(func() { logsLevel = saved })
+	logsLevel = "bogus"
+
+	err := runLogsCmd(&cobra.Command{}, nil)
+	require.Error(err, "invalid --level must error")
+	require.ErrorContains(err, "invalid --level", "error text")
+	require.ErrorContains(err, "debug, info, warn, error", "lists valid levels")
+}

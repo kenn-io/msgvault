@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -362,7 +363,7 @@ func (b *VisualBackend) sqliteLiveVisualTokens(ctx context.Context, db *sql.DB, 
 		  AND vp.state = 'current' AND vp.current_vector_token IS NOT NULL
 		  AND ` + b.backend.liveMessageWhere("m") + `
 		  AND a.message_id = vp.message_id
-		  AND a.attachment_role = 'standalone'`
+		  AND ` + dbschema.VisualRoleWhere("a")
 	args := []any{int64(request.GenerationID)}
 	if request.Person != nil {
 		predicate, personArgs := personscope.MessagePredicate(*request.Person, "m", "c")
