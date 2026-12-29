@@ -67,6 +67,7 @@ func messageTiers(t *testing.T, st *store.Store) map[string]string {
 // policyServer also serves an unrelated chat, which keeps proving that the
 // account's message IDs are stable while the chats under test come and go.
 func policyServer(t *testing.T, at time.Time) *beepertest.Server {
+	t.Helper()
 	f := beepertest.New(t)
 	f.PageSize = 1
 	f.AddChat(&beepertest.Chat{
@@ -153,6 +154,7 @@ func TestBeeperMergeRespectsTierAndLaterChoices(t *testing.T) {
 	type syncFunc func(...*beepertest.Chat) map[string]string
 	type tierFunc func(string, conversationpolicy.Tier)
 	setupStore := func(t *testing.T) (*store.Store, syncFunc, tierFunc) {
+		t.Helper()
 		f := policyServer(t, now)
 		f.PageSize = 10
 		f.AddChat(policyMember(now, policyMessage("old", 1, now)))
@@ -177,6 +179,7 @@ func TestBeeperMergeRespectsTierAndLaterChoices(t *testing.T) {
 		return st, sync, setTier
 	}
 	setup := func(t *testing.T) (syncFunc, tierFunc) {
+		t.Helper()
 		_, sync, setTier := setupStore(t)
 		return sync, setTier
 	}
