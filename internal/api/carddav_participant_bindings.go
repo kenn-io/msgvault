@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -22,7 +23,7 @@ func registerCardDAVParticipantBindingRoutes(api huma.API) {
 func (s *Server) handleCardDAVParticipantBindings(w http.ResponseWriter, r *http.Request) {
 	bindings, ok := s.store.(cardDAVParticipantBindingStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV participant binding is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV participant binding is unavailable")
 		return
 	}
 	var options store.CardDAVParticipantBindingOptions
@@ -31,7 +32,7 @@ func (s *Server) handleCardDAVParticipantBindings(w http.ResponseWriter, r *http
 	}
 	result, err := bindings.ReconcileCardDAVParticipantBindingsContext(r.Context(), options)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "carddav_binding_failed", "CardDAV participant binding failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "carddav_binding_failed", "CardDAV participant binding failed")
 		return
 	}
 	if !options.DryRun {
@@ -40,5 +41,5 @@ func (s *Server) handleCardDAVParticipantBindings(w http.ResponseWriter, r *http
 		s.refreshIdentityCacheState(r.Context())
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, result)
+	apiwire.WriteJSON(w, http.StatusOK, result)
 }

@@ -226,7 +226,7 @@ func TestDeleteDedupedBatchesContext_PostgresCancellationRollsBackEveryBatch(t *
 	// Observe the real DELETE waiting on this exact blocker, not an unrelated
 	// lock wait in another fixture/database. Polling only observes the barrier;
 	// elapsed time and machine throughput are not correctness oracles.
-	waitForPostgreSQLBlockedPID(ctx, t, st, blockerPID, "", "second batch did not block on the held row lock")
+	storetest.WaitForPostgreSQLBlockedPID(ctx, t, st, blockerPID, "", "second batch did not block on the held row lock")
 	var called bool
 	var steps int64
 	require.NoError(st.DB().QueryRowContext(ctx, "SELECT is_called, last_value FROM dedup_delete_steps").Scan(&called, &steps))

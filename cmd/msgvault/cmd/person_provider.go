@@ -1019,12 +1019,7 @@ func runPersonProviderRemove(
 		return rollback(openErr)
 	}
 	defer cleanup()
-	if _, err := st.RevokePersonInferenceConsent(
-		command.Context(), profile.Fingerprint, personProviderConsentActor,
-	); err != nil {
-		return rollback(err)
-	}
-	if _, err := st.InvalidatePersonInferenceCheck(command.Context(), profile.Fingerprint); err != nil {
+	if err := peoplesweep.RevokeProviderAuthority(command.Context(), st, personProviderConsentActor, profile.Fingerprint); err != nil {
 		return rollback(err)
 	}
 	if provider.Credential == peoplesweep.CredentialStored {
@@ -1560,16 +1555,13 @@ func runPersonProviderRevoke(
 	if running := runningPeopleProviderFingerprint(deps.config().Provider.Name); running != "" && running != profile.Fingerprint {
 		fingerprints = append(fingerprints, running)
 	}
-	for _, fingerprint := range fingerprints {
-		if _, err := st.RevokePersonInferenceConsent(
-			command.Context(), fingerprint, personProviderConsentActor,
-		); err != nil {
+	if invalidateCheck {
+		if err := peoplesweep.RevokeProviderAuthority(command.Context(), st, personProviderConsentActor, fingerprints...); err != nil {
 			return err
 		}
-		// Fingerprint-guarded revocation precedes profile replacement.
-		// Its capability proof must not survive publication of a new credential.
-		if invalidateCheck {
-			if _, err := st.InvalidatePersonInferenceCheck(command.Context(), fingerprint); err != nil {
+	} else {
+		for _, fingerprint := range fingerprints {
+			if _, err := st.RevokePersonInferenceConsent(command.Context(), fingerprint, personProviderConsentActor); err != nil {
 				return err
 			}
 		}
@@ -1682,12 +1674,10 @@ func runPersonSemanticProviderConsent(
 		return err
 	}
 	defer cleanup()
-	if _, err := st.EnsurePersonSemanticEmbeddingProfile(command.Context(), profile); err != nil {
+	if err := grantPersonSemanticConsent(command.Context(), st, profile); err != nil {
 		return err
 	}
-	if _, _, err := st.GrantPersonSemanticEmbeddingConsent(
-		command.Context(), profile.Fingerprint, personProviderConsentActor,
-	); err != nil {
+	if err := carryLocalPersonConsent(command.Context(), st, deps.vectorConfig()); err != nil {
 		return err
 	}
 	status, err := st.GetPersonSemanticEmbeddingConsentStatus(
@@ -1702,6 +1692,12 @@ func runPersonSemanticProviderConsent(
 	printPersonSemanticProviderDisclosure(command.OutOrStdout(), profile)
 	_, _ = fmt.Fprintf(command.OutOrStdout(), "Consent: active (%s)\n", profile.Fingerprint)
 	return nil
+}
+
+// sharesLocalPersonConsent reports whether revoking one of these profiles
+// revokes them all: startup carries consent from stock Ollama to the built-in models.
+func sharesLocalPersonConsent(profile vector.SemanticPersonEmbeddingProfile) bool {
+	return profile.LocalOnly || profile.APIKeyEnv == "" && profile.Model == setupNomicTextModel && stockOllamaEndpoint(strings.TrimSuffix(profile.Destination, "/embeddings"))
 }
 
 func runPersonSemanticProviderRevoke(
@@ -1744,13 +1740,13 @@ func runPersonSemanticProviderRevoke(
 		return err
 	}
 	defer cleanup()
-	if profile.LocalOnly {
+	if sharesLocalPersonConsent(profile) {
 		profiles, err := st.ListPersonSemanticEmbeddingProfiles(command.Context())
 		if err != nil {
 			return err
 		}
 		for _, old := range profiles {
-			if old.LocalOnly && old.Fingerprint != profile.Fingerprint && old.RetentionPosture == profile.RetentionPosture && old.TrainingPosture == profile.TrainingPosture {
+			if sharesLocalPersonConsent(old) && old.Fingerprint != profile.Fingerprint && old.RetentionPosture == profile.RetentionPosture && old.TrainingPosture == profile.TrainingPosture {
 				if _, err := st.RevokePersonSemanticEmbeddingConsent(command.Context(), old.Fingerprint, personProviderConsentActor); err != nil {
 					return err
 				}

@@ -1626,6 +1626,7 @@
               bind:this={filesPage}
               onConfigureVisualSearch={openVisualAttachmentSettings}
               bind:submitted={loader.submitted}
+              onSearchByMeaningOff={() => exploreState.applySearchMode('full_text')}
               {client}
               embedded
               showHeader={false}

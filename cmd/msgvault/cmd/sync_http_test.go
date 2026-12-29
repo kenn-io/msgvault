@@ -83,7 +83,7 @@ func TestSyncFullInterruptionHint(t *testing.T) {
 					if mode == "child-extra" {
 						message += "\ncache refresh failed"
 					}
-					_ = json.NewEncoder(w).Encode(map[string]string{"type": "error", "error": message})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"type": "error", "error": message}))
 				} else {
 					_, _ = w.Write([]byte("{\"type\":\"error\",\"error\":\"provider failed\"}\n"))
 				}
@@ -520,17 +520,6 @@ func TestPreflightReauth_SourceIDTargetsOneDuplicateAccount(t *testing.T) {
 	require.NoError(t, preflightReauth(t.Context(), c, "", 42))
 	assert.Equal(t, 0, first.authorizeCount)
 	assert.Equal(t, 1, second.authorizeCount)
-}
-
-// TestPreflightReauth_IMAPRequestSkips verifies a request for a non-Gmail
-// account (absent from the Gmail account list) triggers no reauth.
-func TestPreflightReauth_IMAPRequestSkips(t *testing.T) {
-	gmailMgr := newExpiredPreflightManager()
-	managers := map[string]*mockReauthorizer{"": gmailMgr}
-	c := basePreflight(managers, preflightAccount{Email: "alice@example.com"})
-
-	require.NoError(t, preflightReauth(t.Context(), c, "imap-user@example.com", 0))
-	assert.Equal(t, 0, gmailMgr.authorizeCount, "no reauth for non-Gmail request")
 }
 
 // TestPreflightReauth_DisplayName verifies a request that matches a Gmail

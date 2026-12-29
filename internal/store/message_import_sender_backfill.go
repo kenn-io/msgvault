@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 // backfillMessageImportSenderEvidenceContext records the phone number of each
@@ -45,7 +47,7 @@ func (s *Store) backfillMessageImportSenderEvidenceContext(ctx context.Context) 
 				return fmt.Errorf("scan message import sender: %w", err)
 			}
 			count++
-			raw, _, err := decodeMessageRawBounded(compressed, compression, 64<<20, errTooLarge)
+			raw, _, err := rawmessage.DecodeBounded(compressed, compression, 64<<20, errTooLarge)
 			if err != nil {
 				continue
 			}

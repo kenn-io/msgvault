@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -122,7 +123,7 @@ func (s *Server) writeSearchDeadlineOrCancelError(
 		"retrieval_ms", diag.RetrievalMS,
 		"hydration_ms", diag.HydrationMS,
 	)
-	writeJSON(w, http.StatusServiceUnavailable, SearchErrorResponse{
+	apiwire.WriteJSON(w, http.StatusServiceUnavailable, SearchErrorResponse{
 		Error:   code,
 		Message: message,
 		Details: &diag,

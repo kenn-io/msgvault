@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
@@ -72,8 +73,8 @@ func installCancelOnLog(
 		cancelWhen: when,
 		cancelAt:   at,
 	}
-	store.ConfigureSQLLogging(store.SQLLogOptions{SlowMs: -1})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{SlowMs: -1})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	previous := slog.Default()
 	slog.SetDefault(slog.New(handler))
 	t.Cleanup(func() { slog.SetDefault(previous) })

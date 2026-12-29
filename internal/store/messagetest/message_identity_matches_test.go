@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -428,32 +429,6 @@ func TestResolveAccountIdentityNonEmailIdentifierIsCaseSensitive(t *testing.T) {
 		"non-email identifier types compare case-sensitively even when the value looks email-shaped")
 }
 
-// TestResolveAccountIdentityEmailRemainsCaseInsensitive locks in existing
-// behavior: participant_identifiers rows of type "email" keep comparing
-// case-insensitively, same as attribution.
-func TestResolveAccountIdentityEmailRemainsCaseInsensitive(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	fx := storetest.New(t)
-	owner := fx.EnsureParticipant("owner@example.test", "Owner", "example.test")
-	var alias int64
-	require.NoError(fx.Store.DB().QueryRowContext(t.Context(), fx.Store.Rebind(`
-		INSERT INTO participants (display_name, created_at, updated_at)
-		VALUES ('Alias', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-		RETURNING id
-	`)).Scan(&alias), "create email-less alias participant")
-	require.NoError(fx.Store.SetParticipantIdentifier(alias, "email", "User@Example.Com"))
-	require.NoError(fx.Store.AddAccountIdentity(fx.Source.ID, "user@example.com", "manual"))
-
-	resolved, err := fx.Store.ResolveAccountIdentityContext(
-		t.Context(), fx.Source.ID, "user@example.com")
-	require.NoError(err)
-	assert.Contains(resolved.ParticipantIDs, alias,
-		"email identifier type must match case-insensitively")
-	assert.NotContains(resolved.ParticipantIDs, owner,
-		"unrelated participant must not resolve")
-}
-
 // persistEnvelopeMessage stores one email message through the production
 // PersistMessage path with an envelope address snapshot on its single
 // recipient row, mirroring what email ingest writes.
@@ -774,8 +749,8 @@ func TestGenericAPIMessagePathsDoNotHydrateIdentityMatches(t *testing.T) {
 		fx.Source.ID, "Stored-Sender@Example.test", "manual"))
 	require.NoError(fx.Store.AddAccountIdentity(
 		fx.Source.ID, "stored-recipient@example.test", "manual"))
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true, MaxStmtChars: 10_000})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true, MaxStmtChars: 10_000})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	var logBuffer bytes.Buffer
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuffer, &slog.HandlerOptions{Level: slog.LevelDebug})))

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -541,7 +542,7 @@ func TestIdentityMatchReviewCardDAVResourceRevision(t *testing.T) {
 		})
 		require.NoError(err)
 	}
-	input := remoteResource(book.CanonicalURL+"review-card.vcf", "remote-review-card",
+	input := carddavfixture.RemoteResource(book.CanonicalURL+"review-card.vcf", "remote-review-card",
 		"Review Card", "shared@example.test", `"one"`)
 	_, err = st.ApplyCardDAVSyncPlanContext(ctx, store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,

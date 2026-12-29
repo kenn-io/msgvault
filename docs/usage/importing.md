@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-25"
+last_edited: "2026-12-27"
 title: Importing Local Email
 description: Bring local email archives into msgvault, or backfill older Gmail and IMAP messages.
 ---
@@ -82,6 +82,12 @@ attachments, so not with `--no-attachments`, and missing remote images need
 `[sync] archive_remote_images` on too. The summary says which apply. While any remain, that run
 imports the PST's archived messages again too, but keeps an archived message
 as is when the run can't read all of it.
+
+`import-pst` exits 1 when it finishes with errors or anything listed under
+"Not imported", even if an earlier run left it out. The mail it did import
+stays in the archive. Skipping a folder with `--skip-folder` isn't an error,
+but the run still exits 1 if an earlier run left out anything, from any folder,
+that's still listed.
 
 The importer keeps existing transport threading headers and fills in missing
 `Message-ID`, `In-Reply-To`, and `References` fields from the PST's stored
@@ -498,8 +504,8 @@ added late still gets imported. If a file's attachment or search-index work
 failed earlier, msgvault retries it before trusting its receipt. Removing files
 from Apple Mail's cache leaves their archived messages and labels untouched.
 
-Problems with individual files count as errors without failing the whole run,
-and the next import retries those files. See
+If a file fails, msgvault continues with the others and exits 1.
+The next import retries failed files. See
 [import-emlx](../cli-reference.md#import-emlx) for what counts as an error.
 
 To redo every file under the selected directory even when its content already
@@ -555,6 +561,8 @@ Import complete.
 ```
 
 ## Error handling
+
+MBOX and Apple Mail imports exit 1 if the summary reports any errors.
 
 Check the final error count along with the number of messages added. The
 importers recover usable headers and content from malformed MIME where they

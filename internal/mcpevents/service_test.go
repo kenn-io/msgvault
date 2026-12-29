@@ -170,7 +170,7 @@ func newWebhookHarness(t *testing.T) *webhookHarness {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
 			if status >= 200 && status < 300 {
-				_ = json.MarshalWrite(w, map[string]string{"challenge": probe.Challenge})
+				assert.NoError(t, json.MarshalWrite(w, map[string]string{"challenge": probe.Challenge}))
 			}
 			return
 		}

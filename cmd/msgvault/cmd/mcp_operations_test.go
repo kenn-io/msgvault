@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -179,7 +180,7 @@ func TestDaemonMCPOperationsDiscoverAndReadRealScheduler(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	sched := scheduler.New(func(context.Context, string) error { return nil })
 	requirements.NoError(sched.AddAccount("sender@example.com", "0 2 * * *"))
-	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)})
+	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler)})
 	server := httptest.NewServer(fixture.Router())
 	t.Cleanup(server.Close)
 	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
@@ -233,7 +234,7 @@ func TestDaemonMCPOperationsRealSyncAcceptance(t *testing.T) {
 	sched := scheduler.New(func(_ context.Context, account string) error { started <- account; return nil })
 	requirements.NoError(sched.AddAccount("sender@example.com", "0 2 * * *"))
 	t.Cleanup(func() { sched.Stop() })
-	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)})
+	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler)})
 	server := httptest.NewServer(fixture.Router())
 	t.Cleanup(server.Close)
 	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
@@ -293,7 +294,7 @@ func TestMCPSyncSourceConfirmsRunningAndQueuedJobs(t *testing.T) {
 			t.Cleanup(func() { release(); <-sched.Stop().Done() })
 			backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
 				Config: &config.Config{}, Store: &storeAPIAdapter{store: st},
-				Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler),
+				Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler),
 			}))
 			var approvals atomic.Int32
 			session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilySources}, &sdkmcp.ClientOptions{
@@ -359,7 +360,7 @@ func TestMCPSyncSourceRejectsUnavailableSourcesBeforeConfirmation(t *testing.T) 
 			requirements.NoError(sched.AddAccount("sender@example.com", "0 2 * * *"))
 			backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
 				Config: &config.Config{}, Store: &storeAPIAdapter{store: st},
-				Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler),
+				Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler),
 			}))
 			var approvals atomic.Int32
 			session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilySources}, &sdkmcp.ClientOptions{

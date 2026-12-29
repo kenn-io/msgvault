@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -232,11 +234,21 @@ func (s *Store) withSyncSourceWriteContext(
 // exclusive identity lock, such as creating a participant, fails inside it;
 // make those writes first.
 func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
+	err := s.withSourceWriteTxContext(ctx, sourceID, ConversationPolicyShared, fn)
+	if !errors.Is(err, errMoveExcludedConversation) || writableSnapshot(ctx, s.db.DB) != nil {
+		return err
+	}
+	return s.withSourceWriteTxContext(ctx, sourceID, ConversationPolicyExclusive, fn)
+}
+
+func (s *Store) withSourceWriteTxContext(
+	ctx context.Context, sourceID int64, policyMode ConversationPolicyLockMode, fn func(context.Context) error,
+) error {
 	if err := s.requireSyncSource(sourceID); err != nil {
 		return err
 	}
 	if !s.IsPostgreSQL() && writableSnapshot(ctx, s.db.DB) == nil {
-		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyShared)
+		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, policyMode)
 		if err != nil {
 			return err
 		}
@@ -253,15 +265,28 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 		// locks, deadlocks with a refresh waiting on the identity row. Taking
 		// the gate before the identity row deadlocks with a source removal
 		// that holds the identity row and waits to lock sync_runs.
-		if s.IsPostgreSQL() && !tx.conversationPolicyShared {
-			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
+		if policyMode == ConversationPolicyExclusive {
+			if s.IsPostgreSQL() && !tx.conversationPolicyExclusive {
+				if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyExclusive); err != nil {
+					return err
+				}
+			}
+			tx.conversationPolicyExclusive = true
+			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+				return err
+			}
+		} else {
+			if s.IsPostgreSQL() && !tx.conversationPolicyShared {
+				if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
+					return err
+				}
+			}
+			if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
 				return err
 			}
 		}
+		// The exclusive fence covers the shared one for nested writes.
 		tx.conversationPolicyShared = true
-		if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
-			return err
-		}
 		if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
 			return err
 		}
@@ -275,6 +300,9 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 		}
 		if tx.attribution == nil {
 			tx.attribution = &attributionLockState{sources: make(map[int64]struct{}, 1)}
+		}
+		if policyMode == ConversationPolicyExclusive {
+			tx.attribution.exclusive = true
 		}
 		tx.attribution.sources[sourceID] = struct{}{}
 		return nil
@@ -1222,7 +1250,7 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		// Hide settled synthetic markers and PST "#saving" entries, not genuine
 		// failures, even if repaired. A saved SyncTech message with a file left
 		// out isn't a failure either; Sources lists it as unresolved.
-		query += ` AND COALESCE(error_kind, '') <> '` + SynctechAttachmentsTooLarge + `' AND NOT (
+		query += ` AND COALESCE(error_kind, '') NOT IN ('` + SynctechAttachmentsTooLarge + `', '` + SynctechAttachmentsDamaged + `') AND NOT (
 			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
 			  AND COALESCE(error_message, '') = ?
 			  OR source_message_id LIKE '%#saving')
@@ -1371,7 +1399,7 @@ func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int
 	return scanSyncRunItems(rows)
 }
 
-func scanSyncRunItems(rows *loggedRows) ([]SyncRunItem, error) {
+func scanSyncRunItems(rows *sqltrace.Rows) ([]SyncRunItem, error) {
 	items := make([]SyncRunItem, 0)
 	for rows.Next() {
 		var item SyncRunItem
@@ -2256,7 +2284,7 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 			return nil, ctx.Err()
 		}
 		slog.Warn("failed to add source to default collection (self-heals on next InitSchema)",
-			sourceIDColumnName, source.ID,
+			dbschema.SourceIDColumnName, source.ID,
 			"identifier", identifier,
 			"error", err,
 		)
@@ -2335,10 +2363,27 @@ func (s *Store) ListSources(sourceType string) ([]*Source, error) {
 	return s.ListSourcesContext(context.Background(), sourceType)
 }
 
+// HasSeveralAccounts reports whether more than one account of a source type
+// syncs. They share the settings of that type, so a chat filter meant for one
+// can match nothing in another.
+func (s *Store) HasSeveralAccounts(ctx context.Context, sourceType string) (bool, error) {
+	sources, err := s.ListSourcesContext(ctx, sourceType)
+	if err != nil {
+		return false, err
+	}
+	accounts := 0
+	for _, source := range sources {
+		if !source.HistoryOnly && source.MergedIntoSourceID == 0 {
+			accounts++
+		}
+	}
+	return accounts > 1, nil
+}
+
 // ListSourcesContext is the request-aware form of ListSources.
 func (s *Store) ListSourcesContext(ctx context.Context, sourceType string) ([]*Source, error) {
 	scope, scopeArgs := sourceScopeClause(ctx, "id")
-	var rows *loggedRows
+	var rows *sqltrace.Rows
 	var err error
 
 	if sourceType != "" {

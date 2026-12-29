@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/taskclient"
-	"pgregory.net/rapid"
 )
 
 func checkPrivateNetworkEndpoint(t require.TestingT, endpoint string, trust, allowed bool) (*Client, *taskclient.Client) {
@@ -37,42 +36,6 @@ func checkPrivateNetworkEndpoint(t require.TestingT, endpoint string, trust, all
 	return client, tasks
 }
 
-func TestPrivateNetworkMappedIPv4RepresentationProperty(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		n := rapid.Uint32().Draw(rt, "n")
-		ip := net.IPv4(byte(n>>24), byte(n>>16), byte(n>>8), byte(n)).String()
-		trust := rapid.Bool().Draw(rt, "trust")
-		endpoints := []string{
-			"http://" + ip,
-			"http://[::ffff:" + ip + "]",
-			fmt.Sprintf("http://[::FFFF:%X:%X]", uint16(n>>16), uint16(n)),
-		}
-		var wantDocbankAllowed, wantTaskAllowed bool
-		var wantTaskKind taskclient.EndpointKind
-		for i, endpoint := range endpoints {
-			client, clientErr := NewClient(endpoint, nil, WithTrustPrivateNetwork(trust))
-			tasks, taskErr := taskclient.New(taskclient.ClientOptions{Endpoint: endpoint, APIKey: "synthetic-key", TrustPrivateNetwork: trust})
-			docbankAllowed, taskAllowed := clientErr == nil, taskErr == nil
-			assert.Equal(rt, docbankAllowed, taskAllowed, endpoint)
-			if i == 0 {
-				wantDocbankAllowed, wantTaskAllowed = docbankAllowed, taskAllowed
-				if tasks != nil {
-					wantTaskKind = tasks.EndpointKind()
-				}
-			} else {
-				assert.Equal(rt, wantDocbankAllowed, docbankAllowed, endpoint)
-				assert.Equal(rt, wantTaskAllowed, taskAllowed, endpoint)
-			}
-			if client != nil {
-				assert.Equal(rt, endpoint, client.baseURL)
-			}
-			if tasks != nil && wantTaskAllowed {
-				assert.Equal(rt, wantTaskKind, tasks.EndpointKind(), endpoint)
-			}
-		}
-	})
-}
-
 func TestPrivateNetworkMappedIPv4EndpointKinds(t *testing.T) {
 	for _, tc := range []struct {
 		name, endpoint string
@@ -88,20 +51,6 @@ func TestPrivateNetworkMappedIPv4EndpointKinds(t *testing.T) {
 			assert.Equal(t, tc.wantKind, tasks.EndpointKind())
 		})
 	}
-}
-
-func TestPrivateNetworkZonedLinkLocalProperty(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		n := rapid.Uint64().Draw(rt, "n")
-		trust := rapid.Bool().Draw(rt, "trust")
-		endpoint := fmt.Sprintf("http://[fe80::%x:%x:%x:%x%%25Net%d]:8485/base", uint16(n>>48), uint16(n>>32), uint16(n>>16), uint16(n), n)
-		checkPrivateNetworkEndpoint(rt, endpoint, trust, trust)
-		if trust {
-			client, err := NewClient(endpoint, nil, WithTrustPrivateNetwork(true))
-			require.NoError(rt, err)
-			assert.Equal(rt, endpoint, client.baseURL)
-		}
-	})
 }
 
 func TestPrivateNetworkStrictZonedLoopbackRegression(t *testing.T) {

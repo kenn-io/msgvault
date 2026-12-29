@@ -43,6 +43,7 @@ func TestSenderSearch(t *testing.T) {
 		_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET sender_id = ? WHERE id = ?`, sender, id)
 		requirements.NoError(err)
 	}
+	toAlex := env.AddMessage(dbtest.MessageOpts{ToIDs: []int64{alex}})
 	other := env.AddSource(dbtest.SourceOpts{Identifier: "work@example.org"})
 	_, err = env.DB.ExecContext(t.Context(), "INSERT INTO account_identities(source_id, address) VALUES (?, 'alex@example.com')", other)
 	requirements.NoError(err)
@@ -51,6 +52,8 @@ func TestSenderSearch(t *testing.T) {
 		want  []int64
 	}{
 		{"from:me", []int64{100, 101, 102, 103, chatID}},
+		{"to:me", []int64{toAlex}},
+		{"-to:me from:kim", []int64{100, 101, 102, 103}},
 		{"from:alex", []int64{100, 101, 102, 103, 105, 109}},
 		{"from:kim", []int64{100, 101, 102, 103}},
 		{"from:李zoe", []int64{106, 107}}, {"from:élodie", []int64{106, 107}}, {"from:álvaro", []int64{106}},
@@ -224,6 +227,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
  (13,11,'from','','list@relay.example',TRUE),
  (14,11,'from','','quillpost@relay.example',TRUE),
  (15,12,'from','Lee_100%','lee@example.org',FALSE),
+ (16,13,'from','','joséph@example.org',FALSE),
  (17,14,'from','Other Person','quillmail@example.org',FALSE),
  (10,14,'to','Dana Recipient','other@example.org',FALSE);`)
 	require.NoError(t, err)
@@ -242,6 +246,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 		{"from:e_1", []int64{15}},
 		{"from:0002222", []int64{16}},
 		{"from:friend", []int64{16}},
+		{"from:\u0301ph", []int64{16}},
 		{"from:ee", []int64{15}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
@@ -258,12 +263,12 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 			}
 			conditions, args, join := indexed.buildSearchQueryParts(t.Context(), q)
 			plan := dbtest.ExplainQueryPlan(t, db, searchResultsSQL(join, strings.Join(conditions, " AND ")), append(args, 50, 0)...)
-			if tc.query == "from:e\u0301x" || len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
+			if tc.query == "from:\u0301ph" || tc.query == "from:e\u0301x" || len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
 				assert.NotContains(plan, "recipients_metadata_fts")
 				return
 			}
 			assert.Contains(plan, "recipients_metadata_fts VIRTUAL TABLE INDEX")
-			assert.NotRegexp(`(?m)^SCAN (?:mr2|p2)\b`, plan)
+			assert.NotRegexp(`(?m)^SCAN (?:mr2|p2|participants)\b`, plan)
 		})
 	}
 }

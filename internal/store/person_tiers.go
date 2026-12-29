@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -92,7 +93,7 @@ func (s *Store) PreviewPersonTiersContext(ctx context.Context, options PersonTie
 			Readiness: plan.checkSettings(readiness, options), Projection: plan.projection,
 		}
 		for afterID := int64(0); ; {
-			ids, names, err := personTierPage(ctx, tx, afterID)
+			ids, names, err := s.personTierPage(ctx, tx, afterID)
 			if err != nil {
 				return err
 			}
@@ -130,11 +131,11 @@ func comparePersonTierRows(a, b PersonTierRow) int {
 	return strings.Compare(*b.LastContactDate, *a.LastContactDate)
 }
 
-// personTierPageContext returns the next saved people after afterID, in ID
+// personTierPage returns the next saved people after afterID, in ID
 // order, with their display names.
-func personTierPage(ctx context.Context, tx *loggedTx, afterID int64) ([]int64, map[int64]*string, error) {
+func (s *Store) personTierPage(ctx context.Context, tx *loggedTx, afterID int64) ([]int64, map[int64]*string, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id,display_name FROM persons WHERE id>? ORDER BY id LIMIT ?`, afterID, personTierPageSize)
+		`SELECT id,display_name FROM persons WHERE id>? ORDER BY id LIMIT ?`, afterID, cmp.Or(s.personTierPageSizeOverride, personTierPageSize))
 	if err != nil {
 		return nil, nil, fmt.Errorf("page people for tiers: %w", err)
 	}
@@ -281,7 +282,7 @@ func trackedPersonIDs(ctx context.Context, tx *loggedTx, ids []int64) (map[int64
 	result := make(map[int64]bool, len(ids))
 	rows, err := tx.QueryContext(ctx,
 		`SELECT person_id FROM person_tracking WHERE person_id IN (`+int64Placeholders(len(ids))+`)`,
-		personMergeSnapshotIDArgs(ids)...)
+		appendInt64Args(nil, ids)...)
 	if err != nil {
 		return nil, fmt.Errorf("read person tracking for tiers: %w", err)
 	}

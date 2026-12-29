@@ -267,7 +267,7 @@ describe('EverythingTable', () => {
 
     expect(screen.getAllByRole('columnheader').map((header) => header.textContent?.trim()))
       .toEqual(['', 'Subject / title', 'Size']);
-    expect(screen.getByRole('checkbox', { name: 'Select all loaded items' })).toBeDefined();
+    expect(screen.getByRole('checkbox', { name: 'Select all selectable items' })).toBeDefined();
   });
 
   it('keeps keyboard focus on the grid while j/k move a stable keyed cursor', async () => {
@@ -770,5 +770,38 @@ describe('EverythingTable', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('leaves mail the cache lacks out of every kind of selection', async () => {
+    const selection = new ExploreSelectionState();
+    const fresh = { not_in_cache: true };
+    render(EverythingTable, { rows: [row(1, fresh), row(2), row(3, fresh), row(4), row(5)], selection });
+    const grid = screen.getByRole('grid', { name: 'Messages results' });
+    const header = () => screen.getByRole<HTMLInputElement>('checkbox', { name: /all selectable items$/ });
+    const blocked = screen.getAllByRole<HTMLInputElement>('checkbox', { name: /^Not in the cache yet/ });
+    expect(blocked.map((box) => box.disabled)).toEqual([true, true]);
+    grid.focus();
+
+    await fireEvent.keyDown(grid, { key: ' ' });
+    expect(selection.count).toBe(0);
+
+    for (const select of [() => fireEvent.click(header()), () => fireEvent.keyDown(grid, { key: 'a' })]) {
+      await select();
+      expect([...selection.explicitKeys]).toEqual(['message:2', 'message:4', 'message:5']);
+      expect([header().checked, header().indeterminate]).toEqual([true, false]);
+      selection.clear();
+    }
+
+    await fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Synthetic subject 2' }));
+    const last = screen.getByRole('checkbox', { name: 'Select Synthetic subject 4' });
+    await fireEvent.pointerDown(last, { shiftKey: true });
+    await fireEvent.click(last, { shiftKey: true });
+    expect([...selection.explicitKeys]).toEqual(['message:2', 'message:4']);
+
+    selection.clear();
+    selection.mode = 'all_matching';
+    await waitFor(() => expect(grid.querySelectorAll('tr[aria-selected="true"]')).toHaveLength(3));
+    expect(screen.getAllByRole('checkbox', { name: /^Unselect Synthetic/ })).toHaveLength(3);
+    expect(blocked.map((box) => box.checked)).toEqual([false, false]);
   });
 });

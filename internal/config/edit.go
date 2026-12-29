@@ -242,12 +242,69 @@ func ValidateConfigTableEdits(snapshot ConfigFile, edits []TableEdit) error {
 	return err
 }
 
+// CaseInsensitiveKeyRemovals builds removal edits for keys matching table.name case-insensitively.
+func CaseInsensitiveKeyRemovals(keys toml.MetaData, table, name string, keepCanonical bool) []Edit {
+	var removes []Edit
+	for _, key := range keys.Keys() {
+		if !tomlKeyMatchesFold(key, table, name) {
+			continue
+		}
+		if keepCanonical && key[0] == table && key[1] == name {
+			continue
+		}
+		removes = append(removes, Edit{Key: key[0] + "." + key[1], Remove: true})
+	}
+	return removes
+}
+
+// PreviewConfigTableEditsAfter applies optional key removals before validating table edits.
+func PreviewConfigTableEditsAfter(snapshot ConfigFile, removes []Edit, edits []TableEdit) (ConfigFile, error) {
+	return previewConfigTransform(snapshot, tableEditsAfter(removes, edits))
+}
+
+// EditConfigTablesAfter applies optional key removals before persisting table edits.
+func EditConfigTablesAfter(path, expectedETag string, removes []Edit, edits []TableEdit) (ConfigFile, error) {
+	return editConfigWithTransform(path, expectedETag, len(removes) > 0 || len(edits) > 0, tableEditsAfter(removes, edits), defaultConfigFileOps())
+}
+
+func tableEditsAfter(removes []Edit, edits []TableEdit) func([]byte) ([]byte, error) {
+	return func(content []byte) ([]byte, error) {
+		content, err := applyRemovals(content, removes)
+		if err != nil {
+			return nil, err
+		}
+		return applyTableEdits(content, edits)
+	}
+}
+
+// applyRemovals fails when a removal matches nothing, as with a key inside an
+// inline table, so no caller acts on a setting that is still in the file.
+func applyRemovals(content []byte, removes []Edit) ([]byte, error) {
+	for _, remove := range removes {
+		updated, err := applyTargetedEdits(content, []Edit{remove})
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(updated, content) {
+			return nil, fmt.Errorf("%w: %s", ErrAmbiguousConfigTarget, remove.Key)
+		}
+		content = updated
+	}
+	return content, nil
+}
+
 // PreviewConfigTableEdits validates table edits and returns the candidate without publishing it.
 func PreviewConfigTableEdits(snapshot ConfigFile, edits []TableEdit) (ConfigFile, error) {
+	return previewConfigTransform(snapshot, func(content []byte) ([]byte, error) {
+		return applyTableEdits(content, edits)
+	})
+}
+
+func previewConfigTransform(snapshot ConfigFile, transform func([]byte) ([]byte, error)) (ConfigFile, error) {
 	if snapshot.LogicalPath == "" || snapshot.Path == "" || snapshot.ETag != configETag(snapshot.Content) {
 		return ConfigFile{}, errors.New("config edit snapshot is invalid")
 	}
-	candidate, err := applyTableEdits(snapshot.Content, edits)
+	candidate, err := transform(snapshot.Content)
 	if err != nil {
 		return ConfigFile{}, err
 	}

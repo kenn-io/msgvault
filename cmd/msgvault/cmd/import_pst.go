@@ -152,12 +152,19 @@ Examples:
 		if interrupted {
 			return &mailImportInterruptedError{}
 		}
+		if pstImportHasErrors(summary) {
+			return errors.New("import completed with errors")
+		}
 		return nil
 	},
 }
 
+func pstImportHasErrors(summary *importer.PstImportSummary) bool {
+	return summary.Errors > 0 || summary.HardErrors || len(summary.NotImported) > 0
+}
+
 func printPstSummary(interrupted bool, out io.Writer, pstPath string, summary *importer.PstImportSummary, failed bool) {
-	withErrors := summary.Errors > 0 || summary.HardErrors || len(summary.NotImported) > 0
+	withErrors := pstImportHasErrors(summary)
 	switch {
 	case failed:
 		_, _ = fmt.Fprintln(out, "Import failed.")

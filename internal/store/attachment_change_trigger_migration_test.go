@@ -75,7 +75,7 @@ func TestInitSchemaUpgradesAttachmentStateChangeTrigger(t *testing.T) {
 	assert := assert.New(t)
 	f := storetest.New(t)
 	messageID := f.CreateMessage("attachment-state-upgrade")
-	attachmentID := createJournalAttachment(t, f, messageID, "part:1", "a")
+	attachmentID := storetest.CreateJournalAttachment(t, f, messageID, "part:1", "a")
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = 'pending' WHERE id = ?`), attachmentID)
 	require.NoError(err)
 
@@ -93,7 +93,7 @@ func TestInitSchemaUpgradesAttachmentStateChangeTrigger(t *testing.T) {
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), previousTrigger)
 	require.NoError(err)
-	_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = 'message_and_attachment_triggers_v12'`)
+	_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = 'message_and_attachment_triggers_v14'`)
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value = '9' WHERE key = 'schema_version'`)
 	require.NoError(err)
@@ -104,7 +104,7 @@ func TestInitSchemaUpgradesAttachmentStateChangeTrigger(t *testing.T) {
 
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = 'stored' WHERE id = ?`), attachmentID)
 	require.NoError(err)
-	assert.Zero(attachmentChangeCount(t, f), "the previous trigger misses state-only changes")
+	assert.Zero(storetest.AttachmentChangeCount(t, f), "the previous trigger misses state-only changes")
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = 'pending' WHERE id = ?`), attachmentID)
 	require.NoError(err)
 
@@ -121,5 +121,5 @@ func TestInitSchemaUpgradesAttachmentStateChangeTrigger(t *testing.T) {
 
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = 'stored' WHERE id = ?`), attachmentID)
 	require.NoError(err)
-	assert.Equal(1, attachmentChangeCount(t, f), "an unchanged state emits no extra event")
+	assert.Equal(1, storetest.AttachmentChangeCount(t, f), "an unchanged state emits no extra event")
 }

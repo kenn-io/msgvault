@@ -58,7 +58,7 @@ Examples:
 				if ctx.Err() != nil {
 					break
 				}
-				teamID, userID, ok := splitSlackIdentifier(src.Identifier)
+				teamID, userID, ok := slack.SplitIdentifier(src.Identifier)
 				if !ok {
 					runErrors = append(runErrors, fmt.Errorf("%s: malformed slack identifier", src.Identifier))
 					continue

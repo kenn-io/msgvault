@@ -125,7 +125,7 @@ func TestSenderClassCeilingsOmitEmailLessTargets(t *testing.T) {
 
 func TestSenderClassCeilingsOmitServiceEmailHandles(t *testing.T) {
 	f := storetest.New(t)
-	personID := newTestPerson(t, f.Store)
+	personID := storetest.NewPerson(t, f.Store)
 	_, err := f.Store.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, ServiceSlug: new("imessage"), OriginalValue: "handle@example.test",
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},

@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
@@ -1426,11 +1427,11 @@ func TestAttachmentMirrorProcessingJobStates(t *testing.T) {
 		{"completed", "rendition", "", "extracted", false, 0},
 		{"partial", "rendition", "optional_failed", "extracted", false, 0},
 		{"failed", "embedding", "provider_timeout", "extracted", false, 0},
-		{"queued", "rendition", "", "requested", false, store.BeeperMediaPollDelay},
-		{"running", "rendition", "", "requested", false, store.BeeperMediaPollDelay},
-		{"retry_wait", "rendition", "provider_timeout", "requested", false, store.BeeperMediaPollDelay},
-		{"new_state", "rendition", "provider_code", "requested", true, store.BeeperMediaRetryDelay},
-		{"awaiting_review", "embedding", "", "requested", true, store.BeeperMediaRetryDelay},
+		{"queued", "rendition", "", "requested", false, mediadelivery.PollDelay},
+		{"running", "rendition", "", "requested", false, mediadelivery.PollDelay},
+		{"retry_wait", "rendition", "provider_timeout", "requested", false, mediadelivery.PollDelay},
+		{"new_state", "rendition", "provider_code", "requested", true, mediadelivery.RetryDelay},
+		{"awaiting_review", "embedding", "", "requested", true, mediadelivery.RetryDelay},
 		{"operator_required", "failed", "operator_required", "operator_required", false, 0},
 		{"failed", "rendition", "provider_timeout", "provider_timeout", false, 0},
 		{"failed", "rendition", "", "failed", false, 0},

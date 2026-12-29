@@ -68,7 +68,7 @@ func TestMediaSearchCLIDaemonRoundTrip(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(test.status)
 				if test.status != 200 {
-					_ = json.NewEncoder(w).Encode(map[string]string{"error": test.want[0], "message": test.want[0]})
+					assert.NoError(json.NewEncoder(w).Encode(map[string]string{"error": test.want[0], "message": test.want[0]}))
 					return
 				}
 				state, excerpt := "complete", "quarterly numbers"
@@ -109,7 +109,7 @@ func TestMediaSearchCLIDaemonRoundTrip(t *testing.T) {
 				if test.attachmentsError != "" {
 					response.Attachments = &generated.MediaAttachmentSearch{RequestedMode: "lexical", ActualMode: "unavailable", Coverage: generated.SearchCoverage{State: "unknown"}, Partial: false, Degradations: []string{}, Results: []generated.MediaAttachmentResult{}, ErrorData: &generated.ErrorResponse{ErrorData: test.attachmentsError, Message: new("Attachment search is unavailable.")}}
 				}
-				_ = json.NewEncoder(w).Encode(response)
+				assert.NoError(json.NewEncoder(w).Encode(response))
 			}))
 			t.Cleanup(daemon.Close)
 			command := newMediaCmd(func(context.Context) (*daemonclient.Client, func(), error) {
@@ -147,13 +147,13 @@ func TestMediaSearchCLIAlignsWideFilenames(t *testing.T) {
 	t.Parallel()
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(generated.MediaSearchResponse{
+		assert.NoError(t, json.NewEncoder(w).Encode(generated.MediaSearchResponse{
 			ActualMode: "lexical", Degradations: []string{}, Coverage: generated.SearchCoverage{State: "complete"}, Results: []generated.MediaSearchResult{},
 			Attachments: &generated.MediaAttachmentSearch{RequestedMode: "lexical", ActualMode: "lexical", Coverage: generated.SearchCoverage{State: "complete"}, Degradations: []string{}, Results: []generated.MediaAttachmentResult{
 				{MessageID: 1, ConversationID: 2, AttachmentID: 3, Filename: "四半期報告書.pdf", Excerpt: "first"},
 				{MessageID: 4, ConversationID: 5, AttachmentID: 6, Filename: "a.pdf", Excerpt: "second"},
 			}},
-		})
+		}))
 	}))
 	t.Cleanup(daemon.Close)
 	command := newMediaCmd(func(context.Context) (*daemonclient.Client, func(), error) {

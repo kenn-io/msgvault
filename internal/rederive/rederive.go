@@ -83,9 +83,13 @@ func Lookup(sourceType string) (Func, string, bool) {
 	return e.fn, e.version, ok
 }
 
+func emailEntry(sourceType, identifier string, retry bool) entry {
+	return entry{fn: emailPass(LedgerKey(sourceType, identifier, emailVersion), retry), version: emailVersion}
+}
+
 func passes(sourceType, identifier string, retry bool) []entry {
 	ics := entry{fn: icsText, version: "ics-text-v2"}
-	email := entry{fn: emailPass(LedgerKey(sourceType, identifier, emailVersion), retry), version: emailVersion}
+	email := emailEntry(sourceType, identifier, retry)
 	if fn, version, ok := Lookup(sourceType); ok {
 		return []entry{{fn: fn, version: version}, email, ics}
 	}
@@ -119,7 +123,7 @@ func LedgerKey(sourceType, identifier, version string) string {
 func Run(
 	ctx context.Context, s *store.Store, sourceType, identifier string, sourceID int64, progress func(string),
 ) (*Summary, error) {
-	sum, _, err := run(ctx, s, sourceType, identifier, sourceID, progress, false)
+	sum, _, err := run(ctx, s, sourceType, identifier, sourceID, progress, passes(sourceType, identifier, false), false)
 	return sum, err
 }
 
@@ -136,6 +140,9 @@ func runPass(ctx context.Context, s *store.Store, sourceType, identifier string,
 		}
 		return sum, err
 	}
+	// Publish committed repairs even if the budget expired during the last read.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if sum != nil && (sum.Errors > 0 || sum.incomplete) {
 		if sum.unchanged {
 			return sum, s.PublishPendingDerivedEmailRevisionContext(ctx)
@@ -159,14 +166,14 @@ func runPass(ctx context.Context, s *store.Store, sourceType, identifier string,
 func RunIfStale(
 	ctx context.Context, s *store.Store, sourceType, identifier string, sourceID int64, progress func(string),
 ) (sum *Summary, ran bool, err error) {
-	return run(ctx, s, sourceType, identifier, sourceID, progress, true)
+	return run(ctx, s, sourceType, identifier, sourceID, progress, passes(sourceType, identifier, true), true)
 }
 
-func run(ctx context.Context, s *store.Store, sourceType, identifier string, sourceID int64, progress func(string), onlyStale bool) (sum *Summary, ran bool, err error) {
+func run(ctx context.Context, s *store.Store, sourceType, identifier string, sourceID int64, progress func(string), selected []entry, onlyStale bool) (sum *Summary, ran bool, err error) {
 	if err := s.RetryPendingEmailCalendarsContext(ctx, sourceID); err != nil {
 		return sum, ran, err
 	}
-	for _, pass := range passes(sourceType, identifier, onlyStale) {
+	for _, pass := range selected {
 		if onlyStale {
 			applied, err := s.IsMigrationAppliedContext(ctx, LedgerKey(sourceType, identifier, pass.version), 1)
 			if err != nil {
@@ -192,17 +199,17 @@ func run(ctx context.Context, s *store.Store, sourceType, identifier string, sou
 	return sum, ran, nil
 }
 
-// Pending reports whether a source still needs an archive repair pass. These
-// passes restart their walk after interruption, so scheduled sync must let
-// them finish before enabling cooperative preemption.
+// Pending reports whether scheduled sync has repair work that cannot yield.
+// Gmail and Microsoft leave the full email walk to the scheduler and only
+// retry its failed rows during sync.
 func Pending(ctx context.Context, s *store.Store, sourceType, identifier string) (bool, error) {
 	for _, pass := range passes(sourceType, identifier, true) {
-		applied, err := s.IsMigrationAppliedContext(ctx, LedgerKey(sourceType, identifier, pass.version), 1)
-		if err != nil {
-			return false, err
-		}
-		if !applied {
-			return true, nil
+		if key := LedgerKey(sourceType, identifier, pass.version); pass.version == emailVersion && (sourceType == "gmail" || sourceType == "msmail") {
+			if retry, err := s.IsMigrationAppliedContext(ctx, key+emailRetryPhase, 1); err != nil || retry {
+				return retry, err
+			}
+		} else if applied, err := s.IsMigrationAppliedContext(ctx, key, 1); err != nil || !applied {
+			return err == nil, err
 		}
 	}
 	return false, nil

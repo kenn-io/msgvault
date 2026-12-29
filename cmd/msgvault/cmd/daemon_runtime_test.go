@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
 )
@@ -27,7 +28,7 @@ func TestListLiveDaemonRuntimeRecordsEmptyDoesNotProbeOwnership(t *testing.T) {
 	dataDir := t.TempDir()
 	// Denying read-write access makes an ownership probe observable without
 	// racing startup for the lock.
-	lockPath := daemonOwnerLockPath(dataDir)
+	lockPath := cliarchive.DaemonOwnerLockPath(dataDir)
 	require.NoError(os.WriteFile(lockPath, nil, 0o400))
 	t.Cleanup(func() { require.NoError(os.Chmod(lockPath, 0o600)) })
 	lock, err := os.OpenFile(lockPath, os.O_RDWR, 0)
@@ -89,6 +90,7 @@ func TestWriteDaemonRuntimePublishesKitRecord(t *testing.T) {
 	assert.Equal(strconv.Itoa(8123), rec.Metadata[runtimePort], "port metadata")
 	assert.Equal(strconv.Itoa(daemonAPIVersion), rec.Metadata[runtimeAPIVersion], "api version metadata")
 	assert.Equal(api.APISchemaVersion, rec.Metadata[runtimeAPISchemaVersion], "api schema metadata")
+	require.ErrorContains(compareAPISchemas(rec.Metadata[runtimeAPISchemaVersion], "6.0.0"), "incompatible", "older CLIs only request consent for attachment uploads")
 	assert.Equal(daemonAPIKeyFingerprint("test-api-key"), rec.Metadata[runtimeAuthFingerprint], "api key fingerprint metadata")
 	assert.Equal(shutdownToken, rec.Metadata[runtimeShutdownToken], "shutdown token metadata")
 	assert.Equal(daemonStartupPhaseInitial, rec.Metadata[runtimeStartupPhase], "startup phase metadata")
@@ -698,7 +700,7 @@ func TestListLiveDaemonRuntimeRecordsDoesNotTrustAnotherDaemonsLeaseForServingMi
 	assert := assert.New(t)
 	dataDir := t.TempDir()
 
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "acquire daemon ownership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "release daemon ownership") })
 

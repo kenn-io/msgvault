@@ -12,7 +12,10 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // IdentityLinkStore mutates the participant link graph. Implemented by the
@@ -103,7 +106,7 @@ func (r *identityCacheRefresher) refresh(
 	if lifetimeCtx.Err() != nil {
 		return identityCacheStateStale
 	}
-	requestID := store.RequestIDFromContext(reqCtx)
+	requestID := sqltrace.RequestIDFromContext(reqCtx)
 
 	r.mu.Lock()
 	if r.doneCh == nil {
@@ -173,7 +176,7 @@ func (r *identityCacheRefresher) waitForResult(
 	if err := lifetimeCtx.Err(); err != nil {
 		return 0, err
 	}
-	requestID := store.RequestIDFromContext(reqCtx)
+	requestID := sqltrace.RequestIDFromContext(reqCtx)
 
 	r.mu.Lock()
 	if r.doneCh == nil {
@@ -272,7 +275,7 @@ func (r *identityCacheRefresher) runOnce(
 
 	runBase := lifetimeCtx
 	if requestID != "" {
-		runBase = store.WithRequestID(runBase, requestID)
+		runBase = sqltrace.WithRequestID(runBase, requestID)
 	}
 	timeoutCtx, cancelTimeout := context.WithTimeout(runBase, DaemonLongRequestTimeout)
 	defer cancelTimeout()
@@ -373,10 +376,10 @@ func registerIdentityLinkRoutes(api huma.API) {
 		"/identity/cache-refresh", "Refresh identity datasets", withServer((*Server).handleRefreshIdentityCache), http.StatusServiceUnavailable)
 	link := rawAPIV1Operation("linkIdentityParticipants", http.MethodPost,
 		"/identity/links", "Assert two participants are the same person")
-	link.RequestBody = jsonRequestBodyFor[IdentityLinkRequest](api)
-	link.Responses = jsonResponsesFor[IdentityLinkResponse](api)
-	link.Responses[httpStatusKey(http.StatusConflict)] = personMergeConflictResponseFor(api)
-	registerRawHumaRoute(api, link, withServer((*Server).handleLinkIdentity))
+	link.RequestBody = apiwire.JSONRequestBodyFor[IdentityLinkRequest](api)
+	link.Responses = apiwire.JSONResponsesFor[IdentityLinkResponse](api)
+	link.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = directory.PersonMergeConflictResponseFor(api)
+	apiwire.RegisterRawRoute(api, link, withServer((*Server).handleLinkIdentity))
 	registerAPIV1RawHumaJSONRouteWithRequest[IdentityLinkRequest, IdentityLinkResponse](
 		api, "unlinkIdentityParticipants", http.MethodPost, "/identity/unlinks",
 		"Remove a link edge between two participants", withServer((*Server).handleUnlinkIdentity),
@@ -388,27 +391,27 @@ func (s *Server) handleRefreshIdentityCache(w http.ResponseWriter, r *http.Reque
 
 	refresher, ok := s.store.(IdentityCacheRefresher)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 	revision, err := s.identityRefresh.waitForResult(r.Context(), s, refresher)
 	if errors.Is(err, ErrIdentityCacheBuildRequired) {
-		writeError(w, http.StatusServiceUnavailable, "identity_cache_build_required", "Run msgvault build-cache to refresh related views.")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "identity_cache_build_required", "Run msgvault build-cache to refresh related views.")
 		return
 	}
 	if errors.Is(err, ErrIdentityCacheUnsupported) {
-		writeError(w, http.StatusServiceUnavailable, "identity_cache_unsupported", "People and relationship analytics are unavailable with PostgreSQL.")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "identity_cache_unsupported", "People and relationship analytics are unavailable with PostgreSQL.")
 		return
 	}
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	if err != nil {
 		s.logger.Error("identity cache refresh failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Couldn't refresh related views.")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Couldn't refresh related views.")
 		return
 	}
-	writeJSON(w, http.StatusOK, IdentityLinkResponse{IdentityRevision: revision, CacheState: identityCacheStateReady})
+	apiwire.WriteJSON(w, http.StatusOK, IdentityLinkResponse{IdentityRevision: revision, CacheState: identityCacheStateReady})
 }
 
 func (s *Server) handleLinkIdentity(w http.ResponseWriter, r *http.Request) {
@@ -437,7 +440,7 @@ func (s *Server) handleIdentityLinkMutation(
 ) {
 	linker, ok := s.store.(IdentityLinkStore)
 	if !ok {
-		writeAPIHTTPError(w, cliStoreUnavailableError())
+		apiwire.WriteHTTPError(w, cliStoreUnavailableError())
 		return
 	}
 
@@ -446,7 +449,7 @@ func (s *Server) handleIdentityLinkMutation(
 		return
 	}
 	if req.ParticipantA <= 0 || req.ParticipantB <= 0 || req.ParticipantA == req.ParticipantB {
-		writeError(w, http.StatusBadRequest, "invalid_participant_id",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_participant_id",
 			"participant_a and participant_b must be distinct positive participant IDs")
 		return
 	}
@@ -454,26 +457,26 @@ func (s *Server) handleIdentityLinkMutation(
 	revision, err := mutate(linker, req.ParticipantA, req.ParticipantB)
 	switch {
 	case errors.Is(err, store.ErrPersonBindingConflict):
-		if s.writePersonMergeRequired(w, r, err) {
+		if s.directoryHandler().WritePersonMergeRequired(w, r, err) {
 			return
 		}
-		writeError(w, http.StatusConflict, "person_binding_conflict",
+		apiwire.WriteError(w, http.StatusConflict, "person_binding_conflict",
 			"The identity clusters belong to different person profiles")
 		return
 	case errors.Is(err, store.ErrAlreadyLinked):
-		writeError(w, http.StatusConflict, "already_linked",
+		apiwire.WriteError(w, http.StatusConflict, "already_linked",
 			"these participants are already connected through other links")
 		return
 	case errors.Is(err, store.ErrParticipantNotFound), errors.Is(err, store.ErrInvalidParticipantID):
-		writeError(w, http.StatusBadRequest, "invalid_participant_id", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_participant_id", err.Error())
 		return
 	case err != nil:
 		s.logger.Error("identity link mutation failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to update participant links")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "failed to update participant links")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, IdentityLinkResponse{
+	apiwire.WriteJSON(w, http.StatusOK, IdentityLinkResponse{
 		IdentityRevision: revision,
 		CacheState:       s.refreshIdentityCacheState(r.Context()),
 	})
@@ -486,11 +489,11 @@ func decodeIdentityLinkRequest(w http.ResponseWriter, r *http.Request, req *Iden
 	dec := jsontext.NewDecoder(r.Body, json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(dec, req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request",
 			fmt.Sprintf("invalid JSON request body: %v", err))
 		return false
 	}
-	return requireSingleJSONValue(w, dec, "invalid_request")
+	return apiwire.RequireSingleJSONValue(w, dec, "invalid_request")
 }
 
 // refreshIdentityCacheState releases the request's operation gate after a

@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/operations"
@@ -441,7 +442,7 @@ func TestRunServeStatusKeepsInitializingRecordWhenOwnershipHeldDespiteCreateTime
 	require := require.New(t)
 
 	dataDir := t.TempDir()
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "acquire daemon ownership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "release daemon ownership") })
 	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1_000, true })
@@ -754,7 +755,7 @@ func startBlockingDaemonStandIn(t *testing.T) *exec.Cmd {
 func TestDaemonStopWhenProcessOpenFails(t *testing.T) {
 	require := require.New(t)
 	dataDir := t.TempDir()
-	lock, err := tryAcquireDaemonOwnerLock(dataDir)
+	lock, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "hold daemon ownership")
 	t.Cleanup(func() { _ = lock.Close() })
 	standIn := startBlockingDaemonStandIn(t)
@@ -813,7 +814,7 @@ func TestStopDaemonRuntimeRecordRejectsUnprovedCreateTimeMismatch(t *testing.T) 
 			dataDir := t.TempDir()
 			standIn := startBlockingDaemonStandIn(t)
 			stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1_000, true })
-			owner, err := tryAcquireDaemonOwnerLock(dataDir)
+			owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 			require.NoError(err, "acquire daemon ownership")
 			t.Cleanup(func() { require.NoError(owner.Close(), "release daemon ownership") })
 
@@ -914,7 +915,7 @@ func testStopLiveDaemons(
 	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return liveCreateTime, liveCreateTimeOK })
 	const runtimeSecret = "private-runtime-secret"
 
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "acquire daemon ownership")
 	var releaseOwner sync.Once
 	t.Cleanup(func() { releaseOwner.Do(func() { _ = owner.Close() }) })
@@ -999,7 +1000,7 @@ func testStopLiveDaemons(
 	default:
 		assert.Fail("shutdown endpoint was not called")
 	}
-	ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+	ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 	require.NoError(ownershipErr, "probe daemon ownership after stop")
 	assert.False(ownershipHeld, "stop waits for daemon ownership release")
 	assert.Contains(stdout.String(), "Stopped msgvault", "stop confirmation")
@@ -1023,7 +1024,7 @@ func TestStopDaemonRuntimeRecordNeverSignalsProvedCreateTimeMismatchOnShutdownFa
 			dataDir := t.TempDir()
 			standIn := startBlockingDaemonStandIn(t)
 			stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1_000, true })
-			owner, err := tryAcquireDaemonOwnerLock(dataDir)
+			owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 			require.NoError(err, "acquire daemon ownership")
 			t.Cleanup(func() { require.NoError(owner.Close(), "release daemon ownership") })
 			const runtimeSecret = "private-runtime-secret"
@@ -1082,7 +1083,7 @@ func TestRunServeRestartDoesNotLaunchOverInitializingIdentityMismatch(t *testing
 	require := require.New(t)
 
 	dataDir := t.TempDir()
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "acquire daemon ownership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "release daemon ownership") })
 	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1_000, true })
@@ -1422,7 +1423,7 @@ func TestRunServeStartRecognizesLegacyDaemonWithIndeterminateCreateTime(t *testi
 				return tt.liveCreateTime, tt.liveCreateTimeOK
 			})
 
-			owner, err := tryAcquireDaemonOwnerLock(dataDir)
+			owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 			require.NoError(err, "acquire daemon ownership")
 			t.Cleanup(func() { _ = owner.Close() })
 
@@ -2290,7 +2291,7 @@ func TestDaemonLifetimeMetadata(t *testing.T) {
 			t.Setenv(serveBackgroundChildEnv, "1")
 			t.Setenv(servePersistentChildEnv, tc.persistent)
 			t.Setenv(daemonIdleTimeoutEnv, tc.timeout)
-			owner, err := claimServeOwnership(t.Context(), lifecycleTestConfig(t.TempDir()), "127.0.0.1", 8123, Version)
+			owner, err := claimServeOwnership(t.Context(), lifecycleTestConfig(t.TempDir()), 8123, Version)
 			require.NoError(err)
 			t.Cleanup(func() { assert.NoError(owner.Close()) })
 			assert.Equal(tc.wantTimeout, owner.record.Metadata[runtimeIdleTimeout])

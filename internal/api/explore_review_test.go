@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
@@ -344,7 +345,7 @@ func TestExploreIdentityFilterRejectsInvalidAndUnconfirmedIdentitiesWithoutLoggi
 			response := postExploreJSON(t, srv, "/api/v1/explore", tt.body)
 
 			assert.Equal(http.StatusBadRequest, response.Code, response.Body.String())
-			var apiErr ErrorResponse
+			var apiErr apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &apiErr))
 			assert.Equal("invalid_identity_filter", apiErr.Error)
 			if tt.address != "" {
@@ -380,7 +381,7 @@ func TestExploreIdentityFilterPreservesResolverContextErrors(t *testing.T) {
 	}`)
 
 	assert.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &apiErr))
 	assert.Equal("query_timeout", apiErr.Error)
 	assert.NotContains(apiErr.Message, identifier)

@@ -1792,6 +1792,17 @@ export const getDomain = (
   );
 };
 /**
+ * @summary Turn off search by meaning
+ */
+export const disableLocalEmbeddings = (
+  options?: SecondParameter<typeof orvalFetch<void>>,
+) => {
+  return orvalFetch<void>(
+    { url: `/api/v1/embeddings/local`, method: "DELETE" },
+    options,
+  );
+};
+/**
  * @summary Get local search setup
  */
 export const getLocalEmbeddings = (

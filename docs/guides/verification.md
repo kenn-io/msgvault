@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-27"
 title: Verify Integrity
 description: Check a Gmail archive's database, raw-message coverage, and sampled MIME data.
 ---
@@ -48,6 +48,9 @@ use these read-only commands:
   full-text search documents against archived messages on SQLite and PostgreSQL
   without printing message content. To recover the search index, see
   [rebuilding the search index](../cli-reference.md#rebuild-fts).
+
+After printing the report, `verify` exits 1 if any sampled message has a missing,
+empty, or unreadable stored copy.
 
 ## Flags
 

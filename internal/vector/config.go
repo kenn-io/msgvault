@@ -87,6 +87,7 @@ const (
 // [vector] TOML table.
 type Config struct {
 	Enabled    bool             `toml:"enabled"`
+	EnabledSet bool             `toml:"-"`       // whether [vector] enabled was explicitly defined in config
 	Backend    string           `toml:"backend"` // "sqlite-vec" or "pgvector"; concrete backend is DSN-selected
 	DBPath     string           `toml:"db_path"` // backend-specific
 	Embeddings EmbeddingsConfig `toml:"embeddings"`
@@ -251,6 +252,11 @@ func (e *FieldError) Unwrap() error { return e.Err }
 // TextProviderConfigured reports whether the user configured text embeddings.
 func (c *Config) TextProviderConfigured() bool {
 	return c.Enabled || c.Embeddings.LocalOnly || c.Embeddings.Endpoint != "" || c.Embeddings.Model != ""
+}
+
+// ExplicitlyDisabled reports whether [vector] enabled = false was explicitly set in config.
+func (c *Config) ExplicitlyDisabled() bool {
+	return c.EnabledSet && !c.Enabled
 }
 
 // Validate checks embedding-provider settings without requiring the ordinary
@@ -623,6 +629,15 @@ func (e EmbeddingsConfig) TaskPrefixFingerprint() string {
 // independently consented multimodal lane requires vector infrastructure.
 func (c *Config) AnyLaneEnabled() bool {
 	return c.Enabled || c.Multimodal.Enabled
+}
+
+// MultimodalPolicyFingerprint reopens the scan and renews consent when
+// more media becomes eligible, without replacing existing vectors.
+func (c *Config) MultimodalPolicyFingerprint(provider string) string {
+	if provider == "" || !c.Multimodal.ImagesEnabled() {
+		return provider
+	}
+	return provider + ":inline-photos-v1"
 }
 
 // MultimodalGenerationFingerprint identifies only model-input policy. It

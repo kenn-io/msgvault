@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -42,22 +43,22 @@ func processDeliveryIdentities(t *testing.T, st *store.Store, destination string
 	return result
 }
 
-func nextPendingProcess(t *testing.T, worker *MediaSubmitter, destination string) store.BeeperMediaOperation {
+func nextPendingProcess(t *testing.T, worker *MediaSubmitter, destination string) mediadelivery.Operation {
 	t.Helper()
 	for range 8 {
 		operation, ok, err := worker.store.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 		require.NoError(t, err)
-		if ok && operation.Kind == store.BeeperMediaOperationProcess {
+		if ok && operation.Kind == mediadelivery.OperationProcess {
 			return operation
 		}
 		_, err = worker.RunBatch(t.Context())
 		require.NoError(t, err)
 	}
 	require.FailNow(t, "pending media process was not ready")
-	return store.BeeperMediaOperation{}
+	return mediadelivery.Operation{}
 }
 
-func preparePendingProcess(t *testing.T, worker *MediaSubmitter, destination string) store.BeeperMediaOperation {
+func preparePendingProcess(t *testing.T, worker *MediaSubmitter, destination string) mediadelivery.Operation {
 	t.Helper()
 	operation := nextPendingProcess(t, worker, destination)
 	mappings, err := worker.liveMappings(t.Context(), operation.ProcessingKey, 1)
@@ -68,9 +69,10 @@ func preparePendingProcess(t *testing.T, worker *MediaSubmitter, destination str
 	operation.SourceVersionID = mappings[0].SourceVersionID
 	operation.ContentVersionID = mappings[0].ContentVersionID
 	operation.DocbankOccurrenceID = mappings[0].DocbankOccurrenceID
-	operation.FrozenRequestJSON = mustJSON(docbankmedia.Processing{
+	operation.FrozenRequestJSON, err = encodeJSON(docbankmedia.Processing{
 		Profile: operation.ProcessingProfile, SuppliedInputID: operation.SuppliedInputID,
 	})
+	require.NoError(t, err)
 	prepared, err := worker.prepareOperation(t.Context(), operation)
 	require.NoError(t, err)
 	return prepared
@@ -114,7 +116,7 @@ func TestStoredMediaProfileChangeRecoversPreparedProcessReceipt(t *testing.T) {
 	replay, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationProcess, replay.Kind)
+	assert.Equal(mediadelivery.OperationProcess, replay.Kind)
 	assert.True(replay.PreparedReplay)
 	assert.Equal(oldKey, replay.ProcessingKey)
 	assert.Equal(prepared.OperationID, replay.OperationID)
@@ -200,7 +202,7 @@ func TestStoredMediaPreparedProcessAfterRevocation(t *testing.T) {
 				}
 				assert.Equal("observing", row.Phase)
 				status := replay
-				status.Kind, status.JobID = store.BeeperMediaOperationStatus, row.JobID
+				status.Kind, status.JobID = mediadelivery.OperationStatus, row.JobID
 				require.NoError(worker.status(t.Context(), t.Context(), status))
 			}
 			assert.Equal("done", findProcessDelivery(t, processDeliveryIdentities(t, world.st, destination), operation.ProcessingKey).phase)
@@ -237,7 +239,7 @@ func TestStoredMediaProfileChangeRetiresUnpreparedProcess(t *testing.T) {
 	next, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationProcess, next.Kind)
+	assert.Equal(mediadelivery.OperationProcess, next.Kind)
 	assert.Equal(newKey, next.ProcessingKey)
 	assert.Equal("new-asr", next.ProcessingProfile)
 	docbank.mu.Lock()
@@ -360,7 +362,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "retain-gap", time.Now().UTC())
 		require.NoError(err)
 		require.True(ok)
-		require.Equal(store.BeeperMediaOperationRetain, operation.Kind)
+		require.Equal(mediadelivery.OperationRetain, operation.Kind)
 		_, err = world.st.DB().ExecContext(t.Context(), world.st.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), operation.MessageID)
 		require.NoError(err)
 		docbank := newFakeDocbank(t)
@@ -393,7 +395,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "artifact-gap", time.Now().UTC())
 		require.NoError(err)
 		require.True(ok)
-		require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+		require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 		mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "artifact-gap", operation.ProcessingKey, 100)
 		require.NoError(err)
 		require.Len(mappings, 1)
@@ -451,7 +453,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 				server := httptest.NewServer(docbank)
 				defer server.Close()
 				worker := world.submitter(t, server, destination)
-				var operation store.BeeperMediaOperation
+				var operation mediadelivery.Operation
 				var ok bool
 				var err error
 				switch kind {
@@ -473,11 +475,11 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 				require.True(ok)
 				switch kind {
 				case "retain":
-					require.Equal(store.BeeperMediaOperationRetain, operation.Kind)
+					require.Equal(mediadelivery.OperationRetain, operation.Kind)
 				case "artifact":
-					require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+					require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 				case "process":
-					require.Equal(store.BeeperMediaOperationProcess, operation.Kind)
+					require.Equal(mediadelivery.OperationProcess, operation.Kind)
 					require.NotEmpty(operation.FrozenRequestJSON)
 				}
 				beforeOccurrences := occurrenceRows(t, world.st, destination)
@@ -566,7 +568,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "stale-final-read", time.Now().UTC())
 		require.NoError(err)
 		require.True(ok)
-		require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+		require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 		mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "stale-final-read", operation.ProcessingKey, 100)
 		require.NoError(err)
 		require.Len(mappings, 2)
@@ -638,11 +640,11 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 				require.NoError(err)
 				require.True(ok)
 				messageID := operation.MessageID
-				var artifactMapping store.BeeperMediaMapping
+				var artifactMapping mediadelivery.Mapping
 				if kind == "retain" {
-					require.Equal(store.BeeperMediaOperationRetain, operation.Kind)
+					require.Equal(mediadelivery.OperationRetain, operation.Kind)
 				} else {
-					require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+					require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 					mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 100)
 					require.NoError(err)
 					require.Len(mappings, 1)
@@ -770,7 +772,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "source-changed", time.Now().UTC())
 		require.NoError(err)
 		require.True(ok)
-		require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+		require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 		mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "source-changed", operation.ProcessingKey, 100)
 		require.NoError(err)
 		require.Len(mappings, 1)
@@ -839,17 +841,17 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		require.NoError(err)
 		_, err = world.st.DB().ExecContext(t.Context(), `UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'`)
 		require.NoError(err)
-		var operation store.BeeperMediaOperation
+		var operation mediadelivery.Operation
 		for range 4 {
 			operation, _, err = world.st.NextBeeperMediaOperation(t.Context(), "shared-gap", time.Now().UTC())
 			require.NoError(err)
-			if operation.Kind == store.BeeperMediaOperationArtifact {
+			if operation.Kind == mediadelivery.OperationArtifact {
 				break
 			}
 			_, err = worker.RunBatch(t.Context())
 			require.NoError(err)
 		}
-		require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+		require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 		mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "shared-gap", operation.ProcessingKey, 100)
 		require.NoError(err)
 		require.Len(mappings, 2)
@@ -906,7 +908,7 @@ func TestBeeperMediaArtifactReactionRefresh(t *testing.T) {
 	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "reaction-refresh", time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+	require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 	before, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "reaction-refresh", operation.ProcessingKey, 100)
 	require.NoError(err)
 	require.Len(before, 1)
@@ -958,7 +960,7 @@ func TestBeeperMediaArtifactRevisionChangeDoesNotReuseReceipt(t *testing.T) {
 	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+	require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 	mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), destination, operation.ProcessingKey, 100)
 	require.NoError(err)
 	require.Len(mappings, 1)
@@ -1043,7 +1045,7 @@ func TestBeeperMediaArtifactFinalReadSourceChangeRetries(t *testing.T) {
 	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "final-read-change", time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+	require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 	mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "final-read-change", operation.ProcessingKey, 100)
 	require.NoError(err)
 	require.Len(mappings, 1)
@@ -1215,7 +1217,7 @@ func TestBeeperMediaProcessDescriptorRefresh(t *testing.T) {
 			operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
-			require.Equal(store.BeeperMediaOperationProcess, operation.Kind)
+			require.Equal(mediadelivery.OperationProcess, operation.Kind)
 			require.True(operation.PreparedReplay)
 			assert.Equal(beforeOperationID, operation.OperationID)
 			require.NoError(worker.process(t.Context(), t.Context(), archiveUID, operation))
@@ -1404,14 +1406,14 @@ func TestBeeperMediaFullRescanRevokesAllNonRevokedStates(t *testing.T) {
 		UPDATE beeper_media_occurrences
 		SET retention_state = ?, error_code = ?, next_action_at = ?
 		WHERE destination_key = ? AND source_message_id = ?`),
-		store.BeeperMediaRetentionSourceUnavailable, "source_unavailable", time.Now().UTC().Add(-time.Minute),
+		mediadelivery.RetentionSourceUnavailable, "source_unavailable", time.Now().UTC().Add(-time.Minute),
 		destination, "source-gap")
 	require.NoError(err)
 	_, err = world.st.DB().ExecContext(t.Context(), world.st.Rebind(`
 		UPDATE beeper_media_occurrences
 		SET retention_state = ?, error_code = ?, next_action_at = NULL
 		WHERE destination_key = ? AND source_message_id = ?`),
-		store.BeeperMediaRetentionBlocked, "credential_unavailable", destination, "blocked")
+		mediadelivery.RetentionBlocked, "credential_unavailable", destination, "blocked")
 	require.NoError(err)
 
 	source, err := world.st.GetOrCreateSource("beeper", "signal")
@@ -1517,7 +1519,7 @@ func TestBeeperMediaOperatorRequired(t *testing.T) {
 func TestBeeperMediaTimestampOffset(t *testing.T) {
 	t.Parallel()
 	require, assert := require.New(t), assert.New(t)
-	candidate := store.BeeperMediaCandidate{SourceType: "beeper", SourceIdentifier: "signal",
+	candidate := mediadelivery.Candidate{SourceType: "beeper", SourceIdentifier: "signal",
 		SourceConversationID: "chat", SourceMessageID: "message-1", SourceAttachmentID: "beeper:mxc://audio",
 		SourcePartKey: "beeper:mxc://audio", ContentHash: strings.Repeat("a", 64), ByteLength: 10}
 	raw := []byte(`{"id":"message-1","timestamp":"2026-09-23T10:11:12.123-05:00","attachments":[{"id":"mxc://audio","type":"audio","mimeType":"audio/wav","fileName":"voice.wav"}]}`)

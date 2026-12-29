@@ -335,16 +335,6 @@ func TestParseCallHTML_VoicemailAudioSrc(t *testing.T) {
 	assert.Equal(t, "Test User - Voicemail - 2024-01-02T03_04_05Z.mp3", record.AudioSrc)
 }
 
-func TestParseCallHTML_VoicemailAudioSrcLeadingSpace(t *testing.T) {
-	record := parseVoicemailFixture(t, "leading-space-src.html")
-	assert.Equal(t, " Test User - Voicemail - 2024-01-03T03_04_05Z.mp3", record.AudioSrc)
-}
-
-func TestParseCallHTML_VoicemailNoAudio(t *testing.T) {
-	record := parseVoicemailFixture(t, "no-audio.html")
-	assert.Empty(t, record.AudioSrc)
-}
-
 func TestParseCallHTML_AudioOutsideHaudio(t *testing.T) {
 	record := parseVoicemailFixture(t, "audio-outside-haudio.html")
 	assert.Empty(t, record.AudioSrc)

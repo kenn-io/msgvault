@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // serviceIdentifierTypeSQL is the identifier type under which the import of a source
@@ -112,7 +113,7 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 		COALESCE(p.display_name, '') = '' OR ` + nameKnown + `, COALESCE(p.phone_number, '') = '' OR ` + phoneKnown + `,
 		COALESCE(p.email_address, '') = '' OR ` + emailKnown + `
 		FROM participants p WHERE ` + elsewhere + ` AND p.id IN (%s)`
-	err := queryInChunksContext(ctx, db, participants, args, query, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, db, participants, args, query, func(rows *sqltrace.Rows) error {
 		var id int64
 		var contact foreignContact
 		var nameOK, phoneOK, emailOK bool
@@ -222,7 +223,7 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 		`SELECT mr.participant_id, mr.message_id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), COALESCE(mr.email_address, ''), COALESCE(mr.display_name, '')
 			FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (%s)`,
 	} {
-		if err := queryInChunksContext(ctx, s.db, messageIDs, nil, query, func(rows *loggedRows) error {
+		if err := queryInChunksContext(ctx, s.db, messageIDs, nil, query, func(rows *sqltrace.Rows) error {
 			var participant, message int64
 			var name, recordedName string
 			var addresses [3]string

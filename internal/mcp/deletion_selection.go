@@ -36,7 +36,7 @@ type DeletionExploreResponse struct {
 
 func deletionSelectionDefinitions() []operationalDefinition {
 	return []operationalDefinition{newOperationalDefinition(toolExploreDeletionSelection,
-		"Explore native rows to build an exact stage_deletion selection: pass the returned predicate unchanged with cache_revision, search_provenance, any candidate_snapshot_id, and either mode all_matching or mode explicit with row keys. A saturated candidate pool cannot be staged.",
+		"Explore native rows to build an exact stage_deletion selection: pass the returned predicate unchanged with cache_revision, search_provenance, any candidate_snapshot_id, and either mode all_matching or mode explicit with row keys. A saturated candidate pool cannot be staged. Rows marked not_in_cache cannot be selected or staged until the analytical cache includes them.",
 		OperationFamilyRecords, outputSchemaFor[generated.ExploreHTTPRequest](), outputSchemaFor[DeletionExploreResponse](), false)}
 }
 

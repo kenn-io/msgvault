@@ -1475,7 +1475,7 @@ CREATE TABLE IF NOT EXISTS messages (
     -- created by EnsureTriggers), never by application write paths. Unlike
     -- last_modified above, which bumps on ANY change to the row, this moves
     -- only when the message's own content, routing, or lifecycle actually
-    -- changes value -- see MessagesContentColumns in content_columns.go for
+    -- changes value -- see MessagesContentColumns in dbschema/content_columns.go for
     -- the list and the reason each column is in or out. It exists so a
     -- consumer maintaining an incremental copy of the archive can page "what
     -- changed since X?" without being woken by internal bookkeeping such as
@@ -4127,9 +4127,16 @@ CREATE INDEX IF NOT EXISTS idx_activity_projection_queue_pending
     ON activity_projection_queue(message_id)
     WHERE revision > processed_revision;
 
+-- Participants who sent or received a message in a chat source, kept complete
+-- by triggers. Rows can outlive the messages behind them; see
+-- chat_message_participants.go.
+CREATE TABLE IF NOT EXISTS chat_message_participants (
+    participant_id INTEGER PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE
+);
+
 -- trg_activity_queue_messages_update is NOT defined here. It is scoped to the
--- columns the projector reads (MessagesActivityColumns, activity_columns.go)
--- and built by SQLiteDialect.EnsureActivityProjectionTriggers, where the shared
+-- columns the projector reads (MessagesActivityColumns, dbschema/activity_columns.go)
+-- and built by dbschema.SQLiteTriggers.EnsureActivityProjectionTriggers, where the shared
 -- column list keeps it identical to the PostgreSQL definition. A blanket AFTER
 -- UPDATE here requeued the whole archive on every embed/FTS backfill.
 
@@ -4668,3 +4675,14 @@ CREATE TABLE IF NOT EXISTS delivery_policy_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
     ON delivery_policy_audit(person_uid, scope, revision DESC);
+
+-- Whether a message contains a sign-in code, for searches by agents that may not
+-- see codes. A result counts only while content_changed_at is that of the
+-- message. NULL marks a message to check again after a change that does not move
+-- that stamp.
+CREATE TABLE IF NOT EXISTS message_code_checks (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    has_code BOOLEAN NOT NULL DEFAULT TRUE,
+    content_changed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_message_code_checks_pending ON message_code_checks(message_id) WHERE content_changed_at IS NULL;

@@ -170,8 +170,19 @@ func (c *Client) flushTapbacks(
 				continue
 			}
 			for _, event := range groups[target] {
-				// A resumed import may not have visited the target chat this run.
 				if event.ChatROWID != nil {
+					// The target can be archived from another chat than the tapback's.
+					row := event
+					row.ROWID = rowID
+					inChat, known, err := c.inArchivedChat(ctx, s, sourceID, &row, item.ConversationID)
+					if err != nil {
+						return err
+					}
+					if !known {
+						continue
+					}
+					event.ChatROWID = inChat.ChatROWID
+					// A resumed import may not have visited the target chat this run.
 					if _, err := c.chatParticipantCount(ctx, s, item.ConversationID, *event.ChatROWID); err != nil {
 						return err
 					}

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // snapshotComputeTimeout bounds one background snapshot computation, which
@@ -164,7 +164,7 @@ func (c *SnapshotCache[T]) startLocked(
 ) *snapshotFlight[T] {
 	// Correlate a shared refresh with the request that started it, while
 	// keeping cancellation tied to the server's lifetime (or a backup freeze).
-	baseCtx := store.WithRequestID(lifetimeCtx, store.RequestIDFromContext(reqCtx))
+	baseCtx := sqltrace.WithRequestID(lifetimeCtx, sqltrace.RequestIDFromContext(reqCtx))
 	flightCtx, cancelFlight := context.WithCancelCause(baseCtx)
 	flight := &snapshotFlight[T]{
 		done:      make(chan struct{}),

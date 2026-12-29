@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 )
@@ -32,7 +33,7 @@ func (s *Server) handleParticipantInboxes(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if person == nil {
-		writeError(w, http.StatusNotFound, "participant_not_found", "Participant cluster not found")
+		apiwire.WriteError(w, http.StatusNotFound, "participant_not_found", "Participant cluster not found")
 		return
 	}
 
@@ -46,5 +47,5 @@ func (s *Server) handleParticipantInboxes(w http.ResponseWriter, r *http.Request
 		s.writeExploreError(r.Context(), w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	apiwire.WriteJSON(w, http.StatusOK, result)
 }

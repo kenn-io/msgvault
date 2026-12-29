@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -204,7 +205,7 @@ func findIncompatibleDaemonRuntime(ctx context.Context, dataDir string) (*Daemon
 // that a daemon still owns the data directory, but do not authorize sending an
 // API key or signaling its PID.
 func findLegacyDaemonRuntimeForLifecycle(ctx context.Context, dataDir string) (*DaemonRuntime, bool, error) {
-	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
+	ownershipHeld, err := cliarchive.DaemonOwnerLockHeld(dataDir)
 	if err != nil {
 		return nil, false, fmt.Errorf("inspect daemon ownership: %w", err)
 	}
@@ -228,7 +229,7 @@ func findLegacyDaemonRuntimeForLifecycle(ctx context.Context, dataDir string) (*
 		if probeErr != nil || info.PID != rec.PID {
 			continue
 		}
-		ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+		ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 		if ownershipErr != nil {
 			return nil, false, fmt.Errorf("recheck daemon ownership: %w", ownershipErr)
 		}
@@ -318,7 +319,7 @@ func inspectDaemonRuntimeRecords(ctx context.Context, dataDir string) ([]daemon.
 		// it while there are no runtime records to validate.
 		return records, false, nil
 	}
-	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
+	ownershipHeld, err := cliarchive.DaemonOwnerLockHeld(dataDir)
 	if err != nil {
 		return nil, false, fmt.Errorf("inspect daemon ownership: %w", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -63,21 +64,21 @@ func sourceScopedOperation(r *http.Request, operation Operation) bool {
 // beginCallerRead keeps source selection and subsequent object hydration in
 // one snapshot. The host's separate authorization transaction stays host-owned.
 // Caller-scoped and agent snapshots share one connection budget.
-func (s *Server) beginCallerRead(r *http.Request) (func(), *apiHTTPError) {
+func (s *Server) beginCallerRead(r *http.Request) (func(), *apiwire.HTTPError) {
 	reader, ok := s.store.(*store.Store)
 	if !ok {
-		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
+		return nil, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	select {
 	case s.readSnapshotSlots <- struct{}{}:
 	case <-r.Context().Done():
-		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_busy", "Scoped reads are at capacity; retry later")
+		return nil, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_busy", "Scoped reads are at capacity; retry later")
 	}
 	ftsSearchReady := captureFTSSearchReady(reader)
 	ctx, releaseSnapshot, err := reader.BeginReadSnapshotContext(r.Context())
 	if err != nil {
 		<-s.readSnapshotSlots
-		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
+		return nil, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	var once sync.Once
 	release := func() {

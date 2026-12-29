@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/accountops"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -64,7 +65,7 @@ func (s *Server) endWidenedGrants(ctx context.Context, from, into *store.Source,
 }
 
 func registerCLIAccountHumaRoutes(api huma.API) {
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID: "mergeCLIAccounts", Method: http.MethodPost, Path: "/cli/account/merge",
 		Tags: []string{cliRouteTag}, Summary: "Merge one archive source into another", SkipValidateBody: true,
 		Errors: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
@@ -92,7 +93,7 @@ func registerCLIAccountHumaRoutes(api huma.API) {
 		}
 		return &cliAccountMergeOutput{Body: result}, nil
 	})
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "updateCLIAccount",
 		Method:           http.MethodPost,
 		Path:             "/cli/account",

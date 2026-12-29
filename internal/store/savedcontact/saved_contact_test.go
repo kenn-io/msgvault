@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -110,11 +111,11 @@ func TestSavedContactSharedAddressQueries(t *testing.T) {
 		}
 		var logs bytes.Buffer
 		previous := slog.Default()
-		store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+		sqltrace.Configure(sqltrace.Options{FullTrace: true})
 		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 		defer func() {
 			slog.SetDefault(previous)
-			store.ConfigureSQLLogging(store.SQLLogOptions{})
+			sqltrace.Configure(sqltrace.Options{})
 		}()
 		f.Store.AttachSavedContacts(t.Context())
 		return strings.Count(logs.String(), "stmt=")

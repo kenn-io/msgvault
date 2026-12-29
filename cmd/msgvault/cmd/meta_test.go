@@ -21,8 +21,10 @@ import (
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
 )
 
 func facebookProfile() config.FacebookCommentsSource {
@@ -181,11 +183,11 @@ func TestFacebookPartialWritesRefreshScheduledCache(t *testing.T) {
 
 func TestFacebookSchedulerUsesExactConfiguredJob(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	fixture := newAttachmentMaintenanceFixture(t)
-	sched := scheduler.New(func(context.Context, string) error { return errors.New("account dispatcher must not run") }).WithLogger(fixture.maintenance.logger)
+	fixture := packfixture.New(t, attachmentjobs.New, true)
+	sched := scheduler.New(func(context.Context, string) error { return errors.New("account dispatcher must not run") }).WithLogger(fixture.Logger)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	calls := 0
-	require.NoError(registerScheduledFacebookCommentsJob(sched, facebookProfile(), fixture.maintenance, func(context.Context) error { calls++; return nil }))
+	require.NoError(registerScheduledFacebookCommentsJob(sched, facebookProfile(), fixture.Maintenance, func(context.Context) error { calls++; return nil }))
 	name, ok := api.SchedulerJobNameForSource("facebook_comments", "app:9:page:100")
 	require.True(ok)
 	require.True(sched.IsJobScheduled(name))
@@ -200,8 +202,8 @@ func TestFacebookScheduledTextSyncDoesNotWaitForAttachmentMaintenance(t *testing
 		// Real coordinator and job registration: a text-only job must run
 		// while blob maintenance owns its exclusive lease. No archive or blob
 		// directory is needed to exercise this scheduler boundary.
-		maintenance := &attachmentMaintenance{coordinator: packstore.NewCoordinator()}
-		lease, err := maintenance.coordinator.AcquireMaintenance(t.Context())
+		maintenance := &attachmentjobs.Maintenance{Coordinator: packstore.NewCoordinator()}
+		lease, err := maintenance.Coordinator.AcquireMaintenance(t.Context())
 		require.NoError(err)
 		sched := scheduler.New(func(context.Context, string) error {
 			return errors.New("unexpected account dispatch")

@@ -22,9 +22,12 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -701,27 +704,34 @@ func TestChangesEndpoint_BackwardClockStepLosesChangesBelowTheCursor(t *testing.
 func TestChangesEndpoint_ClampsLimit(t *testing.T) {
 	t.Parallel()
 	srv, st := newChangesServer(t)
-	seedChangedMessages(t, st, maxPageSize+1)
-	settleChangesClock(t, srv)
+	ids := seedChangedMessages(t, st, 3)
+	setChangesWatermark(t, st, subSecondWatermark(st), ids...)
+	counted := &countingChangesStore{changesFilterTestStore: st}
+	srv.store = counted
 
 	tests := []struct {
 		name   string
 		target string
-		want   int
+		limit  int
 	}{
-		{"absent falls back to the default", "/api/v1/messages/changes", defaultChangesPageSize},
-		{"above the maximum clamps", "/api/v1/messages/changes?limit=100000", maxPageSize},
-		{"zero falls back to the default", "/api/v1/messages/changes?limit=0", defaultChangesPageSize},
-		{"negative falls back to the default", "/api/v1/messages/changes?limit=-5", defaultChangesPageSize},
+		{"one row beyond the page", "/api/v1/messages/changes?limit=2", 2},
+		{"absent falls back to the default", "/api/v1/messages/changes", 100},
+		{"above the maximum clamps", "/api/v1/messages/changes?limit=100000", 500},
+		{"zero falls back to the default", "/api/v1/messages/changes?limit=0", 100},
+		{"negative falls back to the default", "/api/v1/messages/changes?limit=-5", 100},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
+			counted.calls = 0
 			resp := getChangesPage(t, srv, tc.target)
-			assert.Len(resp.Messages, tc.want, "page size")
-			assert.Equal(tc.want, resp.Count, "count")
-			assert.True(resp.HasMore, "rows remain beyond a clamped page")
+			assert.Equal(1, counted.calls)
+			assert.Equal(tc.limit+1, counted.limit, "one lookahead row beyond the effective limit")
+			want := ids[:min(tc.limit, len(ids))]
+			assert.Equal(want, changedIDs(resp))
+			assert.Equal(len(want), resp.Count)
+			assert.Equal(len(ids) > tc.limit, resp.HasMore)
 			serverTime, err := time.Parse(time.RFC3339Nano, resp.ServerTime)
 			require.NoErrorf(err, "server_time %q must parse as RFC3339", resp.ServerTime)
 			assert.False(serverTime.IsZero(),
@@ -767,7 +777,7 @@ func TestChangesEndpoint_PublishedLimitRangeMatchesWhatTheServerAccepts(t *testi
 	limit := changesLimitParam(t)
 	require.NotNil(limit.Schema, "the limit parameter must carry a schema")
 
-	for _, raw := range []int64{0, -1, maxPageSize + 1, 1_000_000} {
+	for _, raw := range []int64{0, -1, apiwire.MaxPageSize + 1, 1_000_000} {
 		w := doGet(t.Context(), srv, fmt.Sprintf("/api/v1/messages/changes?limit=%d", raw))
 		require.Equalf(http.StatusOK, w.Code,
 			"the server clamps limit=%d rather than rejecting it: %s", raw, w.Body.String())
@@ -830,7 +840,7 @@ func TestChangesEndpoint_RejectsMalformedCursor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := doGet(t.Context(), srv, tc.target)
 			require.Equalf(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-			env := decodeErrorEnvelope(t, w)
+			env := apitest.DecodeErrorEnvelope(t, w)
 			assert.Equal(t, tc.wantCode, env.Error, "error code")
 			assert.NotContains(t, w.Body.String(), `"messages"`,
 				"an unusable cursor must not fall back to the beginning of the archive: "+
@@ -939,7 +949,7 @@ func TestChangesEndpoint_RejectsACursorFromAnotherArchive(t *testing.T) {
 	require.Equalf(http.StatusBadRequest, w.Code,
 		"a cursor from another archive must be rejected, not silently honoured: %s",
 		w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("invalid_cursor", env.Error, "error code")
 	assert.Contains(env.Message, "archive",
 		"the message must say the cursor belongs to a different archive")
@@ -1042,7 +1052,7 @@ func TestChangesEndpoint_UnavailableWhenStoreLacksSupport(t *testing.T) {
 	w := doGet(t.Context(), srv, changesTarget("", 0))
 
 	require.Equalf(http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("feature_unavailable", env.Error, "error code")
 }
 
@@ -1114,7 +1124,7 @@ func TestChangesEndpoint_StoreFailureIsA500WithTheDetailOnlyInTheLog(t *testing.
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("internal_error", env.Error, "error code")
 	assert.NotContains(w.Body.String(), "pg_read_all_stats",
 		"the store's message names database internals and an operator's remedy; a "+
@@ -1140,7 +1150,7 @@ func TestChangesEndpoint_MalformedWatermarkIsA500WithoutACursor(t *testing.T) {
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("internal_error", env.Error)
 	assert.NotContains(w.Body.String(), `"next_cursor"`,
 		"corrupt cursor state must stop the feed instead of publishing a synthetic position")
@@ -1167,7 +1177,7 @@ func TestChangesEndpoint_CanceledRequestIsNotReportedAsAServerFault(t *testing.T
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("query_canceled", env.Error, "error code")
 	assert.NotContains(logs.String(), "changed messages query failed",
 		"an abandoned request must not raise an error an operator will go looking "+
@@ -1210,7 +1220,7 @@ func TestChangesEndpoint_UnavailableWhenTheStoreCannotIdentifyItsArchive(t *test
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("feature_unavailable", env.Error, "error code")
 	assert.NotContains(w.Body.String(), `"next_cursor"`,
 		"an unbound cursor must never be published")
@@ -1257,7 +1267,7 @@ func TestChangesEndpoint_UnreadableArchiveIdentityIsA500WithTheDetailOnlyInTheLo
 	w := doGet(t.Context(), srv, changesTarget("", 10))
 
 	require.Equalf(http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("internal_error", env.Error, "error code")
 	assert.NotContains(w.Body.String(), "migration ledger",
 		"the response must not carry the archive's internals")
@@ -1346,7 +1356,7 @@ func TestChangesEndpoint_CanceledRequestDoesNotBlockInArchiveIdentity(t *testing
 	}
 
 	require.Equalf(http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
-	env := decodeErrorEnvelope(t, w)
+	env := apitest.DecodeErrorEnvelope(t, w)
 	assert.Equal("query_canceled", env.Error,
 		"an abandoned request is not a server fault, so it gets the same defined "+
 			"refusal as one cancelled inside the feed query")
@@ -1512,7 +1522,7 @@ func TestChangesResponseFieldsAreAllTracked(t *testing.T) {
 		if slices.Contains(exempt, name) {
 			continue
 		}
-		assert.Containsf(store.MessagesContentColumns, name,
+		assert.Containsf(dbschema.MessagesContentColumns, name,
 			"the feed reports %q, so a change to messages.%s must move "+
 				"content_changed_at; otherwise every consumer caches it stale forever",
 			name, name)
