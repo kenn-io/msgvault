@@ -113,3 +113,27 @@ func TestServiceDeleteKeyRetriesAfterFailedInvalidation(t *testing.T) {
 	require.NotNil(t, status.LastRevoked.RevokedBy)
 	assert.Equal(t, "web", *status.LastRevoked.RevokedBy)
 }
+
+func TestServiceDisableKeepsCheckUntilKeyChanges(t *testing.T) {
+	ctx := t.Context()
+	cfg, st, created, revision := enrolledKey(t)
+	service := NewService(cfg, st, "web")
+	selected, err := service.SelectProfile(ctx, created.ETag, "remote")
+	require.NoError(t, err)
+	disabled, err := service.Disable(ctx, selected.ETag)
+	require.NoError(t, err)
+
+	// Disabling revokes consent alone. A new credential must also discard
+	// the successful check, even though the grant is already gone.
+	_, err = service.SelectProfile(ctx, disabled.ETag, "remote")
+	require.ErrorIs(t, err, ErrConsentRequired)
+	require.NoError(t, service.ReplaceKey(ctx, "remote", revision, func() (string, error) {
+		return "replacement", nil
+	}))
+	_, err = service.SelectProfile(ctx, disabled.ETag, "remote")
+	require.ErrorIs(t, err, ErrCheckRequired)
+	keys := peoplesweep.NewStoredCredentials(cfg.TokensDir())
+	value, err := keys.Load("remote", leftoverKeyTestEndpoint)
+	require.NoError(t, err)
+	assert.Equal(t, "replacement", value)
+}
