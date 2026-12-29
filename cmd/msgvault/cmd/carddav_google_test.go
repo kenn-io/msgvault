@@ -27,7 +27,8 @@ func TestAuthorizeGoogleCardDAVValidatesEmailAndExplainsMissingSecrets(t *testin
 		{" person@EXAMPLE.com ", "OAuth client secrets file not accessible"},
 	} {
 		t.Run(tc.email, func(t *testing.T) {
-			cmd := newAuthorizeGoogleCardDAVCmd()
+			cmd, _, findErr := cardDAVCommands().Manage().Find([]string{"authorize-google"})
+			require.NoError(t, findErr)
 			cmd.SetContext(testCtx)
 			err := cmd.RunE(cmd, []string{tc.email})
 			require.ErrorContains(t, err, tc.wantError)
@@ -54,7 +55,8 @@ func TestAuthorizeGoogleCardDAVAllowsClientRotation(t *testing.T) {
 	for _, manual := range []string{"false", "true"} {
 		t.Run("manual="+manual, func(t *testing.T) {
 			required := require.New(t)
-			cmd := newAuthorizeGoogleCardDAVCmd()
+			cmd, _, findErr := cardDAVCommands().Manage().Find([]string{"authorize-google"})
+			require.NoError(t, findErr)
 			required.NoError(cmd.Flags().Set("no-browser", manual))
 			ctx, cancel := context.WithCancel(testCtx)
 			cancel()
@@ -79,7 +81,8 @@ func TestAuthorizeGoogleCardDAVReportsTokenStoreReadFailure(t *testing.T) {
 		Data:    config.DataConfig{DataDir: dir},
 		OAuth:   config.OAuthConfig{ClientSecrets: secrets, Tokens: commands},
 	}
-	cmd := newAuthorizeGoogleCardDAVCmd()
+	cmd, _, findErr := cardDAVCommands().Manage().Find([]string{"authorize-google"})
+	require.NoError(t, findErr)
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 
 	err := cmd.RunE(cmd, []string{"person@example.com"})

@@ -36,7 +36,7 @@ func TestAddICloudUsesPublishedBootstrapAndAppPassword(t *testing.T) {
 	previous := os.Stdin
 	os.Stdin = reader
 	t.Cleanup(func() { os.Stdin = previous; _ = reader.Close() })
-	cmd := newAddCardDAVCmd()
+	cmd := cardDAVCommands().Add()
 	cmd.SetContext(ctx)
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetArgs([]string{"--icloud", "synthetic@example.net"})
@@ -49,7 +49,7 @@ func TestAddICloudUsesPublishedBootstrapAndAppPassword(t *testing.T) {
 
 func TestAddICloudRejectsOtherProviderFlagsBeforePassword(t *testing.T) {
 	for _, flag := range []string{"--google", "--microsoft"} {
-		cmd := newAddCardDAVCmd()
+		cmd := cardDAVCommands().Add()
 		cmd.SetArgs([]string{"--icloud", flag, "synthetic@example.net"})
 		require.ErrorContains(t, cmd.Execute(), "--icloud cannot be combined with --google or --microsoft")
 	}

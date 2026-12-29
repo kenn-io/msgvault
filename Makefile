@@ -138,6 +138,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/callsync \
 	./internal/calsync \
 	./internal/carddav \
+	./internal/carddavcmd \
 	./internal/chatresume \
 	./internal/chatwoot \
 	./internal/circleback \

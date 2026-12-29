@@ -1,4 +1,4 @@
-package cmd
+package carddavcmd
 
 import (
 	"encoding/json/jsontext"
@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-func cardDAVParticipantBindingConflictExplanation(reason string) string {
+func bindingConflictExplanation(reason string) string {
 	switch reason {
 	case "shared_address":
 		return "address shared by multiple people"
@@ -23,7 +23,7 @@ func cardDAVParticipantBindingConflictExplanation(reason string) string {
 	}
 }
 
-func newCardDAVParticipantBindingsCmd() *cobra.Command {
+func (c Commands) participantBindings() *cobra.Command {
 	var options generated.ReconcileCardDAVParticipantBindingsBody
 	var jsonOutput bool
 	command := &cobra.Command{
@@ -40,7 +40,7 @@ Correct the source card to keep undone memberships from returning on sync.`,
 		Example: "  msgvault carddav bind-participants --dry-run\n  msgvault carddav bind-participants --undo --dry-run",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := c.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -66,7 +66,7 @@ Correct the source card to keep undone memberships from returning on sync.`,
 				return fmt.Errorf("write CardDAV binding summary: %w", err)
 			}
 			for _, conflict := range result.ConflictDetails {
-				explanation := cardDAVParticipantBindingConflictExplanation(string(conflict.Reason))
+				explanation := bindingConflictExplanation(string(conflict.Reason))
 				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  participant %d, people %v: %s\n", conflict.ParticipantID, conflict.PersonIds, explanation); err != nil {
 					return fmt.Errorf("write CardDAV binding conflict: %w", err)
 				}
@@ -76,6 +76,6 @@ Correct the source card to keep undone memberships from returning on sync.`,
 	}
 	command.Flags().BoolVar(&options.DryRun, "dry-run", false, "Preview counts without changing the archive")
 	command.Flags().BoolVar(&options.Undo, "undo", false, "Remove only automatic memberships")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
+	command.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	return command
 }

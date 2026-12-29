@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,18 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 )
-
-func TestCardDAVCommandsExposeSafeOperatorSurface(t *testing.T) {
-	assertions := assert.New(t)
-	require := require.New(t)
-
-	add := newAddCardDAVCmd()
-	assertions.Nil(add.Flags().Lookup("password"), "passwords must never be accepted on argv")
-
-	authorize, _, err := newCardDAVCmd().Find([]string{"authorize-microsoft"})
-	require.NoError(err)
-	assertions.Nil(authorize.Flags().Lookup("schedule"), "sign-in must not change a saved connection")
-}
 
 func TestCardDAVCLIProductionRoutes(t *testing.T) {
 	assertions := assert.New(t)
@@ -98,7 +85,7 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 	originalStdin := os.Stdin
 	os.Stdin = readEnd
 	t.Cleanup(func() { os.Stdin = originalStdin; _ = readEnd.Close() })
-	add := newAddCardDAVCmd()
+	add := cardDAVCommands().Add()
 	add.SetContext(testCtx)
 	add.SetOut(&bytes.Buffer{})
 	add.SetArgs([]string{"https://contacts.example/dav", "alice", "--schedule", "0 3 * * *"})
@@ -109,18 +96,18 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 		cmd  *cobra.Command
 		args []string
 	}{
-		{cmd: newCardDAVCmd(), args: []string{"books"}},
-		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--lookup-source"}},
-		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--lookup-source", "--publish-policy", "all"}},
-		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles"}},
-		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles=false"}},
-		{cmd: newCardDAVCmd(), args: []string{"conflicts", "list"}},
-		{cmd: newCardDAVCmd(), args: []string{"conflicts", "show", "7"}},
-		{cmd: newCardDAVCmd(), args: []string{"conflicts", "resolve", "7", "keep_remote"}},
-		{cmd: newPersonCardDAVCommand("publish", true), args: []string{"11"}},
-		{cmd: newPersonCardDAVCommand("publish", true), args: []string{"11", "--preview"}},
-		{cmd: newPersonCardDAVCommand("publish", true), args: []string{"11", "--approve", "synthetic-token"}},
-		{cmd: newPersonCardDAVCommand("unpublish", false), args: []string{"11"}},
+		{cmd: cardDAVCommands().Manage(), args: []string{"books"}},
+		{cmd: cardDAVCommands().Manage(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--lookup-source"}},
+		{cmd: cardDAVCommands().Manage(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--lookup-source", "--publish-policy", "all"}},
+		{cmd: cardDAVCommands().Manage(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles"}},
+		{cmd: cardDAVCommands().Manage(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles=false"}},
+		{cmd: cardDAVCommands().Manage(), args: []string{"conflicts", "list"}},
+		{cmd: cardDAVCommands().Manage(), args: []string{"conflicts", "show", "7"}},
+		{cmd: cardDAVCommands().Manage(), args: []string{"conflicts", "resolve", "7", "keep_remote"}},
+		{cmd: cardDAVCommands().Person("publish", true), args: []string{"11"}},
+		{cmd: cardDAVCommands().Person("publish", true), args: []string{"11", "--preview"}},
+		{cmd: cardDAVCommands().Person("publish", true), args: []string{"11", "--approve", "synthetic-token"}},
+		{cmd: cardDAVCommands().Person("unpublish", false), args: []string{"11"}},
 	} {
 		out := &bytes.Buffer{}
 		invocation.cmd.SetContext(testCtx)
@@ -160,150 +147,6 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 		"DELETE /api/v1/carddav/publications/11",
 	}, requests)
 	assertions.NotContains(strings.Join(requests, "\n"), "synthetic-password")
-}
-
-func TestCardDAVConflictShowPrintsSafeSummariesWithoutRawVCardFields(t *testing.T) {
-	assertions := assert.New(t)
-	require := require.New(t)
-	const localRawMarker = "synthetic-local-raw-card"
-	const remoteRawMarker = "synthetic-remote-raw-card"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertions.Equal(http.MethodGet, r.Method)
-		assertions.Equal("/api/v1/carddav/conflicts/7", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		assertions.NoError(json.NewEncoder(w).Encode(map[string]any{
-			"id": 7, "address_book": map[string]any{"id": 9, "name": "Personal"}, "review_revision": 3,
-			"status": "resolved", "resolution": "keep_remote",
-			"base": map[string]any{"state": "unavailable", "emails": []string{}, "phones": []string{}},
-			"local": map[string]any{
-				"state": "present", "display_name": "Local Alice",
-				"emails": []string{"local@example.test"}, "phones": []string{"+12025550123"},
-			},
-			"remote":              map[string]any{"state": "deleted", "emails": []string{}, "phones": []string{}},
-			"allowed_resolutions": []string{},
-			"created_at":          "2026-08-28T09:10:11Z",
-			"updated_at":          "2026-08-28T10:11:12Z",
-			"resolved_at":         "2026-08-28T11:12:13Z",
-			"local_vcard":         localRawMarker,
-			"remote_vcard":        remoteRawMarker,
-		}))
-	}))
-	t.Cleanup(server.Close)
-	home := t.TempDir()
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		HomeDir: home, Data: config.DataConfig{DataDir: home},
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-
-	var stdout bytes.Buffer
-	cmd := newCardDAVCmd()
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetArgs([]string{"conflicts", "show", "7"})
-	require.NoError(cmd.Execute())
-	assertions.JSONEq(`{
-		"id":7,
-		"address_book":{"id":9,"name":"Personal"},
-		"review_revision":3,
-		"status":"resolved",
-		"resolution":"keep_remote",
-		"base":{"state":"unavailable","emails":[],"phones":[]},
-		"local":{"state":"present","display_name":"Local Alice","emails":["local@example.test"],"phones":["+12025550123"]},
-		"remote":{"state":"deleted","emails":[],"phones":[]},
-		"allowed_resolutions":[],
-		"created_at":"2026-08-28T09:10:11Z",
-		"updated_at":"2026-08-28T10:11:12Z",
-		"resolved_at":"2026-08-28T11:12:13Z"
-	}`, stdout.String())
-	assertions.NotContains(stdout.String(), "local_vcard")
-	assertions.NotContains(stdout.String(), "remote_vcard")
-	assertions.NotContains(stdout.String(), localRawMarker)
-	assertions.NotContains(stdout.String(), remoteRawMarker)
-}
-
-func TestCardDAVBooksSanitizesTerminalControls(t *testing.T) {
-	assertions := assert.New(t)
-	require := require.New(t)
-	type bookResponse struct {
-		ID                 int64  `json:"id"`
-		Name               string `json:"name"`
-		URL                string `json:"url"`
-		WriteTarget        bool   `json:"write_target"`
-		Subscribed         bool   `json:"subscribed"`
-		LookupSource       bool   `json:"lookup_source"`
-		NeedsFullReconcile bool   `json:"needs_full_reconcile"`
-	}
-	malicious := "\x1b[31mPersonal\x1b[0m \x1b]8;;https://attacker.test\x07link\x1b]8;;\x07"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertions.Equal(http.MethodGet, r.Method)
-		assertions.Equal("/api/v1/carddav/books", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		assertions.NoError(json.NewEncoder(w).Encode(struct {
-			Books []bookResponse `json:"books"`
-		}{
-			Books: []bookResponse{{
-				ID: 9, Name: malicious, URL: "https://contacts.example/books/personal/",
-				WriteTarget: true, Subscribed: true,
-			}},
-		}))
-	}))
-	t.Cleanup(server.Close)
-	home := t.TempDir()
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		HomeDir: home, Data: config.DataConfig{DataDir: home},
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-
-	var stdout bytes.Buffer
-	cmd := newCardDAVCmd()
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetArgs([]string{"books"})
-	require.NoError(cmd.Execute())
-	assertions.NotContains(stdout.String(), "\x1b")
-	assertions.NotContains(stdout.String(), "https://attacker.test")
-	assertions.Contains(stdout.String(), "Personal link")
-}
-
-func TestSyncCardDAVUsesTheDaemonServiceRoute(t *testing.T) {
-	assertions := assert.New(t)
-
-	var full bool
-	conflicts := 2
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertions.Equal(http.MethodPost, r.Method)
-		assertions.Equal("/api/v1/carddav/sync", r.URL.Path)
-		var body struct {
-			Full bool `json:"full"`
-		}
-		assertions.NoError(json.NewDecoder(r.Body).Decode(&body))
-		full = body.Full
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"books":1,"created":2,"updated":3,"removed":4,"binding_conflicts":%d}`, conflicts)
-	}))
-	t.Cleanup(server.Close)
-
-	home := t.TempDir()
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		HomeDir: home,
-		Data:    config.DataConfig{DataDir: home},
-		Remote:  config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	var stdout bytes.Buffer
-	cmd := newSyncCardDAVCmd()
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetArgs([]string{"--full"})
-	require.NoError(t, cmd.Execute())
-	assertions.True(full)
-	assertions.Equal("CardDAV sync: 1 books, 2 created, 3 updated, 4 removed\n2 CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", stdout.String())
-	conflicts = 0
-	stdout.Reset()
-	cmd = newSyncCardDAVCmd()
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	require.NoError(t, cmd.Execute())
-	assertions.Equal("CardDAV sync: 1 books, 2 created, 3 updated, 4 removed\n", stdout.String())
 }
 
 func TestCardDAVCLISelectsConnectionsAndReportsAggregateFailures(t *testing.T) {
@@ -355,11 +198,11 @@ func TestCardDAVCLISelectsConnectionsAndReportsAggregateFailures(t *testing.T) {
 				args    []string
 				failure bool
 			}{
-				{newCardDAVCmd(), []string{"connections"}, false},
-				{newCardDAVCmd(), []string{"books", "--connection", "work"}, false},
-				{newAddCardDAVCmd(), []string{"--google", "person@example.com", "--connection", "work"}, false},
-				{newSyncCardDAVCmd(), []string{"--connection", "work"}, false},
-				{newSyncCardDAVCmd(), nil, state != "succeeded"},
+				{cardDAVCommands().Manage(), []string{"connections"}, false},
+				{cardDAVCommands().Manage(), []string{"books", "--connection", "work"}, false},
+				{cardDAVCommands().Add(), []string{"--google", "person@example.com", "--connection", "work"}, false},
+				{cardDAVCommands().Sync(), []string{"--connection", "work"}, false},
+				{cardDAVCommands().Sync(), nil, state != "succeeded"},
 			} {
 				var out, stderr bytes.Buffer
 				invocation.cmd.SetContext(ctx)
@@ -387,7 +230,7 @@ func TestCardDAVCLISelectsConnectionsAndReportsAggregateFailures(t *testing.T) {
 }
 
 func TestCardDAVCLIRejectsInvalidConnectionBeforeRequest(t *testing.T) {
-	for _, command := range []*cobra.Command{newAddCardDAVCmd(), newSyncCardDAVCmd(), newCardDAVCmd()} {
+	for _, command := range []*cobra.Command{cardDAVCommands().Add(), cardDAVCommands().Sync(), cardDAVCommands().Manage()} {
 		args := []string{"--connection", "../invalid"}
 		switch command.Name() {
 		case "add-carddav":
@@ -413,62 +256,10 @@ func TestAddCardDAVMicrosoftFlagsAreCheckedBeforeSignIn(t *testing.T) {
 		{[]string{"--headless", "https://contacts.example/dav", "person"}, "--headless requires --microsoft"},
 		{[]string{"--microsoft", "--oauth-app", "contacts", "person@example.com"}, "--oauth-app requires --google"},
 	} {
-		command := newAddCardDAVCmd()
+		command := cardDAVCommands().Add()
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&bytes.Buffer{})
 		command.SetArgs(tc.args)
 		require.ErrorContains(t, command.Execute(), tc.want)
-	}
-}
-
-func TestCardDAVParticipantBindingCLIUsesDaemonAndPrintsCounts(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		undo bool
-	}{{"dry run", false}, {"undo", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			undo := tc.undo
-			assert := assert.New(t)
-			require := require.New(t)
-			var seen bool
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				seen = true
-				assert.Equal(http.MethodPost, r.Method)
-				assert.Equal("/api/v1/carddav/participant-bindings", r.URL.Path)
-				var body map[string]bool
-				assert.NoError(json.NewDecoder(r.Body).Decode(&body))
-				assert.Equal(!undo, body["dry_run"])
-				assert.Equal(undo, body["undo"])
-				w.Header().Set("Content-Type", "application/json")
-				if undo {
-					_, _ = w.Write([]byte(`{"cards_scanned":0,"participants_bound":0,"participants_unbound":3,"conflicts":0,"conflict_details":[]}`))
-					return
-				}
-				_, _ = w.Write([]byte(`{"cards_scanned":2,"participants_bound":0,"participants_unbound":0,"conflicts":2,"conflict_details":[{"participant_id":7,"person_ids":[1,2],"reason":"shared_address"},{"participant_id":8,"person_ids":[2,3],"reason":"existing_person"}]}`))
-			}))
-			t.Cleanup(server.Close)
-			home := t.TempDir()
-			testCtx := withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-			var out bytes.Buffer
-			command := newCardDAVCmd()
-			command.SetContext(testCtx)
-			command.SetOut(&out)
-			args := []string{"bind-participants"}
-			if undo {
-				args = append(args, "--undo")
-			} else {
-				args = append(args, "--dry-run")
-			}
-			command.SetArgs(args)
-			require.NoError(command.Execute())
-			assert.True(seen)
-			if undo {
-				assert.Contains(out.String(), "CardDAV bindings: 0 cards scanned, 0 participants bound, 3 participants unbound, 0 conflicts")
-				return
-			}
-			assert.Contains(out.String(), "CardDAV bindings (dry run): 2 cards scanned, 0 participants bound, 0 participants unbound, 2 conflicts")
-			assert.Contains(out.String(), "participant 7, people [1 2]: address shared by multiple people")
-			assert.Contains(out.String(), "participant 8, people [2 3]: participant already belongs to another person")
-		})
 	}
 }
