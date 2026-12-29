@@ -288,6 +288,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/vcardmap \
 	./internal/vector/chunkmatch \
 	./internal/vector/embed \
+	./internal/vector/embeddingstatus \
 	./internal/vector/hybrid \
 	./internal/vector/internal/vectortest \
 	./internal/vector/personsearch \
