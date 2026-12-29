@@ -14,7 +14,6 @@ const (
 	sourceTypeTeams          = "teams"
 	sourceTypeMSMail         = msmail.SourceType
 	sourceTypeCalendar       = "gcal"
-	sourceTypeICS            = "ics"
 	sourceTypeMSCalendar     = mscalendar.SourceType
 	sourceTypeBeeper         = "beeper"
 	sourceTypeMatrix         = "matrix"
