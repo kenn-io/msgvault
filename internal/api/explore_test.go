@@ -41,15 +41,6 @@ func TestExploreMailingListFilterAcceptsValuesAndConjoinsRepeats(t *testing.T) {
 	assert.Equal(t, [][]string{{"<ONE@EXAMPLE.TEST>"}}, context.AdditionalMailingListGroups)
 }
 
-func TestParseMessageFilterPreservesExactListID(t *testing.T) {
-	t.Parallel()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-		"/api/v1/messages/filter?list_id=%3CDev_1%40Example.Test%3E", nil)
-	filter, err := parseMessageFilter(request)
-	require.NoError(t, err)
-	assert.Equal(t, "<Dev_1@Example.Test>", filter.ListID)
-}
-
 func TestExploreCursorAcceptsCanonicalFilterValueOrdering(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)

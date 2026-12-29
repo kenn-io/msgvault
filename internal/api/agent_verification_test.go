@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
@@ -717,7 +718,7 @@ func TestAgentVerificationSharedAttachmentBatches(t *testing.T) {
 	requirements.NoError(st.UpsertAttachment(t.Context(), id, "note.txt", "text/plain", "", hash, len(body)))
 
 	// Cross a body-loading page boundary; only the last parent is withheld.
-	const total = maxPageSize + 1
+	const total = apiwire.MaxPageSize + 1
 	for _, statement := range []string{
 		`WITH RECURSIVE copies(n) AS (VALUES(2) UNION ALL SELECT n + 1 FROM copies WHERE n < ?)
 		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, subject, snippet)
@@ -742,7 +743,7 @@ func TestAgentVerificationSharedAttachmentBatches(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	requireErrorCode(t, w, http.StatusForbidden, "verification_masked")
-	assertions.Equal((total+maxPageSize-1)/maxPageSize, counter.calls, "bodies load one page of parents at a time")
+	assertions.Equal((total+apiwire.MaxPageSize-1)/apiwire.MaxPageSize, counter.calls, "bodies load one page of parents at a time")
 }
 
 func TestConversationSearchAgentScopeAndMasking(t *testing.T) {

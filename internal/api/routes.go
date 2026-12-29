@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -622,8 +623,8 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		apiwire.RegisterRawRoute(apiV1, queryOp, route.handler)
 	}
 	registerAPIV1RawHumaJSONRoute[CacheBuildStatus](apiV1, "getCacheBuildStatus", http.MethodGet, "/cache-builds/{job_id}", "Get analytics cache build status", withServer((*Server).handleCacheBuildStatus))
-	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getAggregates", http.MethodGet, "/aggregates", "Get aggregate rows", withServer((*Server).handleAggregates))
-	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getSubAggregates", http.MethodGet, "/aggregates/sub", "Get nested aggregate rows", withServer((*Server).handleSubAggregates))
+	registerAPIV1RawHumaJSONRoute[queryapi.AggregateResponse](apiV1, "getAggregates", http.MethodGet, "/aggregates", "Get aggregate rows", withQueryHandler((*queryapi.Handler).Aggregates))
+	registerAPIV1RawHumaJSONRoute[queryapi.AggregateResponse](apiV1, "getSubAggregates", http.MethodGet, "/aggregates/sub", "Get nested aggregate rows", withQueryHandler((*queryapi.Handler).SubAggregates))
 	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "filterMessages", http.MethodGet, "/messages/filter", "List filtered messages", withServer((*Server).handleFilteredMessages))
 	// The change feed's error statuses are contract, not incident: a 400 means
 	// invalid input or an incompatible cursor; 404 and 422 describe a person
@@ -668,7 +669,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		http.StatusServiceUnavailable,
 	)
 	registerAPIV1RawHumaJSONRoute[GmailIDsResponse](apiV1, "getGmailIDsByFilter", http.MethodGet, "/messages/gmail-ids", "List Gmail message IDs matching a filter", withServer((*Server).handleGmailIDsByFilter))
-	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTotalStats", http.MethodGet, "/stats/total", "Get aggregate totals", withServer((*Server).handleTotalStats))
+	registerAPIV1RawHumaJSONRoute[queryapi.TotalStatsResponse](apiV1, "getTotalStats", http.MethodGet, "/stats/total", "Get aggregate totals", withQueryHandler((*queryapi.Handler).TotalStats))
 	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "searchMessagesByDomains", http.MethodGet, "/search/domains", "Search messages by participant domains", withServer((*Server).handleSearchByDomains))
 	similarOp := rawAPIV1Operation("findSimilarMessages", http.MethodGet, "/search/similar", "Find messages similar to a seed message")
 	similarOp.Responses = apiwire.JSONResponsesFor[similarSearchResponse](apiV1)
@@ -676,11 +677,11 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	apiwire.RegisterRawRoute(apiV1, similarOp, withServer((*Server).handleSimilarSearch))
 	registerAPIV1RawHumaJSONRoute[SearchFastResponse](apiV1, "fastSearch", http.MethodGet, "/search/fast", "Run fast aggregate search", withServer((*Server).handleFastSearch))
 	registerAPIV1RawHumaJSONRoute[DeepSearchResponse](apiV1, "deepSearch", http.MethodGet, "/search/deep", "Run full-text message search", withServer((*Server).handleDeepSearch))
-	registerAPIV1RawHumaJSONRoute[TextConversationsResponse](apiV1, "listTextConversations", http.MethodGet, "/text/conversations", "List text conversations", withServer((*Server).handleTextConversations))
-	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getTextAggregates", http.MethodGet, "/text/aggregates", "Get text aggregate rows", withServer((*Server).handleTextAggregates))
+	registerAPIV1RawHumaJSONRoute[queryapi.TextConversationsResponse](apiV1, "listTextConversations", http.MethodGet, "/text/conversations", "List text conversations", withQueryHandler((*queryapi.Handler).TextConversations))
+	registerAPIV1RawHumaJSONRoute[queryapi.AggregateResponse](apiV1, "getTextAggregates", http.MethodGet, "/text/aggregates", "Get text aggregate rows", withQueryHandler((*queryapi.Handler).TextAggregates))
 	registerAPIV1RawHumaJSONRoute[TextMessagesResponse](apiV1, "listTextConversationMessages", http.MethodGet, "/text/conversations/{id}/messages", "List messages in a text conversation", withServer((*Server).handleTextConversationMessages))
 	registerAPIV1RawHumaJSONRoute[TextSearchResponse](apiV1, "searchTextMessages", http.MethodGet, "/text/search", "Search text messages", withServer((*Server).handleTextSearch))
-	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTextStats", http.MethodGet, "/text/stats", "Get text message totals", withServer((*Server).handleTextStats))
+	registerAPIV1RawHumaJSONRoute[queryapi.TotalStatsResponse](apiV1, "getTextStats", http.MethodGet, "/text/stats", "Get text message totals", withQueryHandler((*queryapi.Handler).TextStats))
 
 	registerAPIV1RawHumaJSONRoute[AccountListResponse](apiV1, "listAccounts", http.MethodGet, "/accounts", "List scheduler-configured accounts (with sync schedules); use /cli/accounts for all archived sources", withServer((*Server).handleListAccounts))
 	registerAPIV1RawHumaJSONRouteWithRequest[AddAccountRequest, StatusMessageResponse](apiV1, "addAccount", http.MethodPost, "/accounts", "Add an account", withServer((*Server).handleAddAccount), http.StatusOK, http.StatusCreated)

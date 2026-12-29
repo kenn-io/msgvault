@@ -48,8 +48,8 @@ func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int
 	loader, ok := s.store.(MessageBodyLoader)
 	withheld := make(map[int64]bool, len(ids))
 	// Only one page of bodies is held at a time; verdicts outlive their batch.
-	for start := 0; start < len(ids); start += maxPageSize {
-		messages := make([]store.APIMessage, min(maxPageSize, len(ids)-start))
+	for start := 0; start < len(ids); start += apiwire.MaxPageSize {
+		messages := make([]store.APIMessage, min(apiwire.MaxPageSize, len(ids)-start))
 		for i := range messages {
 			messages[i].ID = ids[start+i]
 		}
@@ -83,8 +83,8 @@ func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (ma
 	}
 	checkers := make(map[int64]verification.FieldChecker, len(unique))
 	// Only one page of bodies is held at a time; compact field checkers outlive their batch.
-	for start := 0; start < len(unique); start += maxPageSize {
-		messages := make([]store.APIMessage, min(maxPageSize, len(unique)-start))
+	for start := 0; start < len(unique); start += apiwire.MaxPageSize {
+		messages := make([]store.APIMessage, min(apiwire.MaxPageSize, len(unique)-start))
 		for i := range messages {
 			messages[i].ID = unique[start+i]
 		}

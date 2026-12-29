@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -703,7 +704,7 @@ func TestChangesEndpoint_BackwardClockStepLosesChangesBelowTheCursor(t *testing.
 func TestChangesEndpoint_ClampsLimit(t *testing.T) {
 	t.Parallel()
 	srv, st := newChangesServer(t)
-	seedChangedMessages(t, st, maxPageSize+1)
+	seedChangedMessages(t, st, apiwire.MaxPageSize+1)
 	settleChangesClock(t, srv)
 
 	tests := []struct {
@@ -712,7 +713,7 @@ func TestChangesEndpoint_ClampsLimit(t *testing.T) {
 		want   int
 	}{
 		{"absent falls back to the default", "/api/v1/messages/changes", defaultChangesPageSize},
-		{"above the maximum clamps", "/api/v1/messages/changes?limit=100000", maxPageSize},
+		{"above the maximum clamps", "/api/v1/messages/changes?limit=100000", apiwire.MaxPageSize},
 		{"zero falls back to the default", "/api/v1/messages/changes?limit=0", defaultChangesPageSize},
 		{"negative falls back to the default", "/api/v1/messages/changes?limit=-5", defaultChangesPageSize},
 	}
@@ -769,7 +770,7 @@ func TestChangesEndpoint_PublishedLimitRangeMatchesWhatTheServerAccepts(t *testi
 	limit := changesLimitParam(t)
 	require.NotNil(limit.Schema, "the limit parameter must carry a schema")
 
-	for _, raw := range []int64{0, -1, maxPageSize + 1, 1_000_000} {
+	for _, raw := range []int64{0, -1, apiwire.MaxPageSize + 1, 1_000_000} {
 		w := doGet(t.Context(), srv, fmt.Sprintf("/api/v1/messages/changes?limit=%d", raw))
 		require.Equalf(http.StatusOK, w.Code,
 			"the server clamps limit=%d rather than rejecting it: %s", raw, w.Body.String())
