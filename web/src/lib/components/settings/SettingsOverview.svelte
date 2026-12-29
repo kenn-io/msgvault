@@ -157,7 +157,7 @@
     border-top: 1px solid var(--border-default);
   }
   .row__local { display: grid; grid-column: 1 / -1; grid-row: 1; grid-template-columns: subgrid; min-width: 0; }
-  .row__local :global(.kit-search-by-meaning) { grid-column: 1 / -1; grid-row: 1; grid-template-columns: subgrid; grid-template-rows: minmax(var(--control-h), auto); min-height: var(--control-h); gap: var(--control-gap) var(--section-gap); }
+  .row__local :global(.kit-search-by-meaning) { grid-column: 1 / -1; grid-row: 1; grid-template-columns: subgrid; grid-template-rows: minmax(var(--control-h), auto); min-height: var(--control-h); align-self: start; gap: var(--control-gap) var(--section-gap); }
   .row__local :global(.kit-chip) { grid-column: 2; grid-row: 1; justify-self: start; }
   /* Reserves the widest local status so activation never shifts the status column. */
   .row__chip-sizer { display: flex; flex-direction: column; grid-column: 2; grid-row: 1; height: 0; overflow: hidden; visibility: hidden; }
@@ -175,6 +175,7 @@
   .row__recovery .row__action { grid-column: 3; margin-top: calc((var(--font-size-xs) * 1.45 - var(--control-h)) / 2); }
   .row__error { grid-column: 1 / -1; margin: 0; color: var(--text-danger); font-size: var(--font-size-xs); contain: inline-size; }
   .row > .row__error { margin-top: calc(var(--space-3) / -2); }
+  .row__local:has(.row__off) + .row__error { margin-top: 0; }
   .row__name {
     display: flex;
     align-items: center;
