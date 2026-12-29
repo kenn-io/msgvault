@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
@@ -253,7 +254,7 @@ func (e *mediaSearchScopeError) Error() string { return e.err.Error() }
 func (e *mediaSearchScopeError) Unwrap() error { return e.err }
 
 func searchEligible(o store.MessageMediaOccurrence, origin string, revisions map[int64]string) bool {
-	return o.RetentionState == store.BeeperMediaRetentionRetained && o.VaultUID != "" && o.DocbankSourceID != "" &&
+	return o.RetentionState == mediadelivery.RetentionRetained && o.VaultUID != "" && o.DocbankSourceID != "" &&
 		o.SourceVersionID != "" && o.ContentVersionID != "" && transcriptRevisionMatches(o, origin, revisions[o.AttachmentID])
 }
 
@@ -409,7 +410,7 @@ func (reader *MessageRecordingReader) SearchRecordings(ctx, remoteCtx context.Co
 		selection, selected := selections[source]
 		if !selected {
 			currentRevision := o.SuppliedInputID == "" || transcriptRevisionMatches(o, "supplied", revisions[o.AttachmentID])
-			if !oversized[source] && currentRevision && reader.UploadConsent && (o.RetentionState == store.BeeperMediaRetentionPending || o.RetentionState == store.BeeperMediaRetentionSourceUnavailable ||
+			if !oversized[source] && currentRevision && reader.UploadConsent && (o.RetentionState == mediadelivery.RetentionPending || o.RetentionState == mediadelivery.RetentionSourceUnavailable ||
 				o.DeliveryPhase == "pending-artifact" || o.DeliveryPhase == "pending-process" || o.DeliveryPhase == "observing") {
 				response.PendingOccurrences++
 			} else {

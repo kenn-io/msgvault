@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -216,8 +217,8 @@ func (reader *MessageRecordingReader) recording(
 		return result, nil
 	}
 	switch o.RetentionState {
-	case store.BeeperMediaRetentionRetained:
-	case store.BeeperMediaRetentionPending, store.BeeperMediaRetentionSourceUnavailable:
+	case mediadelivery.RetentionRetained:
+	case mediadelivery.RetentionPending, mediadelivery.RetentionSourceUnavailable:
 		result.State = reader.retryState(o)
 		return result, nil
 	default:

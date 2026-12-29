@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -214,7 +215,7 @@ func TestMediaSearchOccurrencesAndTiming(t *testing.T) {
 	seed := f.match(t, "first")
 	f.sameAudio["second"] = "first"
 	id := f.message(t, "second")
-	f.audio(t, id, "second", "", "delivery-first", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: seed.sourceID, ContentVersionID: seed.contentVersionID})
+	f.audio(t, id, "second", "", "delivery-first", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: seed.sourceID, ContentVersionID: seed.contentVersionID})
 	f.report.Results[0].Evidence[0].TimeSpan = &docbankmedia.MediaTimeSpan{StartMS: 1200, EndMS: 2800}
 	sentAt := time.Date(2026, time.July, 18, 12, 0, 0, 0, time.UTC)
 	_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE messages SET subject = ?, sent_at = ? WHERE id = ?`), "Quarterly review", sentAt, seed.messageID)
@@ -560,7 +561,7 @@ func TestMediaSearchSelectedProfilesForSharedContent(t *testing.T) {
 	f.transcripts["supplied"] = "current supplied quarterly numbers"
 	f.sameAudio["supplied"] = "generated"
 	messageID := f.message(t, "supplied")
-	supplied := f.audio(t, messageID, "supplied", "", "delivery-supplied", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: "other-source", ContentVersionID: generated.contentVersionID})
+	supplied := f.audio(t, messageID, "supplied", "", "delivery-supplied", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: "other-source", ContentVersionID: generated.contentVersionID})
 	_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE beeper_media_deliveries SET phase = 'blocked' WHERE processing_key = ?`), "delivery-supplied")
 	require.NoError(err)
 	f.report.Results[0].Evidence[0].BuildID = "current-asr"
@@ -754,7 +755,7 @@ func TestMediaSearchLocalGapsUseDurableWork(t *testing.T) {
 				_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE attachments SET attachment_state = 'skipped', content_hash = NULL, storage_path = '' WHERE id = ?`), attachmentID)
 				require.NoError(err)
 			case "another destination":
-				seed := f.audio(t, id, "pending", "", "", &store.BeeperMediaResult{VaultUID: "vault"})
+				seed := f.audio(t, id, "pending", "", "", &mediadelivery.Result{VaultUID: "vault"})
 				_, err := f.f.Store.DB().ExecContext(t.Context(), `UPDATE sources SET source_type = 'gmail'`)
 				require.NoError(err)
 				_, err = f.f.Store.DB().ExecContext(t.Context(), `UPDATE beeper_media_occurrences SET source_type = 'gmail', destination_key = 'other-destination'`)
@@ -801,7 +802,7 @@ func TestMediaSearchSharedSourceAllowedInputs(t *testing.T) {
 			f.sameAudio["second-input"] = "first-input"
 			f.transcripts["second-input"] = "caption B"
 			secondID := f.message(t, "second-input")
-			second := f.audio(t, secondID, "second-input", "", "delivery-second-input", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
+			second := f.audio(t, secondID, "second-input", "", "delivery-second-input", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
 			source := docbankmedia.SearchMediaSource{SourceID: first.sourceID, SourceVersionID: "version", ContentVersionID: first.contentVersionID}
 			selection := docbankmedia.SearchMediaSelection{SearchMediaSource: source, Origin: "supplied", SuppliedInputID: second.suppliedInputID, Completeness: "complete"}
 			if strings.HasPrefix(test.name, "generated") || test.name == "partial generated" || test.name == "degraded provenance" {
@@ -874,7 +875,7 @@ func TestMediaSearchSuppliedInputLimit(t *testing.T) {
 				id := fmt.Sprintf("caption-%d", i)
 				f.transcripts[id] = id
 				f.sameAudio[id] = "first-input"
-				seed := f.audio(t, f.message(t, id), id, "", "delivery-"+id, &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
+				seed := f.audio(t, f.message(t, id), id, "", "delivery-"+id, &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
 				f.deliver(t, "delivery-"+id, "succeeded")
 				if test.pending && i == 64 {
 					_, err := f.f.Store.DB().ExecContext(t.Context(), f.f.Store.Rebind(`UPDATE beeper_media_deliveries SET phase = 'pending-process', operation_state = 'queued' WHERE processing_key = ?`), "delivery-"+id)
@@ -885,10 +886,10 @@ func TestMediaSearchSuppliedInputLimit(t *testing.T) {
 			// A repeated caption on another occurrence uses the same allowed input.
 			f.transcripts["duplicate"] = "caption A"
 			f.sameAudio["duplicate"] = "first-input"
-			f.audio(t, f.message(t, "duplicate"), "duplicate", "", "delivery-first-input", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
+			f.audio(t, f.message(t, "duplicate"), "duplicate", "", "delivery-first-input", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: first.sourceID, ContentVersionID: first.contentVersionID})
 			selected := first
 			if test.sharedVersion {
-				selected = f.audio(t, f.message(t, "ordinary"), "ordinary", "", "delivery-ordinary", &store.BeeperMediaResult{VaultUID: "vault", DocbankSourceID: "ordinary-source", ContentVersionID: first.contentVersionID})
+				selected = f.audio(t, f.message(t, "ordinary"), "ordinary", "", "delivery-ordinary", &mediadelivery.Result{VaultUID: "vault", DocbankSourceID: "ordinary-source", ContentVersionID: first.contentVersionID})
 				f.deliver(t, "delivery-ordinary", "succeeded")
 				source := docbankmedia.SearchMediaSource{SourceID: selected.sourceID, SourceVersionID: "version", ContentVersionID: selected.contentVersionID}
 				f.report.MediaSelections = []docbankmedia.SearchMediaSelection{{SearchMediaSource: source, Origin: "supplied", SuppliedInputID: selected.suppliedInputID, Completeness: "complete"}}

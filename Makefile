@@ -184,6 +184,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/mcp/readermarks \
 	./internal/mcp/searchapi \
 	./internal/mcpevents \
+	./internal/mediadelivery \
 	./internal/mediasubmit \
 	./internal/meetingarchive \
 	./internal/meetingidentity \
