@@ -137,14 +137,14 @@ func fetchSharedMessages(ctx context.Context, db *sql.DB) (map[messageKey]struct
 	return shared, rows.Err()
 }
 
-// chatMessagesNewestFirst lists the messages of an Android chat that are in no
-// other chat, without the import's limit.
+// chatMessagesNewestFirst lists the messages of an Android chat that the import
+// can archive and that are in no other chat, without the import's limit.
 func chatMessagesNewestFirst(
 	ctx context.Context, db *sql.DB, chatRowID, conversationID int64, shared map[messageKey]struct{},
 ) iter.Seq2[*store.Message, error] {
 	return func(yield func(*store.Message, error) bool) {
 		rows, err := db.QueryContext(ctx, `
-			SELECT key_id, COALESCE(from_me, 0), COALESCE(timestamp, 0) FROM message
+			SELECT key_id, COALESCE(from_me, 0), COALESCE(timestamp, 0), COALESCE(message_type, 0) FROM message
 			WHERE chat_row_id = ? AND COALESCE(key_id, '') <> ''
 			ORDER BY _id DESC`, chatRowID)
 		if err != nil {
@@ -154,9 +154,12 @@ func chatMessagesNewestFirst(
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var row waMessage
-			if err := rows.Scan(&row.KeyID, &row.FromMe, &row.Timestamp); err != nil {
+			if err := rows.Scan(&row.KeyID, &row.FromMe, &row.Timestamp, &row.MessageType); err != nil {
 				yield(nil, fmt.Errorf("scan message of chat: %w", err))
 				return
+			}
+			if isSkippedType(row.MessageType) {
+				continue
 			}
 			message := mapMessage(row, sql.NullString{}, conversationID, 0, sql.NullInt64{})
 			if _, ok := shared[keyOf(&message)]; ok {
