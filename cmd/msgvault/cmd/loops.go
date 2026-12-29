@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/tui/termtext"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/loops/freshness"
@@ -63,7 +64,7 @@ func newLoopsListCommand() *cobra.Command {
 				return err
 			}
 			if jsonOutput {
-				return writeJSONOutput(cmd, result)
+				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), result)
 			}
 			return writeLoops(cmd.OutOrStdout(), result, opts.Limit, time.Now())
 		})
@@ -82,7 +83,7 @@ A distinct question can list again, whatever its message date.`,
 	}
 	addLoopQuestionsFlag(command, &questions)
 	command.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "message")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "message")
 		if err != nil {
 			return err
 		}
@@ -132,7 +133,7 @@ currently open questions. Use the current message ID from loops list.`,
 	var questions []int64
 	addLoopQuestionsFlag(command, &questions)
 	command.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "message")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "message")
 		if err != nil {
 			return err
 		}
@@ -168,7 +169,7 @@ func newLoopsReopenCommand() *cobra.Command {
 		Long:  "Clear the done or snooze decision for one exact question. The message ID is the last column of 'msgvault loops list'.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := positivePersonCLIArg(cmd, args[0], "message")
+			id, err := profileRuntime.PositiveID(cmd, args[0], "message")
 			if err != nil {
 				return err
 			}

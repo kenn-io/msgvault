@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cliauth"
 	"go.kenn.io/msgvault/internal/config"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/importer"
@@ -88,6 +89,45 @@ func TestCommandCalendarHeadlessInstructionsUseUploadOnlyExport(t *testing.T) {
 	assert.NotContains(t, out.String(), "msgvault add-account")
 }
 
+func TestExportTokenUploadOnlySkipsGmailAccountRegistration(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	tokenUploads := 0
+	accountRegistrations := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/auth/token/"):
+			tokenUploads++
+			w.WriteHeader(http.StatusCreated)
+		case r.URL.Path == "/api/v1/accounts":
+			accountRegistrations++
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Remote.URL = srv.URL
+	cfg.Remote.APIKey = "example-api-key"
+	cfg.Remote.AllowInsecure = true
+	tokens := oauth.NewTokenStore(cfg.TokensDir(), cfg.OAuth.Tokens)
+	require.NoError(tokens.Write(t.Context(), "user@example.com", []byte(`{"access_token":"example-token"}`)))
+
+	var instructions bytes.Buffer
+	oauth.PrintHeadlessCommand(&instructions, "msgvault", "export-token", "user@example.com", "--upload-only")
+	args := headlessNativeArgs(t, "cmd", testutil.SecretCommand(t, "argv")[0], strings.TrimSpace(instructions.String()))
+	cmd := cliauth.NewExportTokenCommand(exportTokenConfig)
+	cmd.SetArgs(args[1:])
+	require.NoError(cmd.ExecuteContext(testInvocationContext(t.Context(), cfg, invocationOptions{})))
+
+	assert.Equal(1, tokenUploads)
+	assert.Zero(accountRegistrations)
+}
+
 func TestCommandTokenExport(t *testing.T) {
 	_, state := setupCommandOAuth(t)
 	cfg := state.cfg
@@ -100,9 +140,12 @@ func TestCommandTokenExport(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer server.Close()
-	var out bytes.Buffer
-	exporter := &tokenExporter{httpClient: server.Client(), tokensDir: cfg.TokensDir(), tokenCommands: cfg.OAuth.Tokens, stdout: &out, stderr: &out}
-	_, err := exporter.export(t.Context(), "reader@example.com", server.URL, "example-key", true)
+	cfg.Remote.URL = server.URL
+	cfg.Remote.APIKey = "example-key"
+	cfg.Remote.AllowInsecure = true
+	cmd := cliauth.NewExportTokenCommand(exportTokenConfig)
+	cmd.SetContext(withInvocation(t.Context(), state))
+	err := cmd.RunE(cmd, []string{"reader@example.com"})
 	require.NoError(t, err)
 	assert.Contains(t, string(uploaded), "example-refresh")
 	_, err = os.Stat(filepath.Join(cfg.TokensDir(), "reader@example.com.json"))
@@ -330,9 +373,11 @@ func TestCommandCredentialOperationsHonorCancellation(t *testing.T) {
 		"token cleanup":      func() error { return mgr.DeleteToken(ctx, "reader@example.com") },
 		"readonly selection": func() error { return refuseReadonlyUnderAliasSpelling(ctx, mgr, "reader@example.com", "") },
 		"export": func() error {
-			exporter := &tokenExporter{tokensDir: state.cfg.TokensDir(), tokenCommands: state.cfg.OAuth.Tokens}
-			_, err := exporter.export(ctx, "reader@example.com", "https://archive.example", "example-key", false)
-			return err
+			cmd := cliauth.NewExportTokenCommand(exportTokenConfig)
+			cmd.SetContext(ctx)
+			require.NoError(t, cmd.Flags().Set("to", "https://archive.example"))
+			require.NoError(t, cmd.Flags().Set("api-key", "example-key"))
+			return cmd.RunE(cmd, []string{"reader@example.com"})
 		},
 	} {
 		t.Run(name, func(t *testing.T) { require.ErrorIs(t, call(), context.Canceled) })

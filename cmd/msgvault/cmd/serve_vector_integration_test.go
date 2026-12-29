@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -50,7 +51,7 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	// must repair them after vector initialization releases the operation gate. The
 	// fixture holds more rows than the sample limit, so only a full ANALYZE
 	// can replace the sampled statistics.
-	t.Cleanup(store.OverrideSampledAnalysisLimitForTest(100))
+	t.Cleanup(sqliteplanner.OverrideSampledAnalysisLimitForTest(100))
 	s := testutil.NewSQLiteTestStoreAt(t, c.DatabaseDSN())
 	_, err = s.EnsurePersonSemanticEmbeddingProfile(t.Context(), legacy)
 	require.NoError(err)

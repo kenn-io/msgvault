@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/mailrecords"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
@@ -967,7 +968,7 @@ func (s *Store) ConversationMetadataBatchContext(ctx context.Context,
 		`SELECT source_conversation_id, metadata
 		 FROM conversations
 		 WHERE source_id = ? AND source_conversation_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceConversationID string
 			var value sql.NullString
 			if err := rows.Scan(&sourceConversationID, &value); err != nil {
@@ -989,7 +990,7 @@ func (s *Store) ConversationTitlesBatchContext(ctx context.Context, sourceID int
 	err := queryInChunksContext(ctx, s.db, ids, []any{sourceID},
 		`SELECT source_conversation_id, COALESCE(title, '') FROM conversations
 		 WHERE source_id = ? AND source_conversation_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id, title string
 			if err := rows.Scan(&id, &title); err != nil {
 				return err
@@ -1017,7 +1018,7 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 	metadata := make(map[int64]APIMessage, len(ids))
 	// Saved speech is searchable, so it is classified with the body.
 	voice := make(map[int64]string)
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), m.metadata, `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), m.metadata, `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *sqltrace.Rows) error {
 		var msg APIMessage
 		var rawMetadata sql.NullString
 		var speech string

@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -140,7 +141,7 @@ type partialMeetingRecordStore struct {
 	*mockStore
 }
 
-func (s *partialMeetingRecordStore) MeetingRecordContext(_ context.Context, ref store.MeetingLinkRef) (store.MeetingRecord, error) {
+func (s *partialMeetingRecordStore) MeetingRecordContext(_ context.Context, ref meetinglink.Ref) (store.MeetingRecord, error) {
 	if ref.MessageID == 999999 {
 		return store.MeetingRecord{}, sql.ErrNoRows
 	}
@@ -192,7 +193,7 @@ func TestMeetingRecordMessageOnlyAgentSeesOwnerChoices(t *testing.T) {
 		return id
 	}
 	first, second := add("first"), add("second")
-	_, err = st.DecideMeetingLinkContext(t.Context(), store.MeetingLinkRef{Kind: "msg", MessageID: first}, store.MeetingLinkRef{Kind: "msg", MessageID: second}, "link")
+	_, err = st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: first}, meetinglink.Ref{Kind: "msg", MessageID: second}, "link")
 	r.NoError(err)
 	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})

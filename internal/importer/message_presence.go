@@ -32,6 +32,21 @@ const maxListedMessageIDBytes = 189
 // ErrTooManyMissing reports a listing refused by the maxFraction limit.
 var ErrTooManyMissing = errors.New("nothing changed")
 
+// MessagePresenceListing is a parsed listing of Message-IDs still present in a
+// mail store.
+type MessagePresenceListing struct {
+	IDs map[string]struct{}
+	// Notmuch reports that the owner says notmuch made the listing. Only such a
+	// listing names messages without a Message-ID header. Its lines cannot show
+	// that, because a sender can choose any Message-ID.
+	Notmuch bool
+}
+
+func (l MessagePresenceListing) contains(id string) bool {
+	_, ok := l.IDs[id]
+	return ok
+}
+
 // PresencePlan is what a listing changes in one source.
 type PresencePlan struct {
 	Source       *store.Source
@@ -42,29 +57,74 @@ type PresencePlan struct {
 }
 
 // ReadMessageIDs reads one Message-ID per line. Surrounding angle brackets
-// and a notmuch "id:" prefix are removed; blank lines are skipped.
-func ReadMessageIDs(r io.Reader) (map[string]struct{}, error) {
-	ids := make(map[string]struct{})
+// and a notmuch "id:" prefix are removed; blank lines are skipped. notmuch says
+// that the listing is from notmuch, which starts every line with "id:".
+func ReadMessageIDs(r io.Reader, notmuch bool) (MessagePresenceListing, error) {
+	listing := MessagePresenceListing{IDs: make(map[string]struct{}), Notmuch: notmuch}
 	scanner := bufio.NewScanner(textutil.WithoutUTF8BOM(r))
 	scanner.Buffer(make([]byte, 64*1024), 1<<20)
 	for scanner.Scan() {
-		if id := presenceKey(strings.TrimPrefix(strings.TrimSpace(scanner.Text()), "id:")); id != "" {
-			ids[id] = struct{}{}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		trimmed, hadPrefix := strings.CutPrefix(line, "id:")
+		if notmuch && !hadPrefix {
+			return listing, fmt.Errorf("not a notmuch listing: %q does not start with \"id:\"", line)
+		}
+		if id := presenceKey(trimmed); id != "" {
+			listing.IDs[id] = struct{}{}
+		}
+		if !notmuch && hadPrefix {
+			if raw := presenceKey(line); raw != "" {
+				listing.IDs[raw] = struct{}{}
+			}
 		}
 	}
-	return ids, scanner.Err()
+	return listing, scanner.Err()
 }
 
-// presenceKey drops the whitespace inside a Message-ID, because notmuch does.
+// presenceKey normalizes a Message-ID for listing comparison and drops
+// internal whitespace, matching notmuch. Literal "<>" (and bracket-only values)
+// are preserved because notmuch indexes a malformed "Message-ID: <>" header
+// under "<>" verbatim.
 func presenceKey(id string) string {
-	return strings.Join(strings.Fields(normalizeMessageID(id)), "")
+	id = strings.TrimSpace(id)
+	if trimmed := strings.Trim(id, "<>"); trimmed != "" {
+		id = trimmed
+	}
+	id = textutil.SanitizeUTF8(id)
+	return strings.Join(strings.Fields(id), "")
+}
+
+func matchesFastPath(m store.SourceMessagePresence, id string, listed MessagePresenceListing) bool {
+	if id == "" {
+		return false
+	}
+	if listed.contains(id) {
+		return true
+	}
+	return len(id) > maxListedMessageIDBytes &&
+		!strings.ContainsRune(m.RFC822MessageID, '\uFFFD') &&
+		listed.contains(notmuchCompressedID(id))
+}
+
+func needsRawPresenceCheck(m store.SourceMessagePresence, key string) bool {
+	storedID := m.RFC822MessageID
+	return key == "" ||
+		m.NoSubject ||
+		len(key) > maxListedMessageIDBytes ||
+		len(storedID) > maxListedMessageIDBytes ||
+		strings.ContainsRune(storedID, '\uFFFD') ||
+		strings.Contains(storedID, "=?") ||
+		strings.ContainsAny(storedID, "<>(")
 }
 
 // PlanMissingByMessageID compares a file-imported source with a complete
 // listing of the Message-IDs it still holds. It changes nothing. It returns
 // ErrTooManyMissing with the plan when more than maxFraction of the live
 // messages are missing, so a truncated listing cannot mark everything.
-func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64, listed map[string]struct{}, maxFraction float64) (PresencePlan, error) {
+func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64, listed MessagePresenceListing, maxFraction float64) (PresencePlan, error) {
 	var plan PresencePlan
 	if math.IsNaN(maxFraction) || maxFraction <= 0 || maxFraction > 1 {
 		return plan, fmt.Errorf("--max-fraction must be in (0, 1], got %g", maxFraction)
@@ -84,9 +144,59 @@ func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 	if err != nil {
 		return plan, err
 	}
+
+	// Collect messages whose stored RFC822 Message-ID did not match on the
+	// fast path and may be named differently by notmuch (missing/malformed
+	// header, >189-byte ID, non-UTF-8 bytes stored as U+FFFD, RFC 2047 word,
+	// or header comments), or not at all (no From, To, or Subject).
+	var pendingRawIDs []int64
 	for _, m := range messages {
 		id := presenceKey(m.RFC822MessageID)
-		_, inListing := listed[id]
+		if matchesFastPath(m, id, listed) {
+			continue
+		}
+		if needsRawPresenceCheck(m, id) {
+			pendingRawIDs = append(pendingRawIDs, m.ID)
+		}
+	}
+
+	var rawIDs map[int64]rawPresenceIDs
+	if len(pendingRawIDs) > 0 {
+		rawIDs = make(map[int64]rawPresenceIDs, len(pendingRawIDs))
+		err := st.StreamDecodedMessageRawContext(ctx, pendingRawIDs, func(msgID int64, raw []byte) {
+			rawIDs[msgID] = deriveNotmuchIDs(raw)
+		})
+		if err != nil {
+			return plan, err
+		}
+	}
+
+	for _, m := range messages {
+		id := presenceKey(m.RFC822MessageID)
+		inListing := matchesFastPath(m, id, listed)
+		unverifiable := false
+		if !inListing && needsRawPresenceCheck(m, id) {
+			r, ok := rawIDs[m.ID]
+			switch {
+			case !ok:
+				// Raw MIME is unavailable, so we cannot work out what the
+				// listing calls this message.
+				unverifiable = true
+			case r.matches(listed):
+				inListing = true
+			case !r.isMail:
+				// notmuch leaves this file out of its listing.
+				unverifiable = true
+			case !listed.Notmuch && (!r.hasHeader || id == ""):
+				// A plain Message-ID listing cannot name messages without a
+				// usable Message-ID header.
+				unverifiable = true
+			case !r.hasHeader && src.SourceType != "maildir":
+				// notmuch hashes the file, which only a Maildir import stores
+				// unchanged.
+				unverifiable = true
+			}
+		}
 		if m.DeletedAtSource {
 			if inListing {
 				plan.Restored = append(plan.Restored, m.ID)
@@ -96,7 +206,7 @@ func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 		plan.Live++
 		switch {
 		case inListing:
-		case id == "" || len(id) > maxListedMessageIDBytes:
+		case unverifiable:
 			plan.Unverifiable++
 		default:
 			plan.Missing = append(plan.Missing, m.ID)

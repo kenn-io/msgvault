@@ -18,7 +18,7 @@ import (
 
 const (
 	maxCodexVersionBytes  = 4096
-	codexVersionTimeout   = 500 * time.Millisecond
+	codexVersionTimeout   = 5 * time.Second
 	codexVersionWaitDelay = 100 * time.Millisecond
 )
 

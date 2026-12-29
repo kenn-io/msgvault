@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/discordexport"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -47,13 +48,13 @@ func TestExportDiscordWritesVersionedBoundedJSON(t *testing.T) {
 		Name string `json:"name"`
 	}
 	var got struct {
-		Schema                string                         `json:"schema"`
-		MsgvaultVersion       string                         `json:"msgvault_version"`
-		SourceSyncCompletedAt time.Time                      `json:"source_sync_completed_at"`
-		Guild                 testGuild                      `json:"guild"`
-		Start                 time.Time                      `json:"start"`
-		End                   time.Time                      `json:"end"`
-		Containers            []store.DiscordExportContainer `json:"containers"`
+		Schema                string                    `json:"schema"`
+		MsgvaultVersion       string                    `json:"msgvault_version"`
+		SourceSyncCompletedAt time.Time                 `json:"source_sync_completed_at"`
+		Guild                 testGuild                 `json:"guild"`
+		Start                 time.Time                 `json:"start"`
+		End                   time.Time                 `json:"end"`
+		Containers            []discordexport.Container `json:"containers"`
 	}
 	require.NoError(json.Unmarshal(output.Bytes(), &got))
 	assert.Equal("msgvault-discord-export/1", got.Schema)

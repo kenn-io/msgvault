@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestPostgresPersonMergeParity(t *testing.T) {
@@ -19,8 +20,8 @@ func TestPostgresPersonMergeParity(t *testing.T) {
 	t.Run("merge replay and stale revision rollback", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		survivor := mustPromotedPerson(t.Context(), t, st, "pg-parity-survivor@example.com", "Survivor")
-		absorbed := mustPromotedPerson(t.Context(), t, st, "pg-parity-absorbed@example.com", "Absorbed")
+		survivor := storetest.MustPromotedPerson(t.Context(), t, st, "pg-parity-survivor@example.com", "Survivor")
+		absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "pg-parity-absorbed@example.com", "Absorbed")
 		request := store.PersonMergeRequest{
 			SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
 			ExpectedSurvivorRevision: survivor.Revision,
@@ -33,8 +34,8 @@ func TestPostgresPersonMergeParity(t *testing.T) {
 		require.NoError(err)
 		assertJSONEquivalent(t, merged, replayed)
 
-		staleSurvivor := mustPromotedPerson(t.Context(), t, st, "pg-stale-survivor@example.com", "Stale Survivor")
-		staleAbsorbed := mustPromotedPerson(t.Context(), t, st, "pg-stale-absorbed@example.com", "Stale Absorbed")
+		staleSurvivor := storetest.MustPromotedPerson(t.Context(), t, st, "pg-stale-survivor@example.com", "Stale Survivor")
+		staleAbsorbed := storetest.MustPromotedPerson(t.Context(), t, st, "pg-stale-absorbed@example.com", "Stale Absorbed")
 		var mergeCountBefore int
 		require.NoError(st.DB().QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM person_merges`).Scan(&mergeCountBefore))
@@ -72,8 +73,8 @@ func TestPostgresPersonMergeParity(t *testing.T) {
 	t.Run("identity link conflict payload", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		left := mustPromotedPerson(t.Context(), t, st, "pg-conflict-left@example.com", "Left")
-		right := mustPromotedPerson(t.Context(), t, st, "pg-conflict-right@example.com", "Right")
+		left := storetest.MustPromotedPerson(t.Context(), t, st, "pg-conflict-left@example.com", "Left")
+		right := storetest.MustPromotedPerson(t.Context(), t, st, "pg-conflict-right@example.com", "Right")
 		_, err := st.LinkParticipants(left.ParticipantIDs[0], right.ParticipantIDs[0])
 		require.Error(err)
 		require.ErrorIs(err, store.ErrPersonBindingConflict)

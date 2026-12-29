@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"net/http"
+
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
 
 // TelegramChat is one chat of a Telegram account that sync can select.
@@ -47,15 +49,15 @@ func (s *Server) handleRefreshTelegramChats(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) writeTelegramChats(w http.ResponseWriter, r *http.Request, read func(context.Context, TelegramChats) (TelegramChatsResponse, error)) {
 	if s.telegramChats == nil {
-		writeError(w, http.StatusServiceUnavailable, "telegram_unavailable", "Telegram chat listing is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "telegram_unavailable", "Telegram chat listing is unavailable")
 		return
 	}
 	response, err := read(r.Context(), s.telegramChats)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "telegram_chats_failed", err.Error())
+		apiwire.WriteError(w, http.StatusInternalServerError, "telegram_chats_failed", err.Error())
 		return
 	}
 	if response.Chats == nil {
@@ -64,5 +66,5 @@ func (s *Server) writeTelegramChats(w http.ResponseWriter, r *http.Request, read
 	if response.Errors == nil {
 		response.Errors = []TelegramChatsAccountError{}
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }

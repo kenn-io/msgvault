@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
@@ -713,7 +714,7 @@ func TestStoredMediaProfileChangeStartedJob(t *testing.T) {
 	require.NoError(err)
 	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
-	var current store.BeeperMediaCandidate
+	var current mediadelivery.Candidate
 	for _, candidate := range candidates {
 		if candidate.SourceMessageID == "profile-change" {
 			current = candidate
@@ -735,7 +736,7 @@ func TestStoredMediaProfileChangeStartedJob(t *testing.T) {
 	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationStatus, operation.Kind)
+	assert.Equal(mediadelivery.OperationStatus, operation.Kind)
 	assert.Equal(oldKey, operation.ProcessingKey)
 	require.NoError(updated.status(t.Context(), t.Context(), operation))
 	deliveries := processDeliveryIdentities(t, world.st, destination)

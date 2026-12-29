@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/profilecmd"
 	"go.kenn.io/msgvault/internal/vector"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -98,7 +99,7 @@ use 'person directory --query <name>' or '--address <address>'.`,
 		_, _ = fmt.Fprintln(writer, "ID\tDISPLAY NAME\tSCORE")
 		for _, result := range output.Results {
 			_, _ = fmt.Fprintf(writer, "%d\t%s\t%.6f\n",
-				result.ID, personDisplayName(result.DisplayName), result.Score)
+				result.ID, profilecmd.DisplayName(result.DisplayName), result.Score)
 		}
 		return writer.Flush()
 	},

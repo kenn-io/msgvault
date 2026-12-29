@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 	"go.kenn.io/msgvault/internal/testutil/msginspect"
@@ -345,6 +346,19 @@ func TestFullSync(t *testing.T) {
 	assertMessageCount(t, env.Store, 3)
 }
 
+func TestFullSyncFetchesBeforeEmailTextRepair(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	src := env.CreateSource(t)
+	id := seedRepairRow(t, env.Store, src.ID, "old", "thread", "Archived")
+	require.NoError(t, env.Store.UpsertMessageBody(id, sql.NullString{String: "old text", Valid: true}, sql.NullString{}))
+	seedMessages(env, 1, 12345, "new")
+	assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(1)), Errors: new(int64(0))})
+	body, err := env.Store.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "old text", body)
+}
+
 func TestFullSyncClassifiesGmailChatMessages(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -646,8 +660,8 @@ func TestSyncPageRefreshesOnlyUnambiguousSentAliasesOnce(t *testing.T) { //nolin
 
 	beforeRevision, err := env.Store.AccountIdentityRevision()
 	require.NoError(err, "AccountIdentityRevision before page")
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true, MaxStmtChars: 10_000})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true, MaxStmtChars: 10_000})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	var sqlTrace bytes.Buffer
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&sqlTrace, &slog.HandlerOptions{Level: slog.LevelDebug})))

@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -1916,8 +1917,13 @@ func (s *Syncer) full(
 	// recovery remains paused and discoverable for catch-up.
 	if reconcilePresence {
 		// Keep the phase discoverable until catch-up publishes the source cursor.
+		cp, err := state.durableCheckpoint()
+		if err != nil {
+			s.failStoppedSync(state.syncID, err)
+			return nil, err
+		}
 		// A canceled run still records its terminal state.
-		if err := s.store.PauseSyncWithCheckpoint(context.WithoutCancel(ctx), state.syncID, state.durableCheckpoint()); err != nil {
+		if err := s.store.PauseSyncWithCheckpoint(context.WithoutCancel(ctx), state.syncID, cp); err != nil {
 			return nil, fmt.Errorf("pause Gmail recovery for catch-up: %w", err)
 		}
 	} else if err := s.completeSyncAndRunHook(ctx, state.syncID, historyIDStr, source, true); err != nil {
@@ -2469,7 +2475,7 @@ func (s *Syncer) imapDedupCandidate(ctx context.Context, sourceID int64, rfcID s
 	incoming, empty := sha256.Sum256(raw.Raw), sha256.Sum256(nil)
 	for _, id := range ids {
 		hash, err := s.imapRawHash(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrInvalidMessageRaw) {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, rawmessage.ErrInvalid) {
 			continue
 		}
 		if err != nil {
@@ -2591,7 +2597,7 @@ func (s *Syncer) ingestMessage(
 				if (complete || scopedComplete) && oldSourceMessageID != data.message.SourceMessageID {
 					if destinationOrigin.canRefresh(savedOrigin, true) && destinationOrigin.canRefresh(canonicalOrigin, true) {
 						storedRaw, err := s.imapRawHash(ctx, existingID)
-						if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrInvalidMessageRaw) {
+						if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, rawmessage.ErrInvalid) {
 							return false, fmt.Errorf("read canonical IMAP raw: %w", err)
 						}
 						if err != nil || storedRaw != sha256.Sum256(raw.Raw) {

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/mcpevents"
@@ -159,7 +160,7 @@ func TestMCPEventsDisabledByDefaultAndCapabilitiesGated(t *testing.T) {
 	subRec := httptest.NewRecorder()
 	router.ServeHTTP(subRec, subReq)
 	assert.Equal(t, http.StatusServiceUnavailable, subRec.Code)
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.Unmarshal(subRec.Body.Bytes(), &errResp))
 	assert.Equal(t, "disabled", errResp.Error)
 }

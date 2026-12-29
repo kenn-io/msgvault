@@ -8,6 +8,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // EmlxTargetState reads completion evidence alongside retained message/raw metadata.
@@ -135,7 +137,7 @@ func (s *Store) EmlxOccurrencesContext(
 	err := queryInChunksContext(ctx, s.db, ids, []any{sourceID},
 		`SELECT id,provider_id,COALESCE(name,''),COALESCE(checksum,''),status
  FROM source_import_items WHERE source_id=? AND provider='emlx-occurrence' AND provider_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			item := SourceImportItem{SourceID: sourceID, Provider: "emlx-occurrence"}
 			if err := rows.Scan(&item.ID, &item.ProviderID, &item.Name, &item.Checksum, &item.Status); err != nil {
 				return err
@@ -168,7 +170,7 @@ func (s *Store) EmlxTargetsContext(
  m.deleted_at IS NOT NULL,
  EXISTS(SELECT 1 FROM message_labels ml WHERE ml.message_id=m.id AND ml.label_id=?)
  FROM messages m WHERE m.source_id=? AND m.source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id string
 			var st EmlxTargetState
 			err := rows.Scan(&id, &st.MessageID, &st.InternalDate, &st.HasRaw, &st.Deleted, &st.HasLabel)
@@ -184,7 +186,7 @@ func (s *Store) EmlxTargetsContext(
 	err = queryInChunksContext(ctx, s.db, ids, []any{sourceID},
 		`SELECT provider_id,id,COALESCE(checksum,''),status FROM source_import_items
  WHERE source_id=? AND provider='emlx-target' AND provider_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			item := SourceImportItem{SourceID: sourceID, Provider: "emlx-target"}
 			if err := rows.Scan(&item.ProviderID, &item.ID, &item.Checksum, &item.Status); err != nil {
 				return err

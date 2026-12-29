@@ -158,10 +158,17 @@ func projectedValues(t *testing.T, projection []peoplesweep.ProjectedValue) []st
 
 func newProjectionFreshnessSweep(t *testing.T) (personSweepJournalFixture, peoplesweep.Worker, personfacts.Catalog) {
 	t.Helper()
+	return newProjectionFreshnessSweepWithHTML(t, "")
+}
+
+func newProjectionFreshnessSweepWithHTML(t *testing.T, html string) (personSweepJournalFixture, peoplesweep.Worker, personfacts.Catalog) {
+	t.Helper()
 	f := newPersonSweepJournalFixture(t, true, false)
 	now := time.Now().UTC()
 	messageID := f.insertMessage(t, "M1", "chat", f.aliceID, now.Add(-time.Hour))
 	addSweepBody(t, f, messageID, "I live in Lisbon")
+	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_html=? WHERE message_id=?`), html, messageID)
+	require.NoError(t, err)
 	config := peoplesweep.Config{Enabled: true,
 		Provider: peoplesweep.ProviderSelection{Name: "default"},
 		Providers: map[string]peoplesweep.ProviderConfig{"default": {

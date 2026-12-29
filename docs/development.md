@@ -125,7 +125,35 @@ docker buildx build --load --tag msgvault:dev .
 scripts/smoke-container.sh msgvault:dev
 ```
 
-For portable image archives, Docker Bake provides an `oci` target:
+On Linux AMD64 the default image uses DuckDB optimized for x86-64-v3.
+If your NAS or server lacks AVX2 or another
+[required CPU feature](setup.md#runtime-requirements), run these commands
+from the repository root to build and test a portable image.
+
+```bash
+docker buildx bake --load portable
+scripts/smoke-container.sh msgvault:dev-portable
+```
+
+You can also select the portable build with a Dockerfile argument.
+
+```bash
+docker buildx build --platform linux/amd64 --build-arg DUCKDB=portable \
+  --load --tag msgvault:dev-portable .
+```
+
+The portable build compiles DuckDB for baseline x86-64 and links it with
+`duckdb_use_static_lib`. It uses the same DuckDB revision and extensions as
+the default image. The first build takes longer and uses two compiler jobs
+by default. Add `--build-arg DUCKDB_BUILD_JOBS=1` to `docker buildx build`
+to reduce peak memory. You can also build on a faster AMD64 machine and
+transfer the image with `docker save` and `docker load`.
+
+To build both AMD64 images together, run `docker buildx bake --load amd64`.
+The local tags are `msgvault:dev` and `msgvault:dev-portable`.
+Set `OCI_VERSION` to replace `dev` in both tags.
+
+Use the `oci` target to export archives of the default images.
 
 ```bash
 docker buildx bake oci
@@ -248,30 +276,45 @@ exception without CGO or native-driver tags).
   because trimmed builds cannot fall back to `GOROOT`'s zone database and
   Windows has no system database.
 
-### Property tests (rapid)
+### Property tests (Hegel)
 
 Use properties for contracts over synthetic inputs, such as parsers and rollups.
-Write them with [rapid](https://pkg.go.dev/pgregory.net/rapid), the only
+Write them with [Hegel](https://pkg.go.dev/hegel.dev/go/hegel), the only
 property library in the repository: exercise production entry points and use
-testify directly with `*rapid.T`.
+testify directly with `*hegel.T`.
 
-`*rapid.T` is not a `*testing.T`. Fixture helpers that need `TempDir` or
-`Cleanup` take the enclosing test's `t`, so their cleanup runs when the whole
-test ends. Helpers that only assert and read a context can accept a small
-interface that both types satisfy.
+Hegel ships engines for Linux and Windows on amd64 and arm64, and for macOS on
+arm64. It has none for macOS on amd64. Put properties in a `*_property_test.go`
+file that starts with the build constraint the existing ones use, and keep
+deterministic tests and shared helpers in files without it.
 
-Each run uses a fresh random seed and 100 cases per property. rapid has no
-per-test case count, so keep each case cheap enough to run 100 times. Add
-`-rapid.checks=N` for a larger budget. When a property fails, rapid shrinks the
-input, prints the seed, and writes a fail file under the package's
-`testdata/rapid/` directory (ignored by Git). To replay it, rerun the same test
-with the printed `-rapid.failfile=...` or `-rapid.seed=...` flag. Turn useful
-shrunk inputs into ordinary regression cases.
+`*hegel.T` implements `testing.TB`, so shared helpers can take that interface.
+Its `TempDir`, `Cleanup`, and `Context` belong to the enclosing test, so cleanup
+runs when the whole test ends, not after each case. A failed `assert` ends the
+case at once, as `require` does. `t.Run` is not supported inside a property.
+
+Each property runs 100 cases, so keep each case cheap. Pass
+`hegel.WithTestCases(n)` when one property needs a different number. Set
+`HEGEL_TEST_CASES=N` for a larger budget in one run; it does not change a
+property that passes `WithTestCases`. `go test -short` runs 10 cases.
+
+Local runs use a fresh random seed. When Hegel detects CI (`CI=true`, for
+example), it uses a fixed seed, so pull request checks repeat the same inputs.
+`HEGEL_SEED=N` selects a seed in both.
+
+When a property fails, Hegel shrinks the input, prints the drawn values, and
+ends the report with a `hegel.WithReplay("...")` option. Add that option to the
+`hegel.Test` call to run only that input, and remove it after the fix, because a
+replay that no longer fails is an error. Local runs also save the failure in the
+package's `.hegel/` directory (ignored by Git) and try it first next time. CI
+saves nothing there. Turn useful shrunk inputs into ordinary regression cases.
 
 A weekly or manually dispatched property-discovery workflow runs
 `TestPropertyAnnualTemperatureRollups` and `TestPropertyMessageIDContract`
-with 10,000 cases each and keeps the seed, commit, test log, and fail files for 14 days
-when it fails.
+with 10,000 cases each and a fresh seed. When it fails, it keeps the seed,
+commit, and test log, which contains the replay option, for 14 days. To repeat
+the whole run, check out that commit and set the recorded `HEGEL_SEED` and
+`HEGEL_TEST_CASES`.
 
 ### Timing waits
 
@@ -876,7 +919,7 @@ WHERE EXISTS (
 | `charmbracelet/lipgloss` | TUI styling |
 | `mattn/go-sqlite3` | SQLite with CGO (FTS5) |
 | `duckdb/duckdb-go/v2` | DuckDB driver for Parquet |
-| `pgregory.net/rapid` | Property generation and shrinking for Go tests |
+| `hegel.dev/go/hegel` | Property generation and shrinking for Go tests |
 | `gogs/chardet` | Character set detection |
 | `golang.org/x/text` | Text encoding conversion |
 

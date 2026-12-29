@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -1248,7 +1250,7 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		// Hide settled synthetic markers and PST "#saving" entries, not genuine
 		// failures, even if repaired. A saved SyncTech message with a file left
 		// out isn't a failure either; Sources lists it as unresolved.
-		query += ` AND COALESCE(error_kind, '') <> '` + SynctechAttachmentsTooLarge + `' AND NOT (
+		query += ` AND COALESCE(error_kind, '') NOT IN ('` + SynctechAttachmentsTooLarge + `', '` + SynctechAttachmentsDamaged + `') AND NOT (
 			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
 			  AND COALESCE(error_message, '') = ?
 			  OR source_message_id LIKE '%#saving')
@@ -1397,7 +1399,7 @@ func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int
 	return scanSyncRunItems(rows)
 }
 
-func scanSyncRunItems(rows *loggedRows) ([]SyncRunItem, error) {
+func scanSyncRunItems(rows *sqltrace.Rows) ([]SyncRunItem, error) {
 	items := make([]SyncRunItem, 0)
 	for rows.Next() {
 		var item SyncRunItem
@@ -2282,7 +2284,7 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 			return nil, ctx.Err()
 		}
 		slog.Warn("failed to add source to default collection (self-heals on next InitSchema)",
-			sourceIDColumnName, source.ID,
+			dbschema.SourceIDColumnName, source.ID,
 			"identifier", identifier,
 			"error", err,
 		)
@@ -2361,10 +2363,27 @@ func (s *Store) ListSources(sourceType string) ([]*Source, error) {
 	return s.ListSourcesContext(context.Background(), sourceType)
 }
 
+// HasSeveralAccounts reports whether more than one account of a source type
+// syncs. They share the settings of that type, so a chat filter meant for one
+// can match nothing in another.
+func (s *Store) HasSeveralAccounts(ctx context.Context, sourceType string) (bool, error) {
+	sources, err := s.ListSourcesContext(ctx, sourceType)
+	if err != nil {
+		return false, err
+	}
+	accounts := 0
+	for _, source := range sources {
+		if !source.HistoryOnly && source.MergedIntoSourceID == 0 {
+			accounts++
+		}
+	}
+	return accounts > 1, nil
+}
+
 // ListSourcesContext is the request-aware form of ListSources.
 func (s *Store) ListSourcesContext(ctx context.Context, sourceType string) ([]*Source, error) {
 	scope, scopeArgs := sourceScopeClause(ctx, "id")
-	var rows *loggedRows
+	var rows *sqltrace.Rows
 	var err error
 
 	if sourceType != "" {

@@ -188,8 +188,8 @@ var multimodalBuildCmd = &cobra.Command{
 	Use: multimodalBuildSubcommand, Short: "Consent and build visual attachment embeddings", Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		state := invocationFromCommand(cmd)
-		if !multimodalBuildYes && !IsRemoteMode(state) && state.cfg.Vector.Multimodal.Provider != "builtin" {
-			return usageErr(cmd, errors.New("hosted visual processing sends eligible attachment bytes and, with Voyage, bounded message context to the configured provider; pass --yes to continue"))
+		if !multimodalBuildYes && !IsRemoteMode(state) && state.cfg.Vector.Multimodal.Provider != builtinProvider {
+			return usageErr(cmd, errors.New("this build sends attachments and photos in email bodies to your search provider and, with Voyage, part of the message text; pass --yes to continue"))
 		}
 		return runVisualBuildLoop(cmd, true, multimodalBuildYes)
 	},
@@ -293,7 +293,7 @@ func init() {
 	multimodalSearchCmd.Flags().StringVar(&multimodalSearchFilename, "filename", "", "Case-insensitive filename substring")
 	multimodalSearchCmd.Flags().StringVar(&multimodalSearchMIME, "mime-prefix", "", "Case-insensitive MIME prefix")
 	multimodalStatusCmd.Flags().BoolVar(&multimodalStatusJSON, "json", false, "Output JSON")
-	multimodalBuildCmd.Flags().BoolVar(&multimodalBuildYes, "yes", false, "Confirm sending attachments to a hosted provider; the built-in model needs no confirmation")
+	multimodalBuildCmd.Flags().BoolVar(&multimodalBuildYes, "yes", false, "Confirm sending attachments and photos in email bodies to a hosted provider; the built-in model needs no confirmation")
 	multimodalRetryCmd.Flags().Int64Var(&multimodalRetryMessageID, "message", 0, "Owning message ID")
 	multimodalRetryCmd.Flags().StringVar(&multimodalRetryHash, "hash", "", "Attachment SHA-256 hash")
 	multimodalRetireCmd.Flags().BoolVar(&multimodalRetireYes, "yes", false, "Confirm retirement and vector deletion")

@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 // vcardPersonComponentTables and vcardOrganizationComponentTables are the
@@ -28,7 +30,7 @@ func (s *Store) rewriteVCardSourceResourceProvenanceTx(
 		len(vcardOrganizationComponentTables)+3)
 	tables = append(tables, vcardPersonComponentTables...)
 	tables = append(tables,
-		personRelationshipsTableName, "person_relationship_reviews",
+		personmerge.PersonRelationshipsTableName, "person_relationship_reviews",
 		"participant_contact_observations",
 	)
 	tables = append(tables, vcardOrganizationComponentTables...)
@@ -36,7 +38,7 @@ func (s *Store) rewriteVCardSourceResourceProvenanceTx(
 		set := "source_resource_uid = ?, updated_at = " + s.dialect.Now()
 		// Edges carry their own compare-and-swap revision; the other rows
 		// are versioned through their owner.
-		if table == personRelationshipsTableName {
+		if table == personmerge.PersonRelationshipsTableName {
 			set += ", revision = revision + 1"
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE `+table+` SET `+set+`

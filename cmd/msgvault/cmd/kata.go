@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -30,16 +31,16 @@ func newKataCmd() *cobra.Command {
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
+			client, _, err := OpenHTTPStore(cmd.Context())
 			if err != nil {
 				return err
 			}
-			defer closeClient()
+			defer func() { _ = client.Close() }()
 			result, err := client.PrepareKataEvidence(cmd.Context(), request)
 			if err != nil {
 				return err
 			}
-			return writeJSONOutput(cmd, result)
+			return clioutput.WriteCompactJSON(cmd.OutOrStdout(), result)
 		},
 	}
 	prepare.Flags().StringVar(&prepareInput, "input", "-", "JSON request file, or - for stdin")
@@ -60,11 +61,11 @@ func newKataCmd() *cobra.Command {
 			if key == "" {
 				return usageErr(cmd, errors.New("--idempotency-key is required; choose a key that names this issue, and reuse it to retry"))
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
+			client, _, err := OpenHTTPStore(cmd.Context())
 			if err != nil {
 				return err
 			}
-			defer closeClient()
+			defer func() { _ = client.Close() }()
 			result, err := client.CreateKataIssue(cmd.Context(), key, request)
 			if err != nil {
 				return err
@@ -85,11 +86,11 @@ func newKataCmd() *cobra.Command {
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
+			client, _, err := OpenHTTPStore(cmd.Context())
 			if err != nil {
 				return err
 			}
-			defer closeClient()
+			defer func() { _ = client.Close() }()
 			result, err := client.LinkKataEvidence(cmd.Context(), args[0], request)
 			if err != nil {
 				return err
@@ -109,17 +110,17 @@ func newKataCmd() *cobra.Command {
 			if cmd.Flags().Changed("attachment") {
 				query.AttachmentID = &attachmentID
 			}
-			client, closeClient, err := openPersonAgendaClient(cmd)
+			client, _, err := OpenHTTPStore(cmd.Context())
 			if err != nil {
 				return err
 			}
-			defer closeClient()
+			defer func() { _ = client.Close() }()
 			result, err := client.FindKataIssues(cmd.Context(), query)
 			if err != nil {
 				return err
 			}
 			if jsonOutput {
-				return writeJSONOutput(cmd, result)
+				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), result)
 			}
 			out := cmd.OutOrStdout()
 			for _, issue := range result.Issues {
@@ -145,17 +146,17 @@ func newKataCmd() *cobra.Command {
 		Short: "Show each passage a Kata issue cites, with its state in the archive and the text around it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, closeClient, err := openPersonAgendaClient(cmd)
+			client, _, err := OpenHTTPStore(cmd.Context())
 			if err != nil {
 				return err
 			}
-			defer closeClient()
+			defer func() { _ = client.Close() }()
 			result, err := client.GetKataIssueContext(cmd.Context(), args[0], generated.GetKataIssueContextQuery{Offset: &offset})
 			if err != nil {
 				return err
 			}
 			if jsonOutput {
-				return writeJSONOutput(cmd, result)
+				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), result)
 			}
 			return writeKataIssueContext(cmd.OutOrStdout(), result)
 		},
@@ -192,7 +193,7 @@ func readKataInput[T any](cmd *cobra.Command, path string) (T, error) {
 
 func writeKataIssue(cmd *cobra.Command, result generated.KataIssueResponse, jsonOutput bool) error {
 	if jsonOutput {
-		return writeJSONOutput(cmd, result)
+		return clioutput.WriteCompactJSON(cmd.OutOrStdout(), result)
 	}
 	replayed := ""
 	if result.Replayed {

@@ -7,8 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -152,7 +153,7 @@ func (s *Server) SetVectorStale(detail string) {
 	}
 	s.vectorMu.Lock()
 	defer s.vectorMu.Unlock()
-	if s.vectorStaleLatch {
+	if s.vectorCfg.ExplicitlyDisabled() || s.vectorStaleLatch {
 		return
 	}
 	s.vectorStatus = VectorStatusStale
@@ -173,6 +174,9 @@ func (s *Server) SetVectorScopeDrift(detail string) {
 	}
 	s.vectorMu.Lock()
 	defer s.vectorMu.Unlock()
+	if s.vectorCfg.ExplicitlyDisabled() {
+		return
+	}
 	s.vectorStatus = VectorStatusStale
 	s.vectorErr = detail
 	s.vectorStaleLatch = true
@@ -249,7 +253,7 @@ func (s *Server) MarkVectorIndexStale(ctx context.Context, mismatch error) strin
 	v, _, _ := s.vectorStaleFlight.Do("stale", func() (any, error) {
 		diagnosisCtx, cancel := context.WithTimeout(s.importContext, vectorStaleDiagnosisTimeout)
 		defer cancel()
-		return s.markVectorIndexStale(store.WithRequestID(diagnosisCtx, store.RequestIDFromContext(ctx)), mismatch), nil
+		return s.markVectorIndexStale(sqltrace.WithRequestID(diagnosisCtx, sqltrace.RequestIDFromContext(ctx)), mismatch), nil
 	})
 	advice, _ := v.(string)
 	return advice
@@ -279,7 +283,7 @@ func (s *Server) markVectorIndexStale(ctx context.Context, mismatch error) strin
 
 func (s *Server) writeIndexStale(ctx context.Context, w http.ResponseWriter, err error) {
 	advice := s.MarkVectorIndexStale(ctx, err)
-	writeError(w, http.StatusServiceUnavailable, "index_stale",
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "index_stale",
 		"the vector index does not match configured embedding settings; "+advice)
 }
 
@@ -570,22 +574,33 @@ func (s *Server) personSearchComponent() PersonSearchEngine {
 	return s.personSearchEngine
 }
 
+// textVectorStatus is VectorStatus for a vector search request. Turned-off
+// search stays off while photo search, which shares that status, starts or fails.
+func (s *Server) textVectorStatus() (VectorStatus, string) {
+	s.vectorMu.RLock()
+	defer s.vectorMu.RUnlock()
+	if s.vectorCfg.ExplicitlyDisabled() {
+		return VectorStatusDisabled, ""
+	}
+	return s.vectorStatus, s.vectorErr
+}
+
 // writeVectorUnavailable reports why vector search cannot serve a request
 // right now: still initializing (daemon background migration), failed to
 // initialize, or simply not enabled.
 func (s *Server) writeVectorUnavailable(w http.ResponseWriter) {
-	status, errMsg := s.VectorStatus()
+	status, errMsg := s.textVectorStatus()
 	switch status {
 	case VectorStatusInitializing:
-		writeError(w, http.StatusServiceUnavailable, "vector_initializing",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_initializing",
 			"vector search is initializing (schema migration or backfill in progress); retry shortly")
 	case VectorStatusError:
-		writeError(w, http.StatusServiceUnavailable, "vector_init_failed",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_init_failed",
 			"vector search failed to initialize: "+errMsg)
 	case VectorStatusStale:
-		writeError(w, http.StatusServiceUnavailable, "index_stale", errMsg)
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "index_stale", errMsg)
 	default:
-		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 			"vector search is not configured on this server")
 	}
 }

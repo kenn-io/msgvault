@@ -1,8 +1,6 @@
 package store_test
 
 import (
-	"bytes"
-	"log/slog"
 	"strings"
 	"testing"
 
@@ -11,18 +9,8 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
-
-func captureAttachmentQueryLogs(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	return &logs
-}
 
 func TestMIMEAttachmentOccurrencesAndMissingSlots(t *testing.T) {
 	assertions := assert.New(t)
@@ -87,7 +75,7 @@ func TestListDiscordPendingAttachmentMessagesManyDownloadedUsesSingleQuery(t *te
 		}}))
 	}
 
-	logs := captureAttachmentQueryLogs(t)
+	logs := storetest.CaptureQueryLogs(t)
 	pending, err := st.ListDiscordPendingAttachmentMessages(source.ID)
 	require.NoError(err)
 	assert.Empty(pending)
@@ -179,7 +167,7 @@ func TestListDiscordAttachmentMessagesIncludesCompletedAndPendingInOneQuery(t *t
 		StoragePath: "discord:pending:other", SourceAttachmentID: "discord:other",
 	}}))
 
-	logs := captureAttachmentQueryLogs(t)
+	logs := storetest.CaptureQueryLogs(t)
 	items, err := st.ListDiscordAttachmentMessages(t.Context(), source.ID)
 	require.NoError(err)
 	assert.Equal([]store.DiscordPendingAttachmentMessage{

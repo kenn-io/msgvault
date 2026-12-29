@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 func TestListPersonRecentMeetingsContextIncludesRecurringSeriesAndParticipated(t *testing.T) {
@@ -176,8 +177,8 @@ func TestListPersonRecentMeetingsContextIncludesRecurringSeriesAndParticipated(t
 	// them into one entry before counting and capping (5 -> 4 unique meetings,
 	// freeing a slot instead of double-counting).
 	_, err = st.DecideMeetingLinkContext(ctx,
-		MeetingLinkRef{Kind: "evt", MessageID: singleEvtID},
-		MeetingLinkRef{Kind: "msg", MessageID: meetingMsgID},
+		meetinglink.Ref{Kind: "evt", MessageID: singleEvtID},
+		meetinglink.Ref{Kind: "msg", MessageID: meetingMsgID},
 		"link",
 	)
 	require.NoError(t, err)
@@ -225,9 +226,9 @@ func TestListPersonRecentMeetingsContextIncludesRecurringSeriesAndParticipated(t
 		VALUES (?, ?, 'meet-june8', 'meeting_transcript', ?, 'June 8 Transcript', ?)
 		RETURNING id`), src.ID, convID, partID, tMovedJune8.Add(5*time.Minute)).Scan(&june8TranscriptID)
 	require.NoError(t, err)
-	occRef, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20260608T140000Z", seriesEvtID))
+	occRef, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20260608T140000Z", seriesEvtID))
 	require.NoError(t, err)
-	_, err = st.DecideMeetingLinkContext(ctx, occRef, MeetingLinkRef{Kind: "msg", MessageID: june8TranscriptID}, "link")
+	_, err = st.DecideMeetingLinkContext(ctx, occRef, meetinglink.Ref{Kind: "msg", MessageID: june8TranscriptID}, "link")
 	require.NoError(t, err)
 
 	editedRes, err := st.ListPersonRecentMeetingsContext(ctx, []int64{partID}, []string{"carol@example.com"}, from, to, 10)
@@ -457,7 +458,7 @@ func TestPersonRecentMeetingsDistinctBeforeLimit(t *testing.T) {
 	f.persistMeeting(t, f.sourceOne, "visit", "Site visit", &start, "{}")
 	a := f.persistMeeting(t, f.sourceOne, "notes", "Review notes", &review, "{}")
 	b := f.persistMeeting(t, f.sourceOne, "recording", "Review recording", &review, "{}")
-	_, err := f.store.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: a}, MeetingLinkRef{Kind: "msg", MessageID: b}, "link")
+	_, err := f.store.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: a}, meetinglink.Ref{Kind: "msg", MessageID: b}, "link")
 	require.NoError(t, err)
 	page, err := f.store.ListPersonRecentMeetingsContext(t.Context(), []int64{f.attendee}, nil, start.Add(-time.Hour), review.Add(time.Hour), 2)
 	require.NoError(t, err)
@@ -471,7 +472,7 @@ func TestPersonRecentMeetingsLinkedInvitations(t *testing.T) {
 	const raw = `{"id":"review","start":{"dateTime":"2026-01-02T10:00:00Z"},"end":{"dateTime":"2026-01-02T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`
 	_, a := calendarFixture(t, st, "a", raw, "a@example.org")
 	_, b := calendarFixture(t, st, "b", raw, "b@example.org")
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: a}, MeetingLinkRef{Kind: "evt", MessageID: b}, "link")
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: a}, meetinglink.Ref{Kind: "evt", MessageID: b}, "link")
 	require.NoError(t, err)
 	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, start, start.Add(24*time.Hour), 2)
@@ -499,7 +500,7 @@ func TestPersonRecentMeetingsNewestLinkedInvitation(t *testing.T) {
 		_, id := calendarFixture(t, st, fmt.Sprintf("day%d", day), raw)
 		ids = append(ids, id)
 	}
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: ids[0]}, MeetingLinkRef{Kind: "evt", MessageID: ids[2]}, "link")
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: ids[0]}, meetinglink.Ref{Kind: "evt", MessageID: ids[2]}, "link")
 	require.NoError(t, err)
 	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(0, 0, 3), 2)
@@ -516,7 +517,7 @@ func TestPersonRecentMeetingsBoundLinkCandidates(t *testing.T) {
 	old := f.persistMeeting(t, f.sourceOne, "old", "Old transcript", &start, "{}")
 	calendarFixture(t, f.store, "daily", `{"id":"daily","start":{"dateTime":"2027-01-02T10:00:00Z","timeZone":"UTC"},"end":{"dateTime":"2027-01-02T11:00:00Z","timeZone":"UTC"},"recurrence":["RRULE:FREQ=DAILY;COUNT=2"],"attendees":[{"email":"guest@example.org"}]}`)
 	_, latest := calendarFixture(t, f.store, "latest", `{"id":"latest","start":{"dateTime":"2027-12-01T10:00:00Z"},"end":{"dateTime":"2027-12-01T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`)
-	_, err := f.store.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: old}, MeetingLinkRef{Kind: "evt", MessageID: latest}, "link")
+	_, err := f.store.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: old}, meetinglink.Ref{Kind: "evt", MessageID: latest}, "link")
 	require.NoError(t, err)
 	const candidateLimit = 3
 	candidates := 0
@@ -539,7 +540,7 @@ func TestPersonRecentMeetingsCombinedKeepsNewestStart(t *testing.T) {
 	notes := f.persistMeeting(t, f.sourceOne, "notes", "Transcript", &start, "{}")
 	_, invite := calendarFixture(t, f.store, "invite", `{"id":"invite","start":{"dateTime":"2026-01-03T10:00:00Z"},"end":{"dateTime":"2026-01-03T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`)
 	calendarFixture(t, f.store, "other", `{"id":"other","start":{"dateTime":"2026-01-02T10:00:00Z"},"end":{"dateTime":"2026-01-02T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`)
-	_, err := f.store.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: notes}, MeetingLinkRef{Kind: "evt", MessageID: invite}, "link")
+	_, err := f.store.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: notes}, meetinglink.Ref{Kind: "evt", MessageID: invite}, "link")
 	require.NoError(t, err)
 	page, err := f.store.ListPersonRecentMeetingsContext(t.Context(), []int64{f.attendee}, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(0, 0, 3), 1)
 	require.NoError(t, err)

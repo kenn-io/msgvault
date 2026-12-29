@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/explorecatalog"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 func (s *Store) migrateSourceIDs(ctx context.Context) error {
@@ -33,11 +34,11 @@ func migrateSourceIDTable(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	columns, err := schemaColumns(ctx, tx, "main", "sources")
+	columns, err := dbschema.SQLiteColumns(ctx, tx, "main", "sources")
 	if err != nil {
 		return err
 	}
-	names := strings.Join(quoteIdentifiers(columns), ", ")
+	names := strings.Join(dbschema.QuoteIdentifiers(columns), ", ")
 	statements := []string{
 		"CREATE TABLE sources_upgrade " + key.ReplaceAllString(definition[start:], "$0 AUTOINCREMENT"),
 		"INSERT INTO sources_upgrade (" + names + ") SELECT " + names + " FROM sources",
@@ -78,7 +79,7 @@ func migrateSourceIDTable(ctx context.Context, tx *sql.Tx) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return advanceSubsetSQLiteSequence(ctx, tx, "sources", ceiling)
+	return dbschema.AdvanceSQLiteSequence(ctx, tx, "sources", ceiling)
 }
 
 // A scope can still match individual conversations after a source is removed.

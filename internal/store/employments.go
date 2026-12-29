@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -372,7 +373,7 @@ func (s *Store) queryEmploymentsContext(
 	if paginated {
 		limit := filter.Limit
 		if limit <= 0 {
-			limit = DefaultEmploymentPageSize
+			limit = cmp.Or(s.employmentPageSizeOverride, DefaultEmploymentPageSize)
 		} else if limit > MaxEmploymentPageSize {
 			limit = MaxEmploymentPageSize
 		}

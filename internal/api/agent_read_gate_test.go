@@ -24,6 +24,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
@@ -49,7 +51,7 @@ type agentReadGateTestStore interface {
 	MessageIdentityStore
 	ClusterLookupStore
 	IdentityLinkStore
-	PersonProfileStore
+	directory.PersonProfileStore
 	searchMetadataProvider
 	virtualAccountLister
 	agentReadSnapshotStore
@@ -186,11 +188,11 @@ func TestAgentReadSourceMergeSnapshot(t *testing.T) {
 			assertions.NotContains(response.Body.String(), "glacier private")
 			switch route {
 			case "stats":
-				var result TotalStatsResponse
+				var result queryapi.TotalStatsResponse
 				requirements.NoError(json.Unmarshal(response.Body.Bytes(), &result))
 				assertions.Equal(int64(1), result.MessageCount)
 			case "aggregate", "subaggregate":
-				var result AggregateResponse
+				var result queryapi.AggregateResponse
 				requirements.NoError(json.Unmarshal(response.Body.Bytes(), &result))
 				requirements.Len(result.Rows, 1)
 				key := src.Identifier

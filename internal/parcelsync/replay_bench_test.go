@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -56,7 +57,7 @@ func BenchmarkParcelReplay(b *testing.B) {
 		rows[i] = delivery{CarrierCode: "fedex", TrackingNumber: number(i), StatusCode: &status, Events: []event{{Description: "scan", Date: "December 3, 2026 04:40"}}}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "deliveries": rows})
+		assert.NoError(b, json.NewEncoder(w).Encode(map[string]any{"success": true, "deliveries": rows}))
 	}))
 	defer server.Close()
 	client, err := NewClient("key")
@@ -111,7 +112,7 @@ func BenchmarkParcelArchivedReplay(b *testing.B) {
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "deliveries": rows})
+		assert.NoError(b, json.NewEncoder(w).Encode(map[string]any{"success": true, "deliveries": rows}))
 	}))
 	defer server.Close()
 	client, err := NewClient("key")

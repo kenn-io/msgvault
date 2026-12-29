@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -63,7 +64,7 @@ func (s *Server) handleCLIMessageExport(w http.ResponseWriter, r *http.Request) 
 	case MessageExporter:
 		open = st.OpenMessageExport
 	default:
-		writeError(w, http.StatusServiceUnavailable, "message_export_unavailable", "Message export is not available for this archive")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "message_export_unavailable", "Message export is not available for this archive")
 		return
 	}
 	values := r.URL.Query()
@@ -71,14 +72,14 @@ func (s *Server) handleCLIMessageExport(w http.ResponseWriter, r *http.Request) 
 	if raw := values.Get("person_id"); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || id <= 0 {
-			writeError(w, http.StatusBadRequest, "invalid_request", "query parameter \"person_id\" must be a positive integer")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "query parameter \"person_id\" must be a positive integer")
 			return
 		}
 		personID = &id
 	}
 	request, err := export.ParseMessagesRequest(values.Get("start"), values.Get("end"), values["message_type"], values["source"], personID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	if agentReadScoped(r) {
@@ -94,11 +95,11 @@ func (s *Server) handleCLIMessageExport(w http.ResponseWriter, r *http.Request) 
 	messages, err := open(r.Context(), request)
 	if err != nil {
 		if errors.Is(err, export.ErrMessageSourceNotFound) {
-			writeError(w, http.StatusNotFound, "source_not_found", err.Error())
+			apiwire.WriteError(w, http.StatusNotFound, "source_not_found", err.Error())
 			return
 		}
 		s.logger.Error("open message export", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
 	}
 	defer messages.Close()

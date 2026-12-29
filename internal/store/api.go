@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // participantDisplaySQL formats a participant joined as `p` (with the
@@ -1516,7 +1517,7 @@ func (r *requiredTimestamp) Scan(src any) error {
 // expression with no declared datetime type, which on SQLite can come
 // back as TEXT and trip sql.NullTime.Scan. pgx/v5 still delivers
 // time.Time, which nullableTimestamp also handles.
-func scanMessageRows(rows *loggedRows) ([]APIMessage, []int64, error) {
+func scanMessageRows(rows *sqltrace.Rows) ([]APIMessage, []int64, error) {
 	var messages []APIMessage
 	var ids []int64
 	for rows.Next() {

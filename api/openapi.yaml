@@ -5546,6 +5546,8 @@ components:
           type: integer
         message_type:
           type: string
+        not_in_cache:
+          type: boolean
         occurred_at:
           format: date-time
           type: string
@@ -20210,7 +20212,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 6.0.0
+  version: 7.0.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -25569,6 +25571,34 @@ paths:
       tags:
         - Exploration
   /api/v1/embeddings/local:
+    delete:
+      operationId: disableLocalEmbeddings
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Turn off search by meaning
+      tags:
+        - API
     get:
       operationId: getLocalEmbeddings
       responses:

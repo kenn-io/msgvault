@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -77,36 +78,36 @@ func (s *Server) handleReconnectGmail(w http.ResponseWriter, r *http.Request) {
 	}
 	st, ok := s.store.(agentGrantSourceResolver)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
 	source, err := st.GetSourceByIDContext(r.Context(), req.SourceID)
 	if err != nil && !errors.Is(err, store.ErrSourceNotFound) {
-		writeError(w, http.StatusInternalServerError, "account_lookup_failed", "Could not read the account")
+		apiwire.WriteError(w, http.StatusInternalServerError, "account_lookup_failed", "Could not read the account")
 		return
 	}
 	if source == nil || source.SourceType != sourceTypeGmail || source.MergedIntoSourceID != 0 {
-		writeError(w, http.StatusNotFound, "source_not_found", "Gmail account not found")
+		apiwire.WriteError(w, http.StatusNotFound, "source_not_found", "Gmail account not found")
 		return
 	}
 	_, cfg, err := s.readPersistedSettings()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	app := source.OAuthApp.String
 	if cfg.OAuth.ServiceAccountKeyFor(app) != "" {
-		writeError(w, http.StatusConflict, "service_account", "This account uses a Google Workspace service account, which has no sign-in")
+		apiwire.WriteError(w, http.StatusConflict, "service_account", "This account uses a Google Workspace service account, which has no sign-in")
 		return
 	}
 	credentials, err := cfg.OAuth.CredentialsFor(app)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_client", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_client", err.Error())
 		return
 	}
 	mgr, err := oauth.NewManagerWithCredentials(r.Context(), credentials, cfg.TokensDir(), cfg.OAuth.Tokens, s.logger, oauth.Scopes)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_client", "Could not read the Google client: "+err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_client", "Could not read the Google client: "+err.Error())
 		return
 	}
 	if token, err := mgr.InspectToken(r.Context(), source.Identifier); err != nil || !token.Exists {
@@ -116,14 +117,14 @@ func (s *Server) handleReconnectGmail(w http.ResponseWriter, r *http.Request) {
 	}
 	redirect, direct, err := mgr.RedirectFor(r.Header.Get("Origin") + "/")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "redirect_not_registered", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "redirect_not_registered", err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	flow, err := mgr.BeginWebAuthorization(ctx, source.Identifier, redirect)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "sign_in_unavailable", err.Error())
+		apiwire.WriteError(w, http.StatusInternalServerError, "sign_in_unavailable", err.Error())
 		return
 	}
 	received, remove := s.mailSignIns.add(flow.State)
@@ -177,10 +178,10 @@ func (s *Server) handleCompleteMailSignIn(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !s.mailSignIns.deliver(req.State, req.Code) {
-		writeError(w, http.StatusConflict, "sign_in_expired", "That address is from another sign-in. Open the sign-in page again.")
+		apiwire.WriteError(w, http.StatusConflict, "sign_in_expired", "That address is from another sign-in. Open the sign-in page again.")
 		return
 	}
-	writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "ok", Message: "Sign-in received"})
+	apiwire.WriteJSON(w, http.StatusOK, StatusMessageResponse{Status: "ok", Message: "Sign-in received"})
 }
 
 // gmailSignInAdvice matches Gmail sync failures that only a new sign-in fixes.

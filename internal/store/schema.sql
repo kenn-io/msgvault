@@ -1475,7 +1475,7 @@ CREATE TABLE IF NOT EXISTS messages (
     -- created by EnsureTriggers), never by application write paths. Unlike
     -- last_modified above, which bumps on ANY change to the row, this moves
     -- only when the message's own content, routing, or lifecycle actually
-    -- changes value -- see MessagesContentColumns in content_columns.go for
+    -- changes value -- see MessagesContentColumns in dbschema/content_columns.go for
     -- the list and the reason each column is in or out. It exists so a
     -- consumer maintaining an incremental copy of the archive can page "what
     -- changed since X?" without being woken by internal bookkeeping such as
@@ -4128,8 +4128,8 @@ CREATE INDEX IF NOT EXISTS idx_activity_projection_queue_pending
     WHERE revision > processed_revision;
 
 -- trg_activity_queue_messages_update is NOT defined here. It is scoped to the
--- columns the projector reads (MessagesActivityColumns, activity_columns.go)
--- and built by SQLiteDialect.EnsureActivityProjectionTriggers, where the shared
+-- columns the projector reads (MessagesActivityColumns, dbschema/activity_columns.go)
+-- and built by dbschema.SQLiteTriggers.EnsureActivityProjectionTriggers, where the shared
 -- column list keeps it identical to the PostgreSQL definition. A blanket AFTER
 -- UPDATE here requeued the whole archive on every embed/FTS backfill.
 

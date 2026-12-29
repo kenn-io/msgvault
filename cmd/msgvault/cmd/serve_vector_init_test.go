@@ -739,6 +739,16 @@ func startVisualHTTPServer(t *testing.T, name string, configure func(*visualFeat
 	return srv, st
 }
 
+func TestRequireVisualConsentReportsMissingConsent(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	generation, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{
+		Fingerprint: "hosted-photos", Model: "visual-test", Dimension: 1024,
+	})
+	require.NoError(t, err)
+	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: "new-policy", ProviderFingerprint: "provider"}
+	require.ErrorContains(t, requireVisualConsent(t.Context(), vf), "requires explicit")
+}
+
 func TestVisualHTTPBuildConsent(t *testing.T) {
 	for _, provider := range []string{"hosted", "built-in"} {
 		t.Run(provider, func(t *testing.T) {

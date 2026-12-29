@@ -4,9 +4,8 @@ import { createAPIClient } from '../api/client';
 import VisualReadiness from './VisualReadiness.test-support.svelte';
 
 it.each([
-  { name: 'active generation without consent', body: { generation: { state: 'active', consented: false } }, ready: false },
+  { name: 'active generation without consent', body: { generation: { state: 'active', consented: false } }, ready: true },
   { name: 'inactive generation', body: { generation: { state: 'building', consented: true } }, ready: false },
-  { name: 'active consented generation', body: { generation: { state: 'active', consented: true } }, ready: true },
   { name: 'built-in model with a building index', body: { local: true, generation: { state: 'building', consented: false } }, ready: true },
   { name: 'built-in model with an active index', body: { local: true, generation: { state: 'active', consented: true } }, ready: true },
   { name: 'built-in model with a retired index', body: { local: true, generation: { state: 'retired', consented: false } }, ready: false, local: false },

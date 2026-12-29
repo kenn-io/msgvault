@@ -310,7 +310,7 @@ func TestInitSchemaPreservesUserRemappedSeededVCardType(t *testing.T) {
 
 	// The remapped TYPE still resolves through the production RELATED import
 	// path, so preserving the user choice keeps its intended semantics.
-	aliceID, bobID := mustTwoPersons(t, f)
+	aliceID, bobID := storetest.MustTwoPersonIDs(t, f)
 	bob, err := f.Store.GetPerson(bobID)
 	require.NoError(err)
 	resolution, err := f.Store.ResolveRelatedValueContext(ctx, store.RelatedImport{
@@ -419,7 +419,7 @@ func TestEnsureSeededRelationshipTypesRepairsInverseDriftWithRevision(t *testing
 	corrupted, err := f.Store.GetRelationshipTypeContext(ctx, parent.ID)
 	require.NoError(err)
 	require.Nil(corrupted.InverseTypeID)
-	person := createEnvelopePerson(t, f.Store, "alice@example.com")
+	person := storetest.CreateEnvelopePerson(t, f.Store, "alice@example.com")
 	before, err := f.Store.LoadPersonVCardSnapshotContext(ctx, person.ID)
 	require.NoError(err)
 
@@ -638,7 +638,7 @@ func TestDeleteRelationshipTypeProtectsSystemTypesAndTypesInUse(t *testing.T) {
 
 	created, err := f.Store.CreateRelationshipTypeContext(ctx, store.RelationshipTypeInput{Slug: "mentor", ForwardLabel: "mentor", ReverseLabel: "mentee"})
 	require.NoError(err)
-	alice, bob := mustTwoPersons(t, f)
+	alice, bob := storetest.MustTwoPersonIDs(t, f)
 	_, err = f.Store.AddPersonRelationshipContext(ctx, store.PersonRelationshipInput{SourcePersonID: alice, TargetPersonID: bob, TypeSlug: "mentor", Source: store.ProvenanceUser, Actor: "user"})
 	require.NoError(err)
 	require.ErrorIs(f.Store.DeleteRelationshipTypeContext(ctx, created.ID, created.Revision), store.ErrRelationshipTypeInUse)

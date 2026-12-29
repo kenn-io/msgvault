@@ -7,15 +7,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestListCalendarOccurrencesSourceMergeArchiveOnly(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
 	addEvent := func(sourceID int64, providerID, raw string) int64 {
-		id, _ := mergeFixtureMessage(t, st, sourceID, providerID, providerID, fmt.Sprintf("calendar source %d", sourceID), 0)
+		id, _ := storetest.MergeFixtureMessage(t, st, sourceID, providerID, providerID, fmt.Sprintf("calendar source %d", sourceID), 0)
 		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET message_type = 'calendar_event' WHERE id = ?`), id)
 		requirements.NoError(err)
 		requirements.NoError(st.UpsertMessageRawWithFormat(id, []byte(raw), "gcal_json"))
@@ -39,7 +41,7 @@ func TestListCalendarOccurrencesSourceMergeArchiveOnly(t *testing.T) {
 	window := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	before, err := st.ListCalendarOccurrencesContext(t.Context(), window, window.AddDate(0, 2, 0))
 	requirements.NoError(err)
-	var want []store.CalendarOccurrence
+	var want []calendarwindow.CalendarOccurrence
 	for _, occurrence := range before.Occurrences {
 		if occurrence.SourceID == into.ID {
 			want = append(want, occurrence)
@@ -61,7 +63,7 @@ func TestListCalendarOccurrencesSourceMergeArchiveOnly(t *testing.T) {
 func calendarMergeEvent(t *testing.T, st *store.Store, sourceID int64, providerID, raw string) int64 {
 	t.Helper()
 	requirements := require.New(t)
-	id, _ := mergeFixtureMessage(t, st, sourceID, providerID, providerID, fmt.Sprintf("calendar source %d", sourceID), 0)
+	id, _ := storetest.MergeFixtureMessage(t, st, sourceID, providerID, providerID, fmt.Sprintf("calendar source %d", sourceID), 0)
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET message_type = 'calendar_event' WHERE id = ?`), id)
 	requirements.NoError(err)
 	requirements.NoError(st.UpsertMessageRawWithFormat(id, []byte(raw), "gcal_json"))
