@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -1513,7 +1514,7 @@ func TestChangesResponseFieldsAreAllTracked(t *testing.T) {
 		if slices.Contains(exempt, name) {
 			continue
 		}
-		assert.Containsf(store.MessagesContentColumns, name,
+		assert.Containsf(dbschema.MessagesContentColumns, name,
 			"the feed reports %q, so a change to messages.%s must move "+
 				"content_changed_at; otherwise every consumer caches it stale forever",
 			name, name)

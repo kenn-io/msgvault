@@ -1,4 +1,4 @@
-package store
+package dbschema
 
 import "strings"
 
@@ -25,7 +25,7 @@ import "strings"
 // TestMessagesActivityColumnsAreRealColumns keeps this list honest against the
 // live table.
 var MessagesActivityColumns = []string{
-	sourceIDColumnName,       // owner source; changes during archive consolidation
+	SourceIDColumnName,       // owner source; changes during archive consolidation
 	"conversation_id",        // routing key; co-presence and conversation_type
 	"sender_id",              // direct-counterpart and direction derivation
 	"message_type",           // channel classification (email/chat/meeting)
@@ -53,5 +53,5 @@ func activityTriggerColumnList() string {
 //
 // distinctOp is "IS NOT" for SQLite, "IS DISTINCT FROM" for PostgreSQL.
 func activityValueGuard(distinctOp string) string {
-	return columnValueGuard(MessagesActivityColumns, distinctOp)
+	return ColumnValueGuard(MessagesActivityColumns, distinctOp)
 }

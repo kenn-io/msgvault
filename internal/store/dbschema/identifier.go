@@ -1,4 +1,4 @@
-// Package dbschema handles schema identifiers and SQLite table metadata for archive migrations and subset copies.
+// Package dbschema handles archive identifiers, SQLite table metadata and change tracking triggers.
 package dbschema
 
 import "strings"

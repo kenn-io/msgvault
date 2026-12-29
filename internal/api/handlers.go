@@ -4030,7 +4030,7 @@ const changesTimeLayout = time.RFC3339Nano
 
 // ChangedMessageJSON is one row of the feed. Every field is an identity field,
 // the watermark, or a `messages` column the content_changed_at triggers cover
-// (see store.MessagesContentColumns); child-table data the watermark cannot see
+// (see dbschema.MessagesContentColumns); child-table data the watermark cannot see
 // — labels, recipients, per-attachment rows, raw MIME — is deliberately absent.
 // Rows are snapshots, never patches; `omitempty` is load-bearing because a field
 // without it is `required` in the schema, and the generated client rejects an

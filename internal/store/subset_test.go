@@ -10,6 +10,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/subsetcopy"
 
 	"go.kenn.io/msgvault/internal/sqliteutil"
@@ -208,7 +209,7 @@ func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
 	// columns before installing person-sweep triggers; mirror that order so
 	// SQLite does not validate current trigger bodies against an intermediate
 	// historical table shape.
-	require.NoError(dropPersonSweepSQLiteTriggers(db), "drop sweep triggers before reverse migration")
+	require.NoError(dbschema.DropPersonSweepSQLiteTriggers(db), "drop sweep triggers before reverse migration")
 
 	// Rebuild each table into the shape the legacy ADD COLUMN migrations
 	// produce: the late-added columns re-appended at the end, in migration
@@ -259,7 +260,7 @@ func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
 		_, err = db.ExecContext(t.Context(), stmt)
 		require.NoError(err, "rebuild upgraded order: %s", stmt)
 	}
-	for _, stmt := range personSweepSQLiteTriggerStatements() {
+	for _, stmt := range dbschema.PersonSweepSQLiteTriggerStatements() {
 		_, err = db.ExecContext(t.Context(), stmt)
 		require.NoError(err, "restore sweep triggers after reverse migration: %s", stmt)
 	}
@@ -334,7 +335,7 @@ func TestCopySubset_LegacyMessageRecipientsWithoutEnvelopeAddress(t *testing.T) 
 	// A source old enough to lack the envelope column predates person-sweep
 	// triggers. The fixture is constructed backwards from today's schema, so
 	// remove those later triggers before rebuilding the legacy table.
-	require.NoError(dropPersonSweepSQLiteTriggers(db), "drop sweep triggers before legacy recipient rebuild")
+	require.NoError(dbschema.DropPersonSweepSQLiteTriggers(db), "drop sweep triggers before legacy recipient rebuild")
 	for _, stmt := range []string{
 		`DROP INDEX IF EXISTS idx_message_recipients_envelope`,
 		`DROP INDEX IF EXISTS idx_message_recipients_message`,
