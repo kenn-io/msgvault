@@ -8,6 +8,21 @@ import (
 	"time"
 )
 
+// Mode selects how a terminal or pipe receives progress updates.
+type Mode int
+
+const (
+	// Auto detects the mode from the output writer on first use.
+	Auto Mode = iota
+	// TTY redraws a single status line in place with \r.
+	TTY
+	// Plain emits one newline-terminated update at a lower
+	// cadence. Used when stdout is a pipe — the daemon CLI subprocess,
+	// redirected output, CI — where \r overwriting cannot work and would
+	// interleave with stderr into one unreadable blob.
+	Plain
+)
+
 const BarWidth = 30
 
 type BarStyle struct {

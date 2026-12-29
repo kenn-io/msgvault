@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -300,7 +301,7 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		snapshotID = args[0]
 	}
-	renderer := newBackupProgressRenderer(cmd.OutOrStdout(), progressModeAuto)
+	renderer := newBackupProgressRenderer(cmd.OutOrStdout(), cliprogress.Auto)
 	defer renderer.finish()
 	looseAttachments := backupRestoreLooseAttachments || cfg.Data.LooseAttachments
 	res, err := backup.Restore(cmd.Context(), r, backupapp.New(Version), backup.RestoreOptions{

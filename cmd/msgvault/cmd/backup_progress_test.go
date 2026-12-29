@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/kit/backup"
+	"go.kenn.io/msgvault/internal/cliprogress"
 )
 
 // withZeroBackupProgressTick forces every backupProgressRenderer redraw to
@@ -20,7 +21,7 @@ import (
 // restoring it afterward so other tests keep the real throttling behavior.
 // newTestBackupProgressRenderer builds a renderer whose idle-elapsed ticker
 // is stopped at test cleanup, so no goroutine outlives the test.
-func newTestBackupProgressRenderer(t *testing.T, out io.Writer, mode progressOutputMode) *backupProgressRenderer {
+func newTestBackupProgressRenderer(t *testing.T, out io.Writer, mode cliprogress.Mode) *backupProgressRenderer {
 	t.Helper()
 	r := newBackupProgressRenderer(out, mode)
 	t.Cleanup(r.finish)
@@ -47,7 +48,7 @@ func TestBackupProgressRenderer_PlainModeEmitsNewlineTerminatedLines(t *testing.
 	withZeroBackupProgressTick(t)
 
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModePlain)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.Plain)
 
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageFreeze, Total: 1})
 	r.handle(backup.ProgressEvent{
@@ -73,7 +74,7 @@ func TestBackupProgressRenderer_TTYModeRedrawsInPlaceAndTerminatesOnFinal(t *tes
 	withZeroBackupProgressTick(t)
 
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.TTY)
 
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageScan, Done: 3, Total: 10})
 	out := buf.String()
@@ -94,7 +95,7 @@ func TestBackupProgressRenderer_TTYPadsShorterRedraws(t *testing.T) {
 	withZeroBackupProgressTick(t)
 
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.TTY)
 
 	// A long update (byte count plus throughput) followed by a shorter final
 	// line: without padding, the old tail would survive the \r redraw.
@@ -120,7 +121,7 @@ func TestBackupProgressRenderer_ElapsedSuffix(t *testing.T) {
 	withZeroBackupProgressTick(t)
 
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.TTY)
 
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageScan, Done: 1, Total: 10})
 	assert.NotContains(buf.String(), "1m30s", "a fresh stage shows no elapsed time yet")
@@ -148,7 +149,7 @@ func TestBackupProgressRenderer_IdleTickerKeepsElapsedCounting(t *testing.T) {
 		defer func() { backupProgressElapsedTick = oldTick }()
 
 		var buf bytes.Buffer
-		r := newBackupProgressRenderer(&buf, progressModeTTY)
+		r := newBackupProgressRenderer(&buf, cliprogress.TTY)
 		defer func() {
 			r.finish()
 			synctest.Wait()
@@ -181,7 +182,7 @@ func TestBackupProgressRenderer_IdleTickerKeepsElapsedCounting(t *testing.T) {
 func TestBackupProgressRenderer_FinishClosesOpenLine(t *testing.T) {
 	assert := assert.New(t)
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.TTY)
 
 	// Nothing open yet: finish is a no-op.
 	r.finish()
@@ -200,7 +201,7 @@ func TestBackupProgressRenderer_FinishClosesOpenLine(t *testing.T) {
 func TestBackupProgressRenderer_ThrottleSuppressesRapidNonFinalUpdates(t *testing.T) {
 	require := require.New(t)
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.TTY)
 
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageScan, Done: 1, Total: 100})
 	require.NotEmpty(buf.String(), "the first event for a stage always renders")
@@ -213,7 +214,7 @@ func TestBackupProgressRenderer_ThrottleSuppressesRapidNonFinalUpdates(t *testin
 func TestBackupProgressRenderer_FinalEventAlwaysRendersDespiteThrottle(t *testing.T) {
 	require := require.New(t)
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.TTY)
 
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageScan, Done: 1, Total: 100})
 	buf.Reset()
@@ -224,7 +225,7 @@ func TestBackupProgressRenderer_FinalEventAlwaysRendersDespiteThrottle(t *testin
 func TestBackupProgressRenderer_StageSwitchBypassesThrottle(t *testing.T) {
 	require := require.New(t)
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.TTY)
 
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageFreeze, Done: 1, Total: 1})
 	buf.Reset()
@@ -237,7 +238,7 @@ func TestBackupProgressRenderer_StageSwitchBypassesThrottle(t *testing.T) {
 func TestBackupProgressRenderer_StageSwitchWithoutFinalTerminatesOpenLine(t *testing.T) {
 	assert := assert.New(t)
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.TTY)
 
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageFreeze, Done: 0, Total: 1})
 	assert.True(r.stageOpen)
@@ -255,12 +256,12 @@ func TestBackupProgressModeFromFlag(t *testing.T) {
 
 	for _, tc := range []struct {
 		value string
-		want  progressOutputMode
+		want  cliprogress.Mode
 	}{
-		{"", progressModeAuto},
-		{"auto", progressModeAuto},
-		{"bar", progressModeTTY},
-		{"plain", progressModePlain},
+		{"", cliprogress.Auto},
+		{"auto", cliprogress.Auto},
+		{"bar", cliprogress.TTY},
+		{"plain", cliprogress.Plain},
 	} {
 		got, err := backupProgressModeFromFlag(tc.value)
 		require.NoError(err, tc.value)
@@ -312,9 +313,9 @@ func TestResolveClientBackupProgressFlag(t *testing.T) {
 func TestBackupProgressRenderer_AutoModeDetectsFromNonFileWriter(t *testing.T) {
 	require := require.New(t)
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeAuto)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.Auto)
 
-	require.Equal(progressModePlain, r.outputMode(), "a bytes.Buffer is never a terminal")
+	require.Equal(cliprogress.Plain, r.outputMode(), "a bytes.Buffer is never a terminal")
 }
 
 // sanity check that the package-level throttle var is a time.Duration, so a
@@ -326,7 +327,7 @@ func TestBackupProgressRenderer_NamesDatabaseChecks(t *testing.T) {
 	withZeroBackupProgressTick(t)
 
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModePlain)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.Plain)
 	r.handle(backup.ProgressEvent{
 		Stage: backup.ProgressStageIntegrityCheck, Done: 1, Total: 1, Final: true,
 	})
@@ -353,7 +354,7 @@ func TestBackupProgressRenderer_IdleTickerRepaintsThrottledEvent(t *testing.T) {
 		defer func() { backupProgressElapsedTick = oldTick }()
 
 		var buf bytes.Buffer
-		r := newBackupProgressRenderer(&buf, progressModeTTY)
+		r := newBackupProgressRenderer(&buf, cliprogress.TTY)
 		defer func() {
 			r.finish()
 			synctest.Wait()
@@ -379,7 +380,7 @@ func TestBackupProgressRenderer_IdleTickerRepaintsThrottledEvent(t *testing.T) {
 func TestBackupProgressRenderer_PlainHeartbeatAndCompletion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var buf bytes.Buffer
-		r := newBackupProgressRenderer(&buf, progressModePlain)
+		r := newBackupProgressRenderer(&buf, cliprogress.Plain)
 		defer func() { r.finish(); synctest.Wait() }()
 		r.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Done: 1, Total: 2, BytesDone: 1024})
 		r.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Done: 2, Total: 2, BytesDone: 2048})
@@ -427,7 +428,7 @@ func TestBackupProgressRenderer_PlainHeartbeatAndCompletion(t *testing.T) {
 func TestBackupProgressRenderer_TTYIdleCadence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var buf bytes.Buffer
-		r := newBackupProgressRenderer(&buf, progressModeTTY)
+		r := newBackupProgressRenderer(&buf, cliprogress.TTY)
 		defer func() { r.finish(); synctest.Wait() }()
 		r.handle(backup.ProgressEvent{Stage: backup.ProgressStageIntegrityCheck, Total: 1})
 		synctest.Sleep(2 * time.Second)
@@ -441,7 +442,7 @@ func TestBackupProgressRenderer_TTYIdleCadence(t *testing.T) {
 
 func TestBackupProgressRenderer_IntegrityIndeterminateTTY(t *testing.T) {
 	var buf bytes.Buffer
-	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r := newTestBackupProgressRenderer(t, &buf, cliprogress.TTY)
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageIntegrityCheck, Total: 1})
 	require.Contains(t, buf.String(), "in progress")
 	require.NotContains(t, buf.String(), "%")
