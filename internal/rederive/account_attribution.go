@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -34,7 +35,16 @@ func HealEmailText(ctx context.Context, logger *slog.Logger, s *store.Store, src
 	}
 	sum, err := runPass(ctx, s, src.SourceType, src.Identifier, src.ID, nil, emailEntry(src.SourceType, src.Identifier, true))
 	logTextRepair(ctx, logger, src, sum, err)
-	return true
+	return finishTextRepair(ctx, err)
+}
+
+// finishTextRepair counts a completed walk as progress: an account with no mail
+// saves no checkpoint, and the scheduler would report its spent budget as failure.
+func finishTextRepair(ctx context.Context, err error) bool {
+	if err == nil {
+		jobctx.RecordProgress(ctx)
+	}
+	return err == nil
 }
 
 func logTextRepair(ctx context.Context, logger *slog.Logger, src *store.Source, textSum *Summary, textErr error) {

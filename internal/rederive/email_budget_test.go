@@ -52,13 +52,13 @@ func TestEmailRepairBudgetExpires(t *testing.T) {
 			require.NoError(t, conn.Close())
 
 			logger := slog.New(slog.DiscardHandler)
-			require.True(t, HealEmailText(ctx, logger, st, src))
+			assert.Equal(t, phase == "exhausted", HealEmailText(ctx, logger, st, src))
 			require.ErrorIs(t, context.Cause(ctx), jobctx.ErrRunBudgetExceeded)
+			assert.True(t, jobctx.HasProgress(ctx))
 			if phase == "exhausted" {
 				assert.False(t, HealEmailText(t.Context(), logger, st, src))
 				return
 			}
-			assert.True(t, jobctx.HasProgress(ctx))
 			body, err := st.GetMessageBodyText(t.Context(), first)
 			require.NoError(t, err)
 			assert.Equal(t, "Heizkörper", body)

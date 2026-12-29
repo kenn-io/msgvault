@@ -25,10 +25,8 @@ func registerEmailTextRepairJob(sched *scheduler.Scheduler, st *store.Store, sta
 				if !rederive.HealEmailText(ctx, state.logger, st, src) {
 					continue
 				}
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				if err := rebuildCacheAfterScheduledSync(ctx, daemonjobs.EmailTextRepairJobName); err != nil {
+				// Request refresh even if the budget expired during the last read.
+				if err := rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), daemonjobs.EmailTextRepairJobName); err != nil {
 					state.logger.Error("email text cache refresh failed", "error", err)
 				}
 			}
