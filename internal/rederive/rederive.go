@@ -140,15 +140,15 @@ func runPass(ctx context.Context, s *store.Store, sourceType, identifier string,
 		}
 		return sum, err
 	}
+	// Publish committed repairs even if the budget expired during the last read.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if sum != nil && (sum.Errors > 0 || sum.incomplete) {
 		if sum.unchanged {
 			return sum, s.PublishPendingDerivedEmailRevisionContext(ctx)
 		}
 		return sum, s.AdvanceDerivedDataRevisionContext(ctx)
 	}
-	// Record completion even if the budget expired during the last read.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
 	ledgerKey := LedgerKey(sourceType, identifier, pass.version)
 	if sum == nil || sum.MessagesScanned == 0 || sum.unchanged {
 		// Current rows need no invalidation of their own. Publish any pending
