@@ -827,10 +827,10 @@ func newPersonFactsCommand() *cobra.Command {
 }
 
 func init() {
-	rootCmd.AddCommand(profileRuntime.Employment())
+	rootCmd.AddCommand(profileRuntime.AttributeDefinitions(), profileRuntime.Employment())
 	relationshipTypes, relationships := profileRuntime.Relationships(&personJSON)
 	rootCmd.AddCommand(relationshipTypes)
-	personCmd.AddCommand(relationships)
+	personCmd.AddCommand(profileRuntime.Attributes(), relationships)
 	personCmd.AddCommand(
 		newPersonDeliveryPolicyCommand("read"),
 		newPersonDeliveryPolicyCommand("set"),
@@ -847,7 +847,7 @@ func init() {
 	personCmd.AddCommand(personPromoteCmd, personGetCmd, personListCmd,
 		personSetDisplayNameCmd, personDeleteCmd, personTrackCmd, personUntrackCmd,
 		personMergeCmd, personSplitCmd, personMergeHistoryCmd, personMergeShowCmd,
-		personMergeCandidateCmd, personNotesCmd,
+		personMergeCandidateCmd, profileRuntime.Notes(),
 		newPersonFilesCommand(defaultPersonFilesCommandDeps()), personSearchCmd,
 		newPersonFactsCommand(), newPersonDirectoryCommand(), newPersonIdentitiesCommand())
 	for _, command := range []*cobra.Command{

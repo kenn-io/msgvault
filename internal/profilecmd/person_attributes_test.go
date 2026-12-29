@@ -1,4 +1,4 @@
-package cmd
+package profilecmd
 
 import (
 	"encoding/json"
@@ -10,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -69,7 +68,7 @@ func TestApplyCLIScalarAttributeValueCoercesTypedScalars(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.valueType, func(t *testing.T) {
 			var value generated.AttributeValue
-			require.NoError(t, applyCLIScalarAttributeValue(
+			require.NoError(t, testRuntime("").applyCLIScalarAttributeValue(
 				cmd, &value, test.valueType, test.raw))
 			test.assert(t, value)
 		})
@@ -79,7 +78,7 @@ func TestApplyCLIScalarAttributeValueCoercesTypedScalars(t *testing.T) {
 func TestApplyCLIScalarAttributeValueRequiresJSONForStructuredTypes(t *testing.T) {
 	cmd := &cobra.Command{Use: "test"}
 	var value generated.AttributeValue
-	err := applyCLIScalarAttributeValue(cmd, &value, "json", `{"kind":"synthetic"}`)
+	err := testRuntime("").applyCLIScalarAttributeValue(cmd, &value, "json", `{"kind":"synthetic"}`)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--value-json")
 }
@@ -112,12 +111,8 @@ func TestPersonAttributesSetCoercesScalarAndForwardsMetadata(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_ = testCtx
 
-	output, err := runAttributeCommand(testCtx, t, personAttributesSetCmd,
+	output, err := runAttributeCommand(t, testRuntime(server.URL).Attributes(), "set",
 		"7", "primary_channel", "--value", "chat",
 		"--source", "extraction", "--source-ref", "message:1234",
 		"--confidence", "0.62", "--actor", "extractor",
@@ -145,14 +140,10 @@ func TestPersonAttributesSetRejectsExplicitNonPositiveExpectedValueID(t *testing
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_ = testCtx
 
 	for _, expectedID := range []string{"0", "-1"} {
 		t.Run(expectedID, func(t *testing.T) {
-			_, err := runAttributeCommand(testCtx, t, personAttributesSetCmd,
+			_, err := runAttributeCommand(t, testRuntime(server.URL).Attributes(), "set",
 				"7", "primary_channel", "--value", "chat",
 				"--expected-value-id", expectedID)
 			require.Error(err)
@@ -183,12 +174,8 @@ func TestPersonAttributesClearForwardsOrdinalAndExpectedValueID(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_ = testCtx
 
-	output, err := runAttributeCommand(testCtx, t, personAttributesClearCmd,
+	output, err := runAttributeCommand(t, testRuntime(server.URL).Attributes(), "clear",
 		"7", "ask_me_about", "--ordinal", "1", "--expected-value-id", "11")
 	require.NoError(err)
 	assert.Contains(query, "ordinal=1")
@@ -206,8 +193,7 @@ func TestPersonAttributesListKeepsMultilineNoteOnOneRow(t *testing.T) {
 		assert.NoError(t, err)
 	}))
 	t.Cleanup(server.Close)
-	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	output, err := runAttributeCommand(ctx, t, personAttributesListCmd, "7")
+	output, err := runAttributeCommand(t, testRuntime(server.URL).Attributes(), "list", "7")
 	require.NoError(t, err)
 	rows := strings.Split(strings.TrimSpace(output), "\n")
 	require.Len(t, rows, 2)
@@ -240,17 +226,16 @@ func TestPersonAttributesListPreset(t *testing.T) {
 		_, _ = w.Write([]byte(`{"dry_run":true}`))
 	}))
 	t.Cleanup(server.Close)
-	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	_, err := runAttributeCommand(ctx, t, personAttributesSetCmd, "7", "interval", "--list", "b", "--dry-run", "--json")
+	_, err := runAttributeCommand(t, testRuntime(server.URL).Attributes(), "set", "7", "interval", "--list", "b", "--dry-run", "--json")
 	require.NoError(t, err)
 	assert.Equal(t, "/api/v1/people/7/attributes/interval", putPath)
 	assert.Equal(t, map[string]any{"type": "integer", "integer": float64(60)}, received["value"])
 	putPath = ""
-	_, err = runAttributeCommand(ctx, t, personAttributesSetCmd, "7", "contact_frequency", "--list", "A")
+	_, err = runAttributeCommand(t, testRuntime(server.URL).Attributes(), "set", "7", "contact_frequency", "--list", "A")
 	require.ErrorContains(t, err, "different attribute")
 	assert.Empty(t, putPath, "--list must not write an unrelated attribute")
 	for _, args := range [][]string{{"7", "interval", "--list", "Z"}, {"7", "interval", "--list", "A", "--value", "21"}} {
-		_, err := runAttributeCommand(ctx, t, personAttributesSetCmd, args...)
+		_, err := runAttributeCommand(t, testRuntime(server.URL).Attributes(), "set", args...)
 		require.Error(t, err)
 	}
 }

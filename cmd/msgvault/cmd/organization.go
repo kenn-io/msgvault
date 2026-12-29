@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/profilecmd"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -320,7 +321,7 @@ var organizationAttributeListCmd = &cobra.Command{Use: "list <id>", Short: "List
 	w := newTableWriter(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(w, "SLUG\tORDINAL\tVALUE\tSOURCE\tACTIVE FROM\tACTIVE UNTIL")
 	for _, value := range resp.JSON200.Values {
-		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", value.DefinitionSlug, value.Ordinal, formatCLIAttributeValue(value.Value), value.Source, value.ActiveFrom.Format("2006-01-02T15:04:05Z07:00"), formatCLIOptionalTime(value.ActiveUntil))
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", value.DefinitionSlug, value.Ordinal, profilecmd.FormatAttributeValue(value.Value), value.Source, value.ActiveFrom.Format("2006-01-02T15:04:05Z07:00"), profilecmd.FormatOptionalTime(value.ActiveUntil))
 	}
 	return w.Flush()
 }}
@@ -462,32 +463,32 @@ func writeCLIOrganizationHistory(cmd *cobra.Command, profile *generated.Organiza
 	}
 	for _, name := range profile.Names {
 		if name.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Name: %s (active until %s)\n", name.Name, formatCLIOptionalTime(name.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Name: %s (active until %s)\n", name.Name, profilecmd.FormatOptionalTime(name.Envelope.ActiveUntil))
 		}
 	}
 	for _, identifier := range profile.Identifiers {
 		if identifier.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Identifier: %s (active until %s)\n", identifier.IdentifierValue, formatCLIOptionalTime(identifier.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Identifier: %s (active until %s)\n", identifier.IdentifierValue, profilecmd.FormatOptionalTime(identifier.Envelope.ActiveUntil))
 		}
 	}
 	for _, address := range profile.Addresses {
 		if address.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Address: %s (active until %s)\n", address.OriginalValue, formatCLIOptionalTime(address.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Address: %s (active until %s)\n", address.OriginalValue, profilecmd.FormatOptionalTime(address.Envelope.ActiveUntil))
 		}
 	}
 	for _, point := range profile.ContactPoints {
 		if point.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Contact point: %s (active until %s)\n", point.OriginalValue, formatCLIOptionalTime(point.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Contact point: %s (active until %s)\n", point.OriginalValue, profilecmd.FormatOptionalTime(point.Envelope.ActiveUntil))
 		}
 	}
 	for _, medium := range profile.Media {
 		if medium.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Media: %s (active until %s)\n", medium.OriginalValue, formatCLIOptionalTime(medium.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Media: %s (active until %s)\n", medium.OriginalValue, profilecmd.FormatOptionalTime(medium.Envelope.ActiveUntil))
 		}
 	}
 	for _, category := range profile.Categories {
 		if category.Envelope.ActiveUntil != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Category: %s (active until %s)\n", category.Category, formatCLIOptionalTime(category.Envelope.ActiveUntil))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Category: %s (active until %s)\n", category.Category, profilecmd.FormatOptionalTime(category.Envelope.ActiveUntil))
 		}
 	}
 	return nil
@@ -503,11 +504,11 @@ func writeCLIOrganizationAttribute(cmd *cobra.Command, write *generated.Organiza
 	if write.Superseded != nil {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%sSuperseded %s ordinal %d: %s (active until %s)\n",
 			prefix, write.Superseded.DefinitionSlug, write.Superseded.Ordinal,
-			formatCLIAttributeValue(write.Superseded.Value), formatCLIOptionalTime(write.Superseded.ActiveUntil))
+			profilecmd.FormatAttributeValue(write.Superseded.Value), profilecmd.FormatOptionalTime(write.Superseded.ActiveUntil))
 	}
 	if write.Value != nil {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%sSet %s: %s\n",
-			prefix, write.Value.DefinitionSlug, formatCLIAttributeValue(write.Value.Value))
+			prefix, write.Value.DefinitionSlug, profilecmd.FormatAttributeValue(write.Value.Value))
 	}
 	return nil
 }
