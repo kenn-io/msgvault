@@ -4532,8 +4532,9 @@ meaning without a restart. It stops a running setup, scheduled indexing, and
 `msgvault embeddings build`, then saves `[vector] enabled = false` so search
 stays off after a restart. The provider settings and the index stay saved for
 the next `POST`. While search is off, `mode=auto` returns full-text results with
-`fallback_reason` set to `vector_not_enabled`, and `mode=vector`, `mode=hybrid`,
-and semantic person search return `503 vector_not_enabled`. Photo search keeps
+`fallback_reason` set to `vector_not_enabled`, and message searches with
+`mode=vector` or `mode=hybrid` and semantic person search return
+`503 vector_not_enabled`. Photo search keeps
 its own setting. If built-in photo search is on, `DELETE` also saves
 `enabled = true` and `provider = "builtin"` under `[vector.multimodal]` where
 they're missing, because photos are on by default only while search by meaning is.
