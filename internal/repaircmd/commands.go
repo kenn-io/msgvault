@@ -1,4 +1,4 @@
-// Package repaircmd implements offline repairs of archived messages.
+// Package repaircmd implements archive repairs and Gmail message audits.
 package repaircmd
 
 import (

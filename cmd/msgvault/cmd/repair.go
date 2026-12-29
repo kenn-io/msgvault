@@ -26,16 +26,26 @@ func localRepair(cmd *cobra.Command) (repaircmd.Runtime, error) {
 	if state == nil || state.cfg == nil {
 		return repaircmd.Runtime{}, errors.New("configuration is unavailable")
 	}
+	rt := repairRuntime(state)
+	rt.Logger = repairLogger(rt.Logger)
+	return rt, nil
+}
+
+func repairRuntime(state *invocation) repaircmd.Runtime {
+	cfg, logger := invocationConfigLogger(state)
 	return repaircmd.Runtime{
-		Config: state.cfg,
-		Logger: repairLogger(state.logger),
+		Config: cfg,
+		Logger: logger,
 		OpenWritable: func(ctx context.Context) (*store.Store, func(), error) {
 			return openWritableStoreAndInitForInvocation(ctx, state)
 		},
 		Refresh: func(ctx context.Context) error {
-			return rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
+			if cfg == nil {
+				return errors.New("configuration is unavailable")
+			}
+			return rebuildCacheAfterWrite(ctx, cfg.DatabaseDSN(), state)
 		},
-	}, nil
+	}
 }
 
 func repairLogger(logger *slog.Logger) *slog.Logger {

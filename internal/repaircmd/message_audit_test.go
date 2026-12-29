@@ -1,7 +1,8 @@
-package cmd
+package repaircmd
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -44,11 +45,12 @@ func TestRepairMessageCommandAuditOptionalFields(t *testing.T) {
 					require.NoError(fixture.Store.UpsertMessageBody(id,
 						sql.NullString{String: parsed.GetBodyText(), Valid: true}, sql.NullString{}))
 				}
-				command := newRepairMessageCmd(repairMessageCommandDeps{
-					openWritableStore: func() (*store.Store, func(), error) {
+				command := testMessage(MessageRuntime{
+					IsSubprocess: true,
+					OpenWritable: func(context.Context) (*store.Store, func(), error) {
 						return nil, func() {}, errors.New("audit must not open writable store")
 					},
-					openReadOnlyStore: func() (*store.Store, func(), error) {
+					OpenReadOnly: func(context.Context) (*store.Store, func(), error) {
 						return fixture.Store, func() {}, nil
 					},
 				})
