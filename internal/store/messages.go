@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -624,7 +625,7 @@ func (stored StoredMessage) Matches(message *Message, raw []byte) bool {
 		sameStoredInstant(stored.SentAt, message.SentAt) &&
 		sameStoredInstant(stored.InternalDate, message.InternalDate) &&
 		stored.Snippet.Valid == message.Snippet.Valid &&
-		(stored.Snippet == message.Snippet || stored.Snippet.String == cleanPostgresText(message.Snippet.String)) &&
+		(stored.Snippet == message.Snippet || stored.Snippet.String == dbcore.PostgresText(message.Snippet.String)) &&
 		stored.SizeEstimate == message.SizeEstimate &&
 		bytes.Equal(stored.Raw, raw)
 }
@@ -790,7 +791,7 @@ func (s *Store) messageContentMatches(
 		return false, fmt.Errorf("read message body: %w", err)
 	}
 	if s.IsPostgreSQL() {
-		bodyText.String = cleanPostgresText(bodyText.String)
+		bodyText.String = dbcore.PostgresText(bodyText.String)
 	}
 	if storedText != bodyText || storedHTML.Valid {
 		return false, nil
@@ -2214,7 +2215,7 @@ func upsertMessageBody(
 ) error {
 	if dialect.DriverName() == postgresDriverName {
 		// Compare what will be stored, or odd characters look like a change.
-		bodyText.String, bodyHTML.String = cleanPostgresText(bodyText.String), cleanPostgresText(bodyHTML.String)
+		bodyText.String, bodyHTML.String = dbcore.PostgresText(bodyText.String), dbcore.PostgresText(bodyHTML.String)
 	}
 	var embeddingChanged, textChanged bool
 	var err error
@@ -8595,8 +8596,8 @@ func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageI
 		// the reaction that was just written.
 		reactions = slices.Clone(reactions)
 		for i := range reactions {
-			reactions[i].Type = cleanPostgresText(reactions[i].Type)
-			reactions[i].Value = cleanPostgresText(reactions[i].Value)
+			reactions[i].Type = dbcore.PostgresText(reactions[i].Type)
+			reactions[i].Value = dbcore.PostgresText(reactions[i].Value)
 		}
 	}
 	upserts, deletes, added := diffReactions(existing, reactions)

@@ -1,4 +1,4 @@
-package store
+package dbcore
 
 import (
 	"database/sql"
