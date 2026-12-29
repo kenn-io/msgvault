@@ -486,9 +486,15 @@ func TestImportUnmappedLidWithLimitKeepsColdPolicy(t *testing.T) {
 	const lidJID, phoneJID = "987654321012345@lid", "12025550125@s.whatsapp.net"
 	const oldRow = `(%d, %d, 1, 'msg-old', NULL, 1700000001000, 0, 'archived message', 0, 0)`
 	for _, tc := range []struct {
-		name, rows, wantTier string
-		dstFull              bool
+		name, firstRows, rows, wantTier string
+		dstFull                         bool
 	}{
+		{name: "archived under an adjusted ID", wantTier: "cold", firstRows: `
+			INSERT INTO jid VALUES (8, '12025550126', 's.whatsapp.net', '12025550126@s.whatsapp.net');
+			INSERT INTO chat VALUES (20, 8, 0, NULL, 9000);
+			INSERT INTO message VALUES (90, 20, 1, 'msg-old', NULL, 1600000000000, 0, 'same ID', 0, 0);`, rows: `
+			INSERT INTO chat VALUES (30, 6, 0, NULL, 2000);
+			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0), ` + fmt.Sprintf(oldRow, 101, 30)},
 		{name: "renamed chat", wantTier: "cold", rows: `
 			INSERT INTO chat VALUES (30, 6, 0, NULL, 2000);
 			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0), ` + fmt.Sprintf(oldRow, 101, 30)},
@@ -526,7 +532,7 @@ func TestImportUnmappedLidWithLimitKeepsColdPolicy(t *testing.T) {
 				require.Zero(t, summary.Errors)
 				return summary.SourceID
 			}
-			source := importBackup(`INSERT INTO chat VALUES (10, 4, 0, NULL, 1000); INSERT INTO message VALUES `+fmt.Sprintf(oldRow, 100, 10), 0)
+			source := importBackup(tc.firstRows+`INSERT INTO chat VALUES (10, 4, 0, NULL, 1000); INSERT INTO message VALUES `+fmt.Sprintf(oldRow, 100, 10), 0)
 			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source, phoneJID, conversationpolicy.Cold))
 			if tc.dstFull {
 				_, err := st.EnsureConversationWithTypeContext(t.Context(), source, lidJID, "direct_chat", "")
@@ -569,4 +575,28 @@ func TestImportAppleWithoutLIDStoreKeepsColdPolicy(t *testing.T) {
 	conv, tier := whatsappMessageTier(t, st, summary.SourceID, "lid-in-new")
 	assert.Equal(t, lidJID, conv)
 	assert.Equal(t, "cold", tier)
+}
+
+// The import does not archive the image, so its ID says nothing about its chat.
+func TestImportAppleImageDoesNotCarryPolicyOfOtherChat(t *testing.T) {
+	chatPath := filepath.Join(t.TempDir(), "ChatStorage.sqlite")
+	execAppleFixture(t, chatPath, appleFixtureSchema+`
+		INSERT INTO ZWACHATSESSION VALUES
+			(1, '15555550101@s.whatsapp.net', 'Cold', 0, 700000004), (2, '15555550102@s.whatsapp.net', 'Other', 0, 700000004);
+		INSERT INTO ZWAMESSAGE VALUES
+			(5, 1, NULL, 'shared', 0, 700000004, 'cold text', 0, '15555550101@s.whatsapp.net'),
+			(6, 2, NULL, 'shared', 0, 700000004, 'caption', 1, '15555550102@s.whatsapp.net');`)
+	st := testutil.NewTestStore(t)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+	summary, err := NewImporter(st, nil).Import(t.Context(), chatPath, opts)
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), summary.SourceID, "15555550101@s.whatsapp.net", conversationpolicy.Cold))
+	execAppleFixture(t, chatPath, `
+		INSERT INTO ZWAMESSAGE VALUES (7, 2, NULL, 'other-new', 0, 700000025, 'other text', 0, '15555550102@s.whatsapp.net');
+		UPDATE ZWACHATSESSION SET ZLASTMESSAGEDATE = 700000025 WHERE Z_PK = 2;`)
+	_, err = NewImporter(st, nil).Import(t.Context(), chatPath, opts)
+	require.NoError(t, err)
+	_, tier := whatsappMessageTier(t, st, summary.SourceID, "other-new")
+	assert.Equal(t, "full", tier)
 }

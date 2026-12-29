@@ -1971,3 +1971,44 @@ func TestImportSharedMessageKeepsChatPoliciesApart(t *testing.T) {
 		})
 	}
 }
+
+// A message of a cold chat is added to another chat after it was archived. That
+// does not make the other chat cold.
+func TestImportLaterSharedMessageKeepsOtherChatFull(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `
+		INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES
+			(1, 'iMessage;+;chat-a', 'chat-a', 'A'), (2, 'iMessage;+;chat-b', 'chat-b', 'B');
+		INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+			VALUES (1, 'msg-1', 'archived in A', 725760000000000000, 0, 1, 'iMessage');
+		INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1);`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "local")
+	require.NoError(t, err)
+	first, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	_, err = first.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	require.NoError(t, first.Close())
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "iMessage;+;chat-a", conversationpolicy.Cold))
+
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
+			VALUES (2, 'msg-2', 'new in B', 725760060000000000, 0, 1, 'iMessage');
+		INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, 1), (2, 2);`)
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	client.ResumeAfter(t.Context(), 1, "msg-1")
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+
+	var tier string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(p.effective_tier, 'full') FROM messages m
+		LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id
+		WHERE m.source_id = ? AND m.source_message_id = '2'`), src.ID).Scan(&tier))
+	assert.Equal(t, "full", tier)
+}

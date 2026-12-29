@@ -115,24 +115,24 @@ func fetchChats(ctx context.Context, db *sql.DB) ([]waChat, error) {
 	return chats, rows.Err()
 }
 
-// fetchSharedKeyIDs returns the message IDs that more than one chat uses.
-func fetchSharedKeyIDs(ctx context.Context, db *sql.DB) (map[string]struct{}, error) {
+// fetchSharedMessages returns the messages that are in more than one chat.
+func fetchSharedMessages(ctx context.Context, db *sql.DB) (map[messageKey]struct{}, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT key_id FROM message
-		WHERE COALESCE(key_id, '') <> ''
-		GROUP BY key_id
+		SELECT key_id, COALESCE(from_me, 0) = 1, timestamp / 1000 FROM message
+		WHERE COALESCE(key_id, '') <> '' AND timestamp > 0
+		GROUP BY 1, 2, 3
 		HAVING MIN(chat_row_id) <> MAX(chat_row_id)`)
 	if err != nil {
-		return nil, fmt.Errorf("find shared message IDs: %w", err)
+		return nil, fmt.Errorf("find shared messages: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	shared := make(map[string]struct{})
+	shared := make(map[messageKey]struct{})
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan shared message ID: %w", err)
+		var key messageKey
+		if err := rows.Scan(&key.id, &key.fromMe, &key.second); err != nil {
+			return nil, fmt.Errorf("scan shared message: %w", err)
 		}
-		shared[id] = struct{}{}
+		shared[key] = struct{}{}
 	}
 	return shared, rows.Err()
 }
@@ -140,7 +140,7 @@ func fetchSharedKeyIDs(ctx context.Context, db *sql.DB) (map[string]struct{}, er
 // chatMessagesNewestFirst lists the messages of an Android chat that are in no
 // other chat, without the import's limit.
 func chatMessagesNewestFirst(
-	ctx context.Context, db *sql.DB, chatRowID, conversationID int64, shared map[string]struct{},
+	ctx context.Context, db *sql.DB, chatRowID, conversationID int64, shared map[messageKey]struct{},
 ) iter.Seq2[*store.Message, error] {
 	return func(yield func(*store.Message, error) bool) {
 		rows, err := db.QueryContext(ctx, `
@@ -158,11 +158,11 @@ func chatMessagesNewestFirst(
 				yield(nil, fmt.Errorf("scan message of chat: %w", err))
 				return
 			}
-			if _, ok := shared[row.KeyID]; ok {
+			message := mapMessage(row, sql.NullString{}, conversationID, 0, sql.NullInt64{})
+			if _, ok := shared[keyOf(&message)]; ok {
 				continue
 			}
-			message := mapMessage(row, sql.NullString{}, conversationID, 0, sql.NullInt64{})
-			if !yield(&message, nil) {
+			if !yieldArchiveIDs(message, yield) {
 				return
 			}
 		}

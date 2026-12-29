@@ -1019,15 +1019,15 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 }
 
 // chatMessagesNewestFirst lists the messages of a chat without the import's
-// filters. A message in several chats is archived under the highest-numbered
-// one, as in fetchPage, so the others leave it out.
+// filters. It leaves out messages that are also in another chat. They are
+// archived under one of the chats, and a chat can be added later.
 func (c *Client) chatMessagesNewestFirst(ctx context.Context, chatROWID int64) iter.Seq2[*store.Message, error] {
 	return func(yield func(*store.Message, error) bool) {
 		rows, err := c.db.QueryContext(ctx, `
 			SELECT cmj.message_id FROM chat_message_join cmj
 			WHERE cmj.chat_id = ? AND NOT EXISTS (
-				SELECT 1 FROM chat_message_join higher
-				WHERE higher.message_id = cmj.message_id AND higher.chat_id > cmj.chat_id)
+				SELECT 1 FROM chat_message_join other
+				WHERE other.message_id = cmj.message_id AND other.chat_id <> cmj.chat_id)
 			ORDER BY cmj.message_id DESC`, chatROWID)
 		if err != nil {
 			yield(nil, fmt.Errorf("find messages of chat %d: %w", chatROWID, err))

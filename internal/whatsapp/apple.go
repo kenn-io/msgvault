@@ -386,7 +386,7 @@ func (imp *Importer) importApple(
 		delete(nextMarkers, chat.RowID)
 		if archiveHasMessages {
 			chatMessages := appleChatMessagesNewestFirst(ctx, tx, chat.RowID, conversationID, duplicateStanzas)
-			if err := imp.store.CarryChatExclusionContext(ctx, source.ID, conversationID, chatMessages, SameMessage); err != nil {
+			if err := imp.store.CarryChatExclusionContext(ctx, source.ID, conversationID, chatMessages, sameArchivedMessage); err != nil {
 				return summary, fmt.Errorf("keep policy of Apple conversation: %w", err)
 			}
 		}
@@ -677,8 +677,9 @@ func appleChatMessagesNewestFirst(
 ) iter.Seq2[*store.Message, error] {
 	return func(yield func(*store.Message, error) bool) {
 		rows, err := tx.QueryContext(ctx, `
-			SELECT ZSTANZAID, COALESCE(ZISFROMME, 0), ZMESSAGEDATE FROM ZWAMESSAGE
-			WHERE ZCHATSESSION = ? AND COALESCE(ZSTANZAID, '') <> ''
+			SELECT COALESCE(ZSTANZAID, ''), COALESCE(ZISFROMME, 0), ZMESSAGEDATE,
+			       ZTEXT, COALESCE(ZMESSAGETYPE, 0)
+			FROM ZWAMESSAGE WHERE ZCHATSESSION = ?
 			ORDER BY Z_PK DESC`, chatRowID)
 		if err != nil {
 			yield(nil, fmt.Errorf("find messages of Apple chat: %w", err))
@@ -687,15 +688,14 @@ func appleChatMessagesNewestFirst(
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var row appleMessage
-			if err := rows.Scan(&row.StanzaID, &row.FromMe, &row.MessageDate); err != nil {
+			if err := rows.Scan(&row.StanzaID, &row.FromMe, &row.MessageDate, &row.Text, &row.MessageType); err != nil {
 				yield(nil, fmt.Errorf("scan message of Apple chat: %w", err))
 				return
 			}
-			if _, duplicate := duplicateStanzas[row.StanzaID]; duplicate {
+			if !isImportableAppleMessage(row, duplicateStanzas) {
 				continue
 			}
-			message := mapAppleMessage(row, conversationID, 0, sql.NullInt64{})
-			if !yield(&message, nil) {
+			if !yieldArchiveIDs(mapAppleMessage(row, conversationID, 0, sql.NullInt64{}), yield) {
 				return
 			}
 		}

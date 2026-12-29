@@ -153,9 +153,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	if err != nil {
 		return nil, fmt.Errorf("check for archived messages: %w", err)
 	}
-	var sharedKeyIDs map[string]struct{}
+	var sharedMessages map[messageKey]struct{}
 	if archiveHasMessages {
-		if sharedKeyIDs, err = fetchSharedKeyIDs(ctx, waDB); err != nil {
+		if sharedMessages, err = fetchSharedMessages(ctx, waDB); err != nil {
 			return nil, err
 		}
 	}
@@ -232,8 +232,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			continue
 		}
 		if archiveHasMessages {
-			chatMessages := chatMessagesNewestFirst(ctx, waDB, chat.RowID, conversationID, sharedKeyIDs)
-			if err := imp.store.CarryChatExclusionContext(ctx, source.ID, conversationID, chatMessages, SameMessage); err != nil {
+			chatMessages := chatMessagesNewestFirst(ctx, waDB, chat.RowID, conversationID, sharedMessages)
+			if err := imp.store.CarryChatExclusionContext(ctx, source.ID, conversationID, chatMessages, sameArchivedMessage); err != nil {
 				summary.Errors++
 				imp.progress.OnError(fmt.Errorf("keep policy of conversation %s: %w", sourceConvID, err))
 				continue
