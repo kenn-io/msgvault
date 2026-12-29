@@ -5,57 +5,80 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
+	imapapi "github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
-// budgetConn drops the connection after the server has sent a number of bytes,
-// the way a server with a connection time limit cuts off a slow download.
-type budgetConn struct {
-	net.Conn
+var fetchedUIDs = regexp.MustCompile(`UID FETCH ([0-9:,]+) `)
 
-	left int
-}
-
-func (c *budgetConn) Write(p []byte) (int, error) {
-	n, err := c.Conn.Write(p[:min(len(p), c.left)])
-	c.left -= n
-	if err == nil && n < len(p) {
-		_ = c.Close()
-		err = io.ErrClosedPipe
-	}
-	return n, err
-}
-
-// startBudgetServer serves one INBOX message for each body size and lets each
-// connection send at most budget bytes.
-func startBudgetServer(t *testing.T, budget int, bodySizes ...int) (*Client, *retryCountingListener, []string) {
+// startTimedServer serves one INBOX message for each entry in minutes, which
+// says how long that message takes to download. Like Yahoo, it closes every
+// connection after five minutes of downloads, between two messages.
+func startTimedServer(t *testing.T, minutes ...int) (client *Client, ids []string, fetches func() []string) {
 	t.Helper()
-	base, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	listener := &retryCountingListener{Listener: base, transform: func(conn net.Conn, _ int64) net.Conn {
-		return &budgetConn{Conn: conn, left: budget}
-	}}
-	user := testutil.ServeIMAPMemServer(t, listener, map[string]int{"INBOX": 0}, nil)
-	ids := make([]string, len(bodySizes))
-	for i, size := range bodySizes {
-		testutil.AppendIMAPRawMessage(t, user, "INBOX", fmt.Appendf(nil,
-			"From: a@example.com\r\nMessage-ID: <uid-%d@example.com>\r\n\r\n%s", i+1, strings.Repeat("x", size)))
+	uids := make([]imapapi.UID, len(minutes))
+	ids = make([]string, len(minutes))
+	for i := range minutes {
+		uids[i] = imapapi.UID(i + 1)
 		ids[i] = fmt.Sprintf("INBOX|%d", i+1)
 	}
-	return newTestClient(t, base.Addr().String()), listener, ids
+	var mu sync.Mutex
+	var commands []string
+	used := make(map[int]int)
+	addr, _ := startQresyncTestServer(t, qresyncServerConfig{
+		capabilities: []string{"IMAP4rev1"}, uidValidity: 1, uidNext: uint32(len(minutes) + 1), searchUIDs: uids,
+		commandHook: func(conn net.Conn, connID int, line string) bool {
+			match := fetchedUIDs.FindStringSubmatch(line)
+			if match == nil {
+				return false
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			commands = append(commands, match[1])
+			for part := range strings.SplitSeq(match[1], ",") {
+				first, last, isRange := strings.Cut(part, ":")
+				if !isRange {
+					last = first
+				}
+				from, _ := strconv.Atoi(first)
+				to, _ := strconv.Atoi(last)
+				for uid := from; uid <= to; uid++ {
+					used[connID] += minutes[uid-1]
+					if used[connID] > 5 {
+						_ = conn.Close()
+						return true
+					}
+					body := fmt.Sprintf("Message-ID: <uid-%d@example.com>\r\n\r\n", uid)
+					section := `HEADER.FIELDS ("MESSAGE-ID")`
+					if strings.Contains(line, "BODY.PEEK[]") {
+						body, section = body+"hello", ""
+					}
+					_, _ = fmt.Fprintf(conn, "* %d FETCH (UID %d FLAGS () BODY[%s] {%d}\r\n%s)\r\n",
+						uid, uid, section, len(body), body)
+				}
+			}
+			tag, _, _ := strings.Cut(line, " ")
+			_, _ = io.WriteString(conn, tag+" OK UID FETCH completed\r\n")
+			return true
+		},
+	})
+	return newTestClient(t, addr), ids, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return commands
+	}
 }
 
 func TestBatchTooSlowForTheConnectionIsSplit(t *testing.T) {
-	sizes := make([]int, 10)
-	for i := range sizes {
-		sizes[i] = 10_000
-	}
-	client, _, ids := startBudgetServer(t, 35_000, sizes...)
+	client, ids, fetches := startTimedServer(t, 1, 1, 1, 1, 1, 1, 1, 1)
 
 	results, err := client.GetMessagesRawBatchWithErrors(t.Context(), ids)
 
@@ -63,13 +86,15 @@ func TestBatchTooSlowForTheConnectionIsSplit(t *testing.T) {
 	for i, result := range results {
 		require.NoError(t, result.Err, ids[i])
 		require.NotNil(t, result.Message, ids[i])
-		assert.Contains(t, string(result.Message.Raw), fmt.Sprintf("<uid-%d@example.com>", i+1))
-		assert.Greater(t, len(result.Message.Raw), 10_000)
+		assert.Equal(t, fmt.Sprintf("Message-ID: <uid-%d@example.com>\r\n\r\nhello", i+1), string(result.Message.Raw))
 	}
+	// The second half fails once on the connection that carried the first half,
+	// then fits on a new one, so it is not split again.
+	assert.Equal(t, []string{"1:8", "1:8", "1:4", "5:8", "5:8"}, fetches())
 }
 
 func TestMessageTooSlowForTheConnectionFailsAlone(t *testing.T) {
-	client, _, ids := startBudgetServer(t, 35_000, 100, 100, 50_000, 100, 100)
+	client, ids, _ := startTimedServer(t, 1, 1, 9, 1, 1)
 
 	results, err := client.GetMessagesRawBatchWithErrors(t.Context(), ids)
 
@@ -87,23 +112,46 @@ func TestMessageTooSlowForTheConnectionFailsAlone(t *testing.T) {
 }
 
 func TestServerThatDropsEveryFetchStopsTheMailbox(t *testing.T) {
-	client, listener, ids := startBudgetServer(t, 5_000,
-		10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000)
+	client, ids, fetches := startTimedServer(t, 9, 9, 9, 9, 9, 9, 9, 9)
 
 	results, err := client.GetMessagesRawBatchWithErrors(t.Context(), ids)
 
 	require.NoError(t, err)
 	for i, result := range results {
 		require.Error(t, result.Err, ids[i])
-		assert.Equal(t, i >= maxLoneFetchFailures, errors.Is(result.Err, errIMAPSkippedAfterChunkFailed), ids[i])
+		assert.Equal(t, i >= 2, errors.Is(result.Err, errIMAPSkippedAfterChunkFailed), ids[i])
 	}
-	// The set of 8 is tried twice, then 4, 2, and the first two messages alone.
-	assert.Equal(t, int64(6), listener.accepted.Load())
+	assert.Equal(t, []string{"1:8", "1:8", "1:4", "1:2", "1", "2"}, fetches())
+}
+
+func TestDroppedRecheckStopsTheMailbox(t *testing.T) {
+	items := make([]batchFetchItem, fetchChunkSize+1)
+	for i := range items {
+		items[i] = batchFetchItem{idx: i, uid: imapapi.UID(i + 1)}
+	}
+	var fetched []string
+	fetch := func(set imapapi.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
+		fetched = append(fetched, set.String())
+		if len(fetched) == 1 {
+			return nil, false, nil // The first response omits every message.
+		}
+		return nil, false, io.ErrUnexpectedEOF
+	}
+	results := newLabelBatchResults(make([]string, len(items)))
+
+	err := fetchMailboxItems(t.Context(), items, fetch,
+		func(chunk []batchFetchItem, err error) { markLabelBatchError(results, chunk, err) },
+		func(chunk []batchFetchItem, _ []*imapclient.FetchMessageBuffer) []batchFetchItem { return chunk },
+		func([]batchFetchItem) {})
+
+	require.NoError(t, err)
+	assert.NotContains(t, fetched, strconv.Itoa(fetchChunkSize+1), "the outer pass must not ask again")
+	require.ErrorIs(t, results[0].Err, io.ErrUnexpectedEOF)
+	require.ErrorIs(t, results[fetchChunkSize].Err, errIMAPSkippedAfterChunkFailed)
 }
 
 func TestMessageIDBatchTooSlowForTheConnectionIsSplit(t *testing.T) {
-	sizes := make([]int, 40)
-	client, _, ids := startBudgetServer(t, 3_000, sizes...)
+	client, ids, _ := startTimedServer(t, 1, 1, 1, 1, 1, 1, 1, 1)
 
 	results, err := client.GetMessageLabelsBatch(t.Context(), ids)
 
@@ -114,19 +162,17 @@ func TestMessageIDBatchTooSlowForTheConnectionIsSplit(t *testing.T) {
 	}
 }
 
-func TestLabelMapTooSlowForTheConnectionIsSplit(t *testing.T) {
-	client, _, ids := startBudgetServer(t, 3_000, make([]int, 40)...)
+func TestLabelMapTooSlowForTheConnection(t *testing.T) {
+	client, _, _ := startTimedServer(t, 1, 1, 1, 1, 1, 9, 1, 1)
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	require.NoError(t, client.connect(t.Context()))
-	uids, err := client.enumerateMailbox(t.Context(), "INBOX", 0)
-	require.NoError(t, err)
-	require.Len(t, uids, len(ids))
 
-	labels, unidentified, missing, err := client.fetchMailboxMessageIDs(t.Context(), "INBOX", uids)
+	labels, unidentified, missing, err := client.fetchMailboxMessageIDs(
+		t.Context(), "INBOX", []imapapi.UID{1, 2, 3, 4, 5, 6, 7, 8})
 
 	require.NoError(t, err)
-	assert.Len(t, labels, len(ids))
+	assert.Len(t, labels, 7)
 	assert.Empty(t, unidentified)
-	assert.Empty(t, missing)
+	assert.Equal(t, []imapapi.UID{6}, missing)
 }

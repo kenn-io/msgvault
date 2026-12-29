@@ -479,8 +479,8 @@ const maxLoneFetchFailures = 2
 // ends in a network error may be too large to finish before the server closes
 // the connection, so it is retried in halves, down to single messages. Other
 // non-fatal failures stop this pass, and fatal errors stop the batch. stopped
-// reports that the server denied or throttled the folder, so the caller must
-// not send it more requests.
+// reports that the server denied or throttled the folder, or kept dropping the
+// connection, so the caller must not send it more requests.
 func fetchMailboxChunks(
 	ctx context.Context,
 	items []batchFetchItem,
@@ -532,7 +532,7 @@ func fetchMailboxChunks(
 		if err != nil {
 			markError(chunk, err)
 			markError(items[end:], errIMAPSkippedAfterChunkFailed)
-			return answeredNo(err), nil
+			return answeredNo(err) || dropped, nil
 		}
 		chunkStart = end
 
