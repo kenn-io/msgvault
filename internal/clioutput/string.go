@@ -1,5 +1,7 @@
 package clioutput
 
+import "go.kenn.io/kit/textcut"
+
 // StringValue renders an absent string as an empty cell.
 func StringValue(value *string) string {
 	if value == nil {
@@ -14,4 +16,12 @@ func StringOrDash(value *string) string {
 		return "-"
 	}
 	return *value
+}
+
+// Truncate shortens a table cell to a byte limit without splitting a UTF-8 character.
+func Truncate(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return textcut.PrefixBytes(s, maxLen-3) + "..."
 }

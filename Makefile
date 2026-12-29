@@ -148,6 +148,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/dedup \
 	./internal/dedupcmd \
 	./internal/deletion \
+	./internal/deletioncmd \
 	./internal/discord \
 	./internal/emailpush \
 	./internal/enrichmentcmd \
