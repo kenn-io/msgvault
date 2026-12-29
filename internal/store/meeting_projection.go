@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/meetinglink"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const meetingProjectionVersion = 2
@@ -76,7 +77,7 @@ func (s *Store) refreshMeetingProjectionWith(ctx context.Context, tx *loggedTx, 
 	if s.maxMeetingRawBytesOverride > 0 {
 		maxRawBytes = s.maxMeetingRawBytesOverride
 	}
-	raw, _, decodeErr := decodeMessageRawBounded(stored, compression, maxRawBytes, errMeetingRawTooLarge)
+	raw, _, decodeErr := rawmessage.DecodeBounded(stored, compression, maxRawBytes, errMeetingRawTooLarge)
 	content := meetingcontent.Decode(format.String, raw, []byte(metadata.String))
 	if decodeErr != nil {
 		reason := "invalid_raw"

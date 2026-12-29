@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -489,7 +490,7 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 		if err := rows.Scan(&id, &metadata, &raw, &compression); err != nil {
 			return err
 		}
-		data, err := decompressArchivedRaw(id, raw, compression)
+		data, err := rawmessage.DecodeArchived(id, raw, compression)
 		if err != nil {
 			continue
 		}

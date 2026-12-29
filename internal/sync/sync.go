@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -2474,7 +2475,7 @@ func (s *Syncer) imapDedupCandidate(ctx context.Context, sourceID int64, rfcID s
 	incoming, empty := sha256.Sum256(raw.Raw), sha256.Sum256(nil)
 	for _, id := range ids {
 		hash, err := s.imapRawHash(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrInvalidMessageRaw) {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, rawmessage.ErrInvalid) {
 			continue
 		}
 		if err != nil {
@@ -2596,7 +2597,7 @@ func (s *Syncer) ingestMessage(
 				if (complete || scopedComplete) && oldSourceMessageID != data.message.SourceMessageID {
 					if destinationOrigin.canRefresh(savedOrigin, true) && destinationOrigin.canRefresh(canonicalOrigin, true) {
 						storedRaw, err := s.imapRawHash(ctx, existingID)
-						if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrInvalidMessageRaw) {
+						if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, rawmessage.ErrInvalid) {
 							return false, fmt.Errorf("read canonical IMAP raw: %w", err)
 						}
 						if err != nil || storedRaw != sha256.Sum256(raw.Raw) {

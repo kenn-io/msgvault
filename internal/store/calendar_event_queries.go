@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const (
@@ -388,7 +389,7 @@ func (s *Store) calendarCancellationFields(ctx context.Context, messageID int64)
 	if format.String == rawFormatICS {
 		return map[string]any{}, nil
 	}
-	raw, _, err := decodeMessageRawBounded(stored, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
+	raw, _, err := rawmessage.DecodeBounded(stored, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
 	if err != nil {
 		return nil, err
 	}

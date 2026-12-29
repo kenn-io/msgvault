@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -450,7 +451,7 @@ func supportedStoredMediaHeader(header []byte) bool {
 }
 
 func beeperMediaRawGap(err error) bool {
-	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrInvalidMessageRaw)
+	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, rawmessage.ErrInvalid)
 }
 
 // rawMediaEvidence reads raw messages only for providers whose media metadata

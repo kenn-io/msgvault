@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	internalmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -132,7 +133,7 @@ func (s *Store) storedEmailLinkage(ctx context.Context, tx *loggedTx, messageID 
 	case compression.Valid && compression.String != "" && compression.String != "none" && compression.String != "zlib":
 		linkage.Outcome = "invalid_raw"
 	default:
-		raw, _, decodeErr := decodeMessageRawBounded(compressed, compression, internalmime.EmailLinkageMaxBytes, errEmailLinkageRawTooLarge)
+		raw, _, decodeErr := rawmessage.DecodeBounded(compressed, compression, internalmime.EmailLinkageMaxBytes, errEmailLinkageRawTooLarge)
 		switch {
 		case errors.Is(decodeErr, errEmailLinkageRawTooLarge):
 			linkage.Outcome = "size_limit"
