@@ -15,11 +15,15 @@ import (
 	"go.kenn.io/msgvault/internal/calrecur"
 )
 
-const calendarSeriesCap = 2000
+const (
+	calendarSeriesCap    = 2000
+	calendarExceptionCap = 20000
+)
 
-var maxCalendarSeries = calendarSeriesCap
-
-const maxCalendarExceptions = 20000
+var (
+	maxCalendarSeries     = calendarSeriesCap
+	maxCalendarExceptions = calendarExceptionCap
+)
 
 var calendarEventSelect = `SELECT e.message_id, m.source_id, COALESCE(m.subject, ''),
  m.deleted_from_source_at IS NOT NULL, ` + calendarEmailInvite + `,

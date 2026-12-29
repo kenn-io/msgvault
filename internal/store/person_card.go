@@ -18,7 +18,7 @@ import (
 var (
 	personCardCalendarSeriesBudget    = calendarSeriesCap
 	personCardCalendarReadBudget      = calrecur.RequestReadBudget
-	personCardCalendarExceptionBudget = maxCalendarExceptions
+	personCardCalendarExceptionBudget = calendarExceptionCap
 )
 
 // PersonMeetingSummary is one bounded meeting or calendar occurrence linked to a person.
