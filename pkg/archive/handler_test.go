@@ -2,15 +2,77 @@ package archive_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/archive"
 )
+
+func TestEmbeddedServerUsesArchiveStoreForPeopleInference(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	provider, err := peoplesweep.PresetProviderConfig("openai", "example-model")
+	require.NoError(t, err)
+	provider.RetentionPosture, provider.TrainingPosture = "operator-confirmed", "operator-confirmed"
+	provider.AllowedSources = []peoplesweep.SourceClass{peoplesweep.SourceConversationText}
+	provider.SourceSince = "2025-01-01"
+	cfg.People.Sweep.Providers = map[string]peoplesweep.ProviderConfig{"remote": provider}
+	cfg.People.Sweep.Provider.Name = "remote"
+	cfg.People.Sweep.Enabled = true
+	require.NoError(t, cfg.Save())
+	cfg, err = config.Load(cfg.ConfigFilePath(), cfg.HomeDir)
+	require.NoError(t, err)
+	profile, err := cfg.People.Sweep.Profile()
+	require.NoError(t, err)
+	_, err = st.EnsurePersonInferenceProfile(ctx, profile)
+	require.NoError(t, err)
+	require.NoError(t, st.RecordPersonInferenceCheck(ctx, store.PersonInferenceCheck{
+		ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now(), DriverVersion: profile.DriverVersion,
+		OutputMode: profile.OutputMode, ModelVersion: profile.Model,
+	}))
+	_, _, err = st.GrantPersonInferenceConsent(ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+
+	srv := archive.NewServer(archive.ServerOptions{Config: cfg, Store: st})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
+	handler := srv.Handler(nil)
+	const path = "/api/v1/settings/people-inference"
+	get := httptest.NewRecorder()
+	handler.ServeHTTP(get, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	var status api.PeopleInferenceSettingsResponse
+	require.NoError(t, json.Unmarshal(get.Body.Bytes(), &status))
+	require.Len(t, status.Profiles, 1)
+	assert.True(t, status.Profiles[0].Checked)
+	assert.True(t, status.Profiles[0].ConsentActive)
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut, path+"/providers/remote/key", strings.NewReader(`{"value":"synthetic-key"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", status.Profiles[0].CredentialRevision)
+	put := httptest.NewRecorder()
+	handler.ServeHTTP(put, req)
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	active, err := st.HasActivePersonInferenceConsent(ctx, profile.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+	checked, err := st.HasSuccessfulPersonInferenceCheck(ctx, profile.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, checked)
+}
 
 func TestLibraryHandlerCallerPolicy(t *testing.T) {
 	for _, tc := range []struct {
