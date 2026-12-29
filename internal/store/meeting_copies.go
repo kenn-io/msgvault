@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"slices"
 )
@@ -87,7 +89,7 @@ func (s *Store) meetingCopies(ctx context.Context, id int64) ([]int64, error) {
 }
 
 // meetingOccurrenceEdits finds the visible edits of one copied occurrence.
-func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetinglink.Endpoint, budget *int) ([]CalendarEventRow, error) {
+func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetinglink.Endpoint, budget *int) ([]calendarwindow.Row, error) {
 	hasCopies, err := s.meetingHasCopies(ctx)
 	if err != nil || !hasCopies {
 		return nil, err
@@ -96,7 +98,7 @@ func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetinglink
 	if err != nil {
 		return nil, err
 	}
-	var edits []CalendarEventRow
+	var edits []calendarwindow.Row
 	for batch := range slices.Chunk(ids, 100) {
 		args := make([]any, len(batch))
 		for i, id := range batch {

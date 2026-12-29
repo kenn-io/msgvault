@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/meetinglink"
 )
@@ -290,7 +291,7 @@ func (s *Store) coalescePersonMeetings(ctx context.Context, out []PersonMeetingS
 		return nil, false, fmt.Errorf("select person meetings to link: %w", err)
 	}
 	graph, err := s.loadMeetingDecisionGraph(ctx, seeds, &budget, false)
-	if errors.Is(err, ErrQueryTooBroad) || errors.Is(err, calrecur.ErrBudgetExceeded) {
+	if errors.Is(err, calendarwindow.ErrQueryTooBroad) || errors.Is(err, calrecur.ErrBudgetExceeded) {
 		return out, true, nil
 	}
 	if err != nil {
@@ -298,7 +299,7 @@ func (s *Store) coalescePersonMeetings(ctx context.Context, out []PersonMeetingS
 	}
 	truncated := false
 	for _, warning := range graph.warnings {
-		if warning.warning.Reason == calendarSeriesWorkLimitReason || warning.warning.Reason == calrecur.ErrBudgetExceeded.Error() {
+		if warning.warning.Reason == calendarwindow.WorkLimitReason || warning.warning.Reason == calrecur.ErrBudgetExceeded.Error() {
 			truncated = true
 		}
 	}
@@ -347,7 +348,7 @@ func (s *Store) listPersonInvitedOccurrences(
 	defer release()
 
 	r := s.meetingSQLReader(ctx)
-	lower, upper := from.Add(-calendarCandidateMargin), to.Add(calendarCandidateMargin)
+	lower, upper := from.Add(-calendarwindow.CandidateMargin), to.Add(calendarwindow.CandidateMargin)
 	ph := meetingPlaceholders(len(emails))
 	emailArgs := make([]any, len(emails))
 	for i, email := range emails {
@@ -369,7 +370,7 @@ func (s *Store) listPersonInvitedOccurrences(
 		AND ` + attendeeMatch
 	seriesArgs := append([]any{upper, lower}, emailArgs...)
 	seriesRows, err := queryCalendarEventRowsWithinBudget(ctx, r, seriesPred, seriesArgs, personCardCalendarSeriesBudget)
-	if errors.Is(err, ErrQueryTooBroad) {
+	if errors.Is(err, calendarwindow.ErrQueryTooBroad) {
 		return nil, true, nil
 	}
 	if err != nil {
@@ -379,7 +380,7 @@ func (s *Store) listPersonInvitedOccurrences(
 	singlePred := `e.kind = 'single' AND ((e.start_at < ? AND e.end_at >= ?) OR (e.status <> 'cancelled' AND (e.start_at IS NULL OR e.end_at IS NULL))) AND ` + attendeeMatch
 	singleArgs := append([]any{upper, lower}, emailArgs...)
 	singleRows, err := queryCalendarEventRowsWithinBudget(ctx, r, singlePred, singleArgs, personCardCalendarReadBudget)
-	if errors.Is(err, ErrQueryTooBroad) {
+	if errors.Is(err, calendarwindow.ErrQueryTooBroad) {
 		return nil, true, nil
 	}
 	if err != nil {
@@ -390,15 +391,15 @@ func (s *Store) listPersonInvitedOccurrences(
 	excPred := `e.kind = 'exception' AND (` + excWindow + `) AND ` + attendeeMatch
 	excArgs := append(slices.Clone(excWindowArgs), emailArgs...)
 	excRows, err := queryCalendarEventRowsWithinBudget(ctx, r, excPred, excArgs, personCardCalendarExceptionBudget)
-	if errors.Is(err, ErrQueryTooBroad) {
+	if errors.Is(err, calendarwindow.ErrQueryTooBroad) {
 		return nil, true, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("list person calendar exceptions: %w", err)
 	}
 
-	byID := make(map[int64]CalendarEventRow, len(seriesRows)+len(singleRows)+len(excRows))
-	for _, batch := range [][]CalendarEventRow{seriesRows, singleRows, excRows} {
+	byID := make(map[int64]calendarwindow.Row, len(seriesRows)+len(singleRows)+len(excRows))
+	for _, batch := range [][]calendarwindow.Row{seriesRows, singleRows, excRows} {
 		for _, row := range batch {
 			byID[row.MessageID] = row
 		}
@@ -433,7 +434,7 @@ func (s *Store) listPersonInvitedOccurrences(
 				WHERE x.message_id IN (` + placeholders(len(excIDs)) + `)
 				  AND x.series_provider_id = e.provider_event_id AND mx.source_id = m.source_id)`
 		parents, err := queryCalendarEventRowsWithinBudget(ctx, r, parentPred, append(parentIDs, excIDs...), personCardCalendarSeriesBudget)
-		if errors.Is(err, ErrQueryTooBroad) {
+		if errors.Is(err, calendarwindow.ErrQueryTooBroad) {
 			return nil, true, nil
 		}
 		if err != nil {
@@ -442,7 +443,7 @@ func (s *Store) listPersonInvitedOccurrences(
 		for _, row := range parents {
 			if _, exists := byID[row.MessageID]; !exists {
 				byID[row.MessageID] = row
-				if row.Event.Kind == calendarSeriesKind && !row.DeletedFromSource && row.Event.Status != calendarCancelledStatus {
+				if row.Event.Kind == calendarwindow.SeriesKind && !row.DeletedFromSource && row.Event.Status != calendarwindow.CancelledStatus {
 					seriesCount++
 					if seriesCount > personCardCalendarSeriesBudget {
 						return nil, true, nil
@@ -479,7 +480,7 @@ func (s *Store) listPersonInvitedOccurrences(
 		childArgs := append(slices.Clone(seriesIDs), excWindowArgs...)
 		childArgs = append(childArgs, masterIDs...)
 		children, err := queryCalendarEventRowsWithinBudget(ctx, r, childPred, childArgs, personCardCalendarExceptionBudget)
-		if errors.Is(err, ErrQueryTooBroad) {
+		if errors.Is(err, calendarwindow.ErrQueryTooBroad) {
 			return nil, true, nil
 		}
 		if err != nil {
@@ -490,16 +491,16 @@ func (s *Store) listPersonInvitedOccurrences(
 		}
 	}
 
-	candidates := make([]CalendarEventRow, 0, len(byID))
+	candidates := make([]calendarwindow.Row, 0, len(byID))
 	for _, row := range byID {
 		candidates = append(candidates, row)
 	}
-	slices.SortFunc(candidates, func(a, b CalendarEventRow) int {
+	slices.SortFunc(candidates, func(a, b calendarwindow.Row) int {
 		return cmp.Compare(a.MessageID, b.MessageID)
 	})
 	remaining := personCardCalendarReadBudget - len(candidates)
-	page, err := s.expandCalendarRows(ctx, candidates, from, to.Add(time.Nanosecond), true, &remaining)
-	if errors.Is(err, ErrQueryTooBroad) {
+	page, err := s.calendarExpander().Expand(ctx, candidates, from, to.Add(time.Nanosecond), true, &remaining)
+	if errors.Is(err, calendarwindow.ErrQueryTooBroad) {
 		return nil, true, nil
 	}
 	if err != nil {
@@ -510,11 +511,11 @@ func (s *Store) listPersonInvitedOccurrences(
 }
 
 // personInvitations summarizes the live occurrences that invite the person.
-func personInvitations(occurrences []CalendarOccurrence, emailSet map[string]struct{}) []PersonMeetingSummary {
+func personInvitations(occurrences []calendarwindow.CalendarOccurrence, emailSet map[string]struct{}) []PersonMeetingSummary {
 	out := make([]PersonMeetingSummary, 0, len(occurrences))
 	firstWithKey := map[meetinglink.Key]int{}
 	for _, occ := range occurrences {
-		if strings.EqualFold(occ.Status, calendarCancelledStatus) {
+		if strings.EqualFold(occ.Status, calendarwindow.CancelledStatus) {
 			continue
 		}
 		if !occurrenceHasAttendeeEmail(occ, emailSet) {
@@ -522,7 +523,7 @@ func personInvitations(occurrences []CalendarOccurrence, emailSet map[string]str
 		}
 		summary := personInvitation(occ)
 		// Ignore which calendar owns an ID: a false match only costs a lookup.
-		occ.row.CalendarID = "any"
+		occ.Row.CalendarID = "any"
 		for _, key := range occurrenceKeys(occ) {
 			if first, seen := firstWithKey[key]; !seen {
 				firstWithKey[key] = len(out)
@@ -535,7 +536,7 @@ func personInvitations(occurrences []CalendarOccurrence, emailSet map[string]str
 	return out
 }
 
-func personInvitation(occ CalendarOccurrence) PersonMeetingSummary {
+func personInvitation(occ calendarwindow.CalendarOccurrence) PersonMeetingSummary {
 	ref := occ.Ref
 	if ref == "" {
 		ref = fmt.Sprintf("evt:%d", occ.MessageID)
@@ -546,8 +547,8 @@ func personInvitation(occ CalendarOccurrence) PersonMeetingSummary {
 		start = current.Instant
 	}
 	// Link decisions use the original occurrence, even when an edit moved it.
-	identity := occ.original
-	if occ.row.Event.Kind == calendarSingleKind {
+	identity := occ.Original
+	if occ.Row.Event.Kind == calendarwindow.SingleKind {
 		identity = current
 	}
 	return PersonMeetingSummary{
@@ -601,7 +602,7 @@ func (s *Store) meetingChoiceOccurrenceKeys(ctx context.Context) (map[string]boo
 	return keys, errors.Join(rows.Err(), rows.Close())
 }
 
-func occurrenceHasAttendeeEmail(occ CalendarOccurrence, emails map[string]struct{}) bool {
+func occurrenceHasAttendeeEmail(occ calendarwindow.CalendarOccurrence, emails map[string]struct{}) bool {
 	for _, attendee := range occ.Attendees {
 		if _, ok := emails[strings.ToLower(strings.TrimSpace(attendee.Email))]; ok {
 			return true

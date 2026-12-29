@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/meetinglink"
 )
@@ -35,8 +36,8 @@ func (s *Store) suggestionIntervalExpressions() (start, duration string) {
 }
 
 type MeetingSuggestionPage struct {
-	Suggestions  []MeetingSuggestion    `json:"suggestions"`
-	Unexpandable []CalendarUnexpandable `json:"unexpandable"`
+	Suggestions  []MeetingSuggestion                   `json:"suggestions"`
+	Unexpandable []calendarwindow.CalendarUnexpandable `json:"unexpandable"`
 }
 
 type suggestMember struct {
@@ -47,8 +48,8 @@ type suggestMember struct {
 	DurationKnown bool
 }
 
-func rankMeetingSuggestion(member suggestMember, event CalendarOccurrence) (MeetingSuggestion, bool) {
-	if event.Status == calendarCancelledStatus || event.Start.IsZero() || event.End.IsZero() || member.Start.IsZero() {
+func rankMeetingSuggestion(member suggestMember, event calendarwindow.CalendarOccurrence) (MeetingSuggestion, bool) {
+	if event.Status == calendarwindow.CancelledStatus || event.Start.IsZero() || event.End.IsZero() || member.Start.IsZero() {
 		return MeetingSuggestion{}, false
 	}
 	start, end := member.Start, member.End
@@ -135,7 +136,7 @@ func (s *Store) SuggestMeetingLinksContext(ctx context.Context, ref meetinglink.
 }
 
 func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref meetinglink.Ref, limit int, withheld func(context.Context, []int64) (map[int64]bool, error), budget int) (MeetingSuggestionPage, error) {
-	page := MeetingSuggestionPage{Suggestions: []MeetingSuggestion{}, Unexpandable: []CalendarUnexpandable{}}
+	page := MeetingSuggestionPage{Suggestions: []MeetingSuggestion{}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
 	if err != nil {
 		return page, err
@@ -172,7 +173,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref meetinglink.
 			if item, ok := rankMeetingSuggestion(member, event); ok {
 				item.Title = event.Subject
 				item.TitleMessageID = event.MessageID
-				item.TitleOriginID = event.row.SubjectOriginID
+				item.TitleOriginID = event.Row.SubjectOriginID
 				item.Start = event.Start
 				candidates = append(candidates, item)
 			}
@@ -186,7 +187,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref meetinglink.
 		var seed *MeetingLink
 		for i := range record.Links {
 			occurrence := record.Links[i].occurrence
-			if record.Links[i].Ref == meetinglink.FromRef(ref).Reference() || ref.Identity != (calrecur.Identity{}) && occurrence.SeriesMessageID == ref.MessageID && occurrence.original.AllDay == ref.Identity.AllDay && (ref.Identity.AllDay && occurrence.original.Date == ref.Identity.Date || !ref.Identity.AllDay && occurrence.original.Instant.Equal(ref.Identity.Instant)) {
+			if record.Links[i].Ref == meetinglink.FromRef(ref).Reference() || ref.Identity != (calrecur.Identity{}) && occurrence.SeriesMessageID == ref.MessageID && occurrence.Original.AllDay == ref.Identity.AllDay && (ref.Identity.AllDay && occurrence.Original.Date == ref.Identity.Date || !ref.Identity.AllDay && occurrence.Original.Instant.Equal(ref.Identity.Instant)) {
 				seed = &record.Links[i]
 				break
 			}
@@ -197,7 +198,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref meetinglink.
 		if seed == nil {
 			return page, sql.ErrNoRows
 		}
-		if seed.Start == nil || seed.End == nil || seed.Status == calendarCancelledStatus {
+		if seed.Start == nil || seed.End == nil || seed.Status == calendarwindow.CancelledStatus {
 			return page, nil
 		}
 		seedIDs = []int64{seed.MessageID}
@@ -239,7 +240,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref meetinglink.
 			return page, err
 		}
 		if len(ids) > candidateCap {
-			return page, ErrQueryTooBroad
+			return page, calendarwindow.ErrQueryTooBroad
 		}
 		for i := 0; i < len(ids); i += 400 {
 			members, err := s.suggestionMembers(ctx, ids[i:min(i+400, len(ids))])

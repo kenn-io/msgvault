@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -112,7 +113,7 @@ func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (ma
 	return checkers, nil
 }
 
-func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences []store.CalendarOccurrence) error {
+func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences []calendarwindow.CalendarOccurrence) error {
 	if len(occurrences) == 0 {
 		return nil
 	}
@@ -152,7 +153,7 @@ func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences
 	return nil
 }
 
-func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []store.CalendarOccurrence) bool {
+func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []calendarwindow.CalendarOccurrence) bool {
 	if !s.withholdsVerification(r) || len(occurrences) == 0 {
 		return true
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/meetinglink"
 )
@@ -61,7 +62,7 @@ func (s *Store) validateMeetingInput(ctx context.Context, endpoint meetinglink.E
 		return nil
 	}
 	if *budget <= 0 {
-		return calendarRecurrenceBudgetError()
+		return calendarwindow.BudgetError()
 	}
 	scope, args := sourceScopeClause(ctx, "m.source_id")
 	var kind, date, originalDate string
@@ -72,10 +73,10 @@ func (s *Store) validateMeetingInput(ctx context.Context, endpoint meetinglink.E
 		return err
 	}
 	*budget--
-	if kind == calendarSingleKind && (!start.Valid || (calrecur.Identity{Instant: start.Time, Date: date, AllDay: allDay}).Key() != endpoint.Key) {
+	if kind == calendarwindow.SingleKind && (!start.Valid || (calrecur.Identity{Instant: start.Time, Date: date, AllDay: allDay}).Key() != endpoint.Key) {
 		return sql.ErrNoRows
 	}
-	if kind == calendarExceptionKind {
+	if kind == calendarwindow.ExceptionKind {
 		identity := calrecur.Identity{Instant: original.Time, Date: originalDate, AllDay: originalDate != ""}
 		if originalDate == "" && !original.Valid || identity.Key() != endpoint.Key {
 			return sql.ErrNoRows
@@ -116,7 +117,7 @@ func (s *Store) meetingOccurrenceKey(ctx context.Context, endpoint meetinglink.E
 	}
 	row := rows[0]
 	switch row.Event.Kind {
-	case calendarSeriesKind:
+	case calendarwindow.SeriesKind:
 		if endpoint.Key == "" {
 			return endpoint, ErrMeetingOccurrenceRequired
 		}
@@ -137,7 +138,7 @@ func (s *Store) meetingOccurrenceKey(ctx context.Context, endpoint meetinglink.E
 		if len(edits) == 1 {
 			endpoint.ID = edits[0].MessageID
 		}
-	case calendarExceptionKind:
+	case calendarwindow.ExceptionKind:
 		key := ""
 		if row.Event.Original != nil {
 			key = row.Event.Original.Key()
@@ -165,7 +166,7 @@ func (s *Store) meetingPublicRef(ctx context.Context, endpoint meetinglink.Endpo
 		if err != nil {
 			return "", err
 		}
-		if len(rows) > 0 && rows[0].Event.Kind == calendarExceptionKind {
+		if len(rows) > 0 && rows[0].Event.Kind == calendarwindow.ExceptionKind {
 			series, err := s.meetingSameSourceSeries(ctx, rows[0].SourceID, rows[0].Event.SeriesProviderID, budget)
 			if err != nil {
 				return "", err
@@ -190,7 +191,7 @@ func (s *Store) meetingAutomaticRecordForEndpoint(ctx context.Context, endpoint 
 		if err != nil {
 			return MeetingRecord{}, err
 		}
-		if len(rows) > 0 && rows[0].Event.Kind != calendarSeriesKind {
+		if len(rows) > 0 && rows[0].Event.Kind != calendarwindow.SeriesKind {
 			ref.Identity = calrecur.Identity{}
 		}
 	}
@@ -385,7 +386,7 @@ func (s *Store) meetingPairEndpoints(ctx context.Context, a, b meetinglink.Endpo
 		if err != nil {
 			return x, y, false, err
 		}
-		if kind == calendarSingleKind && (start.Valid || date != "") {
+		if kind == calendarwindow.SingleKind && (start.Valid || date != "") {
 			return x, y, false, nil
 		}
 	}
@@ -456,8 +457,8 @@ func (s *Store) clearStoredMeetingDecision(ctx context.Context, tx *loggedTx, a,
 			if err := s.meetingSQLReader(ctx).QueryRowContext(ctx, `SELECT kind FROM calendar_events WHERE message_id=?`, id).Scan(&kind); err != nil {
 				return side{}, err
 			}
-			prepared.single = matchSingle && kind == calendarSingleKind
-			prepared.exception = bare && kind != calendarSeriesKind
+			prepared.single = matchSingle && kind == calendarwindow.SingleKind
+			prepared.exception = bare && kind != calendarwindow.SeriesKind
 		}
 		return prepared, nil
 	}

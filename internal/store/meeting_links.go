@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+
+	"go.kenn.io/msgvault/internal/calendarwindow"
 )
 
-func (s *Store) meetingEventRows(ctx context.Context, predicate string, args []any, budget *int) ([]CalendarEventRow, error) {
+func (s *Store) meetingEventRows(ctx context.Context, predicate string, args []any, budget *int) ([]calendarwindow.Row, error) {
 	rows, err := queryCalendarEventRowsWithinBudget(ctx, s.meetingSQLReader(ctx), predicate, args, *budget)
 	if err != nil {
 		return nil, err

@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
@@ -34,7 +35,7 @@ type Sources struct {
 	ZoneDefault             bool
 	Clock                   func() time.Time
 	MaskMessages            func(ctx context.Context, ids []int64) (map[int64]bool, error)
-	MaskCalendarOccurrences func(ctx context.Context, occs []store.CalendarOccurrence) error
+	MaskCalendarOccurrences func(ctx context.Context, occs []calendarwindow.CalendarOccurrence) error
 }
 
 func (s Sources) loopStore() loops.Store {
@@ -319,13 +320,13 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 			return err
 		}
 		appendCalendarWarnings(out, occPage.Unexpandable)
-		slices.SortStableFunc(occPage.Occurrences, func(a, b store.CalendarOccurrence) int {
+		slices.SortStableFunc(occPage.Occurrences, func(a, b calendarwindow.CalendarOccurrence) int {
 			if c := occurrenceEffectiveTime(a, loc).Compare(occurrenceEffectiveTime(b, loc)); c != 0 {
 				return c
 			}
 			return cmp.Compare(a.Ref, b.Ref)
 		})
-		visibleOccs := make([]store.CalendarOccurrence, 0, len(occPage.Occurrences))
+		visibleOccs := make([]calendarwindow.CalendarOccurrence, 0, len(occPage.Occurrences))
 		visibleOccDays := make([][]string, 0, len(occPage.Occurrences))
 		dayCounts := make(map[string]int, len(dates))
 		upcomingCount := 0
@@ -740,7 +741,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		if err != nil {
 			return err
 		}
-		occSlice := []store.CalendarOccurrence{occ}
+		occSlice := []calendarwindow.CalendarOccurrence{occ}
 		if err := maskCalendarOccurrences(ctx, src, occSlice); err != nil {
 			return err
 		}
@@ -847,7 +848,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 				return err
 			}
 			appendCalendarWarnings(out, occPage.Unexpandable)
-			filtered := make([]store.CalendarOccurrence, 0, len(occPage.Occurrences))
+			filtered := make([]calendarwindow.CalendarOccurrence, 0, len(occPage.Occurrences))
 			for _, occ := range occPage.Occurrences {
 				if omittedOccurrence(occ) {
 					continue
@@ -860,7 +861,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 			// Keep the meetings closest to the anchor when capping to maxMeetingsPerDay.
 			if len(filtered) > maxMeetingsPerDay {
 				out.Truncated = true
-				slices.SortStableFunc(filtered, func(a, b store.CalendarOccurrence) int {
+				slices.SortStableFunc(filtered, func(a, b calendarwindow.CalendarOccurrence) int {
 					at := occurrenceEffectiveTime(a, loc)
 					bt := occurrenceEffectiveTime(b, loc)
 					da := at.Sub(anchorTime)
@@ -1116,7 +1117,7 @@ func messageToEntry(m store.TimelineMessage, scope Scope, anchor bool) Entry {
 	}
 }
 
-func meetingToEntry(occ store.CalendarOccurrence, transcriptIDs []int64, scope Scope) Entry {
+func meetingToEntry(occ calendarwindow.CalendarOccurrence, transcriptIDs []int64, scope Scope) Entry {
 	attendees := make([]Person, 0, len(occ.Attendees))
 	for _, a := range occ.Attendees {
 		attendees = append(attendees, Person{
@@ -1286,7 +1287,7 @@ func maskMessage(ctx context.Context, src Sources, msg *store.TimelineMessage) e
 	return nil
 }
 
-func maskCalendarOccurrences(ctx context.Context, src Sources, occs []store.CalendarOccurrence) error {
+func maskCalendarOccurrences(ctx context.Context, src Sources, occs []calendarwindow.CalendarOccurrence) error {
 	if src.MaskCalendarOccurrences == nil || len(occs) == 0 {
 		return nil
 	}
@@ -1347,7 +1348,7 @@ func transcriptMeetingToEntry(pm store.TimelinePersonMeeting, scope Scope) Entry
 // occurrenceEffectiveTime resolves an all-day event's civil StartDate at the
 // activity timezone boundary so differing calendar and activity timezones do
 // not shift it onto the previous or next day. Timed events keep occ.Start.UTC().
-func occurrenceEffectiveTime(occ store.CalendarOccurrence, loc *time.Location) time.Time {
+func occurrenceEffectiveTime(occ calendarwindow.CalendarOccurrence, loc *time.Location) time.Time {
 	if occ.AllDay && occ.StartDate != "" {
 		if boundary, _, err := calrecur.CivilDateBoundary(occ.StartDate, loc); err == nil {
 			return boundary.UTC()
@@ -1374,7 +1375,7 @@ func EntryLocalDate(e Entry, loc *time.Location) string {
 	return e.Time.In(loc).Format(time.DateOnly)
 }
 
-func occurrenceDatesInWindow(occ store.CalendarOccurrence, fromDate, toDate string, loc *time.Location) []string {
+func occurrenceDatesInWindow(occ calendarwindow.CalendarOccurrence, fromDate, toDate string, loc *time.Location) []string {
 	var firstStr, lastStr string
 	if occ.AllDay {
 		firstStr = occ.StartDate
@@ -1430,7 +1431,7 @@ func sortedMapKeys(m map[int64]bool) []int64 {
 	return out
 }
 
-func appendCalendarWarnings(out *Timeline, unexpandable []store.CalendarUnexpandable) {
+func appendCalendarWarnings(out *Timeline, unexpandable []calendarwindow.CalendarUnexpandable) {
 	if len(unexpandable) == 0 {
 		return
 	}
@@ -1473,9 +1474,9 @@ func conversationTitle(conversationType, title string, people []Person) string {
 
 // omittedOccurrence reports whether a calendar occurrence is left out of
 // timeline lists: it is off, or it records where the owner works.
-func omittedOccurrence(occ store.CalendarOccurrence) bool {
+func omittedOccurrence(occ calendarwindow.CalendarOccurrence) bool {
 	return strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource ||
-		occ.EventType == store.CalendarEventTypeWorkingLocation
+		occ.EventType == calendarwindow.CalendarEventTypeWorkingLocation
 }
 
 func displayFallback(name, address string) string {

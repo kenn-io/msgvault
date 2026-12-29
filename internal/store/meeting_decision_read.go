@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/meetinglink"
 )
@@ -49,8 +50,8 @@ func (s *Store) MeetingTranscriptGroupsContext(ctx context.Context, through int6
 		return nil, err
 	}
 	for _, warning := range graph.warnings {
-		if warning.warning.Reason == calendarSeriesWorkLimitReason || warning.warning.Reason == calrecur.ErrBudgetExceeded.Error() {
-			return nil, calendarRecurrenceBudgetError()
+		if warning.warning.Reason == calendarwindow.WorkLimitReason || warning.warning.Reason == calrecur.ErrBudgetExceeded.Error() {
+			return nil, calendarwindow.BudgetError()
 		}
 	}
 	root, _ := graph.Reduce()
@@ -201,7 +202,7 @@ func (s *Store) meetingDecisionEdgesBatch(ctx context.Context, endpoints []meeti
 				return nil, err
 			}
 			if *budget < 0 {
-				return nil, calendarRecurrenceBudgetError()
+				return nil, calendarwindow.BudgetError()
 			}
 		}
 	}
@@ -257,7 +258,7 @@ type meetingDecisionNode struct {
 
 type meetingDecisionWarning struct {
 	endpoint meetinglink.Endpoint
-	warning  CalendarUnexpandable
+	warning  calendarwindow.CalendarUnexpandable
 }
 
 type meetingDecisionGraph struct {
@@ -268,7 +269,7 @@ type meetingDecisionGraph struct {
 }
 
 func (s *Store) meetingRecordContext(ctx context.Context, ref meetinglink.Ref, notesOnly bool) (MeetingRecord, error) {
-	result := MeetingRecord{Links: []MeetingLink{}, MessageIDs: []int64{}, Unexpandable: []CalendarUnexpandable{}}
+	result := MeetingRecord{Links: []MeetingLink{}, MessageIDs: []int64{}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
 	if err != nil {
 		return result, err
@@ -477,7 +478,7 @@ func (s *Store) meetingResolveOccurrenceLinks(ctx context.Context, record Meetin
 }
 
 func (g *meetingDecisionGraph) record(seed meetinglink.Endpoint) MeetingRecord {
-	result := MeetingRecord{Links: []MeetingLink{}, MessageIDs: []int64{}, Unexpandable: []CalendarUnexpandable{}}
+	result := MeetingRecord{Links: []MeetingLink{}, MessageIDs: []int64{}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}
 	root, _ := g.Reduce()
 	seedRoot := root(seed.Reference())
 	visibleEvents := map[int64]bool{}
@@ -522,7 +523,7 @@ func (g *meetingDecisionGraph) record(seed meetinglink.Endpoint) MeetingRecord {
 		}
 		return cmp.Compare(a.Ref, b.Ref)
 	})
-	slices.SortFunc(result.Unexpandable, func(a, b CalendarUnexpandable) int {
+	slices.SortFunc(result.Unexpandable, func(a, b calendarwindow.CalendarUnexpandable) int {
 		if c := cmp.Compare(a.MessageID, b.MessageID); c != 0 {
 			return c
 		}

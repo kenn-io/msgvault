@@ -8,12 +8,12 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/sourcescope"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 type CalendarEventStore interface {
-	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (store.CalendarOccurrencePage, error)
+	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (calendarwindow.CalendarOccurrencePage, error)
 }
 
 func registerCalendarEventsRoute(api huma.API) {
@@ -23,7 +23,7 @@ func registerCalendarEventsRoute(api huma.API) {
 		{Name: "from", In: "query", Required: true, Schema: &huma.Schema{Type: "string", Format: "date-time"}},
 		{Name: "to", In: "query", Required: true, Schema: &huma.Schema{Type: "string", Format: "date-time"}},
 	}
-	op.Responses = apiwire.JSONResponsesFor[store.CalendarOccurrencePage](api)
+	op.Responses = apiwire.JSONResponsesFor[calendarwindow.CalendarOccurrencePage](api)
 	op.Errors = []int{400, 401, 403, 500, 503}
 	apiwire.AddErrorResponses(api, op.Responses, op.Errors...)
 	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleCalendarEvents))
@@ -50,7 +50,7 @@ func (s *Server) handleCalendarEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := backend.ListCalendarOccurrencesContext(ctx, from, to)
 	if err != nil {
-		if errors.Is(err, store.ErrQueryTooBroad) {
+		if errors.Is(err, calendarwindow.ErrQueryTooBroad) {
 			apiwire.WriteError(w, 400, "query_too_broad", err.Error())
 			return
 		}

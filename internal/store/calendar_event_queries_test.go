@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
@@ -40,7 +41,7 @@ func TestCalendarEventRowsEmptyCalendarSkipsMessageQueries(t *testing.T) {
 	assert.NotContains(t, strings.ToLower(strings.Join(reader.queries, "\n")), "messages")
 }
 
-func calendarWindow(t *testing.T, st *Store, from, to string) ([]CalendarEventRow, error) {
+func calendarWindow(t *testing.T, st *Store, from, to string) ([]calendarwindow.Row, error) {
 	t.Helper()
 	start, err := time.Parse(time.RFC3339, from)
 	require.NoError(t, err)
@@ -106,7 +107,7 @@ func TestCalendarEventRowsManyExceptionsBounded(t *testing.T) {
 	assertions.Len(page.Occurrences, 1)
 	// The same budget still rejects exceptions that actually affect the window.
 	_, err = st.ListCalendarOccurrencesContext(t.Context(), time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
-	requirements.ErrorIs(err, ErrQueryTooBroad)
+	requirements.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 	assertions.Contains(err.Error(), "narrow the window")
 }
 
@@ -120,7 +121,7 @@ func TestCalendarEventRowsHardSeriesCap(t *testing.T) {
 	from := time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC)
 	for _, width := range []time.Duration{24 * time.Hour, time.Hour} {
 		_, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(width))
-		requirements.ErrorIs(err, ErrQueryTooBroad)
+		requirements.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 		assertions.Contains(err.Error(), "more than 2000 recurring series overlap the window")
 		assertions.Contains(err.Error(), "a narrower window will not reduce open-ended series")
 		assertions.NotContains(err.Error(), "narrow the window")
@@ -146,21 +147,21 @@ func TestCalendarEventRowsHardSeriesCap(t *testing.T) {
 	requirements.NoError(err)
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
 	requirements.NoError(err)
-	exception := slices.IndexFunc(page.Occurrences, func(o CalendarOccurrence) bool { return o.MessageID == 200000 })
+	exception := slices.IndexFunc(page.Occurrences, func(o calendarwindow.CalendarOccurrence) bool { return o.MessageID == 200000 })
 	requirements.GreaterOrEqual(exception, 0)
 	assertions.Equal("cancelled", page.Occurrences[exception].Status)
 	assertions.Equal(moved, page.Occurrences[exception].Start.UTC())
 	_, err = st.db.Exec(`UPDATE calendar_events SET status = 'confirmed' WHERE message_id = 100000`)
 	requirements.NoError(err)
 	_, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
-	requirements.ErrorIs(err, ErrQueryTooBroad)
+	requirements.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 	// A series deleted at the source places its archived exception without
 	// counting toward the cap.
 	_, err = st.db.Exec(`UPDATE messages SET deleted_from_source_at = ? WHERE id = 100000`, from)
 	requirements.NoError(err)
 	page, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
 	requirements.NoError(err)
-	exception = slices.IndexFunc(page.Occurrences, func(o CalendarOccurrence) bool { return o.MessageID == 200000 })
+	exception = slices.IndexFunc(page.Occurrences, func(o calendarwindow.CalendarOccurrence) bool { return o.MessageID == 200000 })
 	requirements.GreaterOrEqual(exception, 0)
 	assertions.Equal("confirmed", page.Occurrences[exception].Status)
 	assertions.Equal(moved, page.Occurrences[exception].Start.UTC())
@@ -197,7 +198,7 @@ func TestCalendarEventRowsBudgetRejectsBeforeDecoding(t *testing.T) {
 	require.NoError(t, err)
 	defer release()
 	_, err = queryCalendarEventRowsWithinBudget(ctx, st.meetingSQLReader(ctx), "1 = 1", nil, 1)
-	assert.ErrorIs(t, err, ErrQueryTooBroad)
+	assert.ErrorIs(t, err, calendarwindow.ErrQueryTooBroad)
 }
 func TestCalendarEventSourceZoneRebuild(t *testing.T) {
 	assertions := assert.New(t)

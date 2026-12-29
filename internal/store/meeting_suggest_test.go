@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/meetinglink"
@@ -18,7 +19,7 @@ func TestMeetingSuggestionsRankingSignals(t *testing.T) {
 	r := require.New(t)
 	start := time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC)
 	member := suggestMember{ID: 1, DurationKnown: true, Title: "Weekly planning", Start: start, End: start.Add(30 * time.Minute), Emails: map[string]bool{"guest@example.com": true, "room@example.com": true, "self@example.com": true, "declined@example.com": true}}
-	event := CalendarOccurrence{Ref: "evt:2", Subject: "Weekly planning", Start: start, End: start.Add(30 * time.Minute), Attendees: []calevent.Attendee{{Email: "Guest@example.com"}, {Email: "guest@example.com"}, {Email: "room@example.com", Role: "room"}, {Email: "self@example.com", IsCopySelf: true}, {Email: "declined@example.com", RSVP: "declined"}}}
+	event := calendarwindow.CalendarOccurrence{Ref: "evt:2", Subject: "Weekly planning", Start: start, End: start.Add(30 * time.Minute), Attendees: []calevent.Attendee{{Email: "Guest@example.com"}, {Email: "guest@example.com"}, {Email: "room@example.com", Role: "room"}, {Email: "self@example.com", IsCopySelf: true}, {Email: "declined@example.com", RSVP: "declined"}}}
 	result, ok := rankMeetingSuggestion(member, event)
 	r.True(ok)
 	r.Equal(1, result.SharedAttendees)
@@ -190,7 +191,7 @@ func TestMeetingSuggestionsBroadWindow(t *testing.T) {
 		r.NoError(err)
 	}
 	_, err := st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event}, 10, nil)
-	r.ErrorIs(err, ErrQueryTooBroad)
+	r.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 	ctx := sourcescope.WithSourceIDs(t.Context(), []int64{calendar.Message.SourceID})
 	page, err := st.SuggestMeetingLinksContext(ctx, meetinglink.Ref{Kind: "evt", MessageID: event}, 10, nil)
 	r.NoError(err)
@@ -482,7 +483,7 @@ func TestMeetingSuggestionsBudgetAfterFirstResult(t *testing.T) {
 		if err == nil {
 			high = budget
 		} else {
-			r.ErrorIs(err, ErrQueryTooBroad)
+			r.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 			low = budget + 1
 		}
 	}
@@ -493,7 +494,7 @@ func TestMeetingSuggestionsBudgetAfterFirstResult(t *testing.T) {
 	r.Len(page.Suggestions, 1)
 	page, err = st.suggestMeetingLinksContext(t.Context(), ref, 2, nil, oneCandidateBudget)
 	r.Len(page.Suggestions, 1)
-	r.ErrorIs(err, ErrQueryTooBroad)
+	r.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 }
 
 func TestMeetingSuggestionsLateNotePrefersTimedMeeting(t *testing.T) {

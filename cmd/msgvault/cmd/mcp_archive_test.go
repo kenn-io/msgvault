@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
@@ -453,7 +454,7 @@ func TestMCPArchivedCalendarImportedRead(t *testing.T) {
 			require.False(t, result.IsError, "%v", result.Content)
 			encoded, err := json.Marshal(result.StructuredContent)
 			require.NoError(t, err)
-			var page store.CalendarOccurrencePage
+			var page calendarwindow.CalendarOccurrencePage
 			require.NoError(t, json.Unmarshal(encoded, &page))
 			require.Len(t, page.Occurrences, 2)
 			want := "[verification content masked]"

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -115,7 +116,7 @@ func TestMeetingRecordUntimedCancellation(t *testing.T) {
 					assert.True(record.Links[0].DeletedFromSource)
 					assert.NotContains(record.MessageIDs, uidNote)
 				}
-				assert.Equal([]CalendarUnexpandable{{MessageID: event, Reason: tc.reason}}, record.Unexpandable)
+				assert.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: event, Reason: tc.reason}}, record.Unexpandable)
 			}
 		})
 	}
@@ -168,9 +169,9 @@ func TestMeetingRecordStandaloneCancellationPartialBounds(t *testing.T) {
 				}
 				assert.Equal("cancelled", record.Links[0].Status)
 				assert.Equal([]int64{note}, record.MessageIDs)
-				warning := CalendarUnexpandable{MessageID: event, Reason: reason}
+				warning := calendarwindow.CalendarUnexpandable{MessageID: event, Reason: reason}
 				if tc.recurrence == "" {
-					assert.Equal([]CalendarUnexpandable{warning}, record.Unexpandable)
+					assert.Equal([]calendarwindow.CalendarUnexpandable{warning}, record.Unexpandable)
 				} else {
 					assert.Contains(record.Unexpandable, warning)
 				}
@@ -192,7 +193,7 @@ func TestMeetingRecordCancelledOccurrenceSparseMaster(t *testing.T) {
 			assert.Equal(fmt.Sprintf("evt:%d", event), record.Links[0].Ref)
 			assert.Equal("cancelled", record.Links[0].Status)
 			assert.Equal([]int64{note}, record.MessageIDs)
-			assert.Equal([]CalendarUnexpandable{{MessageID: event, Reason: "missing series master and event bounds"}}, record.Unexpandable)
+			assert.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: event, Reason: "missing series master and event bounds"}}, record.Unexpandable)
 			encoded, err := json.Marshal(record.Links[0])
 			require.NoError(err)
 			assert.Contains(string(encoded), `"start":null`)
@@ -236,7 +237,7 @@ func TestMeetingRecordCancelledOccurrenceSparseMaster(t *testing.T) {
 					assert.Nil(record.Links[0].End)
 					assert.Equal([]int64{note}, record.MessageIDs)
 					if !tc.typeChange {
-						assert.Contains(record.Unexpandable, CalendarUnexpandable{MessageID: master, Reason: "unsupported recurrence"})
+						assert.Contains(record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: master, Reason: "unsupported recurrence"})
 					}
 				}
 			}
@@ -274,7 +275,7 @@ func TestMeetingRecordNoteLookupSharesBudget(t *testing.T) {
 	projectionFixture(t, st, "second", "granola_json", raw)
 	budget := 1
 	_, err := st.meetingNoteKeys(t.Context(), []string{meetinglink.CanonicalKey("google_event_id", "owner@example.com", "event_20270314T100000Z", nil).Text()}, &budget)
-	assert.ErrorIs(t, err, ErrQueryTooBroad)
+	assert.ErrorIs(t, err, calendarwindow.ErrQueryTooBroad)
 }
 
 func TestMeetingRecordReportsUnsupportedSeries(t *testing.T) {
@@ -286,7 +287,7 @@ func TestMeetingRecordReportsUnsupportedSeries(t *testing.T) {
 	for _, ref := range []meetinglink.Ref{{Kind: "msg", MessageID: note}, {Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		requirements.NoError(err)
-		assertions.Equal([]CalendarUnexpandable{{MessageID: series, Reason: "unsupported recurrence"}}, record.Unexpandable)
+		assertions.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: series, Reason: "unsupported recurrence"}}, record.Unexpandable)
 		if ref.Kind == "msg" {
 			requirements.Len(record.Links, 1)
 			assertions.Equal(fmt.Sprintf("evt:%d", supportedCopy), record.Links[0].Ref)
@@ -313,7 +314,7 @@ func TestMeetingRecordReportsUnsupportedSeries(t *testing.T) {
 		calendarFixture(t, st, "unproven-copy", `{"id":"copy","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-21T10:00:00Z"},"end":{"dateTime":"2027-03-21T11:00:00Z"}}`)
 		record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270321T100000Z")})
 		require.NoError(err)
-		assert.Equal([]CalendarUnexpandable{{MessageID: series, Reason: "unsupported recurrence"}}, record.Unexpandable)
+		assert.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: series, Reason: "unsupported recurrence"}}, record.Unexpandable)
 		assert.NotContains(record.MessageIDs, note)
 		assert.Empty(record.Links)
 	})
@@ -497,7 +498,7 @@ func TestMeetingRecordAllDayEditOriginalZone(t *testing.T) {
 				assert.Equal(edit, page.Occurrences[0].MessageID)
 				assert.Equal(time.Date(2027, 3, 15, 10, 0, 0, 0, time.UTC), page.Occurrences[0].Start)
 				assert.Equal(time.Date(2027, 3, 15, 11, 0, 0, 0, time.UTC), page.Occurrences[0].End)
-				assert.Contains(page.Unexpandable, CalendarUnexpandable{MessageID: master, Reason: "unsupported recurrence"})
+				assert.Contains(page.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: master, Reason: "unsupported recurrence"})
 			}
 			if !tc.supported && !tc.unavailable {
 				seeds = append(seeds, meetinglink.Ref{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, tc.identity)})
@@ -512,7 +513,7 @@ func TestMeetingRecordAllDayEditOriginalZone(t *testing.T) {
 					assert.Equal(fmt.Sprintf("evt:%d@%s", master, tc.identity), record.Links[0].Ref)
 					require.NotNil(record.Links[0].Start)
 					assert.Equal(tc.expectedStart, record.Links[0].Start.UTC().Format(time.RFC3339))
-					assert.Equal([]CalendarUnexpandable{{MessageID: master, Reason: "unsupported recurrence"}}, record.Unexpandable)
+					assert.Equal([]calendarwindow.CalendarUnexpandable{{MessageID: master, Reason: "unsupported recurrence"}}, record.Unexpandable)
 				}
 				if tc.unavailable {
 					require.NotNil(record.Links[0].End)
@@ -706,7 +707,7 @@ func TestMeetingRecordSkipsUnrelatedExceptionsWithinBudget(t *testing.T) {
 	at := time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC)
 	key := meetinglink.CanonicalKey("ical_uid", "", "uid@example.org", &at)
 	budget := readLimit
-	var unexpandable []CalendarUnexpandable
+	var unexpandable []calendarwindow.CalendarUnexpandable
 	matches, err := st.meetingOccurrencesForKeys(ctx, []meetinglink.Key{key}, &budget, &unexpandable)
 	require.NoError(err)
 	require.Len(matches[key], 1)
@@ -737,7 +738,7 @@ func TestMeetingRecordEndOnlyMatchesCompleteCopy(t *testing.T) {
 					require.Len(record.Links, 2)
 					assert.ElementsMatch([]string{fmt.Sprintf("evt:%d", complete), fmt.Sprintf("evt:%d", partial)}, []string{record.Links[0].Ref, record.Links[1].Ref})
 					assert.Equal([]int64{note}, record.MessageIDs)
-					assert.Contains(record.Unexpandable, CalendarUnexpandable{MessageID: partial, Reason: "missing event bounds"})
+					assert.Contains(record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: partial, Reason: "missing event bounds"})
 				}
 				if !differentEnd {
 					data, _ = calendarFixture(t, st, "other", fmt.Sprintf(`{"id":"event","start":%s,"end":%s}`, tc.otherStart, tc.end), "third@example.com")
@@ -850,7 +851,7 @@ func TestMeetingRecordSeriesNotesByOwner(t *testing.T) {
 					assert.NotNil(record.Links[0].End)
 				}
 				assert.Empty(record.MessageIDs)
-				assert.Contains(record.Unexpandable, CalendarUnexpandable{MessageID: copyID, Reason: "missing event bounds"})
+				assert.Contains(record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: copyID, Reason: "missing event bounds"})
 			} else {
 				for _, key := range []string{"20270314T100000Z", "20270321T100000Z"} {
 					record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, key)})
@@ -871,14 +872,6 @@ func occurrenceIdentity(t *testing.T, key string) calrecur.Identity {
 	return identity
 }
 
-func TestUniqueMeetingOccurrencesOrder(t *testing.T) {
-	start := time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC)
-	items := []CalendarOccurrence{{Ref: "evt:10", MessageID: 10, Start: start}, {Ref: "evt:9", MessageID: 9, Start: start}, {Ref: "evt:11", MessageID: 11, Start: start.Add(-time.Hour)}, {Ref: "evt:9", MessageID: 9, Start: start}, {Ref: "evt:1", MessageID: 1}}
-	got := uniqueMeetingOccurrences(items)
-	require.Len(t, got, 4)
-	assert.Equal(t, []string{"evt:1", "evt:11", "evt:9", "evt:10"}, []string{got[0].Ref, got[1].Ref, got[2].Ref, got[3].Ref})
-}
-
 func TestMeetingRecordNoteExpansionExhaustsSharedBudget(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	for i := range 10 {
@@ -890,7 +883,7 @@ func TestMeetingRecordNoteExpansionExhaustsSharedBudget(t *testing.T) {
 	_, err := st.db.ExecContext(t.Context(), `UPDATE messages SET sent_at = ? WHERE id IN (?, ?)`, time.Date(2027, 3, 14, 12, 0, 0, 0, time.UTC), note, copyID)
 	require.NoError(t, err)
 	_, err = st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
-	require.ErrorIs(t, err, ErrQueryTooBroad)
+	require.ErrorIs(t, err, calendarwindow.ErrQueryTooBroad)
 }
 
 func TestMeetingRecordRetainsRecurrenceBudgetWarning(t *testing.T) {
@@ -899,7 +892,7 @@ func TestMeetingRecordRetainsRecurrenceBudgetWarning(t *testing.T) {
 	_, note := projectionFixture(t, st, "long-series-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"long@example.org","startsAt":"2027-01-01T10:00:00Z"}}`)
 	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 	require.NoError(t, err)
-	assert.Contains(t, record.Unexpandable, CalendarUnexpandable{MessageID: series, Reason: calrecur.ErrBudgetExceeded.Error()})
+	assert.Contains(t, record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: series, Reason: calrecur.ErrBudgetExceeded.Error()})
 }
 
 func TestMeetingRecordAllDayMasterWithoutZone(t *testing.T) {
