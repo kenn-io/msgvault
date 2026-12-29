@@ -148,6 +148,18 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// STARRED is created on first use so imports without stars add no label.
 	starredLabelID := int64(0)
 
+	// A first import has no earlier conversation to look for.
+	archiveHasMessages, err := imp.store.HasMessagesForSource(ctx, source.ID)
+	if err != nil {
+		return nil, fmt.Errorf("check for archived messages: %w", err)
+	}
+	var sharedMessages map[messageKey]struct{}
+	if archiveHasMessages {
+		if sharedMessages, err = fetchSharedMessages(ctx, waDB); err != nil {
+			return nil, err
+		}
+	}
+
 	phoneChats := make(map[string]bool)
 	phoneAliases := make(map[string][]string)
 	addPhoneAlias := func(phoneConvID, alias string) {
@@ -218,6 +230,14 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			summary.Errors++
 			imp.progress.OnError(err)
 			continue
+		}
+		if archiveHasMessages {
+			chatMessages := chatMessagesNewestFirst(ctx, waDB, chat.RowID, conversationID, sharedMessages)
+			if err := imp.store.CarryChatExclusionContext(ctx, source.ID, conversationID, chatMessages, sameArchivedMessage); err != nil {
+				summary.Errors++
+				imp.progress.OnError(fmt.Errorf("keep policy of conversation %s: %w", sourceConvID, err))
+				continue
+			}
 		}
 
 		imp.progress.OnChatStart(chat.RawString, chatTitle(chat), 0)

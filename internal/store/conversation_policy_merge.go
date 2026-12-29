@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"time"
@@ -152,6 +153,61 @@ func (s *Store) CarryConversationExclusionContext(ctx context.Context, from, to 
 		return err
 	}
 	return s.withConversationPolicyWrite(ctx, carry)
+}
+
+// chatLookupBatch is how many messages CarryChatExclusionContext looks up at a time.
+const chatLookupBatch = 500
+
+// CarryChatExclusionContext keeps a chat excluded when its provider gave it a
+// new ID. Its newest archived message shows which conversation held the chat
+// before. An importer calls it before it writes to conversationID, with all
+// messages of the chat, newest first. Date filters and limits must not apply,
+// because they can hide every archived message from the import itself.
+//
+// Leave out messages that are also in another chat. They do not show where this
+// chat was. same reports whether an archived row is the given message; nil
+// means that equal IDs are enough.
+func (s *Store) CarryChatExclusionContext(
+	ctx context.Context, sourceID, conversationID int64,
+	messages iter.Seq2[*Message, error], same func(StoredMessage, *Message) bool,
+) error {
+	batch := make([]*Message, 0, chatLookupBatch)
+	carry := func() (found bool, err error) {
+		ids := make([]string, len(batch))
+		for i, message := range batch {
+			ids[i] = message.SourceMessageID
+		}
+		// No raw payload has an empty format, so none is read.
+		stored, err := s.StoredMessagesContext(ctx, sourceID, "", ids)
+		if err != nil {
+			return false, err
+		}
+		for _, message := range batch {
+			archived, ok := stored[message.SourceMessageID]
+			if !ok || same != nil && !same(archived, message) {
+				continue
+			}
+			if archived.ConversationID == conversationID {
+				return true, nil
+			}
+			return true, s.CarryConversationExclusionContext(ctx, archived.ConversationID, conversationID)
+		}
+		batch = batch[:0]
+		return false, nil
+	}
+	for message, err := range messages {
+		if err != nil {
+			return err
+		}
+		batch = append(batch, message)
+		if len(batch) == chatLookupBatch {
+			if found, err := carry(); found || err != nil {
+				return err
+			}
+		}
+	}
+	_, err := carry()
+	return err
 }
 
 // withAttributionPolicyRetryTxContext runs fn in an attribution transaction and

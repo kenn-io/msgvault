@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"os"
 	"path/filepath"
@@ -249,6 +250,12 @@ func (imp *Importer) importApple(
 	var replies []appleReply
 	shared := make(sharedIDs)
 
+	// A first import has no earlier conversation to look for.
+	archiveHasMessages, err := imp.store.HasMessagesForSource(ctx, source.ID)
+	if err != nil {
+		return summary, fmt.Errorf("check for archived messages: %w", err)
+	}
+
 	phoneAliases := make(map[string][]string)
 	addPhoneAlias := func(canonicalJID, alias string) {
 		if canonicalJID == "" || alias == "" || alias == canonicalJID {
@@ -377,6 +384,12 @@ func (imp *Importer) importApple(
 			continue
 		}
 		delete(nextMarkers, chat.RowID)
+		if archiveHasMessages {
+			chatMessages := appleChatMessagesNewestFirst(ctx, tx, chat.RowID, conversationID, duplicateStanzas)
+			if err := imp.store.CarryChatExclusionContext(ctx, source.ID, conversationID, chatMessages, sameArchivedMessage); err != nil {
+				return summary, fmt.Errorf("keep policy of Apple conversation: %w", err)
+			}
+		}
 
 		var afterRowID int64
 		var chatAdded int64
@@ -655,6 +668,41 @@ func fetchAppleMessages(
 		messages = append(messages, message)
 	}
 	return messages, rows.Err()
+}
+
+// appleChatMessagesNewestFirst lists the messages of an Apple chat that the
+// import can archive, without its date filter and limit.
+func appleChatMessagesNewestFirst(
+	ctx context.Context, tx *sql.Tx, chatRowID, conversationID int64, duplicateStanzas map[string]struct{},
+) iter.Seq2[*store.Message, error] {
+	return func(yield func(*store.Message, error) bool) {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT COALESCE(ZSTANZAID, ''), COALESCE(ZISFROMME, 0), ZMESSAGEDATE,
+			       ZTEXT, COALESCE(ZMESSAGETYPE, 0)
+			FROM ZWAMESSAGE WHERE ZCHATSESSION = ?
+			ORDER BY Z_PK DESC`, chatRowID)
+		if err != nil {
+			yield(nil, fmt.Errorf("find messages of Apple chat: %w", err))
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var row appleMessage
+			if err := rows.Scan(&row.StanzaID, &row.FromMe, &row.MessageDate, &row.Text, &row.MessageType); err != nil {
+				yield(nil, fmt.Errorf("scan message of Apple chat: %w", err))
+				return
+			}
+			if !isImportableAppleMessage(row, duplicateStanzas) {
+				continue
+			}
+			if !yieldArchiveIDs(mapAppleMessage(row, conversationID, 0, sql.NullInt64{}), yield) {
+				return
+			}
+		}
+		if err := rows.Err(); err != nil {
+			yield(nil, fmt.Errorf("read messages of Apple chat: %w", err))
+		}
+	}
 }
 
 func fetchAppleGroupMembers(

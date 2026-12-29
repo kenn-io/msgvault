@@ -7895,27 +7895,6 @@ func (s *Store) LookupConversationIDContext(ctx context.Context, sourceID int64,
 	return id, true, nil
 }
 
-// ConversationIDsOfMessagesContext maps each archived message to the
-// conversation that holds it. Messages that are not archived are left out.
-func (s *Store) ConversationIDsOfMessagesContext(ctx context.Context, sourceID int64, sourceMessageIDs []string) (map[string]int64, error) {
-	conversations := make(map[string]int64)
-	err := queryInChunksContext(ctx, s.db, sourceMessageIDs, []any{sourceID},
-		`SELECT source_message_id, conversation_id FROM messages WHERE source_id = ? AND source_message_id IN (%s)`,
-		func(rows *sqltrace.Rows) error {
-			var sourceMessageID string
-			var conversationID int64
-			if err := rows.Scan(&sourceMessageID, &conversationID); err != nil {
-				return err
-			}
-			conversations[sourceMessageID] = conversationID
-			return nil
-		})
-	if err != nil {
-		return nil, fmt.Errorf("look up conversations of messages: %w", err)
-	}
-	return conversations, nil
-}
-
 // ConversationMessageSender summarizes one archived sender in a conversation.
 type ConversationMessageSender struct {
 	ParticipantID int64

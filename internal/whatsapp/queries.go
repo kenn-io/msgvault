@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"iter"
 	"strings"
 	"sync"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // hasColumn checks whether a table has a given column using PRAGMA table_info.
@@ -110,6 +113,63 @@ func fetchChats(ctx context.Context, db *sql.DB) ([]waChat, error) {
 		chats = append(chats, c)
 	}
 	return chats, rows.Err()
+}
+
+// fetchSharedMessages returns the messages that are in more than one chat.
+func fetchSharedMessages(ctx context.Context, db *sql.DB) (map[messageKey]struct{}, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT key_id, COALESCE(from_me, 0) = 1, timestamp / 1000 FROM message
+		WHERE COALESCE(key_id, '') <> '' AND timestamp > 0
+		GROUP BY 1, 2, 3
+		HAVING MIN(chat_row_id) <> MAX(chat_row_id)`)
+	if err != nil {
+		return nil, fmt.Errorf("find shared messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	shared := make(map[messageKey]struct{})
+	for rows.Next() {
+		var key messageKey
+		if err := rows.Scan(&key.id, &key.fromMe, &key.second); err != nil {
+			return nil, fmt.Errorf("scan shared message: %w", err)
+		}
+		shared[key] = struct{}{}
+	}
+	return shared, rows.Err()
+}
+
+// chatMessagesNewestFirst lists the messages of an Android chat that are in no
+// other chat, without the import's limit.
+func chatMessagesNewestFirst(
+	ctx context.Context, db *sql.DB, chatRowID, conversationID int64, shared map[messageKey]struct{},
+) iter.Seq2[*store.Message, error] {
+	return func(yield func(*store.Message, error) bool) {
+		rows, err := db.QueryContext(ctx, `
+			SELECT key_id, COALESCE(from_me, 0), COALESCE(timestamp, 0) FROM message
+			WHERE chat_row_id = ? AND COALESCE(key_id, '') <> ''
+			ORDER BY _id DESC`, chatRowID)
+		if err != nil {
+			yield(nil, fmt.Errorf("find messages of chat: %w", err))
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var row waMessage
+			if err := rows.Scan(&row.KeyID, &row.FromMe, &row.Timestamp); err != nil {
+				yield(nil, fmt.Errorf("scan message of chat: %w", err))
+				return
+			}
+			message := mapMessage(row, sql.NullString{}, conversationID, 0, sql.NullInt64{})
+			if _, ok := shared[keyOf(&message)]; ok {
+				continue
+			}
+			if !yieldArchiveIDs(message, yield) {
+				return
+			}
+		}
+		if err := rows.Err(); err != nil {
+			yield(nil, fmt.Errorf("read messages of chat: %w", err))
+		}
+	}
 }
 
 // fetchMessages returns messages for a chat, batched after a given _id.
