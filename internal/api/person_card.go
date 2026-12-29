@@ -403,7 +403,7 @@ func (s *Server) gatherPersonCardContactState(ctx context.Context, personID int6
 }
 
 func (s *Server) gatherPersonCardBrief(ctx context.Context, personID int64, in *personcard.Inputs) {
-	briefs, ok := s.store.(PersonBriefStore)
+	briefs, ok := s.store.(directory.PersonBriefStore)
 	if !ok {
 		s.recordPersonCardGap(in, "brief_unavailable", nil)
 		return
@@ -419,7 +419,7 @@ func (s *Server) gatherPersonCardBrief(ctx context.Context, personID int64, in *
 	if brief == nil || brief.Status == "rejected" {
 		return
 	}
-	pointers, err := s.personBriefEvidence(ctx, briefs, brief.ID)
+	pointers, err := s.directoryHandler().PersonBriefEvidence(ctx, briefs, brief.ID)
 	if err != nil {
 		s.recordPersonCardGap(in, "brief_unavailable", err)
 		return
