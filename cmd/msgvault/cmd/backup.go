@@ -180,7 +180,7 @@ func printBackupSnapshots(w io.Writer, snapshots []*backup.Manifest) error {
 			documentText = "normalized plaintext"
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			m.SnapshotID, m.CreatedAt, formatCount(st.Messages), documentText, clioutput.FormatSize(m.BytesAdded), tag)
+			m.SnapshotID, m.CreatedAt, clioutput.FormatCount(st.Messages), documentText, clioutput.FormatSize(m.BytesAdded), tag)
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("write backup list output: %w", err)

@@ -2,12 +2,15 @@ package collectionops
 
 import (
 	"encoding/json"
+	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -133,4 +136,53 @@ func TestRenameErrors(t *testing.T) {
 		assert.Equal(t, tc.kind, opserr.KindOf(err), "%q to %q", tc.name, tc.newName)
 		require.ErrorIs(t, err, tc.cause)
 	}
+}
+
+func TestResolveAccountListRejectsMissingNumericID(t *testing.T) {
+	require := require.New(t)
+	tmpDir := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
+
+	src, err := st.GetOrCreateSource("gmail", "alice@example.com")
+	require.NoError(err, "create source")
+
+	ids, err := ResolveAccountList(t.Context(), st, []string{strconv.FormatInt(src.ID, 10)})
+	require.NoError(err, "resolveAccountList(existing id)")
+	require.Equal([]int64{src.ID}, ids, "resolveAccountList(existing id)")
+
+	// "999999" is neither an existing source ID nor an existing
+	// identifier/display name, so resolveAccountList errors via the
+	// final ResolveAccountFlag fall-through. Iter12 codex flagged that
+	// the prior shape errored *before* the fall-through, so a numeric
+	// identifier (e.g. unprefixed phone "15551234567") that wasn't a
+	// source ID would never get a chance to match by identifier. The
+	// test below asserts the fall-through path is reachable.
+	_, err = ResolveAccountList(t.Context(), st, []string{"999999"})
+	require.Error(err, "expected error for missing numeric source ID")
+}
+
+// TestResolveAccountListNumericFallthroughResolvesIdentifier verifies
+// that a plain-digit token that does NOT match a source ID falls
+// through to identifier resolution. Regression test for iter12 codex
+// Low: previously, a numeric identifier (e.g. an unprefixed phone
+// number) that happened to not match a source ID would error
+// immediately instead of being looked up by identifier.
+func TestResolveAccountListNumericFallthroughResolvesIdentifier(t *testing.T) {
+	require := require.New(t)
+	tmpDir := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
+
+	// Create a source with a numeric identifier that is unlikely to
+	// collide with the auto-assigned source ID. Use a 12-digit string
+	// (way past any plausible primary-key value) so the test stays
+	// stable.
+	phoneIdentifier := "987654321098"
+	src, err := st.GetOrCreateSource("whatsapp", phoneIdentifier)
+	require.NoError(err, "create source")
+	require.NotEqual(phoneIdentifier, strconv.FormatInt(src.ID, 10),
+		"test assumption broken: source id %d collides with identifier", src.ID)
+
+	ids, err := ResolveAccountList(t.Context(), st, []string{phoneIdentifier})
+	require.NoError(err, "resolveAccountList(numeric identifier)")
+	require.Equal([]int64{src.ID}, ids, "resolveAccountList(numeric identifier)")
 }

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/circleback"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
 	imaplib "go.kenn.io/msgvault/internal/imap"
@@ -250,7 +251,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 
 	fmt.Printf("Account:  %s\n", email)
 	fmt.Printf("Type:     %s\n", source.SourceType)
-	fmt.Printf("Messages: %s\n", formatCount(msgCount))
+	fmt.Printf("Messages: %s\n", clioutput.FormatCount(msgCount))
 
 	if !yes && !confirmed {
 		fmt.Print("\nRemove this account and all its data? [y/N] ")

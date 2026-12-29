@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -127,9 +128,9 @@ func outputAccountsTable(stats []accountStats) {
 // deleted count so the primary column keeps its active-only meaning while
 // still surfacing the retained-but-source-deleted population.
 func formatMessagesCell(s accountStats) string {
-	count := formatCount(s.MessageCount)
+	count := clioutput.FormatCount(s.MessageCount)
 	if s.SourceDeletedCount > 0 {
-		count = fmt.Sprintf("%s (+%s deleted from source)", count, formatCount(s.SourceDeletedCount))
+		count = fmt.Sprintf("%s (+%s deleted from source)", count, clioutput.FormatCount(s.SourceDeletedCount))
 	}
 	return count
 }

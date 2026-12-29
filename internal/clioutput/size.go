@@ -1,7 +1,10 @@
 // Package clioutput formats values shared by command groups.
 package clioutput
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 // FormatSize displays a byte count in compact binary units.
 func FormatSize(bytes int64) string {
@@ -24,4 +27,22 @@ func FormatSize(bytes int64) string {
 	default:
 		return fmt.Sprintf("%dB", bytes)
 	}
+}
+
+// FormatCount formats a number with thousand separators.
+func FormatCount(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(n, 10)
+	}
+
+	// Format with commas
+	s := strconv.FormatInt(n, 10)
+	result := make([]byte, 0, len(s)+(len(s)-1)/3)
+	for i := range len(s) {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			result = append(result, ',')
+		}
+		result = append(result, s[i]) // s is ASCII decimal digits
+	}
+	return string(result)
 }

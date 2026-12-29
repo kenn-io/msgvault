@@ -7,16 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
@@ -51,200 +48,31 @@ func TestCollectionShowUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 }
 
 func TestCollectionCreateUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
-	cfg := testConfigValue()
-	useLocal := false
-
-	require := require.New(t)
-	assert := assert.New(t)
-	dataDir := t.TempDir()
 	server, requests := collectionHTTPDaemon(t)
-	writeStatsHTTPDaemonRuntime(t, dataDir, server)
-
-	savedCfg := cfg
-	savedUseLocal := useLocal
-	savedAccounts := collectionCreateAccounts
-	t.Cleanup(func() {
-		cfg = savedCfg
-		useLocal = savedUseLocal
-		collectionCreateAccounts = savedAccounts
-	})
-
-	cfg = &config.Config{
-		HomeDir: dataDir,
-		Data:    config.DataConfig{DataDir: dataDir},
-		Remote:  config.RemoteConfig{URL: "http://configured-daemonclient.invalid"},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	useLocal = true
-	invocationFromContext(testCtx).options.useLocal = true
-	collectionCreateAccounts = "alice@example.com,bob@example.com"
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd := &cobra.Command{
-		Use:  "create <name>",
-		Args: collectionCreateCmd.Args,
-		RunE: runCollectionCreate,
-	}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&stderr)
-	cmd.SetArgs([]string{"Team"})
-
-	err := cmd.Execute()
-	require.NoError(err, "collection create")
-
-	assert.Equal(1, int(requests.Load()), "collection endpoint calls")
-	assert.Empty(stderr.String(), "stderr")
-	assert.Equal("Created collection \"Team\" with 2 source(s).\n", stdout.String())
+	out := runCollectionHTTPCommand(t, server, "create", "Team", "--accounts", "alice@example.com,bob@example.com")
+	assert.Equal(t, int32(1), requests.Load(), "collection endpoint calls")
+	assert.Equal(t, "Created collection \"Team\" with 2 source(s).\n", out)
 }
 
 func TestCollectionAddUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
-	cfg := testConfigValue()
-	useLocal := false
-
-	require := require.New(t)
-	assert := assert.New(t)
-	dataDir := t.TempDir()
 	server, requests := collectionHTTPDaemon(t)
-	writeStatsHTTPDaemonRuntime(t, dataDir, server)
-
-	savedCfg := cfg
-	savedUseLocal := useLocal
-	savedAccounts := collectionAddAccounts
-	t.Cleanup(func() {
-		cfg = savedCfg
-		useLocal = savedUseLocal
-		collectionAddAccounts = savedAccounts
-	})
-
-	cfg = &config.Config{
-		HomeDir: dataDir,
-		Data:    config.DataConfig{DataDir: dataDir},
-		Remote:  config.RemoteConfig{URL: "http://configured-daemonclient.invalid"},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	useLocal = true
-	invocationFromContext(testCtx).options.useLocal = true
-	collectionAddAccounts = "alice@example.com,bob@example.com"
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd := &cobra.Command{
-		Use:  "add <name>",
-		Args: collectionAddCmd.Args,
-		RunE: runCollectionAdd,
-	}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&stderr)
-	cmd.SetArgs([]string{"Team"})
-
-	err := cmd.Execute()
-	require.NoError(err, "collection add")
-
-	assert.Equal(1, int(requests.Load()), "collection endpoint calls")
-	assert.Empty(stderr.String(), "stderr")
-	assert.Equal("Added 2 source(s) to \"Team\".\n", stdout.String())
+	out := runCollectionHTTPCommand(t, server, "add", "Team", "--accounts", "alice@example.com,bob@example.com")
+	assert.Equal(t, int32(1), requests.Load(), "collection endpoint calls")
+	assert.Equal(t, "Added 2 source(s) to \"Team\".\n", out)
 }
 
 func TestCollectionRemoveUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
-	cfg := testConfigValue()
-	useLocal := false
-
-	require := require.New(t)
-	assert := assert.New(t)
-	dataDir := t.TempDir()
 	server, requests := collectionHTTPDaemon(t)
-	writeStatsHTTPDaemonRuntime(t, dataDir, server)
-
-	savedCfg := cfg
-	savedUseLocal := useLocal
-	savedAccounts := collectionRemoveAccounts
-	t.Cleanup(func() {
-		cfg = savedCfg
-		useLocal = savedUseLocal
-		collectionRemoveAccounts = savedAccounts
-	})
-
-	cfg = &config.Config{
-		HomeDir: dataDir,
-		Data:    config.DataConfig{DataDir: dataDir},
-		Remote:  config.RemoteConfig{URL: "http://configured-daemonclient.invalid"},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	useLocal = true
-	invocationFromContext(testCtx).options.useLocal = true
-	collectionRemoveAccounts = "alice@example.com,bob@example.com"
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd := &cobra.Command{
-		Use:  "remove <name>",
-		Args: collectionRemoveCmd.Args,
-		RunE: runCollectionRemove,
-	}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&stderr)
-	cmd.SetArgs([]string{"Team"})
-
-	err := cmd.Execute()
-	require.NoError(err, "collection remove")
-
-	assert.Equal(1, int(requests.Load()), "collection endpoint calls")
-	assert.Empty(stderr.String(), "stderr")
-	assert.Equal("Removed 2 source(s) from \"Team\".\n", stdout.String())
+	out := runCollectionHTTPCommand(t, server, "remove", "Team", "--accounts", "alice@example.com,bob@example.com")
+	assert.Equal(t, int32(1), requests.Load(), "collection endpoint calls")
+	assert.Equal(t, "Removed 2 source(s) from \"Team\".\n", out)
 }
 
 func TestCollectionDeleteUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
-	cfg := testConfigValue()
-	useLocal := false
-
-	require := require.New(t)
-	assert := assert.New(t)
-	dataDir := t.TempDir()
 	server, requests := collectionHTTPDaemon(t)
-	writeStatsHTTPDaemonRuntime(t, dataDir, server)
-
-	savedCfg := cfg
-	savedUseLocal := useLocal
-	t.Cleanup(func() {
-		cfg = savedCfg
-		useLocal = savedUseLocal
-	})
-
-	cfg = &config.Config{
-		HomeDir: dataDir,
-		Data:    config.DataConfig{DataDir: dataDir},
-		Remote:  config.RemoteConfig{URL: "http://configured-daemonclient.invalid"},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	useLocal = true
-	invocationFromContext(testCtx).options.useLocal = true
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd := &cobra.Command{
-		Use:  "delete <name>",
-		Args: collectionDeleteCmd.Args,
-		RunE: runCollectionDelete,
-	}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&stderr)
-	cmd.SetArgs([]string{"Team"})
-
-	err := cmd.Execute()
-	require.NoError(err, "collection delete")
-
-	assert.Equal(1, int(requests.Load()), "collection endpoint calls")
-	assert.Empty(stderr.String(), "stderr")
-	assert.Equal("Deleted collection \"Team\".\n", stdout.String())
+	out := runCollectionHTTPCommand(t, server, "delete", "Team")
+	assert.Equal(t, int32(1), requests.Load(), "collection endpoint calls")
+	assert.Equal(t, "Deleted collection \"Team\".\n", out)
 }
 
 func runCollectionHTTPCommand(t *testing.T, server *httptest.Server, args ...string) string {
@@ -262,19 +90,11 @@ func runCollectionCommand(t *testing.T, dir string, args ...string) string {
 		Remote:  config.RemoteConfig{URL: "http://configured-daemonclient.invalid"},
 	}
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
-	cmd := cloneCommandDefinition(collectionCmd, "collection")
+	cmd := newCollectionCommand()
 	var stdout, stderr bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
 	cmd.SetArgs(args)
-	child, _, err := cmd.Find(args)
-	require.NoError(t, err)
-	for _, name := range []string{flagJSON, "accounts"} {
-		if flag := child.Flags().Lookup(name); flag != nil {
-			previous := flag.Value.String()
-			defer func() { assert.NoError(t, flag.Value.Set(previous)) }()
-		}
-	}
 	require.NoError(t, cmd.ExecuteContext(ctx))
 	assert.Empty(t, stderr.String())
 	return stdout.String()
@@ -311,10 +131,12 @@ func TestCollectionMutationPathSegments(t *testing.T) {
 	assert.Equal(t, []int64{}, shown.SourceIDs)
 	assert.Empty(t, shown.Sources)
 
-	cmd := &cobra.Command{}
+	cmd := newCollectionCommand()
 	cmd.SetContext(testInvocationContext(t.Context(), lifecycleTestConfig(dir), invocationOptions{useLocal: true}))
 	cmd.SetOut(failingSearchWriter{})
-	err = runCollectionRename(cmd, []string{".", ".."})
+	cmd.SetArgs([]string{"rename", ".", ".."})
+	cmd.SetErr(io.Discard)
+	err = cmd.Execute()
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	require.ErrorContains(t, err, `collection renamed to ".."`)
 	runCollectionCommand(t, dir, "add", "..", "--accounts", src.Identifier)
@@ -428,29 +250,9 @@ func collectionHTTPDaemon(t *testing.T, collections ...string) (*httptest.Server
 }
 
 func TestCollectionShowPrintsReadableSourceNames(t *testing.T) {
-	cfg := testConfigValue()
-	useLocal := false
-
 	require := require.New(t)
 	assert := assert.New(t)
-	savedCfg := cfg
-	savedUseLocal := useLocal
-	defer func() {
-		cfg = savedCfg
-		useLocal = savedUseLocal
-	}()
-
 	tmpDir := t.TempDir()
-	cfg = &config.Config{
-		HomeDir: tmpDir,
-		Data:    config.DataConfig{DataDir: tmpDir},
-		Remote:  config.RemoteConfig{URL: "http://configured-daemonclient.invalid"},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	useLocal = true
-	invocationFromContext(testCtx).options.useLocal = true
-
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
@@ -463,74 +265,7 @@ func TestCollectionShowPrintsReadableSourceNames(t *testing.T) {
 	require.NoError(err, "create collection")
 	startStoreAPIDaemon(t, tmpDir, st, nil)
 
-	done := captureStdout(t)
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
-	require.NoError(runCollectionShow(cmd, []string{"team"}), "runCollectionShow")
-	out := done()
-
+	out := runCollectionCommand(t, tmpDir, "show", "team")
 	assert.Contains(out, "Personal (id ", "missing display name in output")
 	assert.Contains(out, "bob@example.com (id ", "missing identifier in output")
-}
-
-func TestResolveAccountListRejectsMissingNumericID(t *testing.T) {
-	require := require.New(t)
-	tmpDir := t.TempDir()
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
-
-	src, err := st.GetOrCreateSource("gmail", "alice@example.com")
-	require.NoError(err, "create source")
-
-	ids, err := collectionops.ResolveAccountList(t.Context(), st, []string{strconv.FormatInt(src.ID, 10)})
-	require.NoError(err, "resolveAccountList(existing id)")
-	require.Equal([]int64{src.ID}, ids, "resolveAccountList(existing id)")
-
-	// "999999" is neither an existing source ID nor an existing
-	// identifier/display name, so resolveAccountList errors via the
-	// final ResolveAccountFlag fall-through. Iter12 codex flagged that
-	// the prior shape errored *before* the fall-through, so a numeric
-	// identifier (e.g. unprefixed phone "15551234567") that wasn't a
-	// source ID would never get a chance to match by identifier. The
-	// test below asserts the fall-through path is reachable.
-	_, err = collectionops.ResolveAccountList(t.Context(), st, []string{"999999"})
-	require.Error(err, "expected error for missing numeric source ID")
-}
-
-// TestResolveAccountListNumericFallthroughResolvesIdentifier verifies
-// that a plain-digit token that does NOT match a source ID falls
-// through to identifier resolution. Regression test for iter12 codex
-// Low: previously, a numeric identifier (e.g. an unprefixed phone
-// number) that happened to not match a source ID would error
-// immediately instead of being looked up by identifier.
-func TestResolveAccountListNumericFallthroughResolvesIdentifier(t *testing.T) {
-	require := require.New(t)
-	tmpDir := t.TempDir()
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
-
-	// Create a source with a numeric identifier that is unlikely to
-	// collide with the auto-assigned source ID. Use a 12-digit string
-	// (way past any plausible primary-key value) so the test stays
-	// stable.
-	phoneIdentifier := "987654321098"
-	src, err := st.GetOrCreateSource("whatsapp", phoneIdentifier)
-	require.NoError(err, "create source")
-	require.NotEqual(phoneIdentifier, strconv.FormatInt(src.ID, 10),
-		"test assumption broken: source id %d collides with identifier", src.ID)
-
-	ids, err := collectionops.ResolveAccountList(t.Context(), st, []string{phoneIdentifier})
-	require.NoError(err, "resolveAccountList(numeric identifier)")
-	require.Equal([]int64{src.ID}, ids, "resolveAccountList(numeric identifier)")
-}
-
-func TestCollectionListAlignsWideNames(t *testing.T) {
-	var out bytes.Buffer
-	renderCollectionList(&out, []daemonclient.CLICollection{
-		{Name: "仕事のメール", SourceIDs: []int64{1, 2}, MessageCount: 12},
-		{Name: "Family", SourceIDs: []int64{3}, MessageCount: 3},
-	})
-
-	assert.Equal(t, "NAME          SOURCES  MESSAGES\n"+
-		"仕事のメール  2        12\n"+
-		"Family        1        3\n", out.String())
 }

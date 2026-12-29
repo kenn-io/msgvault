@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -133,7 +134,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 			result.DatabaseSizeBytes = &dbStats.DatabaseSize
 			result.DatabaseSizeScope = "global"
 		}
-		return printJSONTo(out, result)
+		return clioutput.WriteIndentedJSON(out, result)
 	}
 
 	if scoped {
@@ -182,14 +183,14 @@ func printStats(w io.Writer, s *store.Stats, showSize bool) {
 	if s.SourceDeletedCount > 0 {
 		total := s.MessageCount + s.SourceDeletedCount
 		_, _ = fmt.Fprintf(w, "  Messages:    %s (%s active, %s deleted from source)\n",
-			formatCount(total), formatCount(s.MessageCount), formatCount(s.SourceDeletedCount))
+			clioutput.FormatCount(total), clioutput.FormatCount(s.MessageCount), clioutput.FormatCount(s.SourceDeletedCount))
 	} else {
-		_, _ = fmt.Fprintf(w, "  Messages:    %s\n", formatCount(s.MessageCount))
+		_, _ = fmt.Fprintf(w, "  Messages:    %s\n", clioutput.FormatCount(s.MessageCount))
 	}
-	_, _ = fmt.Fprintf(w, "  Threads:     %s\n", formatCount(s.ThreadCount))
-	_, _ = fmt.Fprintf(w, "  Attachments: %s\n", formatCount(s.AttachmentCount))
-	_, _ = fmt.Fprintf(w, "  Labels:      %s\n", formatCount(s.LabelCount))
-	_, _ = fmt.Fprintf(w, "  Accounts:    %s\n", formatCount(s.SourceCount))
+	_, _ = fmt.Fprintf(w, "  Threads:     %s\n", clioutput.FormatCount(s.ThreadCount))
+	_, _ = fmt.Fprintf(w, "  Attachments: %s\n", clioutput.FormatCount(s.AttachmentCount))
+	_, _ = fmt.Fprintf(w, "  Labels:      %s\n", clioutput.FormatCount(s.LabelCount))
+	_, _ = fmt.Fprintf(w, "  Accounts:    %s\n", clioutput.FormatCount(s.SourceCount))
 	if showSize {
 		_, _ = fmt.Fprintf(w, "  Size:        %s\n", export.FormatBytesLong(s.DatabaseSize))
 	}

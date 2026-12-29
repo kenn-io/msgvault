@@ -145,6 +145,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/circleback \
 	./internal/cliauth \
 	./internal/cliscope \
+	./internal/collectioncmd \
 	./internal/collectionops \
 	./internal/config \
 	./internal/daemonanalytics \
