@@ -372,7 +372,7 @@ func (s *Server) recordPersonCardGap(in *personcard.Inputs, code string, err err
 }
 
 func (s *Server) gatherPersonCardContactState(ctx context.Context, personID int64, in *personcard.Inputs, opts personcard.Options) {
-	act, ok := s.store.(ActivityStore)
+	act, ok := s.store.(directory.ActivityStore)
 	if !ok {
 		s.recordPersonCardGap(in, "contact_state_unavailable", nil)
 		return

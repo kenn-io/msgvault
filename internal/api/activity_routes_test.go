@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -319,7 +320,7 @@ func TestActivityHTTPIndependentPagingPreviewAndNoteOnlyTargets(t *testing.T) {
 
 type failingActivityStore struct {
 	MessageStore
-	ActivityStore
+	directory.ActivityStore
 
 	err error
 }

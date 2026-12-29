@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -16,7 +17,7 @@ import (
 // The daemon passes storeAPIAdapter, not *store.Store, to the API server.
 // Keep this compile-time guard next to the production adapter so the optional
 // activity interface cannot silently regress to the route's 503 fallback.
-var _ api.ActivityStore = (*storeAPIAdapter)(nil)
+var _ directory.ActivityStore = (*storeAPIAdapter)(nil)
 
 func TestStoreAPIAdapterServesActivityRoute(t *testing.T) {
 	require := require.New(t)

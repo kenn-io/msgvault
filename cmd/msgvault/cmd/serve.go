@@ -2161,7 +2161,7 @@ var _ api.ConversationWindowStore = (*storeAPIAdapter)(nil)
 var _ api.ChangedMessageLister = (*storeAPIAdapter)(nil)
 var _ api.ArchiveIdentifier = (*storeAPIAdapter)(nil)
 var _ operations.HistoryReader = (*storeAPIAdapter)(nil)
-var _ api.ActivityStore = (*storeAPIAdapter)(nil)
+var _ directory.ActivityStore = (*storeAPIAdapter)(nil)
 var _ api.ParticipantIdentityContextStore = (*storeAPIAdapter)(nil)
 var _ interface {
 	ProfilePeersContext(ctx context.Context, participantIDs []int64) (map[int64][]int64, error)
