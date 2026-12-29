@@ -160,17 +160,14 @@
   let localError = $state('');
   let localPosting = $state(false);
   let localTurningOff = $state(false);
-  // Turning off drops status reads that started before it.
-  let localGeneration = 0;
   let localTimer: ReturnType<typeof setTimeout> | undefined;
   const localController = new AbortController();
   onDestroy(() => { localController.abort(); clearTimeout(localTimer); });
   async function loadLocalSearch(): Promise<void> {
     let dropped = false;
-    const generation = localGeneration;
     try {
       const { data, response, error } = await getLocalEmbeddings({ ...client, signal: localController.signal });
-      if (localController.signal.aborted || localTurningOff || generation !== localGeneration) return;
+      if (localController.signal.aborted || localTurningOff) return;
       // A rejection with a diagnostic, such as a malformed config, ends what this page can follow.
       if (!response.ok && error?.message) {
         // Drop the old status so the row offers a Retry that reads status again rather than Turn on.
@@ -202,17 +199,16 @@
     error = '';
     try {
       const { data, response, error } = await enableLocalEmbeddings(client);
-      if (!response.ok || !data) throw new Error(error?.message || "Couldn't turn on search by meaning.");
+      if (!response.ok || !data) throw new Error(error?.message || 'Could not turn on search by meaning.');
       localStatus = data;
       clearTimeout(localTimer);
       void loadLocalSearch();
-    } catch (cause) { localError = cause instanceof Error ? cause.message : "Couldn't turn on search by meaning."; }
+    } catch (cause) { localError = cause instanceof Error ? cause.message : 'Could not turn on search by meaning.'; }
     finally { localPosting = false; }
   }
   async function turnOffLocalSearch(): Promise<void> {
     if (localPosting) return;
     localPosting = localTurningOff = true;
-    localGeneration += 1;
     error = '';
     try {
       const { response, error: failed } = await disableLocalEmbeddings(client);

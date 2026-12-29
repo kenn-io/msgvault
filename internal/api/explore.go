@@ -1868,7 +1868,7 @@ func (s *Server) resolveEmptyVectorCandidates(
 ) (query.SearchSpec, string, bool) {
 	_, backend, cfg := s.vectorComponents()
 	if backend == nil {
-		s.writeVectorUnavailable(w)
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 		return query.SearchSpec{}, "", false
 	}
 	expectedFingerprint := ""
@@ -2070,7 +2070,7 @@ func (s *Server) enrichExploreSemanticRows(rows []query.EntryRow, request Explor
 func (s *Server) writeExploreVectorError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, vector.ErrNotEnabled):
-		s.writeVectorUnavailable(w)
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 	case errors.Is(err, vector.ErrIndexStale):
 		s.writeIndexStale(ctx, w, err)
 	case errors.Is(err, vector.ErrIndexBuilding):

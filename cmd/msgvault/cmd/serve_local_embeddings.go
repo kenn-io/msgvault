@@ -242,9 +242,6 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 	}
 	remove := config.CaseInsensitiveKeyRemovals(keys, tomlTableVector, "enabled", true)
 	saved, err := config.EditConfigTablesAfter(loaded.ConfigFilePath(), snapshot.ETag, remove, edits)
-	if errors.Is(err, config.ErrConfigConflict) {
-		return errors.New("Settings changed while turning off search by meaning. Try again.") //nolint:revive,staticcheck // Displayed in Settings.
-	}
 	if err != nil {
 		return err
 	}
