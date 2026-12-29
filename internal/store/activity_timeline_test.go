@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -369,9 +370,9 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 		})
 		require.NoError(err)
 		require.NoError(f.Store.ReplaceMessageRecipients(trID, "to", []int64{bob}, []string{"Bob"}))
-		evRef, err := store.ParseMeetingLinkRef(fmt.Sprintf("evt:%d", evID))
+		evRef, err := meetinglink.Parse(fmt.Sprintf("evt:%d", evID))
 		require.NoError(err)
-		trRef, err := store.ParseMeetingLinkRef(fmt.Sprintf("msg:%d", trID))
+		trRef, err := meetinglink.Parse(fmt.Sprintf("msg:%d", trID))
 		require.NoError(err)
 		_, err = f.Store.DecideMeetingLinkContext(t.Context(), evRef, trRef, "link")
 		require.NoError(err)

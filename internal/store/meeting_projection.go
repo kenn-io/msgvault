@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/meetingcontent"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 const meetingProjectionVersion = 2
@@ -91,10 +92,10 @@ func (s *Store) refreshMeetingProjectionWith(ctx context.Context, tx *loggedTx, 
 			ActionReason:   reason,
 		}
 	}
-	key := deriveMeetingLinkKey(content)
+	key := meetinglink.ContentKey(content)
 	full, err := json.Marshal(struct {
 		Content meetingcontent.Content
-		Key     meetingLinkKey
+		Key     meetinglink.Key
 	}{content, key})
 	if err != nil {
 		return fmt.Errorf("marshal meeting content hash: %w", err)
@@ -112,7 +113,7 @@ func (s *Store) refreshMeetingProjectionWith(ctx context.Context, tx *loggedTx, 
 	}
 	var linkKey any
 	if key[0] != "" {
-		linkKey = key.text()
+		linkKey = key.Text()
 	}
 	compact, err := json.Marshal(meetingcontent.ProjectionContent(content))
 	if err != nil {

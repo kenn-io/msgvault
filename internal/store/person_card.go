@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 var (
@@ -27,7 +28,7 @@ type PersonMeetingSummary struct {
 	Invited      bool
 	Participated bool
 	Cancelled    bool
-	endpoint     meetingDecisionEndpoint
+	endpoint     meetinglink.Endpoint
 	// sharesID marks an invitation with an automatic identifier another one has.
 	sharesID bool
 }
@@ -191,7 +192,7 @@ func (s *Store) listPersonRecentMeetings(
 				Start:        occurred.Time.UTC(),
 				Title:        title,
 				Participated: true,
-				endpoint:     meetingDecisionEndpoint{Kind: meetingRefMessage, ID: msgID},
+				endpoint:     meetinglink.Endpoint{Kind: meetinglink.Message, ID: msgID},
 			})
 		}
 		if err := rows.Err(); err != nil {
@@ -301,13 +302,13 @@ func (s *Store) coalescePersonMeetings(ctx context.Context, out []PersonMeetingS
 			truncated = true
 		}
 	}
-	root, _ := graph.reduce()
+	root, _ := graph.Reduce()
 
 	merged := make([]PersonMeetingSummary, 0, len(out))
 	byRoot := make(map[string]int, len(out))
 	for _, m := range out {
-		key := m.endpoint.ref()
-		if _, linked := graph.nodes[key]; !linked {
+		key := m.endpoint.Reference()
+		if _, linked := graph.Nodes[key]; !linked {
 			merged = append(merged, m)
 			continue
 		}
@@ -511,7 +512,7 @@ func (s *Store) listPersonInvitedOccurrences(
 // personInvitations summarizes the live occurrences that invite the person.
 func personInvitations(occurrences []CalendarOccurrence, emailSet map[string]struct{}) []PersonMeetingSummary {
 	out := make([]PersonMeetingSummary, 0, len(occurrences))
-	firstWithKey := map[meetingLinkKey]int{}
+	firstWithKey := map[meetinglink.Key]int{}
 	for _, occ := range occurrences {
 		if strings.EqualFold(occ.Status, calendarCancelledStatus) {
 			continue
@@ -554,22 +555,22 @@ func personInvitation(occ CalendarOccurrence) PersonMeetingSummary {
 		Start:    start,
 		Title:    occ.Subject,
 		Invited:  true,
-		endpoint: endpointFromRef(MeetingLinkRef{Kind: meetingRefEvent, MessageID: occ.MessageID, Identity: identity}),
+		endpoint: meetinglink.FromRef(meetinglink.Ref{Kind: meetinglink.Event, MessageID: occ.MessageID, Identity: identity}),
 	}
 }
 
 // personMeetingSeeds picks the meetings that might combine, since resolving each
 // one walks the link graph: transcripts, and invitations that share an
 // identifier, have a saved choice on their occurrence, or have merged copies.
-func (s *Store) personMeetingSeeds(ctx context.Context, meetings []PersonMeetingSummary) ([]meetingDecisionEndpoint, error) {
+func (s *Store) personMeetingSeeds(ctx context.Context, meetings []PersonMeetingSummary) ([]meetinglink.Endpoint, error) {
 	chosen, err := s.meetingChoiceOccurrenceKeys(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var seeds, rest []meetingDecisionEndpoint
+	var seeds, rest []meetinglink.Endpoint
 	for _, m := range meetings {
 		// A choice with an empty key can apply to any occurrence.
-		if m.endpoint.Kind == meetingRefMessage || m.sharesID || chosen[""] || chosen[m.endpoint.Key] {
+		if m.endpoint.Kind == meetinglink.Message || m.sharesID || chosen[""] || chosen[m.endpoint.Key] {
 			seeds = append(seeds, m.endpoint)
 		} else {
 			rest = append(rest, m.endpoint)

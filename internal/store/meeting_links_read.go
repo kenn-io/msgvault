@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 var ErrMeetingOccurrenceRequired = errors.New("copy the full occurrence reference from calendar events")
@@ -34,33 +35,27 @@ type MeetingRecord struct {
 	Unexpandable []CalendarUnexpandable `json:"unexpandable"`
 }
 
-type MeetingLinkRef struct {
-	OccurrenceRef
-
-	Kind string
-}
-
 // occurrenceKeys returns the aliases proved by the archived occurrence.
-func occurrenceKeys(o CalendarOccurrence) []meetingLinkKey {
+func occurrenceKeys(o CalendarOccurrence) []meetinglink.Key {
 	row := o.row
-	var keys []meetingLinkKey
+	var keys []meetinglink.Key
 	owner := strings.TrimSpace(row.CalendarID)
 	if owner != "" && row.Event.ProviderEventID != "" {
 		if row.Event.Kind != calendarSeriesKind {
-			keys = append(keys, canonicalMeetingKey("google_event_id", owner, row.Event.ProviderEventID, nil))
+			keys = append(keys, meetinglink.CanonicalKey("google_event_id", owner, row.Event.ProviderEventID, nil))
 		}
 		if o.SeriesMessageID != 0 && o.original != (calrecur.Identity{}) && (o.original.AllDay || o.original.Instant.Nanosecond() == 0) {
 			series := row.Event.SeriesProviderID
 			if series == "" {
 				series = row.Event.ProviderEventID
 			}
-			keys = append(keys, canonicalMeetingKey("google_event_id", owner, series+"_"+o.original.Key(), nil))
+			keys = append(keys, meetinglink.CanonicalKey("google_event_id", owner, series+"_"+o.original.Key(), nil))
 		}
 	}
 	if row.Event.ICalUID != "" {
 		keys = append(keys, meetingUIDKeys(row.Event.ICalUID, o.Start)...)
 		if o.AllDay && o.StartDate != "" {
-			keys = append(keys, meetingLinkKey{"ical_date", "", row.Event.ICalUID, o.StartDate})
+			keys = append(keys, meetinglink.Key{"ical_date", "", row.Event.ICalUID, o.StartDate})
 		}
 		if o.original != (calrecur.Identity{}) {
 			original := o.originalStart
@@ -69,7 +64,7 @@ func occurrenceKeys(o CalendarOccurrence) []meetingLinkKey {
 				original, _ = calendarOriginalStart(o.original, row.Event)
 			}
 			if o.original.AllDay {
-				keys = append(keys, meetingLinkKey{"ical_date", "", row.Event.ICalUID, o.original.Date})
+				keys = append(keys, meetinglink.Key{"ical_date", "", row.Event.ICalUID, o.original.Date})
 			}
 			keys = append(keys, meetingUIDKeys(row.Event.ICalUID, original)...)
 		}
@@ -78,11 +73,11 @@ func occurrenceKeys(o CalendarOccurrence) []meetingLinkKey {
 }
 
 // meetingUIDKeys returns no alias for an unavailable time.
-func meetingUIDKeys(uid string, at time.Time) []meetingLinkKey {
+func meetingUIDKeys(uid string, at time.Time) []meetinglink.Key {
 	if at.IsZero() {
 		return nil
 	}
-	return []meetingLinkKey{canonicalMeetingKey("ical_uid", "", uid, &at)}
+	return []meetinglink.Key{meetinglink.CanonicalKey("ical_uid", "", uid, &at)}
 }
 
 // meetingBound reports an unavailable time as nil.
@@ -98,10 +93,10 @@ func untimedMeetingCopy(row CalendarEventRow) (CalendarOccurrence, CalendarUnexp
 	if row.Event.Kind == calendarExceptionKind {
 		reason = "exception has no original start"
 	}
-	return CalendarOccurrence{row: row, Ref: formatMeetingOccurrence(OccurrenceRef{MessageID: row.MessageID}), MessageID: row.MessageID, SourceID: row.SourceID, Subject: row.Subject, Status: row.Event.Status, DeletedFromSource: row.DeletedFromSource}, CalendarUnexpandable{MessageID: row.MessageID, Reason: reason}
+	return CalendarOccurrence{row: row, Ref: meetinglink.FormatOccurrence(meetinglink.OccurrenceRef{MessageID: row.MessageID}), MessageID: row.MessageID, SourceID: row.SourceID, Subject: row.Subject, Status: row.Event.Status, DeletedFromSource: row.DeletedFromSource}, CalendarUnexpandable{MessageID: row.MessageID, Reason: reason}
 }
 
-func (s *Store) meetingRowsForKey(ctx context.Context, key meetingLinkKey, budget *int) ([]CalendarEventRow, error) {
+func (s *Store) meetingRowsForKey(ctx context.Context, key meetinglink.Key, budget *int) ([]CalendarEventRow, error) {
 	if key[0] == "google_event_id" {
 		base, _, _ := calrecur.ParseInstanceID(key[2])
 		return s.meetingEventRows(ctx, `e.provider_event_id IN (?, ?)`, []any{key[2], cmp.Or(base, key[2])}, budget)
@@ -161,10 +156,10 @@ func (s *Store) meetingRelatedRows(ctx context.Context, seeds []CalendarEventRow
 	return rows, nil
 }
 
-func (s *Store) meetingOccurrencesForKeys(ctx context.Context, keys []meetingLinkKey, budget *int, unexpandable *[]CalendarUnexpandable) (map[meetingLinkKey][]CalendarOccurrence, error) {
+func (s *Store) meetingOccurrencesForKeys(ctx context.Context, keys []meetinglink.Key, budget *int, unexpandable *[]CalendarUnexpandable) (map[meetinglink.Key][]CalendarOccurrence, error) {
 	groups := meetingSeriesWindows{}
-	wanted := make(map[meetingLinkKey]bool, len(keys))
-	matches := make(map[meetingLinkKey][]CalendarOccurrence)
+	wanted := make(map[meetinglink.Key]bool, len(keys))
+	matches := make(map[meetinglink.Key][]CalendarOccurrence)
 	for _, key := range keys {
 		rows, err := s.meetingRowsForKey(ctx, key, budget)
 		if err != nil {
@@ -172,7 +167,7 @@ func (s *Store) meetingOccurrencesForKeys(ctx context.Context, keys []meetingLin
 		}
 		_, _, instance := calrecur.ParseInstanceID(key[2])
 		if key[0] == "google_event_id" && !instance && slices.ContainsFunc(rows, func(row CalendarEventRow) bool {
-			return row.Event.Kind == calendarSeriesKind && canonicalMeetingKey("google_event_id", row.CalendarID, row.Event.ProviderEventID, nil) == key
+			return row.Event.Kind == calendarSeriesKind && meetinglink.CanonicalKey("google_event_id", row.CalendarID, row.Event.ProviderEventID, nil) == key
 		}) {
 			continue
 		}
@@ -290,20 +285,20 @@ func (s *Store) meetingNoteKeys(ctx context.Context, keys []string, budget *int)
 	return out, nil
 }
 
-func (s *Store) MeetingNotesContext(ctx context.Context, ref MeetingLinkRef) (MeetingRecord, error) {
+func (s *Store) MeetingNotesContext(ctx context.Context, ref meetinglink.Ref) (MeetingRecord, error) {
 	return s.meetingRecordContext(ctx, ref, true)
 }
 
-func (s *Store) meetingAutomaticRecord(ctx context.Context, ref MeetingLinkRef, budget *int, notesOnly bool) (MeetingRecord, error) {
+func (s *Store) meetingAutomaticRecord(ctx context.Context, ref meetinglink.Ref, budget *int, notesOnly bool) (MeetingRecord, error) {
 	record := MeetingRecord{Links: []MeetingLink{}, MessageIDs: []int64{}, Unexpandable: []CalendarUnexpandable{}}
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
 	if err != nil {
 		return record, err
 	}
 	defer release()
-	var keys []meetingLinkKey
+	var keys []meetinglink.Key
 	var seed CalendarOccurrence
-	if ref.Kind == meetingRefMessage {
+	if ref.Kind == meetinglink.Message {
 		var raw sql.NullString
 		scope, args := sourceScopeClause(ctx, "m.source_id")
 		err = s.db.QueryRowContext(ctx, `SELECT k.link_key FROM messages m LEFT JOIN meeting_details k ON k.message_id=m.id WHERE m.id=? AND m.message_type='meeting_transcript' AND m.deleted_at IS NULL`+scope, append([]any{ref.MessageID}, args...)...).Scan(&raw)
@@ -312,7 +307,7 @@ func (s *Store) meetingAutomaticRecord(ctx context.Context, ref MeetingLinkRef, 
 		}
 		record.MessageIDs = append(record.MessageIDs, ref.MessageID)
 		if raw.Valid {
-			var key meetingLinkKey
+			var key meetinglink.Key
 			if err := json.Unmarshal([]byte(raw.String), &key); err != nil {
 				return record, err
 			}
@@ -346,7 +341,7 @@ func (s *Store) meetingAutomaticRecord(ctx context.Context, ref MeetingLinkRef, 
 			record.Unexpandable = append(record.Unexpandable, page.Unexpandable...)
 			for _, o := range page.Occurrences {
 				// A retained edit proves its original series occurrence.
-				if o.Ref == formatMeetingOccurrence(ref.OccurrenceRef) || ref.Identity == (calrecur.Identity{}) && o.MessageID == ref.MessageID ||
+				if o.Ref == meetinglink.FormatOccurrence(ref.OccurrenceRef) || ref.Identity == (calrecur.Identity{}) && o.MessageID == ref.MessageID ||
 					ref.Identity != (calrecur.Identity{}) && o.SeriesMessageID == ref.MessageID && o.original.AllDay == ref.Identity.AllDay &&
 						(ref.Identity.AllDay && o.original.Date == ref.Identity.Date || !ref.Identity.AllDay && o.original.Instant.Equal(ref.Identity.Instant)) {
 					seed = o
@@ -385,7 +380,7 @@ func (s *Store) meetingAutomaticRecord(ctx context.Context, ref MeetingLinkRef, 
 		var texts []string
 		for _, key := range keys {
 			if key[0] != "google_event_id" || isMeetingInstanceKey(key) {
-				texts = append(texts, key.text())
+				texts = append(texts, key.Text())
 			}
 		}
 		if len(texts) > 0 {
@@ -405,9 +400,9 @@ func (s *Store) meetingAutomaticRecord(ctx context.Context, ref MeetingLinkRef, 
 	if seed.Ref != "" {
 		copies = append(copies, seed)
 	}
-	visited := make(map[meetingLinkKey]bool)
+	visited := make(map[meetinglink.Key]bool)
 	for len(keys) > 0 {
-		var pending []meetingLinkKey
+		var pending []meetinglink.Key
 		var texts []string
 		for _, key := range keys {
 			if visited[key] {
@@ -415,7 +410,7 @@ func (s *Store) meetingAutomaticRecord(ctx context.Context, ref MeetingLinkRef, 
 			}
 			visited[key] = true
 			pending = append(pending, key)
-			texts = append(texts, key.text())
+			texts = append(texts, key.Text())
 		}
 		keys = nil
 		if len(pending) == 0 {
@@ -483,13 +478,13 @@ func (s *Store) meetingAutomaticRecord(ctx context.Context, ref MeetingLinkRef, 
 			allowNotes := key[0] != "google_event_id" || instance || len(identities) == 1
 			if len(identities) > 1 {
 				// Notes with exact keys remain peers even if calendar matches are ambiguous.
-				if allowNotes && ref.Kind == meetingRefMessage && len(copies) == 0 {
-					record.MessageIDs = append(record.MessageIDs, notes[key.text()]...)
+				if allowNotes && ref.Kind == meetinglink.Message && len(copies) == 0 {
+					record.MessageIDs = append(record.MessageIDs, notes[key.Text()]...)
 				}
 				continue
 			}
 			if allowNotes {
-				record.MessageIDs = append(record.MessageIDs, notes[key.text()]...)
+				record.MessageIDs = append(record.MessageIDs, notes[key.Text()]...)
 			}
 			copies = append(copies, matched...)
 			for _, occurrence := range matched {
@@ -512,7 +507,7 @@ func (s *Store) meetingAutomaticRecord(ctx context.Context, ref MeetingLinkRef, 
 	return record, nil
 }
 
-func isMeetingInstanceKey(key meetingLinkKey) bool {
+func isMeetingInstanceKey(key meetinglink.Key) bool {
 	_, _, instance := calrecur.ParseInstanceID(key[2])
 	return instance
 }

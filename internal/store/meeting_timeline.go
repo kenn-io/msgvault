@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 // TimelinePersonMeeting is one projected calendar event or standalone meeting
@@ -31,8 +32,8 @@ var ErrCalendarOccurrenceNotFound = errors.New("calendar occurrence not found")
 // GetCalendarOccurrenceContext resolves a single evt:<id>[@key] reference within
 // the caller's source scope without scanning unrelated calendar series.
 func (s *Store) GetCalendarOccurrenceContext(ctx context.Context, rawRef string) (CalendarOccurrence, error) {
-	ref, err := ParseMeetingLinkRef(rawRef)
-	if err != nil || ref.Kind != meetingRefEvent {
+	ref, err := meetinglink.Parse(rawRef)
+	if err != nil || ref.Kind != meetinglink.Event {
 		return CalendarOccurrence{}, fmt.Errorf("%w: invalid calendar event reference", ErrInvalidActivityRequest)
 	}
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
@@ -42,7 +43,7 @@ func (s *Store) GetCalendarOccurrenceContext(ctx context.Context, rawRef string)
 	defer release()
 
 	budget := calrecur.RequestReadBudget
-	key, err := s.meetingOccurrenceKey(ctx, endpointFromRef(ref), &budget)
+	key, err := s.meetingOccurrenceKey(ctx, meetinglink.FromRef(ref), &budget)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
@@ -103,7 +104,7 @@ func (s *Store) GetCalendarOccurrenceContext(ctx context.Context, rawRef string)
 		}
 		return occ, nil
 	}
-	wantRef := key.ref()
+	wantRef := key.Reference()
 	for _, occ := range page.Occurrences {
 		if occ.Ref == wantRef {
 			return checkBounds(occ)
@@ -139,17 +140,17 @@ func (s *Store) resolveTimelineMeetingsInSnapshot(ctx context.Context, occurrenc
 	}
 
 	budget := calrecur.RequestReadBudget
-	seeds := make([]meetingDecisionEndpoint, 0, len(occurrences))
-	seedByRef := make(map[string]meetingDecisionEndpoint, len(occurrences))
+	seeds := make([]meetinglink.Endpoint, 0, len(occurrences))
+	seedByRef := make(map[string]meetinglink.Endpoint, len(occurrences))
 	for _, occ := range occurrences {
 		if occ.Ref == "" {
 			continue
 		}
-		parsed, err := ParseMeetingLinkRef(occ.Ref)
+		parsed, err := meetinglink.Parse(occ.Ref)
 		if err != nil {
 			continue
 		}
-		seed, err := s.meetingOccurrenceKey(ctx, endpointFromRef(parsed), &budget)
+		seed, err := s.meetingOccurrenceKey(ctx, meetinglink.FromRef(parsed), &budget)
 		if err != nil {
 			continue
 		}

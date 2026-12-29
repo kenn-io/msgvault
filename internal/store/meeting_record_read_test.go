@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
@@ -22,15 +23,15 @@ func TestMeetingRecordSourceScope(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		sources     []int64
-		ref         MeetingLinkRef
+		ref         meetinglink.Ref
 		wantNotes   []int64
 		wantEvent   bool
 		unavailable bool
 	}{
-		{"event with both sources", []int64{noteData.Message.SourceID, eventData.Message.SourceID}, MeetingLinkRef{Kind: "evt", MessageID: event}, []int64{note, indirect}, true, false},
-		{"note with notes source", []int64{noteData.Message.SourceID}, MeetingLinkRef{Kind: "msg", MessageID: note}, []int64{note}, false, false},
-		{"note outside scope", []int64{eventData.Message.SourceID}, MeetingLinkRef{Kind: "msg", MessageID: note}, nil, false, true},
-		{"event with calendar source", []int64{eventData.Message.SourceID}, MeetingLinkRef{Kind: "evt", MessageID: event}, nil, true, false},
+		{"event with both sources", []int64{noteData.Message.SourceID, eventData.Message.SourceID}, meetinglink.Ref{Kind: "evt", MessageID: event}, []int64{note, indirect}, true, false},
+		{"note with notes source", []int64{noteData.Message.SourceID}, meetinglink.Ref{Kind: "msg", MessageID: note}, []int64{note}, false, false},
+		{"note outside scope", []int64{eventData.Message.SourceID}, meetinglink.Ref{Kind: "msg", MessageID: note}, nil, false, true},
+		{"event with calendar source", []int64{eventData.Message.SourceID}, meetinglink.Ref{Kind: "evt", MessageID: event}, nil, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := sourcescope.WithSourceIDs(t.Context(), tc.sources)
@@ -56,13 +57,13 @@ func TestMeetingRecordLinkedTranscriptsWithinSourceScope(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	data, first := projectionFixture(t, st, "first", "meeting_json", `{}`)
 	_, second := projectionFixture(t, st, "second", "meeting_json", `{}`)
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: first}, MeetingLinkRef{Kind: "msg", MessageID: second}, "link")
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: first}, meetinglink.Ref{Kind: "msg", MessageID: second}, "link")
 	require.NoError(err)
 	other, err := st.GetOrCreateSource("meeting_import", "other@example.test")
 	require.NoError(err)
 	for _, sources := range [][]int64{{data.Message.SourceID}, {data.Message.SourceID, other.ID}} {
 		ctx := sourcescope.WithSourceIDs(t.Context(), sources)
-		record, err := st.MeetingRecordContext(ctx, MeetingLinkRef{Kind: "msg", MessageID: first})
+		record, err := st.MeetingRecordContext(ctx, meetinglink.Ref{Kind: "msg", MessageID: first})
 		require.NoError(err)
 		assert.ElementsMatch([]int64{first, second}, record.MessageIDs)
 	}
@@ -80,7 +81,7 @@ func TestMeetingRecordUntimedCancellation(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			st := newRFC822IDBackfillBackendStore(t)
 			_, event := calendarFixture(t, st, tc.name, tc.raw, "owner@example.com")
-			seeds := []MeetingLinkRef{{Kind: "evt", MessageID: event}}
+			seeds := []meetinglink.Ref{{Kind: "evt", MessageID: event}}
 			var note, uidNote int64
 			switch tc.name {
 			case "cancelled":
@@ -92,7 +93,7 @@ func TestMeetingRecordUntimedCancellation(t *testing.T) {
 				_, note = projectionFixture(t, st, "own", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"series_20270314T100000Z"}}`)
 			}
 			if note != 0 {
-				seeds = append(seeds, MeetingLinkRef{Kind: "msg", MessageID: note})
+				seeds = append(seeds, meetinglink.Ref{Kind: "msg", MessageID: note})
 			}
 			for _, seed := range seeds {
 				record, err := st.MeetingRecordContext(t.Context(), seed)
@@ -151,7 +152,7 @@ func TestMeetingRecordStandaloneCancellationPartialBounds(t *testing.T) {
 			} else {
 				_, note = projectionFixture(t, st, "note", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"cancelled"}}`)
 			}
-			for _, seed := range []MeetingLinkRef{{Kind: "evt", MessageID: event}, {Kind: "msg", MessageID: note}} {
+			for _, seed := range []meetinglink.Ref{{Kind: "evt", MessageID: event}, {Kind: "msg", MessageID: note}} {
 				record, err := st.MeetingRecordContext(t.Context(), seed)
 				require.NoError(err)
 				require.Len(record.Links, 1)
@@ -184,7 +185,7 @@ func TestMeetingRecordCancelledOccurrenceSparseMaster(t *testing.T) {
 		st := newRFC822IDBackfillBackendStore(t)
 		_, event := calendarFixture(t, st, "sparse", `{"id":"series_20270314T100000Z","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"status":"cancelled"}`, "owner@example.com")
 		_, note := projectionFixture(t, st, "note", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"series_20270314T100000Z"}}`)
-		for _, seed := range []MeetingLinkRef{{Kind: "msg", MessageID: note}, {Kind: "evt", MessageID: event}} {
+		for _, seed := range []meetinglink.Ref{{Kind: "msg", MessageID: note}, {Kind: "evt", MessageID: event}} {
 			record, err := st.MeetingRecordContext(t.Context(), seed)
 			require.NoError(err)
 			require.Len(record.Links, 1)
@@ -214,12 +215,12 @@ func TestMeetingRecordCancelledOccurrenceSparseMaster(t *testing.T) {
 			_, event := calendarFixture(t, st, "sparse", fmt.Sprintf(`{"id":%q,"recurringEventId":"series","originalStartTime":%s,"status":"cancelled"}`, tc.eventID, tc.original), "owner@example.com")
 			_, note := projectionFixture(t, st, "note", "granola_json", fmt.Sprintf(`{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":%q}}`, tc.eventID))
 			_, master := calendarFixture(t, st, "master", fmt.Sprintf(`{"id":"series","start":%s,"end":%s,"recurrence":[%q]}`, tc.start, tc.end, tc.recurrence), "owner@example.com")
-			seeds := []MeetingLinkRef{{Kind: "evt", MessageID: event}, {Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, tc.identity)}}
+			seeds := []meetinglink.Ref{{Kind: "evt", MessageID: event}, {Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, tc.identity)}}
 			if !tc.supported {
-				seeds = append(seeds, MeetingLinkRef{Kind: "msg", MessageID: note})
+				seeds = append(seeds, meetinglink.Ref{Kind: "msg", MessageID: note})
 			}
 			if tc.typeChange {
-				seeds = []MeetingLinkRef{{Kind: "evt", MessageID: event}, {Kind: "msg", MessageID: note}}
+				seeds = []meetinglink.Ref{{Kind: "evt", MessageID: event}, {Kind: "msg", MessageID: note}}
 			}
 			for _, seed := range seeds {
 				record, err := st.MeetingRecordContext(t.Context(), seed)
@@ -248,7 +249,7 @@ func TestMeetingRecordZeroStartNoteNotLinked(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	_, sparse := calendarFixture(t, st, "no-start", `{"id":"no-start","recurringEventId":"absent","status":"cancelled","iCalUID":"zero@example.org","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"}}`, "owner@example.com")
 	_, zero := projectionFixture(t, st, "zero-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"zero@example.org","startsAt":"0001-01-01T00:00:00Z"}}`)
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: sparse})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: sparse})
 	require.NoError(err)
 	assert.NotContains(record.MessageIDs, zero)
 }
@@ -259,7 +260,7 @@ func TestMeetingRecordOrphanAllDayDoesNotGuessOriginalZone(t *testing.T) {
 	_, event := calendarFixture(t, st, "orphan", `{"id":"edit","recurringEventId":"series","iCalUID":"zone@example.org","originalStartTime":{"date":"2027-03-14"},"start":{"date":"2027-03-15","timeZone":"Asia/Tokyo"},"end":{"date":"2027-03-16","timeZone":"Asia/Tokyo"}}`, "owner@example.com")
 	_, unrelated := projectionFixture(t, st, "unrelated", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"zone@example.org","startsAt":"2027-03-13T15:00:00Z"}}`)
 	_, matched := projectionFixture(t, st, "matching", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"edit"}}`)
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event})
 	require.NoError(err)
 	require.Len(record.Links, 1)
 	assert.Contains(record.MessageIDs, matched)
@@ -272,7 +273,7 @@ func TestMeetingRecordNoteLookupSharesBudget(t *testing.T) {
 	projectionFixture(t, st, "first", "granola_json", raw)
 	projectionFixture(t, st, "second", "granola_json", raw)
 	budget := 1
-	_, err := st.meetingNoteKeys(t.Context(), []string{canonicalMeetingKey("google_event_id", "owner@example.com", "event_20270314T100000Z", nil).text()}, &budget)
+	_, err := st.meetingNoteKeys(t.Context(), []string{meetinglink.CanonicalKey("google_event_id", "owner@example.com", "event_20270314T100000Z", nil).Text()}, &budget)
 	assert.ErrorIs(t, err, ErrQueryTooBroad)
 }
 
@@ -282,7 +283,7 @@ func TestMeetingRecordReportsUnsupportedSeries(t *testing.T) {
 	_, series := calendarFixture(t, st, "unsupported-series", `{"id":"unsupported","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=YEARLY;BYWEEKNO=20"]}`)
 	_, supportedCopy := calendarFixture(t, st, "supported-copy", `{"id":"copy","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
 	_, note := projectionFixture(t, st, "note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"uid@example.org","startsAt":"2027-03-14T10:00:00Z"}}`)
-	for _, ref := range []MeetingLinkRef{{Kind: "msg", MessageID: note}, {Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}} {
+	for _, ref := range []meetinglink.Ref{{Kind: "msg", MessageID: note}, {Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		requirements.NoError(err)
 		assertions.Equal([]CalendarUnexpandable{{MessageID: series, Reason: "unsupported recurrence"}}, record.Unexpandable)
@@ -299,7 +300,7 @@ func TestMeetingRecordReportsUnsupportedSeries(t *testing.T) {
 		}
 	}
 	_, supported := calendarFixture(t, st, "supported-series", `{"id":"supported","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: supported, Identity: occurrenceIdentity(t, "20270314T100000Z")})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: supported, Identity: occurrenceIdentity(t, "20270314T100000Z")})
 	requirements.NoError(err)
 	assertions.NotNil(record.Unexpandable)
 	assertions.Empty(record.Unexpandable)
@@ -310,7 +311,7 @@ func TestMeetingRecordReportsUnsupportedSeries(t *testing.T) {
 		_, series := calendarFixture(t, st, "unsupported-series", `{"id":"unsupported","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=YEARLY;BYWEEKNO=20"]}`)
 		_, note := projectionFixture(t, st, "unproven-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"uid@example.org","startsAt":"2027-03-21T10:00:00Z"}}`)
 		calendarFixture(t, st, "unproven-copy", `{"id":"copy","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-21T10:00:00Z"},"end":{"dateTime":"2027-03-21T11:00:00Z"}}`)
-		record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270321T100000Z")})
+		record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270321T100000Z")})
 		require.NoError(err)
 		assert.Equal([]CalendarUnexpandable{{MessageID: series, Reason: "unsupported recurrence"}}, record.Unexpandable)
 		assert.NotContains(record.MessageIDs, note)
@@ -330,13 +331,13 @@ func TestMeetingRecordReadsNotesBeforeCalendarImport(t *testing.T) {
 			_, first := projectionFixture(t, st, "first", tc.format, tc.first)
 			_, second := projectionFixture(t, st, "second", tc.format, tc.second)
 			for _, id := range []int64{first, second} {
-				record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: id})
+				record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: id})
 				require.NoError(err)
 				assert.Equal([]int64{first, second}, record.MessageIDs)
 			}
 			if tc.other != "" {
 				_, other := projectionFixture(t, st, "other", tc.format, tc.other)
-				record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: other})
+				record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: other})
 				require.NoError(err)
 				assert.Equal([]int64{other}, record.MessageIDs)
 			}
@@ -352,16 +353,16 @@ func TestMeetingRecordMovedOccurrenceCollidesWithNextWeek(t *testing.T) {
 	_, second := projectionFixture(t, st, "second-review", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"review@example.org","startsAt":"2027-03-21T10:00:00Z"}}`)
 	for _, tc := range []struct {
 		name  string
-		ref   MeetingLinkRef
+		ref   meetinglink.Ref
 		want  []int64
 		links int
 		link  int64
 	}{
-		{"master original", MeetingLinkRef{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270314T100000Z")}, []int64{first}, 1, moved},
-		{"moved", MeetingLinkRef{Kind: "evt", MessageID: moved}, []int64{first}, 1, moved},
-		{"original note", MeetingLinkRef{Kind: "msg", MessageID: first}, []int64{first}, 1, moved},
-		{"next week", MeetingLinkRef{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270321T100000Z")}, []int64{}, 1, master},
-		{"ambiguous note", MeetingLinkRef{Kind: "msg", MessageID: second}, []int64{second}, 0, 0},
+		{"master original", meetinglink.Ref{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270314T100000Z")}, []int64{first}, 1, moved},
+		{"moved", meetinglink.Ref{Kind: "evt", MessageID: moved}, []int64{first}, 1, moved},
+		{"original note", meetinglink.Ref{Kind: "msg", MessageID: first}, []int64{first}, 1, moved},
+		{"next week", meetinglink.Ref{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270321T100000Z")}, []int64{}, 1, master},
+		{"ambiguous note", meetinglink.Ref{Kind: "msg", MessageID: second}, []int64{second}, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -381,12 +382,12 @@ func TestMeetingRecordMovedOccurrenceCollidesWithNextWeek(t *testing.T) {
 	_, single := calendarFixture(t, st, "single-review", `{"id":"single","iCalUID":"review@example.org","start":{"dateTime":"2027-03-21T10:00:00Z"},"end":{"dateTime":"2027-03-21T11:00:00Z"}}`)
 	_, peer := projectionFixture(t, st, "peer-review", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"review@example.org","startsAt":"2027-03-21T10:00:00Z"}}`)
 	for _, id := range []int64{second, peer} {
-		record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: id})
+		record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: id})
 		require.NoError(t, err)
 		assert.Empty(t, record.Links)
 		assert.Equal(t, []int64{second, peer}, record.MessageIDs)
 	}
-	for _, ref := range []MeetingLinkRef{{Kind: "evt", MessageID: moved}, {Kind: "evt", MessageID: single}, {Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270321T100000Z")}} {
+	for _, ref := range []meetinglink.Ref{{Kind: "evt", MessageID: moved}, {Kind: "evt", MessageID: single}, {Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270321T100000Z")}} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		require.NoError(t, err)
 		assert.NotContains(t, record.MessageIDs, second)
@@ -400,7 +401,7 @@ func TestMeetingRecordCancelledAndOrphanOccurrence(t *testing.T) {
 	_, master := calendarFixture(t, st, "series", `{"id":"series","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
 	_, cancelled := calendarFixture(t, st, "cancelled", `{"id":"cancelled","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-21T10:00:00Z"},"status":"cancelled"}`)
 	_, cancelledNote := projectionFixture(t, st, "cancelled-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"uid@example.org","startsAt":"2027-03-21T10:00:00Z"}}`)
-	for _, seed := range []MeetingLinkRef{{Kind: "evt", MessageID: cancelled}, {Kind: "msg", MessageID: cancelledNote}} {
+	for _, seed := range []meetinglink.Ref{{Kind: "evt", MessageID: cancelled}, {Kind: "msg", MessageID: cancelledNote}} {
 		record, err := st.MeetingRecordContext(t.Context(), seed)
 		require.NoError(err)
 		require.Len(record.Links, 1)
@@ -409,7 +410,7 @@ func TestMeetingRecordCancelledAndOrphanOccurrence(t *testing.T) {
 	}
 	_, orphan := calendarFixture(t, st, "orphan-moved", `{"id":"orphan","recurringEventId":"absent","iCalUID":"orphan@example.org","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T12:00:00Z"},"end":{"dateTime":"2027-03-15T13:00:00Z"}}`)
 	_, orphanNote := projectionFixture(t, st, "orphan-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"orphan@example.org","startsAt":"2027-03-14T10:00:00Z"}}`)
-	for _, seed := range []MeetingLinkRef{{Kind: "evt", MessageID: orphan}, {Kind: "msg", MessageID: orphanNote}} {
+	for _, seed := range []meetinglink.Ref{{Kind: "evt", MessageID: orphan}, {Kind: "msg", MessageID: orphanNote}} {
 		record, err := st.MeetingRecordContext(t.Context(), seed)
 		require.NoError(err)
 		require.Len(record.Links, 1)
@@ -436,9 +437,9 @@ func TestMeetingRecordAllDayOccurrence(t *testing.T) {
 				notes = append(notes, note)
 			}
 			for i, key := range tc.keys {
-				seeds := []MeetingLinkRef{{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, key)}}
+				seeds := []meetinglink.Ref{{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, key)}}
 				if tc.name == "all-day" && i == 0 {
-					seeds = append(seeds, MeetingLinkRef{Kind: "msg", MessageID: notes[i]})
+					seeds = append(seeds, meetinglink.Ref{Kind: "msg", MessageID: notes[i]})
 				}
 				for _, seed := range seeds {
 					record, err := st.MeetingRecordContext(t.Context(), seed)
@@ -483,12 +484,12 @@ func TestMeetingRecordAllDayEditOriginalZone(t *testing.T) {
 			}
 			_, edit := calendarFixture(t, st, "edit", editRaw, "owner@example.com")
 			_, note := projectionFixture(t, st, "note", "twenty_json", fmt.Sprintf(`{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"zone@example.org","startsAt":%q}}`, tc.noteStart))
-			seeds := []MeetingLinkRef{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: note}}
+			seeds := []meetinglink.Ref{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: note}}
 			var midnight int64
 			if tc.unavailable {
 				midnight = note
 				_, note = projectionFixture(t, st, "exact", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"edit"}}`)
-				seeds = []MeetingLinkRef{{Kind: "evt", MessageID: edit}}
+				seeds = []meetinglink.Ref{{Kind: "evt", MessageID: edit}}
 				window := time.Date(2027, 3, 15, 0, 0, 0, 0, time.UTC)
 				page, err := st.ListCalendarOccurrencesContext(t.Context(), window, window.AddDate(0, 0, 1))
 				require.NoError(err)
@@ -499,7 +500,7 @@ func TestMeetingRecordAllDayEditOriginalZone(t *testing.T) {
 				assert.Contains(page.Unexpandable, CalendarUnexpandable{MessageID: master, Reason: "unsupported recurrence"})
 			}
 			if !tc.supported && !tc.unavailable {
-				seeds = append(seeds, MeetingLinkRef{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, tc.identity)})
+				seeds = append(seeds, meetinglink.Ref{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, tc.identity)})
 			}
 			for _, seed := range seeds {
 				record, err := st.MeetingRecordContext(t.Context(), seed)
@@ -540,14 +541,14 @@ func TestMeetingRecordCalendarStateAndMissing(t *testing.T) {
 			_, err := st.db.Exec(`UPDATE messages SET deleted_from_source_at = ? WHERE id = ?`, time.Now(), id)
 			require.NoError(err)
 		}
-		record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: id})
+		record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: id})
 		require.NoError(err)
 		require.Len(record.Links, 1)
 		assert.Equal(tc.status, record.Links[0].Status)
 		assert.Equal(tc.deleted, record.Links[0].DeletedFromSource)
 		assert.Empty(record.Unexpandable)
 	}
-	_, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: 999999})
+	_, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: 999999})
 	assert.ErrorIs(err, sql.ErrNoRows)
 }
 
@@ -565,7 +566,7 @@ func TestMeetingRecordScopedGoogleIDs(t *testing.T) {
 		require.NoError(err)
 	}
 	_, note := projectionFixture(t, st, "note", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"2su99n6iiik37iiknmb5t4fkfh_20260127T153000Z","scheduled_start_time":"2026-01-27T15:30:00Z"}}`)
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 	require.NoError(err)
 	require.Len(record.Links, 1)
 	assert.Equal(t, fmt.Sprintf("evt:%d", own), record.Links[0].Ref)
@@ -573,7 +574,7 @@ func TestMeetingRecordScopedGoogleIDs(t *testing.T) {
 		id   int64
 		want []int64
 	}{{own, []int64{note}}, {shared, []int64{}}} {
-		record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: tc.id})
+		record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: tc.id})
 		require.NoError(err)
 		assert.Equal(t, tc.want, record.MessageIDs)
 	}
@@ -590,7 +591,7 @@ func TestMeetingRecordDerivedGoogleAlias(t *testing.T) {
 			calendarFixture(t, st, "master", fmt.Sprintf(`{"id":"series","start":%s,"end":%s,"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, tc.start, tc.end), "owner@example.com")
 			_, edit := calendarFixture(t, st, "edit", fmt.Sprintf(`{"id":"edit","recurringEventId":"series","originalStartTime":%s,"start":%s,"end":%s}`, tc.original, tc.movedStart, tc.movedEnd), "owner@example.com")
 			_, note := projectionFixture(t, st, "derived", "granola_json", fmt.Sprintf(`{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"series_%s"}}`, tc.key))
-			for _, seed := range []MeetingLinkRef{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: note}} {
+			for _, seed := range []meetinglink.Ref{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: note}} {
 				record, err := st.MeetingRecordContext(t.Context(), seed)
 				require.NoError(err)
 				require.Len(record.Links, 1)
@@ -623,9 +624,9 @@ func TestMeetingRecordFollowsAliasesAcrossCalendarCopies(t *testing.T) {
 			_, first := calendarFixture(t, st, "first-copy", firstRaw, "owner@example.com")
 			_, second := calendarFixture(t, st, "second-copy", secondRaw, "other@example.com")
 			_, note := projectionFixture(t, st, "note-copy", tc.format, tc.raw)
-			seeds := []MeetingLinkRef{{Kind: "msg", MessageID: note}}
+			seeds := []meetinglink.Ref{{Kind: "msg", MessageID: note}}
 			if !tc.partial {
-				seeds = append(seeds, MeetingLinkRef{Kind: "evt", MessageID: first}, MeetingLinkRef{Kind: "evt", MessageID: second})
+				seeds = append(seeds, meetinglink.Ref{Kind: "evt", MessageID: first}, meetinglink.Ref{Kind: "evt", MessageID: second})
 			}
 			for _, seed := range seeds {
 				record, err := st.MeetingRecordContext(t.Context(), seed)
@@ -660,15 +661,15 @@ func TestMeetingRecordAllDayCopiesAcrossTimeZones(t *testing.T) {
 			firstData, first := calendarFixture(t, st, "ny", fmt.Sprintf(`{"id":"ny","iCalUID":"uid@example.org","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"}%s}`, recurrence), "ny@example.com")
 			secondData, second := calendarFixture(t, st, "tokyo", fmt.Sprintf(`{"id":"tokyo","iCalUID":"uid@example.org","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"}%s}`, recurrence), "tokyo@example.com")
 			_, note := projectionFixture(t, st, "note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"uid@example.org","startsAt":"2027-03-14T05:00:00Z"}}`)
-			seeds := []MeetingLinkRef{{Kind: "msg", MessageID: note}}
+			seeds := []meetinglink.Ref{{Kind: "msg", MessageID: note}}
 			suffix := ""
 			if recurring {
 				_, firstMoved := calendarFixture(t, st, "ny-moved", `{"id":"ny-moved","iCalUID":"uid@example.org","recurringEventId":"ny","originalStartTime":{"date":"2027-03-14"},"start":{"date":"2027-03-15"},"end":{"date":"2027-03-16"}}`, "ny@example.com")
 				_, secondMoved := calendarFixture(t, st, "tokyo-moved", `{"id":"tokyo-moved","iCalUID":"uid@example.org","recurringEventId":"tokyo","originalStartTime":{"date":"2027-03-14"},"start":{"date":"2027-03-15"},"end":{"date":"2027-03-16"}}`, "tokyo@example.com")
-				seeds = append(seeds, MeetingLinkRef{Kind: "evt", MessageID: first, Identity: occurrenceIdentity(t, "20270314")}, MeetingLinkRef{Kind: "evt", MessageID: second, Identity: occurrenceIdentity(t, "20270314")}, MeetingLinkRef{Kind: "evt", MessageID: firstMoved}, MeetingLinkRef{Kind: "evt", MessageID: secondMoved})
+				seeds = append(seeds, meetinglink.Ref{Kind: "evt", MessageID: first, Identity: occurrenceIdentity(t, "20270314")}, meetinglink.Ref{Kind: "evt", MessageID: second, Identity: occurrenceIdentity(t, "20270314")}, meetinglink.Ref{Kind: "evt", MessageID: firstMoved}, meetinglink.Ref{Kind: "evt", MessageID: secondMoved})
 				suffix = "@20270314"
 			} else {
-				seeds = append(seeds, MeetingLinkRef{Kind: "evt", MessageID: first}, MeetingLinkRef{Kind: "evt", MessageID: second})
+				seeds = append(seeds, meetinglink.Ref{Kind: "evt", MessageID: first}, meetinglink.Ref{Kind: "evt", MessageID: second})
 			}
 			require.NoError(st.UpdateSourceSyncConfig(t.Context(), firstData.Message.SourceID, `{"calendar_id":"ny@example.com","time_zone":"America/New_York"}`))
 			require.NoError(st.UpdateSourceSyncConfig(t.Context(), secondData.Message.SourceID, `{"calendar_id":"tokyo@example.com","time_zone":"Asia/Tokyo"}`))
@@ -681,7 +682,7 @@ func TestMeetingRecordAllDayCopiesAcrossTimeZones(t *testing.T) {
 				assert.Equal([]int64{note}, record.MessageIDs)
 			}
 			if recurring {
-				next, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: first, Identity: occurrenceIdentity(t, "20270321")})
+				next, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: first, Identity: occurrenceIdentity(t, "20270321")})
 				require.NoError(err)
 				require.Len(next.Links, 2)
 				assert.Empty(next.MessageIDs)
@@ -695,17 +696,18 @@ func TestMeetingRecordSkipsUnrelatedExceptionsWithinBudget(t *testing.T) {
 	assert := assert.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
 	data, master := calendarFixture(t, st, "master-budget", `{"id":"cap-series","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
-	bulkCalendarCandidates(t, st, data.Message.SourceID, data.Message.ConversationID, "exception", 150)
+	const readLimit = 10
+	bulkCalendarCandidates(t, st, data.Message.SourceID, data.Message.ConversationID, "exception", readLimit+2)
 	_, err := st.db.Exec(`UPDATE calendar_events SET ical_uid = 'uid@example.org' WHERE kind = 'exception'`)
 	require.NoError(err)
 	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
 	require.NoError(err)
 	defer release()
 	at := time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC)
-	key := canonicalMeetingKey("ical_uid", "", "uid@example.org", &at)
-	budget := 100
+	key := meetinglink.CanonicalKey("ical_uid", "", "uid@example.org", &at)
+	budget := readLimit
 	var unexpandable []CalendarUnexpandable
-	matches, err := st.meetingOccurrencesForKeys(ctx, []meetingLinkKey{key}, &budget, &unexpandable)
+	matches, err := st.meetingOccurrencesForKeys(ctx, []meetinglink.Key{key}, &budget, &unexpandable)
 	require.NoError(err)
 	require.Len(matches[key], 1)
 	assert.Equal(fmt.Sprintf("evt:%d@20270314T100000Z", master), matches[key][0].Ref)
@@ -729,7 +731,7 @@ func TestMeetingRecordEndOnlyMatchesCompleteCopy(t *testing.T) {
 				data, partial := calendarFixture(t, st, "partial", fmt.Sprintf(`{"id":"event","status":"cancelled","end":%s}`, tc.end), "second@example.com")
 				require.NoError(st.UpdateSourceSyncConfig(t.Context(), data.Message.SourceID, `{"calendar_id":"owner@example.com","time_zone":"UTC"}`))
 				_, note := projectionFixture(t, st, "note", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"event"}}`)
-				for _, ref := range []MeetingLinkRef{{Kind: "evt", MessageID: complete}, {Kind: "evt", MessageID: partial}, {Kind: "msg", MessageID: note}} {
+				for _, ref := range []meetinglink.Ref{{Kind: "evt", MessageID: complete}, {Kind: "evt", MessageID: partial}, {Kind: "msg", MessageID: note}} {
 					record, err := st.MeetingRecordContext(t.Context(), ref)
 					require.NoError(err)
 					require.Len(record.Links, 2)
@@ -740,7 +742,7 @@ func TestMeetingRecordEndOnlyMatchesCompleteCopy(t *testing.T) {
 				if !differentEnd {
 					data, _ = calendarFixture(t, st, "other", fmt.Sprintf(`{"id":"event","start":%s,"end":%s}`, tc.otherStart, tc.end), "third@example.com")
 					require.NoError(st.UpdateSourceSyncConfig(t.Context(), data.Message.SourceID, `{"calendar_id":"owner@example.com","time_zone":"UTC"}`))
-					record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+					record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 					require.NoError(err)
 					assert.Equal([]int64{note}, record.MessageIDs)
 					assert.Empty(record.Links)
@@ -748,12 +750,12 @@ func TestMeetingRecordEndOnlyMatchesCompleteCopy(t *testing.T) {
 				}
 				data, second := calendarFixture(t, st, "second-partial", fmt.Sprintf(`{"id":"event","status":"cancelled","end":%s}`, tc.otherEnd), "fourth@example.com")
 				require.NoError(st.UpdateSourceSyncConfig(t.Context(), data.Message.SourceID, `{"calendar_id":"owner@example.com","time_zone":"UTC"}`))
-				record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+				record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 				require.NoError(err)
 				assert.Equal([]int64{note}, record.MessageIDs)
 				assert.Empty(record.Links)
 				for _, id := range []int64{partial, second} {
-					record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: id})
+					record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: id})
 					require.NoError(err)
 					require.Len(record.Links, 1)
 					assert.Equal(fmt.Sprintf("evt:%d", id), record.Links[0].Ref)
@@ -800,7 +802,7 @@ func TestMeetingRecordSeriesNotesByOwner(t *testing.T) {
 			}
 			_, first := projectionFixture(t, st, "week-one", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"series","scheduled_start_time":"2027-03-14T10:00:00Z"}}`)
 			if tc.otherOwner {
-				for _, seed := range []MeetingLinkRef{{Kind: "evt", MessageID: copyID}, {Kind: "msg", MessageID: first}} {
+				for _, seed := range []meetinglink.Ref{{Kind: "evt", MessageID: copyID}, {Kind: "msg", MessageID: first}} {
 					record, err := st.MeetingRecordContext(t.Context(), seed)
 					require.NoError(err)
 					require.Len(record.Links, 1)
@@ -811,7 +813,7 @@ func TestMeetingRecordSeriesNotesByOwner(t *testing.T) {
 			}
 			_, second := projectionFixture(t, st, "week-two", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"series","scheduled_start_time":"2027-03-21T10:00:00Z"}}`)
 			for _, id := range []int64{first, second} {
-				record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: id})
+				record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: id})
 				require.NoError(err)
 				assert.Equal([]int64{id}, record.MessageIDs)
 				assert.Empty(record.Links)
@@ -819,7 +821,7 @@ func TestMeetingRecordSeriesNotesByOwner(t *testing.T) {
 			if tc.mode == "two copies" {
 				data, event := calendarFixture(t, st, "first-event", `{"id":"series","start":{"dateTime":"2027-03-14T12:00:00Z"},"end":{"dateTime":"2027-03-14T13:00:00Z"}}`, "first@example.com")
 				require.NoError(st.UpdateSourceSyncConfig(t.Context(), data.Message.SourceID, `{"calendar_id":"owner@example.com","account_email":"first@example.com","time_zone":"UTC"}`))
-				for _, seed := range []MeetingLinkRef{{Kind: "msg", MessageID: first}, {Kind: "msg", MessageID: second}, {Kind: "evt", MessageID: event}} {
+				for _, seed := range []meetinglink.Ref{{Kind: "msg", MessageID: first}, {Kind: "msg", MessageID: second}, {Kind: "evt", MessageID: event}} {
 					record, err := st.MeetingRecordContext(t.Context(), seed)
 					require.NoError(err)
 					require.Len(record.Links, 1)
@@ -829,7 +831,7 @@ func TestMeetingRecordSeriesNotesByOwner(t *testing.T) {
 				data, _ = calendarFixture(t, st, "second-event", `{"id":"series","start":{"dateTime":"2027-03-21T12:00:00Z"},"end":{"dateTime":"2027-03-21T13:00:00Z"}}`, "second@example.com")
 				require.NoError(st.UpdateSourceSyncConfig(t.Context(), data.Message.SourceID, `{"calendar_id":"owner@example.com","account_email":"second@example.com","time_zone":"UTC"}`))
 				for _, id := range []int64{first, second} {
-					record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: id})
+					record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: id})
 					require.NoError(err)
 					assert.Equal([]int64{id}, record.MessageIDs)
 					assert.Empty(record.Links)
@@ -837,7 +839,7 @@ func TestMeetingRecordSeriesNotesByOwner(t *testing.T) {
 				return
 			}
 			if tc.copy {
-				record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: copyID})
+				record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: copyID})
 				require.NoError(err)
 				require.Len(record.Links, 1)
 				assert.Equal(fmt.Sprintf("evt:%d", copyID), record.Links[0].Ref)
@@ -851,7 +853,7 @@ func TestMeetingRecordSeriesNotesByOwner(t *testing.T) {
 				assert.Contains(record.Unexpandable, CalendarUnexpandable{MessageID: copyID, Reason: "missing event bounds"})
 			} else {
 				for _, key := range []string{"20270314T100000Z", "20270321T100000Z"} {
-					record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, key)})
+					record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, key)})
 					require.NoError(err)
 					require.Len(record.Links, 1)
 					assert.Equal(fmt.Sprintf("evt:%d@%s", master, key), record.Links[0].Ref)
@@ -887,7 +889,7 @@ func TestMeetingRecordNoteExpansionExhaustsSharedBudget(t *testing.T) {
 	_, copyID := projectionFixture(t, st, "budget-copy", "twenty_json", raw)
 	_, err := st.db.ExecContext(t.Context(), `UPDATE messages SET sent_at = ? WHERE id IN (?, ?)`, time.Date(2027, 3, 14, 12, 0, 0, 0, time.UTC), note, copyID)
 	require.NoError(t, err)
-	_, err = st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+	_, err = st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 	require.ErrorIs(t, err, ErrQueryTooBroad)
 }
 
@@ -895,7 +897,7 @@ func TestMeetingRecordRetainsRecurrenceBudgetWarning(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	_, series := calendarFixture(t, st, "long-series", `{"id":"series","iCalUID":"long@example.org","start":{"dateTime":"1880-01-01T10:00:00Z"},"end":{"dateTime":"1880-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=60000"]}`)
 	_, note := projectionFixture(t, st, "long-series-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"long@example.org","startsAt":"2027-01-01T10:00:00Z"}}`)
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 	require.NoError(t, err)
 	assert.Contains(t, record.Unexpandable, CalendarUnexpandable{MessageID: series, Reason: calrecur.ErrBudgetExceeded.Error()})
 }
@@ -920,11 +922,11 @@ func TestMeetingRecordAllDayMasterWithoutZone(t *testing.T) {
 		require.NoError(t, err)
 	}
 	_, note := projectionFixture(t, st, "unknown-zone-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"zone@example.org","startsAt":"2027-03-04T00:00:00Z"}}`)
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: edit})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: edit})
 	require.NoError(t, err)
 	require.Len(t, record.Links, 1)
 	assert.Empty(t, record.MessageIDs)
-	record, err = st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+	record, err = st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 	require.NoError(t, err)
 	assert.Empty(t, record.Links)
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -51,7 +52,7 @@ func TestBuildCacheMeetingGroupsUseSuppliedSnapshot(t *testing.T) {
 				requirements.NoError(err)
 				ids = append(ids, id)
 			}
-			_, err = archive.DecideMeetingLinkContext(t.Context(), store.MeetingLinkRef{Kind: "msg", MessageID: ids[0]}, store.MeetingLinkRef{Kind: "msg", MessageID: ids[1]}, "link")
+			_, err = archive.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: ids[0]}, meetinglink.Ref{Kind: "msg", MessageID: ids[1]}, "link")
 			requirements.NoError(err)
 			requirements.NoError(archive.Close())
 			duckDB, err := sql.Open("duckdb", "")

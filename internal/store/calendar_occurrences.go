@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -140,11 +141,11 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 		if original == (calrecur.Identity{}) && e.Kind == calendarExceptionKind && e.Original != nil {
 			original = *e.Original
 		}
-		ref := OccurrenceRef{MessageID: row.MessageID}
+		ref := meetinglink.OccurrenceRef{MessageID: row.MessageID}
 		if seriesID != 0 && original != (calrecur.Identity{}) && (original.AllDay || original.Instant.Nanosecond() == 0) {
-			ref = OccurrenceRef{MessageID: seriesID, Identity: original}
+			ref = meetinglink.OccurrenceRef{MessageID: seriesID, Identity: original}
 		}
-		page.Occurrences = append(page.Occurrences, CalendarOccurrence{row: row, original: original, originalStart: originalStart, SubjectOriginID: row.SubjectOriginID, Ref: formatMeetingOccurrence(ref), MessageID: row.MessageID, SeriesMessageID: seriesID, SourceID: row.SourceID, Subject: subject, Start: o.Start, End: o.End, AllDay: o.AllDay, StartDate: o.StartDate, EndDate: o.EndDate, Status: status, EventType: row.EventType, DeletedFromSource: row.DeletedFromSource, Attendees: attendees})
+		page.Occurrences = append(page.Occurrences, CalendarOccurrence{row: row, original: original, originalStart: originalStart, SubjectOriginID: row.SubjectOriginID, Ref: meetinglink.FormatOccurrence(ref), MessageID: row.MessageID, SeriesMessageID: seriesID, SourceID: row.SourceID, Subject: subject, Start: o.Start, End: o.End, AllDay: o.AllDay, StartDate: o.StartDate, EndDate: o.EndDate, Status: status, EventType: row.EventType, DeletedFromSource: row.DeletedFromSource, Attendees: attendees})
 	}
 	addSeriesOccurrence := func(row CalendarEventRow, o calrecur.Occurrence) (err error) {
 		effective := row
