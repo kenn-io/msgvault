@@ -1476,6 +1476,18 @@ func (s *Store) GetPersonEnrichmentAttemptContext(
 	return attempt, nil
 }
 
+// HasPersonEnrichmentAttemptsContext reports whether a person has any enrichment
+// history, including attempts made before enrichment was disabled.
+func (s *Store) HasPersonEnrichmentAttemptsContext(ctx context.Context, personID int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM person_enrichment_attempts WHERE person_id = ?)`, personID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check person enrichment history for deletion: %w", err)
+	}
+	return exists, nil
+}
+
 func (s *Store) ListPersonEnrichmentAttemptsContext(
 	ctx context.Context, filter PersonEnrichmentAttemptFilter,
 ) ([]PersonEnrichmentAttempt, error) {
