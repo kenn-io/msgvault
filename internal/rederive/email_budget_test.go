@@ -15,13 +15,16 @@ import (
 )
 
 func TestEmailRepairBudgetExpires(t *testing.T) {
-	for _, phase := range []string{"read", "save"} {
+	for _, phase := range []string{"read", "save", "exhausted"} {
 		t.Run(phase, func(t *testing.T) {
 			st := testutil.NewSQLiteTestStore(t)
 			src, err := st.GetOrCreateSource("mbox", "reader@example.net")
 			require.NoError(t, err)
-			first := archiveEmail(t, st, src, "first", "old")
-			last := archiveEmail(t, st, src, "last", "old")
+			var first, last int64
+			if phase != "exhausted" {
+				first = archiveEmail(t, st, src, "first", "old")
+				last = archiveEmail(t, st, src, "last", "old")
+			}
 			ctx, cancel := context.WithCancelCause(jobctx.WithProgress(t.Context()))
 			defer cancel(nil)
 			st.DB().SetMaxOpenConns(1)
@@ -30,7 +33,7 @@ func TestEmailRepairBudgetExpires(t *testing.T) {
 			require.NoError(t, conn.Raw(func(raw any) error {
 				driver, ok := raw.(*sqlite3.SQLiteConn)
 				require.True(t, ok)
-				if phase == "read" {
+				if phase != "save" {
 					driver.RegisterAuthorizer(func(action int, table, _, _ string) int {
 						if action == sqlite3.SQLITE_READ && table == "message_raw" {
 							cancel(jobctx.ErrRunBudgetExceeded)
@@ -48,8 +51,13 @@ func TestEmailRepairBudgetExpires(t *testing.T) {
 			}))
 			require.NoError(t, conn.Close())
 
-			require.True(t, HealEmailText(ctx, slog.New(slog.DiscardHandler), st, src))
+			logger := slog.New(slog.DiscardHandler)
+			require.True(t, HealEmailText(ctx, logger, st, src))
 			require.ErrorIs(t, context.Cause(ctx), jobctx.ErrRunBudgetExceeded)
+			if phase == "exhausted" {
+				assert.False(t, HealEmailText(t.Context(), logger, st, src))
+				return
+			}
 			assert.True(t, jobctx.HasProgress(ctx))
 			body, err := st.GetMessageBodyText(t.Context(), first)
 			require.NoError(t, err)

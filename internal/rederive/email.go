@@ -91,12 +91,16 @@ func repairEmail(ctx context.Context, w *emailWalk) (sum *Summary, err error) {
 	if err := w.scan(ctx, w.afterID, math.MaxInt64); err != nil {
 		return w.sum, err
 	}
-	if err := w.checkpoint(ctx); err != nil {
+	// The final read can exhaust the budget. Save the finished walk so
+	// the next job doesn't repeat the same scan.
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := w.checkpoint(finishCtx); err != nil {
 		return w.sum, err
 	}
 	w.sum.incomplete = w.slots > 0 || w.lo > 0
 	if w.sum.incomplete {
-		return w.sum, w.s.ReplaceMigrationContext(ctx, "", w.base+emailRetryPhase)
+		return w.sum, w.s.ReplaceMigrationContext(finishCtx, "", w.base+emailRetryPhase)
 	}
 	return w.sum, nil
 }
@@ -133,7 +137,7 @@ func (w *emailWalk) scan(ctx context.Context, afterID, throughID int64) error {
 			return err
 		}
 		if item == nil {
-			return ctx.Err()
+			return nil
 		}
 		failed, err := w.repairRow(context.WithoutCancel(ctx), item)
 		if err == nil && failed {
