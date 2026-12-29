@@ -20,9 +20,11 @@ import (
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
 )
 
 func TestChatwootInboxesFailIndependently(t *testing.T) {
@@ -293,15 +295,15 @@ func TestChatwootSyncWarnsForMissingRegisteredInbox(t *testing.T) {
 func TestChatwootScheduledJobUsesAccountIdentityAndDefersMediaPacking(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	fixture := newAttachmentMaintenanceFixture(t)
+	fixture := packfixture.New(t, attachmentjobs.New, true)
 	var hash string
-	sched := scheduler.New(func(context.Context, string) error { return nil }).WithLogger(fixture.maintenance.logger)
+	sched := scheduler.New(func(context.Context, string) error { return nil }).WithLogger(fixture.Logger)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	src := config.ChatwootSource{Identifier: "renamed-profile", URL: "https://chatwoot.example.com/support", AccountID: 9, Enabled: true, Schedule: "*/30 * * * *"}
 	calls := 0
-	require.NoError(registerScheduledChatwootJob(sched, src, fixture.maintenance, func(context.Context) error {
+	require.NoError(registerScheduledChatwootJob(sched, src, fixture.Maintenance, func(context.Context) error {
 		calls++
-		hash = fixture.ingestLoose(t.Context(), []byte("synthetic Chatwoot scheduled media"))
+		hash = fixture.IngestLoose(t.Context(), []byte("synthetic Chatwoot scheduled media"))
 		return nil
 	}))
 	job, ok := api.SchedulerJobNameForSource(chatwoot.SourceType, "https://chatwoot.example.com/support/accounts/9/inboxes/7")
@@ -311,10 +313,10 @@ func TestChatwootScheduledJobUsesAccountIdentityAndDefersMediaPacking(t *testing
 	require.True(sched.IsJobScheduled(expectedJob))
 	require.NoError(sched.TriggerJob(expectedJob))
 	assert.Equal(1, calls)
-	assert.Nil(fixture.packedEntry(hash), "scheduled sync defers packing")
-	assert.True(fixture.maintenance.packPending.Load(), "new media requests a later pack pass")
-	require.NoError(fixture.maintenance.runPendingPack(t.Context()))
-	assert.NotNil(fixture.packedEntry(hash))
+	assert.Nil(fixture.PackedEntry(hash), "scheduled sync defers packing")
+	assert.True(fixture.Maintenance.PackPending(), "new media requests a later pack pass")
+	require.NoError(fixture.Maintenance.RunPendingPack(t.Context()))
+	assert.NotNil(fixture.PackedEntry(hash))
 }
 
 func TestChatwootProfileSyncRejectsDisablingArchivedPrivateNotes(t *testing.T) {
