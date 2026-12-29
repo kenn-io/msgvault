@@ -264,6 +264,7 @@ func TestBeeperMergeIgnoresMovedMemberOfOtherAccount(t *testing.T) {
 	f := policyServer(t, now)
 	first := policyContainer(now, policyMessage("cold chat", 1, now))
 	f.AddChat(first)
+	f.AddChat(&beepertest.Chat{ID: "!wa:example.test", AccountID: "whatsapp", Network: "WhatsApp", Type: "single", LastActivity: now, Participants: policyParticipants()})
 	imp, st, closeServer := newTestImporter(t, f)
 	t.Cleanup(closeServer)
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -284,4 +285,38 @@ func TestBeeperMergeIgnoresMovedMemberOfOtherAccount(t *testing.T) {
 	_, err = imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"unrelated": "full", "cold chat": "cold", "other chat": "full"}, messageTiers(t, st))
+}
+
+// Beeper listed the member only inside its first container, so it has no
+// conversation of its own, and no archived message moves to the second one.
+func TestBeeperMergeKeepsExclusionOfMemberSeenOnlyMerged(t *testing.T) {
+	for _, tier := range []conversationpolicy.Tier{conversationpolicy.Cold, conversationpolicy.Skip} {
+		t.Run(string(tier), func(t *testing.T) {
+			now := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+			f := policyServer(t, now)
+			first := policyContainer(now, policyMessage("old", 1, now))
+			f.AddChat(first)
+			imp, st, closeServer := newTestImporter(t, f)
+			t.Cleanup(closeServer)
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			sum, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, policyContainerID, tier))
+
+			later := now.Add(time.Minute)
+			second := policyContainer(later, policyMessage("new", 2, later))
+			second.ID = "!second:example.test"
+			f.Mu.Lock()
+			first.Merge = &wire.ChatMerge{ChatIDs: []string{"!wa:example.test"}}
+			f.Mu.Unlock()
+			f.AddChat(second)
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			want := map[string]string{"unrelated": "full", "old": string(tier)}
+			if tier == conversationpolicy.Cold {
+				want["new"] = "cold"
+			}
+			assert.Equal(t, want, messageTiers(t, st))
+		})
+	}
 }

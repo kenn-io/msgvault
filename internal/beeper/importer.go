@@ -986,7 +986,7 @@ func chatActivityCutoff(opts ImportOptions, state *SyncState, reconcileCutoff ti
 // it into another chat or splits it off again. It must run before the visit
 // writes messages: new ones arrive first, and the archived ones that show where
 // the chat was before may come in a later run or not at all.
-func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int64, accountID string, ch *wire.Chat, state *SyncState) error {
+func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int64, opts ImportOptions, ch *wire.Chat, state *SyncState) error {
 	if ch.MergedIntoChatID != "" {
 		return nil // The container receives the messages.
 	}
@@ -1012,8 +1012,10 @@ func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int
 		if err != nil {
 			return fmt.Errorf("look up Beeper chat %q: %w", memberID, err)
 		}
-		if !ours {
-			ours, err = imp.archiveConfiguredMember(ctx, sourceID, accountID, memberID, ch)
+		if !ours && previous != "" {
+			ours = imp.mayOwnChat(ctx, opts, memberID)
+		} else if !ours {
+			ours, err = imp.archiveConfiguredMember(ctx, sourceID, opts.AccountID, memberID, ch)
 			if err != nil {
 				return err
 			}
@@ -1026,6 +1028,16 @@ func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int
 		state.setMergedInto(memberID, ch.ID)
 	}
 	return nil
+}
+
+// mayOwnChat asks Beeper whether a chat that was only ever seen inside a merge
+// container belongs to the imported account. Without an answer it may, because
+// text that is excluded by mistake can be included later, but not the reverse.
+func (imp *Importer) mayOwnChat(ctx context.Context, opts ImportOptions, chatID string) bool {
+	requestCtx, cancel := opts.requestContext(ctx)
+	defer cancel()
+	chat, err := imp.client.GetChat(requestCtx, chatID)
+	return err != nil || chat.AccountID == "" || chat.AccountID == opts.AccountID
 }
 
 // archiveConfiguredMember creates the conversation of a member that the user's
@@ -1069,7 +1081,7 @@ func (imp *Importer) carryChatExclusion(ctx context.Context, sourceID int64, fro
 // incrementally extends the chat's messages. Returns the processed message
 // count, whether the chat work completed, and any fatal error.
 func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *wire.Chat, opts ImportOptions, state *SyncState, reconcileCutoff time.Time, tailScan, tailOnly bool, sum *ImportSummary) (_ int64, chatComplete bool, err error) {
-	if err := imp.carryMergedChatExclusions(ctx, sourceID, opts.AccountID, ch, state); err != nil {
+	if err := imp.carryMergedChatExclusions(ctx, sourceID, opts, ch, state); err != nil {
 		return 0, false, err
 	}
 	cs := state.EnsureChat(ch.ID)
