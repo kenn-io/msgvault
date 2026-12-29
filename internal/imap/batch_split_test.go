@@ -28,7 +28,7 @@ func (c *budgetConn) Write(p []byte) (int, error) {
 		_ = c.Close()
 		err = io.ErrClosedPipe
 	}
-	return n, err //nolint:wrapcheck // the fixture preserves the socket error for the server
+	return n, err
 }
 
 // startBudgetServer serves one INBOX message for each body size and lets each
