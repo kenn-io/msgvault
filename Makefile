@@ -193,6 +193,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/mcp/searchapi \
 	./internal/mcpevents \
 	./internal/mediadelivery \
+	./internal/mediapurge \
 	./internal/mediasubmit \
 	./internal/meetingarchive \
 	./internal/meetingidentity \

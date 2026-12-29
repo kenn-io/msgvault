@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/idletrack"
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/dedupcmd"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
@@ -2870,7 +2871,7 @@ func attachmentRemovalCommand(args []string) bool {
 	if args[0] == "gc" {
 		return true
 	}
-	if args[0] != purgeExcludedMediaCommandName {
+	if args[0] != mediapurge.CommandName {
 		return false
 	}
 	confirmed := false
@@ -2878,8 +2879,8 @@ func attachmentRemovalCommand(args []string) bool {
 		switch arg {
 		case "--dry-run", "--dry-run=true":
 			return false
-		case purgeExcludedMediaYesFlag, "-y", purgeExcludedMediaYesFlag + "=true", "--" + purgeExcludedMediaConfirmedFlag,
-			"--" + purgeExcludedMediaConfirmedFlag + "=true":
+		case "--yes", "-y", "--yes=true", "--" + mediapurge.ConfirmedFlag,
+			"--" + mediapurge.ConfirmedFlag + "=true":
 			confirmed = true
 		}
 	}
@@ -3095,7 +3096,7 @@ func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
 		}
 
 		if a.config != nil {
-			removedBlobs, sweepErr := sweepUnreferencedLooseMedia(
+			removedBlobs, sweepErr := mediapurge.SweepLoose(
 				ctx, a.store, a.config.AttachmentsDir(), os.Remove,
 			)
 			result.RemovedLooseBlobs = removedBlobs

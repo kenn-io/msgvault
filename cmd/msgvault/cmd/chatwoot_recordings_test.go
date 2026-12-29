@@ -19,12 +19,14 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/scheduler"
 
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 	"go.kenn.io/msgvault/internal/testutil/docbanktest"
 	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 )
@@ -100,9 +102,8 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 			// Tighten the ordinary cap below the 2 MiB attachments. Both call
 			// copies remain permitted by the separate recording cap.
 			cfg.Chatwoot[0].MaxMediaMB = 1
-			fixture := purgeMediaFixture{store: st, config: cfg}
 			run := func(arg string) {
-				command := newPurgeExcludedMediaLocalCmd(fixture.deps())
+				command := mediapurge.Runtime{Open: clitest.OpenArchive(st, cfg)}.Command()
 				command.SetOut(io.Discard)
 				command.SetErr(io.Discard)
 				command.SetArgs([]string{arg})
@@ -110,7 +111,7 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 			}
 			run("--dry-run")
 			for _, candidate := range candidates {
-				assert.Equal(attachmentpolicy.StateStored, fixture.state(t, candidate.AttachmentID))
+				assert.Equal(attachmentpolicy.StateStored, clitest.AttachmentState(t, st, candidate.AttachmentID))
 			}
 			run("--yes")
 			for _, candidate := range candidates {
@@ -122,13 +123,13 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 						assert.Equal(wav, payload, "purge must retain the actual recording bytes")
 					}
 				}
-				assert.Equal(want, fixture.state(t, candidate.AttachmentID), "attachment %d", candidate.AttachmentID)
+				assert.Equal(want, clitest.AttachmentState(t, st, candidate.AttachmentID), "attachment %d", candidate.AttachmentID)
 			}
 
 			cfg.Chatwoot[0].RecordingMaxBytes = 1 << 20
 			run("--yes")
 			for _, candidate := range candidates {
-				assert.Equal(attachmentpolicy.StateSkipped, fixture.state(t, candidate.AttachmentID))
+				assert.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, st, candidate.AttachmentID))
 				assert.NoFileExists(filepath.Join(cfg.AttachmentsDir(), candidate.StoragePath))
 			}
 		})

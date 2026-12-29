@@ -1,4 +1,4 @@
-package cmd
+package mediapurge
 
 import (
 	"bytes"
@@ -17,7 +17,10 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
+
+func TestMain(m *testing.M) { os.Exit(clitest.Run(m)) }
 
 type purgeMediaFixture struct {
 	store       *store.Store
@@ -38,8 +41,6 @@ func newPurgeMediaFixture(t *testing.T, provider string) purgeMediaFixture {
 		Beeper: config.BeeperConfig{MediaScope: string(attachmentpolicy.ScopeDirect)},
 		Inline: config.InlineConfig{MediaScope: string(attachmentpolicy.ScopeDirect)},
 	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
 	newMessage := func(sourceMessageID, conversationType string, participants int) int64 {
 		identifier, messageType := "signal", provider
 		switch provider {
@@ -49,7 +50,7 @@ func newPurgeMediaFixture(t *testing.T, provider string) purgeMediaFixture {
 				accountID, messageType = 10, "meeting_transcript"
 			}
 			identifier = chatwoot.SourceIdentifier("https://chatwoot.example.com", accountID, 8)
-		case sourceTypeInline:
+		case "inline":
 			identifier = "api.inline.chat:user:42"
 		}
 		source, err := st.GetOrCreateSource(provider, identifier)
@@ -75,7 +76,7 @@ func newPurgeMediaFixture(t *testing.T, provider string) purgeMediaFixture {
 	switch provider {
 	case chatwoot.SourceType:
 		replaceAttachments = st.ReplaceMessageChatwootAttachments
-	case sourceTypeInline:
+	case "inline":
 		replaceAttachments = st.ReplaceMessageInlineProviderAttachments
 	}
 	for messageID, sourceAttachmentID := range map[int64]string{
@@ -106,61 +107,43 @@ func newPurgeMediaFixture(t *testing.T, provider string) purgeMediaFixture {
 	}
 }
 
-func (f purgeMediaFixture) deps() purgeExcludedMediaDeps {
-	return purgeExcludedMediaDeps{
-		openStore:  func() (*store.Store, func(), error) { return f.store, func() {}, nil },
-		config:     func() *config.Config { return f.config },
-		removeFile: os.Remove,
-	}
-}
-
-func (f purgeMediaFixture) state(t *testing.T, attachmentID int64) attachmentpolicy.DownloadState {
-	t.Helper()
-	var state sql.NullString
-	require.NoError(t, f.store.DB().QueryRowContext(
-		t.Context(),
-		f.store.Rebind(`SELECT attachment_state FROM attachments WHERE id = ?`), attachmentID,
-	).Scan(&state))
-	return attachmentpolicy.DownloadState(state.String)
-}
-
 func TestPurgeExcludedMediaDryRunAndApplyPreservesSharedBlob(t *testing.T) {
-	for _, sourceType := range []string{sourceTypeBeeper, sourceTypeInline} {
+	for _, sourceType := range []string{"beeper", "inline"} {
 		t.Run(sourceType, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			f := newPurgeMediaFixture(t, sourceType)
 
-			dryRun := newPurgeExcludedMediaLocalCmd(f.deps())
+			dryRun := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 			var dryOutput bytes.Buffer
 			dryRun.SetOut(&dryOutput)
 			dryRun.SetErr(&dryOutput)
 			dryRun.SetArgs([]string{"--dry-run"})
 			require.NoError(dryRun.Execute())
 			assert.Contains(dryOutput.String(), "Would exclude 1 stored attachment occurrence(s)")
-			assert.Equal(attachmentpolicy.StateStored, f.state(t, f.excludedID))
-			assert.Equal(attachmentpolicy.StateStored, f.state(t, f.retainedID))
+			assert.Equal(attachmentpolicy.StateStored, clitest.AttachmentState(t, f.store, f.excludedID))
+			assert.Equal(attachmentpolicy.StateStored, clitest.AttachmentState(t, f.store, f.retainedID))
 			assert.FileExists(f.fullPath)
 
-			apply := newPurgeExcludedMediaLocalCmd(f.deps())
+			apply := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 			var applyOutput bytes.Buffer
 			apply.SetOut(&applyOutput)
 			apply.SetErr(&applyOutput)
 			apply.SetArgs([]string{"--yes"})
 			require.NoError(apply.Execute())
 			assert.Contains(applyOutput.String(), "Excluded 1 stored attachment occurrence(s)")
-			assert.Equal(attachmentpolicy.StateSkipped, f.state(t, f.excludedID))
-			assert.Equal(attachmentpolicy.StateStored, f.state(t, f.retainedID))
+			assert.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, f.store, f.excludedID))
+			assert.Equal(attachmentpolicy.StateStored, clitest.AttachmentState(t, f.store, f.retainedID))
 			assert.FileExists(f.fullPath, "shared blob must remain while one stored occurrence references it")
 
 			f.config.Beeper.MediaScope = string(attachmentpolicy.ScopeNone)
 			f.config.Inline.MediaScope = string(attachmentpolicy.ScopeNone)
-			removeLast := newPurgeExcludedMediaLocalCmd(f.deps())
+			removeLast := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 			removeLast.SetOut(&bytes.Buffer{})
 			removeLast.SetErr(&bytes.Buffer{})
 			removeLast.SetArgs([]string{"--yes"})
 			require.NoError(removeLast.Execute())
-			assert.Equal(attachmentpolicy.StateSkipped, f.state(t, f.retainedID))
+			assert.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, f.store, f.retainedID))
 			assert.NoFileExists(f.fullPath)
 		})
 	}
@@ -193,14 +176,14 @@ func TestMediaPolicyForSlackdumpUsesSlackWorkspaceConfig(t *testing.T) {
 func TestMediaPolicyForMatrixUsesAccountConfig(t *testing.T) {
 	current := &config.Config{Matrix: config.MatrixConfig{MaxMediaMB: 7, AccountsConfig: map[string]config.MediaAccountConfig{"@archive:example.org": {MaxMediaMB: 3}}}}
 
-	policy, ok := mediaPolicyForAttachment(current, store.AttachmentPolicyCandidate{SourceType: sourceTypeMatrix, SourceIdentifier: "@archive:example.org"})
+	policy, ok := mediaPolicyForAttachment(current, store.AttachmentPolicyCandidate{SourceType: "matrix", SourceIdentifier: "@archive:example.org"})
 	require.True(t, ok)
 	assert.Equal(t, int64(3)<<20, policy.MaxBytes)
 }
 
 func TestPurgeExcludedMatrixMediaAfterAllToDirectScopeChange(t *testing.T) {
 	req, check := require.New(t), assert.New(t)
-	f := newPurgeMediaFixture(t, sourceTypeBeeper)
+	f := newPurgeMediaFixture(t, "beeper")
 	f.config.Matrix.MediaScope = string(attachmentpolicy.ScopeAll)
 	_, err := f.store.DB().ExecContext(t.Context(), `UPDATE sources SET source_type = 'matrix', identifier = '@archive:example.org'`)
 	req.NoError(err)
@@ -209,19 +192,19 @@ func TestPurgeExcludedMatrixMediaAfterAllToDirectScopeChange(t *testing.T) {
 	_, err = f.store.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = REPLACE(source_attachment_id, 'beeper:', 'matrix:')`)
 	req.NoError(err)
 	run := func() {
-		command := newPurgeExcludedMediaLocalCmd(f.deps())
+		command := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&bytes.Buffer{})
 		command.SetArgs([]string{"--yes"})
 		req.NoError(command.Execute())
 	}
 	run()
-	check.Equal(attachmentpolicy.StateStored, f.state(t, f.excludedID))
-	check.Equal(attachmentpolicy.StateStored, f.state(t, f.retainedID))
+	check.Equal(attachmentpolicy.StateStored, clitest.AttachmentState(t, f.store, f.excludedID))
+	check.Equal(attachmentpolicy.StateStored, clitest.AttachmentState(t, f.store, f.retainedID))
 	f.config.Matrix.MediaScope = string(attachmentpolicy.ScopeDirect)
 	run()
-	check.Equal(attachmentpolicy.StateSkipped, f.state(t, f.excludedID))
-	check.Equal(attachmentpolicy.StateStored, f.state(t, f.retainedID))
+	check.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, f.store, f.excludedID))
+	check.Equal(attachmentpolicy.StateStored, clitest.AttachmentState(t, f.store, f.retainedID))
 	check.FileExists(f.fullPath)
 	var reason string
 	req.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT attachment_skip_reason FROM attachments WHERE id = ?`), f.excludedID).Scan(&reason))
@@ -229,7 +212,7 @@ func TestPurgeExcludedMatrixMediaAfterAllToDirectScopeChange(t *testing.T) {
 }
 
 func TestPurgeExcludedWhatsAppBridgeMedia(t *testing.T) {
-	f := newPurgeMediaFixture(t, sourceTypeBeeper)
+	f := newPurgeMediaFixture(t, "beeper")
 	f.config.Matrix.Media = new(false)
 	_, err := f.store.DB().ExecContext(t.Context(), `UPDATE sources SET source_type = 'whatsapp', identifier = '+33600000001'`)
 	require.NoError(t, err)
@@ -237,22 +220,22 @@ func TestPurgeExcludedWhatsAppBridgeMedia(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.store.DB().ExecContext(t.Context(), `UPDATE messages SET size_estimate = 100`)
 	require.NoError(t, err)
-	_, err = f.store.GetOrCreateSource(sourceTypeMatrix, "@archive:example.org")
+	_, err = f.store.GetOrCreateSource("matrix", "@archive:example.org")
 	require.NoError(t, err)
 	f.config.Matrix.AccountsConfig = map[string]config.MediaAccountConfig{"@archive:example.org": {Media: new(true)}}
 	run := func() {
-		command := newPurgeExcludedMediaLocalCmd(f.deps())
+		command := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&bytes.Buffer{})
 		command.SetArgs([]string{"--yes"})
 		require.NoError(t, command.Execute())
 	}
 	run()
-	assert.Equal(t, attachmentpolicy.StateStored, f.state(t, f.excludedID), "an account override admits the file")
+	assert.Equal(t, attachmentpolicy.StateStored, clitest.AttachmentState(t, f.store, f.excludedID), "an account override admits the file")
 	f.config.Matrix.AccountsConfig = nil
 	run()
-	assert.Equal(t, attachmentpolicy.StateSkipped, f.state(t, f.excludedID))
-	assert.Equal(t, attachmentpolicy.StateStored, f.state(t, f.retainedID))
+	assert.Equal(t, attachmentpolicy.StateSkipped, clitest.AttachmentState(t, f.store, f.excludedID))
+	assert.Equal(t, attachmentpolicy.StateStored, clitest.AttachmentState(t, f.store, f.retainedID))
 	assert.FileExists(t, f.fullPath)
 	var size int64
 	require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT m.size_estimate FROM messages m JOIN attachments a ON a.message_id = m.id WHERE a.id = ?`), f.excludedID).Scan(&size))
@@ -262,7 +245,7 @@ func TestPurgeExcludedWhatsAppBridgeMedia(t *testing.T) {
 func TestPurgeExcludedMediaPreservesBlobReferencedByThumbnail(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newPurgeMediaFixture(t, sourceTypeBeeper)
+	f := newPurgeMediaFixture(t, "beeper")
 	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
 		UPDATE attachments
 		SET content_hash = NULL, attachment_state = NULL, storage_path = ?, thumbnail_hash = ?, thumbnail_path = ?
@@ -270,21 +253,21 @@ func TestPurgeExcludedMediaPreservesBlobReferencedByThumbnail(t *testing.T) {
 		RETURNING id
 	`), "thumbnail-only", f.contentHash, f.contentPath, f.retainedID).Scan(&f.retainedID))
 
-	command := newPurgeExcludedMediaLocalCmd(f.deps())
+	command := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"--yes"})
 	require.NoError(command.Execute())
 
-	assert.Equal(attachmentpolicy.StateSkipped, f.state(t, f.excludedID))
+	assert.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, f.store, f.excludedID))
 	assert.FileExists(f.fullPath, "thumbnail references keep the shared loose blob live")
 }
 
 func TestPurgeExcludedMediaRefusalLeavesArchiveUnchanged(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newPurgeMediaFixture(t, sourceTypeBeeper)
-	command := newPurgeExcludedMediaLocalCmd(f.deps())
+	f := newPurgeMediaFixture(t, "beeper")
+	command := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 	var output bytes.Buffer
 	command.SetIn(strings.NewReader("n\n"))
 	command.SetOut(&output)
@@ -292,14 +275,14 @@ func TestPurgeExcludedMediaRefusalLeavesArchiveUnchanged(t *testing.T) {
 	require.NoError(command.Execute())
 
 	assert.Contains(output.String(), "Aborted.")
-	assert.Equal(attachmentpolicy.StateStored, f.state(t, f.excludedID))
+	assert.Equal(attachmentpolicy.StateStored, clitest.AttachmentState(t, f.store, f.excludedID))
 	assert.FileExists(f.fullPath)
 }
 
 func TestPurgeExcludedMediaRetriesAndContinuesLooseBlobCleanup(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newPurgeMediaFixture(t, sourceTypeBeeper)
+	f := newPurgeMediaFixture(t, "beeper")
 	f.config.Beeper.MediaScope = string(attachmentpolicy.ScopeNone)
 	orphanHash := strings.Repeat("cd", 32)
 	orphanPath := orphanHash[:2] + "/" + orphanHash
@@ -307,24 +290,24 @@ func TestPurgeExcludedMediaRetriesAndContinuesLooseBlobCleanup(t *testing.T) {
 	require.NoError(os.MkdirAll(filepath.Dir(orphanFullPath), 0o755))
 	require.NoError(os.WriteFile(orphanFullPath, []byte("unreferenced attachment"), 0o600))
 
-	deps := f.deps()
+	deps := Runtime{Open: clitest.OpenArchive(f.store, f.config)}
 	deps.removeFile = func(path string) error {
 		if path == f.fullPath {
 			return errors.New("synthetic removal failure")
 		}
 		return os.Remove(path)
 	}
-	first := newPurgeExcludedMediaLocalCmd(deps)
+	first := deps.Command()
 	first.SetOut(&bytes.Buffer{})
 	first.SetErr(&bytes.Buffer{})
 	first.SetArgs([]string{"--yes"})
 	require.Error(first.Execute())
-	assert.Equal(attachmentpolicy.StateSkipped, f.state(t, f.excludedID))
-	assert.Equal(attachmentpolicy.StateSkipped, f.state(t, f.retainedID))
+	assert.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, f.store, f.excludedID))
+	assert.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, f.store, f.retainedID))
 	assert.FileExists(f.fullPath)
 	assert.NoFileExists(orphanFullPath, "cleanup continues after an individual removal failure")
 
-	retry := newPurgeExcludedMediaLocalCmd(f.deps())
+	retry := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 	retry.SetOut(&bytes.Buffer{})
 	retry.SetErr(&bytes.Buffer{})
 	retry.SetArgs([]string{"--yes"})
@@ -334,11 +317,11 @@ func TestPurgeExcludedMediaRetriesAndContinuesLooseBlobCleanup(t *testing.T) {
 
 func TestSweepAttachmentCandidates(t *testing.T) {
 	assert := assert.New(t)
-	f := newPurgeMediaFixture(t, sourceTypeBeeper)
+	f := newPurgeMediaFixture(t, "beeper")
 	dir := f.config.AttachmentsDir()
-	removed := seedAttachmentFile(t, dir, "aa/orphan", "orphan")
-	failed := seedAttachmentFile(t, dir, "aa/failed", "failed")
-	outside := seedAttachmentFile(t, filepath.Dir(dir), "outside", "outside")
+	removed := testutil.WriteFile(t, dir, "aa/orphan", []byte("orphan"))
+	failed := testutil.WriteFile(t, dir, "aa/failed", []byte("failed"))
+	outside := testutil.WriteFile(t, filepath.Dir(dir), "outside", []byte("outside"))
 	counts, err := sweepAttachmentCandidates(t.Context(), f.store, dir, []attachmentFileCandidate{
 		{path: f.contentPath},
 		{path: "../outside"},
@@ -361,15 +344,15 @@ func TestSweepAttachmentCandidates(t *testing.T) {
 func TestSweepUnreferencedLooseMedia(t *testing.T) {
 	t.Run("cancellation", func(t *testing.T) {
 		assert := assert.New(t)
-		f := newPurgeMediaFixture(t, sourceTypeBeeper)
+		f := newPurgeMediaFixture(t, "beeper")
 		dir := f.config.AttachmentsDir()
 		paths := make([]string, 0, 3)
 		for _, hash := range []string{strings.Repeat("cd", 32), "cd" + strings.Repeat("ef", 31), strings.Repeat("ef", 32)} {
-			paths = append(paths, seedAttachmentFile(t, dir, hash[:2]+"/"+hash, "orphan"))
+			paths = append(paths, testutil.WriteFile(t, dir, hash[:2]+"/"+hash, []byte("orphan")))
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		removed, err := sweepUnreferencedLooseMedia(ctx, f.store, dir, func(path string) error {
+		removed, err := SweepLoose(ctx, f.store, dir, func(path string) error {
 			err := os.Remove(path)
 			if err == nil {
 				cancel()
@@ -383,10 +366,10 @@ func TestSweepUnreferencedLooseMedia(t *testing.T) {
 		assert.Equal(1, strings.Count(err.Error(), context.Canceled.Error()), "report cancellation once")
 	})
 	t.Run("missing files", func(t *testing.T) {
-		f := newPurgeMediaFixture(t, sourceTypeBeeper)
+		f := newPurgeMediaFixture(t, "beeper")
 		hash := strings.Repeat("cd", 32)
-		seedAttachmentFile(t, f.config.AttachmentsDir(), hash[:2]+"/"+hash, "orphan")
-		removed, err := sweepUnreferencedLooseMedia(t.Context(), f.store, f.config.AttachmentsDir(), func(path string) error {
+		testutil.WriteFile(t, f.config.AttachmentsDir(), hash[:2]+"/"+hash, []byte("orphan"))
+		removed, err := SweepLoose(t.Context(), f.store, f.config.AttachmentsDir(), func(path string) error {
 			require.NoError(t, os.Remove(path))
 			return os.ErrNotExist // Another cleanup removed the file before this unlink.
 		})
@@ -409,9 +392,7 @@ func TestPurgeExcludedMediaRetainsUnresolvedRostersUnderParticipantLimit(t *test
 		Data:  config.DataConfig{DataDir: t.TempDir()},
 		Teams: config.TeamsConfig{MediaMaxParticipants: 4, MaxMediaMB: 1},
 	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	source, err := st.GetOrCreateSource(sourceTypeTeams, "me@example.com")
+	source, err := st.GetOrCreateSource("teams", "me@example.com")
 	require.NoError(err)
 	conversationID, err := st.EnsureConversationWithType(source.ID, "team/channel", "channel", "Releases")
 	require.NoError(err)
@@ -420,7 +401,7 @@ func TestPurgeExcludedMediaRetainsUnresolvedRostersUnderParticipantLimit(t *test
 	require.NoError(st.MarkConversationMemberCountUnknown(conversationID))
 	messageID, err := st.UpsertMessage(&store.Message{
 		SourceID: source.ID, ConversationID: conversationID,
-		SourceMessageID: "m1", MessageType: sourceTypeTeams,
+		SourceMessageID: "m1", MessageType: "teams",
 	})
 	require.NoError(err)
 	smallHash := strings.Repeat("ab", 32)
@@ -443,7 +424,7 @@ func TestPurgeExcludedMediaRetainsUnresolvedRostersUnderParticipantLimit(t *test
 	require.NoError(err)
 	legacyMessageID, err := st.UpsertMessage(&store.Message{
 		SourceID: source.ID, ConversationID: legacyID,
-		SourceMessageID: "m2", MessageType: sourceTypeTeams,
+		SourceMessageID: "m2", MessageType: "teams",
 	})
 	require.NoError(err)
 	legacyHash := strings.Repeat("ef", 32)
@@ -451,13 +432,9 @@ func TestPurgeExcludedMediaRetainsUnresolvedRostersUnderParticipantLimit(t *test
 		SourceAttachmentID: "teams:inline:legacy", StoragePath: legacyHash[:2] + "/" + legacyHash,
 		ContentHash: legacyHash, Size: 100, State: attachmentpolicy.StateStored,
 	}}, false))
-	deps := purgeExcludedMediaDeps{
-		openStore:  func() (*store.Store, func(), error) { return st, func() {}, nil },
-		config:     func() *config.Config { return cfg },
-		removeFile: os.Remove,
-	}
+	deps := Runtime{Open: clitest.OpenArchive(st, cfg)}
 	dryRun := func() string {
-		cmd := newPurgeExcludedMediaLocalCmd(deps)
+		cmd := deps.Command()
 		var output bytes.Buffer
 		cmd.SetOut(&output)
 		cmd.SetErr(&output)
@@ -508,7 +485,7 @@ func TestPurgeExcludedMediaAppliesIMessageParticipantLimit(t *testing.T) {
 				Data:     config.DataConfig{DataDir: t.TempDir()},
 				IMessage: config.IMessageConfig{MediaMaxParticipants: tc.limit},
 			}
-			source, err := st.GetOrCreateSource(sourceTypeAppleMessages, "local")
+			source, err := st.GetOrCreateSource("apple_messages", "local")
 			require.NoError(err)
 			conversationID, err := st.EnsureConversationWithType(source.ID, "any;+;group", "group_chat", "Group")
 			require.NoError(err)
@@ -529,13 +506,9 @@ func TestPurgeExcludedMediaAppliesIMessageParticipantLimit(t *testing.T) {
 			fullPath := filepath.Join(cfg.AttachmentsDir(), filepath.FromSlash(path))
 			require.NoError(os.MkdirAll(filepath.Dir(fullPath), 0o755))
 			require.NoError(os.WriteFile(fullPath, []byte("attachment"), 0o600))
-			deps := purgeExcludedMediaDeps{
-				openStore:  func() (*store.Store, func(), error) { return st, func() {}, nil },
-				config:     func() *config.Config { return cfg },
-				removeFile: os.Remove,
-			}
+			deps := Runtime{Open: clitest.OpenArchive(st, cfg)}
 			run := func(arg string) string {
-				cmd := newPurgeExcludedMediaLocalCmd(deps)
+				cmd := deps.Command()
 				var output bytes.Buffer
 				cmd.SetOut(&output)
 				cmd.SetErr(&output)
@@ -581,7 +554,7 @@ func TestChatwootPurgeResolvesAccountPolicyAndSharedMeetings(t *testing.T) {
 				assert.False(ok)
 			}
 			run := func() {
-				command := newPurgeExcludedMediaLocalCmd(f.deps())
+				command := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 				command.SetOut(&bytes.Buffer{})
 				command.SetErr(&bytes.Buffer{})
 				command.SetArgs([]string{"--yes"})
@@ -589,20 +562,20 @@ func TestChatwootPurgeResolvesAccountPolicyAndSharedMeetings(t *testing.T) {
 			}
 			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE attachments SET attachment_state = ? WHERE id IN (?, ?)`), state, f.excludedID, f.retainedID)
 			require.NoError(err)
-			dryRun := newPurgeExcludedMediaLocalCmd(f.deps())
+			dryRun := Runtime{Open: clitest.OpenArchive(f.store, f.config)}.Command()
 			dryRun.SetOut(&bytes.Buffer{})
 			dryRun.SetErr(&bytes.Buffer{})
 			dryRun.SetArgs([]string{"--dry-run"})
 			require.NoError(dryRun.Execute())
-			assert.Equal(state, f.state(t, f.excludedID))
+			assert.Equal(state, clitest.AttachmentState(t, f.store, f.excludedID))
 			assert.FileExists(f.fullPath)
 			run()
-			assert.Equal(attachmentpolicy.StateSkipped, f.state(t, f.excludedID))
-			assert.Equal(state, f.state(t, f.retainedID))
+			assert.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, f.store, f.excludedID))
+			assert.Equal(state, clitest.AttachmentState(t, f.store, f.retainedID))
 			assert.FileExists(f.fullPath)
 			f.config.Chatwoot[1].Media = &disabled
 			run()
-			assert.Equal(attachmentpolicy.StateSkipped, f.state(t, f.retainedID))
+			assert.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, f.store, f.retainedID))
 			assert.NoFileExists(f.fullPath)
 		})
 	}
