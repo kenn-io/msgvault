@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
@@ -79,12 +80,12 @@ func TestPersonBriefGenerateHTTPExplainsSharedProviderRecovery(t *testing.T) {
 				Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler),
 			})
 			t.Cleanup(func() { require.NoError(t, server.Shutdown(context.WithoutCancel(t.Context()))) })
-			server.SetPersonBriefGenerator(func(ctx context.Context, personID int64) (api.PersonBriefRun, error) {
+			server.SetPersonBriefGenerator(func(ctx context.Context, personID int64) (directory.PersonBriefRun, error) {
 				_, err := worker.Run(ctx, peoplesweep.RunRequest{
 					Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 					PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce,
 				})
-				return api.PersonBriefRun{}, err
+				return directory.PersonBriefRun{}, err
 			})
 
 			writeOffer(test.model)

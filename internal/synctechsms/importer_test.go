@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
@@ -805,6 +806,201 @@ func TestImporterKeepsMessagesBeforeDamagedRecord(t *testing.T) {
 }
 
 const mmsWithoutID = `<mms date="1717214460000" msg_box="2"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms>`
+
+func TestImporterContinuesPastDamagedRecord(t *testing.T) {
+	const before = `<sms address="+15551234567" date="1717214400000" type="1" body="before" />`
+	const after = `<sms address="+15551234567" date="1717214500000" type="1" body="after" />`
+	for _, tc := range []struct{ name, record string }{
+		{"control character", `<sms address="+15551234567" date="1717214450000" type="1" body="a&#1;b" />`},
+		{"date after year 9999", `<sms address="+15551234567" date="99999999999999999" type="1" body="odd" />`},
+		{"draft without a number", `<sms address="" date="1717214450000" type="3" body="draft" />`},
+		{"received without a number", `<sms date="1717214450000" type="1" body="received" contact_name="Alice" />`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+before+tc.record+after+"</smses>")
+			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+			for _, want := range []int{3, 0} { // Repeat the import unchanged.
+				summary, err := imp.ImportPath(t.Context(), dir)
+				require.NoError(t, err)
+				assert.Equal(t, want, summary.SMSImported)
+				assertMessageCount(t, f.Store, 3)
+			}
+		})
+	}
+}
+
+func TestImporterSMSWithoutNumberHasNoOtherPerson(t *testing.T) {
+	const owner = "+15550000001"
+	for _, tc := range []struct {
+		name, address string
+		sender        string // of the received text
+		members       int
+	}{
+		{"blank", "", "", 1},
+		{"null", "null", "", 1},
+		{"placeholder", "insert-address-token", "", 1},
+		{"short code", "12345", "12345", 2},
+		{"name", "MyBank", "MyBank", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms address="`+tc.address+`" date="1717214450000" type="1" body="received" /><sms address="`+tc.address+`" date="1717214460000" type="3" body="draft" /></smses>`)
+			_, err := NewImporter(f.Store, ImportOptions{OwnerPhone: owner, IncludeSMS: true}).ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			rows, err := f.Store.DB().QueryContext(t.Context(), `SELECT COALESCE(p.phone_number,
+				(SELECT MIN(pi.identifier_value) FROM participant_identifiers pi WHERE pi.participant_id = p.id), '')
+				FROM messages m LEFT JOIN participants p ON p.id = m.sender_id ORDER BY m.sent_at`)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, rows.Close()) }()
+			var senders []string
+			for rows.Next() {
+				var sender string
+				require.NoError(t, rows.Scan(&sender))
+				senders = append(senders, sender)
+			}
+			require.NoError(t, rows.Err())
+			assert.Equal(t, []string{tc.sender, owner}, senders)
+			assertConversationCount(t, f.Store, 1)
+			var members int
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversation_participants`).Scan(&members))
+			assert.Equal(t, tc.members, members)
+		})
+	}
+}
+
+func TestImporterKeepsMMSWithDamagedAttachment(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "messages.xml")
+	const backup = `<smses><mms date="1717214460000" msg_box="1" m_id="one"><parts><part ct="image/png" cl="broken.png" data="%%%" /><part ct="image/png" cl="good.png" data="YQ==" /><part ct="text/plain" text="hello" /></parts><addrs><addr address="+15551234567" type="137" /></addrs></mms></smses>`
+	writeFile(t, path, backup)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true, IncludeAttachments: true})
+	summary, err := imp.ImportPath(t.Context(), path)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.MMSImported)
+	assert.Equal(t, 1, summary.AttachmentsImported)
+	require.Len(t, summary.MessageIDs, 1)
+	refs, err := f.Store.MessageMIMEAttachmentsContext(t.Context(), summary.MessageIDs[0])
+	require.NoError(t, err)
+	states := make(map[string]attachmentpolicy.DownloadState)
+	for _, ref := range refs {
+		states[ref.Filename] = ref.State
+	}
+	assert.Len(t, refs, 2)
+	assert.Equal(t, attachmentpolicy.StateUnavailable, states["broken.png"])
+	src, err := f.Store.GetMessageSourceContext(t.Context(), summary.MessageIDs[0])
+	require.NoError(t, err)
+	pending, err := f.Store.SummarizeUnresolved(t.Context(), src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"+15551234567 · 2024-06-01"}}}, pending.Groups)
+
+	summary, err = imp.ImportPath(t.Context(), path)
+	require.NoError(t, err)
+	assert.Empty(t, summary.MessageIDs, "an unchanged backup writes nothing")
+}
+
+func TestImporterKeepsRecordsWithDifferentInvalidDatesApart(t *testing.T) {
+	for _, tc := range []struct{ name, record string }{
+		{"sms", `<sms address="+15551234567" date="%s" type="1" body="same" />`},
+		{"mms with ID", `<mms m_id="same" date="%s" msg_box="1"><parts><part ct="text/plain" text="same" /></parts><addrs><addr address="+15551234567" type="137" /></addrs></mms>`},
+		{"mms without ID", `<mms date="%s" msg_box="1"><parts><part ct="text/plain" text="same" /></parts><addrs><addr address="+15551234567" type="137" /></addrs></mms>`},
+		{"call", `<call number="+15551234567" date="%s" type="3" duration="0" />`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			path := filepath.Join(t.TempDir(), "backup.xml")
+			root := "smses"
+			if tc.name == "call" {
+				root = "calls"
+			}
+			body := strings.ReplaceAll(tc.record, "%s", "99999999999999990") + strings.ReplaceAll(tc.record, "%s", "99999999999999991")
+			writeFile(t, path, "<"+root+">"+body+"</"+root+">")
+			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true, IncludeCalls: true})
+			for range 2 {
+				_, err := imp.ImportPath(t.Context(), path)
+				require.NoError(t, err)
+				assertMessageCount(t, f.Store, 2)
+			}
+		})
+	}
+}
+
+func TestImporterKeepsDamageWarningUntilTheFileIsSaved(t *testing.T) {
+	const backup = `<smses><mms date="1717214460000" msg_box="1" m_id="one"><parts><part ct="image/png" cl="good.png" data="YQ==" /><part ct="image/png" cl="broken.png" data="DATA" /></parts><addrs><addr address="+15551234567" type="137" /></addrs></mms></smses>`
+	f := storetest.New(t)
+	dir := t.TempDir()
+	path, attachments := filepath.Join(dir, "messages.xml"), filepath.Join(dir, "attachments")
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachments, IncludeMMS: true, IncludeAttachments: true})
+	src, err := f.Store.GetOrCreateSource(SourceType, imp.opts.OwnerPhone)
+	require.NoError(t, err)
+	run := func(data string) error {
+		writeFile(t, path, strings.Replace(backup, "DATA", data, 1))
+		_, err := imp.ImportPath(t.Context(), path)
+		return err
+	}
+	warnings := func() int {
+		items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+		require.NoError(t, err)
+		return len(items)
+	}
+
+	// A file in place of the folder makes each save fail.
+	writeFile(t, attachments, "")
+	require.Error(t, run("%%%"))
+	assert.Equal(t, 1, warnings())
+	require.Error(t, run("Yg=="))
+	assert.Equal(t, 1, warnings(), "a failed save recovers nothing")
+
+	require.NoError(t, os.Remove(attachments))
+	require.NoError(t, run("null"))
+	assert.Equal(t, 1, warnings(), "a backup without the file recovers nothing")
+	require.NoError(t, run("Yg=="))
+	assert.Zero(t, warnings())
+}
+
+func TestImporterDamagedAttachmentAndLaterBackups(t *testing.T) {
+	const backup = `<smses><mms date="1717214460000" msg_box="1" m_id="one"><parts><part ct="image/png" cl="photo.png" data="DATA" /></parts><addrs><addr address="+15551234567" type="137" /></addrs></mms></smses>`
+	damaged, intact := strings.Replace(backup, "DATA", "%%%", 1), strings.Replace(backup, "DATA", "YQ==", 1)
+	for _, tc := range []struct {
+		name    string
+		backups []string
+	}{
+		{"a later backup has the file", []string{damaged, intact}},
+		{"a later backup damaged the file", []string{intact, damaged}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "messages.xml")
+			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true, IncludeAttachments: true})
+			var messageID int64
+			for _, content := range tc.backups {
+				writeFile(t, path, content)
+				summary, err := imp.ImportPath(t.Context(), path)
+				require.NoError(t, err)
+				require.Len(t, summary.MessageIDs, 1)
+				messageID = summary.MessageIDs[0]
+			}
+			refs, err := f.Store.MessageMIMEAttachmentsContext(t.Context(), messageID)
+			require.NoError(t, err)
+			require.Len(t, refs, 1)
+			assert.NotEmpty(t, refs[0].ContentHash)
+			assert.NotEqual(t, attachmentpolicy.StateUnavailable, refs[0].State)
+			src, err := f.Store.GetMessageSourceContext(t.Context(), messageID)
+			require.NoError(t, err)
+			pending, err := f.Store.SummarizeUnresolved(t.Context(), src.ID)
+			require.NoError(t, err)
+			assert.Empty(t, pending.Groups)
+
+			summary, err := imp.ImportPath(t.Context(), path)
+			require.NoError(t, err)
+			assert.Empty(t, summary.MessageIDs, "an unchanged backup writes nothing")
+		})
+	}
+}
 
 func TestImporterRepeatedMMSWithoutID(t *testing.T) {
 	f := storetest.New(t)

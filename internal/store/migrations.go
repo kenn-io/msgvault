@@ -78,7 +78,7 @@ const (
 	// v12: journal attachment_state changes so the Docbank mirror replays them.
 	// v13: changes of conversation titles, attachment names, and voice transcripts
 	// withdraw the sign-in code check of a message.
-	migrationMessageWatermarkTriggers       = "message_and_attachment_triggers_v13"
+	migrationMessageWatermarkTriggers       = "message_and_attachment_triggers_v14"
 	migrationEmbeddingChangeJournalTriggers = "embedding_change_journal_triggers_v7"
 	// v2: message updates share the content-column/value guard, participant
 	// scope mirrors personscope, and metadata-only edge edits are not identity

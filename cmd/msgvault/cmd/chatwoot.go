@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -232,13 +233,13 @@ func runConfiguredChatwootSync(ctx context.Context, st *store.Store, src config.
 	return errors.Join(err, rebuildChatwootCacheAfterScheduledSync(context.WithoutCancel(ctx), job))
 }
 
-func registerScheduledChatwootJob(sched *scheduler.Scheduler, src config.ChatwootSource, maintenance *attachmentMaintenance, run func(context.Context) error) error {
+func registerScheduledChatwootJob(sched *scheduler.Scheduler, src config.ChatwootSource, maintenance *attachmentjobs.Maintenance, run func(context.Context) error) error {
 	job, ok := api.ChatwootJobNameForAccount(src.URL, src.AccountID)
 	if !ok {
 		return errors.New("invalid Chatwoot scheduler identity")
 	}
 	return sched.AddJob(scheduler.Job{Name: job, Schedule: src.Schedule, Run: func(ctx context.Context) error {
-		return runScheduledSource(ctx, maintenance, true, run)
+		return attachmentjobs.RunScheduledSource(ctx, maintenance, true, run)
 	}})
 }
 

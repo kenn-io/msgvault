@@ -17,6 +17,7 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
@@ -545,7 +546,7 @@ func TestRelationshipsCadenceCursorRejectsChangedDirectoryCadence(t *testing.T) 
 	require.NoError(err)
 	second := postExploreJSON(t, srv, "/api/v1/relationships", string(secondRequest))
 	require.Equal(http.StatusConflict, second.Code, second.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(second.Body.Bytes(), &apiErr))
 	assert.Equal("cadence_revision_changed", apiErr.Error)
 }
@@ -643,7 +644,7 @@ func TestRelationshipsDirectoryJoinSurfacesUnavailableProjection(t *testing.T) {
 
 			filtered := postExploreJSON(t, srv, "/api/v1/relationships", `{"show_all":true,"cadence":"overdue"}`)
 			require.Equal(t, http.StatusServiceUnavailable, filtered.Code, filtered.Body.String())
-			var apiErr ErrorResponse
+			var apiErr apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(filtered.Body.Bytes(), &apiErr))
 			assert.Equal(t, test.code, apiErr.Error)
 		})
@@ -677,7 +678,7 @@ func TestRelationshipsUnfilteredOmitsCadenceForMultiPersonCluster(t *testing.T) 
 
 	filtered := postExploreJSON(t, srv, "/api/v1/relationships", `{"show_all":true,"cadence":"no_list"}`)
 	require.Equal(t, http.StatusServiceUnavailable, filtered.Code, filtered.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	require.NoError(t, json.Unmarshal(filtered.Body.Bytes(), &apiErr))
 	assert.Equal(t, "directory_unavailable", apiErr.Error)
 }
@@ -744,7 +745,7 @@ func TestRelationshipsResolvesSourceScopedIdentityBeforeRanking(t *testing.T) {
 		]
 	}`)
 	requirements.Equal(http.StatusBadRequest, invalid.Code, invalid.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(invalid.Body.Bytes(), &apiErr))
 	assertions.Equal("invalid_identity_filter", apiErr.Error)
 	assertions.Equal("identity filter is malformed, unconfirmed, or does not match the selected source", apiErr.Message)

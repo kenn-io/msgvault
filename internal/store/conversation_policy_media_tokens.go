@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 // CheckConversationPolicyVisualTokensTx checks the prepared token's exact live
@@ -22,7 +24,7 @@ func (s *Store) CheckConversationPolicyVisualTokensTx(ctx context.Context, tx Co
  WHERE vp.pending_vector_token=? AND g.state IN ('building','active') AND wc.lease_expires_at>?
  AND COALESCE(CAST(m.content_changed_at AS TEXT),'')=wc.claimed_content_stamp
  AND `+LiveMessagesWhere("m", true)+` AND `+FullMessageWhere("m")+`
- AND a.attachment_role='standalone' AND a.role_source IN ('mime_disposition','provider_explicit','importer_semantics','raw_mime_repair')
+ AND `+dbschema.VisualRoleWhere("a")+`
  AND (LOWER(COALESCE(a.content_hash,''))=vp.blob_hash OR (COALESCE(a.content_hash,'')='' AND LOWER(a.storage_path)=SUBSTR(vp.blob_hash,1,2)||'/'||vp.blob_hash))
  AND NOT EXISTS(SELECT 1 FROM attachment_change_log change WHERE change.sequence>wc.source_fence AND (change.old_message_id=m.id OR change.new_message_id=m.id))
  )`), token, s.dialect.TimestampParam(time.Now().UTC())).Scan(&valid)

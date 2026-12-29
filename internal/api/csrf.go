@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -35,7 +36,7 @@ func (s *Server) requestSecurityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, host, err := s.effectiveRequestOrigin(r)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_forwarded_headers", "Invalid forwarded scheme or host")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_forwarded_headers", "Invalid forwarded scheme or host")
 			return
 		}
 		auth, ok := preclassifiedAuthFromRequest(r)
@@ -43,29 +44,29 @@ func (s *Server) requestSecurityMiddleware(next http.Handler) http.Handler {
 			auth = s.classifyAPIRequestDirect(r)
 		}
 		if auth.Mode == AuthModeLoopback && !s.keylessLoopbackHostAllowed(r) {
-			writeError(w, http.StatusForbidden, "untrusted_host",
+			apiwire.WriteError(w, http.StatusForbidden, "untrusted_host",
 				"Keyless loopback daemon rejects requests for unrecognized hosts; connect via 127.0.0.1 or localhost")
 			return
 		}
 		if auth.Mode == AuthModeSession && !ambientOriginAllowed(r, scheme, host) {
-			writeError(w, http.StatusForbidden, "cross_origin_session",
+			apiwire.WriteError(w, http.StatusForbidden, "cross_origin_session",
 				"Session-cookie requests must be same-origin; use API-key authentication for cross-origin access")
 			return
 		}
-		if auth.Mode == AuthModeLoopback && !isSafeMethod(r.Method) && !ambientOriginAllowed(r, scheme, host) {
-			writeError(w, http.StatusForbidden, "cross_origin_loopback",
+		if auth.Mode == AuthModeLoopback && !apiwire.IsSafeMethod(r.Method) && !ambientOriginAllowed(r, scheme, host) {
+			apiwire.WriteError(w, http.StatusForbidden, "cross_origin_loopback",
 				"Keyless loopback mutations must be same-origin; configure an API key for cross-origin access")
 			return
 		}
 		if auth.Mode == AuthModeLoopback && s.keylessReadFromOtherSite(r, scheme, host) {
-			writeError(w, http.StatusForbidden, "cross_origin_loopback",
+			apiwire.WriteError(w, http.StatusForbidden, "cross_origin_loopback",
 				"Without an API key, web pages on other sites can read this daemon only if cors_origins lists their exact origin; configure an API key for other access")
 			return
 		}
 		if auth.Mode == AuthModeRemoteClient {
 			publicHealth := r.URL.Path == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
 			if !publicHealth && !strings.HasPrefix(r.URL.Path, "/api/v1/") {
-				writeError(w, http.StatusForbidden, "forbidden", "Operation is not available to remote clients")
+				apiwire.WriteError(w, http.StatusForbidden, "forbidden", "Operation is not available to remote clients")
 				return
 			}
 			// Set here because Huma raw handlers read the original request context.
@@ -173,32 +174,23 @@ func securityFromRequest(r *http.Request) (requestSecurity, bool) {
 
 func (s *Server) csrfMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isSafeMethod(r.Method) || s.requestAuthentication(r).Mode != AuthModeSession {
+		if apiwire.IsSafeMethod(r.Method) || s.requestAuthentication(r).Mode != AuthModeSession {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		security, ok := securityFromRequest(r)
 		if !ok || !requestOriginMatches(r, security.scheme, security.host) {
-			writeError(w, http.StatusForbidden, "csrf_rejected", "Browser mutation origin or CSRF token is invalid")
+			apiwire.WriteError(w, http.StatusForbidden, "csrf_rejected", "Browser mutation origin or CSRF token is invalid")
 			return
 		}
 		if !constantTimeTokenEqual(r.Header.Get(csrfHeaderName), security.auth.Session.CSRFToken) {
-			writeError(w, http.StatusForbidden, "csrf_rejected", "Browser mutation origin or CSRF token is invalid")
+			apiwire.WriteError(w, http.StatusForbidden, "csrf_rejected", "Browser mutation origin or CSRF token is invalid")
 			return
 		}
 
 		next.ServeHTTP(w, r)
 	})
-}
-
-func isSafeMethod(method string) bool {
-	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return true
-	default:
-		return false
-	}
 }
 
 func constantTimeTokenEqual(got, want string) bool {

@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -117,13 +118,13 @@ func TestPersonEnrichmentIdempotentTrackingDoesNotRepublishWork(t *testing.T) {
 	_, err := f.store.SetPersonTrackingContext(t.Context(), f.person.ID, true)
 	require.NoError(err)
 	require.NoError(clearEnrichmentWork(t, f.store, f.person.ID))
-	insertProviderIdentity(t, f.store, f.person.ID,
+	storetest.InsertProviderIdentity(t, f.store, f.person.ID,
 		f.profiles[0].ProviderNamespace, "opaque-before-repeat")
 
 	_, err = f.store.SetPersonTrackingContext(t.Context(), f.person.ID, true)
 	require.NoError(err)
 	assert.Empty(f.work(t, 0))
-	assert.Equal(1, providerIdentityCount(t, f.store, f.person.ID))
+	assert.Equal(1, storetest.ProviderIdentityCount(t, f.store, f.person.ID))
 }
 
 func TestPersonEnrichmentManualRunRunningIdempotencyRejectsDifferentProfile(t *testing.T) {
@@ -978,10 +979,10 @@ func TestPersonEnrichmentMergeAndSplitInvalidateProviderIdentities(t *testing.T)
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 	require.NoError(err)
 	require.NoError(clearEnrichmentWork(t, f.Store, person.ID))
-	insertProviderIdentity(t, f.Store, person.ID, profile.ProviderNamespace, "opaque-before-merge")
+	storetest.InsertProviderIdentity(t, f.Store, person.ID, profile.ProviderNamespace, "opaque-before-merge")
 
 	require.NoError(f.Store.MergeParticipants(b, a))
-	assert.Zero(providerIdentityCount(t, f.Store, person.ID))
+	assert.Zero(storetest.ProviderIdentityCount(t, f.Store, person.ID))
 	rows, err := f.Store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
 		PersonID: person.ID, ProfileFingerprint: profile.Fingerprint, Limit: 200,
 	})
@@ -994,10 +995,10 @@ func TestPersonEnrichmentMergeAndSplitInvalidateProviderIdentities(t *testing.T)
 	_, err = f.Store.LinkParticipants(a, c)
 	require.NoError(err)
 	require.NoError(clearEnrichmentWork(t, f.Store, person.ID))
-	insertProviderIdentity(t, f.Store, person.ID, profile.ProviderNamespace, "opaque-before-split")
+	storetest.InsertProviderIdentity(t, f.Store, person.ID, profile.ProviderNamespace, "opaque-before-split")
 	_, err = f.Store.UnlinkParticipants(a, c)
 	require.NoError(err)
-	assert.Zero(providerIdentityCount(t, f.Store, person.ID))
+	assert.Zero(storetest.ProviderIdentityCount(t, f.Store, person.ID))
 	rows, err = f.Store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
 		PersonID: person.ID, ProfileFingerprint: profile.Fingerprint, Limit: 200,
 	})
@@ -1014,7 +1015,7 @@ func TestPersonEnrichmentRepromotionInvalidatesNewParticipantIdentity(t *testing
 	_, err := f.store.SetPersonTrackingContext(t.Context(), f.person.ID, true)
 	require.NoError(err)
 	require.NoError(clearEnrichmentWork(t, f.store, f.person.ID))
-	insertProviderIdentity(t, f.store, f.person.ID,
+	storetest.InsertProviderIdentity(t, f.store, f.person.ID,
 		f.profiles[0].ProviderNamespace, "opaque-before-repromotion")
 	aliasID, err := f.store.EnsureParticipant(
 		"repromotion-alias@example.test", "Repromotion Alias", "example.test")
@@ -1029,7 +1030,7 @@ func TestPersonEnrichmentRepromotionInvalidatesNewParticipantIdentity(t *testing
 	require.NoError(err)
 	assert.False(created)
 	assert.Equal([]int64{participantID, aliasID}, promoted.ParticipantIDs)
-	assert.Zero(providerIdentityCount(t, f.store, f.person.ID))
+	assert.Zero(storetest.ProviderIdentityCount(t, f.store, f.person.ID))
 	work := f.work(t, 0)
 	require.Len(work, 1)
 	assert.Equal(int64(2), work[0].TriggerMask)
@@ -1059,7 +1060,7 @@ func TestPersonEnrichmentPersonMergeInvalidatesSurvivorIdentity(t *testing.T) {
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), survivor.ID, true)
 	require.NoError(err)
 	require.NoError(clearEnrichmentWork(t, f.Store, survivor.ID))
-	insertProviderIdentity(
+	storetest.InsertProviderIdentity(
 		t, f.Store, survivor.ID, profile.ProviderNamespace, "opaque-before-profile-merge",
 	)
 	survivor, err = f.Store.GetPersonContext(t.Context(), survivor.ID)
@@ -1074,7 +1075,7 @@ func TestPersonEnrichmentPersonMergeInvalidatesSurvivorIdentity(t *testing.T) {
 		IdempotencyKey:           "enrichment-profile-merge", Actor: "test",
 	})
 	require.NoError(err)
-	assert.Zero(providerIdentityCount(t, f.Store, survivor.ID))
+	assert.Zero(storetest.ProviderIdentityCount(t, f.Store, survivor.ID))
 	rows, err := f.Store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
 		PersonID: survivor.ID, ProfileFingerprint: profile.Fingerprint, Limit: 200,
 	})
@@ -1093,14 +1094,14 @@ func TestPersonEnrichmentUnlinkWithoutAuthorizationPreservesPersonRevision(t *te
 	require.NoError(err)
 	person, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), a)
 	require.NoError(err)
-	insertProviderIdentity(t, f.Store, person.ID, "unauthorized-unlink", "opaque-before-unlink")
+	storetest.InsertProviderIdentity(t, f.Store, person.ID, "unauthorized-unlink", "opaque-before-unlink")
 
 	_, err = f.Store.UnlinkParticipants(a, b)
 	require.NoError(err)
 	current, err := f.Store.GetPersonContext(t.Context(), person.ID)
 	require.NoError(err)
 	assert.Equal(person.Revision, current.Revision)
-	assert.Zero(providerIdentityCount(t, f.Store, person.ID))
+	assert.Zero(storetest.ProviderIdentityCount(t, f.Store, person.ID))
 }
 
 func TestPersonEnrichmentEmploymentWithoutAuthorizationPreservesPersonRevision(t *testing.T) {
@@ -1144,7 +1145,7 @@ func TestOrganizationIdentityChangesInvalidateEnrichment(t *testing.T) {
 	})
 	require.NoError(err)
 	require.NoError(clearEnrichmentWork(t, f.store, f.person.ID))
-	insertProviderIdentity(t, f.store, f.person.ID,
+	storetest.InsertProviderIdentity(t, f.store, f.person.ID,
 		f.profiles[0].ProviderNamespace, "opaque-before-organization-rename")
 	before, err := f.store.GetPersonContext(t.Context(), f.person.ID)
 	require.NoError(err)
@@ -1157,13 +1158,13 @@ func TestOrganizationIdentityChangesInvalidateEnrichment(t *testing.T) {
 	after, err := f.store.GetPersonContext(t.Context(), f.person.ID)
 	require.NoError(err)
 	assert.Equal(before.Revision+1, after.Revision)
-	assert.Zero(providerIdentityCount(t, f.store, f.person.ID))
+	assert.Zero(storetest.ProviderIdentityCount(t, f.store, f.person.ID))
 	work := f.work(t, 0)
 	require.Len(work, 1)
 	assert.Equal(int64(2), work[0].TriggerMask)
 
 	require.NoError(clearEnrichmentWork(t, f.store, f.person.ID))
-	insertProviderIdentity(t, f.store, f.person.ID,
+	storetest.InsertProviderIdentity(t, f.store, f.person.ID,
 		f.profiles[0].ProviderNamespace, "opaque-before-organization-retirement")
 	before = after
 	organization, err = f.store.ReplaceOrganizationContext(t.Context(), organization.ID,
@@ -1174,13 +1175,13 @@ func TestOrganizationIdentityChangesInvalidateEnrichment(t *testing.T) {
 	after, err = f.store.GetPersonContext(t.Context(), f.person.ID)
 	require.NoError(err)
 	assert.Equal(before.Revision+1, after.Revision)
-	assert.Zero(providerIdentityCount(t, f.store, f.person.ID))
+	assert.Zero(storetest.ProviderIdentityCount(t, f.store, f.person.ID))
 	work = f.work(t, 0)
 	require.Len(work, 1)
 	assert.Equal(int64(2), work[0].TriggerMask)
 
 	require.NoError(clearEnrichmentWork(t, f.store, f.person.ID))
-	insertProviderIdentity(t, f.store, f.person.ID,
+	storetest.InsertProviderIdentity(t, f.store, f.person.ID,
 		f.profiles[0].ProviderNamespace, "opaque-before-organization-merge")
 	survivor, err := f.store.CreateOrganizationContext(t.Context(), store.OrganizationInput{
 		Name: "Surviving Employer", Kind: store.OrganizationKindCompany,
@@ -1193,7 +1194,7 @@ func TestOrganizationIdentityChangesInvalidateEnrichment(t *testing.T) {
 	after, err = f.store.GetPersonContext(t.Context(), f.person.ID)
 	require.NoError(err)
 	assert.Equal(before.Revision+1, after.Revision)
-	assert.Zero(providerIdentityCount(t, f.store, f.person.ID))
+	assert.Zero(storetest.ProviderIdentityCount(t, f.store, f.person.ID))
 	work = f.work(t, 0)
 	require.Len(work, 1)
 	assert.Equal(int64(2), work[0].TriggerMask)
@@ -1203,7 +1204,7 @@ func TestCardDAVProjectionRetirementInvalidatesEnrichment(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st, account, book := storetest.NewCardDAVStore(t)
-	input := remoteResource(book.CanonicalURL+"retired.vcf", "remote-retired",
+	input := carddavfixture.RemoteResource(book.CanonicalURL+"retired.vcf", "remote-retired",
 		"Retired Person", "retired@example.test", `"one"`)
 	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
@@ -1223,19 +1224,19 @@ func TestCardDAVProjectionRetirementInvalidatesEnrichment(t *testing.T) {
 	_, err = st.SetPersonTrackingContext(t.Context(), personID, true)
 	require.NoError(err)
 	require.NoError(clearEnrichmentWork(t, st, personID))
-	insertProviderIdentity(t, st, personID, profile.ProviderNamespace,
+	storetest.InsertProviderIdentity(t, st, personID, profile.ProviderNamespace,
 		"opaque-before-carddav-retirement")
 	before, err := st.GetPersonContext(t.Context(), personID)
 	require.NoError(err)
 
-	discovery := cardDAVRediscoveryForBook(account, book)
+	discovery := carddavfixture.RediscoveryForBook(account, book)
 	discovery.Username = "replacement-user"
 	_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), discovery)
 	require.NoError(err)
 	after, err := st.GetPersonContext(t.Context(), personID)
 	require.NoError(err)
 	assert.Equal(before.Revision+1, after.Revision)
-	assert.Zero(providerIdentityCount(t, st, personID))
+	assert.Zero(storetest.ProviderIdentityCount(t, st, personID))
 	work, err := st.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
 		PersonID: personID, ProfileFingerprint: profile.Fingerprint, Limit: 200,
 	})
@@ -1249,24 +1250,6 @@ func clearEnrichmentWork(t *testing.T, st *store.Store, personID int64) error {
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(
 		`DELETE FROM person_enrichment_work WHERE person_id = ?`), personID)
 	return err
-}
-
-func insertProviderIdentity(t *testing.T, st *store.Store, personID int64, namespace, providerID string) {
-	t.Helper()
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`
-		INSERT INTO person_enrichment_provider_identities
-			(person_id, provider_namespace, provider_person_id, confidence, verified_at)
-		VALUES (?, ?, ?, 1000, ?)`), personID, namespace, providerID, time.Now().UTC())
-	require.NoError(t, err)
-}
-
-func providerIdentityCount(t *testing.T, st *store.Store, personID int64) int {
-	t.Helper()
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT COUNT(*) FROM person_enrichment_provider_identities WHERE person_id = ?`),
-		personID).Scan(&count))
-	return count
 }
 
 func insertProviderClaim(

@@ -5,14 +5,14 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/mcp/contract"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 const ToolListCalendarEvents = "list_calendar_events"
 
 type CalendarEventsBackend interface {
-	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (store.CalendarOccurrencePage, error)
+	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (calendarwindow.CalendarOccurrencePage, error)
 }
 
 func listCalendarEventsDefinition() toolDefinition {
@@ -24,7 +24,7 @@ func listCalendarEventsDefinition() toolDefinition {
 		ToolListCalendarEvents,
 		"List archived calendar occurrences. Pass each occurrence's ref to get_meeting_record for linked notes. "+untrustedCalendarContent+" A range with too many series or exceptions returns query_too_broad.",
 		closedObject(properties, "from", "to"),
-		outputSchemaFor[store.CalendarOccurrencePage](),
+		outputSchemaFor[calendarwindow.CalendarOccurrencePage](),
 		(*handlers).listCalendarEvents,
 	)
 	d.availability = func(c catalogCapabilities) bool { return c.calEvents }

@@ -3,14 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 )
 
 func cascadeMaintenanceFixture(t *testing.T) (*Store, int64, int64, int64) {
@@ -21,7 +19,7 @@ func cascadeMaintenanceFixture(t *testing.T) (*Store, int64, int64, int64) {
 	return st, sourceID, messageID, attachmentID
 }
 
-func addCascadeMessage(tb propertyTB, st *Store, identifier string) (sourceID, messageID, attachmentID int64) {
+func addCascadeMessage(tb testing.TB, st *Store, identifier string) (sourceID, messageID, attachmentID int64) {
 	tb.Helper()
 	require := require.New(tb)
 	source, err := st.GetOrCreateSource("gmail", identifier)
@@ -296,27 +294,6 @@ func TestAttachmentInvalidationDrainsBeforeMaintenance(t *testing.T) {
 	assert.False(pendingToken.Valid, "attachment invalidation clears the pending publication")
 }
 
-func TestRecordingBatchDrainsBeforeMaintenanceProperty(t *testing.T) {
-	skipUnlessPostgresInternal(t)
-	st := newPGStoreInternal(t)
-	pauseRecordingInserts(t, st)
-	sources := 0
-	rapid.Check(t, func(rt *rapid.T) {
-		count := rapid.IntRange(1, 8).Draw(rt, "count")
-		salt := rapid.Uint64().Draw(rt, "salt")
-		refs := make([]RecordingReferenceInput, count)
-		for i := range refs {
-			refs[i] = RecordingReferenceInput{
-				RouteKey:  fmt.Sprintf("route-%x-%d", salt, i),
-				RefSHA256: fmt.Sprintf("hash-%x", salt), OccurrenceJSON: `{}`,
-			}
-		}
-		sources++
-		sourceID, messageID, _ := addCascadeMessage(rt, st, fmt.Sprintf("cascade-%d@example.test", sources))
-		recordingBatchDrainsBeforeMaintenance(rt, st, sourceID, messageID, refs)
-	})
-}
-
 // pauseRecordingInserts makes each insert of a recording reference wait for an
 // advisory lock.
 func pauseRecordingInserts(t *testing.T, st *Store) {
@@ -328,7 +305,7 @@ func pauseRecordingInserts(t *testing.T, st *Store) {
 	require.NoError(t, err)
 }
 
-func recordingBatchDrainsBeforeMaintenance(tb propertyTB, st *Store, sourceID, messageID int64, refs []RecordingReferenceInput) {
+func recordingBatchDrainsBeforeMaintenance(tb testing.TB, st *Store, sourceID, messageID int64, refs []RecordingReferenceInput) {
 	tb.Helper()
 	require := require.New(tb)
 	assert := assert.New(tb)

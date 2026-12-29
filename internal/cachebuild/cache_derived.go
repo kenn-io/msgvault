@@ -482,7 +482,7 @@ func fingerprintConversationParticipantsFromSnapshot(
 	db sqlRunner,
 	lastMessageID int64,
 ) (string, error) {
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
+	return identityindex.FingerprintDuckDB(ctx, db, identityindex.FingerprintConversationParticipants, fmt.Sprintf(`
 		SELECT cp.conversation_id::BIGINT, cp.participant_id::BIGINT
 		FROM sqlite_db.conversation_participants cp
 		WHERE EXISTS (
@@ -494,15 +494,6 @@ func fingerprintConversationParticipantsFromSnapshot(
 		)
 		ORDER BY cp.conversation_id, cp.participant_id
 	`, exportableMessageWhere("m")), lastMessageID)
-	if err != nil {
-		return "", fmt.Errorf("query conversation participants from source snapshot: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	fingerprint, err := identityindex.FingerprintConversationParticipants(rows)
-	if rowsErr := rows.Err(); rowsErr != nil && err == nil {
-		return "", fmt.Errorf("iterate source conversation participants: %w", rowsErr)
-	}
-	return fingerprint, err
 }
 
 // fingerprintConversationTypesFromSnapshot mirrors
@@ -516,7 +507,7 @@ func fingerprintConversationTypesFromSnapshot(
 	db sqlRunner,
 	lastMessageID int64,
 ) (string, error) {
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
+	return identityindex.FingerprintDuckDB(ctx, db, identityindex.FingerprintConversationMetadata, fmt.Sprintf(`
 		SELECT c.id::BIGINT,
 		       COALESCE(TRY_CAST(c.conversation_type AS VARCHAR), 'email_thread'),
 		       COALESCE(TRY_CAST(c.title AS VARCHAR), '')
@@ -530,15 +521,6 @@ func fingerprintConversationTypesFromSnapshot(
 		)
 		ORDER BY c.id
 	`, exportableMessageWhere("m")), lastMessageID)
-	if err != nil {
-		return "", fmt.Errorf("query conversation metadata from source snapshot: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	fingerprint, err := identityindex.FingerprintConversationMetadata(rows)
-	if rowsErr := rows.Err(); rowsErr != nil && err == nil {
-		return "", fmt.Errorf("iterate source conversation metadata: %w", rowsErr)
-	}
-	return fingerprint, err
 }
 
 // stageParticipantClusters loads the Go-computed clusters into a DuckDB temp
@@ -701,7 +683,7 @@ func stageUnsentMessages(ctx context.Context, snapshot *cacheSourceSnapshot, thr
 	if _, err := db.ExecContext(ctx, "CREATE TEMP TABLE tmp_unsent_messages AS SELECT message_id::BIGINT AS message_id FROM "+relation); err != nil {
 		return "", fmt.Errorf("stage unsent messages: %w", err)
 	}
-	fingerprint, err := messageIDsFingerprint(ctx, db, "SELECT message_id FROM tmp_unsent_messages ORDER BY message_id")
+	fingerprint, err := identityindex.FingerprintDuckDB(ctx, db, identityindex.FingerprintMessageIDs, "SELECT message_id FROM tmp_unsent_messages ORDER BY message_id")
 	if err != nil {
 		return "", fmt.Errorf("fingerprint staged unsent messages: %w", err)
 	}

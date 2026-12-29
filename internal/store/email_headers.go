@@ -193,11 +193,15 @@ func (s *Store) ResolveEmailReplyParentsContext(ctx context.Context, sourceID, a
 }
 
 func (s *Store) unresolvedEmailReplyPage(ctx context.Context, sourceID, afterID int64) ([]int64, error) {
+	batchSize := emailReplyBatchSize
+	if s.emailReplyBatchSizeOverride > 0 {
+		batchSize = s.emailReplyBatchSizeOverride
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM messages
   WHERE source_id = ? AND message_type = 'email' AND id > ?
    AND reply_to_message_id IS NULL AND deleted_at IS NULL
    AND CAST(metadata AS TEXT) LIKE '%"email_in_reply_to"%'
-  ORDER BY id LIMIT ?`, sourceID, afterID, emailReplyBatchSize)
+  ORDER BY id LIMIT ?`, sourceID, afterID, batchSize)
 	if err != nil {
 		return nil, fmt.Errorf("list email replies: %w", err)
 	}

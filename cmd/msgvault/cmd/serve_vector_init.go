@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
+	"go.kenn.io/msgvault/internal/vector/embeddingstatus"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -159,7 +160,7 @@ func startVectorInit(
 				apiServer.SetVectorInitError(err)
 				return
 			}
-			digest, marker, err := graniteMigrationDigest(file)
+			digest, marker, err := config.GraniteMigrationDigest(file)
 			if err != nil {
 				apiServer.SetVectorInitError(err)
 				return
@@ -230,6 +231,9 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 				ctx, vf.Visual.Generation.ID, vf.Visual.PolicyFingerprint); err != nil {
 				return visual.WorkerResult{}, err
 			}
+			if err := vf.Visual.Reconciler.IncludeInlinePhotos(ctx, vf.Visual.PolicyFingerprint); err != nil {
+				return visual.WorkerResult{}, err
+			}
 			return runVisualOnce(ctx, vf.Visual)
 		})
 	}
@@ -262,6 +266,9 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 	}, func(statusCtx context.Context, includeCoverage bool) (visual.Status, error) {
 		status, err := vf.Visual.Reconciler.Status(statusCtx, visual.ProviderUsage{}, false, includeCoverage)
 		_, status.Local = vf.Visual.Provider.(*visual.BuiltinProvider)
+		if !status.Local && status.Generation.ConsentPolicyFingerprint != vf.Visual.PolicyFingerprint {
+			status.Generation.Consented = false
+		}
 		return status, err
 	}, func(retireCtx context.Context) error {
 		// Retire FIRST: prepare and commit refuse retired
@@ -335,8 +342,8 @@ func requireVisualConsent(ctx context.Context, vf *visualFeatures) error {
 	if !generation.Consented {
 		return errors.New("visual generation requires explicit hosted-processing consent")
 	}
-	if generation.ConsentPolicyFingerprint != vf.PolicyFingerprint {
-		return errors.New("recorded consent covers a different capability manifest; run `msgvault multimodal build --yes` to consent to the manifest in force")
+	if generation.ConsentPolicyFingerprint != vf.PolicyFingerprint && generation.ConsentPolicyFingerprint != vf.ProviderFingerprint {
+		return errors.New("the provider settings changed since you consented; run `msgvault multimodal build --yes` to consent again")
 	}
 	return nil
 }
@@ -718,14 +725,14 @@ func newSchedulerEmbedJob(vf *vectorFeatures, s *store.Store, logger *slog.Logge
 	}
 }
 
-func publishEmbeddingStatus(ctx context.Context, s *store.Store, apiServer *api.Server, vf *vectorFeatures) {
-	status := embeddingStatusSource{st: s, backend: vf.Backend, cfg: vf.Cfg, coverage: newEmbeddingCoverageCache(ctx, nil)}
-	apiServer.SetEmbeddingStatus(status.read, vf.Cfg.Embeddings.ETAWindow)
+func publishEmbeddingStatus(s *store.Store, apiServer *api.Server, vf *vectorFeatures) {
+	status := embeddingstatus.New(apiServer.EmbeddingStatusContext(), s, vf.Backend, vf.Cfg)
+	apiServer.SetEmbeddingStatus(status.Read, vf.Cfg.Embeddings.ETAWindow)
 }
 
 func publishTextVectorFeatures(ctx context.Context, s *store.Store, apiServer *api.Server, sched *scheduler.Scheduler, vf *vectorFeatures, state *invocation) error {
 	logger := state.logger
-	publishEmbeddingStatus(ctx, s, apiServer, vf)
+	publishEmbeddingStatus(s, apiServer, vf)
 	apiServer.SetVectorFeatures(
 		vf.HybridEngine, vf.PersonSearchEngine, vf.Backend, vf.Cfg,
 	)

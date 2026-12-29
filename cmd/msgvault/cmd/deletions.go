@@ -3,17 +3,12 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,13 +16,13 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kit/textcut"
-
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -36,269 +31,21 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-var listDeletionsJSON bool
-
-var listDeletionsCmd = &cobra.Command{
-	Use:   "list-deletions",
-	Short: "List pending and recent deletion batches",
-	Long: `List all deletion batches across all statuses.
-
-Shows pending, in-progress, completed, and failed deletion batches
-with their ID, status, message count, and creation date. Use --json for
-full, untruncated batch IDs suitable for show-deletion and delete-staged.`,
-	Args: cobra.NoArgs,
-	RunE: runListDeletions,
-}
-
-func runListDeletions(cmd *cobra.Command, args []string) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	}
-	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
-	manager, err := deletion.NewManager(deletionsDir)
-	if err != nil {
-		return fmt.Errorf("create manager: %w", err)
-	}
-	return runListDeletionsForManager(manager, cmd.OutOrStdout())
-}
-
-func runListDeletionsForManager(mgr *deletion.Manager, w io.Writer) error {
-	pending, err := mgr.ListPending()
-	if err != nil {
-		return fmt.Errorf("list pending deletions: %w", err)
-	}
-	inProgress, err := mgr.ListInProgress()
-	if err != nil {
-		return fmt.Errorf("list in-progress deletions: %w", err)
-	}
-	completed, err := mgr.ListCompleted()
-	if err != nil {
-		return fmt.Errorf("list completed deletions: %w", err)
-	}
-	failed, err := mgr.ListFailed()
-	if err != nil {
-		return fmt.Errorf("list failed deletions: %w", err)
-	}
-	cancelled, err := mgr.ListCancelled()
-	if err != nil {
-		return fmt.Errorf("list cancelled deletions: %w", err)
-	}
-
-	if listDeletionsJSON {
-		return writeDeletionsJSON(w, pending, inProgress, completed, failed, cancelled)
-	}
-
-	if len(pending) == 0 && len(inProgress) == 0 && len(completed) == 0 && len(failed) == 0 && len(cancelled) == 0 {
-		_, _ = fmt.Fprintln(w, "No deletion batches found.")
-		_, _ = fmt.Fprintln(w, "\nTo stage messages for deletion, use the TUI or create a manifest manually.")
-		return nil
-	}
-
-	printManifestTable := func(status string, manifests []*deletion.Manifest) {
-		if len(manifests) == 0 {
-			return
+var deletionRuntime = deletioncmd.Runtime{
+	Open: func(ctx context.Context, intent daemonanalytics.Intent) (*daemonclient.Client, error) {
+		client, _, err := openHTTPStoreWithStartupCacheIntent(ctx, intent)
+		return client, err
+	},
+	DataDir: func(cmd *cobra.Command) (string, error) {
+		state := invocationFromCommand(cmd)
+		if state == nil || state.cfg == nil {
+			return "", errors.New("configuration is unavailable")
 		}
-		_, _ = fmt.Fprintf(w, "\n%s:\n", status)
-		// Batch IDs are the key users feed to show-deletion/delete-staged,
-		// so never truncate them; the table writer keeps the columns aligned even
-		// when IDs vary in length.
-		tw := newTableWriter(w)
-		_, _ = fmt.Fprintln(tw, "  ID\tStatus\tMessages\tCreated")
-		_, _ = fmt.Fprintln(tw, "  --\t------\t--------\t-------")
-		for _, m := range manifests {
-			_, _ = fmt.Fprintf(tw, "  %s\t%s\t%d\t%s\n",
-				m.ID,
-				m.StatusLabel(),
-				len(m.GmailIDs),
-				m.CreatedAt.Format("2006-01-02 15:04"),
-			)
-		}
-		_ = tw.Flush()
-	}
-
-	printManifestTable("Pending", pending)
-	printManifestTable("In Progress", inProgress)
-	printManifestTable("Completed (recent)", limitManifests(completed, 10))
-	printManifestTable("Failed", failed)
-	printManifestTable("Cancelled (recent)", limitManifests(cancelled, 10))
-
-	return nil
-}
-
-// writeDeletionsJSON emits every deletion batch as a JSON array with full
-// (untruncated) IDs so the output can be fed directly to show-deletion or
-// delete-staged. Unlike the table view it is not limited to recent batches.
-func writeDeletionsJSON(w io.Writer, groups ...[]*deletion.Manifest) error {
-	out := make([]map[string]any, 0)
-	for _, manifests := range groups {
-		for _, m := range manifests {
-			row := map[string]any{
-				"id":            m.ID,
-				statusValue:     m.Status,
-				"message_count": len(m.GmailIDs),
-				"description":   m.Description,
-				"account":       m.Filters.Account,
-				"created_at":    m.CreatedAt.Format(time.RFC3339),
-			}
-			if m.Retryable() {
-				row["succeeded"] = m.Execution.Succeeded
-				row["failed"] = m.Execution.Failed
-			}
-			out = append(out, row)
-		}
-	}
-	enc := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-
-	return json.MarshalEncode(enc, out, json.Deterministic(true))
-}
-
-var showDeletionCmd = &cobra.Command{
-	Use:   "show-deletion <batch-id>",
-	Short: "Show details of a deletion batch",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runShowDeletion,
-}
-
-func runShowDeletion(cmd *cobra.Command, args []string) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	batchID := strings.TrimSpace(args[0])
-	if batchID == "" {
-		return errors.New("batch ID is required")
-	}
-	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	}
-
-	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
-	manager, err := deletion.NewManager(deletionsDir)
-	if err != nil {
-		return fmt.Errorf("create manager: %w", err)
-	}
-
-	manifest, _, err := manager.GetManifest(batchID)
-	if err != nil {
-		return fmt.Errorf("get manifest: %w", err)
-	}
-
-	fmt.Print(manifest.FormatSummary())
-	return nil
-}
-
-var cancelAll bool
-
-var cancelDeletionCmd = &cobra.Command{
-	Use:   "cancel-deletion [batch-id]",
-	Short: "Cancel pending, in-progress, or failed deletion batches",
-	Long: `Cancel deletion batches by ID, or use --all to cancel all pending, in-progress, and failed batches.
-Messages already deleted at the source stay deleted.
-
-Examples:
-  msgvault cancel-deletion 20260202-195132-Senders-wingide-user
-  msgvault cancel-deletion --all`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: runCancelDeletion,
-}
-
-func runCancelDeletion(cmd *cobra.Command, args []string) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	if cancelAll && len(args) > 0 {
-		return usageErr(cmd, errors.New("cannot use --all with a batch ID argument"))
-	}
-	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	}
-
-	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
-	manager, err := deletion.NewManager(deletionsDir)
-	if err != nil {
-		return fmt.Errorf("create manager: %w", err)
-	}
-
-	if cancelAll {
-		count := 0
-		var listErrors []error
-		for _, listFn := range []func() ([]*deletion.Manifest, error){
-			manager.ListPending, manager.ListInProgress, manager.ListFailed,
-		} {
-			manifests, err := listFn()
-			if err != nil {
-				listErrors = append(listErrors, err)
-				continue
-			}
-			for _, m := range manifests {
-				if err := manager.CancelManifest(m.ID); err != nil {
-					fmt.Printf("  Failed to cancel %s: %v\n", m.ID, err)
-				} else {
-					fmt.Printf("  Cancelled: %s\n", m.ID)
-					count++
-				}
-			}
-		}
-		if len(listErrors) > 0 {
-			for _, e := range listErrors {
-				fmt.Fprintf(os.Stderr, "Warning: failed to list batches: %v\n", e)
-			}
-		}
-		if count == 0 {
-			if len(listErrors) > 0 {
-				return errors.New("could not list batches to cancel")
-			}
-			fmt.Println("No pending, in-progress, or failed batches to cancel.")
-		} else {
-			fmt.Printf("Cancelled %d batch(es).\n", count)
-		}
-		return nil
-	}
-
-	if len(args) == 0 {
-		// List available batches to help the user
-		fmt.Println("No batch ID specified. Available batches:")
-		fmt.Println()
-		found := false
-		for _, item := range []struct {
-			label  string
-			listFn func() ([]*deletion.Manifest, error)
-		}{
-			{"Pending", manager.ListPending},
-			{"In Progress", manager.ListInProgress},
-			{"Failed", manager.ListFailed},
-		} {
-			manifests, err := item.listFn()
-			if err != nil || len(manifests) == 0 {
-				continue
-			}
-			for _, m := range manifests {
-				fmt.Printf("  [%s] %s (%d messages)\n", item.label, m.ID, len(m.GmailIDs))
-				found = true
-			}
-		}
-		if !found {
-			fmt.Println("  (none)")
-		}
-		fmt.Println()
-		return usageErr(cmd, errors.New("provide a batch ID or use --all"))
-	}
-
-	batchID := args[0]
-	if err := manager.CancelManifest(batchID); err != nil {
-		return fmt.Errorf("cancel manifest: %w", err)
-	}
-
-	fmt.Printf("Cancelled deletion batch: %s\n", batchID)
-	return nil
+		return state.cfg.Data.DataDir, nil
+	},
+	IsDaemonSubprocess: isDaemonCLISubprocess,
+	RunDaemon:          runDaemonCLICommandHTTPFromCobra,
+	UsageError:         usageErr,
 }
 
 var (
@@ -328,556 +75,16 @@ const (
 	deleteStagedPlannedBatchFlag             = "planned-batch"
 	deleteStagedPlanFingerprintFlag          = "plan-fingerprint"
 	deleteStagedScopeEscalationConfirmedFlag = "scope-escalation-confirmed"
-	deleteStagedConfirmModePermanent         = "permanent"
-	deleteStagedConfirmModeTrash             = "trash"
 	deleteStagedScopeEscalationHeadline      = "PERMISSION UPGRADE REQUIRED"
 )
-
-// remoteDeleteEnvVar enables staged deletion execution for one command.
-// Durable consent comes from the invoking CLI's deletion.remote_enabled
-// config. Staging, listing, and inspecting manifests stay available
-// unconditionally; only the destructive source-server call is gated.
-const remoteDeleteEnvVar = "MSGVAULT_ENABLE_REMOTE_DELETE"
 
 func remoteDeleteEnabled(daemonSubprocess bool, state *invocation) bool {
 	var currentCfg *config.Config
 	if state != nil {
 		currentCfg = state.cfg
 	}
-	return os.Getenv(remoteDeleteEnvVar) == "1" ||
+	return os.Getenv(deletioncmd.RemoteDeleteEnvVar) == "1" ||
 		(!daemonSubprocess && currentCfg != nil && currentCfg.Deletion.RemoteEnabled)
-}
-
-type deleteStagedPlanOptions struct {
-	Invocation               *invocation
-	BatchID                  string
-	PlannedBatchIDs          []string
-	Permanent                bool
-	Yes                      bool
-	DryRun                   bool
-	List                     bool
-	Account                  string
-	SourceID                 int64
-	SourceIDSet              bool
-	ResolvedSourceType       string
-	ResolvedSourceIdentifier string
-	RemoteDeleteEnabled      bool
-}
-
-type deleteStagedPlan struct {
-	Manager                   *deletion.Manager
-	Manifests                 []*deletion.Manifest
-	PlannedBatchIDs           []string
-	PlanFingerprint           string
-	ManifestDigests           map[string]string
-	Stdout                    string
-	NeedsExecution            bool
-	NeedsConfirmation         bool
-	ConfirmationMode          string
-	NeedsScopeEscalation      bool
-	ScopeEscalationHeadline   string
-	ScopeEscalationBodyLines  []string
-	ScopeEscalationCancelHint string
-	ScopeEscalationAccount    string
-	ScopeEscalationSourceType string
-	ScopeEscalationOAuthApp   string
-	BlockedError              string
-	RemoteDeleteEnvVar        string
-}
-
-func buildDeleteStagedPlan(opts deleteStagedPlanOptions) (deleteStagedPlan, error) {
-	if opts.Invocation == nil || opts.Invocation.cfg == nil {
-		return deleteStagedPlan{}, errors.New("configuration is unavailable")
-	}
-	cfg := opts.Invocation.cfg
-	if opts.SourceIDSet && opts.SourceID <= 0 {
-		return deleteStagedPlan{}, newDeleteStagedUsageError(errors.New("source ID must be positive"))
-	}
-	if opts.SourceIDSet && strings.TrimSpace(opts.Account) != "" {
-		return deleteStagedPlan{}, newDeleteStagedUsageError(errors.New("cannot use --account with --source-id"))
-	}
-	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
-	manager, err := deletion.NewManager(deletionsDir)
-	if err != nil {
-		return deleteStagedPlan{}, fmt.Errorf("create manager: %w", err)
-	}
-
-	var manifests []*deletion.Manifest
-	switch {
-	case len(opts.PlannedBatchIDs) > 0:
-		for _, batchID := range opts.PlannedBatchIDs {
-			manifest, err := loadExecutableDeletionManifest(manager, batchID)
-			if err != nil {
-				return deleteStagedPlan{}, err
-			}
-			manifests = append(manifests, manifest)
-		}
-	case opts.BatchID != "":
-		manifest, err := loadExecutableDeletionManifest(manager, opts.BatchID)
-		if err != nil {
-			return deleteStagedPlan{}, err
-		}
-		manifests = append(manifests, manifest)
-	default:
-		pending, err := manager.ListPending()
-		if err != nil {
-			return deleteStagedPlan{}, fmt.Errorf("list pending: %w", err)
-		}
-		inProgress, err := manager.ListInProgress()
-		if err != nil {
-			return deleteStagedPlan{}, fmt.Errorf("list in progress: %w", err)
-		}
-		// In-progress records are authoritative: a claim crash can leave a
-		// stale pending copy of a manifest that also (correctly) sits in
-		// in_progress/. Planning from the stale copy would lose the stored
-		// execution method, so keep only the in_progress record.
-		manifests = append(manifests, inProgress...)
-		claimed := make(map[string]struct{}, len(inProgress))
-		for _, m := range inProgress {
-			claimed[m.ID] = struct{}{}
-		}
-		for _, m := range pending {
-			if _, ok := claimed[m.ID]; !ok {
-				manifests = append(manifests, m)
-			}
-		}
-	}
-	var filterErr error
-	manifests, filterErr = filterDeleteStagedManifests(manifests, opts)
-	if filterErr != nil {
-		return deleteStagedPlan{}, filterErr
-	}
-	if len(manifests) == 0 && opts.BatchID == "" && len(opts.PlannedBatchIDs) == 0 {
-		failed, err := manager.ListFailed()
-		if err != nil {
-			return deleteStagedPlan{}, fmt.Errorf("list failed: %w", err)
-		}
-		for _, m := range failed {
-			if m.Retryable() && (m.Source != nil || strings.TrimSpace(m.Filters.Account) != "") {
-				manifests = append(manifests, m)
-			}
-		}
-		manifests, err = filterFailedDeletionRetries(manifests, opts)
-		if err != nil {
-			return deleteStagedPlan{}, err
-		}
-	}
-	var out strings.Builder
-	manifestDigests := make(map[string]string, len(manifests))
-	for _, manifest := range manifests {
-		digest, err := manifest.Digest()
-		if err != nil {
-			return deleteStagedPlan{}, fmt.Errorf("validate batch %s: %w", manifest.ID, err)
-		}
-		manifestDigests[manifest.ID] = digest
-	}
-	plan := deleteStagedPlan{
-		Manager:            manager,
-		Manifests:          manifests,
-		PlannedBatchIDs:    deleteStagedManifestIDs(manifests),
-		PlanFingerprint:    fingerprintDeleteStagedPlan(manifests),
-		ManifestDigests:    manifestDigests,
-		RemoteDeleteEnvVar: remoteDeleteEnvVar,
-	}
-	if len(manifests) == 0 {
-		out.WriteString("No staged deletions.\n")
-		plan.Stdout = out.String()
-		return plan, nil
-	}
-
-	if opts.List {
-		totalMessages := 0
-		fmt.Fprintf(&out, "Staged deletions: %d batch(es)\n\n", len(manifests))
-		fmt.Fprintf(&out, "  %-25s  %-40s  %10s  %s\n", "ID", "Status", "Messages", "Description")
-		fmt.Fprintf(&out, "  %-25s  %-40s  %10s  %s\n", "---", "------", "--------", "-----------")
-		for _, m := range manifests {
-			fmt.Fprintf(&out, "  %-25s  %-40s  %10d  %s\n",
-				truncate(m.ID, 25),
-				m.StatusLabel(),
-				len(m.GmailIDs),
-				truncate(m.Description, 40),
-			)
-			totalMessages += len(m.GmailIDs)
-		}
-		fmt.Fprintf(&out, "\nTotal: %d messages across %d batch(es)\n", totalMessages, len(manifests))
-		out.WriteString("\nUse 'msgvault show-deletion <id>' for details.\n")
-		out.WriteString("To execute, set '[deletion] remote_enabled = true' in the invoking CLI's config.toml for durable consent, then run 'msgvault delete-staged'.\n")
-		out.WriteString("One-command alternative: MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault delete-staged.\n")
-		plan.Stdout = out.String()
-		return plan, nil
-	}
-
-	// Everything below — the summary, the confirmation prompt, and the OAuth
-	// scopes requested by the caller — is derived from opts.Permanent, while
-	// execution honors the method a resumed batch was started with. Refuse
-	// rather than let those disagree: resuming a permanent-delete batch
-	// without --permanent would print "trash (recoverable)" and take a
-	// trash confirmation for what is actually an unrecoverable deletion.
-	if err := assertDeleteStagedMethodMatchesFlag(manifests, opts.Permanent); err != nil {
-		return deleteStagedPlan{}, err
-	}
-
-	totalMessages := 0
-	for _, m := range manifests {
-		totalMessages += deleteStagedMessageCount(m)
-	}
-
-	method := "trash (recoverable)"
-	if opts.Permanent {
-		method = "PERMANENT DELETE (fast, no recovery)"
-	}
-	out.WriteString("Deletion Summary:\n")
-	fmt.Fprintf(&out, "  Batches:  %d\n", len(manifests))
-	fmt.Fprintf(&out, "  Messages: %d\n", totalMessages)
-	fmt.Fprintf(&out, "  Method:   %s\n", method)
-	out.WriteString("\n")
-	for _, m := range manifests {
-		suffix := ""
-		if m.Retryable() {
-			suffix = " [" + m.StatusLabel() + "]"
-		}
-		fmt.Fprintf(&out, "  %s: %d messages - %s%s\n", m.ID, deleteStagedMessageCount(m), m.Description, suffix)
-	}
-	out.WriteString("\n")
-
-	if opts.DryRun {
-		out.WriteString("Dry run - no messages will be deleted.\n")
-		plan.Stdout = out.String()
-		return plan, nil
-	}
-	if err := requireSingleDeletionSourceTuple(
-		manifests, opts.SourceIDSet || strings.TrimSpace(opts.Account) != "",
-	); err != nil {
-		return deleteStagedPlan{}, err
-	}
-
-	plan.NeedsExecution = true
-	if !opts.RemoteDeleteEnabled {
-		plan.BlockedError = fmt.Sprintf(
-			"remote deletion is gated; set [deletion] remote_enabled = true in the invoking CLI's config.toml for durable consent; one-command alternative: %s=1",
-			remoteDeleteEnvVar,
-		)
-		plan.Stdout = out.String()
-		return plan, nil
-	}
-
-	if opts.Permanent {
-		plan.NeedsConfirmation = true
-		plan.ConfirmationMode = deleteStagedConfirmModePermanent
-	} else if !opts.Yes {
-		plan.NeedsConfirmation = true
-		plan.ConfirmationMode = deleteStagedConfirmModeTrash
-	}
-	plan.Stdout = out.String()
-	return plan, nil
-}
-
-func requireSingleDeletionSourceTuple(manifests []*deletion.Manifest, selectorSet bool) error {
-	var sourceType, identifier string
-	hasUnboundLegacy := false
-	for _, manifest := range manifests {
-		if manifest.Version != 2 || manifest.Source == nil {
-			if manifest.Version == 1 && strings.TrimSpace(manifest.Filters.Account) == "" {
-				hasUnboundLegacy = true
-			}
-			continue
-		}
-		if sourceType == "" {
-			sourceType, identifier = manifest.Source.Type, manifest.Source.Identifier
-			continue
-		}
-		if sourceType != manifest.Source.Type || identifier != manifest.Source.Identifier {
-			return newDeleteStagedUsageError(errors.New(
-				"batches target multiple sources; select one batch or use --source-id"))
-		}
-	}
-	if hasUnboundLegacy && !selectorSet {
-		return newDeleteStagedUsageError(errors.New(
-			"legacy deletion manifest does not identify a source; use --account or --source-id"))
-	}
-	return nil
-}
-
-func filterFailedDeletionRetries(failed []*deletion.Manifest, opts deleteStagedPlanOptions) ([]*deletion.Manifest, error) {
-	scoped, err := filterDeleteStagedManifests(failed, opts)
-	if err != nil || opts.List {
-		return scoped, err
-	}
-	method := deleteStagedMethod(opts.Permanent)
-	var matches []*deletion.Manifest
-	for _, m := range scoped {
-		if m.Execution.Method == method {
-			matches = append(matches, m)
-		}
-	}
-	if len(matches) == 0 {
-		// Keep the mismatch so the planner can print the correct retry command.
-		return scoped, nil
-	}
-	return matches, nil
-}
-
-func filterDeleteStagedManifests(manifests []*deletion.Manifest, opts deleteStagedPlanOptions) ([]*deletion.Manifest, error) {
-	if len(opts.PlannedBatchIDs) > 0 {
-		// The daemon planner already selected these exact IDs against the
-		// current source catalog. The subprocess still verifies the plan
-		// fingerprint and resolves the selector again before any remote call.
-		return manifests, nil
-	}
-	if !opts.SourceIDSet && strings.TrimSpace(opts.Account) == "" {
-		return manifests, nil
-	}
-	explicit := opts.BatchID != "" || len(opts.PlannedBatchIDs) > 0
-	filtered := make([]*deletion.Manifest, 0, len(manifests))
-	for _, manifest := range manifests {
-		var matches bool
-		switch {
-		case opts.SourceIDSet:
-			matches = manifest.Version == 2 && manifest.Source != nil &&
-				manifest.Source.Type == opts.ResolvedSourceType &&
-				manifest.Source.Identifier == opts.ResolvedSourceIdentifier
-			if manifest.Version == 1 {
-				legacyAccount := strings.TrimSpace(manifest.Filters.Account)
-				matches = legacyAccount == "" || legacyAccount == opts.ResolvedSourceIdentifier
-			}
-		case manifest.Version == 2 && manifest.Source != nil:
-			matches = manifest.Source.Identifier == opts.Account
-		default:
-			matches = manifest.Filters.Account == "" || manifest.Filters.Account == opts.Account
-		}
-		if matches {
-			filtered = append(filtered, manifest)
-			continue
-		}
-		if explicit {
-			return nil, newDeleteStagedUsageError(fmt.Errorf("batch %s does not match the requested source", manifest.ID))
-		}
-	}
-	return filtered, nil
-}
-
-// deleteStagedMessageCount counts the messages the next run will try to delete.
-func deleteStagedMessageCount(m *deletion.Manifest) int {
-	if m.Retryable() {
-		return len(m.Execution.FailedIDs)
-	}
-	return len(m.GmailIDs)
-}
-
-func deleteStagedFailureCommand(planned, claimed *deletion.Manifest) string {
-	cmd := deleteStagedRetryCommand(claimed)
-	if planned.Version == 1 && strings.TrimSpace(planned.Filters.Account) == "" {
-		cmd += fmt.Sprintf(" --source-id %d", claimed.Source.ID)
-	}
-	return cmd
-}
-
-func deleteStagedRetryCommand(m *deletion.Manifest) string {
-	cmd := "msgvault delete-staged " + m.ID
-	if m.Execution.Method == deletion.MethodDelete {
-		cmd += " --permanent"
-	}
-	return cmd
-}
-
-func deleteStagedMethod(permanent bool) deletion.Method {
-	if permanent {
-		return deletion.MethodDelete
-	}
-	return deletion.MethodTrash
-}
-
-// assertDeleteStagedMethodMatchesFlag rejects a run whose --permanent flag
-// disagrees with the method a batch was already started with.
-// A resumed batch is executed with its persisted method (and the executor
-// refuses a mismatch outright), so continuing here would confirm one
-// operation and perform another.
-func assertDeleteStagedMethodMatchesFlag(manifests []*deletion.Manifest, permanent bool) error {
-	wantMethod := deleteStagedMethod(permanent)
-	for _, m := range manifests {
-		if m.Execution == nil {
-			continue
-		}
-		if m.Execution.Method == wantMethod {
-			continue
-		}
-		rerun := deleteStagedRetryCommand(m)
-		return fmt.Errorf(
-			"batch %s was started with method %q and must be resumed with it; rerun with '%s'",
-			m.ID, m.Execution.Method, rerun)
-	}
-	return nil
-}
-
-func loadExecutableDeletionManifest(manager *deletion.Manager, batchID string) (*deletion.Manifest, error) {
-	manifest, _, err := manager.GetManifest(batchID)
-	if err != nil {
-		return nil, fmt.Errorf("get manifest: %w", err)
-	}
-	if manifest.Status != deletion.StatusPending && manifest.Status != deletion.StatusInProgress && !manifest.Retryable() {
-		return nil, fmt.Errorf("batch %s is %s, cannot execute", batchID, manifest.Status)
-	}
-	return manifest, nil
-}
-
-func deleteStagedManifestIDs(manifests []*deletion.Manifest) []string {
-	ids := make([]string, 0, len(manifests))
-	for _, manifest := range manifests {
-		ids = append(ids, manifest.ID)
-	}
-	return ids
-}
-
-func fingerprintDeleteStagedPlan(manifests []*deletion.Manifest) string {
-	if len(manifests) == 0 {
-		return ""
-	}
-	data, err := json.Marshal(manifests, json.Deterministic(true))
-	if err != nil {
-		panic(fmt.Sprintf("marshal deletion plan fingerprint: %v", err))
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-type deleteStagedTarget struct {
-	Account string
-	Source  *store.Source
-}
-
-type deleteStagedUsageError struct {
-	err error
-}
-
-func (e deleteStagedUsageError) Error() string {
-	return e.err.Error()
-}
-
-func (e deleteStagedUsageError) Unwrap() error {
-	return e.err
-}
-
-func newDeleteStagedUsageError(err error) error {
-	return deleteStagedUsageError{err: err}
-}
-
-func isDeleteStagedUsageError(err error) bool {
-	var usageErr deleteStagedUsageError
-	return errors.As(err, &usageErr)
-}
-
-func resolveDeleteStagedTarget(
-	ctx context.Context,
-	st *store.Store,
-	manifests []*deletion.Manifest,
-	requestedAccount string,
-) (deleteStagedTarget, error) {
-	return resolveDeleteStagedTargetWithSourceID(ctx, st, manifests, requestedAccount, 0, false)
-}
-
-func resolveDeleteStagedTargetWithSourceID(
-	ctx context.Context,
-	st *store.Store,
-	manifests []*deletion.Manifest,
-	requestedAccount string,
-	requestedSourceID int64,
-	requestedSourceIDSet bool,
-) (deleteStagedTarget, error) {
-	var durable *deletion.SourceReference
-	for _, manifest := range manifests {
-		if err := manifest.ValidateVersion(); err != nil {
-			return deleteStagedTarget{}, fmt.Errorf("batch %s: %w", manifest.ID, err)
-		}
-		if manifest.Version != 2 {
-			continue
-		}
-		if durable == nil {
-			copyRef := *manifest.Source
-			durable = &copyRef
-			continue
-		}
-		if durable.Type != manifest.Source.Type || durable.Identifier != manifest.Source.Identifier {
-			return deleteStagedTarget{}, newDeleteStagedUsageError(errors.New(
-				"batches target multiple sources; select one batch or use --source-id"))
-		}
-	}
-
-	if durable != nil {
-		source, err := st.GetSourceByTypeAndIdentifier(ctx, durable.Type, durable.Identifier)
-		if err != nil {
-			return deleteStagedTarget{}, err
-		}
-		if !canDeleteAtSource(source.SourceType) {
-			return deleteStagedTarget{}, fmt.Errorf("source %d is not a gmail, imap or msmail source", source.ID)
-		}
-		if requestedSourceIDSet {
-			selected, selectErr := sourceops.ResolveExactOneContext(ctx, st, sourceops.Selector{
-				SourceID: requestedSourceID, SourceIDSet: true,
-			})
-			if selectErr != nil {
-				return deleteStagedTarget{}, selectErr
-			}
-			if selected.SourceType != durable.Type || selected.Identifier != durable.Identifier {
-				return deleteStagedTarget{}, newDeleteStagedUsageError(fmt.Errorf(
-					"requested source ID resolves to %s/%s, which does not match manifest source %s/%s",
-					selected.SourceType, selected.Identifier, durable.Type, durable.Identifier))
-			}
-		}
-		if strings.TrimSpace(requestedAccount) != "" {
-			selected, selectErr := sourceops.ResolveExactOneContext(ctx, st, sourceops.Selector{Account: requestedAccount})
-			if selectErr != nil {
-				return deleteStagedTarget{}, selectErr
-			}
-			if selected.SourceType != durable.Type || selected.Identifier != durable.Identifier {
-				return deleteStagedTarget{}, newDeleteStagedUsageError(fmt.Errorf(
-					"requested account resolves to %s/%s, which does not match manifest source %s/%s",
-					selected.SourceType, selected.Identifier, durable.Type, durable.Identifier))
-			}
-		}
-		for _, manifest := range manifests {
-			if manifest.Version == 1 && manifest.Filters.Account != "" && manifest.Filters.Account != source.Identifier {
-				return deleteStagedTarget{}, newDeleteStagedUsageError(fmt.Errorf(
-					"batch %s is for account %s, not %s", manifest.ID, manifest.Filters.Account, source.Identifier))
-			}
-		}
-		return deleteStagedTarget{Account: source.Identifier, Source: source}, nil
-	}
-
-	selector := sourceops.Selector{Account: requestedAccount, SourceID: requestedSourceID, SourceIDSet: requestedSourceIDSet}
-	if !requestedSourceIDSet && strings.TrimSpace(requestedAccount) == "" {
-		accountSet := make(map[string]struct{})
-		for _, manifest := range manifests {
-			if manifest.Filters.Account != "" {
-				accountSet[manifest.Filters.Account] = struct{}{}
-			}
-		}
-		if len(accountSet) != 1 {
-			return deleteStagedTarget{}, newDeleteStagedUsageError(errors.New(
-				"legacy deletion manifests do not identify one unambiguous account; use --account or --source-id"))
-		}
-		for account := range accountSet {
-			selector.Account = account
-		}
-	}
-	source, err := sourceops.ResolveExactOneContext(ctx, st, selector)
-	if err != nil {
-		return deleteStagedTarget{}, err
-	}
-	if !canDeleteAtSource(source.SourceType) {
-		return deleteStagedTarget{}, fmt.Errorf("source %d is not a gmail, imap or msmail source", source.ID)
-	}
-	for _, manifest := range manifests {
-		if manifest.Filters.Account != "" && manifest.Filters.Account != source.Identifier {
-			return deleteStagedTarget{}, newDeleteStagedUsageError(fmt.Errorf(
-				"batch %s is for account %s, not %s", manifest.ID, manifest.Filters.Account, source.Identifier))
-		}
-	}
-	return deleteStagedTarget{Account: source.Identifier, Source: source}, nil
-}
-
-// canDeleteAtSource reports whether delete-staged has a client for a source type.
-func canDeleteAtSource(sourceType string) bool {
-	return slices.Contains(sourceops.ExecutableDeletionSourceTypes(), sourceType)
 }
 
 type deleteStagedScopeEscalation struct {
@@ -1069,8 +276,7 @@ Examples:
 		if len(args) > 0 {
 			batchID = args[0]
 		}
-		plan, err := buildDeleteStagedPlan(deleteStagedPlanOptions{
-			Invocation:          state,
+		plan, err := deletioncmd.BuildPlan(cfg.Data.DataDir, deletioncmd.PlanOptions{
 			BatchID:             batchID,
 			PlannedBatchIDs:     deletePlannedBatchIDs,
 			Permanent:           deletePermanent,
@@ -1130,12 +336,12 @@ Examples:
 		// below rejects a manifest replacement between this preflight and the
 		// remote call, while the direct write lock keeps the source catalog
 		// stable for the duration of the command.
-		target, err := resolveDeleteStagedTargetWithSourceID(
+		target, err := deletioncmd.ResolveTarget(
 			cmd.Context(),
 			s, manifests, deleteAccount, deleteSourceID, cmd.Flags().Changed("source-id"),
 		)
 		if err != nil {
-			if isDeleteStagedUsageError(err) {
+			if deletioncmd.IsUsageError(err) {
 				return usageErr(cmd, err)
 			}
 			return err
@@ -1287,7 +493,7 @@ Examples:
 				if i > 0 {
 					fmt.Println()
 				}
-				fmt.Printf("  [%d/%d] %s (%d messages)\n", i+1, len(manifests), m.Description, deleteStagedMessageCount(plannedManifest))
+				fmt.Printf("  [%d/%d] %s (%d messages)\n", i+1, len(manifests), m.Description, deletioncmd.MessageCount(plannedManifest))
 
 				before := progress.failed
 				var execErr error
@@ -1311,7 +517,7 @@ Examples:
 				}
 
 				if progress.failed > before {
-					retries = append(retries, deleteStagedFailureCommand(plannedManifest, m))
+					retries = append(retries, deletioncmd.FailureCommand(plannedManifest, m))
 				}
 				if execErr != nil {
 					if ctx.Err() != nil {
@@ -1468,7 +674,7 @@ func runDeleteStagedHTTP(cmd *cobra.Command, args []string) error {
 	}
 	var env map[string]string
 	if remoteDeleteAllowed {
-		env = map[string]string{remoteDeleteEnvVar: "1"}
+		env = map[string]string{deletioncmd.RemoteDeleteEnvVar: "1"}
 	}
 	return runDaemonCLICommandHTTPFromCobraWithEnv(cmd, nil, env)
 }
@@ -1524,7 +730,7 @@ func authorizeGraphMailWrite(ctx context.Context, account, appName string, state
 func confirmDeleteStaged(in io.Reader, out io.Writer, mode string) (bool, error) {
 	reader := stagedDeletePromptReader(in)
 	switch mode {
-	case deleteStagedConfirmModePermanent:
+	case deletioncmd.ConfirmPermanent:
 		_, _ = fmt.Fprint(out, `Type "delete" to confirm permanent deletion (no recovery): `)
 		answer, ok, err := readStagedDeletePromptLine(reader)
 		if err != nil {
@@ -1535,7 +741,7 @@ func confirmDeleteStaged(in io.Reader, out io.Writer, mode string) (bool, error)
 			return false, nil
 		}
 		return true, nil
-	case deleteStagedConfirmModeTrash:
+	case deletioncmd.ConfirmTrash:
 		_, _ = fmt.Fprint(out, "Proceed with deletion? Messages move to the trash, where you can restore them. [y/N]: ")
 		answer, ok, err := readStagedDeletePromptLine(reader)
 		if err != nil {
@@ -1609,8 +815,7 @@ func planCLIDeleteStaged(
 		resolvedSourceType = resolvedSource.SourceType
 		resolvedSourceIdentifier = resolvedSource.Identifier
 	}
-	plan, err := buildDeleteStagedPlan(deleteStagedPlanOptions{
-		Invocation:               state,
+	plan, err := deletioncmd.BuildPlan(cfg.Data.DataDir, deletioncmd.PlanOptions{
 		BatchID:                  req.BatchID,
 		Permanent:                req.Permanent,
 		Yes:                      req.Yes,
@@ -1625,8 +830,18 @@ func planCLIDeleteStaged(
 	if err != nil {
 		return api.CLIDeleteStagedPlanResponse{}, err
 	}
+	response := api.CLIDeleteStagedPlanResponse{
+		Stdout:             plan.Stdout,
+		NeedsExecution:     plan.NeedsExecution,
+		NeedsConfirmation:  plan.NeedsConfirmation,
+		ConfirmationMode:   plan.ConfirmationMode,
+		PlannedBatchIDs:    plan.PlannedBatchIDs,
+		PlanFingerprint:    plan.PlanFingerprint,
+		BlockedError:       plan.BlockedError,
+		RemoteDeleteEnvVar: deletioncmd.RemoteDeleteEnvVar,
+	}
 	if plan.NeedsExecution && req.RemoteDeleteEnabled {
-		target, err := resolveDeleteStagedTargetWithSourceID(
+		target, err := deletioncmd.ResolveTarget(
 			ctx,
 			st, plan.Manifests, "", resolvedSourceID, resolvedSource != nil,
 		)
@@ -1639,13 +854,13 @@ func planCLIDeleteStaged(
 				return api.CLIDeleteStagedPlanResponse{}, err
 			}
 			if escalation.Needed {
-				plan.NeedsScopeEscalation = true
-				plan.ScopeEscalationHeadline = escalation.Headline
-				plan.ScopeEscalationBodyLines = escalation.BodyLines
-				plan.ScopeEscalationCancelHint = escalation.CancelHint
-				plan.ScopeEscalationAccount = escalation.Account
-				plan.ScopeEscalationSourceType = target.Source.SourceType
-				plan.ScopeEscalationOAuthApp = sourceOAuthApp(target.Source)
+				response.NeedsScopeEscalation = true
+				response.ScopeEscalationHeadline = escalation.Headline
+				response.ScopeEscalationBodyLines = escalation.BodyLines
+				response.ScopeEscalationCancelHint = escalation.CancelHint
+				response.ScopeEscalationAccount = escalation.Account
+				response.ScopeEscalationSourceType = target.Source.SourceType
+				response.ScopeEscalationOAuthApp = sourceOAuthApp(target.Source)
 			}
 		}
 		if target.Source.SourceType == sourceTypeGmail {
@@ -1663,39 +878,21 @@ func planCLIDeleteStaged(
 					return api.CLIDeleteStagedPlanResponse{}, err
 				}
 				if escalation.Needed {
-					plan.NeedsScopeEscalation = true
-					plan.ScopeEscalationHeadline = escalation.Headline
-					plan.ScopeEscalationBodyLines = escalation.BodyLines
-					plan.ScopeEscalationCancelHint = escalation.CancelHint
-					plan.ScopeEscalationAccount = escalation.Account
-					plan.ScopeEscalationSourceType = target.Source.SourceType
-					plan.ScopeEscalationOAuthApp = appName
+					response.NeedsScopeEscalation = true
+					response.ScopeEscalationHeadline = escalation.Headline
+					response.ScopeEscalationBodyLines = escalation.BodyLines
+					response.ScopeEscalationCancelHint = escalation.CancelHint
+					response.ScopeEscalationAccount = escalation.Account
+					response.ScopeEscalationSourceType = target.Source.SourceType
+					response.ScopeEscalationOAuthApp = appName
 				}
 			}
 		}
 	}
-	var resolvedSourceIDPtr *int64
 	if resolvedSource != nil {
-		resolvedSourceIDPtr = &resolvedSourceID
+		response.ResolvedSourceID = &resolvedSourceID
 	}
-	return api.CLIDeleteStagedPlanResponse{
-		Stdout:                    plan.Stdout,
-		NeedsExecution:            plan.NeedsExecution,
-		NeedsConfirmation:         plan.NeedsConfirmation,
-		ConfirmationMode:          plan.ConfirmationMode,
-		PlannedBatchIDs:           plan.PlannedBatchIDs,
-		PlanFingerprint:           plan.PlanFingerprint,
-		ResolvedSourceID:          resolvedSourceIDPtr,
-		NeedsScopeEscalation:      plan.NeedsScopeEscalation,
-		ScopeEscalationHeadline:   plan.ScopeEscalationHeadline,
-		ScopeEscalationBodyLines:  plan.ScopeEscalationBodyLines,
-		ScopeEscalationCancelHint: plan.ScopeEscalationCancelHint,
-		ScopeEscalationAccount:    plan.ScopeEscalationAccount,
-		ScopeEscalationSourceType: plan.ScopeEscalationSourceType,
-		ScopeEscalationOAuthApp:   plan.ScopeEscalationOAuthApp,
-		BlockedError:              plan.BlockedError,
-		RemoteDeleteEnvVar:        plan.RemoteDeleteEnvVar,
-	}, nil
+	return response, nil
 }
 
 // isTTY reports whether stdout is connected to a terminal.
@@ -1784,21 +981,6 @@ func (p *CLIDeletionProgress) OnComplete(succeeded, failed int) {
 		fmt.Printf("  Done: %d deleted, %d failed in %s\n",
 			succeeded, failed, cliprogress.FormatDuration(elapsed, cliprogress.DurationCompactMinutes))
 	}
-}
-
-// Helper functions.
-func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return textcut.PrefixBytes(s, maxLen-3) + "..."
-}
-
-func limitManifests(manifests []*deletion.Manifest, maxN int) []*deletion.Manifest {
-	if len(manifests) <= maxN {
-		return manifests
-	}
-	return manifests[:maxN]
 }
 
 // errUserCanceled is returned when the user declines scope escalation.
@@ -2029,10 +1211,5 @@ func init() {
 
 	deleteStagedCmd.MarkFlagsMutuallyExclusive("permanent", "yes")
 	deleteStagedCmd.MarkFlagsMutuallyExclusive("account", "source-id")
-	listDeletionsCmd.Flags().BoolVar(&listDeletionsJSON, flagJSON, false, "Output as JSON with full batch IDs")
-	rootCmd.AddCommand(listDeletionsCmd)
-	rootCmd.AddCommand(showDeletionCmd)
-	cancelDeletionCmd.Flags().BoolVar(&cancelAll, "all", false, "Cancel all pending, in-progress, and failed batches")
-	rootCmd.AddCommand(cancelDeletionCmd)
-	rootCmd.AddCommand(deleteStagedCmd)
+	rootCmd.AddCommand(deletionRuntime.List(), deletionRuntime.Show(), deletionRuntime.Cancel(), deleteStagedCmd)
 }

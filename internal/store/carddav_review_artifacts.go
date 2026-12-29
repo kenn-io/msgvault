@@ -19,12 +19,29 @@ func (p *CardDAVPublication) HasExactBodyApproval() bool {
 		*p.ApprovedMutationRevision == p.MutationRevision && *p.ApprovedBodySHA256 == CardDAVBodySHA256(p.OutgoingBody)
 }
 
-func CardDAVPendingReviewFence(source *CardDAVPublicationReviewSource) CardDAVReviewArtifactFence {
+func CardDAVPendingReviewFence(source *CardDAVPublicationReviewSource) (CardDAVReviewArtifactFence, error) {
 	p := source.Publication
-	fence := CardDAVCurrentReviewFence(source, p.OutgoingBody, p.Href)
+	fence, err := CardDAVCurrentReviewFence(source, p.OutgoingBody, p.Href)
+	if err != nil {
+		return CardDAVReviewArtifactFence{}, err
+	}
 	fence.Kind = CardDAVReviewPending
 	fence.Href = p.Href
-	return fence
+	return fence, nil
+}
+
+// cardDAVReviewTokenMatches reports whether token approves both the planned
+// fence and the current one.
+func cardDAVReviewTokenMatches(token string, planned, current CardDAVReviewArtifactFence) (bool, error) {
+	plannedToken, err := CardDAVReviewToken(planned)
+	if err != nil {
+		return false, err
+	}
+	currentToken, err := CardDAVReviewToken(current)
+	if err != nil {
+		return false, err
+	}
+	return plannedToken == token && currentToken == token, nil
 }
 
 func (s *Store) reviewArtifactError(err error) error {
@@ -103,7 +120,15 @@ func (s *Store) ApprovePendingCardDAVCreateContext(ctx context.Context, plan Car
 		if err != nil {
 			return err
 		}
-		if source.Conflict != nil || plan.Fence.Kind != CardDAVReviewPending || CardDAVReviewToken(plan.Fence) != plan.ApprovalToken || CardDAVReviewToken(CardDAVPendingReviewFence(source)) != plan.ApprovalToken || !bytes.Equal(current.OutgoingBody, plan.Body) {
+		fence, err := CardDAVPendingReviewFence(source)
+		if err != nil {
+			return err
+		}
+		approvedToken, err := cardDAVReviewTokenMatches(plan.ApprovalToken, plan.Fence, fence)
+		if err != nil {
+			return err
+		}
+		if source.Conflict != nil || plan.Fence.Kind != CardDAVReviewPending || !approvedToken || !bytes.Equal(current.OutgoingBody, plan.Body) {
 			return ErrCardDAVReviewStale
 		}
 		// Older frozen bytes retain their captured inference revision.
@@ -244,12 +269,15 @@ func (s *Store) loadCardDAVConflictReviewSourceTx(ctx context.Context, tx *logge
 	return &CardDAVPublicationReviewSource{Person: snapshot.Profile.Person, Snapshot: snapshot, Inference: inference, ConnectionGeneration: account.ConnectionGeneration, Book: book, Publication: publication, Resource: resource, Envelope: envelope, Conflict: conflict, HasImportedNameHistory: hasImportedNames}, nil
 }
 
-func CardDAVConflictReviewFence(source *CardDAVPublicationReviewSource, body []byte) CardDAVReviewArtifactFence {
-	fence := CardDAVCurrentReviewFence(source, body, source.Conflict.Href)
+func CardDAVConflictReviewFence(source *CardDAVPublicationReviewSource, body []byte) (CardDAVReviewArtifactFence, error) {
+	fence, err := CardDAVCurrentReviewFence(source, body, source.Conflict.Href)
+	if err != nil {
+		return CardDAVReviewArtifactFence{}, err
+	}
 	fence.Kind = CardDAVReviewConflict
 	id, revision, etag := source.Conflict.ID, source.Conflict.ReviewRevision, source.Conflict.RemoteETag
 	fence.ConflictID, fence.ConflictRevision, fence.RemoteETag = &id, &revision, &etag
-	return fence
+	return fence, nil
 }
 
 // lockCardDAVConflictReviewTx follows account/book/person/publication/resource/conflict
@@ -309,7 +337,15 @@ func (s *Store) ApproveCardDAVConflictLocalContext(ctx context.Context, plan Car
 		if err != nil {
 			return err
 		}
-		if len(source.Conflict.LocalMutationIntent) > 0 || plan.Fence.Kind != CardDAVReviewConflict || CardDAVReviewToken(plan.Fence) != plan.ApprovalToken || CardDAVReviewToken(CardDAVConflictReviewFence(source, plan.Body)) != plan.ApprovalToken ||
+		fence, err := CardDAVConflictReviewFence(source, plan.Body)
+		if err != nil {
+			return err
+		}
+		approvedToken, err := cardDAVReviewTokenMatches(plan.ApprovalToken, plan.Fence, fence)
+		if err != nil {
+			return err
+		}
+		if len(source.Conflict.LocalMutationIntent) > 0 || plan.Fence.Kind != CardDAVReviewConflict || !approvedToken ||
 			source.Conflict.MappingRevision != source.Resource.MappingRevision || (source.Publication != nil && source.Publication.PendingOperation != "") {
 			return ErrCardDAVReviewStale
 		}

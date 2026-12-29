@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -77,10 +78,10 @@ func runConfiguredFacebookCommentsSync(ctx context.Context, st *store.Store, sou
 	return errors.Join(err, rebuildFacebookCommentsCacheAfterScheduledSync(context.WithoutCancel(ctx), job))
 }
 
-func registerScheduledFacebookCommentsJob(sched *scheduler.Scheduler, source config.FacebookCommentsSource, maintenance *attachmentMaintenance, run func(context.Context) error) error {
+func registerScheduledFacebookCommentsJob(sched *scheduler.Scheduler, source config.FacebookCommentsSource, maintenance *attachmentjobs.Maintenance, run func(context.Context) error) error {
 	job, _ := api.SchedulerJobNameForSource(meta.SourceType, meta.SourceIdentifier(source.AppID, source.PageID))
 	return sched.AddJob(scheduler.Job{Name: job, Schedule: source.Schedule, Run: func(ctx context.Context) error {
-		return runScheduledSource(ctx, maintenance, false, run)
+		return attachmentjobs.RunScheduledSource(ctx, maintenance, false, run)
 	}})
 }
 

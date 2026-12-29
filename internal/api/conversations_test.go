@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -269,7 +270,7 @@ func TestConversationWindowRejectsMissingOrForeignAnchor(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			assert.Equal(t, http.StatusNotFound, w.Code)
-			var response ErrorResponse
+			var response apiwire.ErrorResponse
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
 			assert.Equal(t, target.code, response.Error)
 		})
@@ -387,7 +388,7 @@ func TestConversationWindowRejectsAnchorOutsideTimeRange(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-	var response ErrorResponse
+	var response apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
 	assert.Equal(t, "conversation_anchor_outside_range", response.Error)
 }

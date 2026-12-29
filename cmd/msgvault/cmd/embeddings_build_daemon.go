@@ -24,7 +24,12 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 		return errors.New("embeddings build is already running")
 	}
 	defer a.embeddingsBuildRunning.Store(false)
-	return runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
+	if a.embeddingsScheduler != nil {
+		var finish func()
+		ctx, finish = a.embeddingsScheduler.EmbeddingContext(ctx)
+		defer finish()
+	}
+	return canceledCause(ctx, runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
 		newCommand := func(use string, rebuild bool) *cobra.Command {
 			var opts managedEmbedOptions
 			cmd := &cobra.Command{Use: use, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -52,7 +57,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 						// Adopt a migration candidate or settings applied from the shared choice.
 						if ok && api.ExplicitVectorConfig(cmd.Context()) {
 							saved.Vector = published
-						} else if ok && published.Enabled && !saved.Vector.TextProviderConfigured() {
+						} else if ok && published.Enabled && !saved.Vector.TextProviderConfigured() && !saved.Vector.ExplicitlyDisabled() {
 							saved.Vector.Enabled = published.Enabled
 							saved.Vector.Embeddings = published.Embeddings
 						}
@@ -97,5 +102,13 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 		group := &cobra.Command{Use: "embeddings"}
 		group.AddCommand(newCommand("build", true), newCommand("resume", false))
 		root.AddCommand(group, newCommand("build-embeddings", true))
-	})
+	}))
+}
+
+// canceledCause says why a canceled run failed, such as search being turned off.
+func canceledCause(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("embeddings build stopped: %w", context.Cause(ctx))
+	}
+	return err
 }

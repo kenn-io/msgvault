@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/textcut"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
@@ -185,8 +186,8 @@ func (s *Store) installPostgresDirectoryProjectionTriggers(ctx context.Context) 
 		}
 	}
 	for _, tableAndColumn := range [][2]string{
-		{"persons", "id"}, {personNamesTableName, personMergePersonIDColumn}, {personContactPointsTableName, personMergePersonIDColumn},
-		{"person_categories", personMergePersonIDColumn}, {"employments", personMergePersonIDColumn}, {"person_contact_state", personMergePersonIDColumn},
+		{"persons", "id"}, {personNamesTableName, personmerge.PersonIDColumn}, {personmerge.PersonContactPointsTableName, personmerge.PersonIDColumn},
+		{"person_categories", personmerge.PersonIDColumn}, {"employments", personmerge.PersonIDColumn}, {"person_contact_state", personmerge.PersonIDColumn},
 	} {
 		name := "directory_dirty_" + tableAndColumn[0]
 		if _, err := s.db.ExecContext(ctx, `CREATE OR REPLACE TRIGGER `+name+` AFTER INSERT OR UPDATE OR DELETE ON `+tableAndColumn[0]+`

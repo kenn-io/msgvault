@@ -22,6 +22,16 @@ func (s *Store) SetAccountRepairPageSizeForTest(size int) {
 	s.accountRepairPageSizeOverride = size
 }
 
+func (s *Store) SetAccountHeaderLimitsForTest(raw int, decoded int64) {
+	s.accountRawPrefixOverride = raw
+	s.accountHeaderBytesOverride = decoded
+}
+
+func (s *Store) AccountHeaderPrefixForTest(ctx context.Context, id int64) ([]byte, error) {
+	prefix, _, err := s.messageRawHeaderPrefix(ctx, s.db.DB, id)
+	return prefix, err
+}
+
 // RefreshAccountAttributionPlainTxForTest calls the refresh owner inside a
 // plain transaction that took no attribution locks.
 func (s *Store) RefreshAccountAttributionPlainTxForTest(ctx context.Context, messageID int64) error {

@@ -105,7 +105,7 @@ func TestImportCancellationDuringDatabaseWork(t *testing.T) {
 					}
 					w.Header().Set("Content-Type", "application/json")
 					w.Header().Set("X-Oauth-Scopes", "channels:read,channels:history,users:read")
-					_ = json.MarshalWrite(w, body)
+					assert.NoError(json.MarshalWrite(w, body))
 				}))
 				defer peer.Close()
 				runCtx, cancel := context.WithCancel(ctx)

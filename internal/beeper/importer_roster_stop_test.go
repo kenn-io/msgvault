@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
@@ -287,8 +288,8 @@ func TestRosterProgressSurvivesFreshImporters(t *testing.T) {
 			previous := slog.Default()
 			handler := &rosterOperationQuota{Handler: slog.DiscardHandler}
 			slog.SetDefault(slog.New(handler))
-			store.ConfigureSQLLogging(store.SQLLogOptions{SlowMs: -1})
-			t.Cleanup(func() { slog.SetDefault(previous); store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+			sqltrace.Configure(sqltrace.Options{SlowMs: -1})
+			t.Cleanup(func() { slog.SetDefault(previous); sqltrace.Configure(sqltrace.Options{}) })
 			var sourceID int64
 			stopped, attempts := false, 0
 			for range 30 {
@@ -403,8 +404,8 @@ func TestRosterMatchingProgressSurvivesFreshImporters(t *testing.T) {
 			previous := slog.Default()
 			handler := &rosterOperationQuota{Handler: slog.DiscardHandler}
 			slog.SetDefault(slog.New(handler))
-			store.ConfigureSQLLogging(store.SQLLogOptions{SlowMs: -1})
-			t.Cleanup(func() { slog.SetDefault(previous); store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+			sqltrace.Configure(sqltrace.Options{SlowMs: -1})
+			t.Cleanup(func() { slog.SetDefault(previous); sqltrace.Configure(sqltrace.Options{}) })
 			stopped, attempts := false, 0
 			for attempt := range 30 {
 				attempts++

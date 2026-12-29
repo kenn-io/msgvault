@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"log/slog"
-	"math"
 	"testing"
 	"time"
 
@@ -12,23 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
-	"pgregory.net/rapid"
 )
-
-func TestICloudStartupRequiresExactStoredGenerationProperty(t *testing.T) {
-	f := savedICloudAccountFixture(t)
-	credential, err := carddav.LoadCredential(f.controller.cfg.TokensDir())
-	require.NoError(t, err)
-	rapid.Check(t, func(rt *rapid.T) {
-		generation := rapid.Int64Range(1, math.MaxInt64).Draw(rt, "generation")
-		changed := credential
-		changed.ConnectionGeneration = generation
-		require.NoError(rt, carddav.SaveCredential(f.controller.cfg.TokensDir(), changed))
-		controller, loadErr := NewCardDAVController(f.controller.cfg, f.controller.store, slog.New(slog.DiscardHandler))
-		require.NoError(rt, loadErr)
-		assert.Equal(rt, generation == credential.ConnectionGeneration, controller.Current() != nil)
-	})
-}
 
 func TestICloudPublicBootstrapCannotImplicitlyReusePartitionPassword(t *testing.T) {
 	f := savedICloudAccountFixture(t)

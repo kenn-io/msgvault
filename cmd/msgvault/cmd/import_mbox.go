@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/fsname"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/identityops"
@@ -290,7 +291,7 @@ Examples:
 		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
 
 		if hadHardErrors || totalErrors > 0 && !interrupted {
-			return errors.Join(fmt.Errorf("import completed with %d %s", totalErrors, plural(totalErrors, "error", "errors")), cacheErr)
+			return errors.Join(fmt.Errorf("import completed with %d %s", totalErrors, clioutput.Plural(totalErrors, "error", "errors")), cacheErr)
 		}
 		if cacheErr != nil {
 			return cacheErr

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
 func (s *Store) ListPersonMergesContext(
@@ -118,9 +120,9 @@ func (s *Store) ListPersonMergesPageContext(
 		}
 		actionRows, err := tx.QueryContext(ctx, `SELECT merge_id, action, COUNT(*)
 			FROM person_merge_rows WHERE merge_id IN (`+
-			personMergeSnapshotPlaceholders(len(mergeIDs))+`)
+			placeholders(len(mergeIDs))+`)
 			GROUP BY merge_id, action ORDER BY merge_id, action`,
-			personMergeSnapshotIDArgs(mergeIDs)...)
+			appendInt64Args(nil, mergeIDs)...)
 		if err != nil {
 			return fmt.Errorf("count person merge page row actions: %w", err)
 		}
@@ -146,7 +148,7 @@ func (s *Store) ListPersonMergesPageContext(
 			return fmt.Errorf("close person merge page row actions: %w", err)
 		}
 		lineage, err := tx.QueryContext(ctx, `SELECT merge_id, participant_id, origin_side, split_id
-			FROM person_merge_participants WHERE merge_id IN (`+personMergeSnapshotPlaceholders(len(mergeIDs))+`) ORDER BY merge_id, participant_id`, personMergeSnapshotIDArgs(mergeIDs)...)
+			FROM person_merge_participants WHERE merge_id IN (`+placeholders(len(mergeIDs))+`) ORDER BY merge_id, participant_id`, appendInt64Args(nil, mergeIDs)...)
 		if err != nil {
 			return fmt.Errorf("list merge page participants: %w", err)
 		}
@@ -358,7 +360,7 @@ func (s *Store) GetPersonMergeSnapshotContext(
 	if err != nil {
 		return nil, fmt.Errorf("load person merge snapshot: %w", err)
 	}
-	snapshot, err := decodePersonMergeSnapshot(blob, hash)
+	snapshot, err := personmerge.Decode(blob, hash)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +381,7 @@ func (s *Store) DecidePersonMergeCandidateContext(
 		request.ExpectedPersonRevision <= 0 || request.Actor == "" ||
 		(request.Decision != PersonMergeCandidateAccept &&
 			request.Decision != PersonMergeCandidateReject) {
-		return nil, ErrPersonMergeInvalid
+		return nil, personmerge.ErrInvalid
 	}
 	return retryContendedWrite(ctx, s, "decide person merge candidate",
 		func() (*PersonMergeCandidateDecisionResult, error) {
@@ -603,7 +605,7 @@ func personMergeServicesTx(ctx context.Context, tx *loggedTx) (map[int64]*Commun
 
 func personMergeRecordedLabels(blob []byte, digest string, services map[int64]*CommunicationService, candidates []PersonMergeReviewCandidate) PersonMergeLabels {
 	labels := PersonMergeLabels{Profiles: []PersonMergeRecordedProfile{}, Participants: []PersonMergeParticipant{}, ParticipantIDs: []int64{}, Addresses: []ParticipantAddress{}}
-	snapshot, err := decodePersonMergeSnapshot(blob, digest)
+	snapshot, err := personmerge.Decode(blob, digest)
 	if err != nil {
 		labels.Incomplete = true
 		return labels
@@ -611,7 +613,7 @@ func personMergeRecordedLabels(blob []byte, digest string, services map[int64]*C
 	if len(candidates) > 0 {
 		values := make(map[int64]string)
 		for _, row := range snapshot.Rows {
-			if row.TableName == personAttributeValuesTableName {
+			if row.TableName == personmerge.PersonAttributeValuesTableName {
 				values[personSplitSnapshotRowInteger(row, "id")] = recordedAttributeValue(row)
 			}
 		}
@@ -626,35 +628,35 @@ func personMergeRecordedLabels(blob []byte, digest string, services map[int64]*C
 	return labels
 }
 
-func recordedAttributeValue(row personMergeSnapshotRow) string {
+func recordedAttributeValue(row personmerge.Row) string {
 	for _, column := range row.Columns {
-		if column.Value.Kind == personMergeSnapshotNull {
+		if column.Value.Kind == personmerge.Null {
 			continue
 		}
 		switch column.Name {
 		case "value_text", "value_integer", "value_real", "value_boolean", "value_date", "value_timestamp", "value_json":
-			return fmt.Sprint(personSplitSnapshotValue(column.Value))
+			return fmt.Sprint(personmerge.SQLValue(column.Value))
 		case "value_record_type":
-			return fmt.Sprintf("%s:%d", personSplitSnapshotValue(column.Value), personSplitSnapshotRowInteger(row, "value_record_id"))
+			return fmt.Sprintf("%s:%d", personmerge.SQLValue(column.Value), personSplitSnapshotRowInteger(row, "value_record_id"))
 		}
 	}
 	return ""
 }
 
 // personMergeRecordedContactPoints reads the profile's current saved contact rows from the immutable snapshot.
-func personMergeRecordedContactPoints(rows []personMergeSnapshotRow, personID int64, services map[int64]*CommunicationService) []PersonMergeRecordedContactPoint {
+func personMergeRecordedContactPoints(rows []personmerge.Row, personID int64, services map[int64]*CommunicationService) []PersonMergeRecordedContactPoint {
 	var points []PersonMergeRecordedContactPoint
 	for _, row := range rows {
-		owner, _ := personMergeSnapshotRowInteger(row, personMergePersonIDColumn)
-		kind := ContactAddressKind(personSplitSnapshotRowText(row, "address_kind"))
-		if row.TableName != personContactPointsTableName || owner != personID ||
-			personSplitSnapshotRowText(row, "active_until") != "" || personSplitSnapshotRowText(row, "superseded_at") != "" {
+		owner, _ := personmerge.RowInteger(row, personmerge.PersonIDColumn)
+		kind := ContactAddressKind(personmerge.RowText(row, "address_kind"))
+		if row.TableName != personmerge.PersonContactPointsTableName || owner != personID ||
+			personmerge.RowText(row, "active_until") != "" || personmerge.RowText(row, "superseded_at") != "" {
 			continue
 		}
 		point := PersonMergeRecordedContactPoint{AddressKind: kind,
-			OriginalValue: personSplitSnapshotRowText(row, "original_value"), NormalizedValue: personSplitSnapshotRowText(row, "normalized_value"),
-			ScopeKind: trimmedOrNil(new(personSplitSnapshotRowText(row, "scope_kind"))), ScopeValue: trimmedOrNil(new(personSplitSnapshotRowText(row, "scope_value")))}
-		serviceID, _ := personMergeSnapshotRowInteger(row, "service_id")
+			OriginalValue: personmerge.RowText(row, "original_value"), NormalizedValue: personmerge.RowText(row, "normalized_value"),
+			ScopeKind: trimmedOrNil(new(personmerge.RowText(row, "scope_kind"))), ScopeValue: trimmedOrNil(new(personmerge.RowText(row, "scope_value")))}
+		serviceID, _ := personmerge.RowInteger(row, "service_id")
 		if service := services[serviceID]; service != nil {
 			point.ServiceSlug, point.ServiceLabel = new(service.Slug), new(service.DisplayLabel)
 		}

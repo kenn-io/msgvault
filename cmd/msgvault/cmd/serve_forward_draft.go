@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -111,10 +112,10 @@ func (a *storeAPIAdapter) runCLIForwardDraft(
 		parent.Attachments[i].Filename = textutil.EnsureUTF8(parent.Attachments[i].Filename)
 	}
 	maintenance := a.attachmentMaintenance
-	if maintenance != nil && maintenance.blob == nil {
+	if maintenance != nil && maintenance.Blob == nil {
 		maintenance = nil
 	}
-	return runWithAttachmentMutation(ctx, maintenance, func(ctx context.Context) error {
+	return attachmentjobs.WithMutation(ctx, maintenance, func(ctx context.Context) error {
 		refs, err := a.store.MessageMIMEAttachmentsContext(ctx, target.parent.ID)
 		if err != nil {
 			return draftReplyError("attachment_preflight_failed", err)
@@ -206,7 +207,7 @@ func (a *storeAPIAdapter) readForwardAttachments(
 			problems = append(problems, problem)
 			continue
 		}
-		reader, _, openErr := a.attachmentMaintenance.blob.OpenStream(ctx, ref.ContentHash)
+		reader, _, openErr := a.attachmentMaintenance.Blob.OpenStream(ctx, ref.ContentHash)
 		if openErr != nil {
 			problems = append(problems, draftForwardProblem{Filename: ref.Filename, PartKey: part.PartKey, Reason: "unreadable_file", Detail: openErr.Error()})
 			continue

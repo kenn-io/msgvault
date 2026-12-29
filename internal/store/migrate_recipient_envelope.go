@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 const migrationRecipientEnvelopeUnique = "message_recipients_envelope_unique_index"
@@ -179,7 +181,7 @@ func dropRecipientTableUniqueConstraintsPG(ctx context.Context, tx *loggedTx) er
 	}
 	for _, name := range names {
 		if _, err := tx.ExecContext(ctx,
-			`ALTER TABLE message_recipients DROP CONSTRAINT `+quoteIdentifier(name),
+			`ALTER TABLE message_recipients DROP CONSTRAINT `+dbschema.QuoteIdentifier(name),
 		); err != nil {
 			return fmt.Errorf("drop message_recipients constraint %q: %w", name, err)
 		}
@@ -229,7 +231,7 @@ func rebuildRecipientTableWithoutUniqueSQLite(
 		return recipientOrphanCleanup{}, false, nil
 	}
 
-	if err := dropPersonSweepSQLiteTriggers(boundQuerier{ctx: ctx, q: tx}); err != nil {
+	if err := dbschema.DropPersonSweepSQLiteTriggers(boundQuerier{ctx: ctx, q: tx}); err != nil {
 		return recipientOrphanCleanup{}, false, err
 	}
 

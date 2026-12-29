@@ -12,12 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-const calendarExceptionKind = "exception"
 const rawFormatICS = "ics"
 
 // ICalendarImportSummary counts revision decisions, not generated occurrences.
@@ -57,7 +58,7 @@ func (p PreparedICS) SeriesID() string { return p.meta.SeriesID }
 // EditedSeries is the series ID of an edit of one occurrence, or "" for any
 // other event.
 func (p PreparedICS) EditedSeries() string {
-	if p.component.Event.Kind != calendarExceptionKind {
+	if p.component.Event.Kind != calendarwindow.ExceptionKind {
 		return ""
 	}
 	return p.component.Event.SeriesProviderID
@@ -77,14 +78,14 @@ func calendarSeriesGenerates(ctx context.Context, series, edit PreparedICS) (gen
 	if original == nil {
 		return false, false
 	}
-	set, duration, days, err := prepareCalendarRecurrence(series.component.Event)
+	set, duration, days, err := calendarwindow.PrepareRecurrence(series.component.Event)
 	if err != nil {
 		return false, false
 	}
 	if set.AllDay != original.AllDay {
 		return false, true
 	}
-	start, err := calendarOriginalStart(*original, series.component.Event)
+	start, err := calendarwindow.OriginalStart(*original, series.component.Event)
 	if err != nil || start.IsZero() {
 		return false, false
 	}
@@ -162,7 +163,7 @@ func PrepareCalendarResource(raw []byte, calendarZone string) ([]PreparedICS, er
 	// still belongs to it. A file or email can't link to another organizer.
 	masters := make(map[string]string)
 	for _, item := range prepared {
-		if c := item.component; c.Event.Kind != calendarExceptionKind {
+		if c := item.component; c.Event.Kind != calendarwindow.ExceptionKind {
 			if _, seen := masters[c.UID]; seen {
 				masters[c.UID] = ""
 			} else {
@@ -489,7 +490,7 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 		if err := rows.Scan(&id, &metadata, &raw, &compression); err != nil {
 			return err
 		}
-		data, err := decompressArchivedRaw(id, raw, compression)
+		data, err := rawmessage.DecodeArchived(id, raw, compression)
 		if err != nil {
 			continue
 		}
@@ -501,7 +502,7 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 		if json.Unmarshal([]byte(metadata.String), &item.meta) != nil {
 			continue
 		}
-		if item.component.Event.Kind == calendarExceptionKind {
+		if item.component.Event.Kind == calendarwindow.ExceptionKind {
 			edits = append(edits, retained{id, item})
 		} else {
 			series = &item
@@ -519,7 +520,7 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 		if meta.Superseded || meta.Stamp.IsZero() || !series.meta.Stamp.After(meta.Stamp) {
 			continue
 		}
-		if series.component.Event.Kind == calendarSeriesKind {
+		if series.component.Event.Kind == calendarwindow.SeriesKind {
 			if generated, known := calendarSeriesGenerates(ctx, *series, edit.item); !known || generated {
 				continue
 			}
@@ -625,7 +626,7 @@ func (s *Store) persistICSDetailsWith(ctx context.Context, tx *loggedTx, sourceI
 		return err
 	}
 	title := c.Summary
-	if e.Kind == calendarExceptionKind {
+	if e.Kind == calendarwindow.ExceptionKind {
 		title = ""
 	}
 	id, err := s.persistMessageWithParticipantsTx(ctx, tx, nil, participants, func(ids []int64) *MessagePersistData {

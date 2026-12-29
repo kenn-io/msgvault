@@ -83,7 +83,7 @@ func TestSyncFullInterruptionHint(t *testing.T) {
 					if mode == "child-extra" {
 						message += "\ncache refresh failed"
 					}
-					_ = json.NewEncoder(w).Encode(map[string]string{"type": "error", "error": message})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"type": "error", "error": message}))
 				} else {
 					_, _ = w.Write([]byte("{\"type\":\"error\",\"error\":\"provider failed\"}\n"))
 				}

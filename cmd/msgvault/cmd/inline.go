@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -393,7 +394,7 @@ func runConfiguredInlineSync(ctx context.Context, s *store.Store) error {
 		ids = append(ids, account.Identifier)
 		byID[account.Identifier] = account
 	}
-	return runScheduledAccountAttempts(ctx, sourceTypeInline, cancelingAccountPreemption, ids, scheduledInlineRotation,
+	return scheduledInlineRotation.Run(ctx, sourceTypeInline, syncattempt.Canceling, ids,
 		func() bool { return jobctx.PreemptionRequested(ctx) },
 		func(id string) (bool, error) {
 			_, err := runInlineAccount(ctx, state, s, byID[id], false, false, false, 0)
@@ -406,7 +407,7 @@ func runConfiguredInlineSync(ctx context.Context, s *store.Store) error {
 
 // Keep completed accounts across yield continuations; interrupted importers
 // retain their own durable history checkpoints.
-var scheduledInlineRotation = &scheduledAccountRotation{}
+var scheduledInlineRotation = &syncattempt.Rotation{Record: recordSyncAttempt}
 
 func init() {
 	rootCmd.AddCommand(newAddInlineCmd(), newSyncInlineCmd(), newBackfillInlineMediaCmd())

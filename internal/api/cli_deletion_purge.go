@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -94,7 +95,7 @@ type cliDeletionPurgeExecuteOutput struct {
 }
 
 func registerCLIDeletionPurgeHumaRoutes(api huma.API) {
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "planCLIDeletionPurge",
 		Method:           http.MethodPost,
 		Path:             "/cli/deletion-purge/plan",
@@ -116,7 +117,7 @@ func registerCLIDeletionPurgeHumaRoutes(api huma.API) {
 		return &cliDeletionPurgePlanOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "executeCLIDeletionPurge",
 		Method:           http.MethodPost,
 		Path:             "/cli/deletion-purge",
@@ -139,7 +140,7 @@ func registerCLIDeletionPurgeHumaRoutes(api huma.API) {
 	})
 }
 
-func (s *Server) cliDeletionPurgeStore() (CLIDeletionPurgeStore, *apiHTTPError) {
+func (s *Server) cliDeletionPurgeStore() (CLIDeletionPurgeStore, *apiwire.HTTPError) {
 	if s.store == nil {
 		return nil, cliStoreUnavailableError()
 	}
@@ -190,14 +191,14 @@ func (s *Server) executeCLIDeletionPurge(
 		return cliDeletionPurgeExecuteResponse{}, s.cliDeletionPurgeError(err)
 	}
 	if req.ExpectedTotal == nil || *req.ExpectedTotal < 0 {
-		return cliDeletionPurgeExecuteResponse{}, newAPIHTTPError(
+		return cliDeletionPurgeExecuteResponse{}, apiwire.NewHTTPError(
 			http.StatusBadRequest,
 			"invalid_purge_request",
 			"expected_total is required for purge execution",
 		)
 	}
 	if strings.TrimSpace(req.ExpectedDigest) == "" {
-		return cliDeletionPurgeExecuteResponse{}, newAPIHTTPError(
+		return cliDeletionPurgeExecuteResponse{}, apiwire.NewHTTPError(
 			http.StatusBadRequest,
 			"invalid_purge_request",
 			"expected_digest is required for purge execution",
@@ -212,7 +213,7 @@ func (s *Server) executeCLIDeletionPurge(
 		return cliDeletionPurgeExecuteResponse{}, s.cliDeletionPurgeError(err)
 	}
 	if current.Total != *req.ExpectedTotal || current.Digest != req.ExpectedDigest {
-		return cliDeletionPurgeExecuteResponse{}, newAPIHTTPError(
+		return cliDeletionPurgeExecuteResponse{}, apiwire.NewHTTPError(
 			http.StatusConflict,
 			"purge_plan_changed",
 			"Purge plan changed after preview; rerun 'msgvault deletion purge'",
@@ -220,7 +221,7 @@ func (s *Server) executeCLIDeletionPurge(
 	}
 	if !req.IncludeSynced {
 		if msg := syncedPurgeRefusalMessage(current); msg != "" {
-			return cliDeletionPurgeExecuteResponse{}, newAPIHTTPError(
+			return cliDeletionPurgeExecuteResponse{}, apiwire.NewHTTPError(
 				http.StatusConflict,
 				"synced_source_requires_opt_in",
 				msg,
@@ -295,18 +296,18 @@ func syncedPurgeRefusalMessage(plan store.PurgePlan) string {
 	)
 }
 
-func (s *Server) cliDeletionPurgeError(err error) *apiHTTPError {
+func (s *Server) cliDeletionPurgeError(err error) *apiwire.HTTPError {
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrPurgeUnsupported), errors.Is(err, store.ErrGCUnsupported):
-		return newAPIHTTPError(http.StatusBadRequest, "purge_unsupported", store.ErrPurgeUnsupported.Error())
+		return apiwire.NewHTTPError(http.StatusBadRequest, "purge_unsupported", store.ErrPurgeUnsupported.Error())
 	case errors.Is(err, store.ErrPurgeFilterInvalid):
-		return newAPIHTTPError(http.StatusBadRequest, "invalid_purge_filter", err.Error())
+		return apiwire.NewHTTPError(http.StatusBadRequest, "invalid_purge_filter", err.Error())
 	case errors.Is(err, store.ErrPurgePlanChanged):
-		return newAPIHTTPError(http.StatusConflict, "purge_plan_changed", "Purge plan changed after preview; rerun 'msgvault deletion purge'")
+		return apiwire.NewHTTPError(http.StatusConflict, "purge_plan_changed", "Purge plan changed after preview; rerun 'msgvault deletion purge'")
 	default:
 		s.logger.Error("failed CLI deletion purge operation", "error", err)
-		return newAPIHTTPError(http.StatusInternalServerError, "purge_failed", fmt.Sprintf("Local purge failed: %v", err))
+		return apiwire.NewHTTPError(http.StatusInternalServerError, "purge_failed", fmt.Sprintf("Local purge failed: %v", err))
 	}
 }

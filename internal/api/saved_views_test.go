@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -371,7 +372,7 @@ func TestSavedViewsAPIRejectDefinitionsExploreCannotRun(t *testing.T) {
 		patched := performSavedViewRequest(t, srv, http.MethodPatch, itemPath,
 			[]byte(`{"name":"Renamed"}`), headers)
 		assertions.Equal(http.StatusBadRequest, patched.Code, patched.Body.String())
-		var failure ErrorResponse
+		var failure apiwire.ErrorResponse
 		requirements.NoError(json.Unmarshal(patched.Body.Bytes(), &failure))
 		assertions.Equal("invalid_saved_view", failure.Error)
 

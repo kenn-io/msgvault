@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/msgvault/internal/cliscope"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
@@ -74,7 +75,7 @@ func resolveEmbedScopeFlags(ctx context.Context, s *store.Store, accounts, colle
 		if name == "" {
 			return nil, errors.New("--collection: collection name is required")
 		}
-		scope, err := ResolveCollectionFlag(s, name)
+		scope, err := cliscope.ResolveCollectionFlag(s, name)
 		if err != nil {
 			return nil, fmt.Errorf("--collection: %w", err)
 		}
