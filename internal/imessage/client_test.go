@@ -1851,3 +1851,67 @@ func TestImportRenamedChatGUIDKeepsColdPolicy(t *testing.T) {
 		})
 	}
 }
+
+// A recent-first import archives the newest messages. After a rename, a later
+// import of older history reads nothing that is archived already.
+func TestImportOlderHistoryOfRenamedChatKeepsColdPolicy(t *testing.T) {
+	const newGUID = "any;-;+15555550102"
+	for _, tc := range []struct {
+		name string
+		opts []ClientOption
+		want map[string]string
+	}{
+		{"limited", []ClientOption{WithLimit(1)}, map[string]string{"1": "cold", "3": "cold"}},
+		{"before a date", []ClientOption{WithBeforeDate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))}, map[string]string{"1": "cold", "2": "cold", "3": "cold"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			stamp := func(day int) int64 {
+				return time.Date(2024, 1, day, 0, 0, 0, 0, time.UTC).Sub(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)).Nanoseconds()
+			}
+			_, err := db.ExecContext(t.Context(), `
+				UPDATE handle SET id = '+15555550102' WHERE ROWID = 1;
+				INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES (1, 'iMessage;-;+15555550102', '+15555550102', '');
+				INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1);
+				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service) VALUES
+					(1, 'msg-1', 'oldest', ?, 0, 1, 'iMessage'),
+					(2, 'msg-2', 'older', ?, 0, 1, 'iMessage'),
+					(3, 'msg-3', 'newest', ?, 0, 1, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1), (1, 2), (1, 3);
+			`, stamp(1), stamp(1), stamp(3))
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "local")
+			require.NoError(t, err)
+			runImport := func(opts ...ClientOption) {
+				t.Helper()
+				client, err := NewClient(t.Context(), path, opts...)
+				require.NoError(t, err)
+				defer func() { _ = client.Close() }()
+				client.pageSize = 1
+				_, err = client.Import(t.Context(), st, src.ID)
+				require.NoError(t, err)
+			}
+
+			runImport(WithAfterDate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)))
+			require.NoError(t, st.SetConversationPolicyOverride(t.Context(), src.ID, "iMessage;-;+15555550102", conversationpolicy.Cold))
+			_, err = db.ExecContext(t.Context(), `UPDATE chat SET guid = ? WHERE ROWID = 1`, newGUID)
+			require.NoError(t, err)
+			runImport(tc.opts...)
+
+			rows, err := st.DB().QueryContext(t.Context(), `
+				SELECT m.source_message_id, COALESCE(p.effective_tier, 'full') FROM messages m
+				LEFT JOIN conversation_policy p ON p.conversation_id = m.conversation_id`)
+			require.NoError(t, err)
+			defer func() { _ = rows.Close() }()
+			got := map[string]string{}
+			for rows.Next() {
+				var id, tier string
+				require.NoError(t, rows.Scan(&id, &tier))
+				got[id] = tier
+			}
+			require.NoError(t, rows.Err())
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}

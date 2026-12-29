@@ -46,6 +46,9 @@ type Client struct {
 	attachmentQuery   string
 	participantCounts map[int64]int
 	messageColumns    map[string]bool
+	// archiveHasMessages is false for a first import, which has no earlier
+	// conversation to look for.
+	archiveHasMessages bool
 	// afterFingerprint lets tests change chat.db between the fingerprint and the full check.
 	afterFingerprint func()
 }
@@ -230,6 +233,11 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		summary.ArchiveRevision, summary.ArchiveRevisionKnown = identity.revision, identity.revisionKnown
 	} else {
 		return summary, nil
+	}
+
+	c.archiveHasMessages, err = s.HasMessagesForSource(ctx, sourceID)
+	if err != nil {
+		return summary, fmt.Errorf("check for archived messages: %w", err)
 	}
 
 	// Pre-create service labels
@@ -1010,34 +1018,45 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 }
 
 // keepRenamedChatExcluded carries the user's exclusion to a chat that macOS
-// renamed. A resumed import does not read the older messages again, so the
-// newest archived one shows which conversation the chat had before. Reactions
-// and other events are not archived as messages, so it can be some rows back.
-func (c *Client) keepRenamedChatExcluded(ctx context.Context, s *store.Store, sourceID, chatROWID, maxROWID, convID int64) error {
+// renamed. An import with a saved position or a date filter may not read any
+// archived message again, so the newest archived one shows which conversation
+// the chat had before. It can be newer than the messages this import reads.
+// Reactions and other events are not archived as messages, so it can also be
+// some rows back.
+func (c *Client) keepRenamedChatExcluded(ctx context.Context, s *store.Store, sourceID, chatROWID, convID int64) error {
 	rows, err := c.db.QueryContext(ctx,
-		`SELECT message_id FROM chat_message_join WHERE chat_id = ? AND message_id <= ? ORDER BY message_id DESC`,
-		chatROWID, maxROWID)
+		`SELECT message_id FROM chat_message_join WHERE chat_id = ? ORDER BY message_id DESC`, chatROWID)
 	if err != nil {
-		return fmt.Errorf("find earlier messages of chat %d: %w", chatROWID, err)
+		return fmt.Errorf("find messages of chat %d: %w", chatROWID, err)
 	}
 	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var older int64
-		if err := rows.Scan(&older); err != nil {
-			return fmt.Errorf("read earlier message of chat %d: %w", chatROWID, err)
+	for {
+		ids := make([]string, 0, c.pageSize)
+		for len(ids) < c.pageSize && rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return fmt.Errorf("read message of chat %d: %w", chatROWID, err)
+			}
+			ids = append(ids, strconv.FormatInt(id, 10))
 		}
-		previous, ok, err := s.ConversationIDOfMessageContext(ctx, sourceID, strconv.FormatInt(older, 10))
+		if len(ids) == 0 {
+			return rows.Err()
+		}
+		conversations, err := s.ConversationIDsOfMessagesContext(ctx, sourceID, ids)
 		if err != nil {
 			return err
 		}
-		if ok {
+		for _, id := range ids {
+			previous, archived := conversations[id]
+			if !archived {
+				continue
+			}
 			if previous == convID {
 				return nil
 			}
 			return s.CarryConversationExclusionContext(ctx, previous, convID)
 		}
 	}
-	return rows.Err()
 }
 
 // ensureConversation gets or creates a conversation for the chat,
@@ -1095,15 +1114,9 @@ func (c *Client) ensureConversation(
 	if err != nil {
 		return 0, false, err
 	}
-	if msg.ChatROWID != nil {
-		bound := c.afterROWID
-		if bound == 0 && msg.ROWID > 1 {
-			bound = msg.ROWID - 1
-		}
-		if bound > 0 {
-			if err := c.keepRenamedChatExcluded(ctx, s, sourceID, *msg.ChatROWID, bound, convID); err != nil {
-				return 0, false, err
-			}
+	if msg.ChatROWID != nil && c.archiveHasMessages {
+		if err := c.keepRenamedChatExcluded(ctx, s, sourceID, *msg.ChatROWID, convID); err != nil {
+			return 0, false, err
 		}
 	}
 	// Purge trusts the stored roster size, so refresh it for every chat the run sees.
