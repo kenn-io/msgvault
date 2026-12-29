@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/kit/humaschema"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -1022,7 +1023,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 	}
 	if recording := schemas["MessageRecording"]; recording != nil {
 		setEnumNames(recording.Properties["state"], qualifiedEnumNames("MessageRecordingState",
-			[]string{recordingReady, recordingProcessing, recordingMissing, recordingFailed, recordingUnsupported, recordingMediaMissing, recordingUnavailable}))
+			mediasearch.RecordingStates()))
 	}
 	if transcript := schemas["MessageTranscript"]; transcript != nil {
 		setEnumNames(transcript.Properties["origin"], qualifiedEnumNames("MessageTranscriptOrigin", []string{"supplied", "generated"}))

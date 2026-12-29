@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
@@ -222,8 +223,8 @@ func docbankMediaClient(
 // newMessageRecordingReader lists archived audio even when Docbank is off.
 func newMessageRecordingReader(
 	ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig,
-) (*api.MessageRecordingReader, error) {
-	reader := &api.MessageRecordingReader{Store: st}
+) (*mediasearch.MessageRecordingReader, error) {
+	reader := &mediasearch.MessageRecordingReader{Store: st}
 	if !cfg.Enabled {
 		return reader, nil
 	}
@@ -243,7 +244,7 @@ func docbankAttachmentDestinationKey(endpoint, archiveUID, folder string) string
 	return "attachments:" + hex.EncodeToString(digest[:])
 }
 
-func newDocbankAttachmentReader(ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig, client *docbankmedia.Client) (*api.DocbankAttachmentReader, error) {
+func newDocbankAttachmentReader(ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig, client *docbankmedia.Client) (*mediasearch.DocbankAttachmentReader, error) {
 	if !cfg.Enabled || !cfg.AttachmentUploadConsent {
 		return nil, nil //nolint:nilnil // a nil reader means attachment mirroring is off; callers branch on it
 	}
@@ -251,7 +252,7 @@ func newDocbankAttachmentReader(ctx context.Context, st *store.Store, cfg config
 	if err != nil {
 		return nil, err
 	}
-	return &api.DocbankAttachmentReader{Store: st, Client: client, Destination: destination, Folder: cfg.MirrorFolder(), SearchProfile: cfg.AttachmentSearchProfile}, nil
+	return &mediasearch.DocbankAttachmentReader{Store: st, Client: client, Destination: destination, Folder: cfg.MirrorFolder(), SearchProfile: cfg.AttachmentSearchProfile}, nil
 }
 
 func docbankAttachmentDestination(ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig) (string, error) {

@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -347,8 +348,8 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerSavedViewRoutes(apiV1)
 	registerExploreRoutes(apiV1)
 	registerFilesRoutes(apiV1)
-	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchStatusResponse](apiV1, "getMediaSearchStatus", http.MethodGet, "/media/search/status", "Get recording transcript search configuration status", withServer((*Server).handleMediaSearchStatus))
-	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search recording transcripts and mirrored attachment text as visible messages", withServer((*Server).guardedMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerAPIV1RawHumaJSONRouteWithErrors[mediasearch.MediaSearchStatusResponse](apiV1, "getMediaSearchStatus", http.MethodGet, "/media/search/status", "Get recording transcript search configuration status", withMediaHandler((*mediasearch.Handler).Status))
+	registerAPIV1RawHumaJSONRouteWithErrors[mediasearch.MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search recording transcripts and mirrored attachment text as visible messages", withServer((*Server).guardedMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
 	registerTelemetryRoutes(apiV1)
 	directoryRoutes := directory.Routes(func(ctx context.Context) *directory.Handler {
 		return servingServer(ctx).directoryHandler()
@@ -523,7 +524,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 
 	registerAPIV1RawHumaJSONRoute[MessageListResponse](apiV1, "listMessages", http.MethodGet, "/messages", "List messages", withServer((*Server).handleListMessages))
 	registerAPIV1RawHumaJSONRoute[MessageDetail](apiV1, "getMessage", http.MethodGet, "/messages/{id}", "Get one message", withServer((*Server).handleGetMessage))
-	registerAPIV1RawHumaJSONRoute[MessageRecordingsResponse](apiV1, "listMessageRecordings", http.MethodGet, "/messages/{id}/recordings", "List a message's recordings with transcript state", withServer((*Server).handleListMessageRecordings))
+	registerAPIV1RawHumaJSONRoute[mediasearch.MessageRecordingsResponse](apiV1, "listMessageRecordings", http.MethodGet, "/messages/{id}/recordings", "List a message's recordings with transcript state", withMediaHandler((*mediasearch.Handler).ListRecordings))
 	registerMeetingImportRoute(apiV1)
 	registerMessageImportRoute(apiV1)
 	registerMuesliImportRoute(apiV1)

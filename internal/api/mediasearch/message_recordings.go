@@ -1,4 +1,4 @@
-package api
+package mediasearch
 
 import (
 	"cmp"
@@ -32,9 +32,17 @@ const (
 	suppliedTranscriptProfile = "supplied-transcript"
 )
 
+// RecordingStates lists wire values in the order used by the OpenAPI schema.
+func RecordingStates() []string {
+	return []string{
+		recordingReady, recordingProcessing, recordingMissing, recordingFailed,
+		recordingUnsupported, recordingMediaMissing, recordingUnavailable,
+	}
+}
+
 // messageRecordingDocbankBudget bounds every Docbank read for one request, so
 // local states still come back when Docbank is slow.
-var messageRecordingDocbankBudget = 20 * time.Second
+const messageRecordingDocbankBudget = 20 * time.Second
 
 // messageRecordingDocbankReads caps concurrent Docbank reads for one request.
 const messageRecordingDocbankReads = 4
@@ -77,6 +85,8 @@ type MessageRecordingReader struct {
 	Client        *docbankmedia.Client
 	Destination   string
 	UploadConsent bool
+	// ReadBudget bounds transcript reads for one message. Zero uses the default.
+	ReadBudget time.Duration
 	// SearchProfile names the Docbank transcript profile for semantic and hybrid search.
 	SearchProfile string
 }
@@ -142,7 +152,7 @@ func transcriptRevisionMatches(o store.MessageMediaOccurrence, origin, revision 
 func (reader *MessageRecordingReader) readAll(
 	ctx context.Context, messageID int64, occurrences []store.MessageMediaOccurrence, logger *slog.Logger,
 ) []MessageRecording {
-	remoteCtx, cancel := context.WithTimeout(ctx, docbankBudget(ctx))
+	remoteCtx, cancel := context.WithTimeout(ctx, docbankBudget(ctx, reader.ReadBudget))
 	defer cancel()
 	recordings := make([]MessageRecording, len(occurrences))
 	readErrs := make([]error, len(occurrences))
@@ -174,8 +184,8 @@ func (reader *MessageRecordingReader) readAll(
 
 // docbankBudget leaves at least half the remaining request time for the local
 // queries that follow the Docbank reads.
-func docbankBudget(ctx context.Context) time.Duration {
-	budget := messageRecordingDocbankBudget
+func docbankBudget(ctx context.Context, limit time.Duration) time.Duration {
+	budget := cmp.Or(limit, messageRecordingDocbankBudget)
 	if deadline, ok := ctx.Deadline(); ok {
 		budget = min(budget, time.Until(deadline)/2)
 	}
@@ -288,22 +298,22 @@ func (reader *MessageRecordingReader) undeliveredTranscriptState(o store.Message
 	}
 }
 
-func (s *Server) handleListMessageRecordings(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) ListRecordings(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id < 1 {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", "Message ID must be a positive integer")
 		return
 	}
-	if s.messageRecordings == nil {
+	if h.Recordings == nil {
 		apiwire.WriteJSON(w, http.StatusOK, MessageRecordingsResponse{MessageID: id, Recordings: []MessageRecording{}})
 		return
 	}
-	recordings, err := s.messageRecordings.list(r.Context(), id, s.logger)
+	recordings, err := h.Recordings.list(r.Context(), id, h.Logger)
 	if err != nil {
 		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
-		s.logger.Error("list message recordings", "id", id, "error", err)
+		h.Logger.Error("list message recordings", "id", id, "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Could not read message recordings")
 		return
 	}
