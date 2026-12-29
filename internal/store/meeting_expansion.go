@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 type meetingExpansion struct {
@@ -115,11 +116,11 @@ func (s *Store) meetingExpandWindow(ctx context.Context, rows []CalendarEventRow
 
 // meetingWarmExpansions expands each queued occurrence's series once, so the
 // per-occurrence reads that follow reuse it instead of repeating the work.
-func (s *Store) meetingWarmExpansions(ctx context.Context, queue []meetingDecisionEndpoint, budget *int) error {
+func (s *Store) meetingWarmExpansions(ctx context.Context, queue []meetinglink.Endpoint, budget *int) error {
 	windows := meetingSeriesWindows{}
 	for _, endpoint := range queue {
-		ref, err := endpoint.meetingRef()
-		if err != nil || ref.Kind != meetingRefEvent || endpoint.Key == "" {
+		ref, err := endpoint.MeetingRef()
+		if err != nil || ref.Kind != meetinglink.Event || endpoint.Key == "" {
 			continue
 		}
 		rows, err := s.meetingEventRows(ctx, `e.message_id = ?`, []any{endpoint.ID}, budget)

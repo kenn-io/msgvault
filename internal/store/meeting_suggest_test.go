@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
@@ -43,7 +44,7 @@ func TestMeetingSuggestionsWithheldTitle(t *testing.T) {
 	data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), Valid: true}
 	_, err := st.UpsertMessage(data.Message)
 	r.NoError(err)
-	for _, ref := range []MeetingLinkRef{{Kind: "msg", MessageID: note}, {Kind: "evt", MessageID: event}} {
+	for _, ref := range []meetinglink.Ref{{Kind: "msg", MessageID: note}, {Kind: "evt", MessageID: event}} {
 		for _, id := range []int64{-1, 0, note, event} {
 			seen := map[int64]bool{}
 			var classify func(context.Context, []int64) (map[int64]bool, error)
@@ -88,7 +89,7 @@ func TestMeetingSuggestionsRankingAndSavedChoices(t *testing.T) {
 	other, err := st.EnsureParticipant("other@example.com", "", "")
 	r.NoError(err)
 	r.NoError(st.ReplaceMessageRecipients(note, "to", []int64{participant, other}, nil))
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 	page, err := st.SuggestMeetingLinksContext(t.Context(), noteRef, 10, nil)
 	r.NoError(err)
 	r.Len(page.Suggestions, 2)
@@ -99,7 +100,7 @@ func TestMeetingSuggestionsRankingAndSavedChoices(t *testing.T) {
 	r.Equal(1, page.Suggestions[1].SharedAttendees)
 	r.Equal(30, page.Suggestions[1].OverlapMinutes)
 	for _, suggestion := range page.Suggestions {
-		partner, err := ParseMeetingLinkRef(suggestion.Ref)
+		partner, err := meetinglink.Parse(suggestion.Ref)
 		r.NoError(err)
 		_, err = st.DecideMeetingLinkContext(t.Context(), noteRef, partner, "link")
 		r.NoError(err)
@@ -121,7 +122,7 @@ func TestMeetingSuggestionsOccurrences(t *testing.T) {
 	participant, err := st.EnsureParticipant("guest@example.com", "", "")
 	r.NoError(err)
 	r.NoError(st.ReplaceMessageRecipients(note, "to", []int64{participant}, nil))
-	ref, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270321T100000Z", master))
+	ref, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20270321T100000Z", master))
 	r.NoError(err)
 	page, err := st.SuggestMeetingLinksContext(t.Context(), ref, 10, nil)
 	r.NoError(err)
@@ -148,7 +149,7 @@ func TestMeetingSuggestionsOldNotes(t *testing.T) {
 		_, err := st.UpsertMessage(data.Message)
 		r.NoError(err)
 	}
-	page, err := st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event}, 10, nil)
+	page, err := st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event}, 10, nil)
 	r.NoError(err)
 	r.Len(page.Suggestions, 2)
 }
@@ -162,11 +163,11 @@ func TestMeetingSuggestionsSecondLinkedOccurrence(t *testing.T) {
 	data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 21, 10, 0, 0, 0, time.UTC), Valid: true}
 	_, err := st.UpsertMessage(data.Message)
 	r.NoError(err)
-	first, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270314T100000Z", master))
+	first, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20270314T100000Z", master))
 	r.NoError(err)
-	second, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270321T100000Z", master))
+	second, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20270321T100000Z", master))
 	r.NoError(err)
-	bridgeRef := MeetingLinkRef{Kind: "msg", MessageID: bridge}
+	bridgeRef := meetinglink.Ref{Kind: "msg", MessageID: bridge}
 	_, err = st.DecideMeetingLinkContext(t.Context(), bridgeRef, first, "link")
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), bridgeRef, second, "link")
@@ -188,10 +189,10 @@ func TestMeetingSuggestionsBroadWindow(t *testing.T) {
 		_, err := st.UpsertMessage(data.Message)
 		r.NoError(err)
 	}
-	_, err := st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event}, 10, nil)
+	_, err := st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event}, 10, nil)
 	r.ErrorIs(err, ErrQueryTooBroad)
 	ctx := sourcescope.WithSourceIDs(t.Context(), []int64{calendar.Message.SourceID})
-	page, err := st.SuggestMeetingLinksContext(ctx, MeetingLinkRef{Kind: "evt", MessageID: event}, 10, nil)
+	page, err := st.SuggestMeetingLinksContext(ctx, meetinglink.Ref{Kind: "evt", MessageID: event}, 10, nil)
 	r.NoError(err)
 	r.Empty(page.Suggestions)
 }
@@ -206,24 +207,24 @@ func TestMeetingSuggestionsAllDayAndPartialExpansion(t *testing.T) {
 	noteData.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 16, 0, 0, 0, time.UTC), Valid: true}
 	_, err := st.UpsertMessage(noteData.Message)
 	r.NoError(err)
-	page, err := st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note}, 10, nil)
+	page, err := st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note}, 10, nil)
 	r.NoError(err)
 	r.NotEmpty(page.Unexpandable)
 	r.Equal(unsupported, page.Unexpandable[0].MessageID)
-	reverse, err := st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event}, 10, nil)
+	reverse, err := st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event}, 10, nil)
 	r.NoError(err)
 	r.Len(reverse.Suggestions, 1)
 	r.Equal(note, reverse.Suggestions[0].MemberMessageID)
-	ref, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270314T160000Z", unsupported))
+	ref, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20270314T160000Z", unsupported))
 	r.NoError(err)
 	reverse, err = st.SuggestMeetingLinksContext(t.Context(), ref, 10, nil)
 	r.NoError(err)
 	r.Len(reverse.Suggestions, 1)
 	r.Equal(note, reverse.Suggestions[0].MemberMessageID)
 	r.NotEmpty(reverse.Unexpandable)
-	_, err = st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note}, MeetingLinkRef{Kind: "evt", MessageID: event}, "link")
+	_, err = st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note}, meetinglink.Ref{Kind: "evt", MessageID: event}, "link")
 	r.NoError(err)
-	page, err = st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note}, 10, nil)
+	page, err = st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note}, 10, nil)
 	r.NoError(err)
 	r.NotEmpty(page.Unexpandable)
 	r.Equal(unsupported, page.Unexpandable[0].MessageID)
@@ -241,10 +242,10 @@ func TestMeetingSuggestionsExcludeConflictingLink(t *testing.T) {
 	data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), Valid: true}
 	_, err := st.UpsertMessage(data.Message)
 	r.NoError(err)
-	a := MeetingLinkRef{Kind: "evt", MessageID: first}
-	b := MeetingLinkRef{Kind: "evt", MessageID: second}
-	bridgeRef := MeetingLinkRef{Kind: "msg", MessageID: bridge}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+	a := meetinglink.Ref{Kind: "evt", MessageID: first}
+	b := meetinglink.Ref{Kind: "evt", MessageID: second}
+	bridgeRef := meetinglink.Ref{Kind: "msg", MessageID: bridge}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 	_, err = st.DecideMeetingLinkContext(t.Context(), bridgeRef, a, "link")
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), bridgeRef, b, "link")
@@ -266,15 +267,15 @@ func TestMeetingSuggestionsLimit(t *testing.T) {
 	data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), Valid: true}
 	_, err := st.UpsertMessage(data.Message)
 	r.NoError(err)
-	ref := MeetingLinkRef{Kind: "msg", MessageID: note}
+	ref := meetinglink.Ref{Kind: "msg", MessageID: note}
 	for _, tc := range []struct{ limit, want int }{{0, 10}, {1, 1}} {
 		page, err := st.SuggestMeetingLinksContext(t.Context(), ref, tc.limit, nil)
 		r.NoError(err)
 		r.Len(page.Suggestions, tc.want)
 		for i := 1; i < len(page.Suggestions); i++ {
-			previous, err := ParseMeetingLinkRef(page.Suggestions[i-1].Ref)
+			previous, err := meetinglink.Parse(page.Suggestions[i-1].Ref)
 			r.NoError(err)
-			current, err := ParseMeetingLinkRef(page.Suggestions[i].Ref)
+			current, err := meetinglink.Parse(page.Suggestions[i].Ref)
 			r.NoError(err)
 			r.Less(previous.MessageID, current.MessageID)
 		}
@@ -309,12 +310,12 @@ func TestMeetingSuggestionsDeduplicatedSeed(t *testing.T) {
 			if recurring {
 				kind = "evt"
 			}
-			old := MeetingLinkRef{Kind: kind, MessageID: duplicate}
-			current := MeetingLinkRef{Kind: kind, MessageID: survivor}
+			old := meetinglink.Ref{Kind: kind, MessageID: duplicate}
+			current := meetinglink.Ref{Kind: kind, MessageID: survivor}
 			if recurring {
-				old, err = ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270314T100000Z", duplicate))
+				old, err = meetinglink.Parse(fmt.Sprintf("evt:%d@20270314T100000Z", duplicate))
 				r.NoError(err)
-				current, err = ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270314T100000Z", survivor))
+				current, err = meetinglink.Parse(fmt.Sprintf("evt:%d@20270314T100000Z", survivor))
 				r.NoError(err)
 			}
 			want, err := st.SuggestMeetingLinksContext(t.Context(), current, 10, nil)
@@ -344,8 +345,8 @@ func TestMeetingSuggestionsKeepsEligibleGroupedNote(t *testing.T) {
 		r.NoError(err)
 		notes = append(notes, note)
 	}
-	eventRef := MeetingLinkRef{Kind: "evt", MessageID: event}
-	_, err := st.DecideMeetingLinkContext(t.Context(), eventRef, MeetingLinkRef{Kind: "msg", MessageID: notes[1]}, "unlink")
+	eventRef := meetinglink.Ref{Kind: "evt", MessageID: event}
+	_, err := st.DecideMeetingLinkContext(t.Context(), eventRef, meetinglink.Ref{Kind: "msg", MessageID: notes[1]}, "unlink")
 	r.NoError(err)
 	page, err := st.SuggestMeetingLinksContext(t.Context(), eventRef, 10, nil)
 	r.NoError(err)
@@ -367,7 +368,7 @@ func TestMeetingSuggestionsIncompleteEventWarnings(t *testing.T) {
 			data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), Valid: true}
 			_, err := st.UpsertMessage(data.Message)
 			r.NoError(err)
-			ref := MeetingLinkRef{Kind: "evt", MessageID: event}
+			ref := meetinglink.Ref{Kind: "evt", MessageID: event}
 			record, err := st.MeetingRecordContext(t.Context(), ref)
 			r.NoError(err)
 			page, err := st.SuggestMeetingLinksContext(t.Context(), ref, 10, nil)
@@ -386,7 +387,7 @@ func TestMeetingSuggestionsSubsecondOverlap(t *testing.T) {
 	data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 10, 30, 0, 0, time.UTC), Valid: true}
 	_, err := st.UpsertMessage(data.Message)
 	r.NoError(err)
-	for _, ref := range []MeetingLinkRef{{Kind: "msg", MessageID: note}, {Kind: "evt", MessageID: event}} {
+	for _, ref := range []meetinglink.Ref{{Kind: "msg", MessageID: note}, {Kind: "evt", MessageID: event}} {
 		page, err := st.SuggestMeetingLinksContext(t.Context(), ref, 10, nil)
 		r.NoError(err)
 		r.Len(page.Suggestions, 1)
@@ -411,7 +412,7 @@ func TestMeetingSuggestionsMixedDurationRanking(t *testing.T) {
 	}
 	_, err = st.db.ExecContext(t.Context(), `UPDATE meeting_details SET duration_seconds=60 WHERE message_id=?`, notes[0])
 	r.NoError(err)
-	page, err := st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event}, 10, nil)
+	page, err := st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event}, 10, nil)
 	r.NoError(err)
 	r.Len(page.Suggestions, 3)
 	r.Equal(notes[0], page.Suggestions[0].MemberMessageID)
@@ -447,17 +448,17 @@ func TestMeetingSuggestionsZeroAndMissingDuration(t *testing.T) {
 	r.False(members[1].DurationKnown)
 	r.Equal(30*time.Minute, members[1].End.Sub(members[1].Start))
 
-	page, err := st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: zero}, 10, nil)
+	page, err := st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: zero}, 10, nil)
 	r.NoError(err)
 	r.Empty(page.Suggestions)
-	page, err = st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: inside}, 10, nil)
+	page, err = st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: inside}, 10, nil)
 	r.NoError(err)
 	r.Empty(page.Suggestions)
-	page, err = st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: missing}, 10, nil)
+	page, err = st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: missing}, 10, nil)
 	r.NoError(err)
 	r.Len(page.Suggestions, 1)
 	r.Equal(fmt.Sprintf("evt:%d", event), page.Suggestions[0].Ref)
-	page, err = st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event}, 10, nil)
+	page, err = st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event}, 10, nil)
 	r.NoError(err)
 	r.Len(page.Suggestions, 1)
 	r.Equal(missing, page.Suggestions[0].MemberMessageID)
@@ -473,7 +474,7 @@ func TestMeetingSuggestionsBudgetAfterFirstResult(t *testing.T) {
 	data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), Valid: true}
 	_, err := st.UpsertMessage(data.Message)
 	r.NoError(err)
-	ref := MeetingLinkRef{Kind: "msg", MessageID: note}
+	ref := meetinglink.Ref{Kind: "msg", MessageID: note}
 	low, high := 1, calrecur.RequestReadBudget+1
 	for low < high {
 		budget := low + (high-low)/2
@@ -506,7 +507,7 @@ func TestMeetingSuggestionsLateNotePrefersTimedMeeting(t *testing.T) {
 	r.NoError(err)
 	_, err = st.db.ExecContext(t.Context(), `UPDATE meeting_details SET duration_seconds=1800 WHERE message_id=?`, note)
 	r.NoError(err)
-	page, err := st.SuggestMeetingLinksContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note}, 10, nil)
+	page, err := st.SuggestMeetingLinksContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note}, 10, nil)
 	r.NoError(err)
 	r.Len(page.Suggestions, 2)
 	r.Equal(fmt.Sprintf("evt:%d", meeting), page.Suggestions[0].Ref)

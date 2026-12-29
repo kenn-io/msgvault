@@ -9,16 +9,17 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
 type MeetingRecordStore interface {
-	MeetingRecordContext(ctx context.Context, ref store.MeetingLinkRef) (store.MeetingRecord, error)
+	MeetingRecordContext(ctx context.Context, ref meetinglink.Ref) (store.MeetingRecord, error)
 }
 
 type MeetingNotesStore interface {
-	MeetingNotesContext(ctx context.Context, ref store.MeetingLinkRef) (store.MeetingRecord, error)
+	MeetingNotesContext(ctx context.Context, ref meetinglink.Ref) (store.MeetingRecord, error)
 }
 
 func registerMeetingRecordRoute(api huma.API) {
@@ -31,13 +32,13 @@ func registerMeetingRecordRoute(api huma.API) {
 	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleMeetingRecord))
 }
 
-func parseMeetingLinkRef(value string) (store.MeetingLinkRef, error) {
-	ref, err := store.ParseMeetingLinkRef(value)
+func parseMeetingLinkRef(value string) (meetinglink.Ref, error) {
+	ref, err := meetinglink.Parse(value)
 	if err != nil {
 		return ref, err
 	}
 	if ref.MessageID > maxPublicMeetingID {
-		return store.MeetingLinkRef{}, errors.New("invalid meeting reference")
+		return meetinglink.Ref{}, errors.New("invalid meeting reference")
 	}
 	return ref, nil
 }
