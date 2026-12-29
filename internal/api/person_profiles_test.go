@@ -344,7 +344,7 @@ func TestPersonPatchSchemaRequiresNullableDisplayName(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), OpenAPIClientDocument()} {
 		schema := document.Components.Schemas.Map()["PatchPersonRequest"]
 		require.NotNil(schema)
 		assert.Contains(schema.Required, "display_name")

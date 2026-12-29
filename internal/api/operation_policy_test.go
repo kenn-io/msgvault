@@ -13,7 +13,7 @@ import (
 func apiV1PolicyOperations(t *testing.T) map[string]*huma.Operation {
 	t.Helper()
 	operations := make(map[string]*huma.Operation)
-	for path, item := range openAPIClientDocument().Paths {
+	for path, item := range OpenAPIClientDocument().Paths {
 		if !strings.HasPrefix(path, "/api/v1/") {
 			continue
 		}

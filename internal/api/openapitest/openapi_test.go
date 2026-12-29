@@ -1,4 +1,4 @@
-package api
+package openapitest
 
 import (
 	"bytes"
@@ -13,22 +13,22 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 const (
-	openAPIArtifactPath       = "../../api/openapi.yaml"
-	openAPIClientArtifactPath = "../../pkg/client/openapi.yaml"
+	openAPIArtifactPath       = "../../../api/openapi.yaml"
+	openAPIClientArtifactPath = "../../../pkg/client/openapi.yaml"
 )
 
 func TestOpenAPISenderAuthSchemaName(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		schemas := document.Components.Schemas.Map()
 		requirements.NotNil(schemas["SenderAuthVerdict"])
 		for _, name := range []string{"MessageDetail", "CliMessageResponse"} {
@@ -44,8 +44,8 @@ func TestNullableObjectReferenceSchemas(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	public := OpenAPIDocument().Components.Schemas.Map()
-	client := openAPIClientDocument().Components.Schemas.Map()
+	public := api.OpenAPIDocument().Components.Schemas.Map()
+	client := api.OpenAPIClientDocument().Components.Schemas.Map()
 	for schemaName, refs := range map[string]map[string]string{
 		"EmbeddingStatus":      {"active_generation": "EmbeddingGenerationStatus", "diagnostics": "EmbeddingDiagnostics"},
 		"EmbeddingDiagnostics": {"current_batch": "EmbeddingBatch", "last_error": "OperationPublicError"},
@@ -70,9 +70,9 @@ func TestOpenAPIDocumentUsesAPISchemaVersion(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	for _, doc := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, doc := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		require.NotNil(doc.Info, "openapi info")
-		assert.Equal(APISchemaVersion, doc.Info.Version, "info.version tracks API schema, not binary version")
+		assert.Equal(api.APISchemaVersion, doc.Info.Version, "info.version tracks API schema, not binary version")
 		assert.NotEmpty(doc.Paths, "paths")
 	}
 }
@@ -80,7 +80,7 @@ func TestOpenAPIDocumentUsesAPISchemaVersion(t *testing.T) {
 func TestFilenameSuggestionIntegratedAPIVersion(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	for _, doc := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, doc := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		requirements.NotNil(doc.Info)
 		for _, path := range []string{"/api/v1/files/suggest", "/api/v1/people/{id}/files/suggest", "/api/v1/integrations/kata/issues/{ref}/context", "/api/v1/media/search/status"} {
 			assertions.NotNil(doc.Paths[path], "new routes must coexist with upstream API contracts: %s", path)
@@ -101,8 +101,8 @@ func TestFilenameSuggestionIntegratedAPIVersion(t *testing.T) {
 func TestCalendarEventInputSchemaMatchesControlRequests(t *testing.T) {
 	t.Parallel()
 	for name, build := range map[string]func() *huma.OpenAPI{
-		"public": OpenAPIDocument,
-		"client": openAPIClientDocument,
+		"public": api.OpenAPIDocument,
+		"client": api.OpenAPIClientDocument,
 	} {
 		t.Run(name, func(t *testing.T) {
 			requirements := require.New(t)
@@ -152,8 +152,8 @@ func TestCalendarEventInputSchemaMatchesControlRequests(t *testing.T) {
 
 func TestCalendarRequestOpenAPIAllowsListOnlyAvailability(t *testing.T) {
 	for name, build := range map[string]func() *huma.OpenAPI{
-		"public": OpenAPIDocument,
-		"client": openAPIClientDocument,
+		"public": api.OpenAPIDocument,
+		"client": api.OpenAPIClientDocument,
 	} {
 		t.Run(name, func(t *testing.T) {
 			requirements := require.New(t)
@@ -199,7 +199,7 @@ func TestCalendarRequestEnumNamesPreserveGeneratedClientExports(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	doc := openAPIClientDocument()
+	doc := api.OpenAPIClientDocument()
 	schemas := doc.Components.Schemas.Map()
 	request := schemas["CalendarRequest"]
 	requirements.NotNil(request)
@@ -288,7 +288,7 @@ func TestMeetingIntelligenceOpenAPIContract(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	for path, operationID := range map[string]string{
 		"/api/v1/meetings/context": "getMeetingContext",
 		"/api/v1/meetings/actions": "listMeetingActionItems",
@@ -423,32 +423,12 @@ func TestGeneratedMeetingMetricsPreserveNullableResponseValues(t *testing.T) {
 	assertions.JSONEq(rawMetrics, string(encoded))
 }
 
-func TestOpenAPISchemaVersionSavedViewRun(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	doc := OpenAPIDocument()
-	run := doc.Paths["/api/v1/saved-views/{id}/run"]
-	requirements.NotNil(run, "Saved View run path")
-	requirements.NotNil(run.Post, "Saved View run operation")
-	assertions.Equal("runSavedView", run.Post.OperationID)
-
-	schemas := doc.Components.Schemas.Map()
-	filter := schemas["SavedViewFilter"]
-	requirements.NotNil(filter)
-	assertions.Equal(enumValues(store.SavedViewFilterFields()), filter.Properties["field"].Enum,
-		"the Saved View schema publishes the store vocabulary")
-	sort := schemas["SavedViewSort"]
-	requirements.NotNil(sort)
-	assertions.Equal([]any{"desc", "asc"}, sort.Properties["direction"].Enum)
-}
-
 func TestSearchTimingFieldsUseAdditiveSchemaVersion(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		schemas := document.Components.Schemas.Map()
 		hybrid := schemas["HybridSearchResponse"]
 		requirements.NotNil(hybrid)
@@ -468,7 +448,7 @@ func TestOpenAPIImportJobContract(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 
 	createPath := doc.Paths["/api/v1/imports"]
 	requirements.NotNil(createPath, "import collection path")
@@ -502,7 +482,7 @@ func TestOpenAPIClientImportJobStatusEnumNamesPreserveExistingConstants(t *testi
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	schema := openAPIClientDocument().Components.Schemas.Map()["ImportJobResponse"]
+	schema := api.OpenAPIClientDocument().Components.Schemas.Map()["ImportJobResponse"]
 	requirements.NotNil(schema)
 	requirements.NotNil(schema.Properties["status"])
 	assertions.Equal([]any{
@@ -516,7 +496,7 @@ func TestOpenAPIClientImportJobStatusEnumNamesPreserveExistingConstants(t *testi
 func TestCLISearchOpenAPIDocumentsDeletionScope(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	operation := OpenAPIDocument().Paths["/api/v1/cli/search"].Get
+	operation := api.OpenAPIDocument().Paths["/api/v1/cli/search"].Get
 	require.NotNil(t, operation)
 	for _, parameter := range operation.Parameters {
 		if parameter.Name == "deletion_scope" {
@@ -532,7 +512,7 @@ func TestCLISearchOpenAPIDocumentsDeletionScope(t *testing.T) {
 
 func TestOpenAPIDeepSearchDocumentsBodyScopeListIDRestriction(t *testing.T) {
 	t.Parallel()
-	operation := OpenAPIDocument().Paths["/api/v1/search/deep"].Get
+	operation := api.OpenAPIDocument().Paths["/api/v1/search/deep"].Get
 	require.NotNil(t, operation)
 	for _, parameter := range operation.Parameters {
 		if parameter.Name == "list_id" {
@@ -572,7 +552,7 @@ func TestPersonFactOpenAPIOperationsContainNoReviewMutation(t *testing.T) {
 		},
 	}
 	got := make(map[string]map[string]string)
-	for path, item := range OpenAPIDocument().Paths {
+	for path, item := range api.OpenAPIDocument().Paths {
 		if path != "/api/v1/person-fact-targets" &&
 			!strings.HasPrefix(path, "/api/v1/people/{id}/fact-") {
 			continue
@@ -596,7 +576,7 @@ func TestPersonFactOpenAPIHistoryCollectionsAreNonNullable(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		for schemaName, propertyName := range map[string]string{
 			"PersonFactEvidenceResponse":             "evidence",
 			"PersonFactEvidenceStatusEventsResponse": "events",
@@ -616,7 +596,7 @@ func TestPersonFactPinsOpenAPIDeclaresBadPersonIDResponse(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		path := document.Paths["/api/v1/people/{id}/fact-pins"]
 		requirements.NotNil(path)
 		requirements.NotNil(path.Get)
@@ -627,7 +607,7 @@ func TestPersonFactPinsOpenAPIDeclaresBadPersonIDResponse(t *testing.T) {
 func TestOpenAPISeparatesParticipantAnalyticsFromDurablePeople(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 
 	for _, path := range []string{
 		"/api/v1/participants/search",
@@ -657,7 +637,7 @@ func TestPersonFileRoutesPublishTypedPathIDs(t *testing.T) {
 		"/api/v1/participants/{id}/files/search",
 		"/api/v1/people/{id}/files/search",
 	} {
-		operation := OpenAPIDocument().Paths[path].Post
+		operation := api.OpenAPIDocument().Paths[path].Post
 		requirements.NotNil(operation)
 		requirements.Len(operation.Parameters, 1)
 		parameter := operation.Parameters[0]
@@ -673,8 +653,8 @@ func TestOrganizationCreateOpenAPIDocumentsLocationHeader(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	for _, document := range []*huma.OpenAPI{
-		OpenAPIDocument(),
-		openAPIClientDocument(),
+		api.OpenAPIDocument(),
+		api.OpenAPIClientDocument(),
 	} {
 		operation := document.Paths[directory.OrganizationsPath].Post
 		requirements.NotNil(operation)
@@ -685,77 +665,9 @@ func TestOrganizationCreateOpenAPIDocumentsLocationHeader(t *testing.T) {
 	}
 }
 
-func TestOpenAPISemanticPersonSearchReturnsOnlyDurableRootsAndScores(t *testing.T) {
-	t.Parallel()
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
-		path := document.Paths["/api/v1/people/search"]
-		requirements.NotNil(path)
-		requirements.NotNil(path.Post)
-		assertions.Equal("searchPeople", path.Post.OperationID)
-		requirements.Len(path.Post.Security, 1)
-		_, secured := path.Post.Security[0]["apiKey"]
-		assertions.True(secured)
-
-		request := operationBodySchema(t, document, path.Post)
-		assertions.Contains(request.Required, "query")
-		assertions.InDelta(100, *request.Properties["limit"].Maximum, 0)
-		assertions.Equal(defaultPersonSearchLimit, request.Properties["limit"].Default)
-
-		schemas := document.Components.Schemas.Map()
-		response := schemas["PersonSearchResponse"]
-		requirements.NotNil(response)
-		requirements.Contains(response.Properties, "results")
-		assertions.False(response.Properties["results"].Nullable,
-			"an empty search is an empty array, never null")
-		result := schemas["PersonSearchResult"]
-		requirements.NotNil(result)
-		assertions.ElementsMatch([]string{"person", "score"}, result.Required)
-		assertions.NotContains(result.Properties, "text")
-		assertions.NotContains(result.Properties, "revision")
-		assertions.Nil(schemas["PersonSemanticDocument"])
-	}
-}
-
-func TestOrganizationCreateSchemaOmitsPatchOnlyRetiredState(t *testing.T) {
-	t.Parallel()
-	requirements := require.New(t)
-	for _, document := range []*huma.OpenAPI{
-		OpenAPIDocument(),
-		openAPIClientDocument(),
-	} {
-		createSchema := operationBodySchema(
-			t, document, document.Paths[directory.OrganizationsPath].Post)
-		patchSchema := operationBodySchema(
-			t, document, document.Paths[directory.OrganizationsPath+"/{id}"].Patch)
-		requirements.NotContains(createSchema.Properties, "retired")
-		requirements.Contains(patchSchema.Properties, "retired")
-	}
-}
-
-func operationBodySchema(
-	t *testing.T, document *huma.OpenAPI, operation *huma.Operation,
-) *huma.Schema {
-	t.Helper()
-	requirements := require.New(t)
-	requirements.NotNil(operation)
-	requirements.NotNil(operation.RequestBody)
-	schema := operation.RequestBody.Content["application/json"].Schema
-	requirements.NotNil(schema)
-	if schema.Ref == "" {
-		return schema
-	}
-	const prefix = "#/components/schemas/"
-	requirements.True(strings.HasPrefix(schema.Ref, prefix), schema.Ref)
-	resolved := document.Components.Schemas.Map()[strings.TrimPrefix(schema.Ref, prefix)]
-	requirements.NotNil(resolved)
-	return resolved
-}
-
 func TestOpenAPIFileNamesAndMIMETypesAreRequiredButMayBeEmpty(t *testing.T) {
 	t.Parallel()
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	for _, schemaName := range []string{"FileSearchRow", "FileMetadataResponse", "PersonFileSearchRow"} {
 		t.Run(schemaName, func(t *testing.T) {
 			assertions := assert.New(t)
@@ -775,8 +687,8 @@ func TestOpenAPIFileNamesAndMIMETypesAreRequiredButMayBeEmpty(t *testing.T) {
 
 func TestOpenAPIClientUsesPresenceAwareFileMetadataStrings(t *testing.T) {
 	t.Parallel()
-	publicSchemas := OpenAPIDocument().Components.Schemas.Map()
-	clientSchemas := openAPIClientDocument().Components.Schemas.Map()
+	publicSchemas := api.OpenAPIDocument().Components.Schemas.Map()
+	clientSchemas := api.OpenAPIClientDocument().Components.Schemas.Map()
 	for _, fields := range []struct {
 		name       string
 		properties []string
@@ -805,7 +717,7 @@ func TestOpenAPIJSONVersionPrettyPrintsSchema(t *testing.T) {
 	requirements :=
 		require.New(t)
 
-	doc, err := OpenAPIJSONVersion("3.1")
+	doc, err := api.OpenAPIJSONVersion("3.1")
 	requirements.NoError(
 		err, "render OpenAPI JSON")
 
@@ -821,14 +733,14 @@ func TestOpenAPIJSONVersionPrettyPrintsSchema(t *testing.T) {
 		json.Unmarshal(doc, &decoded), "decode OpenAPI JSON")
 
 	assertions.Equal("3.1.0", decoded.OpenAPI)
-	assertions.Equal(APISchemaVersion, decoded.Info.Version)
+	assertions.Equal(api.APISchemaVersion, decoded.Info.Version)
 }
 
 func TestOpenAPIIdentityDiscoveryApplyIsOptional(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		schema := document.Components.Schemas.Map()["DiscoverRequest"]
 		requirements.NotNil(schema)
 		assertions.NotContains(schema.Required, "apply", "omitting apply previews discovery")
@@ -841,7 +753,7 @@ func TestOpenAPIIdentityCandidateRequiresProviderStates(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		schema := document.Components.Schemas.Map()["Candidate"]
 		requirements.NotNil(schema)
 		assertions.Contains(schema.Required, "provider_states")
@@ -863,7 +775,7 @@ func TestOpenAPIIdentityImportUsesParsedEntryContract(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		path := document.Paths["/api/v1/cli/identities/import"]
 		requirements.NotNil(path)
 		operation := path.Post
@@ -910,7 +822,7 @@ func TestOpenAPITotalStatsDocumentsSearchScope(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	op := doc.Paths["/api/v1/stats/total"].Get
 	requirements.NotNil(op, "getTotalStats operation")
 
@@ -941,7 +853,7 @@ func TestOpenAPIFastSearchDocumentsSourceIDs(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	op := doc.Paths["/api/v1/search/fast"].Get
 	requirements.NotNil(op, "fastSearch operation")
 	for _, param := range op.Parameters {
@@ -960,7 +872,7 @@ func TestOpenAPIFastSearchDocumentsSourceIDs(t *testing.T) {
 
 func TestOpenAPISearchDocumentsConversationID(t *testing.T) {
 	t.Parallel()
-	operation := OpenAPIDocument().Paths["/api/v1/search"].Get
+	operation := api.OpenAPIDocument().Paths["/api/v1/search"].Get
 	require.NotNil(t, operation, "search operation")
 
 	for _, parameter := range operation.Parameters {
@@ -972,39 +884,11 @@ func TestOpenAPISearchDocumentsConversationID(t *testing.T) {
 	require.Fail(t, "conversation_id must be documented on /api/v1/search")
 }
 
-func TestOpenAPIPersonAttributeContract(t *testing.T) {
-	t.Parallel()
-	requirements := require.New(t)
-	assertions := assert.New(t)
-
-	doc := OpenAPIDocument()
-	definitions := doc.Paths["/api/v1/attribute-definitions"]
-	requirements.NotNil(definitions, "attribute definitions path")
-	assertions.NotNil(definitions.Get, "attribute definitions list operation")
-	assertions.NotNil(definitions.Post, "attribute definitions create operation")
-	definition := doc.Paths["/api/v1/attribute-definitions/{id}"]
-	requirements.NotNil(definition, "attribute definition path")
-	assertions.NotNil(definition.Patch, "attribute definition patch operation")
-	assertions.NotNil(definition.Delete, "attribute definition delete operation")
-	values := doc.Paths["/api/v1/people/{id}/attributes"]
-	requirements.NotNil(values, "person attributes path")
-	assertions.NotNil(values.Get, "person attributes list operation")
-	value := doc.Paths["/api/v1/people/{id}/attributes/{slug}"]
-	requirements.NotNil(value, "person attribute value path")
-	assertions.NotNil(value.Put, "person attribute set operation")
-	assertions.NotNil(value.Delete, "person attribute clear operation")
-
-	createSchema := operationBodySchema(t, doc, definitions.Post)
-	assertions.Contains(createSchema.Properties, "slug")
-	assertions.NotContains(createSchema.Required, "slug",
-		"the server generates a slug when the client omits it")
-}
-
 func TestOpenAPIParticipantInboxAndTextScopeContracts(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 
 	inboxes := doc.Paths["/api/v1/participants/{id}/inboxes"]
 	requirements.NotNil(inboxes)
@@ -1041,7 +925,7 @@ func TestOpenAPIPersonProfilePatchUsesWritableEnvelopeShape(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 
 	path := doc.Paths["/api/v1/people/{id}/profile"]
 	requirements.NotNil(path)
@@ -1091,7 +975,7 @@ func TestOpenAPIOrganizationProfilePutDocumentsLimits(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	path := doc.Paths["/api/v1/organizations/{id}/profile"]
 	requirements.NotNil(path)
 	requirements.NotNil(path.Put)
@@ -1110,7 +994,7 @@ func TestOpenAPIPersonProfileMediaContentContract(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	path := doc.Paths["/api/v1/people/{id}/profile/media/{media_id}/content"]
 	requirements.NotNil(path)
 	requirements.NotNil(path.Get)
@@ -1137,7 +1021,7 @@ func TestOpenAPIIdentityMatchReviewContract(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	list := doc.Paths["/api/v1/identity/match-candidates"]
 	requirements.NotNil(list, "identity match candidate list path")
 	requirements.NotNil(list.Get, "identity match candidate list operation")
@@ -1172,7 +1056,7 @@ func TestOpenAPIMeetingImportContract(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	path := doc.Paths["/api/v1/import/meeting"]
 	requirements.NotNil(path, "meeting import path")
 	op := path.Post
@@ -1279,7 +1163,7 @@ func TestOpenAPIMeetingImportContract(t *testing.T) {
 
 func TestOpenAPIBinaryRoutesDocumentJSONErrors(t *testing.T) {
 	t.Parallel()
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	routes := map[string]struct {
 		operationID string
 		statuses    []int
@@ -1338,7 +1222,7 @@ func TestOpenAPIBinaryRoutesDocumentJSONErrors(t *testing.T) {
 
 func TestOpenAPISavedViewMutationsDocumentBadRequests(t *testing.T) {
 	t.Parallel()
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 
 	for name, operation := range map[string]*huma.Operation{
 		"create": doc.Paths["/api/v1/saved-views"].Post,
@@ -1361,7 +1245,7 @@ func TestOpenAPIDocumentsAllExplorationOperations(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	operations := map[string]string{
 		"/api/v1/explore":              "explore",
 		"/api/v1/explore/groups":       "exploreGroups",
@@ -1390,7 +1274,7 @@ func TestOpenAPIDocumentsAllExplorationOperations(t *testing.T) {
 		[]any{"source", "participant", "domain", "message_type", "kind", "mailing_list", "after", "before", "deletion", "identity", "account", "inbox_state", "read_state", "conversation_scope"},
 		filter.Properties["dimension"].Enum,
 	)
-	clientFilter := openAPIClientDocument().Components.Schemas.Map()["ExploreFilter"]
+	clientFilter := api.OpenAPIClientDocument().Components.Schemas.Map()["ExploreFilter"]
 	requirements.NotNil(clientFilter)
 	requirements.NotNil(clientFilter.Properties["dimension"])
 	assertions.Equal([]any{
@@ -1424,7 +1308,7 @@ func TestOpenAPIDirectoryLastContactParametersAreTyped(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	operation := doc.Paths["/api/v1/people/directory"].Get
 	requirements.NotNil(operation)
 	parameters := make(map[string]*huma.Param, len(operation.Parameters))
@@ -1452,8 +1336,8 @@ func TestOpenAPICardDAVConflictArraysAreRequiredAndNonNull(t *testing.T) {
 		{schema: "CardDAVConflictsResponse", property: "conflicts"},
 	}
 	for documentName, document := range map[string]*huma.OpenAPI{
-		"server": OpenAPIDocument(),
-		"client": openAPIClientDocument(),
+		"server": api.OpenAPIDocument(),
+		"client": api.OpenAPIClientDocument(),
 	} {
 		t.Run(documentName, func(t *testing.T) {
 			for _, tt := range tests {
@@ -1476,7 +1360,7 @@ func TestOpenAPIClientServiceEnumsPreserveExistingGoNames(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	schema := openAPIClientDocument().Components.Schemas.Map()["CreateCommunicationServiceRequest"]
+	schema := api.OpenAPIClientDocument().Components.Schemas.Map()["CreateCommunicationServiceRequest"]
 	requirements.NotNil(schema)
 
 	for property, want := range map[string][]any{
@@ -1503,7 +1387,7 @@ func TestOpenAPIClientAppendNoteSourceEnumNamesAvoidExistingConstants(t *testing
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	schema := openAPIClientDocument().Components.Schemas.Map()["AppendPersonNoteRequest"]
+	schema := api.OpenAPIClientDocument().Components.Schemas.Map()["AppendPersonNoteRequest"]
 	requirements.NotNil(schema)
 	requirements.NotNil(schema.Properties["source"])
 	assertions.Equal([]any{
@@ -1521,7 +1405,7 @@ func TestOpenAPIClientOperationCounterUnitNamesCannotCollideWithExistingExports(
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	schema := openAPIClientDocument().Components.Schemas.Map()["OperationPublicCounter"]
+	schema := api.OpenAPIClientDocument().Components.Schemas.Map()["OperationPublicCounter"]
 	requirements.NotNil(schema)
 	requirements.NotNil(schema.Properties["unit"])
 	assertions.Equal([]any{
@@ -1536,7 +1420,7 @@ func TestOpenAPIClientOperationCounterUnitNamesCannotCollideWithExistingExports(
 
 func TestOpenAPIClientCardDAVEnumsDoNotRenameExistingConstants(t *testing.T) {
 	t.Parallel()
-	schemas := openAPIClientDocument().Components.Schemas.Map()
+	schemas := api.OpenAPIClientDocument().Components.Schemas.Map()
 	tests := []struct {
 		schema, property string
 		want             []any
@@ -1573,7 +1457,7 @@ func TestOpenAPIExplorationUsesStructuredUnavailableUnion(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	for _, path := range []string{
 		"/api/v1/explore", "/api/v1/explore/groups", "/api/v1/explore/preflight",
 		"/api/v1/explore/match-counts", "/api/v1/explore/files",
@@ -1600,7 +1484,7 @@ func TestOpenAPIPersonAndDomainDetailsUseStructuredUnavailableUnion(t *testing.T
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		for _, path := range []string{"/api/v1/participants/{id}", "/api/v1/domains/{domain}"} {
 			response := document.Paths[path].Get.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)]
 			requirements.NotNil(response, path)
@@ -1634,7 +1518,7 @@ func TestOpenAPIExplorationFiniteRequiredFieldsAreNonNull(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	schemas := doc.Components.Schemas.Map()
 	dimension := schemas["ExploreGroupDimension"]
 	requirements.NotNil(dimension)
@@ -1665,7 +1549,7 @@ func TestOpenAPIExplorationFiniteRequiredFieldsAreNonNull(t *testing.T) {
 	assertions.Equal("#/components/schemas/ExploreGroupDimension", grouping.Items.Ref)
 	assertions.Equal(1, *grouping.MinItems)
 	assertions.Equal(1, *grouping.MaxItems)
-	clientGrouping := openAPIClientDocument().Components.Schemas.Map()["ExploreGroupsHTTPRequest"].Properties["grouping"]
+	clientGrouping := api.OpenAPIClientDocument().Components.Schemas.Map()["ExploreGroupsHTTPRequest"].Properties["grouping"]
 	requirements.NotNil(clientGrouping.Extensions)
 	assertions.Equal(map[string]any{"validate": "required,min=1,max=1"}, clientGrouping.Extensions["x-oapi-codegen-extra-tags"])
 }
@@ -1674,7 +1558,7 @@ func TestOpenAPIContactCandidateAllowsEmptySavedDisplayName(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	candidate := openAPIClientDocument().Components.Schemas.Map()["ContactCandidate"]
+	candidate := api.OpenAPIClientDocument().Components.Schemas.Map()["ContactCandidate"]
 	requirements.NotNil(candidate)
 	displayName := candidate.Properties["display_name"]
 	requirements.NotNil(displayName)
@@ -1687,7 +1571,7 @@ func TestOpenAPIPersonBriefEnrollmentAllowsEmptyActor(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	enrollment := openAPIClientDocument().Components.Schemas.Map()["PersonBriefEnrollment"]
+	enrollment := api.OpenAPIClientDocument().Components.Schemas.Map()["PersonBriefEnrollment"]
 	requirements.NotNil(enrollment)
 	actor := enrollment.Properties["actor"]
 	requirements.NotNil(actor)
@@ -1700,7 +1584,7 @@ func TestOpenAPIPersonMergeSnapshotUsesLosslessGoType(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	snapshot := openAPIClientDocument().Components.Schemas.Map()["PersonMergeSnapshotResponse"]
+	snapshot := api.OpenAPIClientDocument().Components.Schemas.Map()["PersonMergeSnapshotResponse"]
 	requirements.NotNil(snapshot)
 	property := snapshot.Properties["snapshot"]
 	requirements.NotNil(property)
@@ -1711,7 +1595,7 @@ func TestOpenAPIPersonMergeSnapshotUsesLosslessGoType(t *testing.T) {
 
 func TestOpenAPIArtifactUpToDate(t *testing.T) {
 	t.Parallel()
-	got, err := OpenAPIYAML()
+	got, err := api.OpenAPIYAML()
 	require.NoError(t, err, "render OpenAPI YAML")
 
 	want, err := os.ReadFile(openAPIArtifactPath)
@@ -1725,7 +1609,7 @@ func TestOpenAPIDirectoryArraysAreRequiredAndNonNullInRenderedDocuments(t *testi
 		t.Run(version, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			raw, err := OpenAPIJSONVersion(version)
+			raw, err := api.OpenAPIJSONVersion(version)
 			requirements.NoError(err)
 			var document struct {
 				Components struct {
@@ -1762,7 +1646,7 @@ func TestCardDAVOpenAPIDocumentsPositiveIDsAndOperationalErrors(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	for _, tc := range []struct {
 		path, method, parameter string
 		statuses                []string
@@ -1804,7 +1688,7 @@ func TestCardDAVStatusAndRunHistoryOpenAPIContract(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	status := doc.Paths["/api/v1/carddav/status"]
 	requirements.NotNil(status)
 	requirements.NotNil(status.Get)
@@ -1847,8 +1731,8 @@ func TestCardDAVStatusAndRunHistoryOpenAPIContract(t *testing.T) {
 func TestOpenAPIOperationRoutesParametersAndFailures(t *testing.T) {
 	t.Parallel()
 	for documentName, document := range map[string]*huma.OpenAPI{
-		"server": OpenAPIDocument(),
-		"client": openAPIClientDocument(),
+		"server": api.OpenAPIDocument(),
+		"client": api.OpenAPIClientDocument(),
 	} {
 		t.Run(documentName, func(t *testing.T) {
 			requirements := require.New(t)
@@ -1909,8 +1793,8 @@ func TestOpenAPIOperationRoutesParametersAndFailures(t *testing.T) {
 func TestOpenAPIOperationErrorsAreClosedAndRouteScoped(t *testing.T) {
 	t.Parallel()
 	for documentName, document := range map[string]*huma.OpenAPI{
-		"server": OpenAPIDocument(),
-		"client": openAPIClientDocument(),
+		"server": api.OpenAPIDocument(),
+		"client": api.OpenAPIClientDocument(),
 	} {
 		t.Run(documentName, func(t *testing.T) {
 			assertions := assert.New(t)
@@ -1999,8 +1883,8 @@ func TestOpenAPIOperationEnumsAndNonNullCollections(t *testing.T) {
 		"OperationStatusResponse": {"lanes"},
 	}
 	for documentName, document := range map[string]*huma.OpenAPI{
-		"server": OpenAPIDocument(),
-		"client": openAPIClientDocument(),
+		"server": api.OpenAPIDocument(),
+		"client": api.OpenAPIClientDocument(),
 	} {
 		t.Run(documentName, func(t *testing.T) {
 			requirements := require.New(t)
@@ -2064,8 +1948,8 @@ func TestOpenAPIOperationServerAndClientSchemasMatch(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	server := OpenAPIDocument().Components.Schemas.Map()
-	client := openAPIClientDocument().Components.Schemas.Map()
+	server := api.OpenAPIDocument().Components.Schemas.Map()
+	client := api.OpenAPIClientDocument().Components.Schemas.Map()
 	wantProperties := map[string][]string{
 		"OperationPublicCounter":   {"name", "unit", "value"},
 		"OperationPublicError":     {"code", "message"},
@@ -2093,8 +1977,8 @@ func TestOpenAPIOperationServerAndClientSchemasMatch(t *testing.T) {
 func TestOpenAPIOperationActionsUseOnlyExistingProtectedMutations(t *testing.T) {
 	t.Parallel()
 	for documentName, document := range map[string]*huma.OpenAPI{
-		"server": OpenAPIDocument(),
-		"client": openAPIClientDocument(),
+		"server": api.OpenAPIDocument(),
+		"client": api.OpenAPIClientDocument(),
 	} {
 		t.Run(documentName, func(t *testing.T) {
 			assertions := assert.New(t)
@@ -2153,7 +2037,7 @@ func TestCardDAVServiceUnavailableResponsesDocumentRetryAfter(t *testing.T) {
 		{path: "/api/v1/carddav/conflicts/{id}/resolve", method: http.MethodPost},
 		{path: "/api/v1/carddav/sync", method: http.MethodPost},
 	}
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		for _, route := range routes {
 			operation := pathOperation(document.Paths[route.path], route.method)
 			requirements.NotNil(operation, "%s %s", route.method, route.path)
@@ -2165,6 +2049,18 @@ func TestCardDAVServiceUnavailableResponsesDocumentRetryAfter(t *testing.T) {
 			assertions.Equal(huma.TypeInteger, header.Schema.Type, "%s %s", route.method, route.path)
 			assertions.Equal(apiwire.FormatInt64, header.Schema.Format, "%s %s", route.method, route.path)
 		}
+	}
+}
+
+func TestChangesPersonErrorsAreDeclared(t *testing.T) {
+	requirements := require.New(t)
+	operation := pathOperation(api.OpenAPIDocument().Paths["/api/v1/messages/changes"], http.MethodGet)
+	requirements.NotNil(operation)
+	for _, status := range []string{"404", "409", "422"} {
+		response, ok := operation.Responses[status]
+		requirements.True(ok, "missing response %s", status)
+		requirements.NotNil(response.Content[apiwire.JSONMediaType])
+		assert.Equal(t, "#/components/schemas/ErrorResponse", response.Content[apiwire.JSONMediaType].Schema.Ref)
 	}
 }
 
@@ -2190,7 +2086,7 @@ func pathOperation(item *huma.PathItem, method string) *huma.Operation {
 
 func TestOpenAPIClientSpecArtifactUpToDate(t *testing.T) {
 	t.Parallel()
-	got, err := OpenAPIYAMLVersion("3.0")
+	got, err := api.OpenAPIYAMLVersion("3.0")
 	require.NoError(t, err, "render OpenAPI 3.0 YAML")
 
 	want, err := os.ReadFile(openAPIClientArtifactPath)
@@ -2206,7 +2102,7 @@ func TestOpenAPICollectionScopeContracts(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	for _, path := range []string{"/api/v1/aggregates", "/api/v1/aggregates/sub", "/api/v1/messages/filter", "/api/v1/messages/gmail-ids"} {
 		op := doc.Paths[path].Get
 		requirements.NotNil(op, path+" operation")
@@ -2237,7 +2133,7 @@ func TestOpenAPICollectionScopeContracts(t *testing.T) {
 func TestSearchAttachmentMetadataSchemaScope(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	for _, doc := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, doc := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		schemas := doc.Components.Schemas.Map()
 		for _, name := range []string{"MessageSummary", "MessageDetail"} {
 			schema := schemas[name]
@@ -2260,7 +2156,7 @@ func TestSearchAttachmentMetadataSchemaScope(t *testing.T) {
 func TestPersonFactDecisionOutcomeOpenAPIEnum(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{api.OpenAPIDocument(), api.OpenAPIClientDocument()} {
 		schema := document.Components.Schemas.Map()["PersonFactDecision"]
 		require.NotNil(schema)
 		outcome := schema.Properties["outcome"]

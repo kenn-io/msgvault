@@ -648,7 +648,7 @@ func TestActivityOpenAPIContract(t *testing.T) {
 
 	for name, schemaDoc := range map[string]*huma.OpenAPI{
 		"public": doc,
-		"client": openAPIClientDocument(),
+		"client": OpenAPIClientDocument(),
 	} {
 		requestSchema := schemaDoc.Components.Schemas.Map()["CreateDailyNoteEntryRequest"]
 		requirements.NotNil(requestSchema, name)

@@ -66,7 +66,7 @@ func TestPersonCreateDisplayName(t *testing.T) {
 func TestPersonCreateSchemaOptionalNullableDisplayName(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	for _, doc := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, doc := range []*huma.OpenAPI{OpenAPIDocument(), OpenAPIClientDocument()} {
 		schema := doc.Components.Schemas.Map()["CreatePersonRequest"]
 		require.NotNil(schema)
 		assert.Contains(schema.Required, "participant_id")
