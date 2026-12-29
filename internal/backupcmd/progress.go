@@ -1,4 +1,5 @@
-package cmd
+// Package backupcmd renders backup command progress for terminals and pipes.
+package backupcmd
 
 import (
 	"fmt"
@@ -13,10 +14,11 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/backup"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/cliprogress"
 )
 
-// backupProgressTickInterval throttles how often backupProgressRenderer
+// backupProgressTickInterval throttles how often ProgressRenderer
 // redraws its in-place status line (TTY mode) or emits a new line (plain
 // mode). This throttling used to live inside go.kenn.io/kit/backup; it now
 // lives here because only the renderer — not the library — knows whether its
@@ -62,12 +64,12 @@ func backupProgressStageLabel(stage backup.ProgressStage) string {
 	return string(stage)
 }
 
-// backupProgressRenderer turns a backup.ProgressEvent stream (from
+// ProgressRenderer turns a backup.ProgressEvent stream (from
 // backup.Create or backup.Verify) into either a single, in-place-redrawn
 // status line per stage (TTY) or throttled, newline-terminated lines
 // (plain — stdout is a pipe: the daemon CLI subprocess, redirected output,
 // CI, where \r cannot overwrite and would interleave unreadably).
-type backupProgressRenderer struct {
+type ProgressRenderer struct {
 	mu            sync.Mutex
 	mode          cliprogress.Mode
 	out           io.Writer
@@ -88,17 +90,17 @@ type backupProgressRenderer struct {
 // A var so tests can shorten it.
 var backupProgressElapsedTick = time.Second
 
-// newBackupProgressRenderer builds a renderer writing to out (nil defaults
+// NewProgressRenderer builds a renderer writing to out (nil defaults
 // to os.Stdout) in mode. cliprogress.Auto detects the mode from out's own
 // terminal-ness the first time an event is handled.
-func newBackupProgressRenderer(out io.Writer, mode cliprogress.Mode) *backupProgressRenderer {
-	return &backupProgressRenderer{mode: mode, out: out}
+func NewProgressRenderer(out io.Writer, mode cliprogress.Mode) *ProgressRenderer {
+	return &ProgressRenderer{mode: mode, out: out}
 }
 
-// newBackupVerifyProgressRenderer reports the stage before Kit's first event.
-func newBackupVerifyProgressRenderer(out io.Writer) *backupProgressRenderer {
-	r := newBackupProgressRenderer(out, cliprogress.Auto)
-	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Total: -1})
+// NewVerifyProgressRenderer reports the stage before Kit's first event.
+func NewVerifyProgressRenderer(out io.Writer) *ProgressRenderer {
+	r := NewProgressRenderer(out, cliprogress.Auto)
+	r.Handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Total: -1})
 	r.mu.Lock()
 	// The initial status is not a measurement and must not throttle the first one.
 	r.lastRender = time.Time{}
@@ -107,14 +109,14 @@ func newBackupVerifyProgressRenderer(out io.Writer) *backupProgressRenderer {
 	return r
 }
 
-func (r *backupProgressRenderer) writer() io.Writer {
+func (r *ProgressRenderer) writer() io.Writer {
 	if r.out == nil {
 		return os.Stdout
 	}
 	return r.out
 }
 
-func (r *backupProgressRenderer) outputMode() cliprogress.Mode {
+func (r *ProgressRenderer) outputMode() cliprogress.Mode {
 	if r.mode == cliprogress.Auto {
 		if f, ok := r.writer().(*os.File); ok &&
 			(isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd())) {
@@ -126,9 +128,9 @@ func (r *backupProgressRenderer) outputMode() cliprogress.Mode {
 	return r.mode
 }
 
-// handle renders one backup.ProgressEvent. It is meant to be passed
+// Handle renders one backup.ProgressEvent. It is meant to be passed
 // directly as backup.CreateOptions.Progress / backup.VerifyOptions.Progress.
-func (r *backupProgressRenderer) handle(ev backup.ProgressEvent) {
+func (r *ProgressRenderer) Handle(ev backup.ProgressEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if ev.Stage != r.stage {
@@ -163,7 +165,7 @@ func (r *backupProgressRenderer) handle(ev backup.ProgressEvent) {
 
 // render writes one status update for ev, in whichever output mode is
 // active.
-func (r *backupProgressRenderer) render(ev backup.ProgressEvent) {
+func (r *ProgressRenderer) render(ev backup.ProgressEvent) {
 	label := backupProgressStageLabel(ev.Stage)
 	pct := backupProgressPercent(ev.Done, ev.Total)
 	counts := fmt.Sprintf("%d/%d", ev.Done, ev.Total)
@@ -173,9 +175,9 @@ func (r *backupProgressRenderer) render(ev backup.ProgressEvent) {
 
 	extra := ""
 	if ev.BytesDone > 0 {
-		extra = " " + formatSize(ev.BytesDone)
+		extra = " " + clioutput.FormatSize(ev.BytesDone)
 		if rate := r.stageRate(ev); rate > 0 {
-			extra += fmt.Sprintf(" @ %s/s", formatSize(int64(rate)))
+			extra += fmt.Sprintf(" @ %s/s", clioutput.FormatSize(int64(rate)))
 		}
 	}
 
@@ -219,7 +221,7 @@ func (r *backupProgressRenderer) render(ev backup.ProgressEvent) {
 
 // renderPlainHeartbeat reports the last measurement without implying that it
 // measures the current work or its throughput. The caller holds r.mu.
-func (r *backupProgressRenderer) renderPlainHeartbeat() {
+func (r *ProgressRenderer) renderPlainHeartbeat() {
 	ev := r.lastEvent
 	if ev.Stage == backup.ProgressStageIntegrityCheck || ev.Total < 0 {
 		_, _ = fmt.Fprintf(r.writer(), "%s: heartbeat, in progress%s\n", backupProgressStageLabel(ev.Stage), r.elapsedSuffix())
@@ -230,14 +232,14 @@ func (r *backupProgressRenderer) renderPlainHeartbeat() {
 		counts = fmt.Sprintf("%d/%d", ev.Done, ev.Total)
 	}
 	if ev.BytesDone > 0 {
-		counts += " " + formatSize(ev.BytesDone)
+		counts += " " + clioutput.FormatSize(ev.BytesDone)
 	}
 	_, _ = fmt.Fprintf(r.writer(), "%s: heartbeat, last reported %s%s\n", backupProgressStageLabel(ev.Stage), counts, r.elapsedSuffix())
 }
 
 // elapsedSuffix formats the current stage's wall-clock age for display,
 // empty during a stage's first second so fast stages stay uncluttered.
-func (r *backupProgressRenderer) elapsedSuffix() string {
+func (r *ProgressRenderer) elapsedSuffix() string {
 	elapsed := time.Since(r.stageStart).Truncate(time.Second)
 	if elapsed < time.Second {
 		return ""
@@ -249,7 +251,7 @@ func (r *backupProgressRenderer) elapsedSuffix() string {
 // must hold r.mu. The ticker re-renders the latest event after a full
 // throttle interval without output, so elapsed time keeps
 // counting during long silent stages.
-func (r *backupProgressRenderer) startElapsedTickerLocked() {
+func (r *ProgressRenderer) startElapsedTickerLocked() {
 	if r.tickerStop != nil {
 		return
 	}
@@ -257,7 +259,7 @@ func (r *backupProgressRenderer) startElapsedTickerLocked() {
 	r.tickerStop = stop
 	// Snapshot the package-level test seams before launching. Tests restore
 	// them during cleanup; letting this goroutine read the globals lazily can
-	// race that restoration even after finish has closed stop.
+	// race that restoration even after Finish has closed stop.
 	elapsedTick := backupProgressElapsedTick
 	renderInterval := backupProgressTickInterval
 	go func() {
@@ -285,11 +287,11 @@ func (r *backupProgressRenderer) startElapsedTickerLocked() {
 	}()
 }
 
-// finish closes any in-place TTY line still open so subsequent output (error
+// Finish closes any in-place TTY line still open so subsequent output (error
 // messages, summaries) starts on a fresh row. It is safe to call when nothing
 // is open and after normal completion; defer it right after constructing a
 // renderer.
-func (r *backupProgressRenderer) finish() {
+func (r *ProgressRenderer) Finish() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stageActive = false
@@ -308,7 +310,7 @@ func (r *backupProgressRenderer) finish() {
 // wall-clock duration so far. It returns 0 until the stage has run at least
 // a second, since a rate computed over a shorter window is too noisy to be
 // useful.
-func (r *backupProgressRenderer) stageRate(ev backup.ProgressEvent) float64 {
+func (r *ProgressRenderer) stageRate(ev backup.ProgressEvent) float64 {
 	elapsed := time.Since(r.stageStart).Seconds()
 	if elapsed < 1 {
 		return 0
@@ -332,10 +334,10 @@ func backupProgressPercent(done, total int64) float64 {
 	return pct
 }
 
-// backupProgressModeFromFlag maps the --progress flag's value to a
+// ProgressModeFromFlag maps the --progress flag's value to a
 // cliprogress.Mode. "auto" (the default) defers mode detection to the
 // renderer's own outputMode(), which checks its writer's terminal-ness.
-func backupProgressModeFromFlag(value string) (cliprogress.Mode, error) {
+func ProgressModeFromFlag(value string) (cliprogress.Mode, error) {
 	switch value {
 	case "", "auto":
 		return cliprogress.Auto, nil
@@ -348,7 +350,7 @@ func backupProgressModeFromFlag(value string) (cliprogress.Mode, error) {
 	}
 }
 
-// resolveClientBackupProgressFlag resolves a "--progress auto" (the
+// ResolveClientProgressFlag resolves a "--progress auto" (the
 // default, whether the user passed it explicitly or left it at its zero
 // value) to a concrete "bar" or "plain" using the CLIENT's own stdout
 // terminal-ness, and writes that resolved value back onto cmd's flag.
@@ -359,7 +361,7 @@ func backupProgressModeFromFlag(value string) (cliprogress.Mode, error) {
 // resolve to "plain" even when the end user's actual terminal is
 // interactive. Resolving here, on the client, and forwarding the concrete
 // value avoids that.
-func resolveClientBackupProgressFlag(cmd *cobra.Command) error {
+func ResolveClientProgressFlag(cmd *cobra.Command) error {
 	flag := cmd.Flags().Lookup("progress")
 	if flag == nil {
 		return nil

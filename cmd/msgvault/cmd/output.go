@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -91,8 +92,8 @@ func outputAggregateTable(
 		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\n",
 			truncate(textutil.SanitizeTerminal(row.Key), 40),
 			row.Count,
-			formatSize(row.TotalSize),
-			formatSize(row.AttachmentSize),
+			clioutput.FormatSize(row.TotalSize),
+			clioutput.FormatSize(row.AttachmentSize),
 		)
 	}
 	_ = w.Flush()
@@ -120,28 +121,6 @@ func outputAggregateJSON(rows []query.AggregateRow) error {
 		}
 	}
 	return printJSON(output)
-}
-
-func formatSize(bytes int64) string {
-	const (
-		KB = 1024
-		MB = 1024 * KB
-		GB = 1024 * MB
-		TB = 1024 * GB
-	)
-
-	switch {
-	case float64(bytes) >= 1023.95*GB:
-		return fmt.Sprintf("%.1fT", float64(bytes)/float64(TB))
-	case float64(bytes) >= 1023.95*MB:
-		return fmt.Sprintf("%.1fG", float64(bytes)/float64(GB))
-	case float64(bytes) >= 1023.95*KB:
-		return fmt.Sprintf("%.1fM", float64(bytes)/float64(MB))
-	case bytes >= KB:
-		return fmt.Sprintf("%.1fK", float64(bytes)/float64(KB))
-	default:
-		return fmt.Sprintf("%dB", bytes)
-	}
 }
 
 // formatCount formats a number with thousand separators.
