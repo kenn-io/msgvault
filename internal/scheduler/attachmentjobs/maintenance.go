@@ -43,6 +43,8 @@ type Maintenance struct {
 	Blob                *attachmentstore.Store
 	logger              *slog.Logger
 	packCreationEnabled bool
+	automaticPackBytes  int64
+	verificationEntries int
 	AttachmentsDir      string
 	// packPending requests a loose-blob scan after ingestion, an unfinished or
 	// failed pack pass, or startup.
@@ -80,6 +82,8 @@ func New(
 		Blob:                attachmentstore.Wrap(maintainer.Store()),
 		logger:              logger,
 		packCreationEnabled: packCreationEnabled,
+		automaticPackBytes:  automaticAttachmentBytes,
+		verificationEntries: 128,
 		AttachmentsDir:      attachmentsDir,
 	}, nil
 }
@@ -138,7 +142,7 @@ func (m *Maintenance) runAutomaticPack(ctx context.Context) error {
 		return nil
 	}
 	start := time.Now()
-	stats, err := m.Pack(ctx, automaticAttachmentBytes)
+	stats, err := m.Pack(ctx, m.automaticPackBytes)
 	// Each counter is a committed change a later pass need not repeat.
 	// PacksQuarantined is not: a damaged pack stays in place and is counted
 	// again on every pass.
@@ -177,7 +181,7 @@ func (m *Maintenance) runAutomaticPack(ctx context.Context) error {
 func (m *Maintenance) logAutomaticPackSummary(message string, stats packstore.PackStats, duration time.Duration) {
 	m.log().Info(message,
 		"duration", duration.Round(time.Millisecond),
-		"max_bytes", automaticAttachmentBytes,
+		"max_bytes", m.automaticPackBytes,
 		"packs_sealed", stats.PacksSealed,
 		"blobs_packed", stats.BlobsPacked,
 		"bytes_packed", stats.BytesPacked,
@@ -250,7 +254,7 @@ func (m *Maintenance) runScheduledPack(ctx context.Context, enumerateLoose bool)
 	if !m.packCreationEnabled {
 		return nil
 	}
-	packCtx, pass, err := m.store.BeginPackVerification(ctx, 128, 32<<20)
+	packCtx, pass, err := m.store.BeginPackVerification(ctx, m.verificationEntries, 32<<20)
 	if err != nil {
 		return err
 	}

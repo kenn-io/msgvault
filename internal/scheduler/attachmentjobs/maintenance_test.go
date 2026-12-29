@@ -42,8 +42,8 @@ func TestAutomaticAttachmentMaintenancePacksBoundedAndLogsCompleteStats(t *testi
 	err := f.Maintenance.runAutomaticPack(t.Context())
 
 	require.NoError(err, "runAutomaticPack")
-	gotAutomaticAttachmentBytes := automaticAttachmentBytes
-	assert.Equal(wantAutomaticAttachmentBytes, gotAutomaticAttachmentBytes)
+	assert.Equal(wantAutomaticAttachmentBytes, f.Maintenance.automaticPackBytes)
+	assert.Equal(128, f.Maintenance.verificationEntries)
 	assert.Equal("attachment-maintenance", attachmentMaintenanceJob)
 	assert.Equal("17 3 * * *", attachmentMaintenanceCron)
 	require.NotNil(f.PackedEntry(hash), "loose attachment must be packed")
@@ -225,18 +225,26 @@ func TestPendingPackContinuesAfterByteBudget(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			f := packfixture.New(t, New, true)
-			// Exceed the real automatic budget with distinct, compressible blobs.
-			content := make([]byte, 8<<20)
+			f.Maintenance.automaticPackBytes = 4
 			var hashes []string
-			for i := range 33 {
-				content[0] = byte(i)
-				hashes = append(hashes, f.AddLoose(content))
+			for i := range 5 {
+				hashes = append(hashes, f.AddLoose([]byte{byte(i), 0}))
 			}
+			f.Maintenance.markPackPending()
+			run := f.Maintenance.RunPendingPack
 			if daily {
-				f.Maintenance.markPackPending()
-				require.ErrorIs(f.Maintenance.daily(t.Context()), scheduler.ErrReschedule,
-					"a bounded daily pass must request another pass for the remaining backlog")
+				run = f.Maintenance.daily
 			}
+			require.ErrorIs(run(t.Context()), scheduler.ErrReschedule)
+			require.True(f.Maintenance.PackPending())
+			packed := 0
+			for _, hash := range hashes {
+				if f.PackedEntry(hash) != nil {
+					packed++
+				}
+			}
+			assert.Equal(2, packed, "the first pass packs four bytes")
+			assert.NotContains(f.Logs.String(), "automatic attachment repack complete")
 			sched := scheduler.New(nil).WithLogger(f.Logger)
 			t.Cleanup(func() { <-sched.Stop().Done() })
 			jobName := attachmentPackJob
@@ -479,7 +487,7 @@ func TestAttachmentIngestMutationLeaseWaitsForMaintenance(t *testing.T) {
 	require.NoError(<-done)
 }
 
-const verificationFixtureBlobs = 140
+const verificationFixtureBlobs = 3
 
 // restoreLooseCopies recreates canonical loose copies of packed fixtures.
 func restoreLooseCopies(t *testing.T, f *packfixture.Fixture[*Maintenance], format string) {
@@ -493,6 +501,7 @@ func TestPendingPackCheckpointsVerificationAndStillPacksNewBlobs(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := packfixture.New(t, New, true)
+	f.Maintenance.verificationEntries = 2
 	const existing = verificationFixtureBlobs
 	for i := range existing {
 		f.AddLoose([]byte(fmt.Sprintf("existing packed content %d", i)))
@@ -505,15 +514,18 @@ func TestPendingPackCheckpointsVerificationAndStillPacksNewBlobs(t *testing.T) {
 	fresh := f.AddLoose([]byte("new attachment while verification is pending"))
 	f.Maintenance.markPackPending()
 	require.ErrorIs(f.Maintenance.RunPendingPack(t.Context()), scheduler.ErrReschedule)
+	assert.Contains(f.Logs.String(), "loose_swept=2")
 	require.NotNil(f.PackedEntry(fresh), "new blobs must not wait for the whole verification cycle")
 	// Recreate swept copies so forgetting the cursor would require another window.
 	restoreLooseCopies(t, f, "existing packed content %d")
 	// A reconstructed daemon resumes the durable verification cursor.
-	resumed, err := New(f.Store, f.Dir, nil, true)
+	resumed, err := New(f.Store, f.Dir, f.Logger, true)
 	require.NoError(err)
 	defer func() { require.NoError(resumed.Close()) }()
+	resumed.verificationEntries = f.Maintenance.verificationEntries
 	resumed.markPackPending()
 	require.NoError(resumed.RunPendingPack(t.Context()), "only the tail after the saved cursor remains")
+	assert.Contains(f.Logs.String(), "loose_swept=1")
 	stats, err := resumed.Unpack(t.Context())
 	require.NoError(err)
 	assert.Equal(existing+1, stats.BlobsRestored, "manual unpack must see the full catalog")
@@ -530,6 +542,7 @@ func TestDailyMaintenanceVerificationFollowupsReclaimDeadPacks(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := packfixture.New(t, New, true)
+	f.Maintenance.verificationEntries = 2
 	deadPackID := f.MakeZeroLivePack([]byte("dead pack awaiting daily collection"))
 	for i := range verificationFixtureBlobs {
 		f.AddLoose([]byte(fmt.Sprintf("live packed content %d", i)))
@@ -548,6 +561,8 @@ func TestDailyMaintenanceVerificationFollowupsReclaimDeadPacks(t *testing.T) {
 	assert.Empty(sched.JobStatus()[0].LastError)
 	recorded, err := f.Store.HasPackRecordContext(t.Context(), deadPackID)
 	require.NoError(err)
+	assert.Contains(f.Logs.String(), "loose_swept=2")
+	assert.Contains(f.Logs.String(), "loose_swept=1")
 	assert.False(recorded, "the final verification window must reach physical GC")
 	assert.Contains(f.Logs.String(), "automatic attachment repack complete")
 }
@@ -585,6 +600,7 @@ func TestVerificationFollowupSkipsLooseEnumeration(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			f := packfixture.New(t, New, true)
+			f.Maintenance.verificationEntries = 2
 			for i := range verificationFixtureBlobs {
 				f.AddLoose([]byte(fmt.Sprintf("existing packed content %d", i)))
 			}
@@ -593,6 +609,8 @@ func TestVerificationFollowupSkipsLooseEnumeration(t *testing.T) {
 			restoreLooseCopies(t, f, "existing packed content %d")
 			hash := f.AddLoose([]byte("loose blob must wait for an enumerating pass"))
 			require.NoError(f.Maintenance.runScheduledPack(t.Context(), false))
+			require.True(f.Maintenance.VerificationPending())
+			assert.Contains(f.Logs.String(), "loose_swept=2")
 
 			if daily {
 				err = f.Maintenance.daily(t.Context())
@@ -600,6 +618,7 @@ func TestVerificationFollowupSkipsLooseEnumeration(t *testing.T) {
 				err = f.Maintenance.RunPendingPack(t.Context())
 			}
 			require.NoError(err)
+			assert.Contains(f.Logs.String(), "loose_swept=1")
 			assert.Nil(f.PackedEntry(hash), "a verification follow-up packs no loose blob")
 
 			// A sync that wrote loose blobs requests a full pass, which packs it.
@@ -616,6 +635,7 @@ func TestVerificationPruningRequestsLoosePacking(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			f := packfixture.New(t, New, true)
+			f.Maintenance.verificationEntries = 2
 			for i := range verificationFixtureBlobs {
 				f.AddLoose([]byte(fmt.Sprintf("existing packed content %d", i)))
 			}
@@ -641,6 +661,7 @@ func TestVerificationPruningRequestsLoosePacking(t *testing.T) {
 			f.Maintenance.markPackPending()
 			require.ErrorIs(f.Maintenance.RunPendingPack(t.Context()), scheduler.ErrReschedule)
 
+			assert.Contains(f.Logs.String(), "loose_swept=2")
 			// Damage the pack after the first pass so its cleanup runs during a
 			// verification-only follow-up that skips loose enumeration.
 			path := filepath.Join(f.Dir, "packs", old.PackID[:2], old.PackID+packstore.PackExt)
