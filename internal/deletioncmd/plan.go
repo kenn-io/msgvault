@@ -1,4 +1,4 @@
-// Package deletioncmd plans staged deletion commands for the CLI and daemon.
+// Package deletioncmd manages deletion manifests and plans staged deletions for the CLI and daemon.
 package deletioncmd
 
 import (
@@ -8,7 +8,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -65,10 +64,9 @@ func BuildPlan(dataDir string, opts PlanOptions) (Plan, error) {
 	if opts.SourceIDSet && strings.TrimSpace(opts.Account) != "" {
 		return Plan{}, newDeleteStagedUsageError(errors.New("cannot use --account with --source-id"))
 	}
-	deletionsDir := filepath.Join(dataDir, "deletions")
-	manager, err := deletion.NewManager(deletionsDir)
+	manager, err := openManager(dataDir)
 	if err != nil {
-		return Plan{}, fmt.Errorf("create manager: %w", err)
+		return Plan{}, err
 	}
 
 	var manifests []*deletion.Manifest

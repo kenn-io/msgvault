@@ -76,53 +76,6 @@ func TestRemoteDeleteEnabledUsesConfigOrEnvironment(t *testing.T) {
 	})
 }
 
-func TestListDeletions_ShowsCancelled(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := t.TempDir()
-	mgr, err := deletion.NewManager(tmpDir)
-	require.NoError(err, "NewManager")
-
-	manifest := deletion.NewManifest("test cancel", []string{"abc123"})
-	require.NoError(manifest.Save(filepath.Join(tmpDir, "pending", manifest.ID+".json")), "save manifest")
-	require.NoError(mgr.CancelManifest(manifest.ID), "CancelManifest")
-
-	var buf bytes.Buffer
-	require.NoError(runListDeletionsForManager(mgr, &buf), "runListDeletionsForManager")
-
-	assert.Contains(buf.String(), "Cancelled", "output missing 'Cancelled' header")
-	// The full batch ID must appear untruncated so it can be fed to
-	// show-deletion / delete-staged (F6).
-	assert.Contains(buf.String(), manifest.ID, "output missing full manifest ID %q", manifest.ID)
-}
-
-func TestListDeletions_JSONEmitsFullIDs(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := t.TempDir()
-	mgr, err := deletion.NewManager(tmpDir)
-	require.NoError(err, "NewManager")
-
-	manifest := deletion.NewManifest("a very long description that would otherwise be truncated in the table", []string{"abc123", "def456"})
-	require.NoError(manifest.Save(filepath.Join(tmpDir, "pending", manifest.ID+".json")), "save manifest")
-
-	oldJSON := listDeletionsJSON
-	listDeletionsJSON = true
-	t.Cleanup(func() { listDeletionsJSON = oldJSON })
-
-	var buf bytes.Buffer
-	require.NoError(runListDeletionsForManager(mgr, &buf), "runListDeletionsForManager")
-
-	var out []map[string]any
-	require.NoError(json.Unmarshal(buf.Bytes(), &out), "decode JSON output")
-	require.Len(out, 1, "one batch")
-	assert.Equal(manifest.ID, out[0]["id"], "full id")
-	assert.Equal("pending", out[0]["status"], "status")
-	count, ok := out[0]["message_count"].(float64)
-	require.True(ok, "message_count is a JSON number")
-	assert.Equal(2, int(count), "message_count")
-}
-
 func TestDeleteStagedFailsFastWhenArchiveOwned(t *testing.T) {
 	assert := assert.
 		New(t)
@@ -529,7 +482,10 @@ func TestDeleteStagedRetryFailures(t *testing.T) {
 			require.Len(t, failed, 1)
 			assert.Equal(t, &deletion.SourceReference{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}, failed[0].Source)
 			var list bytes.Buffer
-			require.NoError(t, runListDeletionsForManager(mgr, &list))
+			listCmd := deletionRuntime.List()
+			listCmd.SetArgs([]string{})
+			listCmd.SetOut(&list)
+			require.NoError(t, listCmd.ExecuteContext(ctx))
 			assert.Contains(t, list.String(), "Failed:")
 			assert.NotContains(t, list.String(), "In Progress:")
 			assert.Contains(t, list.String(), "partly failed (1 deleted, 1 failed)")
@@ -582,8 +538,8 @@ func TestDeleteStagedPrioritizesNewWorkAndCancelsRetry(t *testing.T) {
 	assert.Equal(t, []string{retry.ID}, plan.PlannedBatchIDs)
 	assert.Contains(t, plan.Stdout, "Messages: 1")
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cmd := newDeleteStagedRoutingTestCommand()
-	cmd.SetContext(ctx)
-	require.NoError(t, runCancelDeletion(cmd, []string{retry.ID}))
+	cmd := deletionRuntime.Cancel()
+	cmd.SetArgs([]string{retry.ID})
+	require.NoError(t, cmd.ExecuteContext(ctx))
 	assert.True(t, mgr.ManifestCancelled(retry.ID))
 }

@@ -4,14 +4,11 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,269 +30,17 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-var listDeletionsJSON bool
-
-var listDeletionsCmd = &cobra.Command{
-	Use:   "list-deletions",
-	Short: "List pending and recent deletion batches",
-	Long: `List all deletion batches across all statuses.
-
-Shows pending, in-progress, completed, and failed deletion batches
-with their ID, status, message count, and creation date. Use --json for
-full, untruncated batch IDs suitable for show-deletion and delete-staged.`,
-	Args: cobra.NoArgs,
-	RunE: runListDeletions,
-}
-
-func runListDeletions(cmd *cobra.Command, args []string) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	}
-	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
-	manager, err := deletion.NewManager(deletionsDir)
-	if err != nil {
-		return fmt.Errorf("create manager: %w", err)
-	}
-	return runListDeletionsForManager(manager, cmd.OutOrStdout())
-}
-
-func runListDeletionsForManager(mgr *deletion.Manager, w io.Writer) error {
-	pending, err := mgr.ListPending()
-	if err != nil {
-		return fmt.Errorf("list pending deletions: %w", err)
-	}
-	inProgress, err := mgr.ListInProgress()
-	if err != nil {
-		return fmt.Errorf("list in-progress deletions: %w", err)
-	}
-	completed, err := mgr.ListCompleted()
-	if err != nil {
-		return fmt.Errorf("list completed deletions: %w", err)
-	}
-	failed, err := mgr.ListFailed()
-	if err != nil {
-		return fmt.Errorf("list failed deletions: %w", err)
-	}
-	cancelled, err := mgr.ListCancelled()
-	if err != nil {
-		return fmt.Errorf("list cancelled deletions: %w", err)
-	}
-
-	if listDeletionsJSON {
-		return writeDeletionsJSON(w, pending, inProgress, completed, failed, cancelled)
-	}
-
-	if len(pending) == 0 && len(inProgress) == 0 && len(completed) == 0 && len(failed) == 0 && len(cancelled) == 0 {
-		_, _ = fmt.Fprintln(w, "No deletion batches found.")
-		_, _ = fmt.Fprintln(w, "\nTo stage messages for deletion, use the TUI or create a manifest manually.")
-		return nil
-	}
-
-	printManifestTable := func(status string, manifests []*deletion.Manifest) {
-		if len(manifests) == 0 {
-			return
+var deletionRuntime = deletioncmd.Runtime{
+	DataDir: func(cmd *cobra.Command) (string, error) {
+		state := invocationFromCommand(cmd)
+		if state == nil || state.cfg == nil {
+			return "", errors.New("configuration is unavailable")
 		}
-		_, _ = fmt.Fprintf(w, "\n%s:\n", status)
-		// Batch IDs are the key users feed to show-deletion/delete-staged,
-		// so never truncate them; the table writer keeps the columns aligned even
-		// when IDs vary in length.
-		tw := newTableWriter(w)
-		_, _ = fmt.Fprintln(tw, "  ID\tStatus\tMessages\tCreated")
-		_, _ = fmt.Fprintln(tw, "  --\t------\t--------\t-------")
-		for _, m := range manifests {
-			_, _ = fmt.Fprintf(tw, "  %s\t%s\t%d\t%s\n",
-				m.ID,
-				m.StatusLabel(),
-				len(m.GmailIDs),
-				m.CreatedAt.Format("2006-01-02 15:04"),
-			)
-		}
-		_ = tw.Flush()
-	}
-
-	printManifestTable("Pending", pending)
-	printManifestTable("In Progress", inProgress)
-	printManifestTable("Completed (recent)", limitManifests(completed, 10))
-	printManifestTable("Failed", failed)
-	printManifestTable("Cancelled (recent)", limitManifests(cancelled, 10))
-
-	return nil
-}
-
-// writeDeletionsJSON emits every deletion batch as a JSON array with full
-// (untruncated) IDs so the output can be fed directly to show-deletion or
-// delete-staged. Unlike the table view it is not limited to recent batches.
-func writeDeletionsJSON(w io.Writer, groups ...[]*deletion.Manifest) error {
-	out := make([]map[string]any, 0)
-	for _, manifests := range groups {
-		for _, m := range manifests {
-			row := map[string]any{
-				"id":            m.ID,
-				statusValue:     m.Status,
-				"message_count": len(m.GmailIDs),
-				"description":   m.Description,
-				"account":       m.Filters.Account,
-				"created_at":    m.CreatedAt.Format(time.RFC3339),
-			}
-			if m.Retryable() {
-				row["succeeded"] = m.Execution.Succeeded
-				row["failed"] = m.Execution.Failed
-			}
-			out = append(out, row)
-		}
-	}
-	enc := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-
-	return json.MarshalEncode(enc, out, json.Deterministic(true))
-}
-
-var showDeletionCmd = &cobra.Command{
-	Use:   "show-deletion <batch-id>",
-	Short: "Show details of a deletion batch",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runShowDeletion,
-}
-
-func runShowDeletion(cmd *cobra.Command, args []string) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	batchID := strings.TrimSpace(args[0])
-	if batchID == "" {
-		return errors.New("batch ID is required")
-	}
-	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	}
-
-	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
-	manager, err := deletion.NewManager(deletionsDir)
-	if err != nil {
-		return fmt.Errorf("create manager: %w", err)
-	}
-
-	manifest, _, err := manager.GetManifest(batchID)
-	if err != nil {
-		return fmt.Errorf("get manifest: %w", err)
-	}
-
-	fmt.Print(manifest.FormatSummary())
-	return nil
-}
-
-var cancelAll bool
-
-var cancelDeletionCmd = &cobra.Command{
-	Use:   "cancel-deletion [batch-id]",
-	Short: "Cancel pending, in-progress, or failed deletion batches",
-	Long: `Cancel deletion batches by ID, or use --all to cancel all pending, in-progress, and failed batches.
-Messages already deleted at the source stay deleted.
-
-Examples:
-  msgvault cancel-deletion 20260202-195132-Senders-wingide-user
-  msgvault cancel-deletion --all`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: runCancelDeletion,
-}
-
-func runCancelDeletion(cmd *cobra.Command, args []string) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	if cancelAll && len(args) > 0 {
-		return usageErr(cmd, errors.New("cannot use --all with a batch ID argument"))
-	}
-	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	}
-
-	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
-	manager, err := deletion.NewManager(deletionsDir)
-	if err != nil {
-		return fmt.Errorf("create manager: %w", err)
-	}
-
-	if cancelAll {
-		count := 0
-		var listErrors []error
-		for _, listFn := range []func() ([]*deletion.Manifest, error){
-			manager.ListPending, manager.ListInProgress, manager.ListFailed,
-		} {
-			manifests, err := listFn()
-			if err != nil {
-				listErrors = append(listErrors, err)
-				continue
-			}
-			for _, m := range manifests {
-				if err := manager.CancelManifest(m.ID); err != nil {
-					fmt.Printf("  Failed to cancel %s: %v\n", m.ID, err)
-				} else {
-					fmt.Printf("  Cancelled: %s\n", m.ID)
-					count++
-				}
-			}
-		}
-		if len(listErrors) > 0 {
-			for _, e := range listErrors {
-				fmt.Fprintf(os.Stderr, "Warning: failed to list batches: %v\n", e)
-			}
-		}
-		if count == 0 {
-			if len(listErrors) > 0 {
-				return errors.New("could not list batches to cancel")
-			}
-			fmt.Println("No pending, in-progress, or failed batches to cancel.")
-		} else {
-			fmt.Printf("Cancelled %d batch(es).\n", count)
-		}
-		return nil
-	}
-
-	if len(args) == 0 {
-		// List available batches to help the user
-		fmt.Println("No batch ID specified. Available batches:")
-		fmt.Println()
-		found := false
-		for _, item := range []struct {
-			label  string
-			listFn func() ([]*deletion.Manifest, error)
-		}{
-			{"Pending", manager.ListPending},
-			{"In Progress", manager.ListInProgress},
-			{"Failed", manager.ListFailed},
-		} {
-			manifests, err := item.listFn()
-			if err != nil || len(manifests) == 0 {
-				continue
-			}
-			for _, m := range manifests {
-				fmt.Printf("  [%s] %s (%d messages)\n", item.label, m.ID, len(m.GmailIDs))
-				found = true
-			}
-		}
-		if !found {
-			fmt.Println("  (none)")
-		}
-		fmt.Println()
-		return usageErr(cmd, errors.New("provide a batch ID or use --all"))
-	}
-
-	batchID := args[0]
-	if err := manager.CancelManifest(batchID); err != nil {
-		return fmt.Errorf("cancel manifest: %w", err)
-	}
-
-	fmt.Printf("Cancelled deletion batch: %s\n", batchID)
-	return nil
+		return state.cfg.Data.DataDir, nil
+	},
+	IsDaemonSubprocess: isDaemonCLISubprocess,
+	RunDaemon:          runDaemonCLICommandHTTPFromCobra,
+	UsageError:         usageErr,
 }
 
 var (
@@ -1233,13 +978,6 @@ func (p *CLIDeletionProgress) OnComplete(succeeded, failed int) {
 	}
 }
 
-func limitManifests(manifests []*deletion.Manifest, maxN int) []*deletion.Manifest {
-	if len(manifests) <= maxN {
-		return manifests
-	}
-	return manifests[:maxN]
-}
-
 // errUserCanceled is returned when the user declines scope escalation.
 var errUserCanceled = errors.New("user canceled scope escalation")
 
@@ -1468,10 +1206,5 @@ func init() {
 
 	deleteStagedCmd.MarkFlagsMutuallyExclusive("permanent", "yes")
 	deleteStagedCmd.MarkFlagsMutuallyExclusive("account", "source-id")
-	listDeletionsCmd.Flags().BoolVar(&listDeletionsJSON, flagJSON, false, "Output as JSON with full batch IDs")
-	rootCmd.AddCommand(listDeletionsCmd)
-	rootCmd.AddCommand(showDeletionCmd)
-	cancelDeletionCmd.Flags().BoolVar(&cancelAll, "all", false, "Cancel all pending, in-progress, and failed batches")
-	rootCmd.AddCommand(cancelDeletionCmd)
-	rootCmd.AddCommand(deleteStagedCmd)
+	rootCmd.AddCommand(deletionRuntime.List(), deletionRuntime.Show(), deletionRuntime.Cancel(), deleteStagedCmd)
 }
