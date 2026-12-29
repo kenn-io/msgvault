@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -588,7 +589,7 @@ func TestMCPSourceStatusRetainsRealSchedulerQueue(t *testing.T) {
 	requirements.NoError(sched.AddAccount("queued@example.com", "0 2 * * *"))
 	t.Cleanup(func() { release(); sched.Stop() })
 	requirements.NoError(sched.TriggerSync("queued@example.com", false))
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)}))
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler)}))
 	var status generated.SourceStatusResponse
 	requirements.Eventually(func() bool {
 		result, err := backend.ExecuteOperation(t.Context(), "list_source_status", nil)

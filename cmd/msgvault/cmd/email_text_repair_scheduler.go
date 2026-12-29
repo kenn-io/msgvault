@@ -6,14 +6,13 @@ import (
 
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-const emailTextRepairJobName = "email-text-repair"
-
 func registerEmailTextRepairJob(sched *scheduler.Scheduler, st *store.Store, state *invocation) error {
 	return sched.AddJob(scheduler.Job{
-		Name:       emailTextRepairJobName,
+		Name:       daemonjobs.EmailTextRepairJobName,
 		Interval:   5 * time.Minute,
 		Background: true,
 		MaxRuntime: time.Second,
@@ -29,7 +28,7 @@ func registerEmailTextRepairJob(sched *scheduler.Scheduler, st *store.Store, sta
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				if err := rebuildCacheAfterScheduledSync(ctx, emailTextRepairJobName); err != nil {
+				if err := rebuildCacheAfterScheduledSync(ctx, daemonjobs.EmailTextRepairJobName); err != nil {
 					state.logger.Error("email text cache refresh failed", "error", err)
 				}
 			}

@@ -10,12 +10,13 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
 type MeetingSuggestionStore interface {
-	SuggestMeetingLinksContext(ctx context.Context, ref store.MeetingLinkRef, limit int, classify func(context.Context, []int64) (map[int64]bool, error)) (store.MeetingSuggestionPage, error)
+	SuggestMeetingLinksContext(ctx context.Context, ref meetinglink.Ref, limit int, classify func(context.Context, []int64) (map[int64]bool, error)) (store.MeetingSuggestionPage, error)
 }
 
 func registerMeetingSuggestionRoute(api huma.API) {

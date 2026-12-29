@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/rederive"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -49,7 +50,7 @@ func TestEmailTextRepairSchedulerRepairsMergedMailBeforeIdleShutdown(t *testing.
 		timeout := 2 * time.Minute
 		fired := make(chan struct{})
 		idle := idletrack.New(timeout, func() { close(fired) })
-		sched, media := newServeSchedulers(nil, testDiscardLogger(), idle, nil, nil)
+		sched, media := daemonjobs.New(nil, testDiscardLogger(), idle, nil, nil)
 		t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
 		require.NoError(registerEmailTextRepairJob(sched, st, testInvocationWithConfig(cfg)))
 		go idle.Run(t.Context())
@@ -80,7 +81,7 @@ func TestEmailTextRepairSchedulerYieldsToSync(t *testing.T) {
 		cfg.Analytics.AutoBuildCache = false
 		gate := api.NewSerialOperationGate()
 		started := false
-		sched, media := newServeSchedulers(func(context.Context, string) error {
+		sched, media := daemonjobs.New(func(context.Context, string) error {
 			started = true
 			return nil
 		}, testDiscardLogger(), nil, gate, nil)
@@ -104,7 +105,7 @@ func TestEmailTextRepairSchedulerYieldsToSync(t *testing.T) {
 		synctest.Wait()
 		label, _, held := gate.Holder()
 		require.True(held)
-		require.Equal(emailTextRepairJobName, label)
+		require.Equal(daemonjobs.EmailTextRepairJobName, label)
 		resp := httptest.NewRecorder()
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sync/"+f.Source.Identifier+"?source_type=gmail", nil)
 		go srv.Router().ServeHTTP(resp, req)

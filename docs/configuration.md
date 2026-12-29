@@ -1160,7 +1160,7 @@ setup, see [MCP Server](/docs/usage/chat/#streamablehttp-transport), or fetch
 
 | Key | Default | Description |
 |---|---|---|
-| `api_port` | `0` (auto-select) | Port the server listens on; `0` picks an open port at startup and clients discover it automatically. Set a fixed port for remote/NAS deployments. |
+| `api_port` | `0` (auto-select) | With `0`, msgvault reuses the last automatic port if available. Otherwise it picks and saves a new one. Clients discover the port automatically. Set a fixed port for remote/NAS deployments. |
 | `bind_addr` | `127.0.0.1` | Bind address, or `iface:NAME` to bind an address on a named interface |
 | `api_key` | — | API key for daemon/API authentication and bearer authentication on `msgvault mcp --http`; also authenticates native `/mcp` |
 | `api_key_file` | — | Owner-only file holding the API key |
@@ -1545,7 +1545,17 @@ synced archives. Restart the daemon for `[analytics]` changes to take effect.
 These settings control aggregate views (Senders, Domains, Labels, and Time) on
 SQLite and are ignored when `[data].database_url` points at PostgreSQL, because
 a PostgreSQL backend always uses live SQL for those views and `build-cache`
-refuses to run against it. In `auto` mode on SQLite, **Messages** serves live
+refuses to run against it.
+
+On SQLite, open or reload **Messages** without filters or a search, newest
+first, to see newly saved email before the cache updates. If more than 500
+emails have arrived since the last build, the whole batch waits for the next
+build. The batch also waits if it includes an email you purged and synced
+again while its old copy was still in the cache. Email dated earlier than the
+first page also waits. To select new email for bulk actions, reload after the
+cache updates.
+
+In `auto` mode on SQLite without a usable cache, **Messages** serves live
 archive rows while the cache rebuilds and after a failed build, showing a
 recovery notice if a build fails. Grouping, person filters, semantic search,
 per-row exact-match counts, bulk actions, **Files**, **People/domains**, and
@@ -2992,7 +3002,7 @@ workflow, see [Vector Search](/docs/usage/vector-search/).
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `false` | Turn on vector and hybrid search. When `false`, `mode=vector` and `mode=hybrid` return `vector_not_enabled`. |
+| `enabled` | `false` | Turn on vector and hybrid search. When explicitly set to `false`, `mode=vector` and `mode=hybrid` return `vector_not_enabled` and msgvault does not auto-enable a shared embedding server or shared built-in choice at startup. |
 | `backend` | `sqlite-vec` | Backend marker. Supported values are `sqlite-vec` and `pgvector`; the concrete backend is selected from `[data].database_url`. |
 | `db_path` | `<data_dir>/vectors.db` | SQLite vector database path. Ignored by the PostgreSQL pgvector backend. |
 | `skip_extension_create` | `false` | PostgreSQL only. Skip `CREATE EXTENSION IF NOT EXISTS vector` when pgvector is already installed by an administrator. |
@@ -3000,15 +3010,16 @@ workflow, see [Vector Search](/docs/usage/vector-search/).
 #### `[vector.embeddings]`
 
 Text embeddings use either a configured endpoint or the shared local
-`kennembed` server. To install the local server (after confirming any missing
-downloads), run `msgvault setup providers --local-embeddings`. When msgvault
-has no text embedding provider of its own configured on a SQLite archive, it
-also follows a shared embedding server recorded for msgvault by another app:
-msgvault enables it on next start, rebuilds the message index when that server
-or its model changes, and displays the server in **Settings**. A configured
-provider takes precedence. Local requests ignore saved and environment API
-keys. Local and self-hosted endpoints keep text on your machine or network,
-whereas hosted endpoints receive the text being embedded.
+`kennembed` server. To install the local server and download missing files
+without a prompt, run `msgvault setup providers --local-embeddings`. When msgvault
+has no text embedding provider of its own configured on a SQLite archive and
+`[vector] enabled` is unset, it also follows a shared embedding server recorded
+for msgvault by another app: msgvault enables it on next start, rebuilds the
+message index when that server or its model changes, and displays the server in
+**Settings**. A configured provider or an explicit `[vector] enabled = false`
+takes precedence. Local requests ignore saved and environment API keys. Local
+and self-hosted endpoints keep text on your machine or network, whereas hosted
+endpoints receive the text being embedded.
 
 | Key | Default | Description |
 |---|---|---|
@@ -3485,8 +3496,8 @@ rate_limit_qps = 5
 
 [server]
 # API server settings (used by `msgvault serve` and `msgvault daemon`)
-# api_port is optional; omit it (or set 0) to auto-select an open port that
-# clients discover automatically. Set a fixed port for remote/NAS deployments.
+# Omit api_port or set it to 0 to reuse the last automatic port when available.
+# Clients discover the port automatically. Set a fixed port for remote/NAS deployments.
 api_port = 0
 bind_addr = "127.0.0.1"
 api_key = "your-secret-key"

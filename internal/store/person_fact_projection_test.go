@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 func TestApplyPersonFactGenerationProjectsValidClaimsAndRetainsInvalidClaims(t *testing.T) {
@@ -68,9 +69,9 @@ func TestLoadPersonFactResolvedClaimsQueriesStayBoundedAcrossUnrelatedHistory(t 
 		require.NoError(err)
 	}
 
-	storeLogOptions := SQLLogOptions{FullTrace: true, MaxStmtChars: 10_000}
-	ConfigureSQLLogging(storeLogOptions)
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	storeLogOptions := sqltrace.Options{FullTrace: true, MaxStmtChars: 10_000}
+	sqltrace.Configure(storeLogOptions)
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	var logBuffer bytes.Buffer
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuffer, &slog.HandlerOptions{Level: slog.LevelDebug})))

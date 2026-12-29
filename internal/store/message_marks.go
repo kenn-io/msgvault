@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 type MessageReaction struct {
@@ -120,7 +122,7 @@ func (d draftEvidence) IsDraft() bool {
 	if d.Raw == nil {
 		return d.Unsent
 	}
-	raw, err := decodeMessageRaw(d.Raw, d.Compression)
+	raw, err := rawmessage.Decode(d.Raw, d.Compression)
 	if err != nil {
 		return false
 	}

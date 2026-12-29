@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 )
 
 // Other schedules keep queuing work, so the scheduler asks the Beeper job to
@@ -27,7 +28,7 @@ func TestScheduledBeeperPassesShareTurnsWhileQueuedWorkKeepsAskingToYield(t *tes
 		require := require.New(t)
 		gate := api.NewSerialOperationGate()
 		sched := scheduler.New(nil).
-			WithWorkTracker(labelWorkTracker(gate, "a scheduled sync")).
+			WithWorkTracker(daemonjobs.Label(gate, "a scheduled sync")).
 			WithLogger(testDiscardLogger())
 		defer func() { <-sched.Stop().Done() }()
 

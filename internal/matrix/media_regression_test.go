@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	matrixattachment "maunium.net/go/mautrix/crypto/attachment"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -1096,8 +1097,8 @@ func TestImportMediaBackoffAvoidsReadsAndUnchangedWrites(t *testing.T) {
 					req.NoError(err)
 				}
 			}
-			store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
-			t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+			sqltrace.Configure(sqltrace.Options{FullTrace: true})
+			t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 			var logs bytes.Buffer
 			previous := slog.Default()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))

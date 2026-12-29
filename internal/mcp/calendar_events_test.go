@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/query/querytest"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 type calendarEventsTestBackend struct {
@@ -17,10 +17,10 @@ type calendarEventsTestBackend struct {
 	from, to time.Time
 }
 
-func (s *calendarEventsTestBackend) ListCalendarOccurrencesContext(_ context.Context, from, to time.Time) (store.CalendarOccurrencePage, error) {
+func (s *calendarEventsTestBackend) ListCalendarOccurrencesContext(_ context.Context, from, to time.Time) (calendarwindow.CalendarOccurrencePage, error) {
 	s.calls++
 	s.from, s.to = from, to
-	return store.CalendarOccurrencePage{Occurrences: []store.CalendarOccurrence{{Subject: "Planning"}}}, nil
+	return calendarwindow.CalendarOccurrencePage{Occurrences: []calendarwindow.CalendarOccurrence{{Subject: "Planning"}}}, nil
 }
 
 func TestCalendarEventsTool(t *testing.T) {

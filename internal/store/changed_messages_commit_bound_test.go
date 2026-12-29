@@ -191,10 +191,6 @@ const (
 	feedCommitBoundAdvanceBudget = 30 * time.Second
 	databaseProgressPoll         = 200 * time.Microsecond
 
-	// These budgets observe PostgreSQL lock catalogs.
-	postgresLockWaiterBudget = 3 * time.Second
-	postgresLockWaiterPoll   = 10 * time.Millisecond
-
 	// This real-time window keeps a database-stamped write uncommitted.
 	pendingStampWindow = 3 * time.Millisecond
 )

@@ -14,7 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	configpkg "go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -295,21 +295,21 @@ func TestPersonBriefManualRunResultReportsThePersonsAttempt(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		result peoplesweep.RunResult
-		want   api.PersonBriefRun
+		want   directory.PersonBriefRun
 	}{
 		{
 			name: "stored version",
 			result: peoplesweep.RunResult{RunID: "run-1", People: []peoplesweep.PersonRunResult{
 				{PersonID: 7, AttemptID: "attempt-1", BriefVersion: 3},
 			}},
-			want: api.PersonBriefRun{RunID: "run-1", AttemptID: "attempt-1", BriefVersion: 3},
+			want: directory.PersonBriefRun{RunID: "run-1", AttemptID: "attempt-1", BriefVersion: 3},
 		},
 		{
 			name: "deferred brief",
 			result: peoplesweep.RunResult{RunID: "run-2", People: []peoplesweep.PersonRunResult{
 				{PersonID: 7, AttemptID: "attempt-2", BriefFailureClass: peoplesweep.FailureBudget},
 			}},
-			want: api.PersonBriefRun{RunID: "run-2", AttemptID: "attempt-2",
+			want: directory.PersonBriefRun{RunID: "run-2", AttemptID: "attempt-2",
 				BriefFailureClass: string(peoplesweep.FailureBudget)},
 		},
 		{
@@ -317,12 +317,12 @@ func TestPersonBriefManualRunResultReportsThePersonsAttempt(t *testing.T) {
 			result: peoplesweep.RunResult{RunID: "run-3", People: []peoplesweep.PersonRunResult{
 				{PersonID: 9, AttemptID: "attempt-9", BriefVersion: 1},
 			}},
-			want: api.PersonBriefRun{RunID: "run-3"},
+			want: directory.PersonBriefRun{RunID: "run-3"},
 		},
 		{
 			name:   "no attempt claimed",
 			result: peoplesweep.RunResult{RunID: "run-4"},
-			want:   api.PersonBriefRun{RunID: "run-4"},
+			want:   directory.PersonBriefRun{RunID: "run-4"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

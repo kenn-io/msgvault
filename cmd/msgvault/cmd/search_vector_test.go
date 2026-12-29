@@ -225,10 +225,10 @@ func TestSearchCmd_VectorModeUnknownAccountUsesDaemonError(t *testing.T) {
 	srv := vectorSearchHTTPDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"error":   "invalid_scope",
 			"message": `no account found for "nobody@nowhere.invalid"`,
-		})
+		}))
 	})
 	writeStatsHTTPDaemonRuntime(t, dataDir, srv)
 

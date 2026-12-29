@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-25"
+last_edited: "2026-12-28"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -242,7 +242,10 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **6.0.0**.
+it is separate from the binary release version. The current schema is **7.0.0**.
+
+Schema 7.0.0 extends visual upload consent to photos in email bodies.
+Sending `{"consent":true}` on `POST /api/v1/multimodal/build` now covers them as well as attachments.
 
 Schema 6.0.0 returns decimal columns from `POST /api/v1/query` and
 `POST /api/v1/query/archive` as JSON numbers instead of objects with `Width`,
@@ -288,7 +291,7 @@ Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-api
 Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
 If the built-in models are missing, the daemon starts downloading them in the background and returns 503 `visual_models_downloading` with the download size in `message`. Indexing starts after the download.
 For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
-Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
+Send `{"consent":true}` only after the user confirms that attachments and photos in email bodies, and for Voyage part of the message text, may be sent to the provider.
 
 Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 
@@ -3698,8 +3701,16 @@ the job holding the gate, such as `activity-projection` or `attachment-pack`.
 
 ### Messages during cache rebuilds
 
-In auto mode on SQLite, `POST /api/v1/explore` serves live archive rows while
-the analytical cache rebuilds and after a failed build. Date, source, account,
+On SQLite with a usable cache, the first page of `POST /api/v1/explore` can
+include newly saved email when sorted newest first without filters or search.
+Rows marked `not_in_cache: true` can be opened but don't count toward
+`total_count` or bulk selections. If more dated emails have arrived than the
+page limit (500 in the browser), the entire batch waits for the next cache
+build. The same applies if any new row has a key already in the cache, even on
+a later page. Email that sorts beyond the first page also waits.
+
+In auto mode on SQLite without a usable cache, `POST /api/v1/explore` serves
+live archive rows while the cache rebuilds and after a failed build. Date, source, account,
 identity, domain, mailing-list, kind, and full-text filters stay available, and
 responses include a warning about operations that need the cache along with
 recovery instructions after a failed build. An archive with no messages gets
@@ -4438,7 +4449,7 @@ schedules go in `[[accounts]]` sections.
 
 | Key | Default | Description |
 |---|---|---|
-| `api_port` | `0` (auto-select) | Port the server listens on; `0` picks an open port at startup and clients discover it automatically. Set a fixed port for remote/NAS deployments. |
+| `api_port` | `0` (auto-select) | With `0`, msgvault reuses the last automatic port if available. Otherwise it picks and saves a new one. Clients discover the port automatically. Set a fixed port for remote/NAS deployments. |
 | `bind_addr` | `127.0.0.1` | Bind address |
 | `api_key` | — | API key for authentication |
 | `agent_access` | `false` | Enable restricted agent grants; requires an effective API key and a daemon restart after changes |
@@ -4514,17 +4525,34 @@ if not, setup downloads the local model when needed. Both save the
 message-search configuration. Setup then publishes the provider to the running
 daemon and builds the message index. Setup skips missing optional NVIDIA GPU
 packs. To add them, run `msgvault setup providers --local-embeddings` while no
-local embedding server is running; it shows the download size and asks first.
+local embedding server is running; it shows the download size and proceeds without asking.
 Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
-retries the current saved settings and key. A disabled custom provider stays
-off; Turn on activates a disabled built-in provider and downloads its model when
-needed. If a provider is already running,
+retries the current saved settings and key. If the saved provider is off,
+`POST` turns it back on, including Ollama, a hosted provider, or your own
+server, and resumes an unfinished index for the same model and settings. It
+downloads a missing model only for the built-in provider. If a provider is already running,
 the setup retry uses its running settings; changes waiting for a restart stay
 pending. Document and people consent stay separate from message activation.
 
-Both routes require owner access. `POST` returns `202` for a new or
-already-running setup, or `503 unavailable` when setup cannot be admitted.
+Call `DELETE /api/v1/embeddings/local` with no body to turn off search by
+meaning without a restart. It stops a running setup, scheduled indexing, and
+`msgvault embeddings build`, then saves `[vector] enabled = false` so search
+stays off after a restart. The provider settings and the index stay saved for
+the next `POST`. While search is off, `mode=auto` returns full-text results with
+`fallback_reason` set to `vector_not_enabled`, and message searches with
+`mode=vector` or `mode=hybrid` and semantic person search return
+`503 vector_not_enabled`. Photo search keeps
+its own setting. If built-in photo search is on, `DELETE` also saves
+`enabled = true` and `provider = "builtin"` under `[vector.multimodal]` where
+they're missing, because photos are on by default only while search by meaning is.
+
+All three routes require owner access. `POST` returns `202` for a new or
+already-running setup, or `503 unavailable` when setup cannot be admitted,
+including while a `DELETE` is in progress. `DELETE` returns `204 No Content` on success,
+or `503 unavailable` when another `DELETE` is in progress, the
+settings cannot be saved, or local setup is unavailable. If the save fails,
+search stays on, but a setup it already stopped does not resume.
 `GET` returns `503 unavailable` when inspection fails or local setup is
 unavailable. Failures after admission appear in the polled `error` field. For
 index coverage and throughput, use

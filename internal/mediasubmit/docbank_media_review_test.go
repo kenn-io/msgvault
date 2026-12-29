@@ -68,9 +68,10 @@ func preparePendingProcess(t *testing.T, worker *MediaSubmitter, destination str
 	operation.SourceVersionID = mappings[0].SourceVersionID
 	operation.ContentVersionID = mappings[0].ContentVersionID
 	operation.DocbankOccurrenceID = mappings[0].DocbankOccurrenceID
-	operation.FrozenRequestJSON = mustJSON(docbankmedia.Processing{
+	operation.FrozenRequestJSON, err = encodeJSON(docbankmedia.Processing{
 		Profile: operation.ProcessingProfile, SuppliedInputID: operation.SuppliedInputID,
 	})
+	require.NoError(t, err)
 	prepared, err := worker.prepareOperation(t.Context(), operation)
 	require.NoError(t, err)
 	return prepared

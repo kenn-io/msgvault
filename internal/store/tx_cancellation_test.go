@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
+	"go.kenn.io/msgvault/internal/testutil/logtest"
 )
 
 func TestTransactionBeginFailureLogLevel(t *testing.T) {
@@ -26,7 +28,7 @@ func TestTransactionBeginFailureLogLevel(t *testing.T) {
 					assert, require := assert.New(t), require.New(t)
 					db := openLoggedMem(t)
 					st := &Store{db: db}
-					ctx := WithRequestID(t.Context(), "test-request")
+					ctx := sqltrace.WithRequestID(t.Context(), "test-request")
 					wantLevel := slog.LevelWarn.String()
 					var wantErr error
 					switch failure {
@@ -44,7 +46,7 @@ func TestTransactionBeginFailureLogLevel(t *testing.T) {
 					case "closed database":
 						require.NoError(db.Close())
 					}
-					logs := captureSlog(t)
+					logs := logtest.Capture(t)
 					var err error
 					if snapshot {
 						_, release, beginErr := st.BeginReadSnapshotContext(ctx)
@@ -94,7 +96,7 @@ func TestTransactionRollbackFailureWarning(t *testing.T) {
 			})
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			st := &Store{db: newLoggedDB(db, identityRebind), dialect: &SQLiteDialect{}}
-			logs := captureSlog(t)
+			logs := logtest.Capture(t)
 			err := st.withTxContext(t.Context(), func(*loggedTx) error { return context.Canceled })
 			require.ErrorIs(t, err, context.Canceled)
 			record := findLogLineByMsg(t, logs, "sql tx rollback failed")

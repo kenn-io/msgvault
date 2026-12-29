@@ -12,7 +12,9 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -313,8 +315,8 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 
 func TestSplitPersonMerge_CardDAVConflictBaseline(t *testing.T) {
 	ctx := t.Context()
-	st, _, book, card := seededCardDAVConflictMapping(t)
-	survivor := mustPromotedPerson(ctx, t, st, "local@example.test", "Local")
+	st, _, book, card := carddavfixture.SeededConflictMapping(t)
+	survivor := storetest.MustPromotedPerson(ctx, t, st, "local@example.test", "Local")
 	absorbed, err := st.GetPersonContext(ctx, *card.PersonID)
 	require.NoError(t, err)
 	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
@@ -327,7 +329,7 @@ func TestSplitPersonMerge_CardDAVConflictBaseline(t *testing.T) {
 	baseline, err := st.GetCardDAVResourceContext(ctx, book.ID, card.Href)
 	require.NoError(t, err)
 	require.NotEqual(t, card.LocalHash, baseline.LocalHash)
-	_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(baseline))
+	_, err = st.RecordCardDAVConflictContext(ctx, carddavfixture.ConflictCapture(baseline))
 	require.NoError(t, err)
 
 	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
@@ -357,7 +359,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			assert := assert.New(t)
 			ctx := t.Context()
 			st, account, book := storetest.NewCardDAVStore(t)
-			remote := remoteResource(
+			remote := carddavfixture.RemoteResource(
 				book.CanonicalURL+test.name+".vcf",
 				"zero-participant-"+test.name,
 				"CardDAV "+test.name,
@@ -376,7 +378,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			require.NoError(err)
 			require.Empty(cardDAVPerson.ParticipantIDs)
 
-			localPerson := mustPromotedPerson(t.Context(), t, st,
+			localPerson := storetest.MustPromotedPerson(t.Context(), t, st,
 				"zero-participant-local-"+test.name+"@example.test", "Local "+test.name)
 			survivor, absorbed := localPerson, cardDAVPerson
 			if test.cardDAVIsSurvivor {
@@ -408,7 +410,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			resource, err = st.GetCardDAVResourceContext(ctx, book.ID, remote.Href)
 			require.NoError(err)
 			require.NotNil(resource.PersonID)
-			assert.Equal(mustPersonSnapshot(t, st, *resource.PersonID).Fingerprint, resource.LocalHash)
+			assert.Equal(storetest.MustPersonSnapshot(t, st, *resource.PersonID).Fingerprint, resource.LocalHash)
 			if test.wantResourceOnSource {
 				assert.Equal(split.SourcePerson.ID, *resource.PersonID)
 			} else {
@@ -466,9 +468,9 @@ func TestSplitPersonMerge_ExactReversalRestoresIdentityCandidates(t *testing.T) 
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-candidate-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-candidate-absorbed@example.com", "Absorbed")
-	other := mustPromotedPerson(t.Context(), t, st, "split-candidate-other@example.com", "Other")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-candidate-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-candidate-absorbed@example.com", "Absorbed")
+	other := storetest.MustPromotedPerson(t.Context(), t, st, "split-candidate-other@example.com", "Other")
 	absorbedSource, err := st.GetOrCreateSource("gmail", "split-candidates-absorbed")
 	require.NoError(err)
 	survivorSource, err := st.GetOrCreateSource("gmail", "split-candidates-survivor")
@@ -596,11 +598,11 @@ func TestSplitPersonMerge_ExactReversalKeepsExternalMergeLineage(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-lineage-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-lineage-absorbed@example.com", "Absorbed")
-	externalSurvivor := mustPromotedPerson(t.Context(), t, st,
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-lineage-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-lineage-absorbed@example.com", "Absorbed")
+	externalSurvivor := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-lineage-external-survivor@example.com", "External Survivor")
-	externalAbsorbed := mustPromotedPerson(t.Context(), t, st,
+	externalAbsorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-lineage-external-absorbed@example.com", "External Absorbed")
 	relationshipIDs := make([]int64, 0, 2)
 	for _, personID := range []int64{survivor.ID, absorbed.ID} {
@@ -666,11 +668,11 @@ func TestSplitPersonMerge_ExactReversalSkipsUnsupportedGeneratedCandidate(t *tes
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st,
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-generated-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st,
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-generated-absorbed@example.com", "Absorbed")
-	other := mustPromotedPerson(t.Context(), t, st,
+	other := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-generated-other@example.com", "Other")
 	absorbedSource, err := st.GetOrCreateSource("gmail", "split-generated-absorbed")
 	require.NoError(err)
@@ -743,11 +745,11 @@ func TestSplitPersonMerge_ExactReversalSkipsIndividuallyUnsupportedEvidence(t *t
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st,
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-evidence-support-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st,
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-evidence-support-absorbed@example.com", "Absorbed")
-	other := mustPromotedPerson(t.Context(), t, st,
+	other := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-evidence-support-other@example.com", "Other")
 	removedSource, err := st.GetOrCreateSource("gmail", "split-evidence-support-removed")
 	require.NoError(err)
@@ -821,9 +823,9 @@ func TestSplitPersonMerge_ExactReversalSkipsUnsupportedEvidenceForCollapsedCandi
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st,
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-collapsed-evidence-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st,
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-collapsed-evidence-absorbed@example.com", "Absorbed")
 	removedSource, err := st.GetOrCreateSource("gmail", "split-collapsed-evidence-removed")
 	require.NoError(err)
@@ -912,9 +914,9 @@ func TestSplitPersonMerge_ExactReversalAfterChainedMergeRebasesCompositeKeyJourn
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	first := mustPromotedPerson(t.Context(), t, st, "split-chain-first@example.com", "First")
-	second := mustPromotedPerson(t.Context(), t, st, "split-chain-second@example.com", "Second")
-	third := mustPromotedPerson(t.Context(), t, st, "split-chain-third@example.com", "Third")
+	first := storetest.MustPromotedPerson(t.Context(), t, st, "split-chain-first@example.com", "First")
+	second := storetest.MustPromotedPerson(t.Context(), t, st, "split-chain-second@example.com", "Second")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-chain-third@example.com", "Third")
 	entry, err := st.CreateDailyNoteEntryContext(ctx, store.DailyNoteEntryInput{
 		LocalDate: "2026-08-19", Body: "belongs to second", Author: "test",
 		PersonIDs: []int64{second.ID},
@@ -963,10 +965,10 @@ func TestSplitPersonMerge_ExactReversalAfterChainedMergeRebasesEmploymentJournal
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	first := mustPromotedPerson(t.Context(), t, st, "split-chain-job-first@example.com", "First")
-	second := mustPromotedPerson(t.Context(), t, st, "split-chain-job-second@example.com", "Second")
-	third := mustPromotedPerson(t.Context(), t, st, "split-chain-job-third@example.com", "Third")
-	organization := mustOrganization(t, st, "Split Chained Employment")
+	first := storetest.MustPromotedPerson(t.Context(), t, st, "split-chain-job-first@example.com", "First")
+	second := storetest.MustPromotedPerson(t.Context(), t, st, "split-chain-job-second@example.com", "Second")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-chain-job-third@example.com", "Third")
+	organization := storetest.MustOrganization(t, st, "Split Chained Employment")
 	secondEmployment, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 		PersonID: second.ID, OrganizationID: organization.ID,
 		Title: new("Engineer"), Source: store.ProvenanceUser,
@@ -1016,9 +1018,9 @@ func TestSplitPersonMerge_LaterSplitRebasesEarlierCompositeKeyJournal(t *testing
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	first := mustPromotedPerson(t.Context(), t, st, "split-rebase-first@example.com", "First")
-	second := mustPromotedPerson(t.Context(), t, st, "split-rebase-second@example.com", "Second")
-	third := mustPromotedPerson(t.Context(), t, st, "split-rebase-third@example.com", "Third")
+	first := storetest.MustPromotedPerson(t.Context(), t, st, "split-rebase-first@example.com", "First")
+	second := storetest.MustPromotedPerson(t.Context(), t, st, "split-rebase-second@example.com", "Second")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-rebase-third@example.com", "Third")
 	entry, err := st.CreateDailyNoteEntryContext(ctx, store.DailyNoteEntryInput{
 		LocalDate: "2026-08-20", Body: "belongs to second", Author: "test",
 		PersonIDs: []int64{second.ID},
@@ -1076,10 +1078,10 @@ func TestSplitPersonMerge_LaterSplitRebasesEarlierDeduplicatedRowJournal(t *test
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	first := mustPromotedPerson(t.Context(), t, st, "split-dedup-first@example.com", "First")
-	second := mustPromotedPerson(t.Context(), t, st, "split-dedup-second@example.com", "Second")
-	third := mustPromotedPerson(t.Context(), t, st, "split-dedup-third@example.com", "Third")
-	organization := mustOrganization(t, st, "Split Dedup Rebase Organization")
+	first := storetest.MustPromotedPerson(t.Context(), t, st, "split-dedup-first@example.com", "First")
+	second := storetest.MustPromotedPerson(t.Context(), t, st, "split-dedup-second@example.com", "Second")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-dedup-third@example.com", "Third")
+	organization := storetest.MustOrganization(t, st, "Split Dedup Rebase Organization")
 	secondEmployment, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 		PersonID: second.ID, OrganizationID: organization.ID,
 		Title: new("Engineer"), Source: store.ProvenanceUser,
@@ -1147,9 +1149,9 @@ func TestSplitPersonMerge_ReverseLaterMergeAfterManualLink(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
-	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
-	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
+	second := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
+	first := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
 	firstMerge, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
 		SurvivorID: first.ID, AbsorbedID: second.ID,
 		ExpectedSurvivorRevision: first.Revision,
@@ -1189,7 +1191,7 @@ func TestSplitPersonMerge_UnlinkedPairs(t *testing.T) {
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
 			pair := func(first, second string) *store.Person {
-				person := mustPromotedPerson(ctx, t, st, first+"@example.com", first)
+				person := storetest.MustPromotedPerson(ctx, t, st, first+"@example.com", first)
 				alias, err := st.EnsureParticipant(second+"@example.com", second, "example.com")
 				require.NoError(err)
 				_, err = st.LinkParticipants(person.ParticipantIDs[0], alias)
@@ -1239,7 +1241,7 @@ func TestSplitPersonMerge_ReversalKeepsEarlierUnlink(t *testing.T) {
 	f := newPersonSplitFixture(t)
 	_, err := f.store.UnlinkParticipants(f.survivorParticipant, f.absorbedParticipants[0])
 	require.NoError(err)
-	later := mustPromotedPerson(ctx, t, f.store, "split-after-unlink@example.com", "Later")
+	later := storetest.MustPromotedPerson(ctx, t, f.store, "split-after-unlink@example.com", "Later")
 	current, err := f.store.GetPersonContext(ctx, f.survivor.ID)
 	require.NoError(err)
 	merged, err := f.store.MergePersonsContext(ctx, store.PersonMergeRequest{
@@ -1264,9 +1266,9 @@ func TestSplitPersonMerge_PartialSplitThenLaterReversal(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
 	// The split-out address and the later one have the lowest IDs, so merges link through them.
-	first := mustPromotedPerson(ctx, t, st, "split-order-b@example.com", "B")
-	later := mustPromotedPerson(ctx, t, st, "split-order-d@example.com", "D")
-	survivor := mustPromotedPerson(ctx, t, st, "split-order-a@example.com", "A")
+	first := storetest.MustPromotedPerson(ctx, t, st, "split-order-b@example.com", "B")
+	later := storetest.MustPromotedPerson(ctx, t, st, "split-order-d@example.com", "D")
+	survivor := storetest.MustPromotedPerson(ctx, t, st, "split-order-a@example.com", "A")
 	c, err := st.EnsureParticipant("split-order-c@example.com", "C", "example.com")
 	require.NoError(err)
 	_, err = st.LinkParticipants(first.ParticipantIDs[0], c)
@@ -1307,10 +1309,10 @@ func TestSplitPersonMerge_ReverseMiddleMergeAfterManualLink(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	a := mustPromotedPerson(ctx, t, st, "split-chain-a@example.com", "A")
-	b := mustPromotedPerson(ctx, t, st, "split-chain-b@example.com", "B")
-	c := mustPromotedPerson(ctx, t, st, "split-chain-c@example.com", "C")
-	x := mustPromotedPerson(ctx, t, st, "split-chain-x@example.com", "X")
+	a := storetest.MustPromotedPerson(ctx, t, st, "split-chain-a@example.com", "A")
+	b := storetest.MustPromotedPerson(ctx, t, st, "split-chain-b@example.com", "B")
+	c := storetest.MustPromotedPerson(ctx, t, st, "split-chain-c@example.com", "C")
+	x := storetest.MustPromotedPerson(ctx, t, st, "split-chain-x@example.com", "X")
 	merge := func(survivorID, absorbedID int64) *store.PersonMergeResult {
 		survivor, err := st.GetPersonContext(ctx, survivorID)
 		require.NoError(err)
@@ -1350,9 +1352,9 @@ func TestSplitPersonMerge_EarlierSplitKeepsRemainingAddressesTogether(t *testing
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
-	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
-	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
+	second := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
+	first := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
 	firstMerge, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
 		SurvivorID: first.ID, AbsorbedID: second.ID,
 		ExpectedSurvivorRevision: first.Revision,
@@ -1385,9 +1387,9 @@ func TestSplitPersonMerge_ReverseLaterMergeWithAbsorbedAlias(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
-	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
-	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
+	second := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
+	first := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
 	firstMerge, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
 		SurvivorID: first.ID, AbsorbedID: second.ID,
 		ExpectedSurvivorRevision: first.Revision,
@@ -1425,9 +1427,9 @@ func TestSplitPersonMerge_LaterMergeIsPartialAfterEarlierSurvivorLineageSplit(t 
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
-	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
-	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
+	second := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
+	first := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
 	secondName, err := st.AddPersonNameContext(ctx, second.ID, store.PersonNameInput{
 		NameKind: store.PersonNameFormatted, Formatted: new("Nested Second"),
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
@@ -1499,9 +1501,9 @@ func TestSplitPersonMerge_ChainedPartialSplitsReleasePersonDeletion(t *testing.T
 	require := require.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	first := mustPromotedPerson(t.Context(), t, st, "split-chain-first@example.com", "First")
-	second := mustPromotedPerson(t.Context(), t, st, "split-chain-second@example.com", "Second")
-	third := mustPromotedPerson(t.Context(), t, st, "split-chain-third@example.com", "Third")
+	first := storetest.MustPromotedPerson(t.Context(), t, st, "split-chain-first@example.com", "First")
+	second := storetest.MustPromotedPerson(t.Context(), t, st, "split-chain-second@example.com", "Second")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-chain-third@example.com", "Third")
 	secondName, err := st.AddPersonNameContext(ctx, second.ID, store.PersonNameInput{
 		NameKind: store.PersonNameFormatted, Formatted: new("Second Profile"),
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
@@ -1531,7 +1533,7 @@ func TestSplitPersonMerge_ChainedPartialSplitsReleasePersonDeletion(t *testing.T
 		ExpectedSourceRevision: secondMerge.Person.Revision,
 		IdempotencyKey:         "split-chain-survivor-first", Actor: "test",
 	})
-	require.ErrorIs(err, store.ErrPersonSplitParticipants)
+	require.ErrorIs(err, personmerge.ErrSplitParticipants)
 
 	secondSplit, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
 		SourcePersonID: secondMerge.Person.ID, MergeID: secondMerge.Merge.ID,
@@ -1583,9 +1585,9 @@ func TestSplitPersonMerge_ExactReversalPreservesPostMergeRowDeletion(t *testing.
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-delete-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-delete-absorbed@example.com", "Absorbed")
-	organization := mustOrganization(t, st, "Split Delete Organization")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-delete-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-delete-absorbed@example.com", "Absorbed")
+	organization := storetest.MustOrganization(t, st, "Split Delete Organization")
 	_, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 		PersonID: absorbed.ID, OrganizationID: organization.ID,
 		Title: new("Engineer"), Source: store.ProvenanceUser,
@@ -1631,9 +1633,9 @@ func TestSplitPersonMerge_ExactReversalRestoresDeduplicatedRows(t *testing.T) {
 	require := require.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-job-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-job-absorbed@example.com", "Absorbed")
-	organization := mustOrganization(t, st, "Split Shared Employer")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-job-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-job-absorbed@example.com", "Absorbed")
+	organization := storetest.MustOrganization(t, st, "Split Shared Employer")
 	_, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 		PersonID: survivor.ID, OrganizationID: organization.ID,
 		Title: new("Engineer"), Source: store.ProvenanceUser,
@@ -1676,9 +1678,9 @@ func TestSplitPersonMerge_ExactReversalPreservesDeletedDeduplicationTarget(t *te
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-deleted-dedup-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-deleted-dedup-absorbed@example.com", "Absorbed")
-	organization := mustOrganization(t, st, "Split Deleted Dedup Employer")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-deleted-dedup-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-deleted-dedup-absorbed@example.com", "Absorbed")
+	organization := storetest.MustOrganization(t, st, "Split Deleted Dedup Employer")
 	for _, personID := range []int64{survivor.ID, absorbed.ID} {
 		_, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 			PersonID: personID, OrganizationID: organization.ID,
@@ -1732,10 +1734,10 @@ func TestSplitPersonMerge_ExactReversalAdvancesMovedRowRevision(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-revision-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-revision-absorbed@example.com", "Absorbed")
-	other := mustPromotedPerson(t.Context(), t, st, "split-revision-other@example.com", "Other")
-	organization := mustOrganization(t, st, "Split Revision Organization")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-revision-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-revision-absorbed@example.com", "Absorbed")
+	other := storetest.MustPromotedPerson(t.Context(), t, st, "split-revision-other@example.com", "Other")
+	organization := storetest.MustOrganization(t, st, "Split Revision Organization")
 	original, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 		PersonID: absorbed.ID, OrganizationID: organization.ID,
 		Title: new("Engineer"), Source: store.ProvenanceUser,
@@ -1747,13 +1749,13 @@ func TestSplitPersonMerge_ExactReversalAdvancesMovedRowRevision(t *testing.T) {
 	})
 	require.NoError(err)
 	rawVCard := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Revision\r\nEND:VCARD\r\n")
-	envelope := parseStoreEnvelope(t, rawVCard, "split-revision-book", "split-revision-card")
+	envelope := storetest.ParseEnvelope(t, rawVCard, "split-revision-book", "split-revision-card")
 	envelope.CanonicalPersonUID = absorbed.VCardUID
 	originalEnvelope, err := st.PutVCardResourceEnvelopeContext(ctx, store.VCardResourceEnvelopeInput{
 		PersonID: absorbed.ID, Envelope: envelope,
 	})
 	require.NoError(err)
-	survivorEnvelope := parseStoreEnvelope(t,
+	survivorEnvelope := storetest.ParseEnvelope(t,
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Survivor\r\nEND:VCARD\r\n"),
 		"split-revision-book", "split-revision-survivor-card")
 	survivorEnvelope.CanonicalPersonUID = survivor.VCardUID
@@ -1827,8 +1829,8 @@ func TestSplitPersonMerge_ExactReversalReleasesPersonDeletion(t *testing.T) {
 	require := require.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-delete-reference-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-delete-reference-absorbed@example.com", "Absorbed")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-delete-reference-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-delete-reference-absorbed@example.com", "Absorbed")
 	for personID, channel := range map[int64]string{
 		survivor.ID: "email", absorbed.ID: "chat",
 	} {
@@ -1894,8 +1896,8 @@ func TestSplitPersonMerge_ExactReversalRestoresRetainedCollisionsInPlace(t *test
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-retained-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-retained-absorbed@example.com", "Absorbed")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-retained-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-retained-absorbed@example.com", "Absorbed")
 	resourceUID := "shared-resource"
 	propertyID := "shared-property"
 	sourceRef := "shared-book"
@@ -1976,8 +1978,8 @@ func TestSplitPersonMerge_ExactReversalFinalizesPendingCandidates(t *testing.T) 
 	assert := assert.New(t)
 	ctx := t.Context()
 	f := storetest.New(t)
-	survivor := mustPromotedPerson(t.Context(), t, f.Store, "split-candidate-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, f.Store, "split-candidate-absorbed@example.com", "Absorbed")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-candidate-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-candidate-absorbed@example.com", "Absorbed")
 	for personID, channel := range map[int64]string{survivor.ID: "email", absorbed.ID: "chat"} {
 		_, err := f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
 			PersonID: personID, DefinitionSlug: store.AttributeSlugPrimaryChannel,
@@ -2020,8 +2022,8 @@ func TestSplitPersonMerge_ExactReversalRejectsAcceptedCandidates(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	f := storetest.New(t)
-	survivor := mustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-absorbed@example.com", "Absorbed")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-absorbed@example.com", "Absorbed")
 	for personID, channel := range map[int64]string{survivor.ID: "email", absorbed.ID: "chat"} {
 		_, err := f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
 			PersonID: personID, DefinitionSlug: store.AttributeSlugPrimaryChannel,
@@ -2077,9 +2079,9 @@ func TestSplitPersonMerge_ExactReversalRejectsAcceptedAbsorbedCandidateFromEarli
 	assert := assert.New(t)
 	ctx := t.Context()
 	f := storetest.New(t)
-	first := mustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-chain-first@example.com", "First")
-	second := mustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-chain-second@example.com", "Second")
-	third := mustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-chain-third@example.com", "Third")
+	first := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-chain-first@example.com", "First")
+	second := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-chain-second@example.com", "Second")
+	third := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-reviewed-chain-third@example.com", "Third")
 	for personID, channel := range map[int64]string{first.ID: "email", second.ID: "chat"} {
 		_, err := f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
 			PersonID: personID, DefinitionSlug: store.AttributeSlugPrimaryChannel,
@@ -2143,9 +2145,9 @@ func TestSplitPersonMerge_ExactReversalAllowsCandidateAcceptedBeforeMerge(t *tes
 	assert := assert.New(t)
 	ctx := t.Context()
 	f := storetest.New(t)
-	first := mustPromotedPerson(t.Context(), t, f.Store, "split-preaccepted-first@example.com", "First")
-	second := mustPromotedPerson(t.Context(), t, f.Store, "split-preaccepted-second@example.com", "Second")
-	third := mustPromotedPerson(t.Context(), t, f.Store, "split-preaccepted-third@example.com", "Third")
+	first := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-preaccepted-first@example.com", "First")
+	second := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-preaccepted-second@example.com", "Second")
+	third := storetest.MustPromotedPerson(t.Context(), t, f.Store, "split-preaccepted-third@example.com", "Third")
 	for personID, channel := range map[int64]string{first.ID: "email", second.ID: "chat"} {
 		_, err := f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
 			PersonID: personID, DefinitionSlug: store.AttributeSlugPrimaryChannel,
@@ -2247,9 +2249,9 @@ func TestSplitPersonMerge_ExactReversalRestoresTracking(t *testing.T) {
 			assert := assert.New(t)
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
-			survivor := mustPromotedPerson(t.Context(), t, st,
+			survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 				"tracking-survivor-"+test.name+"@example.com", "Survivor")
-			absorbed := mustPromotedPerson(t.Context(), t, st,
+			absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 				"tracking-absorbed-"+test.name+"@example.com", "Absorbed")
 			if test.trackSurvivor {
 				_, err := st.SetPersonTrackingContext(ctx, survivor.ID, true)
@@ -2292,9 +2294,9 @@ func TestSplitPersonMerge_ExactReversalReconcilesDeduplicatedTracking(t *testing
 		assert := assert.New(t)
 		ctx := t.Context()
 		st := testutil.NewTestStore(t)
-		survivor := mustPromotedPerson(t.Context(), t, st,
+		survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 			"tracking-change-survivor@example.com", "Survivor")
-		absorbed := mustPromotedPerson(t.Context(), t, st,
+		absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 			"tracking-change-absorbed@example.com", "Absorbed")
 		_, err := st.SetPersonTrackingContext(ctx, survivor.ID, true)
 		require.NoError(err)
@@ -2330,11 +2332,11 @@ func TestSplitPersonMerge_ExactReversalReconcilesDeduplicatedTracking(t *testing
 		assert := assert.New(t)
 		ctx := t.Context()
 		st := testutil.NewTestStore(t)
-		survivor := mustPromotedPerson(t.Context(), t, st,
+		survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 			"tracking-reassign-survivor@example.com", "Survivor")
-		absorbed := mustPromotedPerson(t.Context(), t, st,
+		absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 			"tracking-reassign-absorbed@example.com", "Absorbed")
-		reassigned := mustPromotedPerson(t.Context(), t, st,
+		reassigned := storetest.MustPromotedPerson(t.Context(), t, st,
 			"tracking-reassign-target@example.com", "Target")
 		_, err := st.SetPersonTrackingContext(ctx, survivor.ID, true)
 		require.NoError(err)
@@ -2375,9 +2377,9 @@ func TestSplitPersonMerge_ExactReversalPreservesRecreatedTracking(t *testing.T) 
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st,
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 		"tracking-recreated-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st,
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 		"tracking-recreated-absorbed@example.com", "Absorbed")
 	_, err := st.SetPersonTrackingContext(ctx, absorbed.ID, true)
 	require.NoError(err)
@@ -2421,10 +2423,10 @@ func TestSplitPersonMerge_ExactReversalThreeWayRestoresMergeOwnedFields(t *testi
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-fields-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-fields-absorbed@example.com", "Absorbed")
-	survivorOrg := mustOrganization(t, st, "Split Survivor Primary")
-	absorbedOrg := mustOrganization(t, st, "Split Absorbed Primary")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-fields-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-fields-absorbed@example.com", "Absorbed")
+	survivorOrg := storetest.MustOrganization(t, st, "Split Survivor Primary")
+	absorbedOrg := storetest.MustOrganization(t, st, "Split Absorbed Primary")
 	_, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 		PersonID: survivor.ID, OrganizationID: survivorOrg.ID, Title: new("Engineer"),
 		IsPrimary: new(true), Source: store.ProvenanceUser,
@@ -2491,10 +2493,10 @@ func TestSplitPersonMerge_ExactReversalPreservesPostMergePersonReassignment(t *t
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-reassign-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-reassign-absorbed@example.com", "Absorbed")
-	third := mustPromotedPerson(t.Context(), t, st, "split-reassign-third@example.com", "Third")
-	organization := mustOrganization(t, st, "Split Reassignment Organization")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-reassign-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-reassign-absorbed@example.com", "Absorbed")
+	third := storetest.MustPromotedPerson(t.Context(), t, st, "split-reassign-third@example.com", "Third")
+	organization := storetest.MustOrganization(t, st, "Split Reassignment Organization")
 	absorbedEmployment, err := st.AddEmploymentContext(ctx, store.EmploymentInput{
 		PersonID: absorbed.ID, OrganizationID: organization.ID,
 		Title: new("Engineer"), Source: store.ProvenanceUser,
@@ -2547,11 +2549,11 @@ func TestSplitPersonMerge_ExactReversalSkipsDeletedRelationshipType(t *testing.T
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st,
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-dependency-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st,
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-dependency-absorbed@example.com", "Absorbed")
-	reviewOwner := mustPromotedPerson(t.Context(), t, st,
+	reviewOwner := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-dependency-review@example.com", "Review Owner")
 	relationshipType, err := st.CreateRelationshipTypeContext(ctx,
 		store.RelationshipTypeInput{
@@ -2615,13 +2617,13 @@ func TestSplitPersonMerge_ExactReversalNullsMissingDependencyOnRecreatedReview(t
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st,
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-recreated-review-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st,
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-recreated-review-absorbed@example.com", "Absorbed")
-	other := mustPromotedPerson(t.Context(), t, st,
+	other := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-recreated-review-other@example.com", "Other")
-	matched := mustPromotedPerson(t.Context(), t, st,
+	matched := storetest.MustPromotedPerson(t.Context(), t, st,
 		"split-recreated-review-matched@example.com", "Matched")
 	relationshipType, err := st.CreateRelationshipTypeContext(ctx,
 		store.RelationshipTypeInput{
@@ -2704,11 +2706,11 @@ func TestSplitPersonMerge_ExactReversalRestoresRelationshipReviewDependency(t *t
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-review-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-review-absorbed@example.com", "Absorbed")
-	other := mustPromotedPerson(t.Context(), t, st, "split-review-other@example.com", "Other")
-	reviewOwner := mustPromotedPerson(t.Context(), t, st, "split-review-owner@example.com", "Review Owner")
-	pendingOwner := mustPromotedPerson(t.Context(), t, st, "split-review-pending@example.com", "Pending Owner")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-review-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-review-absorbed@example.com", "Absorbed")
+	other := storetest.MustPromotedPerson(t.Context(), t, st, "split-review-other@example.com", "Other")
+	reviewOwner := storetest.MustPromotedPerson(t.Context(), t, st, "split-review-owner@example.com", "Review Owner")
+	pendingOwner := storetest.MustPromotedPerson(t.Context(), t, st, "split-review-pending@example.com", "Pending Owner")
 	survivorEdge, err := st.AddPersonRelationshipContext(ctx, store.PersonRelationshipInput{
 		SourcePersonID: survivor.ID, TargetPersonID: other.ID, TypeSlug: "friend",
 		Source: store.ProvenanceUser, Actor: "test",
@@ -2792,9 +2794,9 @@ func TestSplitPersonMerge_ExactReversalRestoresIdentityEvidenceDependency(t *tes
 	require := require.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "split-evidence-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "split-evidence-absorbed@example.com", "Absorbed")
-	other := mustPromotedPerson(t.Context(), t, st, "split-evidence-other@example.com", "Other")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "split-evidence-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "split-evidence-absorbed@example.com", "Absorbed")
+	other := storetest.MustPromotedPerson(t.Context(), t, st, "split-evidence-other@example.com", "Other")
 	source, err := st.GetOrCreateSource("gmail", "split-evidence")
 	require.NoError(err)
 	input := func(personID int64) store.IdentityMatchCandidateInput {
@@ -2902,7 +2904,7 @@ func TestSplitPersonMerge_PartialRejectsAcceptedCandidateAcrossBoundary(t *testi
 	_, _, err = f.store.AcceptIdentityMatchCandidateContext(
 		ctx, candidate.ID, "system", nil)
 	require.NoError(err)
-	lo, hi := normalizeEdgeForTest(selected, retained)
+	lo, hi := storetest.NormalizeEdge(selected, retained)
 	var linkOwner int64
 	require.NoError(f.store.DB().QueryRowContext(ctx, f.store.Rebind(`
 		SELECT identity_match_candidate_id FROM participant_links
@@ -3011,7 +3013,7 @@ func TestSplitPersonMerge_Validation(t *testing.T) {
 	unknown.IdempotencyKey = "split-unknown"
 	unknown.ParticipantIDs = []int64{f.survivorParticipant}
 	_, err = f.store.SplitPersonMergeContext(ctx, unknown)
-	require.ErrorIs(err, store.ErrPersonSplitParticipants)
+	require.ErrorIs(err, personmerge.ErrSplitParticipants)
 
 	first, err := f.store.SplitPersonMergeContext(ctx, base)
 	require.NoError(err)
@@ -3039,7 +3041,7 @@ func TestSplitPersonMerge_Validation(t *testing.T) {
 	mixed.IdempotencyKey = "split-mixed"
 	mixed.ParticipantIDs = []int64{f.survivorParticipant, f.absorbedParticipants[1]}
 	_, err = f.store.SplitPersonMergeContext(ctx, mixed)
-	require.ErrorIs(err, store.ErrPersonSplitParticipants)
+	require.ErrorIs(err, personmerge.ErrSplitParticipants)
 }
 
 func TestSplitPersonMerge_RecomputesActivityAndContactState(t *testing.T) {
@@ -3273,7 +3275,7 @@ func TestPersonSplitConcurrencySplitSplit(t *testing.T) {
 	for _, err := range errs {
 		if err != nil {
 			assert.True(errors.Is(err, store.ErrPersonSplitRevision) ||
-				errors.Is(err, store.ErrPersonSplitParticipants) ||
+				errors.Is(err, personmerge.ErrSplitParticipants) ||
 				errors.Is(err, store.ErrPersonMergeAlreadySplit),
 				"loser must report a typed stale-lineage error: %v", err)
 		}
@@ -3350,9 +3352,9 @@ func TestSplitPersonMerge_ExactReversalRestoresBriefEnrollment(t *testing.T) {
 			assert := assert.New(t)
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
-			survivor := mustPromotedPerson(t.Context(), t, st,
+			survivor := storetest.MustPromotedPerson(t.Context(), t, st,
 				"brief-split-survivor-"+test.name+"@example.com", "Survivor")
-			absorbed := mustPromotedPerson(t.Context(), t, st,
+			absorbed := storetest.MustPromotedPerson(t.Context(), t, st,
 				"brief-split-absorbed-"+test.name+"@example.com", "Absorbed")
 			if test.enrollSurvivor {
 				_, err := st.SetPersonBriefEnrollmentContext(ctx, survivor.ID, true, "owner", true)
@@ -3392,8 +3394,8 @@ func TestSplitPersonMerge_ExactReversalPreservesReplacedBriefEnrollment(t *testi
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	survivor := mustPromotedPerson(t.Context(), t, st, "brief-replaced-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, st, "brief-replaced-absorbed@example.com", "Absorbed")
+	survivor := storetest.MustPromotedPerson(t.Context(), t, st, "brief-replaced-survivor@example.com", "Survivor")
+	absorbed := storetest.MustPromotedPerson(t.Context(), t, st, "brief-replaced-absorbed@example.com", "Absorbed")
 	_, err := st.SetPersonBriefEnrollmentContext(ctx, absorbed.ID, true, "owner", true)
 	require.NoError(err)
 	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{

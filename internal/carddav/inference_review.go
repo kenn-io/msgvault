@@ -65,10 +65,17 @@ func (s *Service) PreviewPublication(ctx context.Context, personID int64) (*Publ
 	if err != nil {
 		return nil, err
 	}
-	fence := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+	fence, err := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+	if err != nil {
+		return nil, err
+	}
+	token, err := store.CardDAVReviewToken(fence)
+	if err != nil {
+		return nil, err
+	}
 	return &PublicationPreview{
 		PersonID: personID, AddressBook: publicAddressBookIdentity(source.Book.ID, source.Book.DisplayName),
-		Kind: PublicationReviewCurrent, VCard: string(plan.OutgoingBody), ApprovalToken: store.CardDAVReviewToken(fence),
+		Kind: PublicationReviewCurrent, VCard: string(plan.OutgoingBody), ApprovalToken: token,
 		ReviewRequired: source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID),
 	}, nil
 }
@@ -154,7 +161,10 @@ func (s *Service) currentPublicationPlanFromSource(ctx context.Context, personID
 	}
 	plan = store.CardDAVPublicationPlan{PersonID: personID, Desired: true, AddressBookID: source.Book.ID,
 		Href: href, OutgoingBody: body, OutgoingSemanticHash: semanticHash, LocalHash: hash}
-	fence := store.CardDAVCurrentReviewFence(source, body, href)
+	fence, err := store.CardDAVCurrentReviewFence(source, body, href)
+	if err != nil {
+		return nil, plan, err
+	}
 	plan.SourceFence = &fence
 	plan.OutgoingEnvelopeMetadata, err = vcard.MarshalResourceMetadata(envelope)
 	if err != nil {
@@ -202,8 +212,15 @@ func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, mutation
 	if token == "" {
 		prepared, err = s.store.PrepareCardDAVPublicationContext(ctx, plan)
 	} else {
-		fence := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
-		if store.CardDAVReviewToken(fence) != token {
+		fence, fenceErr := store.CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
+		if fenceErr != nil {
+			return fenceErr
+		}
+		current, tokenErr := store.CardDAVReviewToken(fence)
+		if tokenErr != nil {
+			return tokenErr
+		}
+		if current != token {
 			return store.ErrCardDAVReviewStale
 		}
 		prepared, err = s.store.PrepareReviewedCardDAVPublicationContext(ctx, store.CardDAVReviewedPublicationPlan{

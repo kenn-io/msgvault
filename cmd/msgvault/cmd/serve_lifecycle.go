@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/syncalert"
 )
 
@@ -29,10 +30,8 @@ const statusValue = "status"
 
 const (
 	backgroundServeReadyTimeout = 5 * time.Second
-	serveAPIShutdownTimeout     = 10 * time.Second
-	serveSchedulerStopTimeout   = 30 * time.Second
 	serveOperationDrainTimeout  = 30 * time.Minute
-	serveStopGraceTimeout       = serveAPIShutdownTimeout + serveSchedulerStopTimeout + serveOperationDrainTimeout + 5*time.Second
+	serveStopGraceTimeout       = daemonjobs.APIShutdownTimeout + daemonjobs.SchedulerStopTimeout + serveOperationDrainTimeout + 5*time.Second
 	serveBackgroundChildEnv     = "MSGVAULT_BACKGROUND_DAEMON"
 	// servePersistentChildEnv is an internal detached-child flag.
 	servePersistentChildEnv = "MSGVAULT_PERSISTENT_DAEMON"

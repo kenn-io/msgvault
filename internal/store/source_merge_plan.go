@@ -15,6 +15,7 @@ import (
 	"time"
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 type mergeConversation struct {
@@ -106,7 +107,7 @@ func mergeMessageFingerprint(ctx context.Context, tx *loggedTx, m mergeMessage) 
 			return "", err
 		}
 		if err == nil {
-			raw, err := decodeMessageRaw(compressed, compression)
+			raw, err := rawmessage.Decode(compressed, compression)
 			if err != nil {
 				return "", nil //nolint:nilerr // Unreadable MIME cannot prove complete attachment evidence.
 			}

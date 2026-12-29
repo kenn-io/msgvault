@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 )
 
 func TestRecipientSupportQueryLooksUpMessagesByID(t *testing.T) {
@@ -22,6 +23,6 @@ func TestRecipientSupportQueryLooksUpMessagesByID(t *testing.T) {
 		}
 	}
 	checkPlan("before optimization")
-	require.NoError(t, s.optimizeSQLiteWithin(t.Context(), dailyOptimizeTimeout, true))
+	require.NoError(t, s.optimizeSQLiteWithin(t.Context(), sqliteplanner.FullTimeout, true))
 	checkPlan("after optimization")
 }

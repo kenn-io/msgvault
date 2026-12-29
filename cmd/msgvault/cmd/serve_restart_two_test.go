@@ -41,16 +41,17 @@ type restartInvocation struct{ args []string }
 
 func TestServeRestartKeepsListener(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		overridden bool
-	}{{"automatic", false}, {"overridden", true}} {
-		t.Run(tc.name, func(t *testing.T) { testServeRestartKeepsListener(t, tc.overridden) })
+		name                  string
+		overridden, clearPort bool
+	}{{"automatic", false, false}, {"overridden", true, false}, {"clear fixed port", false, true}} {
+		t.Run(tc.name, func(t *testing.T) { testServeRestartKeepsListener(t, tc.overridden, tc.clearPort) })
 	}
 }
 
-func testServeRestartKeepsListener(t *testing.T, overridden bool) {
+func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 	t.Helper()
 	home := t.TempDir()
+	dataDir := home
 	configPath := filepath.Join(home, "config.toml")
 	configBindAddr := "127.0.0.1"
 	var configPortLine string
@@ -66,6 +67,8 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 			overridePort = freeTCPPort(t)
 		}
 		configPortLine = fmt.Sprintf("api_port = %d\n", configPort)
+	} else if clearPort {
+		configPortLine = fmt.Sprintf("api_port = %d\n", freeTCPPort(t))
 	}
 	config := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '%s'\n%sapi_key = 'test-restart-api-key'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", home, configBindAddr, configPortLine)
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
@@ -100,7 +103,7 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 				assert.Fail(t, "serve did not stop")
 			}
 		})
-		runtime, ready, err := waitForDaemonRuntime(ctx, home, 45*time.Second, daemonRuntimeReady, done)
+		runtime, ready, err := waitForDaemonRuntime(ctx, dataDir, 45*time.Second, daemonRuntimeReady, done)
 		require.NoError(t, err)
 		require.True(t, ready)
 		address := "http://" + net.JoinHostPort(runtime.Host, strconv.Itoa(runtime.Port))
@@ -121,8 +124,19 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 			require.NoError(t, <-done)
 			continue
 		}
+		if cycle == 0 && !overridden && !clearPort {
+			require.NoError(t, os.Remove(servePortPath(home)))
+		}
+		if cycle == 0 && clearPort {
+			config = strings.Replace(config, configPortLine, "", 1)
+			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
+		}
 		if cycle == 1 && !overridden {
 			testServeRestartRejectsInvalidConfig(t, configPath, config, address, replaced)
+			if !clearPort {
+				dataDir = filepath.Join(home, "new-data")
+				config = strings.Replace(config, fmt.Sprintf("data_dir = %q", home), fmt.Sprintf("data_dir = %q", dataDir), 1)
+			}
 			config = strings.Replace(config, "[analytics]", invalidEnrichment+"\n[analytics]", 1)
 			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 		}
@@ -143,9 +157,6 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 		require.NoError(t, <-done)
 		cancel()
 		args = next.args
-		if overridden && cycle == 0 {
-			args = []string{"msgvault", "--home", home, "--config", configPath, "serve"}
-		}
 	}
 }
 

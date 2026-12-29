@@ -3,29 +3,28 @@ package store
 import (
 	"bufio"
 	"bytes"
-	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -354,7 +353,7 @@ func (s *Store) loadGmailAuditEvidenceTx(
 		if !rawFormat.Valid || rawFormat.String != "mime" {
 			item.RawMIMEError = fmt.Sprintf("stored raw format %q is not MIME", rawFormat.String)
 		} else {
-			raw, _, decodeErr := decodeMessageRawBounded(
+			raw, _, decodeErr := rawmessage.DecodeBounded(
 				compressed, compression, GmailAuditMaxRawMIMEBytes, errGmailAuditRawMIMETooLarge)
 			if decodeErr != nil {
 				item.RawMIMEError = fmt.Sprintf("decode stored raw MIME: %v", decodeErr)
@@ -574,7 +573,7 @@ func (s *Store) MessageExistsBatchContext(ctx context.Context, sourceID int64, s
 	result := make(map[string]int64)
 	err := queryInChunksContext(ctx, s.db, sourceMessageIDs, []any{sourceID},
 		`SELECT source_message_id, id FROM messages WHERE source_id = ? AND source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var srcID string
 			var id int64
 			if err := rows.Scan(&srcID, &id); err != nil {
@@ -623,7 +622,7 @@ func (stored StoredMessage) Matches(message *Message, raw []byte) bool {
 		sameStoredInstant(stored.SentAt, message.SentAt) &&
 		sameStoredInstant(stored.InternalDate, message.InternalDate) &&
 		stored.Snippet.Valid == message.Snippet.Valid &&
-		(stored.Snippet == message.Snippet || stored.Snippet.String == cleanPostgresText(message.Snippet.String)) &&
+		(stored.Snippet == message.Snippet || stored.Snippet.String == dbcore.PostgresText(message.Snippet.String)) &&
 		stored.SizeEstimate == message.SizeEstimate &&
 		bytes.Equal(stored.Raw, raw)
 }
@@ -652,7 +651,7 @@ func (s *Store) StoredMessagesContext(
 		FROM messages m
 		LEFT JOIN message_raw r ON r.message_id = m.id AND r.raw_format = ?
 		WHERE m.source_id = ? AND m.source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceMessageID string
 			var stored StoredMessage
 			var raw []byte
@@ -667,9 +666,9 @@ func (s *Store) StoredMessagesContext(
 				return err
 			}
 			if raw != nil {
-				decoded, err := decodeMessageRaw(raw, compression)
+				decoded, err := rawmessage.Decode(raw, compression)
 				switch {
-				case errors.Is(err, ErrInvalidMessageRaw):
+				case errors.Is(err, rawmessage.ErrInvalid):
 					// Leave Raw nil so the caller rewrites the unreadable payload.
 				case err != nil:
 					return fmt.Errorf("decode raw for message %d: %w", stored.ID, err)
@@ -728,9 +727,9 @@ func (s *Store) ListArchivedMessagesRawPageContext(
 			return nil, fmt.Errorf("scan archived message raw: %w", err)
 		}
 		if raw != nil {
-			decoded, err := decodeMessageRaw(raw, compression)
+			decoded, err := rawmessage.Decode(raw, compression)
 			switch {
-			case errors.Is(err, ErrInvalidMessageRaw):
+			case errors.Is(err, rawmessage.ErrInvalid):
 				// Leave Raw nil so callers skip unreadable payloads.
 			case err != nil:
 				return nil, fmt.Errorf("decode raw for message %d: %w", item.MessageID, err)
@@ -789,7 +788,7 @@ func (s *Store) messageContentMatches(
 		return false, fmt.Errorf("read message body: %w", err)
 	}
 	if s.IsPostgreSQL() {
-		bodyText.String = cleanPostgresText(bodyText.String)
+		bodyText.String = dbcore.PostgresText(bodyText.String)
 	}
 	if storedText != bodyText || storedHTML.Valid {
 		return false, nil
@@ -1066,7 +1065,7 @@ func (s *Store) MessageMetadataBatch(
 		`SELECT source_message_id, id, metadata
 		 FROM messages
 		 WHERE source_id = ? AND source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceMessageID string
 			var record MessageMetadataRecord
 			if err := rows.Scan(&sourceMessageID, &record.ID, &record.Metadata); err != nil {
@@ -1302,7 +1301,7 @@ func (s *Store) RFC822MessageIDsContext(ctx context.Context, ids []int64) (map[i
 		WHERE m.id IN (%s) AND COALESCE(m.message_type, '') IN ('', 'email') AND m.rfc822_message_id IS NOT NULL
 		AND m.rfc822_message_id <> '' AND NOT EXISTS (
 			SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id
-		)`, func(rows *loggedRows) error {
+		)`, func(rows *sqltrace.Rows) error {
 		var id int64
 		var messageID string
 		if err := rows.Scan(&id, &messageID); err != nil {
@@ -1331,7 +1330,7 @@ func (s *Store) RejectArchiveOnlyDeletionTargetsContext(
 		  AND EXISTS (
 		    SELECT 1 FROM source_merge_archive_only_messages am
 		    WHERE am.message_id = m.id
-		  )`, func(rows *loggedRows) error {
+		  )`, func(rows *sqltrace.Rows) error {
 		var ignored string
 		if err := rows.Scan(&ignored); err != nil {
 			return err
@@ -1600,7 +1599,7 @@ func (s *Store) MessageExistsWithRawBatchContext(ctx context.Context, sourceID i
 		 FROM messages m
 		 JOIN message_raw mr ON mr.message_id = m.id
 		 WHERE m.source_id = ? AND m.source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var srcID string
 			var id int64
 			if err := rows.Scan(&srcID, &id); err != nil {
@@ -1636,7 +1635,7 @@ func (s *Store) MessageMetadataWithRawBatch(
 		 FROM messages m
 		 JOIN message_raw mr ON mr.message_id = m.id
 		 WHERE m.source_id = ? AND m.source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceMessageID string
 			var metadata MessageWithRawMetadata
 			if err := rows.Scan(
@@ -1672,7 +1671,7 @@ func (s *Store) MarkedSourceMessageIDsBatchContext(
 		FROM messages
 		WHERE source_id = ? AND deleted_from_source_at IS NOT NULL
 		  AND source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var sourceMessageID string
 			if err := rows.Scan(&sourceMessageID); err != nil {
 				return err
@@ -2213,7 +2212,7 @@ func upsertMessageBody(
 ) error {
 	if dialect.DriverName() == postgresDriverName {
 		// Compare what will be stored, or odd characters look like a change.
-		bodyText.String, bodyHTML.String = cleanPostgresText(bodyText.String), cleanPostgresText(bodyHTML.String)
+		bodyText.String, bodyHTML.String = dbcore.PostgresText(bodyText.String), dbcore.PostgresText(bodyHTML.String)
 	}
 	var embeddingChanged, textChanged bool
 	var err error
@@ -2347,133 +2346,9 @@ func (s *Store) UpsertMessageRaw(messageID int64, rawData []byte) error {
 	return s.UpsertMessageRawWithFormat(messageID, rawData, "mime")
 }
 
-var rawZlibWriterPool = sync.Pool{
-	New: func() any { return zlib.NewWriter(io.Discard) },
-}
-
-func compressRawPayload(dst *bytes.Buffer, wp **zlib.Writer, rawData []byte) error {
-	w := *wp
-	if w == nil {
-		if pooled, ok := rawZlibWriterPool.Get().(*zlib.Writer); ok {
-			w = pooled
-		} else {
-			w = zlib.NewWriter(dst)
-		}
-		*wp = w
-	}
-	dst.Reset()
-	w.Reset(dst)
-	if _, err := w.Write(rawData); err != nil {
-		return fmt.Errorf("compress: %w", err)
-	}
-	if err := w.Close(); err != nil {
-		return fmt.Errorf("close compressor: %w", err)
-	}
-	return nil
-}
-
 const archiveRawSQL = `
 	INSERT INTO message_raw_history (message_id, raw_data, raw_format, compression)
 	SELECT message_id, raw_data, raw_format, compression FROM message_raw WHERE message_id = `
-
-const discordRawFormat = "discord_json"
-
-// Discord signs its attachment links again on every fetch, rotating ex, is, and
-// hm query parameters without an edit. These links also appear in embeds,
-// forwarded and quoted messages, and components. Unescaped quotes keep message
-// text out, while non-signature query parameters and fragments are preserved so
-// real URL edits still archive the earlier raw payload.
-var discordSignedLinkRE = regexp.MustCompile(
-	`("(?:proxy_)?(?:icon_)?url"\s*:\s*"https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/(?:ephemeral-)?attachments/[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
-
-// Presigned S3 and Google Cloud Storage links change these query parameters.
-// A trailing hyphen matches every parameter with that prefix.
-var mediaSignatureKeys = []string{"signature", "Signature", "Expires", "X-Amz-", "X-Goog-"}
-
-// Other providers re-sign these media links without an edit.
-var signedMediaLinkREs = map[string]*regexp.Regexp{
-	"inline_cli_json": mediaLinkRE(`cdn_url`),
-	"inline_mcp_json": mediaLinkRE(`url`),
-	"chatwoot_json":   mediaLinkRE(`(?:data|recording)_url`),
-	"circleback_json": mediaLinkRE(`recordingUrl`),
-	// Calls taken from Chatwoot keep its payload.
-	"meeting_json": mediaLinkRE(`(?:data|recording)_url`),
-}
-
-func mediaLinkRE(field string) *regexp.Regexp {
-	return regexp.MustCompile(`("` + field + `"\s*:\s*"https://[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
-}
-
-func mediaPayloadChanged(old, plain []byte, format string) bool {
-	re := signedMediaLinkREs[format]
-	return re == nil || !bytes.Equal(stripSignatureParams(re, old, mediaSignatureKeys...), stripSignatureParams(re, plain, mediaSignatureKeys...))
-}
-
-func stripSignatureParams(re *regexp.Regexp, raw []byte, signatureKeys ...string) []byte {
-	return re.ReplaceAllFunc(raw, func(match []byte) []byte {
-		parts := re.FindSubmatch(match)
-		// Some encoders write & as \u0026.
-		query := bytes.Split(bytes.ReplaceAll(parts[2], []byte(`\u0026`), []byte("&")), []byte("&"))
-		kept := make([][]byte, 0, len(query))
-		droppedSig := false
-		for _, param := range query {
-			key, _, _ := bytes.Cut(param, []byte("="))
-			if slices.ContainsFunc(signatureKeys, func(signature string) bool {
-				return string(key) == signature || strings.HasSuffix(signature, "-") && strings.HasPrefix(string(key), signature)
-			}) {
-				droppedSig = true
-				continue
-			}
-			kept = append(kept, param)
-		}
-		if droppedSig {
-			for len(kept) > 0 && len(kept[len(kept)-1]) == 0 {
-				kept = kept[:len(kept)-1]
-			}
-		}
-		var out bytes.Buffer
-		out.Grow(len(match))
-		out.Write(parts[1])
-		if len(kept) > 0 {
-			out.WriteByte('?')
-			for i, param := range kept {
-				if i > 0 {
-					out.WriteByte('&')
-				}
-				out.Write(param)
-			}
-		}
-		out.Write(parts[3])
-		return out.Bytes()
-	})
-}
-
-// Different encodings can represent identical bytes. Preserve an unreadable
-// old payload too, since overwriting it would lose the only copy.
-func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, format string) bool {
-	old, err := decodeMessageRaw(stored, compression)
-	if err != nil {
-		return true
-	}
-	if bytes.Equal(old, plain) {
-		return false
-	}
-	switch format {
-	case "linkedin-export-row-json", "imazing_csv_json":
-		// Older importers wrote the same CSV fields in arbitrary map order.
-		var previous, current map[string]string
-		return json.Unmarshal(old, &previous) != nil || json.Unmarshal(plain, &current) != nil || !maps.Equal(previous, current)
-	case discordRawFormat:
-		previous, current := jsontext.Value(bytes.Clone(old)), jsontext.Value(bytes.Clone(plain))
-		if previous.Canonicalize() != nil || current.Canonicalize() != nil {
-			return true
-		}
-		return !bytes.Equal(stripSignatureParams(discordSignedLinkRE, previous, "ex", "is", "hm"),
-			stripSignatureParams(discordSignedLinkRE, current, "ex", "is", "hm"))
-	default:
-		return mediaPayloadChanged(old, plain, format)
-	}
-}
 
 func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
 	return persistRaw(q, messageID, rawData, format, false)
@@ -2481,14 +2356,9 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 
 func persistRaw(q querier, messageID int64, rawData []byte, format string, clearHistory bool) error {
 	var compressed bytes.Buffer
-	var w *zlib.Writer
-	defer func() {
-		if w != nil {
-			w.Reset(io.Discard)
-			rawZlibWriterPool.Put(w)
-		}
-	}()
-	if err := compressRawPayload(&compressed, &w, rawData); err != nil {
+	var encoder rawmessage.Encoder
+	defer encoder.Release()
+	if err := encoder.Compress(&compressed, rawData); err != nil {
 		return err
 	}
 
@@ -2522,7 +2392,7 @@ func archivePreviousRaw(q querier, messageID int64, compressed, rawData []byte, 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read previous raw payload: %w", err)
 	}
-	if err == nil && rawPayloadChanged(stored, compression, rawData, format) {
+	if err == nil && rawmessage.Changed(stored, compression, rawData, format) {
 		if _, err := q.Exec(archiveRawSQL+"?", messageID); err != nil {
 			return fmt.Errorf("archive previous raw payload: %w", err)
 		}
@@ -2558,9 +2428,6 @@ func MessageRawVersionsContext(ctx context.Context, db SQLReader, rebind func(st
 	return versions, rows.Err()
 }
 
-// ErrInvalidMessageRaw marks raw message data that cannot be decompressed.
-var ErrInvalidMessageRaw = errors.New("invalid message raw data")
-
 // GetMessageRaw retrieves and decompresses the raw MIME data for a message.
 func (s *Store) GetMessageRaw(messageID int64) ([]byte, error) {
 	return s.GetMessageRawContext(context.Background(), messageID)
@@ -2578,14 +2445,14 @@ func (s *Store) GetMessageRawContext(ctx context.Context, messageID int64) ([]by
 		return nil, err
 	}
 
-	return decodeMessageRaw(compressed, compression)
+	return rawmessage.Decode(compressed, compression)
 }
 
 // GetMessageRawsContext decodes each selected raw message once; missing or invalid data is omitted.
 func (s *Store) GetMessageRawsContext(ctx context.Context, ids []int64) (map[int64][]byte, error) {
 	result := make(map[int64][]byte, len(ids))
 	err := s.StreamMessageRawContext(ctx, ids, func(id int64, compressed []byte, compression string) {
-		raw, err := decodeMessageRaw(compressed, sql.NullString{String: compression, Valid: compression != ""})
+		raw, err := rawmessage.Decode(compressed, sql.NullString{String: compression, Valid: compression != ""})
 		if err == nil {
 			result[id] = raw
 		}
@@ -2610,7 +2477,7 @@ func (s *Store) GetMessageBodyAndRawContext(ctx context.Context, messageID int64
 	if err != nil {
 		return "", nil, err
 	}
-	raw, err := decodeMessageRaw(compressed, compression)
+	raw, err := rawmessage.Decode(compressed, compression)
 	text := (&mime.Message{BodyText: body.String, BodyHTML: bodyHTML.String}).GetBodyText()
 	return text, raw, err
 }
@@ -2646,7 +2513,7 @@ func (s *Store) GetMessageBodyText(ctx context.Context, messageID int64) (string
 func (s *Store) ScanMessageBodyTextBatch(ctx context.Context, ids []int64, visit func(int64, string)) error {
 	err := queryInChunksContext(ctx, s.db, ids, nil,
 		`SELECT message_id, body_text FROM message_bodies WHERE message_id IN (%s) AND body_text IS NOT NULL`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			var text string
 			if err := rows.Scan(&id, &text); err != nil {
@@ -2659,25 +2526,6 @@ func (s *Store) ScanMessageBodyTextBatch(ctx context.Context, ids []int64, visit
 		return fmt.Errorf("load message body text: %w", err)
 	}
 	return nil
-}
-
-func decodeMessageRaw(compressed []byte, compression sql.NullString) ([]byte, error) {
-	if !compression.Valid || compression.String != "zlib" {
-		return compressed, nil
-	}
-	r, err := zlib.NewReader(bytes.NewReader(compressed))
-	if err != nil {
-		return nil, fmt.Errorf("%w: zlib reader: %w", ErrInvalidMessageRaw, err)
-	}
-	data, readErr := io.ReadAll(r)
-	closeErr := r.Close()
-	if readErr != nil {
-		return nil, fmt.Errorf("%w: read zlib data: %w", ErrInvalidMessageRaw, readErr)
-	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("%w: close zlib reader: %w", ErrInvalidMessageRaw, closeErr)
-	}
-	return data, nil
 }
 
 // GetMessageIsFromMe returns the baked account-attribution flag for a message.
@@ -2849,7 +2697,7 @@ func refreshIdentityMessageAttributionContext(
 	excludeSourceMessageID string,
 ) error {
 	messageIDs := make(map[int64]struct{})
-	scanID := func(rows *loggedRows) error {
+	scanID := func(rows *sqltrace.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return err
@@ -4446,7 +4294,7 @@ func (s *Store) MessageLabelIDsBatchContext(ctx context.Context, messageIDs []in
 	labels := make(map[int64][]int64, len(messageIDs))
 	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
 		`SELECT message_id, label_id FROM message_labels WHERE message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var messageID, labelID int64
 			if err := rows.Scan(&messageID, &labelID); err != nil {
 				return err
@@ -4872,7 +4720,7 @@ func (s *Store) ClearMessageRepliesContext(ctx context.Context, sourceID int64, 
 	}
 	return s.withConversationPolicyReplyTx(ctx, sourceID, func(tx *loggedTx) error {
 		var rooms []int64
-		if err := queryInChunksContext(ctx, tx, messageIDs, []any{sourceID}, `SELECT conversation_id FROM messages WHERE source_id=? AND reply_to_message_id IS NOT NULL AND id IN (%s) GROUP BY conversation_id`, func(rows *loggedRows) error {
+		if err := queryInChunksContext(ctx, tx, messageIDs, []any{sourceID}, `SELECT conversation_id FROM messages WHERE source_id=? AND reply_to_message_id IS NOT NULL AND id IN (%s) GROUP BY conversation_id`, func(rows *sqltrace.Rows) error {
 			var room sql.NullInt64
 			if err := rows.Scan(&room); err != nil {
 				return err
@@ -8124,7 +7972,7 @@ func BeeperRosterReceiptChecksum(inputs string, owner int64) string {
 // BeeperRosterOwnersContext reads current identifier owners in bounded queries.
 func (s *Store) BeeperRosterOwnersContext(ctx context.Context, identifiers []string) (map[string]int64, error) {
 	owners := make(map[string]int64, len(identifiers))
-	err := queryInChunksContext(ctx, s.db, identifiers, nil, `SELECT identifier_value, participant_id FROM participant_identifiers WHERE identifier_type = 'beeper' AND identifier_value IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, identifiers, nil, `SELECT identifier_value, participant_id FROM participant_identifiers WHERE identifier_type = 'beeper' AND identifier_value IN (%s)`, func(rows *sqltrace.Rows) error {
 		var key string
 		var id int64
 		if err := rows.Scan(&key, &id); err != nil {
@@ -8494,7 +8342,7 @@ type ReactionRef struct {
 // MessageReactionsBatchContext reads active reactions for messages.
 func (s *Store) MessageReactionsBatchContext(ctx context.Context, ids []int64) (map[int64][]ReactionRef, error) {
 	result := make(map[int64][]ReactionRef, len(ids))
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions WHERE removed_at IS NULL AND message_id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions WHERE removed_at IS NULL AND message_id IN (%s)`, func(rows *sqltrace.Rows) error {
 		var id int64
 		var r ReactionRef
 		var created sql.NullTime
@@ -8594,8 +8442,8 @@ func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageI
 		// the reaction that was just written.
 		reactions = slices.Clone(reactions)
 		for i := range reactions {
-			reactions[i].Type = cleanPostgresText(reactions[i].Type)
-			reactions[i].Value = cleanPostgresText(reactions[i].Value)
+			reactions[i].Type = dbcore.PostgresText(reactions[i].Type)
+			reactions[i].Value = dbcore.PostgresText(reactions[i].Value)
 		}
 	}
 	upserts, deletes, added := diffReactions(existing, reactions)
@@ -9220,23 +9068,6 @@ type ArchivedRawMessage struct {
 	rawFingerprint *[sha256.Size]byte
 }
 
-// decompressArchivedRaw inflates a zlib-compressed archived payload.
-func decompressArchivedRaw(messageID int64, raw []byte, compression sql.NullString) ([]byte, error) {
-	if !compression.Valid || compression.String != "zlib" {
-		return raw, nil
-	}
-	r, err := zlib.NewReader(bytes.NewReader(raw))
-	if err != nil {
-		return nil, fmt.Errorf("zlib reader for message %d: %w", messageID, err)
-	}
-	defer func() { _ = r.Close() }()
-	raw, err = io.ReadAll(r)
-	if err != nil {
-		return nil, fmt.Errorf("decompress message %d: %w", messageID, err)
-	}
-	return raw, nil
-}
-
 // ScanArchivedEmailContext returns a source's first retained MIME message with
 // afterID < id <= throughID, read with its stored text and search envelope, or
 // nil when none remains. Reading one row bounds memory for very large messages.
@@ -9305,7 +9136,7 @@ const archivedRawConversationScanSQL = `SELECT m.id, m.conversation_id, COALESCE
 func (item *ArchivedRawMessage) decodeArchivedEmail(raw []byte, compression sql.NullString) {
 	fingerprint := rawMIMEFingerprint(raw, compression)
 	item.rawFingerprint = &fingerprint
-	item.RawData, item.RawDecodeError = decodeMessageRaw(raw, compression)
+	item.RawData, item.RawDecodeError = rawmessage.Decode(raw, compression)
 }
 
 // ScanArchivedRawMessages returns up to limit archived messages for a source
@@ -9340,7 +9171,7 @@ func (s *Store) scanArchivedRawMessages(ctx context.Context, sourceID int64, for
 		if err := rows.Scan(&item.MessageID, &item.ConversationID, &item.SourceMessageID, &raw, &compression, &item.BodyText, &item.Snippet); err != nil {
 			return nil, err
 		}
-		if item.RawData, item.RawDecodeError = decompressArchivedRaw(item.MessageID, raw, compression); item.RawDecodeError != nil && !tolerateCorruption {
+		if item.RawData, item.RawDecodeError = rawmessage.DecodeArchived(item.MessageID, raw, compression); item.RawDecodeError != nil && !tolerateCorruption {
 			return nil, item.RawDecodeError
 		}
 		out = append(out, item)
@@ -9369,7 +9200,7 @@ func (s *Store) ScanArchivedRawMessagesForConversation(
 		if err := rows.Scan(&item.MessageID, &item.ConversationID, &item.SourceMessageID, &raw, &compression); err != nil {
 			return nil, err
 		}
-		if item.RawData, err = decompressArchivedRaw(item.MessageID, raw, compression); err != nil {
+		if item.RawData, err = rawmessage.DecodeArchived(item.MessageID, raw, compression); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -9552,7 +9383,7 @@ func (s *Store) ParticipantFTSFieldsContext(ctx context.Context, participantIDs 
 			TRIM(COALESCE(p.phone_number, '') || ' ' || COALESCE(p.email_address, '')),
 			COALESCE(p.email_address, p.phone_number, '')
 		FROM participants p WHERE p.id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			var f ParticipantFTSFields
 			if err := rows.Scan(&id, &f.DisplayName, &f.SenderAddress, &f.RecipientAddress); err != nil {
@@ -9615,7 +9446,7 @@ func beeperFTSSender(raw []byte, compression sql.NullString, fallback string) st
 	if len(raw) == 0 {
 		return fallback
 	}
-	decoded, err := decodeMessageRaw(raw, compression)
+	decoded, err := rawmessage.Decode(raw, compression)
 	if err != nil {
 		return fallback
 	}

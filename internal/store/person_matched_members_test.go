@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -201,13 +202,13 @@ func TestWithdrawnMatchKeepsMembersOnTheCard(t *testing.T) {
 			var card store.CardDAVRemoteResource
 			putCard := func(version string, lines []string) {
 				t.Helper()
-				card = remoteResource(book.CanonicalURL+"alex.vcf", "card-alex", "Alex Example", "alex@example.test", version)
+				card = carddavfixture.RemoteResource(book.CanonicalURL+"alex.vcf", "card-alex", "Alex Example", "alex@example.test", version)
 				card.RemoteBody, card.RemoteETag, card.SemanticHash = body(lines), version, "semantic-"+version
-				applyParticipantBindingCards(t, st, account, book, card)
+				carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 			}
 			members := func() []int64 {
 				t.Helper()
-				return bindingCardPerson(t, st, book, card.Href).ParticipantIDs
+				return carddavfixture.BindingCardPerson(t, st, book, card.Href).ParticipantIDs
 			}
 			putCard("one", tc.before)
 			person, _, err := st.CreatePersonFromParticipant(ids[0])
@@ -218,7 +219,7 @@ func TestWithdrawnMatchKeepsMembersOnTheCard(t *testing.T) {
 			putCard("two", tc.after)
 			require.ElementsMatch(t, ids, members())
 			if tc.conflict != nil {
-				recordBindingConflict(t, st, book.ID, card, person.ID, body(tc.conflict))
+				carddavfixture.RecordBindingConflict(t, st, book.ID, card, person.ID, body(tc.conflict))
 			}
 
 			_, err = st.DecideIdentityMatchCandidateContext(t.Context(), candidate.ID, store.IdentityMatchStateRejected, "user", nil)

@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -297,9 +298,9 @@ func TestChatProfileNewEmail(t *testing.T) {
 					(person_id,address_kind,original_value,normalized_value,source) VALUES (?,'email',?,?,'user')`), owner.ID, newEmail, newEmail)
 				require.NoError(err)
 			case "Matrix card":
-				matrixCuratedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
+				storetest.MatrixCuratedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
 			case "Matrix observation":
-				matrixObservedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
+				storetest.MatrixObservedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
 			case "other observation", "linked observation":
 				id, err := st.EnsureParticipant("other@example.org", "Other", "example.org")
 				require.NoError(err)
@@ -330,8 +331,8 @@ func TestChatProfileNewEmail(t *testing.T) {
 			}
 			assert.ElementsMatch(append(expected, after.ParticipantID), saved.ParticipantIDs)
 			if name == "CardDAV" {
-				assert.True(bindingOwned(t, st, before.ParticipantID))
-				assert.True(bindingOwned(t, st, after.ParticipantID))
+				assert.True(carddavfixture.BindingOwned(t, st, before.ParticipantID))
+				assert.True(carddavfixture.BindingOwned(t, st, after.ParticipantID))
 			}
 			owner, err := st.EnsureParticipant(oldEmail, "Dana", "old.example")
 			require.NoError(err)
@@ -400,11 +401,11 @@ func TestChatProfileNewEmailObservedBySameCardDAVPerson(t *testing.T) {
 	before := resolve("old@example.test")
 	alias, err := st.EnsureParticipant("alias@example.test", "Dana", "example.test")
 	require.NoError(err)
-	card := remoteResource(book.CanonicalURL+"dana.vcf", "dana", "Dana", "old@example.test", "one")
+	card := carddavfixture.RemoteResource(book.CanonicalURL+"dana.vcf", "dana", "Dana", "old@example.test", "one")
 	card.Emails = append(card.Emails, "alias@example.test")
 	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:dana\r\nFN:Dana\r\nEMAIL:old@example.test\r\nEMAIL:alias@example.test\r\nEND:VCARD\r\n")
-	applyParticipantBindingCards(t, st, account, book, card)
-	person := bindingCardPerson(t, st, book, card.Href)
+	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
+	person := carddavfixture.BindingCardPerson(t, st, book, card.Href)
 	require.ElementsMatch([]int64{before, alias}, person.ParticipantIDs)
 	_, err = st.RecordContactObservationContext(ctx, alias, store.ParticipantContactObservationInput{
 		SourceID: &source.ID, ConversationID: &room, AddressKind: store.ContactAddressEmail, OriginalValue: "new@example.test",

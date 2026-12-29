@@ -106,6 +106,7 @@
   const CARD_HEIGHT = 88;
   const rowHeight = $derived(cards ? (geometry.height === undefined ? undefined : CARD_HEIGHT) : geometry.height);
   const OVERSCAN = 6;
+  const NOT_IN_CACHE_REASON = 'Not in the cache yet. Reload after it updates to select this email.';
   // Ask for the next page while this many rows still lie ahead.
   const LOAD_AHEAD_ROWS = 200;
 
@@ -237,12 +238,13 @@
   // every loaded row is kept, not repeated on each read.
   const tableActiveIndex = $derived(tableRows === rows ? activeIndex : -1);
   const activeRow = $derived(activeIndex >= 0 ? rows[activeIndex] : undefined);
-  const orderedKeys = $derived(rows.map((row) => row.key));
+  // Selection actions read the cache, so a row it lacks is never selected.
+  const selectableKeys = $derived(rows.filter((row) => !row.not_in_cache).map((row) => row.key));
   const allLoadedSelected = $derived(
-    orderedKeys.length > 0 && orderedKeys.every((key) => selection?.isSelected(key))
+    selectableKeys.length > 0 && selectableKeys.every((key) => selection?.isSelected(key))
   );
   const someLoadedSelected = $derived(
-    orderedKeys.some((key) => selection?.isSelected(key))
+    selectableKeys.some((key) => selection?.isSelected(key))
   );
   const selectionMode = $derived(selection?.mode === 'all_matching' || (selection?.count ?? 0) > 0);
 
@@ -291,6 +293,15 @@
 
   // VirtualTable reports the active row it moved to by index; the grid keeps
   // a stable key. A table emptied by a state keeps the key until rows return.
+  function isRowSelected(row: EntryRow): boolean {
+    return !row.not_in_cache && Boolean(selection?.isSelected(row.key));
+  }
+
+  function toggleRow(row: EntryRow, range: boolean): void {
+    if (row.not_in_cache) return;
+    selection?.toggle(row.key, selectableKeys.indexOf(row.key), selectableKeys, range);
+  }
+
   function setActiveIndex(index: number): void {
     if (index < 0) return;
     const key = tableRows[index]?.key;
@@ -414,7 +425,7 @@
       await moveTo(rows.length - 1);
     } else if (event.key === ' ' && activeRow && selection) {
       event.preventDefault();
-      selection.toggle(activeRow.key, activeIndex, rows.map((row) => row.key), event.shiftKey);
+      toggleRow(activeRow, event.shiftKey);
     } else if (event.key.toLowerCase() === 'a' && selection) {
       event.preventDefault();
       const firstVisible = Math.max(0, Math.ceil(scrollTop / height));
@@ -422,7 +433,8 @@
         rows.length - 1,
         Math.ceil((scrollTop + viewport) / height) - 1
       );
-      selection.selectVisible(rows.slice(firstVisible, lastVisible + 1).map((row) => row.key));
+      selection.selectVisible(rows.slice(firstVisible, lastVisible + 1)
+        .filter((row) => !row.not_in_cache).map((row) => row.key));
     } else if (event.key === 'x' && selection) {
       event.preventDefault();
       selection.clear();
@@ -470,7 +482,7 @@
 
   function toggleLoadedSelection(): void {
     if (allLoadedSelected) selection?.clear();
-    else selection?.selectVisible(orderedKeys);
+    else selection?.selectVisible(selectableKeys);
   }
 </script>
 
@@ -507,7 +519,7 @@
           <SelectionCheckbox
             checked={allLoadedSelected}
             mixed={!allLoadedSelected && someLoadedSelected}
-            label={allLoadedSelected ? 'Unselect all loaded items' : 'Select all loaded items'}
+            label={allLoadedSelected ? 'Unselect all selectable items' : 'Select all selectable items'}
             inGrid
             onToggle={toggleLoadedSelection}
           />
@@ -552,25 +564,35 @@
       <tr
         class="data-row"
         class:data-row--active={active}
-        class:data-row--selected={selection?.isSelected(row.key)}
+        class:data-row--selected={isRowSelected(row)}
         class:data-row--inspected={inspectedKey === row.key}
         id={rowId(row)}
         data-row-key={row.key}
-        aria-selected={selection?.isSelected(row.key)}
+        aria-selected={selection ? isRowSelected(row) : undefined}
         aria-current={inspectedKey === row.key ? 'true' : undefined}
         onclick={() => onOpen?.(row)}
       >
         {#if selection}<td class="selection-cell">
-          <SelectionCheckbox
-            checked={selection.isSelected(row.key)}
-            label={`${selection.isSelected(row.key) ? 'Unselect' : 'Select'} ${cards ? cardTitle(row) : row.title || 'item'}`}
-            inGrid
-            onToggle={(range) => {
-              activeKey = row.key;
-              onActiveKey?.(row.key);
-              selection?.toggle(row.key, index, orderedKeys, range);
-            }}
-          />
+          {#snippet checkbox()}
+            <SelectionCheckbox
+              checked={isRowSelected(row)}
+              disabled={row.not_in_cache}
+              label={row.not_in_cache
+                ? NOT_IN_CACHE_REASON
+                : `${isRowSelected(row) ? 'Unselect' : 'Select'} ${cards ? cardTitle(row) : row.title || 'item'}`}
+              inGrid
+              onToggle={(range) => {
+                activeKey = row.key;
+                onActiveKey?.(row.key);
+                toggleRow(row, range);
+              }}
+            />
+          {/snippet}
+          {#if row.not_in_cache}
+            <Tooltip text={NOT_IN_CACHE_REASON}>{@render checkbox()}</Tooltip>
+          {:else}
+            {@render checkbox()}
+          {/if}
         </td>{/if}
         {#if cards}
           <td class="cell cell--card"><ConversationCard {row} /></td>
@@ -770,6 +792,9 @@
   .everything-table :global(tbody td.selection-cell) {
     padding: 0;
   }
+
+  /* Cells don't wrap, so the reason in a disabled checkbox's tooltip has to. */
+  .selection-cell :global(.kit-tooltip) { white-space: normal; text-align: left; }
 
   .selection-cell :global(.selection-checkbox) {
     margin-inline: auto;
@@ -1043,6 +1068,8 @@
       grid-template-areas: 'kind people att time' 'title title title title' 'excerpt excerpt excerpt excerpt';
     }
     .selection-cell { grid-area: kind; z-index: 1; }
+    /* The tooltip sits inside this cell, so lift the cell over later rows' checkboxes. */
+    .selection-cell:has(:global(.kit-tooltip)) { z-index: var(--z-tooltip); }
     .data-row:hover .selection-cell ~ .cell--kind :global(.row-kind), .data-row:focus-within .selection-cell ~ .cell--kind :global(.row-kind), .everything-table.selection-mode .selection-cell ~ .cell--kind :global(.row-kind) { visibility: hidden; }
     .data-row .cell--kind { grid-area: kind; justify-self: center; color: var(--artifact-ink); }
     .cell--kind :global(.row-kind__label) { display: none; }

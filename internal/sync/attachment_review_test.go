@@ -435,7 +435,9 @@ func TestAttachmentReviewLegacyRecoveryCheckpointRestartsLabels(t *testing.T) {
 			if phase == recoveryEnumerate {
 				state.checkpoint.PageToken = "p2"
 			}
-			require.NoError(e.Store.ScopedToSync(source.ID, runID).UpdateSyncCheckpoint(runID, state.durableCheckpoint()))
+			checkpoint, err := state.durableCheckpoint()
+			require.NoError(err)
+			require.NoError(e.Store.ScopedToSync(source.ID, runID).UpdateSyncCheckpoint(runID, checkpoint))
 			require.NoError(e.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: runID, SourceMessageID: "normal1", Phase: syncItemPhaseIngest,
 				Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindAttachmentError, ErrorMessage: "older recovery skipped labels with these unfinished files"}))
 			require.NoError(e.Store.FailSync(runID, "synthetic interruption after skipped labels"))

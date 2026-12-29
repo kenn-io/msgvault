@@ -105,7 +105,7 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/chats/search":
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 				"items": []map[string]any{{
 					"id":           "!chat:beeper.local",
 					"accountID":    "signal",
@@ -123,10 +123,10 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 					},
 				}},
 				"hasMore": false,
-			})
+			}))
 		case "/v1/chats/!chat:beeper.local/messages":
 			if r.URL.Query().Get("cursor") != "" {
-				_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "hasMore": false})
+				assert.NoError(json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "hasMore": false}))
 				return
 			}
 			newest := ""
@@ -135,12 +135,12 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 				oldest, _ = liveMsgs[0]["sortKey"].(string)
 				newest, _ = liveMsgs[len(liveMsgs)-1]["sortKey"].(string)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 				"items":        liveMsgs,
 				"hasMore":      false,
 				"oldestCursor": oldest,
 				"newestCursor": newest,
-			})
+			}))
 		case "/v1/chats/!chat:beeper.local/messages/old-1":
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		default:

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-26"
+last_edited: "2026-12-28"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -63,7 +63,7 @@ browser. You can also run `serve` directly and let default startup maintenance
 build a missing or stale cache in the background.
 
 When the daemon starts in the foreground, it prints `API server: http://HOST:PORT`.
-By default, `server.api_port = 0` picks a free port. Local CLI commands find
+By default, `server.api_port = 0` reuses the last automatic port if available. Otherwise, msgvault picks a free port. Local CLI commands find
 that address through the private daemon runtime record under your configured
 msgvault home, while browsers use the printed URL. If you want a stable remote
 bookmark, configure a fixed port:
@@ -181,9 +181,15 @@ Search mode is always explicit:
 
 A coverage notice below the toolbar reports semantic coverage across six
 distinct states: disabled, building, stale, incomplete, unavailable, and ready.
-msgvault never silently switches the mode you asked for. Semantic-only results
-cannot include unembedded content, while Hybrid keeps full-text coverage and
-labels the semantic contribution.
+Semantic-only results cannot include unembedded content, while Hybrid keeps
+full-text coverage and labels the semantic contribution.
+
+msgvault switches the mode you asked for only when search by meaning is off or
+was never set up. A Semantic or Hybrid search then shows word matches, and the
+mode control reads **Full text**. In **Everything**, a hint below the results
+also says search by meaning is off; **Files** shows no hint. The tab stays on
+**Full text** until you pick another mode, and your saved default search mode
+doesn't change.
 
 If a search fails, the UI explains what happened and preserves your query.
 **Timed out** means the selected search backend did not finish within the
@@ -192,9 +198,9 @@ result, and your query and filters remain available to retry. **Incompatible
 mode** means the daemon, browser contract, or current index cannot safely honor
 the mode you selected. Update or rebuild the named component, or switch to a
 supported mode. msgvault does not quietly fall back to full-text search for
-either state. When search by meaning is disabled or its index needs a restart
-or rebuild, the error offers **Open Settings** to jump straight to
-**Settings → Overview**.
+either state. When search by meaning is starting, couldn't start, or its index
+needs a restart or rebuild, the error offers **Open Settings** to jump straight
+to **Settings → Overview**.
 
 ### Recording matches
 
@@ -818,7 +824,7 @@ Select a run to inspect its timestamps, counters, error, related status, and
 advertised actions, then select **All runs** to return to the list. Related
 status opens Sources, Contacts settings, or live visual index counts. **Start
 CardDAV sync**, **Build visual index**, and **Resume visual index** appear only
-when the daemon advertises them. With a hosted provider, Past runs warns that building the visual index sends it attachments and, for Voyage, part of the message text. Sources keeps **Sync now** and opens filtered
+when the daemon advertises them. With a hosted provider, Past runs warns that building the visual index sends it attachments and photos in email bodies and, for Voyage, part of the message text. Sources keeps **Sync now** and opens filtered
 history through **Sync history**, while Contacts settings opens filtered
 history through **View CardDAV operations**.
 
@@ -910,7 +916,7 @@ it and asks for confirmation before building.
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
 and **Advanced**. **Appearance** holds theme, density, and default search mode.
-**Search by meaning** has **Turn on** like **Overview**, configures text and visual embeddings, and displays any
+**Search by meaning** has **Turn on** and **Turn off** like **Overview**, configures text and visual embeddings, and displays any
 shared local embedding server recorded for msgvault when no dedicated provider
 is configured. **People** holds **People lookups**, named enrichment providers,
 People sweep profiles, **Fields kept updated** (the fields **Keep this profile

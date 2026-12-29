@@ -10,6 +10,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/personmerge"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 type IdentityMatchEndpointKind string
@@ -284,7 +287,7 @@ func validateIdentityMatchEndpointTx(
 	case IdentityMatchObservation:
 		table = "participant_contact_observations"
 	case IdentityMatchContactPoint:
-		table = personContactPointsTableName
+		table = personmerge.PersonContactPointsTableName
 	case IdentityMatchCardDAVResource:
 		table = "carddav_resources"
 	default:
@@ -1053,7 +1056,7 @@ func scanIdentityMatchCandidateMergeRow(row scanner) (identityMatchCandidateMerg
 }
 
 func scanIdentityMatchCandidateMergeRows(
-	rows *loggedRows,
+	rows *sqltrace.Rows,
 ) ([]identityMatchCandidateMergeRow, error) {
 	defer func() { _ = rows.Close() }()
 	candidates := make([]identityMatchCandidateMergeRow, 0)
@@ -1692,7 +1695,7 @@ func loadCandidateEvidenceTx(
 	return dropUnsupportedGeneratedNameEvidence(ctx, tx, evidence)
 }
 
-func scanIdentityMatchEvidenceRows(rows *loggedRows) ([]IdentityMatchEvidence, error) {
+func scanIdentityMatchEvidenceRows(rows *sqltrace.Rows) ([]IdentityMatchEvidence, error) {
 	defer func() { _ = rows.Close() }()
 	evidence := make([]IdentityMatchEvidence, 0)
 	for rows.Next() {

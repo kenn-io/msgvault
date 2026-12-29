@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -59,7 +60,7 @@ func TestOperationHistoryAPIServesThroughProductionAdapter(t *testing.T) {
 	assert.NotContains(string(listBody), "private-operation-error")
 	assert.NotContains(string(listBody), archiveUID)
 	assert.NotContains(string(listBody), "42424242")
-	var page api.OperationRunsResponse
+	var page operationhistory.OperationRunsResponse
 	require.NoError(json.Unmarshal(listBody, &page))
 	require.Len(page.Runs, 1)
 	assert.Equal(operations.KindSourceSync, page.Runs[0].Kind)

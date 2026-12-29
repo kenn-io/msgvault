@@ -62,7 +62,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 					members[i]["displayName"] = "Ana Gomez"
 				}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"value": members}))
 		case strings.Contains(r.URL.Path, "/messages"):
 			msg := map[string]any{"id": "recent", "createdDateTime": now.Add(-time.Hour).Format(time.RFC3339), "lastModifiedDateTime": now.Add(-time.Hour).Format(time.RFC3339), "from": map[string]any{"user": map[string]any{"id": "user-1@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "html", "content": `retained text<img src="` + serverURL + `/chats/cold-chat/messages/recent/hostedContents/image/$value">`}}
 			if signal == "own" {
@@ -84,7 +84,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 				}
 				msgs = append(msgs, map[string]any{"id": "parent", "createdDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "lastModifiedDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "from": map[string]any{"user": map[string]any{"id": owner, "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "text", "content": "old own"}})
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"value": msgs})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"value": msgs}))
 		default:
 			http.Error(w, "absent", http.StatusNotFound)
 		}
@@ -213,7 +213,7 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 					for i := range count {
 						members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "tenantId": "home", "email": fmt.Sprintf("user-%d@example.test", i)})
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"value": members}))
 				case strings.HasSuffix(r.URL.Path, "/replies"):
 					// Graph serves channel replies only through the parent's
 					// replies collection, never through /messages.
@@ -222,9 +222,9 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 						now := time.Now().Add(-time.Hour).Format(time.RFC3339)
 						replies = append(replies, map[string]any{"id": "recent", "replyToId": "parent", "createdDateTime": now, "lastModifiedDateTime": now, "from": map[string]any{"user": map[string]any{"id": "user-1@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "text", "content": "retained text"}})
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"value": replies})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"value": replies}))
 				case strings.HasSuffix(r.URL.Path, "/delta"):
-					_ = json.NewEncoder(w).Encode(map[string]any{"value": []any{}, "@odata.deltaLink": serverURL + "/delta"})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"value": []any{}, "@odata.deltaLink": serverURL + "/delta"}))
 				case strings.HasSuffix(r.URL.Path, "/messages"):
 					now := time.Now().Add(-time.Hour).Format(time.RFC3339)
 					old := time.Now().Add(-181 * 24 * time.Hour).Format(time.RFC3339)
@@ -244,7 +244,7 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 						// reply arrives through its replies collection.
 						msgs = []any{map[string]any{"id": "parent", "createdDateTime": old, "lastModifiedDateTime": old, "from": map[string]any{"user": map[string]any{"id": "user-0@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "text", "content": "old own"}}}
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"value": msgs})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"value": msgs}))
 				default:
 					http.Error(w, "absent", http.StatusNotFound)
 				}
@@ -504,7 +504,7 @@ func TestImportMeetingCallNoteInheritsParentChatOverride(t *testing.T) {
 						"email":  fmt.Sprintf("member-%d@example.com", i),
 					})
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"value": members}))
 			default:
 				http.Error(w, "404", http.StatusNotFound)
 			}

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil/email"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
@@ -939,16 +940,17 @@ func TestLoopConversationPagingReadsHeadsOnce(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	original := make(map[int64]bool)
-	for i := range 201 {
+	f.Store.SetLoopChunkConversationsForTest(2)
+	for i := range 3 {
 		id := f.PersistEmail(storetest.EmailSpec{Thread: "head-" + strconv.Itoa(i), From: loopAlex, To: []string{loopOwner}, Body: "Can you send it?", SentAt: loopAgo(3*loopDay + time.Duration(i)*time.Minute)})
 		original[conversationOf(t, f, id)] = true
 	}
-	require.Len(original, 201)
+	require.Len(original, 3)
 
 	var logs bytes.Buffer
 	previous := slog.Default()
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	yielded := make(map[int64]bool)
@@ -959,7 +961,7 @@ func TestLoopConversationPagingReadsHeadsOnce(t *testing.T) {
 	slog.SetDefault(previous)
 
 	assert.Equal(original, yielded)
-	aggregates := 0
+	aggregates, windows := 0, 0
 	for line := range strings.Lines(logs.String()) {
 		var record struct {
 			Stmt string `json:"stmt"`
@@ -968,6 +970,10 @@ func TestLoopConversationPagingReadsHeadsOnce(t *testing.T) {
 		if strings.Contains(record.Stmt, "GROUP BY m.conversation_id, c.source_id, src.source_type, c.conversation_type") {
 			aggregates++
 		}
+		if strings.Contains(record.Stmt, "ROW_NUMBER() OVER (PARTITION BY m.conversation_id") {
+			windows++
+		}
 	}
+	assert.Equal(2, windows, "conversation messages must load in two batches")
 	assert.Equal(1, aggregates, "the grouped conversation-head aggregate runs once for both pages")
 }

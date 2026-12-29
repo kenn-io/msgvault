@@ -6,6 +6,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -27,7 +28,7 @@ func analyticsStartup(ctx context.Context) daemonanalytics.Startup {
 // Cache concurrency is enforced separately by the cache locks and publication
 // checks, not the archive mutation gate.
 func daemonAnalyticsCacheWorkTracker(idleTracker, initializerGate scheduler.WorkTracker) scheduler.WorkTracker {
-	return combineWorkTrackers(idleTracker, initializerGate)
+	return daemonjobs.Combine(idleTracker, initializerGate)
 }
 
 // closeDaemonStoreAfterInitializers avoids closing the archive database while

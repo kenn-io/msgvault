@@ -27,6 +27,8 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -386,7 +388,7 @@ func (w *MediaSubmitter) mappingForCandidate(
 				// Without a recognized header or audio hint, recheck on the next full scan.
 				return store.BeeperMediaMapping{}, nil
 			}
-			return fallbackMediaMappingCode(w.destination, candidate, archiveUID, errBeeperMediaUnsupported.Error()), nil
+			return fallbackMediaMappingCode(w.destination, candidate, archiveUID, errBeeperMediaUnsupported.Error())
 		}
 	}
 	descriptor, _, err := w.describeCandidate(ctx, archiveUID, candidate)
@@ -394,9 +396,9 @@ func (w *MediaSubmitter) mappingForCandidate(
 		if beeperMediaGap(err) == nil {
 			return store.BeeperMediaMapping{}, err
 		}
-		return fallbackMediaMapping(w.destination, candidate, archiveUID, err), nil
+		return fallbackMediaMapping(w.destination, candidate, archiveUID, err)
 	}
-	return descriptorMapping(w.destination, candidate, descriptor), nil
+	return descriptorMapping(w.destination, candidate, descriptor)
 }
 
 // probeStoredMedia reads only a header. Upload preparation verifies the full
@@ -449,7 +451,7 @@ func supportedStoredMediaHeader(header []byte) bool {
 }
 
 func beeperMediaRawGap(err error) bool {
-	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrInvalidMessageRaw)
+	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, rawmessage.ErrInvalid)
 }
 
 // rawMediaEvidence reads raw messages only for providers whose media metadata
@@ -594,7 +596,7 @@ func describeStoredMedia(
 	filename, requestMIME := selectedMediaMetadata(candidate.Filename, candidate.MIMEType)
 	var message docbankmedia.Timestamp
 	if candidate.SentAt.Valid {
-		message = MediaTimestamp(jsontext.Value(mustJSON(candidate.SentAt.Time.UTC().Format(time.RFC3339Nano))))
+		message = MediaTimestamp(jsontext.Value(textutil.JSONString(candidate.SentAt.Time.UTC().Format(time.RFC3339Nano))))
 	}
 	descriptor := MediaDescriptor{
 		Occurrence: docbankmedia.Occurrence{
@@ -714,7 +716,11 @@ func sameBeeperMediaMapping(a store.BeeperMediaMapping, b beeperMediaEvidence) b
 
 func descriptorMapping(
 	destination string, candidate store.BeeperMediaCandidate, descriptor MediaDescriptor,
-) store.BeeperMediaMapping {
+) (store.BeeperMediaMapping, error) {
+	occurrence, err := encodeJSON(descriptor.Occurrence)
+	if err != nil {
+		return store.BeeperMediaMapping{}, fmt.Errorf("encode media occurrence: %w", err)
+	}
 	return store.BeeperMediaMapping{
 		DestinationKey: destination, OccurrenceRef: descriptor.Occurrence.Ref,
 		Revision: descriptor.Occurrence.Revision, SourceType: descriptor.SourceType,
@@ -724,24 +730,24 @@ func descriptorMapping(
 		MessageID: candidate.MessageID, AttachmentID: candidate.AttachmentID,
 		SourceSHA256: descriptor.SourceSHA256, ByteLength: descriptor.ByteLength,
 		RawHash: descriptor.RawHash, TranscriptSHA256: descriptor.TranscriptSHA256,
-		Language: descriptor.Language, OccurrenceJSON: mustJSON(descriptor.Occurrence),
+		Language: descriptor.Language, OccurrenceJSON: occurrence,
 		Filename: descriptor.Filename, MIMEType: descriptor.MIMEType,
 		RetentionState: store.BeeperMediaRetentionPending, ProcessingKey: descriptor.ProcessingKey,
 		ProcessingProvider: descriptor.ProcessingProvider, ProcessingProfile: descriptor.ProcessingProfile,
-	}
+	}, nil
 }
 
 // fallbackMediaMapping records a source gap under the stable occurrence
 // reference, so the gap stays visible without sending anything.
 func fallbackMediaMapping(
 	destination string, candidate store.BeeperMediaCandidate, archiveUID string, cause error,
-) store.BeeperMediaMapping {
+) (store.BeeperMediaMapping, error) {
 	return fallbackMediaMappingCode(destination, candidate, archiveUID, mediaGapCode(cause))
 }
 
 func fallbackMediaMappingCode(
 	destination string, candidate store.BeeperMediaCandidate, archiveUID, code string,
-) store.BeeperMediaMapping {
+) (store.BeeperMediaMapping, error) {
 	part := candidate.SourcePartKey
 	if part == "" {
 		part = candidate.SourceAttachmentID
@@ -761,9 +767,12 @@ func fallbackMediaMappingCode(
 		Filename: filename, MIMEType: mediaType,
 	}
 	descriptor.Occurrence.Revision = hashDelimited("gap", mediaRevision(descriptor), code)
-	mapping := descriptorMapping(destination, candidate, descriptor)
+	mapping, err := descriptorMapping(destination, candidate, descriptor)
+	if err != nil {
+		return store.BeeperMediaMapping{}, err
+	}
 	mapping.RetentionState, mapping.ErrorCode = store.BeeperMediaRetentionBlocked, code
-	return mapping
+	return mapping, nil
 }
 
 func beeperMediaOperationTimeout(timeout time.Duration, byteLength, uploadRate int64) time.Duration {
@@ -961,8 +970,12 @@ func (w *MediaSubmitter) artifact(
 			}
 			_, currentRawHash, rawErr := w.rawMediaEvidence(ctx, mapping.SourceType, mapping.MessageID)
 			if errors.Is(rawErr, errBeeperMediaRawInvalid) {
-				gaps = append(gaps, fallbackMediaMapping(w.destination, mappingCandidate(mapping), archiveUID,
-					errBeeperMediaRawInvalid))
+				gap, err := fallbackMediaMapping(w.destination, mappingCandidate(mapping), archiveUID,
+					errBeeperMediaRawInvalid)
+				if err != nil {
+					return err
+				}
+				gaps = append(gaps, gap)
 				continue
 			}
 			if rawErr != nil {
@@ -970,8 +983,12 @@ func (w *MediaSubmitter) artifact(
 			}
 			if snapshot.gapCode != "" {
 				if snapshot.rawHash != "" && currentRawHash == snapshot.rawHash {
-					gaps = append(gaps, fallbackMediaMappingCode(w.destination,
-						mappingCandidate(mapping), archiveUID, snapshot.gapCode))
+					gap, err := fallbackMediaMappingCode(w.destination,
+						mappingCandidate(mapping), archiveUID, snapshot.gapCode)
+					if err != nil {
+						return err
+					}
+					gaps = append(gaps, gap)
 				}
 				continue
 			}
@@ -998,11 +1015,14 @@ func (w *MediaSubmitter) artifact(
 		if surviving == nil {
 			if sourceChanged != nil {
 				transcriptSHA := sourceChanged.descriptor.TranscriptSHA256
-				operation.FrozenRequestJSON = mustJSON(docbankmedia.ArtifactMetadata{
+				operation.FrozenRequestJSON, err = encodeJSON(docbankmedia.ArtifactMetadata{
 					OccurrenceID: sourceChanged.mapping.DocbankOccurrenceID, Kind: "transcript", Origin: "provider",
 					Provider: sourceChanged.mapping.SourceType, Language: operation.Language, Filename: "transcript.txt",
 					MediaType: "text/plain", SHA256: transcriptSHA, ByteLength: int64(len(sourceChanged.transcript)),
 				})
+				if err != nil {
+					return fmt.Errorf("encode beeper transcript request: %w", err)
+				}
 				operation.DocbankSourceID, operation.SourceVersionID = sourceChanged.mapping.DocbankSourceID, sourceChanged.mapping.SourceVersionID
 				operation.ContentVersionID, operation.DocbankOccurrenceID = sourceChanged.mapping.ContentVersionID, sourceChanged.mapping.DocbankOccurrenceID
 				prepared, err = w.store.PrepareBeeperMediaOperation(ctx, operation)
@@ -1019,17 +1039,23 @@ func (w *MediaSubmitter) artifact(
 			return nil
 		}
 		donor, transcript = surviving.mapping, surviving.transcript
-		refreshed := descriptorMapping(w.destination, surviving.candidate, surviving.descriptor)
+		refreshed, err := descriptorMapping(w.destination, surviving.candidate, surviving.descriptor)
+		if err != nil {
+			return err
+		}
 		refreshed.RawHash = surviving.rawHash
 		if err := w.store.ReconcileBeeperMediaMapping(ctx, refreshed); err != nil {
 			return err
 		}
 		transcriptSHA := surviving.descriptor.TranscriptSHA256
-		operation.FrozenRequestJSON = mustJSON(docbankmedia.ArtifactMetadata{
+		operation.FrozenRequestJSON, err = encodeJSON(docbankmedia.ArtifactMetadata{
 			OccurrenceID: donor.DocbankOccurrenceID, Kind: "transcript", Origin: "provider",
 			Provider: donor.SourceType, Language: operation.Language, Filename: "transcript.txt",
 			MediaType: "text/plain", SHA256: transcriptSHA, ByteLength: int64(len(transcript)),
 		})
+		if err != nil {
+			return fmt.Errorf("encode beeper transcript request: %w", err)
+		}
 		operation.DocbankSourceID, operation.SourceVersionID = donor.DocbankSourceID, donor.SourceVersionID
 		operation.ContentVersionID, operation.DocbankOccurrenceID = donor.ContentVersionID, donor.DocbankOccurrenceID
 		prepared, err = w.store.PrepareBeeperMediaOperation(ctx, operation)
@@ -1092,7 +1118,10 @@ func (w *MediaSubmitter) process(
 	processingRequest := docbankmedia.Processing{
 		Profile: profile, SuppliedInputID: operation.SuppliedInputID,
 	}
-	operation.FrozenRequestJSON = mustJSON(processingRequest)
+	operation.FrozenRequestJSON, err = encodeJSON(processingRequest)
+	if err != nil {
+		return fmt.Errorf("encode beeper processing request: %w", err)
+	}
 	var prepared store.BeeperMediaOperation
 	var vaultUID string
 	var retryScheduled bool
@@ -1118,8 +1147,11 @@ func (w *MediaSubmitter) process(
 		operation.DocbankOccurrenceID = selected.DocbankOccurrenceID
 		_, currentRawHash, rawErr := w.rawMediaEvidence(ctx, selected.SourceType, selected.MessageID)
 		if errors.Is(rawErr, errBeeperMediaRawInvalid) {
-			gap := fallbackMediaMapping(w.destination, mappingCandidate(*selected), archiveUID,
+			gap, err := fallbackMediaMapping(w.destination, mappingCandidate(*selected), archiveUID,
 				errBeeperMediaRawInvalid)
+			if err != nil {
+				return err
+			}
 			return w.store.ReconcileBeeperMediaMapping(ctx, gap)
 		}
 		if rawErr != nil {
@@ -1137,10 +1169,16 @@ func (w *MediaSubmitter) process(
 			return err
 		}
 		if evidence.gapCode != "" {
-			gap := fallbackMediaMappingCode(w.destination, mappingCandidate(*selected), archiveUID, evidence.gapCode)
+			gap, err := fallbackMediaMappingCode(w.destination, mappingCandidate(*selected), archiveUID, evidence.gapCode)
+			if err != nil {
+				return err
+			}
 			return w.store.ReconcileBeeperMediaMapping(ctx, gap)
 		}
-		fresh := descriptorMapping(w.destination, evidence.candidate, evidence.descriptor)
+		fresh, err := descriptorMapping(w.destination, evidence.candidate, evidence.descriptor)
+		if err != nil {
+			return err
+		}
 		if !sameBeeperMediaMapping(*selected, beeperMediaEvidence{mapping: fresh}) {
 			return w.store.ReconcileBeeperMediaMapping(ctx, fresh)
 		}
@@ -1653,9 +1691,9 @@ func closeAndRemove(file *os.File) {
 	_ = os.Remove(name)
 }
 
-func mustJSON(value any) string {
-	encoded, _ := json.Marshal(value)
-	return string(encoded)
+func encodeJSON(value any) (string, error) {
+	encoded, err := json.Marshal(value)
+	return string(encoded), err
 }
 
 func mediaGapCode(err error) string {

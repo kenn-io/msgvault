@@ -1260,3 +1260,36 @@ func TestBuildAcceptsValuesFarOutsideTheOrdinaryRange(t *testing.T) {
 		})
 	}
 }
+
+func TestConversationParticipantsFingerprintParallelSort(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	policy := duckdbutil.BuilderPolicy(filepath.Join(root, "tmp"))
+	policy.Threads = 4
+	db, err := duckdbutil.Open(ctx, policy)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	// Span multiple DuckDB row groups so a parallel sort can emit separate runs.
+	path := filepath.Join(root, "participants.parquet")
+	_, err = db.ExecContext(ctx, `COPY (
+		SELECT i // 100 AS conversation_id, i % 100 AS participant_id
+		FROM range(250000) r(i) ORDER BY i DESC
+	) TO ? (FORMAT PARQUET)`, path)
+	require.NoError(t, err)
+	got, err := conversationParticipantsFingerprint(ctx, db, path)
+	require.NoError(t, err)
+	var preserve bool
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_setting('preserve_insertion_order')").Scan(&preserve))
+	assert.False(t, preserve)
+
+	_, err = db.ExecContext(ctx, "SET threads = 1")
+	require.NoError(t, err)
+	rows, err := db.QueryContext(ctx, "SELECT i // 100, i % 100 FROM range(250000) r(i) ORDER BY i")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	want, err := FingerprintConversationParticipants(rows)
+	require.NoError(t, err)
+	require.NoError(t, rows.Err())
+	assert.Equal(t, want, got)
+}

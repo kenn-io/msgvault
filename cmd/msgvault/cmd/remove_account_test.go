@@ -37,6 +37,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
@@ -672,12 +673,12 @@ func TestRemoveAccountCmd_DeletesUniquePackedMappings(t *testing.T) {
 	require.NoError(err)
 	seedAttachmentFile(t, attachmentsDir, storagePath, string(content))
 	seedAttachmentFile(t, attachmentsDir, thumbnailPath, string(thumbnail))
-	maintenance, err := newAttachmentMaintenance(s, attachmentsDir, nil, true)
+	maintenance, err := attachmentjobs.New(s, attachmentsDir, nil, true)
 	require.NoError(err)
-	packed, err := maintenance.pack(t.Context(), 0)
+	packed, err := maintenance.Pack(t.Context(), 0)
 	require.NoError(err)
 	require.Equal(2, packed.BlobsPacked)
-	require.NoError(maintenance.close())
+	require.NoError(maintenance.Close())
 	require.NoError(s.Close())
 
 	savedCfg := cfg

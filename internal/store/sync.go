@@ -12,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -1371,7 +1373,7 @@ func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int
 	return scanSyncRunItems(rows)
 }
 
-func scanSyncRunItems(rows *loggedRows) ([]SyncRunItem, error) {
+func scanSyncRunItems(rows *sqltrace.Rows) ([]SyncRunItem, error) {
 	items := make([]SyncRunItem, 0)
 	for rows.Next() {
 		var item SyncRunItem
@@ -2256,7 +2258,7 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 			return nil, ctx.Err()
 		}
 		slog.Warn("failed to add source to default collection (self-heals on next InitSchema)",
-			sourceIDColumnName, source.ID,
+			dbschema.SourceIDColumnName, source.ID,
 			"identifier", identifier,
 			"error", err,
 		)
@@ -2355,7 +2357,7 @@ func (s *Store) HasSeveralAccounts(ctx context.Context, sourceType string) (bool
 // ListSourcesContext is the request-aware form of ListSources.
 func (s *Store) ListSourcesContext(ctx context.Context, sourceType string) ([]*Source, error) {
 	scope, scopeArgs := sourceScopeClause(ctx, "id")
-	var rows *loggedRows
+	var rows *sqltrace.Rows
 	var err error
 
 	if sourceType != "" {

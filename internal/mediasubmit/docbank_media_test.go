@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
@@ -2280,7 +2281,7 @@ func TestMediaRevisionErrorClassification(t *testing.T) {
 		assert.True(MediaRevisionChanged(fmt.Errorf("describe: %w", err)))
 		assert.False(MediaRevisionUnavailable(err))
 	}
-	for _, err := range []error{sql.ErrNoRows, store.ErrInvalidMessageRaw, errBeeperMediaRawInvalid, errBeeperMediaNoLiveOccurrence} {
+	for _, err := range []error{sql.ErrNoRows, rawmessage.ErrInvalid, errBeeperMediaRawInvalid, errBeeperMediaNoLiveOccurrence} {
 		assert.True(MediaRevisionUnavailable(fmt.Errorf("read: %w", err)))
 		assert.False(MediaRevisionChanged(err))
 	}

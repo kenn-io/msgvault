@@ -71,11 +71,18 @@ func pendingPublicationPreview(source *store.CardDAVPublicationReviewSource) (*P
 	if err := checkPublicationPreviewSize(source.Publication.OutgoingBody); err != nil {
 		return nil, err
 	}
-	fence := store.CardDAVPendingReviewFence(source)
+	fence, err := store.CardDAVPendingReviewFence(source)
+	if err != nil {
+		return nil, err
+	}
+	token, err := store.CardDAVReviewToken(fence)
+	if err != nil {
+		return nil, err
+	}
 	reviewRequired := !source.Publication.HasExactBodyApproval() ||
 		source.Publication.LocalHash != source.Snapshot.Fingerprint ||
 		source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID)
-	return &PublicationPreview{PersonID: source.Person.ID, AddressBook: publicAddressBookIdentity(source.Book.ID, source.Book.DisplayName), Kind: PublicationReviewPending, VCard: string(source.Publication.OutgoingBody), ApprovalToken: store.CardDAVReviewToken(fence), ReviewRequired: reviewRequired}, nil
+	return &PublicationPreview{PersonID: source.Person.ID, AddressBook: publicAddressBookIdentity(source.Book.ID, source.Book.DisplayName), Kind: PublicationReviewPending, VCard: string(source.Publication.OutgoingBody), ApprovalToken: token, ReviewRequired: reviewRequired}, nil
 }
 
 func (s *Service) publishReviewedPendingUnlocked(ctx context.Context, personID int64, token string) error {
@@ -86,8 +93,15 @@ func (s *Service) publishReviewedPendingUnlocked(ctx context.Context, personID i
 	if source == nil {
 		return store.ErrCardDAVReviewStale
 	}
-	fence := store.CardDAVPendingReviewFence(source)
-	if token != store.CardDAVReviewToken(fence) {
+	fence, err := store.CardDAVPendingReviewFence(source)
+	if err != nil {
+		return err
+	}
+	current, err := store.CardDAVReviewToken(fence)
+	if err != nil {
+		return err
+	}
+	if token != current {
 		return store.ErrCardDAVReviewStale
 	}
 	pending, err := s.store.ApprovePendingCardDAVCreateContext(ctx, store.CardDAVPendingCreateApprovalPlan{Fence: fence, Body: source.Publication.OutgoingBody, ApprovalToken: token})

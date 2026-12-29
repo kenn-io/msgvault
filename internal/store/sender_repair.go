@@ -1,23 +1,19 @@
 package store
 
 import (
-	"bytes"
-	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"net/mail"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const senderRepairMaxHeaderBytes = 256 << 10
-
-var errSenderRepairHeaderTooLarge = errors.New("sender repair MIME header exceeds decode limit")
 
 // MissingSenderCandidate is an archived RFC 5322 message that has neither a
 // resolved sender nor a persisted From-recipient snapshot. RawMIME contains
@@ -80,7 +76,7 @@ func (s *Store) ListMissingMIMESendersPageContext(
 			return nil, fmt.Errorf("scan missing MIME sender: %w", err)
 		}
 		candidate.RawMIMEFingerprint = rawMIMEFingerprint(encoded, compression)
-		candidate.RawMIME, err = decodeMessageRawHeaderBounded(
+		candidate.RawMIME, err = rawmessage.DecodeHeader(
 			encoded,
 			compression,
 			senderRepairMaxHeaderBytes,
@@ -122,51 +118,6 @@ func rawMIMEFingerprint(
 	var fingerprint [sha256.Size]byte
 	copy(fingerprint[:], hash.Sum(nil))
 	return fingerprint
-}
-
-func decodeMessageRawHeaderBounded(
-	encoded []byte,
-	compression sql.NullString,
-	maxBytes int64,
-) ([]byte, error) {
-	if maxBytes <= 0 {
-		return nil, errSenderRepairHeaderTooLarge
-	}
-	var reader io.ReadCloser
-	if compression.Valid && compression.String == "zlib" {
-		zlibReader, err := zlib.NewReader(bytes.NewReader(encoded))
-		if err != nil {
-			return nil, fmt.Errorf("zlib reader: %w", err)
-		}
-		reader = zlibReader
-	} else {
-		reader = io.NopCloser(bytes.NewReader(encoded))
-	}
-	prefix, readErr := io.ReadAll(io.LimitReader(reader, maxBytes+1))
-	closeErr := reader.Close()
-	if readErr != nil {
-		return nil, readErr
-	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("close raw MIME reader: %w", closeErr)
-	}
-	if end := mimeHeaderEnd(prefix); end > 0 {
-		return prefix[:end], nil
-	}
-	if int64(len(prefix)) > maxBytes {
-		return nil, errSenderRepairHeaderTooLarge
-	}
-	return prefix, nil
-}
-
-func mimeHeaderEnd(raw []byte) int {
-	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
-		return idx + len("\r\n\r\n")
-	}
-	if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
-		return idx + len("\n\n")
-	}
-	return 0
 }
 
 // ValidateRepairSender reports whether a recovered From address can be
@@ -262,7 +213,7 @@ func (s *Store) ApplySenderRepairContext(
 		if rawMIMEFingerprint(encodedRaw, compression) != expectedRawMIMEFingerprint {
 			return fmt.Errorf("message %d changed after sender repair planning", messageID)
 		}
-		_, err = decodeMessageRawHeaderBounded(
+		_, err = rawmessage.DecodeHeader(
 			encodedRaw, compression, senderRepairMaxHeaderBytes,
 		)
 		if err != nil {

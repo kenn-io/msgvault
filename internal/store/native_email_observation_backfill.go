@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net/mail"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const nativeEmailObservationBackfillBatchSize = 256
@@ -64,7 +66,7 @@ func (s *Store) backfillNativeEmailObservationPayloadsContext(ctx context.Contex
 				return fmt.Errorf("scan native email payload: %w", err)
 			}
 			count++
-			raw, _, err := decodeMessageRawBounded(compressed, compression, 64<<20, errNativeEmailPayloadTooLarge)
+			raw, _, err := rawmessage.DecodeBounded(compressed, compression, 64<<20, errNativeEmailPayloadTooLarge)
 			if err != nil {
 				continue
 			}

@@ -79,12 +79,13 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 
 				tokensDir := filepath.Join(tmpDir, "tokens")
 				require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir")
-				tokenData, _ := json.Marshal(map[string]string{
+				tokenData, err := json.Marshal(map[string]string{
 					"access_token":  "fake",
 					"refresh_token": "fake",
 					"token_type":    "Bearer",
 					"client_id":     tc.clientID,
 				})
+				require.NoError(err, "encode token")
 				require.NoError(os.WriteFile(filepath.Join(tokensDir, "user@acme.com.json"), tokenData, 0600), "write token")
 
 				secretsPath := filepath.Join(tmpDir, "secret.json")

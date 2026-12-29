@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
@@ -142,7 +143,7 @@ func (s *Server) handleVisualBuild(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !status.Local {
-			apiwire.WriteError(w, http.StatusBadRequest, "visual_consent_required", "This build sends attachments, and for Voyage part of the message text, to a hosted provider. To confirm, run msgvault multimodal build --yes or start the build in the web app.")
+			apiwire.WriteError(w, http.StatusBadRequest, "visual_consent_required", "This build sends attachments and photos in email bodies, and for Voyage part of the message text, to a hosted provider. To confirm, run msgvault multimodal build --yes or start the build in the web app.")
 			return
 		}
 	}
@@ -189,7 +190,7 @@ func (s *Server) runVisualOperation(
 		if s.operationHistoryReader != nil {
 			status, err := s.operationHistoryReader.LaneStatus(r.Context(), operations.KindVisualEmbedding)
 			if err != nil || status.Validate() != nil || status.HistoryAvailability != operations.HistoryAvailable {
-				writeOperationHistoryUnavailable(w)
+				operationhistory.WriteUnavailable(w)
 				return
 			}
 			if status.Active != nil {
