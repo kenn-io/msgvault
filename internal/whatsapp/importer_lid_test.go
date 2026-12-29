@@ -505,6 +505,10 @@ func TestImportUnmappedLidWithLimitKeepsColdPolicy(t *testing.T) {
 			INSERT INTO chat VALUES (10, 4, 0, NULL, 1000), (30, 6, 0, NULL, 2000);
 			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0), ` +
 			fmt.Sprintf(oldRow, 101, 30) + `, ` + fmt.Sprintf(oldRow, 102, 10)},
+		{name: "system message with the ID", wantTier: "full", rows: `
+			INSERT INTO chat VALUES (30, 6, 0, NULL, 2000);
+			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0),
+				(101, 30, 1, 'msg-old', NULL, 1700000001000, 7, NULL, 0, 0)`},
 		{name: "ID of another message", wantTier: "full", rows: `
 			INSERT INTO chat VALUES (30, 6, 0, NULL, 2000);
 			INSERT INTO message VALUES (100, 30, 0, 'msg-new', 6, 1700000002000, 0, 'new message', 0, 0),
