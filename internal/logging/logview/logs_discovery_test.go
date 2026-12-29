@@ -1,4 +1,4 @@
-package cmd
+package logview
 
 import (
 	"os"
@@ -7,7 +7,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,8 +23,8 @@ func TestFindLogFilesIncludesServeLog(t *testing.T) {
 	writeFile(t, serveLog, "--- serve start ---\n")
 
 	// Logs dir exists but has no structured log for today.
-	files, err := findLogFiles(dir, serveLog, false)
-	require.NoError(t, err, "findLogFiles")
+	files, err := Files(dir, serveLog, false)
+	require.NoError(t, err, "Files")
 	assert.Contains(t, files, serveLog, "serve.log must be discovered even with an empty logs dir")
 }
 
@@ -37,8 +36,8 @@ func TestFindLogFilesAllIncludesNonPatternFiles(t *testing.T) {
 	serveLog := filepath.Join(dataDir, "serve.log")
 	writeFile(t, serveLog, "banner\n")
 
-	files, err := findLogFiles(dir, serveLog, true)
-	require.NoError(t, err, "findLogFiles --all")
+	files, err := Files(dir, serveLog, true)
+	require.NoError(t, err, "Files --all")
 	assert.Contains(t, files, embed, "--all must include non msgvault-* files")
 	assert.Contains(t, files, serveLog, "--all must include serve.log")
 }
@@ -60,8 +59,8 @@ func TestFindLogFilesNonAllFallbackExcludesNonPatternFiles(t *testing.T) {
 	serveLog := filepath.Join(dataDir, "serve.log")
 	writeFile(t, serveLog, "banner\n")
 
-	files, err := findLogFiles(dir, serveLog, false)
-	require.NoError(t, err, "findLogFiles")
+	files, err := Files(dir, serveLog, false)
+	require.NoError(t, err, "Files")
 	assert.Contains(files, structured, "structured log must be discovered in the fallback")
 	assert.Contains(files, serveLog, "serve.log must be discovered")
 	assert.NotContains(files, unrelated, "non-all fallback must not surface unrelated files")
@@ -90,7 +89,7 @@ func TestFindLogFilesOrdersServeLogByLastWrite(t *testing.T) {
 			{now.AddDate(0, 0, -7), []string{serveLog, yesterday, today + ".1", today}},
 		} {
 			require.NoError(t, os.Chtimes(serveLog, tc.written, tc.written))
-			files, err := findLogFiles(dir, serveLog, true)
+			files, err := Files(dir, serveLog, true)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, files, "serve.log last written %s", tc.written)
 		}
@@ -102,8 +101,8 @@ func TestFindLogFilesServeLogMissing(t *testing.T) {
 	dataDir := t.TempDir()
 	serveLog := filepath.Join(dataDir, "serve.log") // does not exist
 
-	files, err := findLogFiles(dir, serveLog, true)
-	require.NoError(t, err, "findLogFiles")
+	files, err := Files(dir, serveLog, true)
+	require.NoError(t, err, "Files")
 	assert.NotContains(t, files, serveLog, "missing serve.log must not be listed")
 }
 
@@ -126,7 +125,7 @@ func TestParseLogfmtRecord(t *testing.T) {
 func TestRenderLogLine(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	noFilter := logFilter{}
+	noFilter := Filter{}
 
 	// JSON structured line.
 	jsonLine := []byte(`{"time":"2026-07-01T12:00:00Z","level":"INFO","msg":"hello","run_id":"deadbeef"}`)
@@ -147,24 +146,12 @@ func TestRenderLogLine(t *testing.T) {
 	assert.Equal(string(banner), out, "banner verbatim")
 
 	// A level filter drops unstructured lines.
-	_, ok = renderLogLine(banner, logFilter{Level: "error"})
+	_, ok = renderLogLine(banner, Filter{Level: "error"})
 	assert.False(ok, "banner excluded when a level filter is active")
 
 	// Level filter matches structured logfmt records.
-	_, ok = renderLogLine(logfmtLine, logFilter{Level: "warn"})
+	_, ok = renderLogLine(logfmtLine, Filter{Level: "warn"})
 	assert.True(ok, "logfmt WARN matches --level warn")
-	_, ok = renderLogLine(logfmtLine, logFilter{Level: "error"})
+	_, ok = renderLogLine(logfmtLine, Filter{Level: "error"})
 	assert.False(ok, "logfmt WARN does not match --level error")
-}
-
-func TestLogsRejectsInvalidLevel(t *testing.T) {
-	require := require.New(t)
-	saved := logsLevel
-	t.Cleanup(func() { logsLevel = saved })
-	logsLevel = "bogus"
-
-	err := runLogsCmd(&cobra.Command{}, nil)
-	require.Error(err, "invalid --level must error")
-	require.ErrorContains(err, "invalid --level", "error text")
-	require.ErrorContains(err, "debug, info, warn, error", "lists valid levels")
 }
