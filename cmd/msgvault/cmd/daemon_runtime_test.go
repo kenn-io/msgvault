@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
 )
@@ -27,7 +28,7 @@ func TestListLiveDaemonRuntimeRecordsEmptyDoesNotProbeOwnership(t *testing.T) {
 	dataDir := t.TempDir()
 	// Denying read-write access makes an ownership probe observable without
 	// racing startup for the lock.
-	lockPath := daemonOwnerLockPath(dataDir)
+	lockPath := cliarchive.DaemonOwnerLockPath(dataDir)
 	require.NoError(os.WriteFile(lockPath, nil, 0o400))
 	t.Cleanup(func() { require.NoError(os.Chmod(lockPath, 0o600)) })
 	lock, err := os.OpenFile(lockPath, os.O_RDWR, 0)
@@ -699,7 +700,7 @@ func TestListLiveDaemonRuntimeRecordsDoesNotTrustAnotherDaemonsLeaseForServingMi
 	assert := assert.New(t)
 	dataDir := t.TempDir()
 
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "acquire daemon ownership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "release daemon ownership") })
 

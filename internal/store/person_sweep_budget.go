@@ -4,13 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"hash"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -279,10 +276,10 @@ func validPersonSweepRunMode(mode peoplesweep.RunMode) bool {
 func (s *Store) ReservePersonSweepBudget(
 	ctx context.Context, input peoplesweep.BudgetReservationRequest,
 ) (peoplesweep.BudgetReservation, error) {
-	if err := validatePersonSweepReservationRequest(input); err != nil {
+	if err := input.Validate(); err != nil {
 		return peoplesweep.BudgetReservation{}, err
 	}
-	reservation := peoplesweep.BudgetReservation{ID: personSweepReservationID(input), Request: input}
+	reservation := peoplesweep.BudgetReservation{ID: input.ReservationID(), Request: input}
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, input.AttemptID)
 		if err != nil {
@@ -348,7 +345,7 @@ func (s *Store) ReservePersonSweepBudget(
 		estimate := peoplesweep.Usage{Requests: input.EstimatedRequests,
 			InputTokens: input.EstimatedInputTokens, OutputTokens: input.EstimatedOutputTokens,
 			EstimatedCostMicroUSD: input.EstimatedCostMicroUSD}
-		if err := enforcePersonSweepBudget(personUsage, runUsage, day, estimate, input.Budget); err != nil {
+		if err := input.Budget.CheckReservation(personUsage, runUsage, day, estimate); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, fmt.Sprintf(`
@@ -361,7 +358,7 @@ func (s *Store) ReservePersonSweepBudget(
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, %s)`, s.dialect.Now()),
 			input.AttemptID, input.BatchOrdinal, input.CallOrdinal, input.Purpose,
 			input.UTCDate, reservation.ID,
-			personSweepBudgetFingerprint(input.Budget), input.InputHash,
+			input.Budget.Fingerprint(), input.InputHash,
 			input.ItemCount, input.EstimatedRequests, input.EstimatedInputTokens,
 			input.EstimatedOutputTokens, input.EstimatedCostMicroUSD)
 		if err != nil {
@@ -446,11 +443,9 @@ func (s *Store) requirePersonSweepBudgetRunRunning(
 	return nil
 }
 
-type personSweepDailyUsage struct{ reserved, actual peoplesweep.Usage }
-
 func (s *Store) lockPersonSweepDailyUsage(
 	ctx context.Context, tx *loggedTx, day string,
-) (personSweepDailyUsage, error) {
+) (peoplesweep.DailyUsage, error) {
 	query := `SELECT reserved_requests, reserved_input_tokens, reserved_output_tokens,
 	                 reserved_cost_micro_usd, actual_requests, actual_input_tokens,
 	                 actual_output_tokens, actual_cost_micro_usd
@@ -458,14 +453,14 @@ func (s *Store) lockPersonSweepDailyUsage(
 	if s.IsPostgreSQL() {
 		query += " FOR UPDATE"
 	}
-	var usage personSweepDailyUsage
-	err := tx.QueryRowContext(ctx, query, day).Scan(&usage.reserved.Requests,
-		&usage.reserved.InputTokens, &usage.reserved.OutputTokens,
-		&usage.reserved.EstimatedCostMicroUSD, &usage.actual.Requests,
-		&usage.actual.InputTokens, &usage.actual.OutputTokens,
-		&usage.actual.EstimatedCostMicroUSD)
+	var usage peoplesweep.DailyUsage
+	err := tx.QueryRowContext(ctx, query, day).Scan(&usage.Reserved.Requests,
+		&usage.Reserved.InputTokens, &usage.Reserved.OutputTokens,
+		&usage.Reserved.EstimatedCostMicroUSD, &usage.Actual.Requests,
+		&usage.Actual.InputTokens, &usage.Actual.OutputTokens,
+		&usage.Actual.EstimatedCostMicroUSD)
 	if err != nil {
-		return personSweepDailyUsage{}, fmt.Errorf("lock person sweep daily usage: %w", err)
+		return peoplesweep.DailyUsage{}, fmt.Errorf("lock person sweep daily usage: %w", err)
 	}
 	return usage, nil
 }
@@ -491,74 +486,12 @@ func personSweepBudgetUsageTx(
 			actual = reserved
 		}
 		var addErr error
-		total, addErr = addPersonSweepUsage(total, actual)
+		total, addErr = total.Add(actual)
 		if addErr != nil {
 			return peoplesweep.Usage{}, addErr
 		}
 	}
 	return total, rows.Err()
-}
-
-func enforcePersonSweepBudget(attempt, run peoplesweep.Usage, day personSweepDailyUsage,
-	estimate peoplesweep.Usage, budget peoplesweep.BudgetConfig,
-) error {
-	personTotal, err := addPersonSweepUsage(attempt, estimate)
-	if err != nil {
-		return err
-	}
-	runTotal, err := addPersonSweepUsage(run, estimate)
-	if err != nil {
-		return err
-	}
-	dayCurrent, err := addPersonSweepUsage(day.reserved, day.actual)
-	if err != nil {
-		return err
-	}
-	dayTotal, err := addPersonSweepUsage(dayCurrent, estimate)
-	if err != nil {
-		return err
-	}
-	if exceedsPersonSweepUsage(personTotal, budget.MaxRequestsPerPerson,
-		budget.MaxInputTokensPerPerson, budget.MaxOutputTokensPerPerson, 0) ||
-		exceedsPersonSweepUsage(runTotal, budget.MaxRequestsPerRun,
-			budget.MaxInputTokensPerRun, budget.MaxOutputTokensPerRun,
-			budget.MaxEstimatedCostMicroUSDPerRun) ||
-		exceedsPersonSweepUsage(dayTotal, budget.MaxRequestsPerDay,
-			budget.MaxInputTokensPerDay, budget.MaxOutputTokensPerDay,
-			budget.MaxEstimatedCostMicroUSDPerDay) {
-		return peoplesweep.ErrBudgetExceeded
-	}
-	return nil
-}
-
-func exceedsPersonSweepUsage(usage peoplesweep.Usage, requests int, input, output, cost int64) bool {
-	return usage.Requests > requests || usage.InputTokens > input || usage.OutputTokens > output ||
-		(cost > 0 && usage.EstimatedCostMicroUSD > cost)
-}
-
-func addPersonSweepUsage(left, right peoplesweep.Usage) (peoplesweep.Usage, error) {
-	if right.Requests < 0 || right.InputTokens < 0 || right.OutputTokens < 0 ||
-		right.EstimatedCostMicroUSD < 0 || left.Requests > math.MaxInt-right.Requests ||
-		left.InputTokens > math.MaxInt64-right.InputTokens ||
-		left.OutputTokens > math.MaxInt64-right.OutputTokens ||
-		left.EstimatedCostMicroUSD > math.MaxInt64-right.EstimatedCostMicroUSD {
-		return peoplesweep.Usage{}, peoplesweep.ErrBudgetOverflow
-	}
-	return peoplesweep.Usage{Requests: left.Requests + right.Requests,
-		InputTokens:           left.InputTokens + right.InputTokens,
-		OutputTokens:          left.OutputTokens + right.OutputTokens,
-		EstimatedCostMicroUSD: left.EstimatedCostMicroUSD + right.EstimatedCostMicroUSD}, nil
-}
-
-func validPersonSweepCallCoordinate(callOrdinal int, purpose string) bool {
-	switch purpose {
-	case peoplesweep.ProviderCallPurposePrimary, peoplesweep.ProviderCallPurposeBrief:
-		return callOrdinal == 0
-	case peoplesweep.ProviderCallPurposeRepair, peoplesweep.ProviderCallPurposeBriefRepair:
-		return callOrdinal == 1
-	default:
-		return false
-	}
 }
 
 // personSweepRepairPurpose names the only repair purpose that may share a batch
@@ -612,94 +545,6 @@ func validatePersonSweepCallPredecessorTx(
 	return nil
 }
 
-func validatePersonSweepReservationRequest(input peoplesweep.BudgetReservationRequest) error {
-	if strings.TrimSpace(input.RunID) == "" || strings.TrimSpace(input.AttemptID) == "" ||
-		input.BatchOrdinal < 0 || !validPersonSweepCallCoordinate(input.CallOrdinal, input.Purpose) ||
-		input.PersonID <= 0 || strings.TrimSpace(input.ProviderFingerprint) == "" ||
-		input.ItemCount < 0 || input.ItemCount > math.MaxInt32 || input.EstimatedRequests <= 0 ||
-		input.EstimatedRequests > math.MaxInt32 || input.EstimatedInputTokens <= 0 ||
-		input.EstimatedOutputTokens <= 0 || input.EstimatedCostMicroUSD < 0 {
-		return errors.New("reserve person sweep budget: complete positive estimates are required")
-	}
-	if parsed, err := time.Parse("2006-01-02", input.UTCDate); err != nil || parsed.Format("2006-01-02") != input.UTCDate {
-		return errors.New("reserve person sweep budget: canonical UTC date is required")
-	}
-	if len(input.InputHash) != sha256.Size*2 {
-		return errors.New("reserve person sweep budget: SHA-256 input hash is required")
-	}
-	if decoded, err := hex.DecodeString(input.InputHash); err != nil || len(decoded) != sha256.Size ||
-		input.InputHash != strings.ToLower(input.InputHash) {
-		return errors.New("reserve person sweep budget: canonical SHA-256 input hash is required")
-	}
-	if err := peoplesweep.ValidateBudgetConfig(input.Budget); err != nil {
-		return fmt.Errorf("reserve person sweep budget: %w", err)
-	}
-	cost, err := peoplesweep.EstimateCostMicroUSD(peoplesweep.TokenUsage{
-		InputTokens: input.EstimatedInputTokens, OutputTokens: input.EstimatedOutputTokens,
-	}, input.Budget)
-	if err != nil {
-		return fmt.Errorf("reserve person sweep budget: %w", err)
-	}
-	if cost != input.EstimatedCostMicroUSD {
-		return errors.New("reserve person sweep budget: estimated cost does not match token prices")
-	}
-	return nil
-}
-
-func personSweepReservationID(input peoplesweep.BudgetReservationRequest) string {
-	hash := sha256.New()
-	writeString := func(value string) {
-		writePersonSweepIdentityInt(hash, int64(len(value)))
-		_, _ = hash.Write([]byte(value))
-	}
-	writeString(input.RunID)
-	writeString(input.AttemptID)
-	writePersonSweepIdentityInt(hash, int64(input.BatchOrdinal))
-	writePersonSweepIdentityInt(hash, int64(input.CallOrdinal))
-	writeString(input.Purpose)
-	writePersonSweepIdentityInt(hash, input.PersonID)
-	writeString(input.ProviderFingerprint)
-	writeString(input.UTCDate)
-	writeString(input.InputHash)
-	writePersonSweepIdentityInt(hash, int64(input.ItemCount))
-	writePersonSweepIdentityInt(hash, int64(input.EstimatedRequests))
-	writePersonSweepIdentityInt(hash, input.EstimatedInputTokens)
-	writePersonSweepIdentityInt(hash, input.EstimatedOutputTokens)
-	writePersonSweepIdentityInt(hash, input.EstimatedCostMicroUSD)
-	writePersonSweepBudgetIdentity(hash, input.Budget)
-	return hex.EncodeToString(hash.Sum(nil))
-}
-
-func personSweepBudgetFingerprint(budget peoplesweep.BudgetConfig) string {
-	digest := sha256.New()
-	writePersonSweepBudgetIdentity(digest, budget)
-	return hex.EncodeToString(digest.Sum(nil))
-}
-
-func writePersonSweepBudgetIdentity(digest hash.Hash, budget peoplesweep.BudgetConfig) {
-	writePersonSweepIdentityInt(digest, int64(budget.MaxRequestsPerPerson))
-	writePersonSweepIdentityInt(digest, budget.MaxInputTokensPerPerson)
-	writePersonSweepIdentityInt(digest, budget.MaxOutputTokensPerPerson)
-	writePersonSweepIdentityInt(digest, int64(budget.MaxRequestsPerRun))
-	writePersonSweepIdentityInt(digest, budget.MaxInputTokensPerRun)
-	writePersonSweepIdentityInt(digest, budget.MaxOutputTokensPerRun)
-	writePersonSweepIdentityInt(digest, budget.MaxEstimatedCostMicroUSDPerRun)
-	writePersonSweepIdentityInt(digest, int64(budget.MaxRequestsPerDay))
-	writePersonSweepIdentityInt(digest, budget.MaxInputTokensPerDay)
-	writePersonSweepIdentityInt(digest, budget.MaxOutputTokensPerDay)
-	writePersonSweepIdentityInt(digest, budget.MaxEstimatedCostMicroUSDPerDay)
-	writePersonSweepIdentityInt(digest, budget.InputCostMicroUSDPerMillionTokens)
-	writePersonSweepIdentityInt(digest, budget.OutputCostMicroUSDPerMillionTokens)
-}
-
-func writePersonSweepIdentityInt(digest hash.Hash, value int64) {
-	var encoded [8]byte
-	// #nosec G115 -- the two's-complement bit pattern is the intended
-	// deterministic encoding for every signed reservation field.
-	binary.BigEndian.PutUint64(encoded[:], uint64(value))
-	_, _ = digest.Write(encoded[:])
-}
-
 type personSweepBatch struct {
 	day               string
 	purpose           string
@@ -750,8 +595,8 @@ func loadPersonSweepBatchTx(ctx context.Context, tx *loggedTx, attemptID string,
 func (batch personSweepBatch) matches(input peoplesweep.BudgetReservationRequest) bool {
 	return batch.day == input.UTCDate &&
 		batch.purpose == input.Purpose &&
-		batch.reservationID == personSweepReservationID(input) &&
-		batch.budgetFingerprint == personSweepBudgetFingerprint(input.Budget) &&
+		batch.reservationID == input.ReservationID() &&
+		batch.budgetFingerprint == input.Budget.Fingerprint() &&
 		batch.inputHash == input.InputHash &&
 		batch.itemCount == input.ItemCount && batch.reserved == (peoplesweep.Usage{
 		Requests: input.EstimatedRequests, InputTokens: input.EstimatedInputTokens,
@@ -762,7 +607,7 @@ func (batch personSweepBatch) matches(input peoplesweep.BudgetReservationRequest
 func (s *Store) ReleasePersonSweepBudget(
 	ctx context.Context, reservation peoplesweep.BudgetReservation,
 ) error {
-	if reservation.ID != personSweepReservationID(reservation.Request) {
+	if reservation.ID != reservation.Request.ReservationID() {
 		return errors.New("release person sweep budget: reservation identity mismatch")
 	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
@@ -811,14 +656,9 @@ func (s *Store) ReleasePersonSweepBudget(
 			reservation.Request.BatchOrdinal, reservation.Request.CallOrdinal); err != nil {
 			return err
 		}
-		return s.adjustPersonSweepDailyUsage(ctx, tx, batch.day, negatePersonSweepUsage(batch.reserved),
+		return s.adjustPersonSweepDailyUsage(ctx, tx, batch.day, batch.reserved.Negate(),
 			peoplesweep.Usage{})
 	})
-}
-
-func negatePersonSweepUsage(usage peoplesweep.Usage) peoplesweep.Usage {
-	return peoplesweep.Usage{Requests: -usage.Requests, InputTokens: -usage.InputTokens,
-		OutputTokens: -usage.OutputTokens, EstimatedCostMicroUSD: -usage.EstimatedCostMicroUSD}
 }
 
 func (s *Store) adjustPersonSweepDailyUsage(ctx context.Context, tx *loggedTx, day string,
@@ -866,7 +706,7 @@ func (s *Store) adjustPersonSweepDailyUsage(ctx context.Context, tx *loggedTx, d
 func (s *Store) MarkPersonSweepBudgetStarted(
 	ctx context.Context, reservation peoplesweep.BudgetReservation, lease peoplesweep.Lease,
 ) error {
-	if reservation.ID != personSweepReservationID(reservation.Request) {
+	if reservation.ID != reservation.Request.ReservationID() {
 		return errors.New("mark person sweep budget started: reservation identity mismatch")
 	}
 	if lease.PersonID != reservation.Request.PersonID {
@@ -957,7 +797,7 @@ func (s *Store) FinalizePersonSweepFailure(
 	completed := make(map[peoplesweep.ProviderCallCoordinate]peoplesweep.CompletedUsage, len(input.Completed))
 	for _, usage := range input.Completed {
 		coordinate := completedUsageCoordinate(usage)
-		if usage.BatchOrdinal < 0 || !validPersonSweepCallCoordinate(usage.CallOrdinal, usage.Purpose) ||
+		if usage.BatchOrdinal < 0 || !peoplesweep.ValidCallCoordinate(usage.CallOrdinal, usage.Purpose) ||
 			usage.Usage.InputTokens < 0 || usage.Usage.OutputTokens < 0 ||
 			usage.Latency < 0 {
 			return errors.New("finalize person sweep failure: invalid completed usage")
@@ -973,7 +813,7 @@ func (s *Store) FinalizePersonSweepFailure(
 	seen := make(map[peoplesweep.ProviderCallCoordinate]struct{}, len(reservations))
 	for _, reservation := range reservations {
 		if reservation.Request.AttemptID != input.AttemptID ||
-			reservation.ID != personSweepReservationID(reservation.Request) {
+			reservation.ID != reservation.Request.ReservationID() {
 			return errors.New("finalize person sweep failure: reservation identity mismatch")
 		}
 		coordinate := reservationCoordinate(reservation.Request)
@@ -1062,8 +902,7 @@ func (s *Store) FinalizePersonSweepFailure(
 					return errors.New("finalize person sweep failure: completed call replay is missing")
 				}
 				if didComplete {
-					actual, actualErr := completedPersonSweepUsage(batch.reserved, usage,
-						reservation.Request.Budget)
+					actual, actualErr := usage.AccountedUsage(batch.reserved, reservation.Request.Budget)
 					if actualErr != nil {
 						return actualErr
 					}
@@ -1087,7 +926,7 @@ func (s *Store) FinalizePersonSweepFailure(
 				continue
 			}
 			if didComplete || batch.status == personSweepBatchStatusRunning {
-				actual, err := completedPersonSweepUsage(batch.reserved, usage, reservation.Request.Budget)
+				actual, err := usage.AccountedUsage(batch.reserved, reservation.Request.Budget)
 				if err != nil {
 					return err
 				}
@@ -1110,7 +949,7 @@ func (s *Store) FinalizePersonSweepFailure(
 					return err
 				}
 				if err := s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-					negatePersonSweepUsage(batch.reserved), actual); err != nil {
+					batch.reserved.Negate(), actual); err != nil {
 					return err
 				}
 			} else {
@@ -1123,7 +962,7 @@ func (s *Store) FinalizePersonSweepFailure(
 					return err
 				}
 				if err := s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-					negatePersonSweepUsage(batch.reserved), peoplesweep.Usage{}); err != nil {
+					batch.reserved.Negate(), peoplesweep.Usage{}); err != nil {
 					return err
 				}
 			}
@@ -1268,24 +1107,6 @@ func validPersonSweepFailureClass(class peoplesweep.FailureClass) bool {
 		class == peoplesweep.FailureTimeout || class == peoplesweep.FailureProviderHTTP ||
 		class == peoplesweep.FailureInvalidOutput || class == peoplesweep.FailureArchiveGap ||
 		class == peoplesweep.FailureInternal
-}
-
-func completedPersonSweepUsage(reserved peoplesweep.Usage, completed peoplesweep.CompletedUsage,
-	budget peoplesweep.BudgetConfig,
-) (peoplesweep.Usage, error) {
-	if !completed.UsageKnown {
-		return reserved, nil
-	}
-	actualTokens := peoplesweep.TokenUsage{InputTokens: max(reserved.InputTokens,
-		completed.Usage.InputTokens), OutputTokens: max(reserved.OutputTokens,
-		completed.Usage.OutputTokens)}
-	cost, err := peoplesweep.EstimateCostMicroUSD(actualTokens, budget)
-	if err != nil {
-		return peoplesweep.Usage{}, err
-	}
-	return peoplesweep.Usage{Requests: max(reserved.Requests, 1),
-		InputTokens: actualTokens.InputTokens, OutputTokens: actualTokens.OutputTokens,
-		EstimatedCostMicroUSD: max(reserved.EstimatedCostMicroUSD, cost)}, nil
 }
 
 func (s *Store) refreshPersonSweepAttemptAndRunUsage(

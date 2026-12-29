@@ -90,6 +90,5 @@ func init() {
 	clisearch.SetKeywords(searchCmd, "email mail sender")
 	clisearch.SetKeywords(showMessageCmd, "read message id")
 	clisearch.SetKeywords(listAccountsCmd, "list archived accounts")
-	clisearch.SetKeywords(personNotesAppendCmd, "log note person")
 	rootCmd.AddCommand(newCLISearchCommand(rootCmd))
 }

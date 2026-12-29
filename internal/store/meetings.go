@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -335,7 +336,7 @@ func (s *Store) loadMeetingRaw(ctx context.Context, tx *loggedTx, id int64) (str
 	if err != nil {
 		return "", nil, fmt.Errorf("load meeting transcript %d: %w", id, err)
 	}
-	raw, _, err := decodeMessageRawBounded(compressed, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
+	raw, _, err := rawmessage.DecodeBounded(compressed, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
 	if errors.Is(err, errMeetingRawTooLarge) {
 		return "", nil, err
 	}

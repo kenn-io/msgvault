@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -24,7 +25,7 @@ func (c *meetingRecordClient) MeetingRecord(_ context.Context, ref string) (stor
 	if c.record != nil {
 		return *c.record, nil
 	}
-	return store.MeetingRecord{Links: []store.MeetingLink{}, MessageIDs: []int64{42}, Unexpandable: []store.CalendarUnexpandable{}}, nil
+	return store.MeetingRecord{Links: []store.MeetingLink{}, MessageIDs: []int64{42}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}, nil
 }
 
 func TestMeetingLinksCLIPartialRecord(t *testing.T) {
@@ -35,7 +36,7 @@ func TestMeetingLinksCLIPartialRecord(t *testing.T) {
 			{Ref: "evt:3", Start: start, End: end, Status: "confirmed", DeletedFromSource: true},
 			{Ref: "evt:4", Status: "cancelled"},
 		},
-		MessageIDs: []int64{42}, Unexpandable: []store.CalendarUnexpandable{{MessageID: 7, Reason: "unsupported recurrence"}},
+		MessageIDs: []int64{42}, Unexpandable: []calendarwindow.CalendarUnexpandable{{MessageID: 7, Reason: "unsupported recurrence"}},
 	}
 	for _, tc := range []struct {
 		name       string

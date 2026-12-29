@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -30,9 +31,9 @@ func acquireDirectSQLiteWriteLock(ctx context.Context, cfg *config.Config, state
 	if store.IsPostgresURL(cfg.DatabaseDSN()) {
 		return func() {}, nil
 	}
-	lock, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	lock, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	if err != nil {
-		if errors.As(err, &writeOwnerLockHeldError{}) {
+		if errors.As(err, &cliarchive.WriteOwnerLockHeldError{}) {
 			return nil, archiveOwnedError(ctx, cfg.Data.DataDir)
 		}
 		return nil, err
@@ -80,9 +81,9 @@ func directSQLiteWriterOwnsArchive(ctx context.Context, cfg *config.Config) (boo
 	if len(records) > 0 {
 		return false, nil
 	}
-	lock, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	lock, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	if err != nil {
-		return errors.As(err, &writeOwnerLockHeldError{}), nil
+		return errors.As(err, &cliarchive.WriteOwnerLockHeldError{}), nil
 	}
 	_ = lock.Close()
 	return false, nil

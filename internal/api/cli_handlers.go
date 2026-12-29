@@ -1456,6 +1456,11 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Grant = auth.Grant
 	}
+	if flag := forwardedCLIPathFlag(r, req.Args); flag != "" {
+		apiwire.WriteError(w, http.StatusForbidden, "forwarded_path_forbidden",
+			flag+" cannot select a path on the daemon host through a proxy. Run the command directly on the daemon host.")
+		return
+	}
 	if flag := clirun.DaemonFlagIn(req.Args); flag != "" {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_args", flag+" is set by the daemon and is not accepted through the daemon CLI runner")
 		return
@@ -1608,6 +1613,30 @@ func (s *Server) cliRunPersonEnrichmentRunEnvAllowed(args []string, name string)
 		}
 	}
 	return false
+}
+
+// forwardedCLIPathFlag checks normalized CLI commands before they take the
+// operation gate and again at dispatch. Headers can only restrict access,
+// so their presence matters even when the peer is outside trusted_proxies.
+func forwardedCLIPathFlag(r *http.Request, args []string) string {
+	var flag string
+	switch {
+	case args[0] == "create-subset":
+		// Every subset export requires a directory. Checking the command
+		// covers all spellings of --output, including combined short flags.
+		flag = "--output"
+	case clirun.NeedsOwnerProof(args):
+		flag = "--" + clirun.InlineCLIPathFlag
+	default:
+		return ""
+	}
+	for name := range r.Header {
+		name = strings.ToLower(name)
+		if name == "forwarded" || strings.HasPrefix(name, "x-forwarded-") || name == "via" || name == "x-real-ip" {
+			return flag
+		}
+	}
+	return ""
 }
 
 func cliRunArgsContainFlag(args []string, name string) bool {

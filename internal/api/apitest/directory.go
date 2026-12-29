@@ -13,12 +13,57 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+func MustParticipant(t *testing.T, st *store.Store, email, name, domain string) int64 {
+	t.Helper()
+	participantID, err := st.EnsureParticipant(email, name, domain)
+	require.NoError(t, err)
+	return participantID
+}
+
 func MustPerson(t *testing.T, st *store.Store, email, name string) *store.Person {
 	t.Helper()
-	participantID, err := st.EnsureParticipant(email, name, "example.com")
-	require.NoError(t, err)
+	participantID := MustParticipant(t, st, email, name, "example.com")
 	person, _, err := st.CreatePersonFromParticipant(participantID)
 	require.NoError(t, err)
+	return person
+}
+
+func MustDirectoryPerson(
+	t *testing.T,
+	st *store.Store,
+	displayName, email, category, organizationName string,
+	active bool,
+) *store.Person {
+	t.Helper()
+	participantID, err := st.EnsureParticipantByIdentifier("email", email, displayName)
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(t.Context(), participantID)
+	require.NoError(t, err)
+	person, err = st.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, &displayName)
+	require.NoError(t, err)
+	_, err = st.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: email,
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	_, err = st.AddPersonCategoryContext(t.Context(), person.ID, store.PersonCategoryInput{
+		OriginalValue: category, Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	organization, err := st.CreateOrganizationContext(t.Context(), store.OrganizationInput{
+		Name: organizationName, Kind: store.OrganizationKindCompany,
+	})
+	require.NoError(t, err)
+	_, err = st.AddEmploymentContext(t.Context(), store.EmploymentInput{
+		PersonID: person.ID, OrganizationID: organization.ID, Source: store.ProvenanceUser,
+	})
+	require.NoError(t, err)
+	if active {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_contact_state (
+			person_id, last_contact_channel, last_contact_at, interaction_count
+		) VALUES (?, 'email', CURRENT_TIMESTAMP, 1)`), person.ID)
+		require.NoError(t, err)
+	}
 	return person
 }
 

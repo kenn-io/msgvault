@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -60,7 +61,7 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 		return err
 	}
 	n := len(hits)
-	if _, err := fmt.Fprintf(out, "\nShowing %d %s\n", n, plural(int64(n), "conversation", "conversations")); err != nil {
+	if _, err := fmt.Fprintf(out, "\nShowing %d %s\n", n, clioutput.Plural(int64(n), "conversation", "conversations")); err != nil {
 		return fmt.Errorf("write search result count: %w", err)
 	}
 	return nil

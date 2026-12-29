@@ -12,6 +12,7 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -423,7 +424,7 @@ func runVerifyLocal(cmd *cobra.Command, args []string) error {
 		if checked == 1 {
 			return errors.New("1 checked message has no readable stored copy")
 		}
-		return fmt.Errorf("%d of %d checked messages %s no readable stored copy", unreadable, checked, plural(int64(unreadable), "has", "have"))
+		return fmt.Errorf("%d of %d checked messages %s no readable stored copy", unreadable, checked, clioutput.Plural(int64(unreadable), "has", "have"))
 	}
 
 	return nil

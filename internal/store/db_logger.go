@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -41,14 +42,6 @@ func newPostgresLoggedDB(db *sql.DB, rebind func(string) string) *loggedDB {
 	return &loggedDB{DB: db, rebind: rebind, postgres: true}
 }
 
-func (d *loggedDB) bind(query string, args []any) (string, []any) {
-	query = d.rebind(query)
-	if d.postgres && len(args) > 0 {
-		args = cleanPostgresArgs(query, args)
-	}
-	return query, args
-}
-
 func identityRebind(q string) string { return q }
 
 // Query logs the statement and delegates to the
@@ -69,7 +62,7 @@ func (d *loggedDB) Query(
 func (d *loggedDB) QueryContext(
 	ctx context.Context, query string, args ...any,
 ) (*sqltrace.Rows, error) {
-	query, args = d.bind(query, args)
+	query, args = dbcore.Bind(query, args, d.rebind, d.postgres)
 	return sqltrace.Query(ctx, ReadDBContext(ctx, d.DB), query, args...)
 }
 
@@ -85,7 +78,7 @@ func (d *loggedDB) QueryRow(
 func (d *loggedDB) QueryRowContext(
 	ctx context.Context, query string, args ...any,
 ) *sql.Row {
-	query, args = d.bind(query, args)
+	query, args = dbcore.Bind(query, args, d.rebind, d.postgres)
 	start := time.Now()
 	row := ReadDBContext(ctx, d.DB).QueryRowContext(ctx, query, args...)
 	sqltrace.Statement("queryrow", sqltrace.RequestIDFromContext(ctx), query, args, nil, time.Since(start))
@@ -104,7 +97,7 @@ func (d *loggedDB) Exec(
 func (d *loggedDB) ExecContext(
 	ctx context.Context, query string, args ...any,
 ) (sql.Result, error) {
-	query, args = d.bind(query, args)
+	query, args = dbcore.Bind(query, args, d.rebind, d.postgres)
 	start := time.Now()
 	var executor contextQuerier = d.DB
 	if tx := writableSnapshot(ctx, d.DB); tx != nil {
@@ -234,10 +227,6 @@ func (t *loggedTx) withPGXConn(fn func(*pgx.Conn) error) error {
 	})
 }
 
-func (t *loggedTx) bind(query string, args []any) (string, []any) {
-	return (&loggedDB{rebind: t.rebind, postgres: t.postgres}).bind(query, args)
-}
-
 // Exec rebinds before delegating. Transaction-scoped queries are
 // not individually logged — the per-tx duration from Store.withTx
 // gives enough signal.
@@ -251,7 +240,7 @@ func (t *loggedTx) Exec(
 func (t *loggedTx) ExecContext(
 	ctx context.Context, query string, args ...any,
 ) (sql.Result, error) {
-	query, args = t.bind(query, args)
+	query, args = dbcore.Bind(query, args, t.rebind, t.postgres)
 	return t.callerTransaction().ExecContext(ctx, query, args...)
 }
 
@@ -269,7 +258,7 @@ func (t *loggedTx) Query(
 func (t *loggedTx) QueryContext(
 	ctx context.Context, query string, args ...any,
 ) (*sqltrace.Rows, error) {
-	query, args = t.bind(query, args)
+	query, args = dbcore.Bind(query, args, t.rebind, t.postgres)
 	return sqltrace.Query(ctx, t.callerTransaction(), query, args...)
 }
 
@@ -284,6 +273,6 @@ func (t *loggedTx) QueryRow(
 func (t *loggedTx) QueryRowContext(
 	ctx context.Context, query string, args ...any,
 ) *sql.Row {
-	query, args = t.bind(query, args)
+	query, args = dbcore.Bind(query, args, t.rebind, t.postgres)
 	return t.callerTransaction().QueryRowContext(ctx, query, args...)
 }

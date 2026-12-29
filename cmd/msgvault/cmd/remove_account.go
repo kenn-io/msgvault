@@ -22,6 +22,7 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/inline"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/mscalendar"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -396,7 +397,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			)
 		}
 	default:
-		deletedFiles, preservedFiles = deleteOrphanedAttachmentFiles(
+		deletedFiles, preservedFiles = mediapurge.AfterAccountRemoval(
 			cmd.Context(), s, attachmentPaths, cfg.AttachmentsDir(),
 		)
 	}
@@ -495,7 +496,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 		// The dedicated device and local credential were revoked before the
 		// source cascade so a remote failure could abort removal safely.
 	case sourceTypeSlack:
-		if teamID, userID, ok := splitSlackIdentifier(source.Identifier); ok {
+		if teamID, userID, ok := slack.SplitIdentifier(source.Identifier); ok {
 			if err := slack.DeleteToken(cfg.TokensDir(), teamID, userID); err != nil {
 				fmt.Fprintf(os.Stderr,
 					"Warning: could not remove Slack token: %v\n", err,
@@ -707,62 +708,6 @@ func logoutMatrixDevice(ctx context.Context, creds matrixsource.Credentials) err
 		return fmt.Errorf("log out Matrix device %s: %w", creds.DeviceID, err)
 	}
 	return nil
-}
-
-// Account cleanup holds the write lock so a sync cannot reference a candidate during removal.
-func deleteOrphanedAttachmentFiles(
-	ctx context.Context,
-	s *store.Store,
-	paths []string,
-	attachmentsDir string,
-) (deleted, preserved int) {
-	if len(paths) == 0 {
-		return 0, 0
-	}
-
-	lockErr := s.WithExclusiveLock(ctx, func() error {
-		// Catch a sync started after source deletion released its lock.
-		running, err := s.HasAnyActiveSync(ctx)
-		if err != nil {
-			fmt.Fprintf(os.Stderr,
-				"Warning: could not check for active syncs: %v; "+
-					"attachment files were not deleted.\n"+
-					"Orphaned files may remain in %s\n",
-				err, attachmentsDir,
-			)
-			return nil
-		}
-		if running {
-			fmt.Fprintf(os.Stderr,
-				"Warning: a sync is in progress; "+
-					"attachment files were not deleted.\n"+
-					"Orphaned files may remain in %s\n",
-				attachmentsDir,
-			)
-			return nil
-		}
-
-		candidates := make([]attachmentFileCandidate, 0, len(paths))
-		for _, path := range paths {
-			candidates = append(candidates, attachmentFileCandidate{path: path})
-		}
-		counts, cleanupErr := sweepAttachmentCandidates(context.WithoutCancel(ctx), s, attachmentsDir, candidates, os.Remove)
-		deleted, preserved = counts.removed+counts.missing, counts.preserved
-		if cleanupErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not remove %d attachment file(s) from disk: %v\n",
-				len(paths)-deleted-preserved, cleanupErr)
-		}
-		return nil
-	})
-	if lockErr != nil {
-		fmt.Fprintf(os.Stderr,
-			"Warning: could not acquire exclusive lock; "+
-				"skipping file deletion: %v\n"+
-				"Orphaned files may remain in %s\n",
-			lockErr, attachmentsDir,
-		)
-	}
-	return deleted, preserved
 }
 
 // resolveSource finds the unique source for the given identifier.

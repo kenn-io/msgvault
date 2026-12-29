@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -505,7 +506,7 @@ func TestNemotronDocbankFileHit(t *testing.T) {
 		},
 	})
 	before := f.cfg.Integrations.Docbank
-	destination, err := docbankAttachmentDestination(f.ctx, f.store, before)
+	destination, err := daemonjobs.AttachmentDestination(f.ctx, f.store, before)
 	require.NoError(t, err)
 	_, id, err := testutil.CreateIndexedSourceMessage(f.ctx, f.store, "archive@example.test", "report", "report", "Synthetic")
 	require.NoError(t, err)
@@ -530,7 +531,7 @@ func TestNemotronDocbankFileHit(t *testing.T) {
 	require.Equal(t, before, cfg)
 	client, err := docbankmedia.NewClient(cfg.URL, func() (string, error) { return "synthetic-key", nil })
 	require.NoError(t, err)
-	reader, err := newDocbankAttachmentReader(f.ctx, f.store, cfg, client)
+	reader, err := daemonjobs.NewDocbankAttachmentReader(f.ctx, f.store, cfg, client)
 	require.NoError(t, err)
 	require.NotNil(t, reader)
 	hits, err := reader.SearchAttachments(f.ctx, nil, "quartz", "semantic", 1, nil, func() (*personscope.Scope, error) {

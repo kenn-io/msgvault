@@ -1,0 +1,176 @@
+package profilecmd
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
+)
+
+// TierStore reads tier projections and the counts behind them.
+type TierStore interface {
+	PreviewPersonTiersContext(ctx context.Context, options store.PersonTierOptions) (*store.PersonTierPreview, error)
+	ExplainPersonTierContext(ctx context.Context, personID int64, options store.PersonTierOptions) (*store.PersonTierExplanation, error)
+}
+
+// TierRuntime connects tier reads to the current CLI invocation and daemon.
+type TierRuntime struct {
+	Runtime
+
+	Options            func(context.Context) (store.PersonTierOptions, error)
+	OpenStore          func(context.Context) (TierStore, func(), error)
+	IsDaemonSubprocess func() bool
+	CommandArgs        func(*cobra.Command, []string) ([]string, error)
+	Proxy              func(*cobra.Command, []string) error
+}
+
+func (r TierRuntime) Tiers() *cobra.Command {
+	command := &cobra.Command{Use: "tiers", Short: "Find saved people worth tracking from their archived contact"}
+	command.AddCommand(r.tiersPreview(), r.tiersExplain())
+	return command
+}
+
+func (r TierRuntime) tiersPreview() *cobra.Command {
+	var jsonOutput bool
+	command := &cobra.Command{
+		Use:   "preview",
+		Short: "List saved people in tier 1 or 2",
+		Long: `List saved people in tier 1 (sustained two-way contact in the short window,
+90 days by default) or tier 2 (two-way contact or meetings in the long window,
+a year by default), with the rule that put each there, whether they are
+tracked, and the latest day that counted toward the tier. Windows and
+thresholds come from [people.tiers]. Counts follow the timezone and direct
+limit the activity projection was built under. Nothing is written; pass the
+IDs you choose to "person track", which accepts several.`,
+		Args: cobra.NoArgs,
+		RunE: func(command *cobra.Command, args []string) error {
+			return r.runPersonTiers(command, args, func(st TierStore, options store.PersonTierOptions) error {
+				preview, err := st.PreviewPersonTiersContext(command.Context(), options)
+				if err != nil {
+					return err
+				}
+				writePersonTiersWarning(command.ErrOrStderr(), preview.Readiness)
+				if jsonOutput {
+					return writeTierJSON(command.OutOrStdout(), preview)
+				}
+				return writePersonTiersPreview(command.OutOrStdout(), preview)
+			})
+		},
+	}
+	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	return command
+}
+
+func (r TierRuntime) tiersExplain() *cobra.Command {
+	var jsonOutput bool
+	command := &cobra.Command{
+		Use:   "explain <person-id>",
+		Short: "Show every count behind one person's tier",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			personID, err := r.PositiveID(command, args[0], personValue)
+			if err != nil {
+				return err
+			}
+			return r.runPersonTiers(command, args, func(st TierStore, options store.PersonTierOptions) error {
+				explanation, err := st.ExplainPersonTierContext(command.Context(), personID, options)
+				if err != nil {
+					return err
+				}
+				writePersonTiersWarning(command.ErrOrStderr(), explanation.Readiness)
+				if jsonOutput {
+					return writeTierJSON(command.OutOrStdout(), explanation)
+				}
+				return writePersonTierExplanation(command.OutOrStdout(), explanation)
+			})
+		},
+	}
+	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	return command
+}
+
+// runPersonTiers sends the command to the daemon from the CLI. In the daemon
+// it opens the store and runs the subcommand against it.
+func (r TierRuntime) runPersonTiers(command *cobra.Command, args []string, run func(TierStore, store.PersonTierOptions) error) error {
+	if !r.IsDaemonSubprocess() {
+		runArgs, err := r.CommandArgs(command, args)
+		if err != nil {
+			return err
+		}
+		return r.Proxy(command, runArgs)
+	}
+	options, err := r.Options(command.Context())
+	if err != nil {
+		return err
+	}
+	st, cleanup, err := r.OpenStore(command.Context())
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	return run(st, options)
+}
+
+func writePersonTiersWarning(w io.Writer, readiness store.PersonTierReadiness) {
+	if !readiness.Ready {
+		_, _ = fmt.Fprintf(w, "Warning: counts may be low or use older settings (%s). Run \"msgvault activity build\" to refresh them.\n",
+			strings.Join(readiness.Reasons, ", "))
+	}
+}
+
+func personTiersProjectionLine(p store.PersonTierProjection) string {
+	return fmt.Sprintf("counts built with timezone %s, direct limit %d", p.Timezone, p.MaxDirect)
+}
+
+func writePersonTiersPreview(w io.Writer, preview *store.PersonTierPreview) error {
+	if _, err := fmt.Fprintln(w, personTiersProjectionLine(preview.Projection)); err != nil {
+		return fmt.Errorf("write person tiers preview: %w", err)
+	}
+	table := textutil.NewTableWriter(w)
+	_, _ = fmt.Fprintln(table, "TIER\tPERSON\tNAME\tRULE\tTRACKED\tLAST COUNTED")
+	for _, row := range preview.People {
+		_, _ = fmt.Fprintf(table, "%d\t%d\t%s\t%s\t%t\t%s\n", row.Tier, row.PersonID,
+			DisplayName(row.DisplayName), row.Rule, row.Tracked, clioutput.StringOrDash(row.LastContactDate))
+	}
+	if err := table.Flush(); err != nil {
+		return fmt.Errorf("write person tiers preview: %w", err)
+	}
+	return nil
+}
+
+func writePersonTierExplanation(w io.Writer, e *store.PersonTierExplanation) error {
+	_, err := fmt.Fprintf(w, "Person: %d\nName: %s\nTier: %d\nRule: %s\nExclusion: %s\nTracked: %t\nLast counted: %s\nAs of: %s\nProjection: timezone %s, direct limit %d\n"+
+		"Answered calls: %d short window, %d long window\nExcluded list messages: %d\nLarge-audience inbound messages: %d\n",
+		e.PersonID, DisplayName(e.DisplayName), e.Tier, e.Rule, clioutput.StringOrDash(e.Exclusion), e.Tracked,
+		clioutput.StringOrDash(e.LastContactDate), e.AsOf, e.Projection.Timezone, e.Projection.MaxDirect,
+		e.Signals.CallsShort, e.Signals.CallsLong, e.Signals.ExcludedListEvents, e.Signals.LargeAudienceInboundEvents)
+	if err != nil {
+		return fmt.Errorf("write person tier explanation: %w", err)
+	}
+	table := textutil.NewTableWriter(w)
+	_, _ = fmt.Fprintln(table, "THRESHOLD\tCOUNT\tREQUIRED\tMET")
+	for _, check := range e.Thresholds {
+		required := strconv.Itoa(check.Required)
+		if !check.Enabled {
+			required = "off"
+		}
+		_, _ = fmt.Fprintf(table, "%s\t%d\t%s\t%t\n", check.Name, check.Observed, required, check.Met)
+	}
+	if err = table.Flush(); err != nil {
+		return fmt.Errorf("write person tier thresholds: %w", err)
+	}
+	return nil
+}
+
+func writeTierJSON(w io.Writer, value any) error {
+	enc := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
+	return json.MarshalEncode(enc, value, json.Deterministic(true))
+}

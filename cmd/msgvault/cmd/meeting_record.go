@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -71,7 +72,7 @@ func writeMeetingRecord(out io.Writer, record store.MeetingRecord) error {
 		writer := newTableWriter(out)
 		_, _ = fmt.Fprintln(writer, "EVENT\tSTART\tEND\tSTATUS\tTITLE")
 		for _, link := range record.Links {
-			status := calendarOccurrenceStatus(store.CalendarOccurrence{Status: link.Status, DeletedFromSource: link.DeletedFromSource})
+			status := calendarOccurrenceStatus(calendarwindow.CalendarOccurrence{Status: link.Status, DeletedFromSource: link.DeletedFromSource})
 			_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", link.Ref, meetingTimeText(link.Start), meetingTimeText(link.End), status, normalizeSearchTableText(link.Subject))
 		}
 		if err := writer.Flush(); err != nil {

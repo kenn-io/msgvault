@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/testutil/logtest"
 )
 
 // TestEnsureRecipientEnvelopeUniqueIndex_LegacyTableRebuild simulates an
@@ -258,7 +259,7 @@ func TestInitSchema_RepairsDanglingLegacyRecipients(t *testing.T) {
 	}
 	require.NoError(legacy.Close(), "close legacy archive")
 
-	logs := captureSlog(t)
+	logs := logtest.Capture(t)
 	upgraded, err := Open(dbPath)
 	require.NoError(err, "open legacy archive for upgrade")
 	t.Cleanup(func() { _ = upgraded.Close() })
@@ -528,7 +529,7 @@ func TestInitSchemaLegacyRecipientTableCreatesFromAddressIndexAfterColumns(t *te
 		UNIQUE(message_id, participant_id, recipient_type)
 	)`)
 	require.NoError(err)
-	logs := captureSlog(t)
+	logs := logtest.Capture(t)
 	require.NoError(st.InitSchema())
 	assert.Contains(logs.String(), `"msg":"building index","index":"idx_message_recipients_email_from"`)
 	assert.Contains(logs.String(), `"msg":"built index","index":"idx_message_recipients_email_from"`)

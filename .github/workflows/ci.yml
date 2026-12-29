@@ -294,6 +294,8 @@ jobs:
         with:
           # Another linter version cannot use the old results, so it needs a key of its own.
           group: linux-checks-${{ hashFiles('.custom-gcl.yml') }}
+          # Every package merged since the last save is linted again.
+          hourly: "true"
           trim: "true"
           extra-path: .git/golangci-lint-cache
 
@@ -1076,6 +1078,8 @@ jobs:
         with:
           # Another linter version cannot use the old results, so it needs a key of its own.
           group: windows-lint-${{ hashFiles('.custom-gcl.yml') }}
+          # Every package merged since the last save is linted again.
+          hourly: "true"
           trim: "true"
           extra-path: ${{ env.GOLANGCI_LINT_CACHE }}
 
@@ -1395,7 +1399,7 @@ jobs:
         if: matrix.name == 'library'
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
-          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd ./internal/identitycmd" --
+          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/backupcmd ./internal/cliauth ./internal/cliscope ./internal/dedupcmd ./internal/deletioncmd ./internal/profilecmd ./internal/enrichmentcmd ./internal/gmail/inventory ./internal/clioutput ./internal/cliprogress ./internal/importer/mboxzip ./internal/synccmd ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd ./internal/identitycmd" --
           -shuffle=on -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
       - name: Upload test events
@@ -1577,10 +1581,14 @@ jobs:
           SHARD_TIMEOUT: ${{ startsWith(matrix.name, 'store') && '30m' || matrix.name == 'cli' && '18m' || '8m' }}
         run: scripts/test-package-shards.sh "$SHARD_PACKAGE" 4 "fts5 sqlite_vec" "$SHARD_TIMEOUT" "postgres-sharded-${{ matrix.name }}"
 
+      - name: Test scheduler jobs (PostgreSQL)
+        if: github.event_name == 'merge_group' && matrix.name == 'store-2'
+        run: make test-pg-packages PKGS="./internal/scheduler/attachmentjobs ./internal/scheduler/daemonjobs ./internal/scheduler/enrichmentjob ./internal/scheduler/pushsync ./internal/scheduler/syncattempt" TEST_TIMEOUT=18m
+
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
       - name: Test packages beside the store (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
-        run: make test-pg-packages PKGS="./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest" TEST_TIMEOUT=24m
+        run: make test-pg-packages PKGS="./internal/mediadelivery ./internal/store/chatdedup ./internal/store/rawmessage ./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest ./internal/personnetwork" TEST_TIMEOUT=24m
 
       - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
@@ -1641,7 +1649,7 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'library' && steps.postgres.outcome == 'success' }}
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt
-          --packages "./internal/store ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
+          --packages "./internal/store ./internal/store/chatdedup ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
 
       - name: Check for test reruns
         if: always()

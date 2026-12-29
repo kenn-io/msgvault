@@ -87,6 +87,7 @@ const (
 // [vector] TOML table.
 type Config struct {
 	Enabled    bool             `toml:"enabled"`
+	EnabledSet bool             `toml:"-"`       // whether [vector] enabled was explicitly defined in config
 	Backend    string           `toml:"backend"` // "sqlite-vec" or "pgvector"; concrete backend is DSN-selected
 	DBPath     string           `toml:"db_path"` // backend-specific
 	Embeddings EmbeddingsConfig `toml:"embeddings"`
@@ -251,6 +252,11 @@ func (e *FieldError) Unwrap() error { return e.Err }
 // TextProviderConfigured reports whether the user configured text embeddings.
 func (c *Config) TextProviderConfigured() bool {
 	return c.Enabled || c.Embeddings.LocalOnly || c.Embeddings.Endpoint != "" || c.Embeddings.Model != ""
+}
+
+// ExplicitlyDisabled reports whether [vector] enabled = false was explicitly set in config.
+func (c *Config) ExplicitlyDisabled() bool {
+	return c.EnabledSet && !c.Enabled
 }
 
 // Validate checks embedding-provider settings without requiring the ordinary

@@ -13,9 +13,58 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
+	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestNewMailSurvivesPublicationDuringList(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
+	require.NoError(t, err)
+	b := parquettest.NewBuilder(t)
+	b.AddSource("archive@example.com")
+	build := func(subject string, sent time.Time) string {
+		t.Helper()
+		id := b.AddMessage(parquettest.MessageOpt{Subject: subject, SentAt: sent})
+		m := b.Messages[len(b.Messages)-1]
+		_, err := st.DB().ExecContext(ctx, "INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES (?,?,?,'email')", m.ConversationID, source.ID, m.SourceMessageID)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(ctx, "INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,subject,sent_at) VALUES (?,?,?,?,'email',?,?)", id, source.ID, m.SourceMessageID, m.ConversationID, subject, sent)
+		require.NoError(t, err)
+		dir, cleanup := b.Build()
+		t.Cleanup(cleanup)
+		state, err := cachepub.ReadCacheSyncState(dir)
+		require.NoError(t, err)
+		state.LastMessageID = id
+		parquettest.WritePolicyCacheState(t, dir, state)
+		return dir
+	}
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	dir := build("Old", now)
+	engine, err := Open(ctx, dir, path, st.DB())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	next := build("New", now.Add(time.Hour))
+	page, err := engine.Explore(ctx, query.ExploreRequest{})
+	require.NoError(t, err)
+	require.Len(t, page.Rows, 1)
+
+	// Opening the live snapshot happens after reading the page's watermark
+	// but before checking the published cache for duplicate keys.
+	retired := filepath.Join(t.TempDir(), "retired")
+	engine.live.SetFTSSearchReady(func() bool {
+		return assert.NoError(t, os.Rename(dir, retired)) && assert.NoError(t, os.Rename(next, dir))
+	})
+	_, err = engine.AddNewMail(ctx, page, 2)
+	require.NoError(t, err)
+	require.Len(t, page.Rows, 2)
+	assert.Equal(t, "New", page.Rows[0].Title)
+}
 
 func bobExchangeFixture(t *testing.T) (*parquettest.Builder, int64) {
 	t.Helper()

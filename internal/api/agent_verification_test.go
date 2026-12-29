@@ -488,7 +488,7 @@ func TestAgentVerificationUnavailableLoader(t *testing.T) {
 	req.Header.Set(apiprotocol.AgentTokenHeader, token)
 	w := httptest.NewRecorder()
 	assertions.False(srv.maskMessageSummaries(w, req, []MessageSummary{{ID: id, Subject: "Your code is 482913"}}, nil))
-	assertions.Equal(1, loader.calls)
+	assertions.Len(loader.batchSizes, 1)
 	requireErrorCode(t, w, http.StatusServiceUnavailable, "source_scope_unavailable")
 }
 
@@ -546,12 +546,12 @@ type attachmentBodyLoadTestStore interface {
 type attachmentBodyLoadCounter struct {
 	attachmentBodyLoadTestStore
 
-	calls   int
-	loadErr error
+	batchSizes []int
+	loadErr    error
 }
 
 func (s *attachmentBodyLoadCounter) PopulateMessageBodiesContext(ctx context.Context, messages []store.APIMessage) error {
-	s.calls++
+	s.batchSizes = append(s.batchSizes, len(messages))
 	if s.loadErr != nil {
 		return s.loadErr
 	}
@@ -662,7 +662,7 @@ func TestAgentVerificationAttachments(t *testing.T) {
 						} else {
 							req.Header.Set(apiprotocol.AgentTokenHeader, tokens[mode])
 						}
-						counter.calls = 0
+						counter.batchSizes = nil
 						w := httptest.NewRecorder()
 						srv.Router().ServeHTTP(w, req)
 						if strings.HasSuffix(tc.name, ".png") || tc.name == "ordinary.txt" {
@@ -670,7 +670,7 @@ func TestAgentVerificationAttachments(t *testing.T) {
 							if mode == "masked" || mode == "attachment-only" {
 								loads = 1
 							}
-							assertions.Equal(loads, counter.calls, "blob=%t endpoint=%s caller=%s", blob, endpoint, mode)
+							assertions.Len(counter.batchSizes, loads, "blob=%t endpoint=%s caller=%s", blob, endpoint, mode)
 						}
 						if mode == "masked" && tc.blocked {
 							requireErrorCode(t, w, http.StatusForbidden, "verification_masked")
@@ -716,24 +716,13 @@ func TestAgentVerificationSharedAttachmentBatches(t *testing.T) {
 	requirements.NoError(os.WriteFile(path, []byte(body), 0600))
 	requirements.NoError(st.UpsertAttachment(t.Context(), id, "note.txt", "text/plain", "", hash, len(body)))
 
-	// Cross a body-loading page boundary; only the last parent is withheld.
-	const total = maxPageSize + 1
-	for _, statement := range []string{
-		`WITH RECURSIVE copies(n) AS (VALUES(2) UNION ALL SELECT n + 1 FROM copies WHERE n < ?)
-		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, subject, snippet)
-		SELECT m.source_id, m.conversation_id, 'shared-' || copies.n, m.message_type, m.subject, m.snippet FROM copies CROSS JOIN messages m WHERE m.id = ?`,
-		`INSERT INTO attachments (message_id, filename, mime_type, content_hash, size, storage_path)
-		SELECT m.id, a.filename, a.mime_type, a.content_hash, a.size, a.storage_path FROM messages m CROSS JOIN attachments a WHERE a.message_id = ? AND m.id <> ?`,
-	} {
-		args := []any{id, id}
-		if strings.HasPrefix(statement, "WITH") {
-			args[0] = total
-		}
-		_, err = st.DB().ExecContext(t.Context(), st.Rebind(statement), args...)
+	// Only the final parent, on the second page, requires masking.
+	srv.verificationBatchSize = 2
+	for i, subject := range []string{"Ordinary", "Your verification code is 482913"} {
+		_, parent, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", fmt.Sprintf("shared-%d", i+2), subject, "Ordinary body")
 		requirements.NoError(err)
+		requirements.NoError(st.UpsertAttachment(t.Context(), parent, "note.txt", "text/plain", "", hash, len(body)))
 	}
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject = 'Your verification code is 482913' WHERE id = (SELECT MAX(id) FROM messages)`)
-	requirements.NoError(err)
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionAttachmentRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 	requirements.NoError(err)
 
@@ -742,7 +731,7 @@ func TestAgentVerificationSharedAttachmentBatches(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	requireErrorCode(t, w, http.StatusForbidden, "verification_masked")
-	assertions.Equal((total+maxPageSize-1)/maxPageSize, counter.calls, "bodies load one page of parents at a time")
+	assertions.Equal([]int{2, 1}, counter.batchSizes, "bodies load one page of parents at a time")
 }
 
 func TestConversationSearchAgentScopeAndMasking(t *testing.T) {

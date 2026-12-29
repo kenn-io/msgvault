@@ -10,6 +10,8 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/meetinglink"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/subsetcopy"
 
 	"go.kenn.io/msgvault/internal/sqliteutil"
@@ -208,7 +210,7 @@ func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
 	// columns before installing person-sweep triggers; mirror that order so
 	// SQLite does not validate current trigger bodies against an intermediate
 	// historical table shape.
-	require.NoError(dropPersonSweepSQLiteTriggers(db), "drop sweep triggers before reverse migration")
+	require.NoError(dbschema.DropPersonSweepSQLiteTriggers(db), "drop sweep triggers before reverse migration")
 
 	// Rebuild each table into the shape the legacy ADD COLUMN migrations
 	// produce: the late-added columns re-appended at the end, in migration
@@ -259,7 +261,7 @@ func TestCopySubset_UpgradedAuxiliaryColumnOrder(t *testing.T) {
 		_, err = db.ExecContext(t.Context(), stmt)
 		require.NoError(err, "rebuild upgraded order: %s", stmt)
 	}
-	for _, stmt := range personSweepSQLiteTriggerStatements() {
+	for _, stmt := range dbschema.PersonSweepSQLiteTriggerStatements() {
 		_, err = db.ExecContext(t.Context(), stmt)
 		require.NoError(err, "restore sweep triggers after reverse migration: %s", stmt)
 	}
@@ -334,7 +336,7 @@ func TestCopySubset_LegacyMessageRecipientsWithoutEnvelopeAddress(t *testing.T) 
 	// A source old enough to lack the envelope column predates person-sweep
 	// triggers. The fixture is constructed backwards from today's schema, so
 	// remove those later triggers before rebuilding the legacy table.
-	require.NoError(dropPersonSweepSQLiteTriggers(db), "drop sweep triggers before legacy recipient rebuild")
+	require.NoError(dbschema.DropPersonSweepSQLiteTriggers(db), "drop sweep triggers before legacy recipient rebuild")
 	for _, stmt := range []string{
 		`DROP INDEX IF EXISTS idx_message_recipients_envelope`,
 		`DROP INDEX IF EXISTS idx_message_recipients_message`,
@@ -423,7 +425,7 @@ func TestCopySubsetMeetingDecisionOnDeduplicatedCopy(t *testing.T) {
 	_, survivor := projectionFixture(t, source, "subset-kept", "meeting_json", `{}`)
 	_, duplicate := projectionFixture(t, source, "subset-hidden", "meeting_json", `{}`)
 	_, other := projectionFixture(t, source, "subset-other", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err := source.DecideMeetingLinkContext(t.Context(), ref(duplicate), ref(other), "link")
 	r.NoError(err)
 	_, err = source.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "subset")
@@ -462,8 +464,8 @@ func TestCopySubsetPreservesUndatedChoice(t *testing.T) {
 			initial := `{"id":"event","status":"cancelled"}`
 			data, event := calendarFixture(t, source, "subset-undated-event", initial)
 			_, note := projectionFixture(t, source, "subset-undated-note", "meeting_json", `{}`)
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-			_, err := source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event}, noteRef, "link")
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+			_, err := source.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event}, noteRef, "link")
 			r.NoError(err)
 			data.RawMIME = []byte(tc.updated)
 			_, err = source.PersistMessage(data)
@@ -502,8 +504,8 @@ func TestCopySubsetUndatedEditGainsOriginalTime(t *testing.T) {
 	source := sqliteTestStoreAt(t, path)
 	data, edit := calendarFixture(t, source, "subset-undated-edit", `{"id":"edit","recurringEventId":"series","status":"cancelled"}`)
 	_, note := projectionFixture(t, source, "subset-undated-edit-note", "meeting_json", `{}`)
-	eventRef := MeetingLinkRef{Kind: "evt", MessageID: edit}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+	eventRef := meetinglink.Ref{Kind: "evt", MessageID: edit}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 	_, err := source.DecideMeetingLinkContext(t.Context(), eventRef, noteRef, "link")
 	r.NoError(err)
 	data.RawMIME = []byte(`{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`)
@@ -535,8 +537,8 @@ func TestCopySubsetRetainsInactiveSingleChoice(t *testing.T) {
 	initial := `{"id":"single","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 	data, event := calendarFixture(t, source, "subset-inactive-single", initial)
 	_, note := projectionFixture(t, source, "subset-inactive-note", "meeting_json", `{}`)
-	eventRef := MeetingLinkRef{Kind: "evt", MessageID: event}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+	eventRef := meetinglink.Ref{Kind: "evt", MessageID: event}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 	_, err := source.DecideMeetingLinkContext(t.Context(), eventRef, noteRef, "link")
 	r.NoError(err)
 	data.RawMIME = []byte(`{"id":"single","start":{"dateTime":"2027-03-21T10:00:00Z"},"end":{"dateTime":"2027-03-21T11:00:00Z"}}`)
@@ -580,8 +582,8 @@ func TestCopySubsetRetainsInactiveChoiceOnMergedCopy(t *testing.T) {
 	originalData, original := calendarFixture(t, source, "subset-inactive-original", initial, "a@example.com")
 	keptData, kept := calendarFixture(t, source, "subset-inactive-kept", initial, "b@example.com")
 	_, note := projectionFixture(t, source, "subset-inactive-copy-note", "meeting_json", `{}`)
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: original}, noteRef, "link")
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+	_, err := source.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: original}, noteRef, "link")
 	r.NoError(err)
 	changed := `{"id":"single","start":{"dateTime":"2027-03-21T10:00:00Z"},"end":{"dateTime":"2027-03-21T11:00:00Z"}}`
 	originalData.RawMIME = []byte(changed)
@@ -625,7 +627,7 @@ func TestCopySubsetMeetingDecisionAcrossOccurrenceRepresentations(t *testing.T) 
 			}
 			_, edit = calendarFixture(t, source, "subset-edit", editRaw)
 			_, note := projectionFixture(t, source, "subset-note", "meeting_json", `{}`)
-			_, err := source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: edit}, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+			_, err := source.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: edit}, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 			r.NoError(err)
 			if keep == "series" {
 				_, series = calendarFixture(t, source, "subset-series", seriesRaw)
@@ -643,7 +645,7 @@ func TestCopySubsetMeetingDecisionAcrossOccurrenceRepresentations(t *testing.T) 
 			destination, err := Open(filepath.Join(dir, "msgvault.db"))
 			r.NoError(err)
 			t.Cleanup(func() { r.NoError(destination.Close()) })
-			record, err := destination.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+			record, err := destination.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 			r.NoError(err)
 			if keep == "series" {
 				r.Empty(record.Links)
@@ -663,12 +665,12 @@ func TestCopySubsetMeetingDecisionKeepsNewestOccurrenceChoice(t *testing.T) {
 	editRaw := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-14T12:00:00Z"},"end":{"dateTime":"2027-03-14T13:00:00Z"}}`
 	_, oldSeries := calendarFixture(t, source, "priority-old", seriesRaw, "old@example.com")
 	_, note := projectionFixture(t, source, "priority-note", "meeting_json", `{}`)
-	occurrence := MeetingLinkRef{Kind: "evt", MessageID: oldSeries, Identity: occurrenceIdentity(t, "20270314T100000Z")}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+	occurrence := meetinglink.Ref{Kind: "evt", MessageID: oldSeries, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 	_, err := source.DecideMeetingLinkContext(t.Context(), occurrence, noteRef, "unlink")
 	r.NoError(err)
 	_, edit := calendarFixture(t, source, "priority-edit", editRaw)
-	_, err = source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: edit}, noteRef, "link")
+	_, err = source.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: edit}, noteRef, "link")
 	r.NoError(err)
 	_, series := calendarFixture(t, source, "priority-series", seriesRaw)
 	_, err = source.MergeDuplicates(t.Context(), series, []int64{oldSeries}, "priority-subset")
@@ -698,10 +700,10 @@ func TestCopySubsetMeetingDecisionOnEditedCopyInAnotherCalendar(t *testing.T) {
 	_, original := calendarFixture(t, source, "subset-edit-cross", editRaw, "original@example.com")
 	_, survivor := calendarFixture(t, source, "subset-edit-survivor", editRaw, "other@example.com")
 	_, note := projectionFixture(t, source, "subset-cross-note", "meeting_json", `{}`)
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: survivor}, noteRef, "unlink")
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+	_, err := source.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: survivor}, noteRef, "unlink")
 	r.NoError(err)
-	_, err = source.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: original}, noteRef, "link")
+	_, err = source.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: original}, noteRef, "link")
 	r.NoError(err)
 	_, err = source.MergeDuplicates(t.Context(), survivor, []int64{original}, "subset-cross")
 	r.NoError(err)
@@ -735,8 +737,8 @@ func TestCopySubsetNoteOnlyAfterOccurrenceEdit(t *testing.T) {
 	source := sqliteTestStoreAt(t, path)
 	seriesData, series := calendarFixture(t, source, "subset-excluded-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "excluded@example.com")
 	_, note := projectionFixture(t, source, "subset-only-note", "meeting_json", `{}`)
-	slot := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}
-	_, err := source.DecideMeetingLinkContext(t.Context(), slot, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+	slot := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+	_, err := source.DecideMeetingLinkContext(t.Context(), slot, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 	r.NoError(err)
 	_, edit := calendarFixture(t, source, "subset-excluded-edit", `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`, "excluded@example.com")
 	_, err = source.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at=CASE WHEN id=? THEN '2029-01-01T00:00:00Z' ELSE '2020-01-01T00:00:00Z' END`, note)
@@ -753,7 +755,7 @@ func TestCopySubsetNoteOnlyAfterOccurrenceEdit(t *testing.T) {
 	r.Zero(count)
 	r.NoError(dst.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE id=?`, seriesData.Message.SourceID).Scan(&count))
 	r.Zero(count)
-	record, err := dst.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+	record, err := dst.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 	r.NoError(err)
 	r.Empty(record.Links)
 }

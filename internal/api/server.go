@@ -28,7 +28,9 @@ import (
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
@@ -36,7 +38,6 @@ import (
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
@@ -86,23 +87,7 @@ type MessageIdentityStore interface {
 	MatchMessageIdentitiesContext(ctx context.Context, messageIDs []int64) (map[int64]store.MessageIdentityMatch, error)
 }
 
-type TaskLinkOperations interface {
-	Create(ctx context.Context, key string, create taskclient.TaskCreate, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error)
-	Link(ctx context.Context, taskID string, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error)
-	Unlink(ctx context.Context, taskID string, identity tasklinks.MessageIdentity) (taskclient.Task, error)
-	Lookup(ctx context.Context, identity tasklinks.MessageIdentity) tasklinks.LookupResult
-	Search(ctx context.Context, query string) ([]tasklinks.TaskSummary, bool, error)
-}
-
 type TaskIdentityResolver func(context.Context, *APIMessage) (tasklinks.MessageIdentity, error)
-
-type PersonAgendaOperations interface {
-	List(ctx context.Context, personID int64) (personagenda.Result, error)
-	Create(ctx context.Context, personID int64, idempotencyKey string, input personagenda.CreateInput) (personagenda.Item, error)
-	Link(ctx context.Context, personID int64, taskID, list string) (personagenda.Item, error)
-	Update(ctx context.Context, personID int64, taskID string, input personagenda.UpdateInput) (personagenda.Item, error)
-	Unlink(ctx context.Context, personID int64, taskID string) (personagenda.Item, error)
-}
 
 // ctxMessageSearcher is an optional extension of MessageStore for stores that
 // accept a context on the search path. handleSearch prefers it so an
@@ -347,6 +332,7 @@ type Server struct {
 	changesRateLimiter        *RateLimiter
 	changesSlots              *semaphore.Weighted
 	changesScanBudget         int
+	verificationBatchSize     int
 	mediaSearchRateLimiter    *RateLimiter
 	mediaSearchSlots          *semaphore.Weighted
 	visualCoverageRateLimiter *RateLimiter
@@ -368,6 +354,9 @@ type Server struct {
 	importWG                  sync.WaitGroup
 	localEmbeddings           LocalEmbeddingsController
 	localSetup                LocalEmbeddingsStatus
+	localSetupCancel          context.CancelFunc
+	localSetupDone            chan struct{}
+	localDisabling            bool
 	// ftsIndexComplete memoizes that the FTS index is fully populated so
 	// handleCLISearch stops probing on every request. NeedsFTSBackfill runs an
 	// anti-join that scans every message when the index is complete (the
@@ -480,8 +469,8 @@ type Server struct {
 	blobStore AttachmentBlobStore
 	// messageRecordings joins recordings with Docbank transcripts. Nil serves
 	// an empty list.
-	messageRecordings        *MessageRecordingReader
-	docbankAttachments       *DocbankAttachmentReader
+	messageRecordings        *mediasearch.MessageRecordingReader
+	docbankAttachments       *mediasearch.DocbankAttachmentReader
 	mcpEvents                *mcpevents.Service
 	analyticsRefreshPending  func() bool
 	syncAlerts               func() syncalert.Snapshot
@@ -510,8 +499,8 @@ type Server struct {
 	// taskIntegrationProbe performs server-side discovery and capability
 	// validation. It is never exposed to the browser with its credentials.
 	taskIntegrationProbe     TaskIntegrationProbe
-	taskLinkOperations       TaskLinkOperations
-	personAgendaOperations   PersonAgendaOperations
+	taskLinkOperations       taskbackend.LinkOperations
+	personAgendaOperations   directory.PersonAgendaOperations
 	kataIssueOperations      KataIssueOperations
 	taskIdentityResolver     TaskIdentityResolver
 	fastmailInventoryFactory provideridentity.Factory
@@ -521,7 +510,7 @@ type Server struct {
 	// daemon's people sweep worker. Nil in every process that does not own the
 	// worker, which makes POST /people/{id}/brief/generate report unavailable.
 	personBriefGeneratorMu sync.RWMutex
-	personBriefGenerator   PersonBriefGenerator
+	personBriefGenerator   directory.PersonBriefGenerator
 	// peopleInferenceHTTPClient is the HTTP transport for synthetic provider
 	// checks. Nil uses the process default; tests route fixed vendor hosts to
 	// local HTTP fixtures without changing the configured egress policy.
@@ -538,13 +527,13 @@ type Server struct {
 
 // SetPersonBriefGenerator installs the daemon's manual brief runner. The
 // daemon calls it once at startup when the people sweep is enabled.
-func (s *Server) SetPersonBriefGenerator(generate PersonBriefGenerator) {
+func (s *Server) SetPersonBriefGenerator(generate directory.PersonBriefGenerator) {
 	s.personBriefGeneratorMu.Lock()
 	s.personBriefGenerator = generate
 	s.personBriefGeneratorMu.Unlock()
 }
 
-func (s *Server) personBriefGeneratorFunc() PersonBriefGenerator {
+func (s *Server) personBriefGeneratorFunc() directory.PersonBriefGenerator {
 	s.personBriefGeneratorMu.RLock()
 	defer s.personBriefGeneratorMu.RUnlock()
 	return s.personBriefGenerator
@@ -641,8 +630,8 @@ type ServerOptions struct {
 	BlobStore AttachmentBlobStore
 	// MessageRecordings reads recordings and their Docbank transcripts for
 	// GET /api/v1/messages/{id}/recordings. Nil serves an empty list.
-	MessageRecordings  *MessageRecordingReader
-	DocbankAttachments *DocbankAttachmentReader
+	MessageRecordings  *mediasearch.MessageRecordingReader
+	DocbankAttachments *mediasearch.DocbankAttachmentReader
 	// SyncAlerts returns failing and attention-requiring sources for /health
 	// and source status. Nil reports none.
 	SyncAlerts func() syncalert.Snapshot
@@ -681,9 +670,9 @@ type ServerOptions struct {
 	// TaskIntegrationProbe overrides provider-neutral task discovery for tests.
 	// Nil uses taskclient.Evaluate.
 	TaskIntegrationProbe   TaskIntegrationProbe
-	TaskLinkOperations     TaskLinkOperations
+	TaskLinkOperations     taskbackend.LinkOperations
 	TaskIdentityResolver   TaskIdentityResolver
-	PersonAgendaOperations PersonAgendaOperations
+	PersonAgendaOperations directory.PersonAgendaOperations
 	KataIssueOperations    KataIssueOperations
 	// FastmailInventoryFactory is the provider-read seam used by identity
 	// discovery. Nil constructs the production JMAP client.
@@ -816,7 +805,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		s.taskLinkOperations = taskbackend.New(opts.Config)
 	}
 	if s.personAgendaOperations == nil {
-		s.personAgendaOperations = newPersonAgendaBackend(opts.Config, opts.Store)
+		s.personAgendaOperations = directory.NewPersonAgendaBackend(opts.Config, opts.Store)
 	}
 	if s.kataIssueOperations == nil {
 		s.kataIssueOperations = newKataIssueBackend(opts.Config, opts.Store, s.logger)

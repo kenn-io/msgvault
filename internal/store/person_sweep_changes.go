@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 const maxPersonSweepChangeScan = 1_000
@@ -244,8 +245,8 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		return nil
 	}
 
-	recipientRole := personSweepRecipientRolePredicate("mr.recipient_type")
-	roster := personSweepRosterPredicateSQL("pp.person_id")
+	recipientRole := dbschema.PersonSweepRecipientRolePredicate("mr.recipient_type")
+	roster := dbschema.PersonSweepRosterPredicateSQL("pp.person_id")
 	scope := fmt.Sprintf(`
 		SELECT pp.person_id,
 		       CASE WHEN m.message_type = 'meeting_transcript'
@@ -347,8 +348,8 @@ func (s *Store) publishPersonIdentityScopeChangesTx(
 			       0 AS attachment_id, '' AS occurrence_key
 			FROM scoped_messages scoped
 			ORDER BY 2, 4, 5`, LiveMessagesWhere("m", true),
-			personSweepRecipientRolePredicate("mr.recipient_type"),
-			personSweepRosterPredicateSQL("pp.person_id"))),
+			dbschema.PersonSweepRecipientRolePredicate("mr.recipient_type"),
+			dbschema.PersonSweepRosterPredicateSQL("pp.person_id"))),
 			personID, personID, personID)
 		if err != nil {
 			return fmt.Errorf("read person %d identity scope: %w", personID, err)
@@ -420,67 +421,4 @@ func (s *Store) trackedPersonIDsForParticipantsTx(
 	}
 	slices.Sort(people)
 	return people, nil
-}
-
-// These fragments mirror personscope's default from/to/group union. Journal
-// triggers use literal row aliases instead of bind arguments, so keeping the
-// shared semantics here prevents the SQLite and PostgreSQL definitions from
-// growing separate interpretations of archive membership.
-func personSweepRecipientRolePredicate(recipientType string) string {
-	return fmt.Sprintf("LOWER(%s) IN ('from', 'to', 'cc', 'bcc')", recipientType)
-}
-
-func personSweepRecipientRoleChangeKindSQL(oldType, newType string) string {
-	oldAuthoritative := fmt.Sprintf("COALESCE(%s, FALSE)",
-		personSweepRecipientRolePredicate(oldType))
-	newAuthoritative := fmt.Sprintf("COALESCE(%s, FALSE)",
-		personSweepRecipientRolePredicate(newType))
-	return fmt.Sprintf(`CASE WHEN (%s) = (%s) THEN 'upsert' ELSE 'scope' END`,
-		oldAuthoritative, newAuthoritative)
-}
-
-func personSweepRecipientRoleChangeEffectSQL(oldType, newType string) string {
-	oldAuthoritative := fmt.Sprintf("COALESCE(%s, FALSE)",
-		personSweepRecipientRolePredicate(oldType))
-	newAuthoritative := fmt.Sprintf("COALESCE(%s, FALSE)",
-		personSweepRecipientRolePredicate(newType))
-	return fmt.Sprintf(`CASE WHEN NOT (%s) AND (%s) THEN 'scope-relinked'
-		WHEN (%s) AND NOT (%s) THEN 'scope-unlinked'
-		ELSE 'source-edited' END`, oldAuthoritative, newAuthoritative,
-		oldAuthoritative, newAuthoritative)
-}
-
-func personSweepDirectionEvidenceValuesSQL(messageID, isFromMe, senderID string) string {
-	return fmt.Sprintf(`(%s = TRUE OR %s IS NOT NULL OR EXISTS (
-		SELECT 1 FROM message_recipients known_from
-		WHERE known_from.message_id = %s
-		  AND LOWER(known_from.recipient_type) = 'from'))`, isFromMe, senderID, messageID)
-}
-
-func personSweepRosterPredicateSQL(personID string) string {
-	return personSweepRosterPredicateValuesSQL(
-		"m.id", "m.is_from_me", "m.sender_id",
-		"c.conversation_type", personID,
-	)
-}
-
-func personSweepRosterPredicateValuesSQL(
-	messageID, isFromMe, senderID, conversationType, personID string,
-) string {
-	directionEvidence := personSweepDirectionEvidenceValuesSQL(messageID, isFromMe, senderID)
-	return fmt.Sprintf(`(
-		(LOWER(COALESCE(%s, '')) = 'direct_chat'
-		 AND %s
-		 AND NOT EXISTS (
-			 SELECT 1 FROM person_participants sender_person
-			 WHERE sender_person.person_id = %s
-			   AND (sender_person.participant_id = %s OR (
-				 %s IS NULL AND EXISTS (
-					 SELECT 1 FROM message_recipients scoped_sender
-					 WHERE scoped_sender.message_id = %s
-					   AND LOWER(scoped_sender.recipient_type) = 'from'
-					   AND scoped_sender.participant_id = sender_person.participant_id)))))
-		OR (LOWER(COALESCE(%s, '')) <> 'direct_chat' OR NOT %s))`,
-		conversationType, directionEvidence, personID, senderID,
-		senderID, messageID, conversationType, directionEvidence)
 }

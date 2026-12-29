@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/calendarwindow"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"slices"
 )
 
@@ -37,12 +40,12 @@ func meetingSeriesLinksSQL(condition string) string {
 }
 
 // meetingCopyLookup returns copies and, for a dated event, its series and edits.
-func (s *Store) meetingCopyLookup(ctx context.Context, endpoint meetingDecisionEndpoint) ([]int64, error) {
+func (s *Store) meetingCopyLookup(ctx context.Context, endpoint meetinglink.Endpoint) ([]int64, error) {
 	copyScope, args := sourceScopeClause(ctx, "m.source_id")
 	parentScope, parentArgs := sourceScopeClause(ctx, "parent.source_id")
 	series := ""
-	if endpoint.Kind == meetingRefEvent && endpoint.Key != "" {
-		ref, err := endpoint.meetingRef()
+	if endpoint.Kind == meetinglink.Event && endpoint.Key != "" {
+		ref, err := endpoint.MeetingRef()
 		if err != nil {
 			return nil, err
 		}
@@ -82,11 +85,11 @@ func (s *Store) meetingCopyLookup(ctx context.Context, endpoint meetingDecisionE
 }
 
 func (s *Store) meetingCopies(ctx context.Context, id int64) ([]int64, error) {
-	return s.meetingCopyLookup(ctx, meetingDecisionEndpoint{ID: id})
+	return s.meetingCopyLookup(ctx, meetinglink.Endpoint{ID: id})
 }
 
 // meetingOccurrenceEdits finds the visible edits of one copied occurrence.
-func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetingDecisionEndpoint, budget *int) ([]CalendarEventRow, error) {
+func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetinglink.Endpoint, budget *int) ([]calendarwindow.Row, error) {
 	hasCopies, err := s.meetingHasCopies(ctx)
 	if err != nil || !hasCopies {
 		return nil, err
@@ -95,7 +98,7 @@ func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetingDeci
 	if err != nil {
 		return nil, err
 	}
-	var edits []CalendarEventRow
+	var edits []calendarwindow.Row
 	for batch := range slices.Chunk(ids, 100) {
 		args := make([]any, len(batch))
 		for i, id := range batch {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/jobctx"
 )
 
 // Tests can shorten the interval to exercise checkpoint and resume on a small archive.
@@ -108,5 +110,6 @@ func (w *emailWalk) checkpoint(ctx context.Context) error {
 		return err
 	}
 	w.cursor, w.savedID = key, w.afterID
+	jobctx.RecordProgress(ctx)
 	return nil
 }

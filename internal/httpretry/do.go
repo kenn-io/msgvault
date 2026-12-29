@@ -33,3 +33,18 @@ func Do(ctx context.Context, attempts int, maxDelay time.Duration, send func() (
 		}
 	}
 }
+
+// Wait reports whether the retry delay elapsed before cancellation.
+func Wait(ctx context.Context, delay time.Duration) bool {
+	if delay <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}

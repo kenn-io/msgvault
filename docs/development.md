@@ -125,7 +125,35 @@ docker buildx build --load --tag msgvault:dev .
 scripts/smoke-container.sh msgvault:dev
 ```
 
-For portable image archives, Docker Bake provides an `oci` target:
+On Linux AMD64 the default image uses DuckDB optimized for x86-64-v3.
+If your NAS or server lacks AVX2 or another
+[required CPU feature](setup.md#runtime-requirements), run these commands
+from the repository root to build and test a portable image.
+
+```bash
+docker buildx bake --load portable
+scripts/smoke-container.sh msgvault:dev-portable
+```
+
+You can also select the portable build with a Dockerfile argument.
+
+```bash
+docker buildx build --platform linux/amd64 --build-arg DUCKDB=portable \
+  --load --tag msgvault:dev-portable .
+```
+
+The portable build compiles DuckDB for baseline x86-64 and links it with
+`duckdb_use_static_lib`. It uses the same DuckDB revision and extensions as
+the default image. The first build takes longer and uses two compiler jobs
+by default. Add `--build-arg DUCKDB_BUILD_JOBS=1` to `docker buildx build`
+to reduce peak memory. You can also build on a faster AMD64 machine and
+transfer the image with `docker save` and `docker load`.
+
+To build both AMD64 images together, run `docker buildx bake --load amd64`.
+The local tags are `msgvault:dev` and `msgvault:dev-portable`.
+Set `OCI_VERSION` to replace `dev` in both tags.
+
+Use the `oci` target to export archives of the default images.
 
 ```bash
 docker buildx bake oci

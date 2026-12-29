@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/subsetcopy"
 )
@@ -1060,7 +1062,7 @@ func subsetPendingDeliveryAddresses(ctx context.Context, tx *sql.Tx) ([]subsetId
 		if err := rows.Scan(&sourceID, &prefix, &compression); err != nil {
 			return nil, fmt.Errorf("scan pending subset headers: %w", err)
 		}
-		headers, _ := decodeDeliveryHeaders(prefix, compression)
+		headers, _ := decodeDeliveryHeaders(prefix, compression, emailattribution.MaxHeaderBytes)
 		for _, address := range append(headers.Original, headers.Delivered...) {
 			out = append(out, subsetIdentityKey{sourceID, address})
 		}
@@ -1140,10 +1142,10 @@ func copySubsetMeetingDecisions(ctx context.Context, db *sql.DB, tx *sql.Tx) err
 	if err != nil {
 		return err
 	}
-	var edges []meetingDecisionEdge
+	var edges []meetinglink.Edge
 	for rows.Next() {
-		var edge meetingDecisionEdge
-		if err := rows.Scan(&edge.id, &edge.a.ID, &edge.a.Kind, &edge.a.Key, &edge.b.ID, &edge.b.Kind, &edge.b.Key, &edge.decision); err != nil {
+		var edge meetinglink.Edge
+		if err := rows.Scan(&edge.ID, &edge.Left.ID, &edge.Left.Kind, &edge.Left.Key, &edge.Right.ID, &edge.Right.Kind, &edge.Right.Key, &edge.Decision); err != nil {
 			return errors.Join(err, rows.Close()) //nolint:sqlclosecheck // Close before returning the scan error.
 		}
 		edges = append(edges, edge)
@@ -1163,21 +1165,21 @@ func copySubsetMeetingDecisions(ctx context.Context, db *sql.DB, tx *sql.Tx) err
 		return id, selected, nil
 	}
 	for _, edge := range edges {
-		left, ok, err := resolve(edge.a.ID)
+		left, ok, err := resolve(edge.Left.ID)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			continue
 		}
-		right, ok, err := resolve(edge.b.ID)
+		right, ok, err := resolve(edge.Right.ID)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO meeting_link_decisions(id,left_message_id,left_kind,left_key,right_message_id,right_kind,right_key,decision) VALUES(?,?,?,?,?,?,?,?)`, edge.id, left, edge.a.Kind, edge.a.Key, right, edge.b.Kind, edge.b.Key, edge.decision); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO meeting_link_decisions(id,left_message_id,left_kind,left_key,right_message_id,right_kind,right_key,decision) VALUES(?,?,?,?,?,?,?,?)`, edge.ID, left, edge.Left.Kind, edge.Left.Key, right, edge.Right.Kind, edge.Right.Key, edge.Decision); err != nil {
 			return err
 		}
 	}

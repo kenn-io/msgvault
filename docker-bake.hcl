@@ -27,6 +27,22 @@ target "image" {
   }
 }
 
+group "amd64" {
+  targets = ["optimized", "portable"]
+}
+
+target "optimized" {
+  inherits  = ["image"]
+  platforms = ["linux/amd64"]
+  tags      = ["msgvault:${OCI_VERSION}"]
+}
+
+target "portable" {
+  inherits = ["optimized"]
+  args     = { DUCKDB = "portable" }
+  tags     = ["msgvault:${OCI_VERSION}-portable"]
+}
+
 target "oci" {
   name     = "oci-${arch}"
   inherits = ["image"]

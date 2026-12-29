@@ -2021,7 +2021,7 @@ func (s *Store) reconcilePersonIdentityCandidatesTx(
 				return fmt.Errorf("scan absorbed candidate source: %w", err)
 			}
 			key, err := personMergeIntegerRowKey(
-				[]string{"candidate_id", sourceIDColumnName}, candidateID, sourceID,
+				[]string{"candidate_id", dbschema.SourceIDColumnName}, candidateID, sourceID,
 			)
 			if err != nil {
 				_ = rows.Close()
@@ -2132,7 +2132,7 @@ func (s *Store) reconcilePersonIdentityCandidatesTx(
 		action := "deleted_snapshot"
 		if target != nil {
 			key, err := personMergeIntegerRowKey(
-				[]string{"candidate_id", sourceIDColumnName}, *target, source.sourceID,
+				[]string{"candidate_id", dbschema.SourceIDColumnName}, *target, source.sourceID,
 			)
 			if err != nil {
 				return err
@@ -2170,7 +2170,7 @@ func (s *Store) reconcilePersonIdentityCandidatesTx(
 		}
 		for _, sourceID := range evidence.sourceIDs {
 			key, err := personMergeIntegerRowKey(
-				[]string{"evidence_id", sourceIDColumnName}, evidence.evidenceID, sourceID,
+				[]string{"evidence_id", dbschema.SourceIDColumnName}, evidence.evidenceID, sourceID,
 			)
 			if err != nil {
 				return err
