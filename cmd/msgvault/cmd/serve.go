@@ -180,6 +180,14 @@ var (
 	}
 )
 
+func startSyncScheduler(sched *scheduler.Scheduler, logger *slog.Logger) {
+	sched.Start()
+	// An auto-started daemon can exit before the first five-minute tick.
+	if _, err := sched.StartJob(daemonjobs.EmailTextRepairJobName, false); err != nil {
+		logger.Error("failed to start email text repair", "error", err)
+	}
+}
+
 func init() {
 	addServeConfigFlags(serveCmd)
 	rootCmd.AddCommand(serveCmd)
@@ -637,6 +645,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	if err := daemonjobs.RegisterFilenameDiscovery(sched, s); err != nil {
 		return fmt.Errorf("schedule filename discovery: %w", err)
+	}
+	if err := registerEmailTextRepairJob(sched, s, state); err != nil {
+		return fmt.Errorf("schedule email text repair: %w", err)
 	}
 	if cfg.Server.AgentAccess {
 		if err := registerMessageCodeCheckJob(sched, s); err != nil {
@@ -1161,7 +1172,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 
 	// Start the schedulers
-	sched.Start()
+	startSyncScheduler(sched, logger)
 	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, beeperWakeupWindow, logger)
 	defer beeperEvents.Stop()
 	startSQLiteMaintenanceJob(sched, s, logger)

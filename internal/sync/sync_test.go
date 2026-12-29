@@ -346,6 +346,19 @@ func TestFullSync(t *testing.T) {
 	assertMessageCount(t, env.Store, 3)
 }
 
+func TestFullSyncFetchesBeforeEmailTextRepair(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	src := env.CreateSource(t)
+	id := seedRepairRow(t, env.Store, src.ID, "old", "thread", "Archived")
+	require.NoError(t, env.Store.UpsertMessageBody(id, sql.NullString{String: "old text", Valid: true}, sql.NullString{}))
+	seedMessages(env, 1, 12345, "new")
+	assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(1)), Errors: new(int64(0))})
+	body, err := env.Store.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "old text", body)
+}
+
 func TestFullSyncClassifiesGmailChatMessages(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
