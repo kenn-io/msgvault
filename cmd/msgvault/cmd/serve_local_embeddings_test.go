@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -2099,6 +2100,49 @@ func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
 	assert.Equal(t, api.VectorStatusReady, status)
 }
 
+// Photo search shares the daemon's vector status. With search by meaning off,
+// Explore must still say so, so the page can retry by words.
+func TestExploreSaysSearchIsOffWhilePhotosStart(t *testing.T) {
+	for _, phase := range []string{"starting", "failed"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newLocalActivationWithPhotos(t)
+			f.editConfig(t, []config.TableEdit{
+				{Path: []string{"vector"}, Values: map[string]any{"enabled": false}},
+				{Path: []string{"vector", "multimodal"}, Values: map[string]any{"enabled": true, "provider": builtinProvider}},
+			})
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			f.cfg, err = f.cfg.ReloadConfigFile(snapshot)
+			require.NoError(t, err)
+			f.cfg.Server.APIKey = "owner"
+			f.initDaemon(t)
+			finish := make(chan struct{})
+			setupVectorFeaturesForRun = func(context.Context, *store.Store, string, bool, ...visual.StreamOpener) (*vectorFeatures, error) {
+				<-finish
+				return nil, errors.New("photo search failed")
+			}
+			f.server.SetVectorInitializing() // runServe reports this for any enabled lane.
+			f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+			release := sync.OnceFunc(func() { close(finish); <-f.handle.done })
+			t.Cleanup(release)
+			if phase == "failed" {
+				release()
+			}
+
+			for _, mode := range []string{"semantic", "hybrid"} {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore",
+					strings.NewReader(`{"query":"orchard","search_mode":"`+mode+`"}`))
+				req.Header.Set("Authorization", "Bearer owner")
+				req.Header.Set("Content-Type", "application/json")
+				req.RemoteAddr = "127.0.0.1:1234"
+				rec := httptest.NewRecorder()
+				f.server.Router().ServeHTTP(rec, req)
+				assert.Contains(t, rec.Body.String(), "vector_not_enabled", mode)
+			}
+		})
+	}
+}
+
 func (f *localActivationFixture) restart(t *testing.T) {
 	t.Helper()
 	<-f.scheduler.Stop().Done()
@@ -2165,6 +2209,14 @@ func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
 			assert.Equal(t, before.Endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
 		})
 	}
+}
+
+func TestEmbeddingsBuildRunsAfterHandEditedTurnOn(t *testing.T) {
+	f := newLocalActivationFixture(t, "custom-model")
+	f.start(t)
+	require.NoError(t, f.controller.Disable(f.ctx))
+	f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": true}}})
+	require.NoError(t, f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--yes"}}, nil))
 }
 
 func TestLocalEmbeddingsTurnOffKeepsAdoptedBuiltin(t *testing.T) {

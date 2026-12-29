@@ -574,11 +574,22 @@ func (s *Server) personSearchComponent() PersonSearchEngine {
 	return s.personSearchEngine
 }
 
+// textVectorStatus is VectorStatus for a vector search request. Turned-off
+// search stays off while photo search, which shares that status, starts or fails.
+func (s *Server) textVectorStatus() (VectorStatus, string) {
+	s.vectorMu.RLock()
+	defer s.vectorMu.RUnlock()
+	if s.vectorCfg.ExplicitlyDisabled() {
+		return VectorStatusDisabled, ""
+	}
+	return s.vectorStatus, s.vectorErr
+}
+
 // writeVectorUnavailable reports why vector search cannot serve a request
 // right now: still initializing (daemon background migration), failed to
 // initialize, or simply not enabled.
 func (s *Server) writeVectorUnavailable(w http.ResponseWriter) {
-	status, errMsg := s.VectorStatus()
+	status, errMsg := s.textVectorStatus()
 	switch status {
 	case VectorStatusInitializing:
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_initializing",

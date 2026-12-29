@@ -530,7 +530,6 @@ func (s *Scheduler) SetEmbedJob(job *EmbedJob, schedule string, runAfterSync boo
 	s.mu.Lock()
 	if job == nil {
 		s.cancelEmbed(errEmbeddingOff)
-	} else if s.embedCtx.Err() != nil {
 		s.embedCtx, s.cancelEmbed = context.WithCancelCause(s.ctx)
 	}
 	lifetime := s.embedCtx
