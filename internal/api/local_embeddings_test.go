@@ -16,11 +16,12 @@ import (
 )
 
 type localSetupTestController struct {
-	calls    atomic.Int32
-	started  chan context.Context
-	release  chan struct{}
-	running  bool
-	rollback chan struct{}
+	calls      atomic.Int32
+	started    chan context.Context
+	release    chan struct{}
+	running    bool
+	rollback   chan struct{}
+	disableErr error
 }
 
 func (c *localSetupTestController) Inspect(context.Context) (LocalEmbeddingsStatus, error) {
@@ -37,7 +38,8 @@ func TestLocalEmbeddingsReportsStartupRunning(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &status))
 	assert.True(t, status.Running)
 }
-func (*localSetupTestController) Disable(context.Context) error { return nil }
+
+func (c *localSetupTestController) Disable(context.Context) error { return c.disableErr }
 
 func (c *localSetupTestController) Enable(ctx context.Context, report func(LocalEmbeddingsStatus)) error {
 	c.calls.Add(1)
@@ -56,7 +58,7 @@ func (c *localSetupTestController) Enable(ctx context.Context, report func(Local
 }
 
 func TestLocalEmbeddingsJobLifecycle(t *testing.T) {
-	for _, behavior := range []string{"request lifetime", "admission", "startup admission", "retry after failure", "turn off", "shutdown join"} {
+	for _, behavior := range []string{"request lifetime", "admission", "startup admission", "retry after failure", "failed turn off", "turn off", "shutdown join"} {
 		t.Run(behavior, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				checks, must := assert.New(t), require.New(t)
@@ -108,6 +110,16 @@ func TestLocalEmbeddingsJobLifecycle(t *testing.T) {
 					synctest.Wait()
 					checks.Empty(status().Error)
 					checks.Equal(int32(2), controller.calls.Load())
+				case "failed turn off":
+					close(controller.release)
+					synctest.Wait()
+					must.Equal("build interrupted", status().Error)
+					controller.disableErr = errors.New("invalid configuration")
+					response := httptest.NewRecorder()
+					srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, localEmbeddingsEndpointPath, nil))
+					must.Equal(http.StatusServiceUnavailable, response.Code)
+					controller.disableErr = nil
+					checks.Equal("build interrupted", status().Error)
 				case "turn off":
 					response := httptest.NewRecorder()
 					done := make(chan struct{})

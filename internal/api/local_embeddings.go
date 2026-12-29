@@ -76,13 +76,13 @@ func (s *Server) handleDisableLocalEmbeddings(w http.ResponseWriter, r *http.Req
 		<-done // Let an interrupted model change roll back before saving.
 	}
 	err := controller.Disable(r.Context())
-	s.importMu.Lock()
-	s.localSetup.Error = ""
-	s.importMu.Unlock()
 	if err != nil {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 		return
 	}
+	s.importMu.Lock()
+	s.localSetup.Error = ""
+	s.importMu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
 
