@@ -2303,7 +2303,8 @@ func TestLocalEmbeddingsTurnOffFailedSave(t *testing.T) {
 	assert.Equal(t, api.VectorStatusReady, status)
 }
 
-func TestLocalEmbeddingsTurnOffDuringBuild(t *testing.T) {
+func startBlockedLocalBuild(t *testing.T) *localActivationFixture {
+	t.Helper()
 	f := newLocalActivationFixture(t, "custom-model")
 	f.blockSecond = make(chan struct{})
 	saved := f.editConfig(t, []config.TableEdit{
@@ -2319,17 +2320,35 @@ func TestLocalEmbeddingsTurnOffDuringBuild(t *testing.T) {
 	f.start(t)
 	f.server.SetLocalEmbeddings(f.controller)
 	const path = "/api/v1/embeddings/local"
+	rec := f.request(t, http.MethodPost, path)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	select {
+	case <-f.blockSecond:
+	case <-time.After(10 * time.Second):
+		require.FailNowf(t, "second input missing", "%s", f.request(t, http.MethodGet, path).Body.String())
+	}
+	return f
+}
+
+func TestLocalEmbeddingsTurnOffFailedSaveDuringBuild(t *testing.T) {
+	f := startBlockedLocalBuild(t)
+	require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), []byte("[invalid"), 0o600))
+	rec := f.request(t, http.MethodDelete, "/api/v1/embeddings/local")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+
+	// The first poll must count from scratch after setup was canceled.
+	rec = f.request(t, http.MethodGet, "/api/v1/embeddings/status")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+func TestLocalEmbeddingsTurnOffDuringBuild(t *testing.T) {
+	f := startBlockedLocalBuild(t)
+	const path = "/api/v1/embeddings/local"
 	request := func(method, url string, code int) []byte {
 		t.Helper()
 		rec := f.request(t, method, url)
 		require.Equal(t, code, rec.Code, rec.Body.String())
 		return rec.Body.Bytes()
-	}
-	request(http.MethodPost, path, http.StatusAccepted)
-	select {
-	case <-f.blockSecond:
-	case <-time.After(10 * time.Second):
-		require.FailNowf(t, "second input missing", "%s", request(http.MethodGet, path, http.StatusOK))
 	}
 	request(http.MethodDelete, path, http.StatusNoContent)
 	backend := f.handle.vf.Backend
