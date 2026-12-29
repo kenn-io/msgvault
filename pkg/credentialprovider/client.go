@@ -30,14 +30,21 @@ func Exchange(parent context.Context, argv []string, request Request) (Response,
 	return decodeResponse(out, request)
 }
 
-func exchange(parent context.Context, argv []string, data []byte) ([]byte, error) {
-	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" || len(data) > MaxDocumentBytes {
-		return nil, ErrInvalidRequest
+func validCommand(argv []string) bool {
+	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
+		return false
 	}
 	for _, arg := range argv {
 		if strings.ContainsRune(arg, '\x00') {
-			return nil, ErrInvalidRequest
+			return false
 		}
+	}
+	return true
+}
+
+func exchange(parent context.Context, argv []string, data []byte) ([]byte, error) {
+	if !validCommand(argv) || len(data) > MaxDocumentBytes {
+		return nil, ErrInvalidRequest
 	}
 	ctx, cancel := context.WithTimeout(parent, AttemptTimeout)
 	defer cancel()

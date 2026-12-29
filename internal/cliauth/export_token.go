@@ -232,10 +232,10 @@ func (o exportTokenOptions) run(cmd *cobra.Command, email string, client *http.C
 	if remoteURL == "" {
 		remoteURL = cfg.Remote.URL
 	}
-	// A credential helper issues read-only bearers, which cannot receive a
+	// A delegated helper issues read-only bearers, which cannot receive a
 	// token. Uploading then needs an owner key for a server named explicitly.
-	helperRemote := len(cfg.Remote.CredentialProvider) > 0
-	if helperRemote && (o.to == "" || o.apiKey == "") {
+	helperRemote := cfg.Remote.CredentialProvider != nil
+	if helperRemote && cfg.Remote.Delegation != nil && (o.to == "" || o.apiKey == "") {
 		return errors.New("the remote uses a credential_provider, which cannot upload tokens; pass --to and --api-key for the server's owner key")
 	}
 	// Another server must not receive the configured remote's key.
@@ -252,17 +252,36 @@ func (o exportTokenOptions) run(cmd *cobra.Command, email string, client *http.C
 		if cmd.Flags().Changed("api-key") {
 			return errors.New("--api-key must not be empty")
 		}
-		if err := cfg.ResolveRemoteKey(); err != nil {
-			return err
+		if !helperRemote || otherServer {
+			if err := cfg.ResolveRemoteKey(); err != nil {
+				return err
+			}
+			apiKey = cfg.Remote.AuthenticationKey()
 		}
-		apiKey = cfg.Remote.AuthenticationKey()
 	}
 
 	if remoteURL == "" {
 		return errors.New("remote URL required: use --to flag, MSGVAULT_REMOTE_URL env var, or [remote] url in config.toml")
 	}
-	if apiKey == "" {
+	if apiKey == "" && (!helperRemote || otherServer) {
 		return errors.New("API key required: use --api-key flag, MSGVAULT_REMOTE_API_KEY env var, or [remote] api_key in config.toml")
+	}
+
+	allowInsecure := cfg.Remote.AllowInsecure && !otherServer
+	if cmd.Flags().Changed("allow-insecure") {
+		allowInsecure = o.allowInsecure
+	}
+	if !otherServer && (helperRemote || cfg.Remote.Certificate != "") {
+		target := *cfg
+		target.Remote.AllowInsecure = allowInsecure
+		if persistInlineKey {
+			target.Remote.CredentialProvider = nil
+		}
+		var err error
+		client, err = RemoteHTTPClient(&target, client)
+		if err != nil {
+			return err
+		}
 	}
 
 	exporter := &tokenExporter{
@@ -274,10 +293,6 @@ func (o exportTokenOptions) run(cmd *cobra.Command, email string, client *http.C
 		stderr:        os.Stderr,
 	}
 
-	allowInsecure := cfg.Remote.AllowInsecure && !otherServer
-	if cmd.Flags().Changed("allow-insecure") {
-		allowInsecure = o.allowInsecure
-	}
 	result, err := exporter.export(cmd.Context(), email, remoteURL, apiKey, allowInsecure)
 	if err != nil {
 		return err
@@ -298,7 +313,7 @@ func (o exportTokenOptions) run(cmd *cobra.Command, email string, client *http.C
 	if cmd.Flags().Changed("allow-insecure") {
 		edits = append(edits, config.Edit{Key: "remote.allow_insecure", Value: result.allowInsecure})
 	}
-	if remoteName != "" || helperRemote {
+	if remoteName != "" || helperRemote || otherServer && cfg.Remote.Certificate != "" {
 		edits = nil
 	}
 	if len(edits) > 0 {

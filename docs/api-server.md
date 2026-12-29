@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-28"
+last_edited: "2026-12-29"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -4410,6 +4410,18 @@ api_key_file = "server-api-key"
 msgvault commands that use this `config.toml` find the key themselves. The Web
 UI asks for it when you sign in, and your own scripts must
 [send it](#authentication).
+
+### CLI commands through a proxy
+
+Run [subset exports](cli-reference.md#create-subset) and
+[Inline setup with a custom executable](cli-reference.md#add-inline) directly
+on the daemon host. Both choose paths on that computer. Inline setup with
+the default executable still works through a proxy.
+
+`POST /api/v1/cli/run` returns HTTP 403 for these path choices when it sees
+`Forwarded`, `X-Forwarded-*`, `Via` or `X-Real-IP`, even with a valid API key.
+This check applies regardless of `trusted_proxies`. A proxy that sends none
+of these headers is indistinguishable from a direct connection.
 
 ### Restricted agent reads
 

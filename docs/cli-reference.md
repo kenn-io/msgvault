@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-27"
+last_edited: "2026-12-29"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -33,7 +33,7 @@ explains their defaults. Flags a parent command defines, such as
 | Back up and manage attachment storage | [backup](#backup), [attachment pack](#pack-attachments), [attachment verify](#attachment-verify), [attachment purge-excluded](#purge-excluded-media) |
 | Compare Gmail presence | [diagnose gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
 | Repair older records | [repair identity](#repair-identity), [repair senders](#repair-senders), [repair message](#repair-message), [repair derived](#repair-derived), [repair attachment-roles](#repair-attachment-roles), [repair labels](#repair-labels), [repair list-ids](#repair-list-ids), [repair dates](#repair-dates) |
-| Operate or integrate | [setup](#setup), [credentials](#credentials), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
+| Operate or integrate | [setup](#setup), [credentials](#credentials), [remote](#remote), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
 
 ## timeline
 
@@ -299,6 +299,40 @@ newer evidence.
 | `--agent-allow-insecure` | Allow a plain-HTTP `--agent-url`; rejected by default |
 
 ---
+
+## remote
+
+Manage the saved [default remote](configuration.md#remote) without starting
+a daemon or running a credential helper.
+
+```bash
+echo '{"version":1,"url":"https://mail.example.test","api_key_file":"remote.key"}' | msgvault remote configure --json
+msgvault remote show --json
+msgvault remote remove
+```
+
+`remote configure [--json]` reads one JSON object from stdin, up to 16 KiB
+including whitespace. Supply `version` (the number `1`) and `url` (an HTTPS
+base URL without user information, query or fragment). Set `allow_insecure`
+to `true` to permit HTTP without a pin. The default is `false`.
+
+- Choose at most one of `api_key`, `api_key_file`, or `credential_provider`.
+  A relative key file path resolves next to the config file when you connect.
+  The provider is an array of strings starting with a trusted executable.
+- Optional `certificate` holds PEM text. See the [deployment example](guides/remote-deployment.md#use-the-local-cli-against-a-remote-server).
+- Invalid input, including malformed PEM, unknown fields and duplicate keys,
+  exits with code 2 and leaves the file unchanged.
+
+The command atomically replaces the entire `[remote]` section. Omitted
+settings, including a previous delegation, are removed. `remote remove`
+deletes that section. Both preserve accounts and named remotes. Use
+`--config` or `--home` to choose the file. These commands reject `--remote`.
+
+`remote show [--json]` and a successful configure report the saved settings
+without environment overrides. JSON includes `version`, `configured`, and,
+when configured, `url`, `allow_insecure`, `api_key_set` and any other saved
+settings. The API key itself is never printed. Keep secrets out of helper
+arguments, which appear in this output.
 
 ## HTTP-Backed CLI Behavior
 

@@ -304,7 +304,7 @@ func skipsConfigLoad(cmd *cobra.Command) bool {
 		return true
 	}
 	for c := cmd; c != nil; c = c.Parent() {
-		if c == skillsCmd || c == agentCmd {
+		if c == skillsCmd || c == agentCmd || c == remoteCmd {
 			return true
 		}
 	}
