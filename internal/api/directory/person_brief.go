@@ -359,9 +359,9 @@ func (s *Handler) personBriefRequestStore(
 	return briefs, personID, true
 }
 
-// PersonBriefEvidence checks receiver pins only for the requested versions.
+// personBriefEvidence checks receiver pins only for the requested versions.
 // The sweep fully revalidates current citations. History needs no body reads.
-func (s *Handler) PersonBriefEvidence(
+func (s *Handler) personBriefEvidence(
 	ctx context.Context, briefs PersonBriefStore, briefID int64,
 ) ([]store.PersonBriefEvidencePointer, error) {
 	pointers, err := briefs.ListPersonBriefEvidenceContext(ctx, briefID)
@@ -395,7 +395,7 @@ func (s *Handler) PersonBriefEvidence(
 func (s *Handler) personBriefDTO(
 	w http.ResponseWriter, r *http.Request, briefs PersonBriefStore, brief store.PersonBrief,
 ) (PersonBrief, bool) {
-	pointers, err := s.PersonBriefEvidence(r.Context(), briefs, brief.ID)
+	pointers, err := s.personBriefEvidence(r.Context(), briefs, brief.ID)
 	if err != nil {
 		s.writePersonBriefError(w, err)
 		return PersonBrief{}, false

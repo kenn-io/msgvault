@@ -370,7 +370,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	directoryRoutes.RegisterPersonAgendaRoutes(apiV1)
 	registerKataIssueRoutes(apiV1)
 	directoryRoutes.RegisterPersonBriefRoutes(apiV1)
-	registerPersonCardRoutes(apiV1)
+	directoryRoutes.RegisterPersonCardRoutes(apiV1)
 	directoryRoutes.RegisterPersonMergeRoutes(apiV1)
 	directoryRoutes.RegisterOrganizationRoutes(apiV1)
 	directoryRoutes.RegisterEmploymentRoutes(apiV1)
