@@ -14,6 +14,7 @@ func registerEmailTextRepairJob(sched *scheduler.Scheduler, st *store.Store, sta
 	return sched.AddJob(scheduler.Job{
 		Name:       daemonjobs.EmailTextRepairJobName,
 		Interval:   5 * time.Minute,
+		Background: true,
 		MaxRuntime: time.Second,
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
 			sources, err := st.ListSourcesContext(ctx, "")
@@ -21,12 +22,11 @@ func registerEmailTextRepairJob(sched *scheduler.Scheduler, st *store.Store, sta
 				return err
 			}
 			for _, src := range sources {
-				if !rederive.HealEmailText(ctx, state.logger, st, src) {
-					continue
-				}
-				// Request refresh even if the budget expired during the last read.
-				if err := rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), daemonjobs.EmailTextRepairJobName); err != nil {
-					state.logger.Error("email text cache refresh failed", "error", err)
+				if rederive.HealEmailText(ctx, state.logger, st, src) {
+					// Request refresh even if the budget expired during the last read.
+					if err := rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), daemonjobs.EmailTextRepairJobName); err != nil {
+						state.logger.Error("email text cache refresh failed", "error", err)
+					}
 				}
 			}
 			return ctx.Err()

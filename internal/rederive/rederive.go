@@ -199,17 +199,17 @@ func run(ctx context.Context, s *store.Store, sourceType, identifier string, sou
 	return sum, ran, nil
 }
 
-// Pending reports whether a source still needs an archive repair pass. These
-// passes restart their walk after interruption, so scheduled sync must let
-// them finish before enabling cooperative preemption.
+// Pending reports whether scheduled sync has repair work that cannot yield.
+// Gmail and Microsoft leave the full email walk to the scheduler and only
+// retry its failed rows during sync.
 func Pending(ctx context.Context, s *store.Store, sourceType, identifier string) (bool, error) {
 	for _, pass := range passes(sourceType, identifier, true) {
-		applied, err := s.IsMigrationAppliedContext(ctx, LedgerKey(sourceType, identifier, pass.version), 1)
-		if err != nil {
-			return false, err
-		}
-		if !applied {
-			return true, nil
+		if key := LedgerKey(sourceType, identifier, pass.version); pass.version == emailVersion && (sourceType == "gmail" || sourceType == "msmail") {
+			if retry, err := s.IsMigrationAppliedContext(ctx, key+emailRetryPhase, 1); err != nil || retry {
+				return retry, err
+			}
+		} else if applied, err := s.IsMigrationAppliedContext(ctx, key, 1); err != nil || !applied {
+			return err == nil, err
 		}
 	}
 	return false, nil
