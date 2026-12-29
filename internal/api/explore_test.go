@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -132,6 +134,36 @@ func TestExploreRejectsOldestFirstRelevanceSearch(t *testing.T) {
 				`{"query":"invoice","search_mode":"`+mode+`","sort":[{"field":"occurred_at","direction":"asc"}]}`)
 			assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 			assert.Contains(t, response.Body.String(), "invalid_sort")
+		})
+	}
+}
+
+func TestExploreHybridUnavailable(t *testing.T) {
+	t.Parallel()
+	engine := newExploreDuckDBFixture(t)
+	for _, tc := range []struct {
+		status VectorStatus
+		code   string
+	}{
+		{VectorStatusDisabled, "vector_not_enabled"},
+		{VectorStatusInitializing, "vector_initializing"},
+		{VectorStatusError, "vector_init_failed"},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			srv := newTestServerWithEngine(t, engine)
+			switch tc.status {
+			case VectorStatusDisabled:
+				srv.SetVectorDisabled()
+			case VectorStatusInitializing:
+				srv.SetVectorInitializing()
+			case VectorStatusError:
+				srv.SetVectorInitError(errors.New("provider failed"))
+			}
+			response := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"invoice","search_mode":"hybrid"}`)
+			require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+			var body apiwire.ErrorResponse
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+			assert.Equal(t, tc.code, body.Error)
 		})
 	}
 }

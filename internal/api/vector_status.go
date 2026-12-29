@@ -67,22 +67,6 @@ func (s *Server) SetVectorFeatures(
 	s.vectorFreshNextCheck = time.Time{}
 }
 
-// ClearTextVectorFeatures withdraws message and people search while keeping photos available.
-func (s *Server) ClearTextVectorFeatures(cfg vector.Config) {
-	s.vectorMu.Lock()
-	defer s.vectorMu.Unlock()
-	s.hybridEngine, s.personSearchEngine, s.backend = nil, nil, nil
-	s.embeddingStatus, s.vectorScopeCheck, s.vectorRestartFingerprint = nil, nil, nil
-	s.vectorScopeNextCheck, s.vectorFreshNextCheck = time.Time{}, time.Time{}
-	s.vectorCfg = cfg
-	s.vectorErr = ""
-	s.vectorStaleLatch = false
-	s.vectorStatus = VectorStatusDisabled
-	if s.visualSearch != nil {
-		s.vectorStatus = VectorStatusReady
-	}
-}
-
 func (s *Server) SetVisualSearch(service *visual.SearchService) {
 	s.vectorMu.Lock()
 	s.visualSearch = service

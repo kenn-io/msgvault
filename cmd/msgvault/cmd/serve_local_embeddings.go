@@ -220,26 +220,23 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 	c.handle.mu.Unlock()
 	edits := []config.TableEdit{{Path: []string{tomlTableVector}, Values: map[string]any{"enabled": false}}}
 	// Startup can adopt the shared built-in model without saving its recipe.
-	if live != nil && live.Cfg.Embeddings.LocalOnly &&
-		!keys.IsDefined(tomlTableVector, tomlTableEmbeddings, "local_only") &&
-		!keys.IsDefined(tomlTableVector, tomlTableEmbeddings, "endpoint") &&
-		!keys.IsDefined(tomlTableVector, tomlTableEmbeddings, "model") {
+	if live != nil && live.Cfg.Embeddings.LocalOnly && !loaded.Vector.TextProviderConfigured() {
 		e := live.Cfg.Embeddings
 		recipe := config.BuiltinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
 		recipe.Values["local_only"] = true
 		edits = append(edits, recipe)
 	}
 	// Built-in photos default to on only while text search is enabled.
-	if loaded.Vector.Multimodal.Enabled && loaded.Vector.Multimodal.Provider == "builtin" {
-		photos := map[string]any{}
-		for key, value := range map[string]any{"enabled": true, "provider": "builtin"} {
-			if !keys.IsDefined(tomlTableVector, "multimodal", key) {
-				photos[key] = value
-			}
+	photos := loaded.Vector.Multimodal
+	if live != nil {
+		photos = live.Cfg.Multimodal
+	}
+	if photos.Enabled && photos.Provider == "builtin" && !keys.IsDefined(tomlTableVector, "multimodal", "provider") {
+		values := map[string]any{"provider": "builtin"}
+		if !keys.IsDefined(tomlTableVector, "multimodal", "enabled") {
+			values["enabled"] = true
 		}
-		if len(photos) != 0 {
-			edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "multimodal"}, Values: photos})
-		}
+		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "multimodal"}, Values: values})
 	}
 	remove := config.CaseInsensitiveKeyRemovals(keys, tomlTableVector, "enabled", true)
 	saved, err := config.EditConfigTablesAfter(loaded.ConfigFilePath(), snapshot.ETag, remove, edits)
@@ -262,7 +259,10 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 	}
 	c.followed, c.followedURL = "", ""
 	c.handle.mu.Unlock()
-	c.server.ClearTextVectorFeatures(cfg)
+	c.server.SetVectorFeatures(nil, nil, nil, cfg)
+	c.server.SetVectorDisabled()
+	c.server.SetVectorScopeCheck(nil)
+	c.server.SetEmbeddingStatus(nil, 0)
 	return c.scheduler.SetEmbedJob(nil, "", false)
 }
 

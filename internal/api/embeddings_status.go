@@ -79,7 +79,7 @@ func (s *Server) loadEmbeddingStatus(ctx context.Context, sourceID int64) (vecto
 	}
 	if read == nil {
 		if vectorStatus == VectorStatusDisabled {
-			return status, etaWindow, errors.New("vector search is disabled; set [vector] enabled = true and restart the daemon")
+			return status, etaWindow, errors.New("vector search is disabled; choose Turn on beside Search by meaning in Settings")
 		}
 		return status, etaWindow, errors.New(unavailable)
 	}

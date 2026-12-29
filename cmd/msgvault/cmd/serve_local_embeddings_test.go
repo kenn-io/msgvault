@@ -2083,7 +2083,8 @@ func TestLocalEmbeddingsDirFollowsRunningServers(t *testing.T) {
 	}
 }
 
-func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
+func newLocalActivationWithPhotos(t *testing.T) *localActivationFixture {
+	t.Helper()
 	f := newLocalActivationFixture(t, "")
 	path := f.cfg.ConfigFilePath()
 	content, err := os.ReadFile(path)
@@ -2100,6 +2101,11 @@ func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
 		return vf, err
 	}
 	t.Cleanup(func() { setupVectorFeaturesForRun = previous })
+	return f
+}
+
+func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
+	f := newLocalActivationWithPhotos(t)
 	f.start(t)
 	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	require.NotNil(t, f.handle.vf.Visual)
@@ -2178,7 +2184,7 @@ func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
 }
 
 func TestLocalEmbeddingsTurnOffKeepsAdoptedBuiltin(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
+	f := newLocalActivationWithPhotos(t)
 	f.ollamaTags = true
 	f.ollamaCatalog = `{"models":[{"name":"granite-embedding:30m"}]}`
 	f.start(t)
@@ -2192,6 +2198,9 @@ func TestLocalEmbeddingsTurnOffKeepsAdoptedBuiltin(t *testing.T) {
 	require.True(t, before.LocalOnly)
 	require.NoError(t, f.controller.Disable(f.ctx))
 	f.restart(t)
+	require.True(t, f.cfg.Vector.Multimodal.Enabled)
+	require.NotNil(t, f.handle.vf)
+	require.NotNil(t, f.handle.vf.Visual)
 	assert.Empty(t, f.cfg.Vector.Embeddings.Endpoint)
 	require.NoError(t, f.controller.Enable(f.ctx, report))
 	assert.True(t, f.handle.vf.Cfg.Embeddings.LocalOnly)

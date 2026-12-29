@@ -1708,7 +1708,7 @@ func (s *Server) resolveExploreVectorSearch(
 		// snapshot must belong to the CURRENT active generation.
 		_, backend, cfg := s.vectorComponents()
 		if backend == nil {
-			apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+			s.writeVectorUnavailable(w)
 			return query.SearchSpec{}, "", false
 		}
 		expectedFingerprint := ""
@@ -1738,7 +1738,7 @@ func (s *Server) resolveExploreVectorSearch(
 	}
 	hybridEngine, _, _ := s.vectorComponents()
 	if hybridEngine == nil {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+		s.writeVectorUnavailable(w)
 		return query.SearchSpec{}, "", false
 	}
 	exploreCtx, err := request.exploreContext()
@@ -1868,7 +1868,7 @@ func (s *Server) resolveEmptyVectorCandidates(
 ) (query.SearchSpec, string, bool) {
 	_, backend, cfg := s.vectorComponents()
 	if backend == nil {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+		s.writeVectorUnavailable(w)
 		return query.SearchSpec{}, "", false
 	}
 	expectedFingerprint := ""
@@ -2070,7 +2070,7 @@ func (s *Server) enrichExploreSemanticRows(rows []query.EntryRow, request Explor
 func (s *Server) writeExploreVectorError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, vector.ErrNotEnabled):
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+		s.writeVectorUnavailable(w)
 	case errors.Is(err, vector.ErrIndexStale):
 		s.writeIndexStale(ctx, w, err)
 	case errors.Is(err, vector.ErrIndexBuilding):

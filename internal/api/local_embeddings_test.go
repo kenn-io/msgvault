@@ -102,7 +102,6 @@ func TestLocalEmbeddingsJobLifecycle(t *testing.T) {
 					close(controller.release)
 					synctest.Wait()
 					checks.Equal("build interrupted", status().Error)
-					checks.ErrorIs(jobCtx.Err(), context.Canceled)
 					controller.release = make(chan struct{})
 					must.Equal(http.StatusAccepted, post(t.Context()).Code)
 					<-controller.started

@@ -150,8 +150,8 @@ func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbed
 			s.localSetup = status
 			s.importMu.Unlock()
 		}
+		// Published search components may keep using ctx after setup returns.
 		err := work(ctx, report)
-		cancel()
 		s.importMu.Lock()
 		close(s.localSetupDone)
 		s.localSetupDone, s.localSetupCancel = nil, nil
