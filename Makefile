@@ -234,6 +234,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
+	./internal/scheduler/applejob \
 	./internal/scheduler/attachmentjobs \
 	./internal/scheduler/daemonjobs \
 	./internal/scheduler/enrichmentjob \
