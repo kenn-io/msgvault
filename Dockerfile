@@ -1,3 +1,5 @@
+ARG DUCKDB=prebuilt
+
 # Frontend build stage. Bun is present only here; the release image contains
 # neither a JavaScript runtime nor a filesystem web distribution.
 FROM oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS web-builder
@@ -12,7 +14,7 @@ RUN cd web && bun run generate && bun run build
 
 # Go build stage.
 # Pin by digest for reproducibility; update periodically.
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS duckdb-prebuilt
 
 # Install build dependencies for CGO (SQLite, DuckDB).
 # libsqlite3-dev provides sqlite3.h, required to compile the sqlite-vec
@@ -38,6 +40,44 @@ ENV GOMAXPROCS=${GO_BUILD_PROCS} GOGC=35 GOMEMLIMIT=6GiB GOFLAGS=-p=1
 COPY go.mod go.sum ./
 RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=locked go mod download
 
+# The prebuilt AMD64 library needs x86-64-v3. For older CPUs, rebuild the
+# same revision and extensions using the Go module's static extension loader.
+FROM duckdb-prebuilt AS duckdb-portable
+ARG DUCKDB_BUILD_JOBS=2
+RUN test "$TARGETARCH" = amd64 && apt-get update && apt-get install -y --no-install-recommends cmake ninja-build
+RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=locked <<'EOF'
+set -eu
+module=go.duckdb.org/libduckdb/linux-amd64
+go mod download "$module"
+lib=$(go list -m -f '{{.Dir}}' "$module")
+version=$(sed -n 's/.*"duckdb_version": "\([^"]*\)".*/\1/p' "$lib/provenance.json")
+commit=$(sed -n 's/.*"source": "\([^"]*\)".*/\1/p' "$lib/provenance.json")
+git clone --depth 1 --branch "$version" https://github.com/duckdb/duckdb.git /duckdb
+test "$(git -C /duckdb rev-parse HEAD)" = "$commit"
+cmake -S /duckdb -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DDUCKDB_EXPLICIT_VERSION="$version" -DDUCKDB_OPTIMIZATION_PROFILE=NONE \
+    -DBUILD_SHELL=OFF -DBUILD_UNITTESTS=OFF \
+    -DBUILD_EXTENSIONS='parquet;json;icu;autocomplete;tpcds;tpch'
+cd /build
+cmake --build . --parallel "$DUCKDB_BUILD_JOBS" --target \
+    duckdb_static duckdb_httplib duckdb_loadable_extensions core_functions_extension \
+    parquet_extension json_extension icu_extension autocomplete_extension tpcds_extension tpch_extension
+cc -O2 -c "$lib/static_extension_loader.c" -o loader.o
+{
+    echo 'CREATE libduckdb_bundle.a'
+    echo 'ADDMOD loader.o'
+    echo 'ADDLIB src/libduckdb_static.a'
+    echo 'ADDLIB src/main/http/libduckdb_httplib.a'
+    echo 'ADDLIB src/main/extension/libduckdb_loadable_extensions.a'
+    find extension -name 'lib*_extension.a' -printf 'ADDLIB %p\n'
+    echo SAVE
+    echo END
+} | ar -M
+EOF
+ENV DUCKDB_TAG=duckdb_use_static_lib \
+    CGO_LDFLAGS="-L/build -lduckdb_bundle -lstdc++ -lm -ldl"
+
+FROM duckdb-${DUCKDB} AS builder
 # Copy source and build
 COPY . .
 # Never trust an ambient or host-staged frontend bundle. The pinned frontend
@@ -58,7 +98,7 @@ RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=
         -o /msgvault-codex-bridge ./cmd/msgvault-codex-bridge \
     && bridge_digest=$(sha256sum /msgvault-codex-bridge | cut -d' ' -f1) \
     && CGO_ENABLED=1 go build \
-    -tags "fts5 sqlite_vec" \
+    -tags "fts5 sqlite_vec ${DUCKDB_TAG}" \
     -trimpath \
     -ldflags="-s -w \
         -X go.kenn.io/msgvault/cmd/msgvault/cmd.Version=${VERSION} \
