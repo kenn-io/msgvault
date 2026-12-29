@@ -1,7 +1,6 @@
-package store
+package discordexport
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -10,22 +9,25 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store"
 )
 
-// DiscordExportContainer is one Discord channel, thread, or forum post in a
+// Container is one Discord channel, thread, or forum post in a
 // bounded provider-owned export.
-type DiscordExportContainer struct {
-	ID       string                 `json:"id"`
-	ParentID string                 `json:"parent_id"`
-	Name     string                 `json:"name"`
-	Kind     string                 `json:"kind"`
-	Archived bool                   `json:"archived"`
-	Messages []DiscordExportMessage `json:"messages"`
+type Container struct {
+	ID       string    `json:"id"`
+	ParentID string    `json:"parent_id"`
+	Name     string    `json:"name"`
+	Kind     string    `json:"kind"`
+	Archived bool      `json:"archived"`
+	Messages []Message `json:"messages"`
 }
 
-// DiscordExportMessage is the stable consumer view of one archived Discord
+// Message is the stable consumer view of one archived Discord
 // message. Deleted marks source deletion; dedup-hidden rows are not exported.
-type DiscordExportMessage struct {
+type Message struct {
 	ID           string    `json:"id"`
 	AuthorHandle string    `json:"author_handle"`
 	Content      string    `json:"content"`
@@ -34,7 +36,7 @@ type DiscordExportMessage struct {
 	URLs         []string  `json:"urls"`
 }
 
-type discordExportConversationMetadata struct {
+type conversationMetadata struct {
 	ParentChannelID    string `json:"parent_channel_id"`
 	DiscordChannelType int    `json:"discord_channel_type"`
 	Thread             *struct {
@@ -42,11 +44,11 @@ type discordExportConversationMetadata struct {
 	} `json:"thread"`
 }
 
-type discordExportMessageMetadata struct {
+type messageMetadata struct {
 	AuthorDisplayName string `json:"author_display_name"`
 }
 
-type discordExportMessageRow struct {
+type messageRow struct {
 	id                     int64
 	containerID, messageID string
 	rawMetadata            string
@@ -54,37 +56,34 @@ type discordExportMessageRow struct {
 	deletedFromSource      bool
 }
 
-var discordExportURLPattern = regexp.MustCompile(`https?://[^\s"'<>()]+`)
+var urlPattern = regexp.MustCompile(`https?://[^\s"'<>()]+`)
 
-// SetDiscordExportPageSizeForTest lets integration tests cross a page with a small archive.
-func (s *Store) SetDiscordExportPageSizeForTest(size int) {
-	s.discordExportPageSizeOverride = max(0, size)
-}
+const pageSize = 256
 
-// DiscordExport returns every container for sourceID and messages whose
+// readContainers returns every container for sourceID and messages whose
 // effective timestamp falls in the half-open interval [start, end).
-func (s *Store) DiscordExport(
-	ctx context.Context, sourceID int64, start, end time.Time,
-) ([]DiscordExportContainer, error) {
-	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
+func readContainers(
+	ctx context.Context, db store.LoggedReader, sourceID int64, start, end time.Time, limit int,
+) ([]Container, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT source_conversation_id, COALESCE(title, ''), COALESCE(metadata, '{}')
 		FROM conversations
 		WHERE source_id = ?
 		ORDER BY source_conversation_id
-	`), sourceID)
+	`, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("query Discord export containers: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	containers := make([]DiscordExportContainer, 0)
+	containers := make([]Container, 0)
 	containerIndex := make(map[string]int)
 	for rows.Next() {
 		var id, name, rawMetadata string
 		if err := rows.Scan(&id, &name, &rawMetadata); err != nil {
 			return nil, fmt.Errorf("scan Discord export container: %w", err)
 		}
-		var metadata discordExportConversationMetadata
+		var metadata conversationMetadata
 		if err := json.Unmarshal([]byte(rawMetadata), &metadata); err != nil {
 			return nil, fmt.Errorf("decode Discord container %s metadata: %w", id, err)
 		}
@@ -94,9 +93,9 @@ func (s *Store) DiscordExport(
 		}
 		archived := metadata.Thread != nil && metadata.Thread.Archived
 		containerIndex[id] = len(containers)
-		containers = append(containers, DiscordExportContainer{
+		containers = append(containers, Container{
 			ID: id, ParentID: metadata.ParentChannelID, Name: name,
-			Kind: kind, Archived: archived, Messages: []DiscordExportMessage{},
+			Kind: kind, Archived: archived, Messages: []Message{},
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -106,8 +105,7 @@ func (s *Store) DiscordExport(
 		return nil, fmt.Errorf("close Discord export containers: %w", err)
 	}
 
-	pageSize := cmp.Or(s.discordExportPageSizeOverride, messageExportPageSize)
-	var cursor *discordExportMessageRow
+	var cursor *messageRow
 	for {
 		cursorPredicate := ""
 		args := []any{sourceID, start, end}
@@ -124,8 +122,8 @@ func (s *Store) DiscordExport(
 				cursor.containerID, cursor.sentAt, cursor.messageID, cursor.id,
 			)
 		}
-		args = append(args, pageSize)
-		messageRows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
+		args = append(args, limit)
+		messageRows, err := db.QueryContext(ctx, `
 			SELECT m.id,
 			       c.source_conversation_id,
 			       m.source_message_id,
@@ -144,15 +142,15 @@ func (s *Store) DiscordExport(
 			         m.source_message_id,
 			         m.id
 			LIMIT ?
-		`), args...)
+		`, args...)
 		if err != nil {
 			return nil, fmt.Errorf("query Discord export messages: %w", err)
 		}
 
-		var page []discordExportMessageRow
+		var page []messageRow
 		for messageRows.Next() {
-			var message discordExportMessageRow
-			var sentAt nullableTimestamp
+			var message messageRow
+			var sentAt sqliteutil.NullableTimestamp
 			var deletedAt sql.NullTime
 			if err := messageRows.Scan(
 				&message.id, &message.containerID, &message.messageID,
@@ -182,14 +180,14 @@ func (s *Store) DiscordExport(
 				)
 			}
 			var content sql.NullString
-			if err := s.db.QueryRowContext(
+			if err := db.QueryRowContext(
 				ctx,
-				s.dialect.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`),
+				`SELECT body_text FROM message_bodies WHERE message_id = ?`,
 				message.id,
 			).Scan(&content); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, fmt.Errorf("load Discord export message body: %w", err)
 			}
-			var metadata discordExportMessageMetadata
+			var metadata messageMetadata
 			if err := json.Unmarshal([]byte(message.rawMetadata), &metadata); err != nil {
 				return nil, fmt.Errorf(
 					"decode Discord message %s metadata: %w", message.messageID, err,
@@ -197,17 +195,17 @@ func (s *Store) DiscordExport(
 			}
 			containers[index].Messages = append(
 				containers[index].Messages,
-				DiscordExportMessage{
+				Message{
 					ID:           message.messageID,
 					AuthorHandle: metadata.AuthorDisplayName,
 					Content:      content.String,
 					SentAt:       message.sentAt.UTC(),
 					Deleted:      message.deletedFromSource,
-					URLs:         discordExportURLs(content.String),
+					URLs:         extractURLs(content.String),
 				},
 			)
 		}
-		if len(page) < pageSize {
+		if len(page) < limit {
 			return containers, nil
 		}
 		last := page[len(page)-1]
@@ -215,8 +213,8 @@ func (s *Store) DiscordExport(
 	}
 }
 
-func discordExportURLs(content string) []string {
-	matches := discordExportURLPattern.FindAllString(content, -1)
+func extractURLs(content string) []string {
+	matches := urlPattern.FindAllString(content, -1)
 	if len(matches) == 0 {
 		return []string{}
 	}

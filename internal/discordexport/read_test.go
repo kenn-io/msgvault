@@ -1,4 +1,4 @@
-package conversationtest
+package discordexport
 
 import (
 	"bytes"
@@ -39,7 +39,7 @@ func TestDiscordExportReturnsBoundedStableHistory(t *testing.T) {
 	insertDiscordExportMessage(t, st, source.ID, firstConversation, "1003", start.Add(time.Hour), "dedup hidden", "alice", false, true)
 	insertDiscordExportMessage(t, st, other.ID, otherConversation, "1000", start, "other source", "mallory", false, false)
 
-	got, err := st.DiscordExport(t.Context(), source.ID, start, end)
+	got, err := readContainers(t.Context(), st.LoggedReader(), source.ID, start, end, pageSize)
 	require.NoError(err)
 	require.Len(got, 2)
 	assert.Equal([]string{"100", "200"}, []string{got[0].ID, got[1].ID})
@@ -65,7 +65,7 @@ func TestDiscordExportPagesMetadataAndLoadsBodiesByPrimaryKey(t *testing.T) {
 		t, st, source.ID, "100", "general", `{"discord_channel_type":0}`,
 	)
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
-	st.SetDiscordExportPageSizeForTest(2)
+	const testPageSize = 2
 	const messageCount = 3
 	for i := range messageCount {
 		insertDiscordExportMessage(
@@ -83,8 +83,8 @@ func TestDiscordExportPagesMetadataAndLoadsBodiesByPrimaryKey(t *testing.T) {
 	)))
 	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 
-	got, err := st.DiscordExport(
-		t.Context(), source.ID, start, start.Add(time.Hour),
+	got, err := readContainers(
+		t.Context(), st.LoggedReader(), source.ID, start, start.Add(time.Hour), testPageSize,
 	)
 	requirements.NoError(err)
 	requirements.Len(got, 1)

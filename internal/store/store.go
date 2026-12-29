@@ -168,7 +168,6 @@ type Store struct {
 	accountRawPrefixOverride              int
 	accountHeaderBytesOverride            int64
 	emailReplyBatchSizeOverride           int
-	discordExportPageSizeOverride         int
 	loopChunkConversationsOverride        int
 	filenameDiscoveryBatchSizeOverride    int
 	filenameCandidateLimitOverride        int
@@ -746,6 +745,8 @@ func (s *Store) optimizeAfterSync(ctx context.Context) {
 // LoggedReader exposes the store's query methods with placeholder rebinding
 // and SQL logging, without exposing the connection or transaction methods.
 type LoggedReader interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	Query(query string, args ...any) (*sqltrace.Rows, error)
 	QueryRow(query string, args ...any) *sql.Row
 }
