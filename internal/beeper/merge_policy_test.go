@@ -234,3 +234,54 @@ func TestBeeperMergeRespectsTierAndLaterChoices(t *testing.T) {
 		assert.Equal(t, map[string]string{"old": "cold", "new2": "cold"}, sync(merged(policyContainerID, 2)...))
 	})
 }
+
+func TestBeeperMergeAppliesConfiguredMemberBeforeFirstImport(t *testing.T) {
+	now := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	for account, want := range map[string]string{"signal": "cold", "whatsapp": "full"} {
+		t.Run("rule for "+account, func(t *testing.T) {
+			f := policyServer(t, now)
+			f.AddChat(policyContainer(now, policyMessage("first", 1, now)))
+			imp, st, closeServer := newTestImporter(t, f)
+			t.Cleanup(closeServer)
+			settings := conversationpolicy.DefaultSettings()
+			settings.Overrides = []conversationpolicy.Override{{
+				SourceType: "beeper", SourceIdentifier: account, ConversationID: policyMemberID, Tier: conversationpolicy.Cold,
+			}}
+			_, err := st.ConfigureConversationPolicy(t.Context(), settings, now)
+			require.NoError(t, err)
+			_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"unrelated": "full", "first": want}, messageTiers(t, st))
+		})
+	}
+}
+
+// The WhatsApp member moves from one container to another. The Signal chat in
+// the first container is cold, and the one in the second is not.
+func TestBeeperMergeIgnoresMovedMemberOfOtherAccount(t *testing.T) {
+	const otherID = "!other-signal:example.test"
+	now := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	f := policyServer(t, now)
+	first := policyContainer(now, policyMessage("cold chat", 1, now))
+	f.AddChat(first)
+	imp, st, closeServer := newTestImporter(t, f)
+	t.Cleanup(closeServer)
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, policyContainerID, conversationpolicy.Cold))
+
+	later := now.Add(time.Minute)
+	message := policyMessage("other chat", 2, later)
+	message.ChatID = otherID
+	second := policyContainer(later, message)
+	second.ID = "!second:example.test"
+	second.Merge = &wire.ChatMerge{ChatIDs: []string{otherID, "!wa:example.test"}}
+	f.Mu.Lock()
+	first.Merge = &wire.ChatMerge{ChatIDs: []string{policyMemberID}}
+	f.Mu.Unlock()
+	f.AddChat(second)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"unrelated": "full", "cold chat": "cold", "other chat": "full"}, messageTiers(t, st))
+}

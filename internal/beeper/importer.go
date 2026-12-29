@@ -986,7 +986,7 @@ func chatActivityCutoff(opts ImportOptions, state *SyncState, reconcileCutoff ti
 // it into another chat or splits it off again. It must run before the visit
 // writes messages: new ones arrive first, and the archived ones that show where
 // the chat was before may come in a later run or not at all.
-func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int64, ch *wire.Chat, state *SyncState) error {
+func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int64, accountID string, ch *wire.Chat, state *SyncState) error {
 	if ch.MergedIntoChatID != "" {
 		return nil // The container receives the messages.
 	}
@@ -1002,16 +1002,49 @@ func (imp *Importer) carryMergedChatExclusions(ctx context.Context, sourceID int
 		return nil
 	}
 	for _, memberID := range ch.Merge.ChatIDs {
-		previous := cmp.Or(state.MergedInto[memberID], memberID)
+		previous := state.MergedInto[memberID]
 		if previous == ch.ID {
 			continue
 		}
-		if err := imp.carryChatExclusion(ctx, sourceID, previous, ch); err != nil {
-			return err
+		// The container also lists chats of other accounts. Their earlier
+		// container says nothing about this account's messages.
+		_, ours, err := imp.store.LookupConversationIDContext(ctx, sourceID, memberID)
+		if err != nil {
+			return fmt.Errorf("look up Beeper chat %q: %w", memberID, err)
+		}
+		if !ours {
+			ours, err = imp.archiveConfiguredMember(ctx, sourceID, accountID, memberID, ch)
+			if err != nil {
+				return err
+			}
+		}
+		if ours {
+			if err := imp.carryChatExclusion(ctx, sourceID, cmp.Or(previous, memberID), ch); err != nil {
+				return err
+			}
 		}
 		state.setMergedInto(memberID, ch.ID)
 	}
 	return nil
+}
+
+// archiveConfiguredMember creates the conversation of a member that the user's
+// configuration names but that was merged before its first import, so that the
+// container can take over its tier. It reports whether the member is configured.
+func (imp *Importer) archiveConfiguredMember(ctx context.Context, sourceID int64, accountID, memberID string, container *wire.Chat) (bool, error) {
+	settings, err := imp.store.ConversationPolicySettingsContext(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read conversation policy: %w", err)
+	}
+	if !slices.ContainsFunc(settings.Overrides, func(o conversationpolicy.Override) bool {
+		return o.SourceType == sourceTypeBeeper && o.SourceIdentifier == accountID && o.ConversationID == memberID
+	}) {
+		return false, nil
+	}
+	if _, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, memberID, conversationType(container.Type), ""); err != nil {
+		return false, fmt.Errorf("ensure conversation for Beeper chat %q: %w", memberID, err)
+	}
+	return true, nil
 }
 
 func (imp *Importer) carryChatExclusion(ctx context.Context, sourceID int64, fromChatID string, to *wire.Chat) error {
@@ -1036,7 +1069,7 @@ func (imp *Importer) carryChatExclusion(ctx context.Context, sourceID int64, fro
 // incrementally extends the chat's messages. Returns the processed message
 // count, whether the chat work completed, and any fatal error.
 func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *wire.Chat, opts ImportOptions, state *SyncState, reconcileCutoff time.Time, tailScan, tailOnly bool, sum *ImportSummary) (_ int64, chatComplete bool, err error) {
-	if err := imp.carryMergedChatExclusions(ctx, sourceID, ch, state); err != nil {
+	if err := imp.carryMergedChatExclusions(ctx, sourceID, opts.AccountID, ch, state); err != nil {
 		return 0, false, err
 	}
 	cs := state.EnsureChat(ch.ID)
