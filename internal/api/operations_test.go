@@ -949,7 +949,7 @@ func TestVisualActionsUnavailableDuringActiveRun(t *testing.T) {
 				require.Equal(http.StatusOK, response.Code)
 				var detail OperationRunDetail
 				require.NoError(json.Unmarshal(response.Body.Bytes(), &detail))
-				response = doRequest(t, srv.Router(), http.MethodPost, action.path, action.body, nil)
+				response = apitest.DoRequest(t, srv.Router(), http.MethodPost, action.path, action.body, nil)
 				if active {
 					assert.Empty(status.Lanes[6].SupportedActions)
 					assert.Empty(detail.SupportedActions)
@@ -1022,7 +1022,7 @@ func TestVisualActionsUnavailableWithoutHistory(t *testing.T) {
 				require.NoError(json.Unmarshal(response.Body.Bytes(), &detail))
 				assert.Empty(detail.SupportedActions)
 
-				response = doRequest(t, srv.Router(), http.MethodPost, action.path, action.body, nil)
+				response = apitest.DoRequest(t, srv.Router(), http.MethodPost, action.path, action.body, nil)
 				assert.Equal(http.StatusServiceUnavailable, response.Code)
 				assert.Equal("operation_history_unavailable", apitest.DecodeErrorEnvelope(t, response).Error)
 				assert.Zero(calls)

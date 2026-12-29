@@ -1,16 +1,20 @@
-package api
+package directory_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
-	"net/http/httptest"
+	"os"
 	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
@@ -24,7 +28,7 @@ func TestGetPersonProfileReturnsTypedValuesAndETag(t *testing.T) {
 	server, st := newProfileTestServer(t)
 	personID := seedAPIPerson(t, st)
 
-	recorder := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+	recorder := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 	require.Equal(http.StatusOK, recorder.Code, recorder.Body.String())
 	assert.NotEmpty(recorder.Header().Get("ETag"))
 	assert.Equal("no-store", recorder.Header().Get("Cache-Control"))
@@ -44,9 +48,9 @@ func TestPatchPersonProfileAcceptsServiceLessEmailAndRejectsUnknownService(t *te
 	server, st := newProfileTestServer(t)
 	personID := seedAPIPerson(t, st)
 
-	read := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+	read := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 	require.Equal(http.StatusOK, read.Code, read.Body.String())
-	plainEmail := doRequest(t, server, http.MethodPatch, personProfilePath(personID),
+	plainEmail := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID),
 		[]byte(`{"contact_points":{"add":[{"address_kind":"email","original_value":"plain@example.test","envelope":{"source":"user"}}]}}`),
 		map[string]string{"If-Match": read.Header().Get("ETag")})
 	require.Equal(http.StatusOK, plainEmail.Code, plainEmail.Body.String())
@@ -62,7 +66,7 @@ func TestPatchPersonProfileAcceptsServiceLessEmailAndRejectsUnknownService(t *te
 	require.NotNil(added)
 	assert.Nil(added.ServiceSlug)
 
-	unknownService := doRequest(t, server, http.MethodPatch, personProfilePath(personID),
+	unknownService := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID),
 		[]byte(`{"contact_points":{"add":[{"address_kind":"email","service_slug":"not-a-real-service","original_value":"scoped@example.test","envelope":{"source":"user"}}]}}`),
 		map[string]string{"If-Match": plainEmail.Header().Get("ETag")})
 	assert.Equal(http.StatusBadRequest, unknownService.Code, unknownService.Body.String())
@@ -75,7 +79,7 @@ func TestPatchPersonProfileRoundTripsPartialDatesAndAddresses(t *testing.T) {
 	server, st := newProfileTestServer(t)
 	personID := seedAPIPerson(t, st)
 
-	read := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+	read := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 	require.Equal(http.StatusOK, read.Code, read.Body.String())
 	etag := read.Header().Get("ETag")
 
@@ -97,7 +101,7 @@ func TestPatchPersonProfileRoundTripsPartialDatesAndAddresses(t *testing.T) {
 			"envelope": {"source": "user", "pref": 1}
 		}]}
 	}`)
-	recorder := doRequest(t, server, http.MethodPatch, personProfilePath(personID), body,
+	recorder := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID), body,
 		map[string]string{"If-Match": etag})
 	require.Equal(http.StatusOK, recorder.Code, recorder.Body.String())
 
@@ -120,7 +124,7 @@ func TestPatchPersonProfileAcceptsFallbackBackedOptionalFields(t *testing.T) {
 	server, st := newProfileTestServer(t)
 	personID := seedAPIPerson(t, st)
 
-	read := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+	read := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 	require.Equal(http.StatusOK, read.Code, read.Body.String())
 	body := []byte(`{
 		"names":{"add":[{"name_kind":"formatted","formatted":"Alice Example","envelope":{"source":"user"}}]},
@@ -128,7 +132,7 @@ func TestPatchPersonProfileAcceptsFallbackBackedOptionalFields(t *testing.T) {
 		"dates":{"add":[{"date_kind":"custom","date_text":"Spring 2020","envelope":{"source":"user"}}]},
 		"media":{"add":[{"media_kind":"photo","uri":"https://example.org/alice.jpg","envelope":{"source":"user"}}]}
 	}`)
-	response := doRequest(t, server, http.MethodPatch, personProfilePath(personID), body,
+	response := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID), body,
 		map[string]string{"If-Match": read.Header().Get("ETag")})
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 
@@ -152,17 +156,17 @@ func TestPatchPersonProfileRequiresIfMatchAndRejectsStaleRevision(t *testing.T) 
 	personID := seedAPIPerson(t, st)
 
 	body := []byte(`{"categories":{"add":[{"original_value":"Friends","envelope":{"source":"user"}}]}}`)
-	missing := doRequest(t, server, http.MethodPatch, personProfilePath(personID), body, nil)
+	missing := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID), body, nil)
 	assert.Equal(http.StatusPreconditionRequired, missing.Code, missing.Body.String())
 
-	read := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+	read := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 	require.Equal(http.StatusOK, read.Code, read.Body.String())
 	etag := read.Header().Get("ETag")
-	first := doRequest(t, server, http.MethodPatch, personProfilePath(personID), body,
+	first := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID), body,
 		map[string]string{"If-Match": etag})
 	require.Equal(http.StatusOK, first.Code, first.Body.String())
 
-	stale := doRequest(t, server, http.MethodPatch, personProfilePath(personID),
+	stale := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID),
 		[]byte(`{"categories":{"add":[{"original_value":"Book Club","envelope":{"source":"user"}}]}}`),
 		map[string]string{"If-Match": etag})
 	assert.Equal(http.StatusConflict, stale.Code, stale.Body.String())
@@ -174,7 +178,7 @@ func TestPatchPersonProfileMapsValidationErrorsToBadRequest(t *testing.T) {
 	assert := assert.New(t)
 	server, st := newProfileTestServer(t)
 	personID := seedAPIPerson(t, st)
-	read := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+	read := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 	require.Equal(http.StatusOK, read.Code, read.Body.String())
 	etag := read.Header().Get("ETag")
 
@@ -194,7 +198,7 @@ func TestPatchPersonProfileMapsValidationErrorsToBadRequest(t *testing.T) {
 		{"empty patch", `{}`},
 	}
 	for _, tc := range cases {
-		recorder := doRequest(t, server, http.MethodPatch, personProfilePath(personID),
+		recorder := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID),
 			[]byte(tc.body), map[string]string{"If-Match": etag})
 		assert.Equal(http.StatusBadRequest, recorder.Code, "%s: %s", tc.name, recorder.Body.String())
 	}
@@ -205,10 +209,10 @@ func TestPatchPersonProfilePreservesExplicitZeroOrdinal(t *testing.T) {
 	require := require.New(t)
 	server, st := newProfileTestServer(t)
 	personID := seedAPIPerson(t, st)
-	read := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+	read := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 	require.Equal(http.StatusOK, read.Code, read.Body.String())
 
-	response := doRequest(t, server, http.MethodPatch, personProfilePath(personID),
+	response := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID),
 		[]byte(`{"contact_points":{"add":[{"address_kind":"email","original_value":"pinned@example.com","envelope":{"source":"user","ordinal":0}}]}}`),
 		map[string]string{"If-Match": read.Header().Get("ETag")})
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
@@ -245,10 +249,10 @@ func TestPatchPersonProfileRejectsInvalidExtendedAddressComponents(t *testing.T)
 			assert := assert.New(t)
 			server, st := newProfileTestServer(t)
 			personID := seedAPIPerson(t, st)
-			read := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+			read := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 			require.Equal(http.StatusOK, read.Code, read.Body.String())
 
-			response := doRequest(t, server, http.MethodPatch, personProfilePath(personID),
+			response := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID),
 				[]byte(tc.body), map[string]string{"If-Match": read.Header().Get("ETag")})
 			assert.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 			assert.Contains(response.Body.String(), "extended address components must not contain CR or NUL")
@@ -271,14 +275,14 @@ func TestPatchPersonProfileRejectsResponseOnlyEnvelopeFields(t *testing.T) {
 		t.Run(field.name, func(t *testing.T) {
 			server, st := newProfileTestServer(t)
 			personID := seedAPIPerson(t, st)
-			read := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+			read := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 			require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 
 			body := fmt.Sprintf(
 				`{"categories":{"add":[{"original_value":"Friends","envelope":{"source":"user",%q:%s}}]}}`,
 				field.name, field.value,
 			)
-			response := doRequest(t, server, http.MethodPatch, personProfilePath(personID),
+			response := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID),
 				[]byte(body), map[string]string{"If-Match": read.Header().Get("ETag")})
 			assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 		})
@@ -289,10 +293,10 @@ func TestPatchPersonProfileRejectsOversizedBody(t *testing.T) {
 	t.Parallel()
 	server, st := newProfileTestServer(t)
 	personID := seedAPIPerson(t, st)
-	read := doRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
+	read := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID), nil, nil)
 	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 
-	response := doRequest(t, server, http.MethodPatch, personProfilePath(personID),
+	response := apitest.DoRequest(t, server, http.MethodPatch, personProfilePath(personID),
 		bytes.Repeat([]byte(" "), directory.MaxPersonProfilePatchBytes+1),
 		map[string]string{"If-Match": read.Header().Get("ETag")})
 	assert.Equal(t, http.StatusRequestEntityTooLarge, response.Code, response.Body.String())
@@ -305,7 +309,7 @@ func TestGetPersonProfileHistoryIsASeparateEndpoint(t *testing.T) {
 	server, st := newProfileTestServer(t)
 	personID := seedAPIPerson(t, st)
 
-	recorder := doRequest(t, server, http.MethodGet, personProfilePath(personID)+"/history", nil, nil)
+	recorder := apitest.DoRequest(t, server, http.MethodGet, personProfilePath(personID)+"/history", nil, nil)
 	require.Equal(http.StatusOK, recorder.Code, recorder.Body.String())
 	var history store.PersonProfileHistory
 	require.NoError(json.Unmarshal(recorder.Body.Bytes(), &history), recorder.Body.String())
@@ -317,9 +321,9 @@ func TestProfileEndpointsRejectUnknownPersonAndBadID(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	server, _ := newProfileTestServer(t)
-	missing := doRequest(t, server, http.MethodGet, "/api/v1/people/999999/profile", nil, nil)
+	missing := apitest.DoRequest(t, server, http.MethodGet, "/api/v1/people/999999/profile", nil, nil)
 	assert.Equal(http.StatusNotFound, missing.Code, missing.Body.String())
-	bad := doRequest(t, server, http.MethodGet, "/api/v1/people/0/profile", nil, nil)
+	bad := apitest.DoRequest(t, server, http.MethodGet, "/api/v1/people/0/profile", nil, nil)
 	assert.Equal(http.StatusBadRequest, bad.Code, bad.Body.String())
 }
 
@@ -338,7 +342,7 @@ func TestGetPersonProfileMediaContentReturnsStoredBytes(t *testing.T) {
 	})
 	require.NoError(err)
 
-	response := doRequest(t, server, http.MethodGet,
+	response := apitest.DoRequest(t, server, http.MethodGet,
 		personProfileMediaContentPath(personID, media.Envelope.ID), nil, nil,
 	)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
@@ -368,7 +372,7 @@ func TestGetPersonProfileMediaContentRejectsMissingAndURIOnlyValues(t *testing.T
 		personProfileMediaContentPath(personID+1, media.Envelope.ID),
 		fmt.Sprintf("/api/v1/people/%d/profile/media/0/content", personID),
 	} {
-		response := doRequest(t, server, http.MethodGet, path, nil, nil)
+		response := apitest.DoRequest(t, server, http.MethodGet, path, nil, nil)
 		if path == fmt.Sprintf("/api/v1/people/%d/profile/media/0/content", personID) {
 			assert.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 		} else {
@@ -381,11 +385,12 @@ func TestGetPersonProfileMediaContentRequiresAuthentication(t *testing.T) {
 	t.Parallel()
 	const apiKey = "profile-media-test-key"
 	st := testutil.NewTestStore(t)
-	wrapped := newStubIdentityCacheStore(st)
-	server := NewServer(&config.Config{Server: config.ServerConfig{
+	srv := api.NewServer(&config.Config{Server: config.ServerConfig{
 		APIPort: 8080,
 		APIKey:  apiKey,
-	}}, wrapped, nil, testLogger()).Router()
+	}}, st, nil, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	server := srv.Router()
 	personID := seedAPIPerson(t, st)
 	media, err := st.AddPersonMediaContext(t.Context(), personID, store.PersonMediaInput{
 		MediaKind: store.PersonMediaPhoto,
@@ -395,9 +400,9 @@ func TestGetPersonProfileMediaContentRequiresAuthentication(t *testing.T) {
 	require.NoError(t, err)
 	path := personProfileMediaContentPath(personID, media.Envelope.ID)
 
-	unauthorized := doRequest(t, server, http.MethodGet, path, nil, nil)
+	unauthorized := apitest.DoRequest(t, server, http.MethodGet, path, nil, nil)
 	assert.Equal(t, http.StatusUnauthorized, unauthorized.Code, unauthorized.Body.String())
-	authorized := doRequest(t, server, http.MethodGet, path, nil,
+	authorized := apitest.DoRequest(t, server, http.MethodGet, path, nil,
 		map[string]string{"X-Api-Key": apiKey},
 	)
 	assert.Equal(t, http.StatusOK, authorized.Code, authorized.Body.String())
@@ -405,8 +410,8 @@ func TestGetPersonProfileMediaContentRequiresAuthentication(t *testing.T) {
 
 func newProfileTestServer(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
-	server, wrapped := newIdentityLinkTestServer(t)
-	return server.Router(), wrapped.Store
+	server, st := newOrganizationTestServerWithStore(t)
+	return server.Router(), st
 }
 
 func seedAPIPerson(t *testing.T, st *store.Store) int64 {
@@ -434,24 +439,4 @@ func personProfileMediaContentPath(personID, mediaID int64) string {
 	return fmt.Sprintf(
 		"/api/v1/people/%d/profile/media/%d/content", personID, mediaID,
 	)
-}
-
-func doRequest(
-	t *testing.T,
-	handler http.Handler,
-	method, path string,
-	body []byte,
-	headers map[string]string,
-) *httptest.ResponseRecorder {
-	t.Helper()
-	request := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(body))
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	for name, value := range headers {
-		request.Header.Set(name, value)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
 }

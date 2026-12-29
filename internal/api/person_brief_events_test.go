@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 )
 
@@ -40,14 +41,14 @@ func TestPersonBriefHTTPEventAndLegacyHistoryRemainReadable(t *testing.T) {
 		SET renderer_policy = ? WHERE person_id = ? AND status = 'current'`),
 		peoplesweep.BriefRendererPolicyV2, f.personID)
 	require.NoError(err)
-	response := doRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	var brief PersonBrief
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &brief))
 	assert.Equal(rendered.Text, brief.RenderedText)
 	require.Len(brief.Sentences, 1)
 	assert.Equal(rendered.Text, brief.Sentences[0].Text)
-	response = doRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, "/versions"), nil, nil)
+	response = apitest.DoRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, "/versions"), nil, nil)
 	require.Equal(http.StatusOK, response.Code)
 	var versions PersonBriefVersionsResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &versions))
@@ -79,7 +80,7 @@ func TestPersonBriefHTTPEventCitationSurvivesMissingOrdinaryPointer(t *testing.T
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_briefs
 		SET renderer_policy = ? WHERE person_id = ?`), peoplesweep.BriefRendererPolicyV2, f.personID)
 	require.NoError(t, err)
-	response := doRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
+	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var brief PersonBrief
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &brief))

@@ -1,4 +1,4 @@
-package api
+package directory_test
 
 import (
 	"encoding/json"
@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 
 	"go.kenn.io/msgvault/internal/api/directory"
 )
@@ -17,7 +18,7 @@ func TestListCommunicationServicesReturnsSeededCatalogWithAliases(t *testing.T) 
 	assert := assert.New(t)
 	server, _ := newProfileTestServer(t)
 
-	recorder := doRequest(t, server, http.MethodGet, "/api/v1/communication-services", nil, nil)
+	recorder := apitest.DoRequest(t, server, http.MethodGet, "/api/v1/communication-services", nil, nil)
 	require.Equal(http.StatusOK, recorder.Code, recorder.Body.String())
 	var response directory.CommunicationServicesResponse
 	require.NoError(json.Unmarshal(recorder.Body.Bytes(), &response), recorder.Body.String())
@@ -45,12 +46,12 @@ func TestCreateCommunicationServiceRegistersUnknownBridge(t *testing.T) {
 		"default_scope_kind":"account",
 		"normalization":"lower"
 	}`)
-	created := doRequest(t, server, http.MethodPost, "/api/v1/communication-services", body, nil)
+	created := apitest.DoRequest(t, server, http.MethodPost, "/api/v1/communication-services", body, nil)
 	require.Equal(http.StatusOK, created.Code, created.Body.String())
 
-	again := doRequest(t, server, http.MethodPost, "/api/v1/communication-services", body, nil)
+	again := apitest.DoRequest(t, server, http.MethodPost, "/api/v1/communication-services", body, nil)
 	assert.Equal(http.StatusOK, again.Code, "re-registering the same slug is idempotent")
-	listed := doRequest(t, server, http.MethodGet, "/api/v1/communication-services", nil, nil)
+	listed := apitest.DoRequest(t, server, http.MethodGet, "/api/v1/communication-services", nil, nil)
 	require.Equal(http.StatusOK, listed.Code, listed.Body.String())
 	assert.Contains(listed.Body.String(), "example-bridge")
 }
@@ -70,7 +71,7 @@ func TestCreateCommunicationServiceValidatesInput(t *testing.T) {
 		{"alias belongs to another service", `{"slug":"example","display_label":"X","aliases":["twitter"],"scope_policy":"none","normalization":"lower"}`, http.StatusConflict},
 	}
 	for _, tc := range cases {
-		recorder := doRequest(t, server, http.MethodPost, "/api/v1/communication-services",
+		recorder := apitest.DoRequest(t, server, http.MethodPost, "/api/v1/communication-services",
 			[]byte(tc.body), nil)
 		assert.Equal(tc.want, recorder.Code, "%s: %s", tc.name, recorder.Body.String())
 	}
