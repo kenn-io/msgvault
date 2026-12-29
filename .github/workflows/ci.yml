@@ -294,6 +294,8 @@ jobs:
         with:
           # Another linter version cannot use the old results, so it needs a key of its own.
           group: linux-checks-${{ hashFiles('.custom-gcl.yml') }}
+          # Every package merged since the last save is linted again.
+          hourly: "true"
           trim: "true"
           extra-path: .git/golangci-lint-cache
 
@@ -1076,6 +1078,8 @@ jobs:
         with:
           # Another linter version cannot use the old results, so it needs a key of its own.
           group: windows-lint-${{ hashFiles('.custom-gcl.yml') }}
+          # Every package merged since the last save is linted again.
+          hourly: "true"
           trim: "true"
           extra-path: ${{ env.GOLANGCI_LINT_CACHE }}
 
