@@ -650,7 +650,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("schedule email text repair: %w", err)
 	}
 	if cfg.Server.AgentAccess {
-		if err := registerMessageCodeCheckJob(sched, s); err != nil {
+		if err := registerMessageCodeCheckJob(sched, s, messageCodeCheckBatchSize); err != nil {
 			return fmt.Errorf("schedule sign-in code checks: %w", err)
 		}
 	}
