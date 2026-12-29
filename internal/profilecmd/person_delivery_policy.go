@@ -1,13 +1,12 @@
-package cmd
+package profilecmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -22,7 +21,7 @@ func deliveryEndpointFlag(endpoint *string) func(string) error {
 	}
 }
 
-func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
+func (r Runtime) DeliveryPolicy(operation string) *cobra.Command {
 	var endpoint, reason string
 	var revision int64
 	var domain string
@@ -54,7 +53,7 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 			return cobra.ExactArgs(n)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := r.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -88,7 +87,7 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 				return err
 			}
 			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), result, json.Deterministic(true))
+				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), result)
 			}
 			stored := "-"
 			if state.StoredPolicy != nil {
@@ -104,7 +103,7 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 			if source == "" {
 				source = state.InheritanceSource
 			}
-			writer := newTableWriter(cmd.OutOrStdout())
+			writer := textutil.NewTableWriter(cmd.OutOrStdout())
 			targetHeader, target := "PERSON UID\tENDPOINT", textutil.SanitizeTerminal(state.PersonUID)+"\t"+textutil.SanitizeTerminal(state.Endpoint)
 			switch {
 			case state.SourceID != 0:

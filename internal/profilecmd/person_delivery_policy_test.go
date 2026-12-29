@@ -1,4 +1,4 @@
-package cmd
+package profilecmd
 
 import (
 	"bytes"
@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -89,22 +88,13 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			state := newInvocation()
-			state.cfg = config.NewDefaultConfig()
-			state.cfg.HomeDir = t.TempDir()
-			state.cfg.Data.DataDir = state.cfg.HomeDir
-			state.cfg.Remote.URL = srv.URL
-			state.cfg.Remote.APIKey = "test-key"
-			state.cfg.Remote.AllowInsecure = true
-
-			command := newPersonDeliveryPolicyCommand(tc.op)
+			command := testRuntime(srv.URL).DeliveryPolicy(tc.op)
 			var out bytes.Buffer
 			command.SetOut(&out)
 			command.SetErr(&out)
 			command.SetArgs(tc.args)
-			command.SetContext(withInvocation(t.Context(), state))
 
-			require.NoError(command.Execute())
+			require.NoError(command.ExecuteContext(t.Context()))
 			assert.Equal(tc.wantPath, gotPath)
 			for _, sub := range tc.wantSubstr {
 				assert.Contains(out.String(), sub)
@@ -142,7 +132,7 @@ func TestPersonDeliveryPolicyRejectsMixedTargets(t *testing.T) {
 		{"--domain", "example.test", "--domain", "sub.example.test"},
 		{"--source-id", "41", "--source-id", "42"}, {"--source-id", "41,42"},
 	} {
-		command := newPersonDeliveryPolicyCommand("set")
+		command := testRuntime("").DeliveryPolicy("set")
 		err := command.ParseFlags(append(args, "send_allowed"))
 		if err == nil {
 			err = command.ValidateArgs(command.Flags().Args())

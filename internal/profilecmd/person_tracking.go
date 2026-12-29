@@ -1,4 +1,4 @@
-package cmd
+package profilecmd
 
 import (
 	"bytes"
@@ -11,13 +11,13 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-var (
-	personTrackCmd   = newPersonTrackingCommand("track", true)
-	personUntrackCmd = newPersonTrackingCommand("untrack", false)
-)
+// Tracking builds both commands with the person command's shared JSON flag.
+func (r Runtime) Tracking(personJSON *bool) (track, untrack *cobra.Command) {
+	return r.newPersonTrackingCommand("track", true, personJSON), r.newPersonTrackingCommand("untrack", false, personJSON)
+}
 
-func newPersonTrackingCommand(action string, tracked bool) *cobra.Command {
-	return &cobra.Command{
+func (r Runtime) newPersonTrackingCommand(action string, tracked bool, personJSON *bool) *cobra.Command {
+	command := &cobra.Command{
 		Use:   action + " <person-id>...",
 		Short: strings.ToUpper(action[:1]) + action[1:] + " durable people for future profile maintenance",
 		Long: strings.ToUpper(action[:1]) + action[1:] + ` each person in order. Every ID is checked before
@@ -28,13 +28,13 @@ JSON object per line.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			personIDs := make([]int64, len(args))
 			for i, arg := range args {
-				personID, err := profileRuntime.PositiveID(cmd, arg, personValue)
+				personID, err := r.PositiveID(cmd, arg, personValue)
 				if err != nil {
 					return err
 				}
 				personIDs[i] = personID
 			}
-			client, _, err := OpenHTTPStore(cmd.Context())
+			client, err := r.Open(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -56,17 +56,19 @@ JSON object per line.`,
 				if response.JSON200 == nil {
 					return fmt.Errorf("%s person %d: person tracking response was empty", action, personID)
 				}
-				if err = writePersonTrackingState(cmd, personID, response); err != nil {
+				if err = writePersonTrackingState(cmd, personID, response, *personJSON); err != nil {
 					return err
 				}
 			}
 			return nil
 		},
 	}
+	command.Flags().BoolVar(personJSON, flagJSON, false, "Output as JSON")
+	return command
 }
 
-func writePersonTrackingState(cmd *cobra.Command, personID int64, response *generated.SetPersonTrackingResp) error {
-	if personJSON {
+func writePersonTrackingState(cmd *cobra.Command, personID int64, response *generated.SetPersonTrackingResp, jsonOutput bool) error {
+	if jsonOutput {
 		body := bytes.TrimRight(response.Body, "\n")
 		if _, err := cmd.OutOrStdout().Write(append(body, '\n')); err != nil {
 			return fmt.Errorf("write person tracking state: %w", err)

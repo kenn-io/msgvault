@@ -1,8 +1,7 @@
-package cmd
+package profilecmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,23 +12,18 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
 )
 
-func runPersonTrackingCommand(
-	ctx context.Context, t *testing.T, template *cobra.Command, jsonOutput bool, args ...string,
-) (string, error) {
+func runPersonTrackingCommand(t *testing.T, url string, args ...string) (string, error) {
 	t.Helper()
-	savedJSON := personJSON
-	personJSON = jsonOutput
-	t.Cleanup(func() { personJSON = savedJSON })
+	command := &cobra.Command{Use: personValue}
+	track, untrack := testRuntime(url).Tracking(new(bool))
+	command.AddCommand(track, untrack)
 	var output bytes.Buffer
-	command := &cobra.Command{Use: template.Use, Args: template.Args, RunE: template.RunE}
 	command.SetOut(&output)
 	command.SetErr(&output)
 	command.SetArgs(args)
-	command.SetContext(ctx)
-	err := command.Execute()
+	err := command.ExecuteContext(t.Context())
 	return output.String(), err
 }
 
@@ -56,14 +50,11 @@ func TestPersonTrackAndUntrackReplaceState(t *testing.T) {
 		_, _ = w.Write([]byte(`{"person_id":7,"tracked":false,"tracked_at":null}`))
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	output, err := runPersonTrackingCommand(testCtx, t, personTrackCmd, false, "7")
+	output, err := runPersonTrackingCommand(t, server.URL, "track", "7")
 	require.NoError(err)
 	assert.Equal("Person 7: tracked\n", output)
 
-	output, err = runPersonTrackingCommand(testCtx, t, personUntrackCmd, false, "7")
+	output, err = runPersonTrackingCommand(t, server.URL, "untrack", "7")
 	require.NoError(err)
 	assert.Equal("Person 7: untracked\n", output)
 	assert.Equal(int32(2), requests.Load())
@@ -75,10 +66,7 @@ func TestPersonUntrackJSONIncludesNullTrackedAt(t *testing.T) {
 		_, _ = w.Write([]byte(`{"person_id":7,"tracked":false,"tracked_at":null}`))
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	output, err := runPersonTrackingCommand(testCtx, t, personUntrackCmd, true, "7")
+	output, err := runPersonTrackingCommand(t, server.URL, "untrack", "--json", "7")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"person_id":7,"tracked":false,"tracked_at":null}`, output)
 }
@@ -89,10 +77,7 @@ func TestPersonTrackRejectsInvalidIDBeforeNetwork(t *testing.T) {
 		requests.Add(1)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_, err := runPersonTrackingCommand(testCtx, t, personTrackCmd, false, "0")
+	_, err := runPersonTrackingCommand(t, server.URL, "track", "0")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "positive integer")
 	assert.Zero(t, requests.Load())
@@ -105,10 +90,7 @@ func TestPersonTrackReturnsStructuredAPIError(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"person_profile_not_found","message":"Person profile not found"}`))
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_, err := runPersonTrackingCommand(testCtx, t, personTrackCmd, false, "7")
+	_, err := runPersonTrackingCommand(t, server.URL, "track", "7")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "Person profile not found")
 }
@@ -131,15 +113,12 @@ func TestPersonTrackSeveralPeopleInOrderAndStopsAtFirstRejection(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
 
-	output, err := runPersonTrackingCommand(testCtx, t, personTrackCmd, false, "7", "12")
+	output, err := runPersonTrackingCommand(t, server.URL, "track", "7", "12")
 	require.NoError(err)
 	assert.Equal("Person 7: tracked\nPerson 12: tracked\n", output)
 
-	output, err = runPersonTrackingCommand(testCtx, t, personTrackCmd, true, "7", "12")
+	output, err = runPersonTrackingCommand(t, server.URL, "track", "--json", "7", "12")
 	require.NoError(err)
 	lines := strings.Split(output, "\n")
 	require.Len(lines, 3, "one JSON object per line and a trailing newline")
@@ -148,7 +127,7 @@ func TestPersonTrackSeveralPeopleInOrderAndStopsAtFirstRejection(t *testing.T) {
 	assert.Empty(lines[2])
 
 	paths = nil
-	output, err = runPersonTrackingCommand(testCtx, t, personTrackCmd, false, "7", "99", "12")
+	output, err = runPersonTrackingCommand(t, server.URL, "track", "7", "99", "12")
 	require.ErrorContains(err, "track person 99")
 	require.ErrorContains(err, "Person profile not found")
 	// The helper shares one buffer for output and Cobra's error and usage text.
@@ -162,10 +141,7 @@ func TestPersonTrackChecksEveryIDBeforeNetwork(t *testing.T) {
 		requests.Add(1)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_, err := runPersonTrackingCommand(testCtx, t, personTrackCmd, false, "7", "x")
+	_, err := runPersonTrackingCommand(t, server.URL, "track", "7", "x")
 	require.ErrorContains(t, err, "positive integer")
 	assert.Zero(t, requests.Load())
 }
