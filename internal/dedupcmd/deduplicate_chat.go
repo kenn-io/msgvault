@@ -1,4 +1,4 @@
-package cmd
+package dedupcmd
 
 import (
 	"encoding/hex"
@@ -27,26 +27,28 @@ func parseChatPair(value string) (chatdedup.ChatPairSelection, error) {
 	}
 	return chatdedup.ChatPairSelection{ArchiveConversationID: a, LiveConversationID: l, Fingerprint: parts[2]}, nil
 }
-func validateChatDeduplicateFlags() error {
-	if !dedupAcrossConversations {
-		if len(dedupChatPairs) > 0 {
+
+// ValidateChatFlags rejects conflicting or incomplete chat requests before routing.
+func (opts *Options) ValidateChatFlags() error {
+	if !opts.AcrossConversations {
+		if len(opts.chatPairs) > 0 {
 			return errors.New("--pair requires --across-conversations")
 		}
 		return nil
 	}
-	if dedupSourceID != 0 || dedupPlanConfirmed || dedupPlanFingerprint != "" || len(dedupSourcePlans) != 0 {
+	if opts.sourceID != 0 || opts.planConfirmed || opts.planFingerprint != "" || len(opts.sourcePlans) != 0 {
 		return errors.New("internal email dedup plan flags cannot be used with --across-conversations")
 	}
-	if dedupAccount == "" {
+	if opts.account == "" {
 		return errors.New("--across-conversations requires --account")
 	}
-	if !dedupDryRun && !dedupYes {
+	if !opts.DryRun && !opts.yes {
 		return errors.New("--across-conversations requires --dry-run or --yes")
 	}
-	if !dedupDryRun && len(dedupChatPairs) == 0 {
+	if !opts.DryRun && len(opts.chatPairs) == 0 {
 		return errors.New("--yes requires at least one reviewed --pair")
 	}
-	for _, v := range dedupChatPairs {
+	for _, v := range opts.chatPairs {
 		if _, err := parseChatPair(v); err != nil {
 			return err
 		}
@@ -54,15 +56,15 @@ func validateChatDeduplicateFlags() error {
 	return nil
 }
 
-func runDeduplicateChat(cmd *cobra.Command, st *store.Store, dbPath string, sourceID int64) error {
+func (opts *Options) runChat(cmd *cobra.Command, st *store.Store, dbPath string, sourceID int64) error {
 	source, err := st.GetSourceByIDContext(cmd.Context(), sourceID)
 	if err != nil {
 		return err
 	}
-	if source.SourceType != sourceTypeBeeper {
+	if source.SourceType != "beeper" {
 		return errors.New("--across-conversations requires a Beeper source")
 	}
-	if dedupDryRun {
+	if opts.DryRun {
 		plan, err := st.PlanChatDuplicates(cmd.Context(), sourceID)
 		if err != nil {
 			return fmt.Errorf("scan chat duplicates: %w", err)
@@ -83,15 +85,15 @@ func runDeduplicateChat(cmd *cobra.Command, st *store.Store, dbPath string, sour
 		fmt.Println("Dry run complete. No changes made.")
 		return nil
 	}
-	selections := make([]chatdedup.ChatPairSelection, 0, len(dedupChatPairs))
-	for _, v := range dedupChatPairs {
+	selections := make([]chatdedup.ChatPairSelection, 0, len(opts.chatPairs))
+	for _, v := range opts.chatPairs {
 		p, err := parseChatPair(v)
 		if err != nil {
 			return err
 		}
 		selections = append(selections, p)
 	}
-	if !dedupNoBackup {
+	if !opts.noBackup {
 		backupPath := fmt.Sprintf("%s.dedup-backup-%s", dbPath, time.Now().Format("20060102-150405"))
 		fmt.Printf("Backing up database to %s...\n", filepath.Base(backupPath))
 		if err := backupDatabase(st, backupPath); err != nil {

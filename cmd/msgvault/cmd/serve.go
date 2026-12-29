@@ -24,6 +24,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
 	"go.kenn.io/msgvault/internal/cliarchive"
+	"go.kenn.io/msgvault/internal/dedupcmd"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
@@ -2981,7 +2982,8 @@ func (a *storeAPIAdapter) PlanCLIDeduplicate(
 	req api.CLIDeduplicatePlanRequest,
 ) (api.CLIDeduplicatePlanResponse, error) {
 	ctx = a.invocationContext(ctx)
-	return planCLIDeduplicate(ctx, a.store, req)
+	state := invocationFromContext(ctx)
+	return dedupcmd.Plan(ctx, a.store, state.cfg, state.logger, req)
 }
 
 func (a *storeAPIAdapter) CountAllDeduped() (int64, int64, error) {
