@@ -1579,7 +1579,7 @@ jobs:
 
       - name: Test scheduler jobs (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-2'
-        run: make test-pg-packages PKGS="./internal/scheduler/attachmentjobs ./internal/scheduler/daemonjobs ./internal/scheduler/pushsync ./internal/scheduler/syncattempt" TEST_TIMEOUT=18m
+        run: make test-pg-packages PKGS="./internal/scheduler/attachmentjobs ./internal/scheduler/daemonjobs ./internal/scheduler/enrichmentjob ./internal/scheduler/pushsync ./internal/scheduler/syncattempt" TEST_TIMEOUT=18m
 
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
       - name: Test packages beside the store (PostgreSQL)

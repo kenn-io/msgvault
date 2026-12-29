@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -74,7 +75,7 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 	st := fixture.Store
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
-	enrichmentProvider, enrichmentProfile, _ := scheduleWorkerProfile(t, fixture, "legacy-enrichment", "TEST_LEGACY_ENRICHMENT_KEY")
+	enrichmentProvider, enrichmentProfile, _ := enrichmenttest.WorkerProfile(t, fixture, "legacy-enrichment", "TEST_LEGACY_ENRICHMENT_KEY")
 
 	_, err = st.DB().ExecContext(t.Context(), legacyConsentSchema)
 	require.NoError(err)

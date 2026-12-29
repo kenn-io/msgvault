@@ -226,6 +226,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/scheduler \
 	./internal/scheduler/attachmentjobs \
 	./internal/scheduler/daemonjobs \
+	./internal/scheduler/enrichmentjob \
 	./internal/scheduler/pushsync \
 	./internal/scheduler/syncattempt \
 	./internal/signalandroid \
@@ -261,6 +262,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil/cachetest \
 	./internal/testutil/carddavfixture \
 	./internal/testutil/clitest \
+	./internal/testutil/enrichmenttest \
 	./internal/testutil/imaptest \
 	./internal/testutil/mediafixture \
 	./internal/testutil/packfixture \
