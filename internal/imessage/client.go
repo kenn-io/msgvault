@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -1017,49 +1018,34 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 	return rawJSON, nil
 }
 
-// keepRenamedChatExcluded carries the user's exclusion to a chat that macOS
-// renamed. An import with a saved position or a date filter may not read any
-// archived message again, so the newest archived one shows which conversation
-// the chat had before. It can be newer than the messages this import reads.
-// Reactions and other events are not archived as messages, so it can also be
-// some rows back. A message in several chats is archived under the
-// highest-numbered one, as in fetchPage, and says nothing about the others.
-func (c *Client) keepRenamedChatExcluded(ctx context.Context, s *store.Store, sourceID, chatROWID, convID int64) error {
-	rows, err := c.db.QueryContext(ctx, `
-		SELECT cmj.message_id FROM chat_message_join cmj
-		WHERE cmj.chat_id = ? AND NOT EXISTS (
-			SELECT 1 FROM chat_message_join higher
-			WHERE higher.message_id = cmj.message_id AND higher.chat_id > cmj.chat_id)
-		ORDER BY cmj.message_id DESC`, chatROWID)
-	if err != nil {
-		return fmt.Errorf("find messages of chat %d: %w", chatROWID, err)
-	}
-	defer func() { _ = rows.Close() }()
-	for {
-		ids := make([]string, 0, c.pageSize)
-		for len(ids) < c.pageSize && rows.Next() {
+// chatMessagesNewestFirst lists the messages of a chat without the import's
+// filters. A message in several chats is archived under the highest-numbered
+// one, as in fetchPage, so the others leave it out.
+func (c *Client) chatMessagesNewestFirst(ctx context.Context, chatROWID int64) iter.Seq2[*store.Message, error] {
+	return func(yield func(*store.Message, error) bool) {
+		rows, err := c.db.QueryContext(ctx, `
+			SELECT cmj.message_id FROM chat_message_join cmj
+			WHERE cmj.chat_id = ? AND NOT EXISTS (
+				SELECT 1 FROM chat_message_join higher
+				WHERE higher.message_id = cmj.message_id AND higher.chat_id > cmj.chat_id)
+			ORDER BY cmj.message_id DESC`, chatROWID)
+		if err != nil {
+			yield(nil, fmt.Errorf("find messages of chat %d: %w", chatROWID, err))
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
-				return fmt.Errorf("read message of chat %d: %w", chatROWID, err)
+				yield(nil, fmt.Errorf("read message of chat %d: %w", chatROWID, err))
+				return
 			}
-			ids = append(ids, strconv.FormatInt(id, 10))
-		}
-		if len(ids) == 0 {
-			return rows.Err()
-		}
-		conversations, err := s.ConversationIDsOfMessagesContext(ctx, sourceID, ids)
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
-			previous, archived := conversations[id]
-			if !archived {
-				continue
+			if !yield(&store.Message{SourceMessageID: strconv.FormatInt(id, 10)}, nil) {
+				return
 			}
-			if previous == convID {
-				return nil
-			}
-			return s.CarryConversationExclusionContext(ctx, previous, convID)
+		}
+		if err := rows.Err(); err != nil {
+			yield(nil, fmt.Errorf("read messages of chat %d: %w", chatROWID, err))
 		}
 	}
 }
@@ -1120,8 +1106,10 @@ func (c *Client) ensureConversation(
 		return 0, false, err
 	}
 	if msg.ChatROWID != nil && c.archiveHasMessages {
-		if err := c.keepRenamedChatExcluded(ctx, s, sourceID, *msg.ChatROWID, convID); err != nil {
-			return 0, false, err
+		// macOS can give a chat a new GUID.
+		messages := c.chatMessagesNewestFirst(ctx, *msg.ChatROWID)
+		if err := s.CarryChatExclusionContext(ctx, sourceID, convID, messages, nil); err != nil {
+			return 0, false, fmt.Errorf("keep policy of chat %s: %w", chatGUID, err)
 		}
 	}
 	// Purge trusts the stored roster size, so refresh it for every chat the run sees.
