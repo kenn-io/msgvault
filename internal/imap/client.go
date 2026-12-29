@@ -1775,6 +1775,9 @@ func isNetworkError(err error) bool {
 	if _, ok := errors.AsType[net.Error](err); ok {
 		return true
 	}
+	if response, ok := errors.AsType[*imap.Error](err); ok && response.Type != imap.StatusResponseTypeBye {
+		return false // The server answered, whatever its text or the folder name says.
+	}
 	msg := err.Error()
 	return strings.Contains(msg, "use of closed network connection") ||
 		strings.Contains(msg, "connection reset by peer") ||
