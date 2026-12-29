@@ -132,6 +132,10 @@ type SyncState struct {
 	// TailScanStarted identifies the tail scan in progress (RFC3339 start).
 	// It is cleared when a run finishes the scan.
 	TailScanStarted string `json:"tail_scan_started,omitempty"`
+	// MergedInto maps a chat that Beeper merged to the merge container that
+	// holds its messages. It tells a new merge or split from one whose
+	// conversation policy was carried over already.
+	MergedInto map[string]string `json:"merged_into,omitempty"`
 }
 
 func NewSyncState() *SyncState {
@@ -150,6 +154,13 @@ func LoadSyncState(blob string) (*SyncState, error) {
 		s.Chats = map[string]*ChatState{}
 	}
 	return s, nil
+}
+
+func (s *SyncState) setMergedInto(memberID, containerID string) {
+	if s.MergedInto == nil {
+		s.MergedInto = map[string]string{}
+	}
+	s.MergedInto[memberID] = containerID
 }
 
 func (s *SyncState) Marshal() (string, error) {
@@ -219,4 +230,5 @@ func (s *SyncState) Merge(other *SyncState) {
 	}
 	s.CycleWatermark = other.CycleWatermark
 	s.TailScanStarted = other.TailScanStarted
+	s.MergedInto = other.MergedInto
 }

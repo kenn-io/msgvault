@@ -21,6 +21,8 @@ var errMoveExcludedConversation = errors.New("moving a message out of an exclude
 type movedMessageRoom struct {
 	from int64
 	to   int64
+	// overFull carries the exclusion even if the destination is explicitly Full.
+	overFull bool
 }
 
 // shouldCarryMovedMessageOverride reports whether moving a message from a room
@@ -85,6 +87,9 @@ func (s *Store) carryMovedMessageOverridesTx(ctx context.Context, tx *loggedTx, 
 		if existing, ok := carried[move.to]; ok {
 			toTier = existing
 		}
+		if move.overFull && toTier == conversationpolicy.Full {
+			toTier = ""
+		}
 		if !shouldCarryMovedMessageOverride(fromTier, toTier) {
 			continue
 		}
@@ -144,8 +149,20 @@ func (s *Store) carryMovedMessageOverridesTx(ctx context.Context, tx *loggedTx, 
 // new messages go to another conversation. An importer calls it before it
 // writes them, because no archived message moves that would carry the choice.
 func (s *Store) CarryConversationExclusionContext(ctx context.Context, from, to int64) error {
+	return s.carryConversationExclusion(ctx, movedMessageRoom{from: from, to: to})
+}
+
+// CarryConversationExclusionOverFullContext is like
+// CarryConversationExclusionContext, but an explicit Full on the destination
+// does not win. The archive does not record when a choice was made, so use this
+// when both conversations existed before and that Full can be the older choice.
+func (s *Store) CarryConversationExclusionOverFullContext(ctx context.Context, from, to int64) error {
+	return s.carryConversationExclusion(ctx, movedMessageRoom{from: from, to: to, overFull: true})
+}
+
+func (s *Store) carryConversationExclusion(ctx context.Context, move movedMessageRoom) error {
 	carry := func(tx *loggedTx) error {
-		return s.carryMovedMessageOverridesTx(ctx, tx, []movedMessageRoom{{from: from, to: to}})
+		return s.carryMovedMessageOverridesTx(ctx, tx, []movedMessageRoom{move})
 	}
 	// Most calls have nothing to carry and do not need the exclusive lock.
 	err := s.withReadSnapshotContext(ctx, carry)
