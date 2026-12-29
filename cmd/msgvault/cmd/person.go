@@ -832,9 +832,9 @@ func init() {
 	rootCmd.AddCommand(relationshipTypes)
 	personCmd.AddCommand(profileRuntime.Attributes(), relationships)
 	personCmd.AddCommand(
-		newPersonDeliveryPolicyCommand("read"),
-		newPersonDeliveryPolicyCommand("set"),
-		newPersonDeliveryPolicyCommand("clear"),
+		profileRuntime.DeliveryPolicy("read"),
+		profileRuntime.DeliveryPolicy("set"),
+		profileRuntime.DeliveryPolicy("clear"),
 	)
 	rootCmd.AddCommand(personCmd)
 	personCmd.AddCommand(newPersonProviderCommand(defaultPersonProviderCommandDeps()))
@@ -843,16 +843,16 @@ func init() {
 	personCmd.AddCommand(enrichmentcmd.NewCommand(personEnrichmentRuntime()))
 	personCmd.AddCommand(profileRuntime.Brief())
 	personCmd.AddCommand(profileRuntime.Agenda())
-	personCmd.AddCommand(newPersonScoringCommand())
+	personCmd.AddCommand(profileRuntime.Scoring())
+	track, untrack := profileRuntime.Tracking(&personJSON)
 	personCmd.AddCommand(personPromoteCmd, personGetCmd, personListCmd,
-		personSetDisplayNameCmd, personDeleteCmd, personTrackCmd, personUntrackCmd,
+		personSetDisplayNameCmd, personDeleteCmd, track, untrack,
 		personMergeCmd, personSplitCmd, personMergeHistoryCmd, personMergeShowCmd,
 		personMergeCandidateCmd, profileRuntime.Notes(),
 		newPersonFilesCommand(defaultPersonFilesCommandDeps()), personSearchCmd,
 		newPersonFactsCommand(), newPersonDirectoryCommand(), newPersonIdentitiesCommand())
 	for _, command := range []*cobra.Command{
 		personPromoteCmd, personGetCmd, personListCmd, personSetDisplayNameCmd,
-		personTrackCmd, personUntrackCmd,
 	} {
 		command.Flags().BoolVar(&personJSON, flagJSON, false, "Output as JSON")
 	}
