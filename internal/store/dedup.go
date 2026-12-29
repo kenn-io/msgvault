@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -1384,7 +1385,7 @@ func validateAppliedRFC822IDBackfill(
 }
 
 func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, bool) {
-	raw, err := decodeMessageRaw(rawData, compression)
+	raw, err := rawmessage.Decode(rawData, compression)
 	if err != nil {
 		return "", false
 	}

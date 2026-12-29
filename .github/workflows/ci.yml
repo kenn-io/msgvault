@@ -1584,7 +1584,7 @@ jobs:
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
       - name: Test packages beside the store (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
-        run: make test-pg-packages PKGS="./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest" TEST_TIMEOUT=24m
+        run: make test-pg-packages PKGS="./internal/store/rawmessage ./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest" TEST_TIMEOUT=24m
 
       - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'

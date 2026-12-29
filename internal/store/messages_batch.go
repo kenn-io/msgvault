@@ -2,18 +2,17 @@ package store
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 var (
@@ -452,13 +451,8 @@ func (s *Store) persistMessagesBatchPG(
 		var recCols batchRecipientColumns
 
 		var compressed bytes.Buffer
-		var zw *zlib.Writer
-		defer func() {
-			if zw != nil {
-				zw.Reset(io.Discard)
-				rawZlibWriterPool.Put(zw)
-			}
-		}()
+		var encoder rawmessage.Encoder
+		defer encoder.Release()
 
 		convSeen := make(map[int64]struct{}, 4)
 		convIDs := make([]int64, 0, 4)
@@ -483,7 +477,7 @@ func (s *Store) persistMessagesBatchPG(
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := compressRawPayload(&compressed, &zw, d.RawMIME); err != nil {
+				if err := encoder.Compress(&compressed, d.RawMIME); err != nil {
 					return err
 				}
 				rawFormat := d.RawFormat
@@ -773,7 +767,7 @@ func changedRawIDsPG(ctx context.Context, conn *pgx.Conn, ids []int64, compresse
 		if err := rows.Scan(&pos, &stored, &compression); err != nil {
 			return nil, fmt.Errorf("scan stored raw payload: %w", err)
 		}
-		if rawPayloadChanged(stored, compression, plain[pos-1], formats[pos-1]) {
+		if rawmessage.Changed(stored, compression, plain[pos-1], formats[pos-1]) {
 			changed = append(changed, ids[pos-1])
 		}
 	}

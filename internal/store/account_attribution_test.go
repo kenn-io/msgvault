@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -21,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 const attrSink = "inbox@example.net"
@@ -350,16 +350,6 @@ func TestAccountAttributionRepairResumes(t *testing.T) {
 	assert.Zero(third.Scanned, "a derived source has nothing pending")
 }
 
-func zlibBytes(t *testing.T, raw []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	w := zlib.NewWriter(&buf)
-	_, err := w.Write(raw)
-	require.NoError(t, err)
-	require.NoError(t, w.Close())
-	return buf.Bytes()
-}
-
 func writeRawMIME(t *testing.T, st *store.Store, id int64, data []byte) {
 	t.Helper()
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), id)
@@ -379,7 +369,7 @@ func TestAccountAttributionRepairRecordsCorruptRows(t *testing.T) {
 	for range 3 {
 		ids = append(ids, f.persist(attrMail{raw: "To: work@example.org\r\n\r\nbody", to: []string{"work@example.org"}}))
 	}
-	corrupt := zlibBytes(t, []byte("X-Delivered-To: work@example.org\r\n\r\nbody"))
+	corrupt := storetest.ZlibBytes(t, []byte("X-Delivered-To: work@example.org\r\n\r\nbody"))
 	corrupt[len(corrupt)-1] ^= 0xff // adler32 checksum, not a truncation
 	writeRawMIME(t, f.st, ids[1], corrupt)
 	clearAccountPath(t, f.st, ids...)
@@ -404,7 +394,7 @@ func TestAccountAttributionLargeBodyHeaderOnlyRead(t *testing.T) {
 		block = sha256.Sum256(block[:])
 		body = append(body, block[:]...)
 	}
-	compressed := zlibBytes(t, append([]byte(header), body...))
+	compressed := storetest.ZlibBytes(t, append([]byte(header), body...))
 	require.Greater(len(compressed), 1<<20)
 	writeRawMIME(t, f.st, id, compressed[:1<<20])
 	clearAccountPath(t, f.st, id)

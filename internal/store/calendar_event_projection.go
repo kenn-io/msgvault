@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const calendarEventProjectionVersion = 4
@@ -118,7 +119,7 @@ func (s *Store) refreshCalendarEventProjectionWith(ctx context.Context, tx *logg
 }
 
 func decodeCalendarProjection(format string, stored []byte, compression sql.NullString, metadata []byte, zone string) (calevent.Event, bool) {
-	raw, _, err := decodeMessageRawBounded(stored, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
+	raw, _, err := rawmessage.DecodeBounded(stored, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
 	var event calevent.Event
 	var ok bool
 	if err == nil {

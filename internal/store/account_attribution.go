@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/emailattribution"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -480,7 +481,7 @@ func deliveryFromMIME(raw []byte) deliveryInput {
 // repair reader sees, so ingest and repair find the same block.
 func headerBlock(raw []byte) []byte {
 	prefix := raw[:min(len(raw), emailattribution.MaxHeaderBytes+1)]
-	if end := mimeHeaderEnd(prefix); end > 0 {
+	if end := rawmessage.HeaderEnd(prefix); end > 0 {
 		return prefix[:end]
 	}
 	if len(prefix) > emailattribution.MaxHeaderBytes {
@@ -494,7 +495,7 @@ func parseDeliveryBlock(block []byte) (emailattribution.Headers, bool, error) {
 }
 
 func terminateHeaderBlock(block []byte) []byte {
-	if mimeHeaderEnd(block) == 0 {
+	if rawmessage.HeaderEnd(block) == 0 {
 		// A header-only payload has no blank line; terminate it for the reader.
 		block = append(slices.Clip(block), "\r\n\r\n"...)
 	}
@@ -740,7 +741,7 @@ func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte
 	if err != nil {
 		return nil, fmt.Errorf("read raw MIME headers for message %d: %w", id, err)
 	}
-	block, err := decodeMessageRawHeaderBounded(prefix, compression, emailattribution.MaxHeaderBytes)
+	block, err := rawmessage.DecodeHeader(prefix, compression, emailattribution.MaxHeaderBytes)
 	if err != nil {
 		return nil, messageHeaderDecodeError{err}
 	}
@@ -776,7 +777,7 @@ func (s *Store) messageRawHeaderPrefix(ctx context.Context, reader SQLReader, id
 // decodeDeliveryHeaders reads delivery evidence from a stored blob prefix.
 // A payload that cannot be decoded yields no evidence and reports malformed.
 func decodeDeliveryHeaders(prefix []byte, compression sql.NullString) (emailattribution.Headers, bool) {
-	block, decodeErr := decodeMessageRawHeaderBounded(prefix, compression, emailattribution.MaxHeaderBytes)
+	block, decodeErr := rawmessage.DecodeHeader(prefix, compression, emailattribution.MaxHeaderBytes)
 	if decodeErr != nil {
 		return emailattribution.Headers{}, true
 	}

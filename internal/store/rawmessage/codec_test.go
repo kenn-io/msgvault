@@ -1,9 +1,10 @@
-package store
+package rawmessage
 
 import (
 	"bytes"
 	"compress/zlib"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
@@ -20,11 +21,12 @@ func TestDecodeMessageRawBoundedStopsAtLimit(t *testing.T) {
 	require.NoError(err)
 	require.NoError(writer.Close())
 
-	raw, bytesRead, err := decodeMessageRawBounded(
+	tooLarge := errors.New("attachment role repair message exceeds decompression limit")
+	raw, bytesRead, err := DecodeBounded(
 		compressed.Bytes(), sql.NullString{String: "zlib", Valid: true}, 64,
-		errAttachmentRoleRepairMessageTooLarge,
+		tooLarge,
 	)
-	require.ErrorIs(err, errAttachmentRoleRepairMessageTooLarge)
+	require.ErrorIs(err, tooLarge)
 	assert.Nil(raw)
 	assert.Equal(int64(65), bytesRead)
 }
@@ -38,7 +40,7 @@ func TestDecodeMessageRawHeaderBoundedStopsAfterHeaders(t *testing.T) {
 	require.NoError(err)
 	require.NoError(writer.Close())
 
-	raw, err := decodeMessageRawHeaderBounded(
+	raw, err := DecodeHeader(
 		compressed.Bytes(), sql.NullString{String: "zlib", Valid: true}, 128,
 	)
 
@@ -47,10 +49,10 @@ func TestDecodeMessageRawHeaderBoundedStopsAfterHeaders(t *testing.T) {
 }
 
 func TestDecodeMessageRawHeaderBoundedRejectsOversizedHeaders(t *testing.T) {
-	raw, err := decodeMessageRawHeaderBounded(
+	raw, err := DecodeHeader(
 		[]byte("From: "+strings.Repeat("x", 128)), sql.NullString{}, 64,
 	)
 
-	require.ErrorIs(t, err, errSenderRepairHeaderTooLarge)
+	require.ErrorIs(t, err, ErrHeaderTooLarge)
 	assert.Nil(t, raw)
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -445,7 +446,7 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 	if format.String != "beeper_json" || (compression.Valid && compression.String != "" && compression.String != "zlib") || (encryption.Valid && encryption.Int64 != 0) {
 		return p, false, nil
 	}
-	decoded, _, decodeErr := decodeMessageRawBounded(raw, compression, 16<<20, errors.New("beeper raw too large"))
+	decoded, _, decodeErr := rawmessage.DecodeBounded(raw, compression, 16<<20, errors.New("beeper raw too large"))
 	var envelope struct {
 		Attachments     []any                `json:"attachments"`
 		LinkedMessageID string               `json:"linkedMessageID"`

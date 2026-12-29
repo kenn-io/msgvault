@@ -20,6 +20,7 @@ import (
 	"github.com/gotd/td/tg"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -699,8 +700,8 @@ func (s *Store) loopParticipants(ctx context.Context, candidates []ActivityCandi
 // decompression or MIME parsing fails, so it says nothing about the sender.
 func (s *Store) LoopOriginalEvidenceContext(ctx context.Context, messageID int64) (signals mime.AutomationSignals, hasFileAttachment bool, unreadable bool, err error) {
 	raw, err := s.GetMessageRawContext(ctx, messageID)
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrInvalidMessageRaw) {
-		return mime.AutomationSignals{}, false, errors.Is(err, ErrInvalidMessageRaw), nil
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, rawmessage.ErrInvalid) {
+		return mime.AutomationSignals{}, false, errors.Is(err, rawmessage.ErrInvalid), nil
 	}
 	if err != nil {
 		return mime.AutomationSignals{}, false, false, err

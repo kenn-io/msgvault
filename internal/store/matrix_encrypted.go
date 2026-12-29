@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const MatrixEncryptedPlaceholder = "[encrypted message — keys unavailable]"
@@ -448,7 +449,7 @@ func (s *Store) registerLegacyMatrixPlaceholders(ctx context.Context) error {
 				return err
 			}
 			afterID = row.messageID
-			if row.raw, err = decodeMessageRaw(raw, compression); err != nil {
+			if row.raw, err = rawmessage.Decode(raw, compression); err != nil {
 				continue
 			}
 			var evt struct {
