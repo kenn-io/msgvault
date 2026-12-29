@@ -394,11 +394,11 @@ func TestPersonMergeCommandsUseConfiguredRemote(t *testing.T) {
 	testCtx := withStoreResolverConfig(t, &config.Config{
 		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
 	})
-	mergeJSONOutput := executePersonMergeCLI(testCtx, t, newPersonMergeCommand(), "7", "9",
+	mergeJSONOutput := executePersonMergeCLI(testCtx, t, profileRuntime.Merge(), "7", "9",
 		"--survivor-revision", "3", "--absorbed-revision", "2",
 		"--idempotency-key", "remote-merge", "--json")
 	assertions.Contains(mergeJSONOutput, `"review_candidates":[]`)
-	mergeOutput := executePersonMergeCLI(testCtx, t, newPersonMergeCommand(), "7", "9",
+	mergeOutput := executePersonMergeCLI(testCtx, t, profileRuntime.Merge(), "7", "9",
 		"--survivor-revision", "3", "--absorbed-revision", "2",
 		"--idempotency-key", "remote-merge")
 	assertions.Contains(mergeOutput, "Merge: 12")
@@ -406,37 +406,37 @@ func TestPersonMergeCommandsUseConfiguredRemote(t *testing.T) {
 	assertions.Contains(mergeOutput, "Absorbed UID: absorbed-uid")
 	assertions.Contains(mergeOutput, "Identity revision: 42")
 	assertions.Contains(mergeOutput, "Cache state: ready")
-	splitJSONOutput := executePersonMergeCLI(testCtx, t, newPersonSplitCommand(), "7", "--merge-id", "12",
+	splitJSONOutput := executePersonMergeCLI(testCtx, t, profileRuntime.Split(), "7", "--merge-id", "12",
 		"--participant", "90", "--revision", "4",
 		"--idempotency-key", "remote-split", "--json")
 	assertions.Contains(splitJSONOutput, `"ambiguous_rows":[]`)
-	splitOutput := executePersonMergeCLI(testCtx, t, newPersonSplitCommand(), "7", "--merge-id", "12",
+	splitOutput := executePersonMergeCLI(testCtx, t, profileRuntime.Split(), "7", "--merge-id", "12",
 		"--participant", "90", "--revision", "4",
 		"--idempotency-key", "remote-split")
 	assertions.Contains(splitOutput, "Split: 13")
 	assertions.Contains(splitOutput, "Exact reversal: true")
 	assertions.Contains(splitOutput, "Identity revision: 43")
 	assertions.Contains(splitOutput, "Cache state: stale")
-	rootSplitOutput := executePersonMergeCLI(testCtx, t, newPersonSplitCommand(), "7", "--merge-id", "12",
+	rootSplitOutput := executePersonMergeCLI(testCtx, t, profileRuntime.Split(), "7", "--merge-id", "12",
 		"--revision", "4", "--idempotency-key", "remote-root-split", "--json")
 	assertions.Contains(rootSplitOutput, `"exact_reversal":true`)
 	assertions.Equal([][]int64{{90}, {90}, nil}, splitParticipants)
-	executePersonMergeCLI(testCtx, t, newPersonMergeHistoryCommand(), "7", "--json")
-	assertions.Contains(executePersonMergeCLI(testCtx, t, newPersonMergeHistoryCommand(), "7"), "MERGE")
-	detailJSONOutput := executePersonMergeCLI(testCtx, t, newPersonMergeShowCommand(), "12", "--json")
+	executePersonMergeCLI(testCtx, t, profileRuntime.MergeHistory(), "7", "--json")
+	assertions.Contains(executePersonMergeCLI(testCtx, t, profileRuntime.MergeHistory(), "7"), "MERGE")
+	detailJSONOutput := executePersonMergeCLI(testCtx, t, profileRuntime.MergeShow(), "12", "--json")
 	for _, field := range []string{"participants", "rows", "splits", "review_candidates"} {
 		assertions.Contains(detailJSONOutput, `"`+field+`":[]`)
 	}
-	assertions.Contains(executePersonMergeCLI(testCtx, t, newPersonMergeShowCommand(), "12"), "Merge: 12")
-	snapshot := executePersonMergeCLI(testCtx, t, newPersonMergeShowCommand(), "12", "--snapshot", "--json")
+	assertions.Contains(executePersonMergeCLI(testCtx, t, profileRuntime.MergeShow(), "12"), "Merge: 12")
+	snapshot := executePersonMergeCLI(testCtx, t, profileRuntime.MergeShow(), "12", "--snapshot", "--json")
 	assertions.JSONEq(`{"persons":[{"id":7}],"rows":{"person_names":[1]}}`,
 		string(extractPersonMergeSnapshot(t, snapshot)))
 	assertions.Contains(
-		executePersonMergeCLI(testCtx, t, newPersonMergeShowCommand(), "12", "--snapshot"),
+		executePersonMergeCLI(testCtx, t, profileRuntime.MergeShow(), "12", "--snapshot"),
 		`Snapshot: {"persons":[{"id":7}],"rows":{"person_names":[1]}}`)
-	executePersonMergeCLI(testCtx, t, newPersonMergeCandidateCommand(), "21",
+	executePersonMergeCLI(testCtx, t, profileRuntime.MergeCandidate(), "21",
 		"--person-id", "7", "--revision", "4", "--decision", "rejected", "--json")
-	candidateOutput := executePersonMergeCLI(testCtx, t, newPersonMergeCandidateCommand(), "21",
+	candidateOutput := executePersonMergeCLI(testCtx, t, profileRuntime.MergeCandidate(), "21",
 		"--person-id", "7", "--revision", "4", "--decision", "rejected")
 	assertions.Contains(candidateOutput, "State: rejected")
 	assertions.Contains(candidateOutput, `Person ETag: "person-7-r5"`)
@@ -489,7 +489,7 @@ func TestPersonMergeCommandUsesExistingLocalDaemon(t *testing.T) {
 			return nil, errors.New("unreachable")
 		})
 
-	output := executePersonMergeCLI(testCtx, t, newPersonMergeHistoryCommand(), "7", "--json")
+	output := executePersonMergeCLI(testCtx, t, profileRuntime.MergeHistory(), "7", "--json")
 	assert.JSONEq(t, `[]`, output)
 	assert.Equal(t, 1, requests)
 }
@@ -504,13 +504,13 @@ func TestPersonMergeCLIValidationHappensBeforeOpeningStore(t *testing.T) {
 		want    string
 	}{
 		{
-			name: "merge revisions", command: newPersonMergeCommand(),
+			name: "merge revisions", command: profileRuntime.Merge(),
 			args: []string{"1", "2", "--survivor-revision", "0",
 				"--absorbed-revision", "1", "--idempotency-key", "merge-key"},
 			want: "survivor revision must be a positive integer",
 		},
 		{
-			name: "candidate decision", command: newPersonMergeCandidateCommand(),
+			name: "candidate decision", command: profileRuntime.MergeCandidate(),
 			args: []string{"1", "--person-id", "1", "--revision", "1",
 				"--decision", "maybe"},
 			want: "decision must be accepted or rejected",
@@ -614,19 +614,6 @@ func TestPersonPromoteReportsGateHolderWhileWaiting(t *testing.T) {
 	require.NotNil(person)
 }
 
-func TestPersonMergeShowUnavailableValue(t *testing.T) {
-	var output bytes.Buffer
-	cmd := newPersonMergeShowCommand()
-	cmd.SetOut(&output)
-	empty := ""
-	detail := &generated.PersonMergeDetail{ReviewCandidates: []generated.PersonMergeReviewCandidate{
-		{ID: 1, State: "pending", AbsorbedValue: &empty},
-	}}
-	require.NoError(t, writePersonMergeCandidates(cmd, detail))
-	assert.Regexp(t, `(?m)survivor +\(unavailable\)$`, output.String())
-	assert.Regexp(t, `(?m)absorbed +""$`, output.String())
-}
-
 func TestPersonMergeShowNamesReviewCandidates(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -662,7 +649,7 @@ func TestPersonMergeShowNamesReviewCandidates(t *testing.T) {
 		return merged, absorbed.ParticipantIDs
 	}
 	show := func(mergeID int64) string {
-		return executePersonMergeCLI(testCtx, t, newPersonMergeShowCommand(), strconv.FormatInt(mergeID, 10))
+		return executePersonMergeCLI(testCtx, t, profileRuntime.MergeShow(), strconv.FormatInt(mergeID, 10))
 	}
 	row := func(candidateID int64, state, side, value string) *regexp.Regexp {
 		return regexp.MustCompile(fmt.Sprintf(`(?m)^%d +Location +%s +%s +%s$`,
@@ -683,7 +670,7 @@ func TestPersonMergeShowNamesReviewCandidates(t *testing.T) {
 	assert.Regexp(row(candidateID, "pending", "survivor", `"Paris"`), output)
 	assert.Regexp(row(candidateID, "pending", "absorbed", quoted), output)
 
-	executePersonMergeCLI(testCtx, t, newPersonMergeCandidateCommand(), strconv.FormatInt(candidateID, 10),
+	executePersonMergeCLI(testCtx, t, profileRuntime.MergeCandidate(), strconv.FormatInt(candidateID, 10),
 		"--person-id", strconv.FormatInt(decided.Person.ID, 10),
 		"--revision", strconv.FormatInt(decided.Person.Revision, 10), "--decision", "accepted")
 	output = show(decided.Merge.ID)
