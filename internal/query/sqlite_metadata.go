@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"go.kenn.io/kit/search/textmatch"
@@ -88,7 +89,9 @@ const metadataCandidateSQL = `m.id IN (
 func (e *SQLiteEngine) senderIndex(ctx context.Context) search.SenderIndex {
 	return func(fragment string) (string, string, any, bool) {
 		candidate, ok := metadataTermCandidate(fragment)
-		if !ok || !e.hasMetadataFTS(ctx) {
+		// Folding can drop a leading mark after a Latin letter in the stored address.
+		first, _ := utf8.DecodeRuneInString(fragment)
+		if !ok || unicode.IsMark(first) || !e.hasMetadataFTS(ctx) {
 			return "", "", nil, false
 		}
 		return `SELECT rowid FROM recipients_metadata_fts WHERE recipients_metadata_fts MATCH ?`,
