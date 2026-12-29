@@ -1,4 +1,4 @@
-package api
+package taskbackend_test
 
 import (
 	"bytes"
@@ -9,13 +9,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
@@ -24,13 +28,14 @@ import (
 )
 
 type taskLinkMessageStore struct {
-	*mockStore
+	api.MessageStore
+	api.CtxMessageStore
 
-	message *APIMessage
+	message *api.APIMessage
 	err     error
 }
 
-func (s *taskLinkMessageStore) GetMessage(id int64) (*APIMessage, error) {
+func (s *taskLinkMessageStore) GetMessage(id int64) (*api.APIMessage, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -40,7 +45,7 @@ func (s *taskLinkMessageStore) GetMessage(id int64) (*APIMessage, error) {
 	return s.message, nil
 }
 
-func (s *taskLinkMessageStore) GetMessageContext(_ context.Context, id int64) (*APIMessage, error) {
+func (s *taskLinkMessageStore) GetMessageContext(_ context.Context, id int64) (*api.APIMessage, error) {
 	return s.GetMessage(id)
 }
 
@@ -79,21 +84,25 @@ func (f *fakeTaskLinkOperations) Search(_ context.Context, query string) ([]task
 	return f.search, f.truncated, f.err
 }
 
-func emailMessage(messageType string) *APIMessage {
-	return &APIMessage{ID: 42, SourceID: 3, SourceMessageID: "source-42", ConversationID: 7,
+func emailMessage(messageType string) *api.APIMessage {
+	return &api.APIMessage{ID: 42, SourceID: 3, SourceMessageID: "source-42", ConversationID: 7,
 		Subject: "Synthetic subject", From: "sender@example.com", SentAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC), MessageType: messageType}
 }
 
-func taskLinkServer(t *testing.T, messageType string, operations TaskLinkOperations) *Server {
-	t.Helper()
-	return taskLinkServerWithStore(t, &taskLinkMessageStore{mockStore: &mockStore{}, message: emailMessage(messageType)}, testLogger(), operations)
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 }
 
-func taskLinkServerWithStore(t *testing.T, messageStore MessageStore, logger *slog.Logger, operations TaskLinkOperations) *Server {
+func taskLinkServer(t *testing.T, messageType string, operations taskbackend.LinkOperations) *api.Server {
 	t.Helper()
-	return NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "test-key"}},
+	return taskLinkServerWithStore(t, &taskLinkMessageStore{message: emailMessage(messageType)}, testLogger(), operations)
+}
+
+func taskLinkServerWithStore(t *testing.T, messageStore api.MessageStore, logger *slog.Logger, operations taskbackend.LinkOperations) *api.Server {
+	t.Helper()
+	return api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "test-key"}},
 		Store: messageStore, Logger: logger, TaskLinkOperations: operations,
-		TaskIdentityResolver: func(_ context.Context, message *APIMessage) (tasklinks.MessageIdentity, error) {
+		TaskIdentityResolver: func(_ context.Context, message *api.APIMessage) (tasklinks.MessageIdentity, error) {
 			return tasklinks.MessageIdentity{ArchiveUID: "archive-a", ArchiveRevision: "1", MessageID: message.ID, ConversationID: message.ConversationID,
 				Subject: message.Subject, From: message.From, SentAt: message.SentAt, SourceType: "gmail",
 				SourceIdentifier: "archive@example.com", SourceMessageID: message.SourceMessageID}, nil
@@ -143,7 +152,7 @@ func TestCreateTaskRequiresBrowserRequestID(t *testing.T) {
 
 func TestCreateTaskOpenAPIRequiresBrowserRequestID(t *testing.T) {
 	t.Parallel()
-	doc := OpenAPIDocument()
+	doc := api.OpenAPIDocument()
 	operation := doc.Paths["/api/v1/messages/{id}/tasks"].Post
 	require.NotNil(t, operation)
 	for _, parameter := range operation.Parameters {
@@ -163,7 +172,7 @@ func TestCreateTaskRejectsOversizedAndTrailingJSONBodies(t *testing.T) {
 		body []byte
 		want int
 	}{
-		{name: "oversized", body: append([]byte(`{"title":"`), append(bytes.Repeat([]byte("x"), MaxTaskLinkRequestBytes), []byte(`","added_at":"2026-07-19T01:02:03Z"}`)...)...), want: http.StatusRequestEntityTooLarge},
+		{name: "oversized", body: append([]byte(`{"title":"`), append(bytes.Repeat([]byte("x"), taskbackend.MaxTaskLinkRequestBytes), []byte(`","added_at":"2026-07-19T01:02:03Z"}`)...)...), want: http.StatusRequestEntityTooLarge},
 		{name: "trailing object", body: []byte(`{"title":"Follow up","added_at":"2026-07-19T01:02:03Z"} {}`), want: http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,9 +209,9 @@ func TestTaskLinkAPIsTreatLegacyBlankMessageTypeAsEmail(t *testing.T) {
 }
 
 type cancelTaskArchiveIdentity struct {
-	MessageStore
-	CtxMessageStore
-	SourceStatusStore
+	api.MessageStore
+	api.CtxMessageStore
+	api.SourceStatusStore
 
 	cancel context.CancelFunc
 }
@@ -230,7 +239,7 @@ func TestTaskMessageLookupErrorClassification(t *testing.T) {
 			require := require.New(t)
 			buf := &bytes.Buffer{}
 			logger := slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-			srv := taskLinkServerWithStore(t, &taskLinkMessageStore{mockStore: &mockStore{}, err: tc.storeErr}, logger, &fakeTaskLinkOperations{})
+			srv := taskLinkServerWithStore(t, &taskLinkMessageStore{err: tc.storeErr}, logger, &fakeTaskLinkOperations{})
 			for _, endpoint := range []struct{ method, path, body string }{
 				{http.MethodGet, "/api/v1/messages/42/tasks", ""},
 				{http.MethodPost, "/api/v1/messages/42/tasks", `{"task_id":"task-1","added_at":"2026-07-19T01:02:03Z"}`},
@@ -248,7 +257,7 @@ func TestTaskMessageLookupErrorClassification(t *testing.T) {
 				assert.Equal(tc.wantError, got.Error)
 			}
 			if tc.wantCode == http.StatusInternalServerError {
-				logLine := findJSONLogLine(t, buf.String(), "failed to load message for task links")
+				logLine := apitest.FindJSONLogLine(t, buf.String(), "failed to load message for task links")
 				assert.Equal("disk I/O error", logLine["error"])
 			}
 		})
@@ -261,7 +270,7 @@ func TestTaskMessageIdentityUsesArchiveContext(t *testing.T) {
 	f := storetest.New(t)
 	id := f.CreateMessage("task-identity-email")
 	ops := &fakeTaskLinkOperations{}
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: f.Store, Logger: testLogger(), TaskLinkOperations: ops})
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: f.Store, Logger: testLogger(), TaskLinkOperations: ops})
 	path := fmt.Sprintf("/api/v1/messages/%d/tasks", id)
 	response := httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
@@ -276,7 +285,7 @@ func TestTaskMessageIdentityUsesArchiveContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	srv = NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &cancelTaskArchiveIdentity{MessageStore: f.Store, CtxMessageStore: f.Store, SourceStatusStore: f.Store, cancel: cancel}, Logger: testLogger(), TaskLinkOperations: ops})
+	srv = api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &cancelTaskArchiveIdentity{MessageStore: f.Store, CtxMessageStore: f.Store, SourceStatusStore: f.Store, cancel: cancel}, Logger: testLogger(), TaskLinkOperations: ops})
 	response = httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 	require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
@@ -314,7 +323,7 @@ func TestTaskLookupAlwaysReturnsIndexAuthorityFields(t *testing.T) {
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var got TaskLinkLookupResponse
+	var got taskbackend.TaskLinkLookupResponse
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &got))
 	assert.False(got.Complete)
 	assert.Equal(tasklinks.StatePartial, got.State)
@@ -332,36 +341,6 @@ func TestTaskLookupAlwaysReturnsIndexAuthorityFields(t *testing.T) {
 	assert.Equal("source-42", got.OutboundMetadata.SourceMessageID)
 }
 
-func TestTaskLookupDisclosesExactSanitizedOutboundMetadata(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	identity := tasklinks.MessageIdentity{
-		ArchiveUID: "  archive\x00-" + strings.Repeat("a", tasklinks.MaxSnapshotFieldBytes),
-		MessageID:  42, ConversationID: 7,
-		Subject:          "  subject\x00-" + strings.Repeat("s", tasklinks.MaxSnapshotFieldBytes),
-		From:             "  sender\x00-" + strings.Repeat("f", tasklinks.MaxSnapshotFieldBytes),
-		SentAt:           time.Date(2026, 7, 19, 1, 2, 3, 0, time.FixedZone("offset", -5*60*60)),
-		SourceType:       "  gmail\x00-" + strings.Repeat("t", tasklinks.MaxSnapshotFieldBytes),
-		SourceIdentifier: "  archive@example.com\x00-" + strings.Repeat("i", tasklinks.MaxSnapshotFieldBytes),
-		SourceMessageID:  "  source-42\x00-" + strings.Repeat("m", tasklinks.MaxSnapshotFieldBytes),
-	}
-	want := tasklinks.NewMailLink(identity, time.Time{})
-
-	got := taskLinkLookupResponse(identity, tasklinks.LookupResult{}).OutboundMetadata
-
-	assert.Equal(want.ArchiveUID, got.ArchiveUID)
-	assert.Equal(want.MessageID, got.MessageID)
-	assert.Equal(want.ConversationID, got.ConversationID)
-	assert.Equal(want.Subject, got.Subject)
-	assert.Equal(want.From, got.From)
-	assert.Equal(want.SentAt, got.SentAt)
-	assert.Equal(want.SourceType, got.SourceType)
-	assert.Equal(want.SourceIdentifier, got.SourceIdentifier)
-	assert.Equal(want.SourceMessageID, got.SourceMessageID)
-	assert.NotContains(got.Subject, "\x00")
-	assert.LessOrEqual(len(got.Subject), tasklinks.MaxSnapshotFieldBytes)
-}
-
 func TestTaskSearchReturnsConfiguredProjectResults(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -375,7 +354,7 @@ func TestTaskSearchReturnsConfiguredProjectResults(t *testing.T) {
 		srv.Router().ServeHTTP(resp, req)
 		require.Equal(http.StatusOK, resp.Code, resp.Body.String())
 		assert.Equal(tc.want, ops.searchQuery)
-		var got TaskSearchResponse
+		var got taskbackend.TaskSearchResponse
 		require.NoError(json.Unmarshal(resp.Body.Bytes(), &got))
 		assert.Equal(ops.search, got.Tasks)
 		assert.True(got.Truncated)

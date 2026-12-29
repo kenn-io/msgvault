@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/kataevidence"
@@ -223,7 +224,7 @@ func (s *Server) handleListOpenKataIssues(w http.ResponseWriter, r *http.Request
 		return
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(query) > maxTaskSearchQueryLength {
+	if len(query) > taskbackend.MaxTaskSearchQueryLength {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", "Issue search query must be at most 256 bytes")
 		return
 	}
