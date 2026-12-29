@@ -13,7 +13,10 @@
     localLabels,
     localError = '',
     followedServer = false,
+    localEnabled = false,
+    turningOff = false,
     onLocalSearch = () => undefined,
+    onLocalSearchOff = () => undefined,
     onRetry = () => undefined,
     onRetryBuild = () => undefined,
     working = {},
@@ -29,7 +32,11 @@
     localError?: string;
     /** The search provider is a followed server, whose On row shows no setup error. */
     followedServer?: boolean;
+    /** Search by meaning is on or indexing, so its row offers Turn off. */
+    localEnabled?: boolean;
+    turningOff?: boolean;
     onLocalSearch?: () => void;
+    onLocalSearchOff?: () => void;
     /** Reloads feature status after a row shows an error. */
     onRetry?: () => void;
     /** Retries a failed local search index build. */
@@ -96,6 +103,9 @@
       {#if local}
         <div class="row__local">
           <SearchByMeaningRow state={local} itemNoun="messages" labels={error ? { ...localLabels, turnOn: 'Retry' } : localLabels} readonly={local.kind === 'ollama'} onturnon={() => onLocalSearch()} onusebuiltin={() => undefined} />
+          {#if localEnabled && local.kind !== 'downloading'}
+            <span class="row__off"><Button size="sm" surface="outline" tone="neutral" label="Turn off" ariaLabel={`Turn off, ${localLabels?.name ?? 'Search by meaning'}`} disabled={turningOff} onclick={onLocalSearchOff} /></span>
+          {/if}
           <span class="row__chip-sizer" aria-hidden="true">
             {#each [localLabels?.off ?? 'Off', localLabels?.on ?? 'On', localLabels?.ollama ?? 'On · Ollama', localLabels?.turningOn ?? 'Turning on'] as text}<Chip size="xs" uppercase={false}><span data-label={text}></span></Chip>{/each}
           </span>
@@ -152,12 +162,13 @@
   /* Reserves the widest local status so activation never shifts the status column. */
   .row__chip-sizer { display: flex; flex-direction: column; grid-column: 2; grid-row: 1; height: 0; overflow: hidden; visibility: hidden; }
   .row__chip-sizer [data-label]::before { content: attr(data-label); }
-  .row__local :global(.kit-search-by-meaning__action) { grid-column: 3; grid-row: 1; justify-self: end; }
+  .row__local :global(.kit-search-by-meaning__action), .row__off { grid-column: 3; grid-row: 1; justify-self: end; }
+  .row__off { align-self: start; }
   .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1; contain: inline-size; text-wrap: balance; }
   .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { margin-top: calc(var(--control-gap) / -2); }
   .row__recovery-copy { display: grid; grid-column: 1 / 3; gap: calc(var(--control-gap) / 2); }
   .row__recovery { margin-top: var(--control-gap); display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: start; gap: var(--control-gap) var(--section-gap); }
-  .row:has(:global(.kit-search-by-meaning--no-action)) .row__recovery { margin-top: calc((var(--font-size-md) * 1.45 - var(--control-h)) / 2); }
+  .row:has(:global(.kit-search-by-meaning--no-action)):not(:has(.row__off)) .row__recovery { margin-top: calc((var(--font-size-md) * 1.45 - var(--control-h)) / 2); }
   .row__coverage { display: flex; align-items: center; gap: var(--control-gap); color: var(--text-muted); font-size: var(--font-size-xs); }
   .row__recovery .row__action { grid-column: 3; margin-top: calc((var(--font-size-xs) * 1.45 - var(--control-h)) / 2); }
   .row__error { grid-column: 1 / -1; margin: 0; color: var(--text-danger); font-size: var(--font-size-xs); contain: inline-size; }
@@ -209,7 +220,8 @@
     .row:has(:global(.kit-search-by-meaning--no-action)) .row__recovery { margin-top: 0; }
     .row__recovery-copy { grid-column: 1 / -1; }
     .row__recovery .row__action { grid-column: 1 / -1; margin-top: 0; }
-    .row__local :global(.kit-search-by-meaning__action) { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+    .row__local :global(.kit-search-by-meaning__action), .row__off { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+    .row__off { margin-top: var(--control-gap); }
     .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1 / -1; grid-row: 3; }
     .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { text-wrap: pretty; }
     .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { margin-top: 0; }

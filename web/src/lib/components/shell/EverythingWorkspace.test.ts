@@ -3083,14 +3083,14 @@ function selectionStatus(): HTMLElement {
   return screen.getByRole('status', { name: 'Selection status' });
 }
 
-it('checks local availability once and opens Settings from the full-text results hint', async () => {
+it.each(['', 'configured'])('checks local availability once and opens Settings from the full-text results hint (provider "%s")', async (provider) => {
   window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', searchMode: 'full_text' }))}`);
   const methods: string[] = [];
   const fetchFn: typeof fetch = async input => {
     const request = input as Request;
     if (new URL(request.url).pathname === '/api/v1/embeddings/local') {
       methods.push(request.method);
-      return Response.json({ host: 'archive.example.test', enabled: false, provider: '', phase: 'idle', download_bytes: 290000000, done_bytes: 0, total_bytes: 0 });
+      return Response.json({ host: 'archive.example.test', enabled: false, provider, phase: 'idle', download_bytes: 290000000, done_bytes: 0, total_bytes: 0 });
     }
     return Response.json(exploreResponse());
   };

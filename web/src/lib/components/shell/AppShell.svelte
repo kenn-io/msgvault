@@ -44,6 +44,7 @@
   import { groupingOptions, groupingByDimension } from '../../grouping/catalog';
   import { canonicalFingerprint, predicateFingerprint } from '../../explore/selection';
   import { ExploreSelectionState, ExploreState, navigationFingerprint } from '../../explore/state.svelte';
+  import { rememberSearchMode, searchModePreference } from '../../search/modes';
   import { contextPredicate, RelationshipsController } from '../../relationships/controller.svelte';
   import { DirectoryController } from '../../directory/controller.svelte';
   import { DirectoryReviewController } from '../../directory/review-controller.svelte';
@@ -125,7 +126,8 @@
       () => void,
       OperationsController,
       () => Promise<void>,
-      (personID: number) => void
+      (personID: number) => void,
+      () => void
     ]>;
     appearanceDefaults?: AppearanceDefaults;
     searchModeDefault?: ExploreSearchMode;
@@ -249,6 +251,13 @@
   function replaceCommittedNavigation(patch: Partial<ExploreURLState>): void {
     beforeCommit();
     exploreState.replaceCommittedNavigation(patch);
+  }
+  // The next search answers from words instead of reporting that search by meaning is off.
+  function searchByMeaningTurnedOff(): void {
+    const byMeaning = (mode?: ExploreSearchMode) => mode === 'semantic' || mode === 'hybrid';
+    if (!byMeaning(exploreState.current.searchMode) && !byMeaning(searchModePreference.value)) return;
+    rememberSearchMode('full_text');
+    replaceCommittedNavigation({ searchMode: 'full_text' });
   }
   // Directory text filters are committed drafts like the Everything typed
   // search: they rewrite the current history entry instead of pushing one.
@@ -1458,7 +1467,8 @@
           () => void shellData.jobs.refresh(true),
           operationsController,
           () => directoryController.reloadFirstPage(),
-          openDirectoryPerson
+          openDirectoryPerson,
+          searchByMeaningTurnedOff
         )}{/if}
       {:else if exploreState.current.workspace === 'timeline'}
         <TimelineWorkspace

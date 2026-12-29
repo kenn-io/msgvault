@@ -3,6 +3,7 @@
   import {
     getLocalEmbeddings,
     enableLocalEmbeddings,
+    disableLocalEmbeddings,
     getEmbeddingStatus as generatedGetEmbeddingStatus,
     getSettings as generatedGetSettings,
     getVisualAttachmentStatus as generatedGetVisualAttachmentStatus,
@@ -86,6 +87,7 @@
     onOpenStatus = () => undefined,
     onCardDAVRequestConsumed = () => undefined,
     onAppearanceSaved = () => undefined,
+    onLocalSearchOff = () => undefined,
     onStatusChange = () => undefined,
     onDirectoryChange,
     onOpenPerson,
@@ -101,6 +103,7 @@
     onCategoryChange?: (categoryID: string) => void;
     onCardDAVRequestConsumed?: (key: number) => void;
     onAppearanceSaved?: (saved: SavedAppearance) => void;
+    onLocalSearchOff?: () => void;
     onStatusChange?: () => void;
     onDirectoryChange?: () => void | Promise<void>;
     onOpenPerson?: (personID: number) => void;
@@ -158,14 +161,18 @@
   let localStatus = $state<LocalEmbeddingsStatus>();
   let localError = $state('');
   let localPosting = $state(false);
+  let localTurningOff = $state(false);
+  // Turning off drops status reads that started before it.
+  let localGeneration = 0;
   let localTimer: ReturnType<typeof setTimeout> | undefined;
   const localController = new AbortController();
   onDestroy(() => { localController.abort(); clearTimeout(localTimer); });
   async function loadLocalSearch(): Promise<void> {
     let dropped = false;
+    const generation = localGeneration;
     try {
       const { data, response, error } = await getLocalEmbeddings({ ...client, signal: localController.signal });
-      if (localController.signal.aborted) return;
+      if (localController.signal.aborted || localTurningOff || generation !== localGeneration) return;
       // A rejection with a diagnostic, such as a malformed config, ends what this page can follow.
       if (!response.ok && error?.message) {
         // Drop the old status so the row offers a Retry that reads status again rather than Turn on.
@@ -197,17 +204,36 @@
     error = '';
     try {
       const { data, response, error } = await enableLocalEmbeddings(client);
-      if (!response.ok || !data) throw new Error(error?.message || 'Could not turn on search by meaning.');
+      if (!response.ok || !data) throw new Error(error?.message || "Couldn't turn on search by meaning.");
       localStatus = data;
       clearTimeout(localTimer);
       void loadLocalSearch();
-    } catch (cause) { localError = cause instanceof Error ? cause.message : 'Could not turn on search by meaning.'; }
+    } catch (cause) { localError = cause instanceof Error ? cause.message : "Couldn't turn on search by meaning."; }
     finally { localPosting = false; }
   }
-  // A working custom provider has no built-in search row.
-  const offersLocalSearch = $derived(Boolean(localStatus && (localStatus.provider !== 'configured' || localStatus.error || localStatus.running || localStatus.phase !== 'idle')));
-  const localSearch = $derived(localStatus && offersLocalSearch ? localSearchState(localStatus, embeddingStatus) : undefined);
-  const searchTabRow = $derived(offersLocalSearch || Boolean(localError));
+  async function turnOffLocalSearch(): Promise<void> {
+    if (localPosting) return;
+    localPosting = localTurningOff = true;
+    localGeneration += 1;
+    error = '';
+    try {
+      const { data, response, error: failed } = await disableLocalEmbeddings(client);
+      if (!response.ok || !data) throw new Error(failed?.message || "Couldn't turn off search by meaning.");
+      localTurningOff = false;
+      localStatus = data;
+      localError = '';
+      onLocalSearchOff();
+      refreshFeatureStatus();
+      if (!configSaving) await loadSettings(true);
+    } catch (cause) {
+      localTurningOff = false;
+      // Reloading can clear the page notice, so report the failure after it.
+      await loadLocalSearch();
+      error = cause instanceof Error ? cause.message : "Couldn't turn off search by meaning.";
+    } finally { localPosting = localTurningOff = false; }
+  }
+  const localSearch = $derived(localStatus ? localSearchState(localStatus, embeddingStatus) : undefined);
+  const searchTabRow = $derived(Boolean(localStatus || localError));
   let visualStatus = $state<VisualStatus>();
   const operationStatus = $derived(operationsController.snapshot);
   const lanes = $derived(operationStatus.statusLanes.flatMap(lane => lane.kinds));
@@ -743,6 +769,7 @@
       {localSearch}
       localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
       followedServer={localStatus?.provider === 'server'}
+      localEnabled={localStatus?.enabled} turningOff={localTurningOff} onLocalSearchOff={() => void turnOffLocalSearch()}
       {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID === 'messages' && coverage?.status === 'initializing' ? '' : buildFailedID}
       onDetails={onOpenStatus} {onSources} {rows} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
   {/if}

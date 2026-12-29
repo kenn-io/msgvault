@@ -21,6 +21,7 @@ import { IntegrationReadiness } from '../../kata/kata-ready.svelte';
 import { mediaReadinessKey } from '../../search/media-ready.svelte';
 import { visualReadinessKey } from '../../search/visual-ready.svelte';
 import { SIDEBAR_COLLAPSED_KEY } from './navigation';
+import { searchModePreference } from '../../search/modes';
 import { pair, view } from './fixtures.test-support';
 import canonical from '../../../../tests/e2e/fixtures/operations-public.json';
 import { jobRun, jobLane, sourceStatus } from '../../jobs/fixtures.test-support';
@@ -655,6 +656,27 @@ describe('AppShell', () => {
       rendered.unmount();
       state.destroy();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('moves a remembered Hybrid search to full text after Turn off', async () => {
+    searchModePreference.set('hybrid');
+    window.history.replaceState(null, '', '/?workspace=settings');
+    const state = new ExploreState(window);
+    const settings = createRawSnippet<unknown[]>((...params) => ({
+      render: () => '<button>Turned off</button>',
+      setup: (node: Element) => { node.addEventListener('click', () => (params[11]!() as () => void)()); }
+    }));
+    const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false, settings: settings as never });
+    try {
+      expect(state.current.searchMode).toBe('hybrid');
+      await fireEvent.click(await screen.findByRole('button', { name: 'Turned off' }));
+      expect(state.current.searchMode).toBe('full_text');
+      expect(searchModePreference.value).toBe('full_text');
+    } finally {
+      rendered.unmount();
+      state.destroy();
+      searchModePreference.set(undefined);
     }
   });
 
