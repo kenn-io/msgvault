@@ -45,35 +45,9 @@ RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=
 FROM duckdb-prebuilt AS duckdb-portable
 ARG DUCKDB_BUILD_JOBS=2
 RUN test "$TARGETARCH" = amd64 && apt-get update && apt-get install -y --no-install-recommends cmake ninja-build
-RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=locked <<'EOF'
-set -eu
-module=go.duckdb.org/libduckdb/linux-amd64
-go mod download "$module"
-lib=$(go list -m -f '{{.Dir}}' "$module")
-version=$(sed -n 's/.*"duckdb_version": "\([^"]*\)".*/\1/p' "$lib/provenance.json")
-commit=$(sed -n 's/.*"source": "\([^"]*\)".*/\1/p' "$lib/provenance.json")
-git clone --depth 1 --branch "$version" https://github.com/duckdb/duckdb.git /duckdb
-test "$(git -C /duckdb rev-parse HEAD)" = "$commit"
-cmake -S /duckdb -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DDUCKDB_EXPLICIT_VERSION="$version" -DDUCKDB_OPTIMIZATION_PROFILE=NONE \
-    -DBUILD_SHELL=OFF -DBUILD_UNITTESTS=OFF \
-    -DBUILD_EXTENSIONS='parquet;json;icu;autocomplete;tpcds;tpch'
-cd /build
-cmake --build . --parallel "$DUCKDB_BUILD_JOBS" --target \
-    duckdb_static duckdb_httplib duckdb_loadable_extensions core_functions_extension \
-    parquet_extension json_extension icu_extension autocomplete_extension tpcds_extension tpch_extension
-cc -O2 -c "$lib/static_extension_loader.c" -o loader.o
-{
-    echo 'CREATE libduckdb_bundle.a'
-    echo 'ADDMOD loader.o'
-    echo 'ADDLIB src/libduckdb_static.a'
-    echo 'ADDLIB src/main/http/libduckdb_httplib.a'
-    echo 'ADDLIB src/main/extension/libduckdb_loadable_extensions.a'
-    find extension -name 'lib*_extension.a' -printf 'ADDLIB %p\n'
-    echo SAVE
-    echo END
-} | ar -M
-EOF
+RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=locked \
+    --mount=type=bind,source=scripts/build-portable-duckdb.sh,target=/tmp/build-portable-duckdb.sh \
+    sh /tmp/build-portable-duckdb.sh
 ENV DUCKDB_TAG=duckdb_use_static_lib \
     CGO_LDFLAGS="-L/build -lduckdb_bundle -lstdc++ -lm -ldl"
 
