@@ -1,4 +1,4 @@
-package cmd
+package logview
 
 import (
 	"bytes"
@@ -33,7 +33,7 @@ func TestFollowLogFileContinuesInNewFile(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var out bytes.Buffer
 		done := make(chan error, 1)
-		go func() { done <- followLogFile(ctx, today, logFilter{}, &out) }()
+		go func() { done <- Follow(ctx, today, Filter{}, &out) }()
 		synctest.Wait()
 
 		// The file is full: it becomes a numbered copy.
