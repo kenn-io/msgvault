@@ -14,6 +14,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/cliauth"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/pkg/credentialprovider"
 )
@@ -134,7 +135,7 @@ func printRemote(cmd *cobra.Command, r *config.RemoteConfig) error {
 	asJSON, _ := cmd.Flags().GetBool("json")
 	if r == nil || r.URL == "" {
 		if asJSON {
-			return writeJSONOutput(cmd, map[string]any{"version": 1, "configured": false})
+			return clioutput.WriteCompactJSON(cmd.OutOrStdout(), map[string]any{"version": 1, "configured": false})
 		}
 		if _, err := fmt.Fprintln(cmd.OutOrStdout(), "No default remote configured."); err != nil {
 			return fmt.Errorf("write remote status: %w", err)
@@ -159,7 +160,7 @@ func printRemote(cmd *cobra.Command, r *config.RemoteConfig) error {
 		CredentialProvider: r.CredentialProvider, AllowInsecure: r.AllowInsecure, Delegation: r.Delegation,
 	}
 	if asJSON {
-		return writeJSONOutput(cmd, status)
+		return clioutput.WriteCompactJSON(cmd.OutOrStdout(), status)
 	}
 	if err := toml.NewEncoder(cmd.OutOrStdout()).Encode(status); err != nil {
 		return fmt.Errorf("write remote settings: %w", err)
