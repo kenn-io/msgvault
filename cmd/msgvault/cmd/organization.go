@@ -100,7 +100,7 @@ var organizationCreateCmd = &cobra.Command{Use: "create <name>", Short: "Create 
 }}
 
 var organizationShowCmd = &cobra.Command{Use: "show <id>", Short: "Show an organization", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -135,7 +135,7 @@ var organizationSetCmd = &cobra.Command{Use: "set <id>", Short: "Replace an orga
 	if !cmd.Flags().Changed("name") {
 		return usageErr(cmd, errors.New("--name is required"))
 	}
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -185,7 +185,7 @@ var organizationSetCmd = &cobra.Command{Use: "set <id>", Short: "Replace an orga
 
 func runOrganizationRetired(retired bool) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "organization")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 		if err != nil {
 			return err
 		}
@@ -222,7 +222,7 @@ var organizationRetireCmd = &cobra.Command{Use: "retire <id>", Short: "Retire an
 var organizationUnretireCmd = &cobra.Command{Use: "unretire <id>", Short: "Unretire an organization", Args: cobra.ExactArgs(1), RunE: runOrganizationRetired(false)}
 
 var organizationDeleteCmd = &cobra.Command{Use: "delete <id>", Short: "Permanently delete an organization", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -249,11 +249,11 @@ var organizationDeleteCmd = &cobra.Command{Use: "delete <id>", Short: "Permanent
 }}
 
 var organizationMergeCmd = &cobra.Command{Use: "merge <survivor-id> <losing-id>", Short: "Merge a losing organization into a survivor", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-	survivor, err := positivePersonCLIArg(cmd, args[0], "organization")
+	survivor, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
-	losing, err := positivePersonCLIArg(cmd, args[1], "organization")
+	losing, err := profileRuntime.PositiveID(cmd, args[1], "organization")
 	if err != nil {
 		return err
 	}
@@ -288,7 +288,7 @@ var organizationMergeCmd = &cobra.Command{Use: "merge <survivor-id> <losing-id>"
 
 var organizationAttributeCmd = &cobra.Command{Use: "attribute", Short: "Inspect and set organization attributes"}
 var organizationAttributeListCmd = &cobra.Command{Use: "list <id>", Short: "List organization attribute values", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -324,7 +324,7 @@ var organizationAttributeListCmd = &cobra.Command{Use: "list <id>", Short: "List
 	return w.Flush()
 }}
 var organizationAttributeSetCmd = &cobra.Command{Use: "set <id>", Short: "Set a text organization attribute", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}
@@ -378,7 +378,7 @@ var organizationAttributeSetCmd = &cobra.Command{Use: "set <id>", Short: "Set a 
 }}
 
 var organizationAttributeClearCmd = &cobra.Command{Use: "clear <id> <slug>", Short: "Supersede an organization attribute value", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-	id, err := positivePersonCLIArg(cmd, args[0], "organization")
+	id, err := profileRuntime.PositiveID(cmd, args[0], "organization")
 	if err != nil {
 		return err
 	}

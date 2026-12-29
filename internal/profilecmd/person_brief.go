@@ -1,4 +1,4 @@
-package cmd
+package profilecmd
 
 import (
 	"bytes"
@@ -34,30 +34,30 @@ const personBriefGenerateLong = "Generate a person's brief now.\n\n" +
 	"with [people.sweep.brief] enabled = false, and a provider profile with\n" +
 	"allow_sensitive = false each fail with the daemon's reason."
 
-func newPersonBriefCommand() *cobra.Command {
+func (r Runtime) Brief() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "brief",
 		Short: "Read, generate, and enroll people in the \"last time we talked\" brief",
 	}
 	command.AddCommand(
-		newPersonBriefShowCommand(),
-		newPersonBriefHistoryCommand(),
-		newPersonBriefGenerateCommand(),
-		newPersonBriefRejectCommand(),
-		newPersonBriefEnrollmentCommand("enroll", true),
-		newPersonBriefEnrollmentCommand("unenroll", false),
+		r.newPersonBriefShowCommand(),
+		r.newPersonBriefHistoryCommand(),
+		r.newPersonBriefGenerateCommand(),
+		r.newPersonBriefRejectCommand(),
+		r.newPersonBriefEnrollmentCommand("enroll", true),
+		r.newPersonBriefEnrollmentCommand("unenroll", false),
 	)
 	return command
 }
 
-func newPersonBriefShowCommand() *cobra.Command {
+func (r Runtime) newPersonBriefShowCommand() *cobra.Command {
 	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "show <person-id>",
 		Short: "Show a person's current brief version",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
+			personID, client, cleanup, err := r.openPersonBriefClient(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -85,7 +85,7 @@ func newPersonBriefShowCommand() *cobra.Command {
 	return command
 }
 
-func newPersonBriefHistoryCommand() *cobra.Command {
+func (r Runtime) newPersonBriefHistoryCommand() *cobra.Command {
 	var jsonOutput bool
 	var limit int
 	command := &cobra.Command{
@@ -93,7 +93,7 @@ func newPersonBriefHistoryCommand() *cobra.Command {
 		Short: "List a person's brief version history",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
+			personID, client, cleanup, err := r.openPersonBriefClient(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -101,7 +101,7 @@ func newPersonBriefHistoryCommand() *cobra.Command {
 			query := &generated.ListPersonBriefVersionsQuery{}
 			if cmd.Flags().Changed("limit") {
 				if limit < 1 || limit > maxPersonBriefHistoryLimit {
-					return usageErr(cmd, fmt.Errorf("--limit must be between 1 and %d",
+					return r.UsageError(cmd, fmt.Errorf("--limit must be between 1 and %d",
 						maxPersonBriefHistoryLimit))
 				}
 				bounded := int64(limit)
@@ -132,7 +132,7 @@ func newPersonBriefHistoryCommand() *cobra.Command {
 	return command
 }
 
-func newPersonBriefGenerateCommand() *cobra.Command {
+func (r Runtime) newPersonBriefGenerateCommand() *cobra.Command {
 	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "generate <person-id>",
@@ -140,7 +140,7 @@ func newPersonBriefGenerateCommand() *cobra.Command {
 		Long:  personBriefGenerateLong,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
+			personID, client, cleanup, err := r.openPersonBriefClient(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -168,7 +168,7 @@ func newPersonBriefGenerateCommand() *cobra.Command {
 	return command
 }
 
-func newPersonBriefRejectCommand() *cobra.Command {
+func (r Runtime) newPersonBriefRejectCommand() *cobra.Command {
 	var jsonOutput bool
 	var reason string
 	command := &cobra.Command{
@@ -178,7 +178,7 @@ func newPersonBriefRejectCommand() *cobra.Command {
 			"history; the next generation produces the next version.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
+			personID, client, cleanup, err := r.openPersonBriefClient(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -218,7 +218,7 @@ func newPersonBriefRejectCommand() *cobra.Command {
 	return command
 }
 
-func newPersonBriefEnrollmentCommand(action string, enrolled bool) *cobra.Command {
+func (r Runtime) newPersonBriefEnrollmentCommand(action string, enrolled bool) *cobra.Command {
 	var jsonOutput, track bool
 	short := "Enroll a durable person in generated briefs"
 	if !enrolled {
@@ -229,7 +229,7 @@ func newPersonBriefEnrollmentCommand(action string, enrolled bool) *cobra.Comman
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			personID, client, cleanup, err := openPersonBriefClient(cmd, args[0])
+			personID, client, cleanup, err := r.openPersonBriefClient(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -273,14 +273,14 @@ func newPersonBriefEnrollmentCommand(action string, enrolled bool) *cobra.Comman
 
 // openPersonBriefClient validates the person ID before any network call and
 // opens the daemon client every brief command talks to.
-func openPersonBriefClient(
+func (r Runtime) openPersonBriefClient(
 	cmd *cobra.Command, rawPersonID string,
 ) (int64, *daemonclient.Client, func(), error) {
-	personID, err := positivePersonCLIArg(cmd, rawPersonID, personValue)
+	personID, err := r.PositiveID(cmd, rawPersonID, personValue)
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	client, _, err := OpenHTTPStore(cmd.Context())
+	client, err := r.Open(cmd.Context())
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -348,7 +348,7 @@ func writePersonBrief(w io.Writer, personID int64, brief generated.PersonBrief) 
 }
 
 func writePersonBriefHistory(w io.Writer, versions []generated.PersonBrief) error {
-	table := newTableWriter(w)
+	table := textutil.NewTableWriter(w)
 	_, _ = fmt.Fprintln(table, "VERSION\tSTATUS\tGENERATED\tDROPPED\tEVIDENCE")
 	for _, version := range versions {
 		_, _ = fmt.Fprintf(table, "%d\t%s\t%s\t%d\t%d\n", version.Version,

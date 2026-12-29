@@ -120,7 +120,7 @@ var relationshipTypeUpdateCmd = &cobra.Command{
 	Short: "Update a relationship type's labels or presentation",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "relationship type")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "relationship type")
 		if err != nil {
 			return err
 		}
@@ -202,7 +202,7 @@ var relationshipTypeDeleteCmd = &cobra.Command{
 	Short: "Delete an unused user-owned relationship type",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "relationship type")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "relationship type")
 		if err != nil {
 			return err
 		}
@@ -244,7 +244,7 @@ var personRelationshipListCmd = &cobra.Command{
 	Short: "List one person's relationships from that person's side",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		personID, err := positivePersonCLIArg(cmd, args[0], personValue)
+		personID, err := profileRuntime.PositiveID(cmd, args[0], personValue)
 		if err != nil {
 			return err
 		}
@@ -294,7 +294,7 @@ var personRelationshipAddCmd = &cobra.Command{
 		"is stored; the type's reverse label presents the same row from the other person's side.",
 	Args: cobra.ExactArgs(3),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		sourceID, err := positivePersonCLIArg(cmd, args[0], "source person")
+		sourceID, err := profileRuntime.PositiveID(cmd, args[0], "source person")
 		if err != nil {
 			return err
 		}
@@ -302,7 +302,7 @@ var personRelationshipAddCmd = &cobra.Command{
 		if typeSlug == "" {
 			return usageErr(cmd, errors.New("relationship type slug is required"))
 		}
-		targetID, err := positivePersonCLIArg(cmd, args[2], "target person")
+		targetID, err := profileRuntime.PositiveID(cmd, args[2], "target person")
 		if err != nil {
 			return err
 		}
@@ -336,7 +336,7 @@ var personRelationshipEndCmd = &cobra.Command{
 	Short: "Record that a relationship stopped being true",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "relationship")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "relationship")
 		if err != nil {
 			return err
 		}
@@ -378,7 +378,7 @@ var personRelationshipDeleteCmd = &cobra.Command{
 	Short: "Delete a relationship that should never have been recorded",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := positivePersonCLIArg(cmd, args[0], "relationship")
+		id, err := profileRuntime.PositiveID(cmd, args[0], "relationship")
 		if err != nil {
 			return err
 		}
