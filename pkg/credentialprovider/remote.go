@@ -59,32 +59,34 @@ func (s *RemoteSource) Token(ctx context.Context) (RemoteToken, error) {
 			s.mu.Unlock()
 			return token, nil
 		}
-		if pending := s.refresh; pending != nil {
-			s.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return RemoteToken{}, ctx.Err()
-			case <-pending.done:
-				if pending.err != nil {
-					return RemoteToken{}, pending.err
-				}
-				continue
-			}
+		pending := s.refresh
+		if pending == nil {
+			pending = &remoteRefresh{done: make(chan struct{})}
+			s.refresh = pending
+			// Other callers may still need the token after this request
+			// ends. The helper exchange enforces its own AttemptTimeout.
+			go s.runRefresh(context.WithoutCancel(ctx), pending)
 		}
-		pending := &remoteRefresh{done: make(chan struct{})}
-		s.refresh = pending
 		s.mu.Unlock()
 
-		held, err := s.obtain(ctx)
-		s.mu.Lock()
-		s.held, s.refresh = held, nil
-		pending.err = err
-		close(pending.done)
-		s.mu.Unlock()
-		if err != nil {
-			return RemoteToken{}, err
+		select {
+		case <-ctx.Done():
+			return RemoteToken{}, ctx.Err()
+		case <-pending.done:
+			if pending.err != nil {
+				return RemoteToken{}, pending.err
+			}
 		}
 	}
+}
+
+func (s *RemoteSource) runRefresh(ctx context.Context, pending *remoteRefresh) {
+	held, err := s.obtain(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.held, s.refresh = held, nil
+	pending.err = err
+	close(pending.done)
 }
 
 // Invalidate retires only the rejected lease. The next request obtains a new one.

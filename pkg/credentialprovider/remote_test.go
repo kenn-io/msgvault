@@ -91,6 +91,50 @@ func TestRemoteRefreshSharedAndCancelable(t *testing.T) {
 	})
 }
 
+func TestRemoteRefreshSurvivesFirstCallerCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var runs atomic.Int32
+		source := &RemoteSource{fetch: func(ctx context.Context) ([]byte, error) {
+			runs.Add(1)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return []byte(`{"version":1,"token":"shared"}`), nil
+			}
+		}}
+		type result struct {
+			token RemoteToken
+			err   error
+		}
+		request := func(ctx context.Context) <-chan result {
+			done := make(chan result, 1)
+			go func() {
+				token, err := source.Token(ctx)
+				done <- result{token, err}
+			}()
+			return done
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		first := request(ctx)
+		synctest.Wait() // The first caller started the helper.
+		second := request(t.Context())
+		synctest.Wait() // The second caller joined the refresh.
+		cancel()
+		synctest.Wait()
+		assert.Len(t, first, 1, "the canceled caller must return before the helper finishes")
+		assert.Empty(t, second)
+		close(release)
+		require.ErrorIs(t, (<-first).err, context.Canceled)
+		got := <-second
+		require.NoError(t, got.err)
+		assert.Equal(t, "shared", got.token.Bearer)
+		assert.Equal(t, int32(1), runs.Load())
+	})
+}
+
 func TestRemoteTokenRejectsInvalidResponses(t *testing.T) {
 	for _, tc := range []struct {
 		response string
