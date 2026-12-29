@@ -724,14 +724,14 @@ func newSchedulerEmbedJob(vf *vectorFeatures, s *store.Store, logger *slog.Logge
 	}
 }
 
-func publishEmbeddingStatus(s *store.Store, apiServer *api.Server, vf *vectorFeatures) {
-	status := embeddingStatusSource{st: s, backend: vf.Backend, cfg: vf.Cfg, coverage: newEmbeddingCoverageCache(apiServer.EmbeddingStatusContext(), nil)}
+func publishEmbeddingStatus(ctx context.Context, s *store.Store, apiServer *api.Server, vf *vectorFeatures) {
+	status := embeddingStatusSource{st: s, backend: vf.Backend, cfg: vf.Cfg, coverage: newEmbeddingCoverageCache(ctx, nil)}
 	apiServer.SetEmbeddingStatus(status.read, vf.Cfg.Embeddings.ETAWindow)
 }
 
 func publishTextVectorFeatures(ctx context.Context, s *store.Store, apiServer *api.Server, sched *scheduler.Scheduler, vf *vectorFeatures, state *invocation) error {
 	logger := state.logger
-	publishEmbeddingStatus(s, apiServer, vf)
+	publishEmbeddingStatus(ctx, s, apiServer, vf)
 	apiServer.SetVectorFeatures(
 		vf.HybridEngine, vf.PersonSearchEngine, vf.Backend, vf.Cfg,
 	)

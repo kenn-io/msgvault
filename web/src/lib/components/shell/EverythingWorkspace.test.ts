@@ -590,7 +590,7 @@ describe('EverythingWorkspace', () => {
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
     expect(await screen.findByText(/Semantic index: 50% of 2 items/)).toBeDefined();
-    expect(await screen.findByText('Search by meaning is starting. Try again in a moment.')).toBeDefined();
+    expect(await screen.findByText('Vector search is still building.')).toBeDefined();
     expect(screen.getByRole('radio', { name: 'Semantic' }).getAttribute('aria-checked')).toBe('true');
     expect(state.current.searchMode).toBe('semantic');
     rendered.unmount();
@@ -3117,10 +3117,7 @@ it('checks local availability once and opens Settings from the full-text results
 
 it.each([
   { view: 'table', code: 'index_stale', detail: 'embedding scope account missing; fix [vector.embed.scope] accounts and restart the daemon', message: 'Check the embedding account scope in Settings and restart.', patch: {}, path: '/api/v1/explore' },
-  { view: 'table', code: 'vector_initializing', detail: 'Terminal instructions', message: 'Search by meaning is starting. Try again in a moment.', patch: {}, path: '/api/v1/explore' },
   { view: 'table', code: 'index_stale', detail: 'if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild', message: 'Check the embedding account scope in Settings and restart, or rebuild the search index.', patch: {}, path: '/api/v1/explore' },
-  { view: 'grouped results', code: 'vector_init_failed', detail: 'Terminal instructions', message: "Search by meaning couldn't start.", patch: { groupingChain: ['source'] as Array<'source'> }, path: '/api/v1/explore/groups' },
-  { view: 'timeline', code: 'vector_initializing', detail: 'Terminal instructions', message: 'Search by meaning is starting. Try again in a moment.', patch: { presentation: 'timeline' as const }, path: '/api/v1/explore' },
 ])('offers settings for $code in $view: $message', async ({ code, detail, message, patch, path }) => {
   window.history.replaceState(null, '', '/');
   let requests = 0;

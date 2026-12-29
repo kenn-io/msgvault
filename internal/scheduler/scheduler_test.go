@@ -1964,7 +1964,7 @@ func TestScheduler_SetEmbedJob_CancelOnClear(t *testing.T) {
 		assert.NoError(t, ctx.Err())
 		require.NoError(t, s.SetEmbedJob(nil, "", false))
 		synctest.Wait()
-		assert.ErrorIs(t, context.Cause(ctx), errEmbeddingOff)
+		require.ErrorIs(t, context.Cause(ctx), errEmbeddingOff)
 		assert.NoError(t, s.genericLastErr[embedJobName])
 		require.NoError(t, s.SetEmbedJob(job, "", true))
 		fresh, finish := s.EmbeddingContext(t.Context())

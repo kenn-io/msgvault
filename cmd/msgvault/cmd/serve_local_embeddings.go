@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
+const builtinProvider = "builtin"
+
 type localEmbeddingsController struct {
 	gate      api.OperationGate
 	state     *invocation
@@ -112,7 +114,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		return api.LocalEmbeddingsStatus{}, err
 	}
 	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: configured})
-	if err != nil && !configured && !cfg.Enabled {
+	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
 	}
 	provider, server := "", ""
@@ -139,7 +141,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 func configuredProvider(ctx context.Context, cfg vector.Config, followed, followedURL string) (provider, server string) {
 	switch {
 	case cfg.Embeddings.LocalOnly:
-		return "builtin", ""
+		return builtinProvider, ""
 	case cfg.Enabled && followed != "" && cfg.Embeddings.Endpoint == followed:
 		return "server", embeddingServerLabel(followedURL)
 	case cfg.Enabled && isOllamaEmbeddingEndpoint(ctx, cfg.Embeddings.Endpoint):
@@ -213,15 +215,12 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 	}
 	keys, err := toml.Decode(string(snapshot.Content), &map[string]any{})
 	if err != nil {
-		return err
+		return fmt.Errorf("decode vector settings: %w", err)
 	}
 	c.handle.mu.Lock()
 	live := c.handle.vf
 	c.handle.mu.Unlock()
 	edits := []config.TableEdit{{Path: []string{tomlTableVector}, Values: map[string]any{"enabled": false}}}
-	if _, marker, err := config.GraniteMigrationDigest(snapshot); err == nil && marker["target"] == "nemotron" {
-		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "granite_migration"}, Remove: true})
-	}
 	photos := loaded.Vector.Multimodal
 	if live != nil {
 		photos = live.Cfg.Multimodal
@@ -233,8 +232,8 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 		}
 	}
 	// Built-in photos default to on only while text search is enabled.
-	if photos.Enabled && photos.Provider == "builtin" && !keys.IsDefined(tomlTableVector, "multimodal", "provider") {
-		values := map[string]any{"provider": "builtin"}
+	if photos.Enabled && photos.Provider == builtinProvider && !keys.IsDefined(tomlTableVector, "multimodal", "provider") {
+		values := map[string]any{"provider": builtinProvider}
 		if !keys.IsDefined(tomlTableVector, "multimodal", "enabled") {
 			values["enabled"] = true
 		}

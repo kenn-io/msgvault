@@ -29,7 +29,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 		ctx, finish = a.embeddingsScheduler.EmbeddingContext(ctx)
 		defer finish()
 	}
-	err := runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
+	return runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
 		newCommand := func(use string, rebuild bool) *cobra.Command {
 			var opts managedEmbedOptions
 			cmd := &cobra.Command{Use: use, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -103,8 +103,4 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 		group.AddCommand(newCommand("build", true), newCommand("resume", false))
 		root.AddCommand(group, newCommand("build-embeddings", true))
 	})
-	if cause := context.Cause(ctx); cause != nil {
-		return cause
-	}
-	return err
 }

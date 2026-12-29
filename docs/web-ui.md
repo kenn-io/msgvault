@@ -198,9 +198,8 @@ result, and your query and filters remain available to retry. **Incompatible
 mode** means the daemon, browser contract, or current index cannot safely honor
 the mode you selected. Update or rebuild the named component, or switch to a
 supported mode. msgvault does not quietly fall back to full-text search for
-either state. When search by meaning is starting, couldn't start, or its index
-needs a restart or rebuild, the error offers **Open Settings** to jump straight
-to **Settings → Overview**.
+either state. When the search index needs a restart or rebuild,
+the error offers **Open Settings** to jump straight to **Settings → Overview**.
 
 ### Recording matches
 

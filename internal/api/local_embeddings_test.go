@@ -116,7 +116,7 @@ func TestLocalEmbeddingsJobLifecycle(t *testing.T) {
 						srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, localEmbeddingsEndpointPath, nil))
 					}()
 					synctest.Wait()
-					checks.ErrorIs(jobCtx.Err(), context.Canceled)
+					must.ErrorIs(jobCtx.Err(), context.Canceled)
 					checks.Equal(http.StatusServiceUnavailable, post(ctx).Code)
 					checks.True(status().Running)
 					close(controller.rollback)

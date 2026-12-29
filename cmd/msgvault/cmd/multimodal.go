@@ -188,7 +188,7 @@ var multimodalBuildCmd = &cobra.Command{
 	Use: multimodalBuildSubcommand, Short: "Consent and build visual attachment embeddings", Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		state := invocationFromCommand(cmd)
-		if !multimodalBuildYes && !IsRemoteMode(state) && state.cfg.Vector.Multimodal.Provider != "builtin" {
+		if !multimodalBuildYes && !IsRemoteMode(state) && state.cfg.Vector.Multimodal.Provider != builtinProvider {
 			return usageErr(cmd, errors.New("this build sends attachments and photos in email bodies to your search provider and, with Voyage, part of the message text; pass --yes to continue"))
 		}
 		return runVisualBuildLoop(cmd, true, multimodalBuildYes)

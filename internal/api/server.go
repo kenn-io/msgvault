@@ -1363,14 +1363,16 @@ func (s *Server) timeoutMiddleware(next http.Handler) http.Handler {
 			serveMeetingImportWithReadDeadline(w, r, next)
 			return
 		}
-		cli := s.requestUsesCLITimeoutPolicy(r)
-		if cardDAVRequestNeedsProtectiveCeiling(r) || (cli && cliRequestNeedsProtectiveCeiling(r)) ||
-			(r.Method == http.MethodDelete && r.URL.Path == localEmbeddingsEndpointPath) ||
+		if cardDAVRequestNeedsProtectiveCeiling(r) ||
 			(r.Method == http.MethodPost && (r.URL.Path == "/api/v1/identity/scoring/run" || r.URL.Path == "/api/v1/identity/cache-refresh")) {
 			serveWithProtectiveRequestDeadline(w, r, next)
 			return
 		}
-		if cli {
+		if s.requestUsesCLITimeoutPolicy(r) {
+			if cliRequestNeedsProtectiveCeiling(r) {
+				serveWithProtectiveRequestDeadline(w, r, next)
+				return
+			}
 			serveWithoutRequestDeadlines(w, r, next)
 			return
 		}

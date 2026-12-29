@@ -51,7 +51,7 @@ func TestEmbeddingStatusReturnsUnavailable(t *testing.T) {
 			assert.NotContains(body.Message, "synthetic archive read failure")
 			if tt.state == VectorStatusDisabled {
 				assert.Contains(body.Message, "vector search is disabled")
-				assert.Contains(body.Message, "Turn on beside Search by meaning in Settings")
+				assert.Contains(body.Message, "[vector] enabled = true")
 			}
 			if errors.Is(tt.err, context.DeadlineExceeded) {
 				assert.Contains(body.Message, "took too long to read; retry")
