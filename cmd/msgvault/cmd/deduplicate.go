@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliscope"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/dedup"
 	"go.kenn.io/msgvault/internal/opserr"
@@ -192,7 +193,7 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 	}
 
 	if dedupAcrossConversations {
-		sourceID, err := resolveChatDeduplicateSourceID(cmd.Context(), st, dedupAccount)
+		sourceID, err := cliscope.ResolveBeeperSourceID(cmd.Context(), st, dedupAccount)
 		if err != nil {
 			return err
 		}
@@ -435,7 +436,7 @@ func resolveDeduplicateScope(ctx context.Context, st *store.Store, req deduplica
 		if err != nil {
 			return deduplicateScope{}, fmt.Errorf("load source %d: %w", req.SourceID, err)
 		}
-		if !emailAccountSource(src) {
+		if !cliscope.EmailAccountSource(src) {
 			return deduplicateScope{}, opserr.Invalid(fmt.Errorf("source %d is not an email account", req.SourceID))
 		}
 		return deduplicateScope{
@@ -443,7 +444,7 @@ func resolveDeduplicateScope(ctx context.Context, st *store.Store, req deduplica
 			DisplayName: src.Identifier,
 		}, nil
 	case req.Account != "":
-		scope, err := ResolveEmailAccountFlag(ctx, st, req.Account)
+		scope, err := cliscope.ResolveEmailAccountFlag(ctx, st, req.Account)
 		if err != nil {
 			return deduplicateScope{}, err
 		}
@@ -456,7 +457,7 @@ func resolveDeduplicateScope(ctx context.Context, st *store.Store, req deduplica
 			DisplayName: scope.DisplayName(),
 		}, nil
 	case req.Collection != "":
-		scope, err := ResolveCollectionFlag(st, req.Collection)
+		scope, err := cliscope.ResolveCollectionFlag(st, req.Collection)
 		if err != nil {
 			return deduplicateScope{}, err
 		}
@@ -581,7 +582,7 @@ func planCLIDeduplicatePerSource(
 	}
 	anyRan := false
 	for _, src := range sources {
-		if !emailAccountSource(src) {
+		if !cliscope.EmailAccountSource(src) {
 			continue
 		}
 		cfgScoped := base
@@ -793,7 +794,7 @@ func runDeduplicatePerSource(
 		}
 	}
 	for _, src := range sources {
-		if !emailAccountSource(src) {
+		if !cliscope.EmailAccountSource(src) {
 			continue
 		}
 		expectedFingerprint := ""
@@ -927,7 +928,7 @@ func dedupEligibleSourceIDs(ctx context.Context, st *store.Store, sourceIDs []in
 		if err != nil {
 			return nil, fmt.Errorf("load source %d: %w", id, err)
 		}
-		if !emailAccountSource(src) {
+		if !cliscope.EmailAccountSource(src) {
 			continue
 		}
 		ids = append(ids, id)

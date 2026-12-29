@@ -809,55 +809,6 @@ func newDeduplicateRoutingTestCommand() *cobra.Command {
 	return cmd
 }
 
-func TestDeduplicateAccountResolutionExcludesCalendarSources(t *testing.T) {
-	for _, tc := range []struct {
-		sourceType, suffix string
-		sharedDisplayName  bool
-	}{
-		{sourceTypeCalendar, "/primary", true},
-		{sourceTypeICS, "", false},
-	} {
-		t.Run(tc.sourceType, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			f, accountID, _ := setupScopeFixture(t)
-			calendar, err := f.Store.GetOrCreateSource(tc.sourceType, accountID+tc.suffix)
-			require.NoError(err)
-			selector := accountID
-			if tc.sharedDisplayName {
-				selector = "Shared"
-				require.NoError(f.Store.UpdateSourceDisplayName(f.Source.ID, selector))
-				require.NoError(f.Store.UpdateSourceDisplayName(calendar.ID, selector))
-			}
-			scope, err := ResolveEmailAccountFlag(t.Context(), f.Store, selector)
-			require.NoError(err)
-			assert.ElementsMatch([]int64{f.Source.ID}, scope.SourceIDs())
-			assert.NotContains(scope.SourceIDs(), calendar.ID)
-		})
-	}
-}
-
-// TestDeduplicateCollectionResolution_MultiSource confirms SourceIDs expands
-// to all members when a collection has more than one source.
-func TestDeduplicateCollectionResolution_MultiSource(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-
-	src2, err := f.Store.GetOrCreateSource("mbox", "backup@example.com")
-	require.NoError(err, "GetOrCreateSource src2")
-
-	collName := "two-account-collection"
-	_, err = f.Store.CreateCollection(collName, "", []int64{f.Source.ID, src2.ID})
-	require.NoError(err, "CreateCollection")
-
-	scope, err := ResolveCollectionFlag(f.Store, collName)
-	require.NoError(err)
-	ids := scope.SourceIDs()
-	assert.Len(ids, 2, "expected 2 source IDs, got %v", ids)
-	assert.Equal(collName, scope.DisplayName(), "DisplayName")
-}
-
 func TestResolveDeduplicateScopeNonEmailCollectionReturnsInvalidError(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

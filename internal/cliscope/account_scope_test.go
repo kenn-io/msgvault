@@ -1,36 +1,21 @@
-package cmd
+package cliscope
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-// setupScopeFixture creates a store with one source and one collection for
-// resolver tests. Returns the store, source identifier, and collection name.
-func setupScopeFixture(t *testing.T) (
-	f *storetest.Fixture,
-	accountID string,
-	collectionName string,
-) {
-	t.Helper()
-	f = storetest.New(t)
-	// f.Source is "test@example.com" / gmail, created by storetest.New.
-	accountID = f.Source.Identifier // "test@example.com"
-
-	collectionName = "inbox-collection"
-	_, err := f.Store.CreateCollection(collectionName, "", []int64{f.Source.ID})
-	require.NoError(t, err, "CreateCollection")
-
-	return f, accountID, collectionName
-}
+func TestMain(m *testing.M) { os.Exit(clitest.Run(m)) }
 
 func TestResolveAccountFlag_EmptyInput(t *testing.T) {
-	f, _, _ := setupScopeFixture(t)
+	f, _, _ := clitest.NewScopeFixture(t)
 
 	scope, err := ResolveAccountFlag(f.Store, "")
 	require.NoError(t, err)
@@ -39,7 +24,7 @@ func TestResolveAccountFlag_EmptyInput(t *testing.T) {
 }
 
 func TestResolveCollectionFlag_EmptyInput(t *testing.T) {
-	f, _, _ := setupScopeFixture(t)
+	f, _, _ := clitest.NewScopeFixture(t)
 
 	scope, err := ResolveCollectionFlag(f.Store, "")
 	require.NoError(t, err)
@@ -50,7 +35,7 @@ func TestResolveCollectionFlag_EmptyInput(t *testing.T) {
 func TestResolveAccountFlag_ValidAccount(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 
 	scope, err := ResolveAccountFlag(f.Store, accountID)
 	require.NoError(err)
@@ -62,7 +47,7 @@ func TestResolveAccountFlag_ValidAccount(t *testing.T) {
 func TestResolveAccountFlag_IncludesCalendarSourcesForAccountEmail(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 
 	mkCalendarSource := func(identifier, accountEmail string) *store.Source {
 		t.Helper()
@@ -93,7 +78,7 @@ func TestResolveAccountFlag_IncludesCalendarSourcesForAccountEmail(t *testing.T)
 func TestResolveAccountFlag_IncludesCalendarSourcesForDisplayName(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 	require.NoError(f.Store.UpdateSourceDisplayName(f.Source.ID, "Work"), "UpdateSourceDisplayName")
 
 	cal, err := f.Store.GetOrCreateSource("gcal", accountID+"/primary")
@@ -136,7 +121,7 @@ func TestResolveAccountFlag_CalendarOnlyAccountEmail(t *testing.T) {
 func TestResolveCollectionFlag_ValidCollection(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f, _, collectionName := setupScopeFixture(t)
+	f, _, collectionName := clitest.NewScopeFixture(t)
 
 	scope, err := ResolveCollectionFlag(f.Store, collectionName)
 	require.NoError(err)
@@ -146,7 +131,7 @@ func TestResolveCollectionFlag_ValidCollection(t *testing.T) {
 }
 
 func TestResolveAccountFlag_RejectsCollectionName(t *testing.T) {
-	f, _, collectionName := setupScopeFixture(t)
+	f, _, collectionName := clitest.NewScopeFixture(t)
 
 	_, err := ResolveAccountFlag(f.Store, collectionName)
 	require.Error(t, err, "expected error for collection name passed as --account")
@@ -155,7 +140,7 @@ func TestResolveAccountFlag_RejectsCollectionName(t *testing.T) {
 }
 
 func TestResolveCollectionFlag_RejectsAccountIdentifier(t *testing.T) {
-	f, accountID, _ := setupScopeFixture(t)
+	f, accountID, _ := clitest.NewScopeFixture(t)
 
 	_, err := ResolveCollectionFlag(f.Store, accountID)
 	require.Error(t, err, "expected error for account identifier passed as --collection")
@@ -204,4 +189,53 @@ func TestResolveCollectionFlag_BothExist(t *testing.T) {
 	require.NotNil(scope.Collection, "expected Collection to be populated")
 	assert.Equal(sharedName, scope.Collection.Name, "collection name")
 	assert.Nil(scope.Source, "expected Source to be nil when resolving as --collection")
+}
+
+func TestDeduplicateAccountResolutionExcludesCalendarSources(t *testing.T) {
+	for _, tc := range []struct {
+		sourceType, suffix string
+		sharedDisplayName  bool
+	}{
+		{"gcal", "/primary", true},
+		{"ics", "", false},
+	} {
+		t.Run(tc.sourceType, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			f, accountID, _ := clitest.NewScopeFixture(t)
+			calendar, err := f.Store.GetOrCreateSource(tc.sourceType, accountID+tc.suffix)
+			require.NoError(err)
+			selector := accountID
+			if tc.sharedDisplayName {
+				selector = "Shared"
+				require.NoError(f.Store.UpdateSourceDisplayName(f.Source.ID, selector))
+				require.NoError(f.Store.UpdateSourceDisplayName(calendar.ID, selector))
+			}
+			scope, err := ResolveEmailAccountFlag(t.Context(), f.Store, selector)
+			require.NoError(err)
+			assert.ElementsMatch([]int64{f.Source.ID}, scope.SourceIDs())
+			assert.NotContains(scope.SourceIDs(), calendar.ID)
+		})
+	}
+}
+
+// TestDeduplicateCollectionResolution_MultiSource confirms SourceIDs expands
+// to all members when a collection has more than one source.
+func TestDeduplicateCollectionResolution_MultiSource(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	src2, err := f.Store.GetOrCreateSource("mbox", "backup@example.com")
+	require.NoError(err, "GetOrCreateSource src2")
+
+	collName := "two-account-collection"
+	_, err = f.Store.CreateCollection(collName, "", []int64{f.Source.ID, src2.ID})
+	require.NoError(err, "CreateCollection")
+
+	scope, err := ResolveCollectionFlag(f.Store, collName)
+	require.NoError(err)
+	ids := scope.SourceIDs()
+	assert.Len(ids, 2, "expected 2 source IDs, got %v", ids)
+	assert.Equal(collName, scope.DisplayName(), "DisplayName")
 }
