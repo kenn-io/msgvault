@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -84,7 +85,7 @@ type Store struct {
 	conversationPolicyMu       sync.RWMutex
 	conversationPolicyLockPath string
 
-	sqliteOptimizeMu sync.Mutex
+	planner sqliteplanner.Pool
 	// syncOptimizeMu guards lastSyncOptimize, which throttles the planner
 	// maintenance a successful sync triggers (see optimizeAfterSync).
 	syncOptimizeMu   sync.Mutex
@@ -641,41 +642,23 @@ func OpenPostgresDB(dbURL string) (*sql.DB, func(), error) {
 	return openPostgresDB(dbURL, false)
 }
 
-const sqliteOptimizeTimeout = time.Second
-
-// sqliteSampledAnalysisLimit bounds the rows a sampled ANALYZE reads per index.
-var sqliteSampledAnalysisLimit = 1000
-
-// OverrideSampledAnalysisLimitForTest lowers the sampled ANALYZE limit so a
-// small fixture still yields statistics that differ from a full ANALYZE. It
-// returns a function that restores the previous limit.
-func OverrideSampledAnalysisLimitForTest(limit int) func() {
-	previous := sqliteSampledAnalysisLimit
-	sqliteSampledAnalysisLimit = limit
-	return func() { sqliteSampledAnalysisLimit = previous }
-}
-
-func sampledAnalysisLimitPragma() string {
-	return fmt.Sprintf("PRAGMA analysis_limit=%d", sqliteSampledAnalysisLimit)
-}
-
 // Close checkpoints the WAL (unless read-only) and closes the database.
 func (s *Store) Close() error {
 	if !s.readOnly {
 		if !s.IsPostgreSQL() {
 			// Persist statistics for short-lived commands without draining a pool
 			// that may still have a checked-out connection during shutdown.
-			ctx, cancel := context.WithTimeout(context.Background(), sqliteOptimizeTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), sqliteplanner.Timeout)
 			conn, err := s.db.Conn(ctx)
 			if err == nil {
-				_, err = conn.ExecContext(ctx, sampledAnalysisLimitPragma())
+				_, err = conn.ExecContext(ctx, sqliteplanner.SampleLimitPragma())
 				if err == nil {
-					err = optimizeSQLiteStatistics(ctx, conn)
+					err = sqliteplanner.OptimizeConnection(ctx, conn)
 				}
 				_ = conn.Close()
 			}
 			// Log maintenance errors here so expected deadlines do not also emit SQL warnings.
-			logSQLiteOptimizeError("store close", err)
+			sqliteplanner.LogError("store close", err)
 			cancel()
 		}
 
@@ -712,175 +695,27 @@ func (s *Store) CheckpointWALContext(ctx context.Context) error {
 // tables instead of relying on query history from whichever pooled connection
 // database/sql selects. PostgreSQL maintains planner statistics server-side.
 func (s *Store) optimizeSQLite(ctx context.Context) error {
-	return s.optimizeSQLiteWithin(ctx, sqliteOptimizeTimeout, false)
+	return s.optimizeSQLiteWithin(ctx, sqliteplanner.Timeout, false)
 }
 
 // optimizeSQLiteWithin is optimizeSQLite with a caller-chosen budget covering
 // the pool reservation and sampled refresh. Full message analysis has its own budget.
 func (s *Store) optimizeSQLiteWithin(ctx context.Context, timeout time.Duration, full bool) error {
-	return s.sqlitePlannerStatisticsWithin(ctx, timeout, full, false)
+	if s.IsPostgreSQL() || s.readOnly {
+		return nil
+	}
+	return s.planner.Optimize(ctx, s.db.DB, timeout, full)
 }
 
 // ReloadSQLitePlannerStatistics loads committed statistics on every serving connection.
 func (s *Store) ReloadSQLitePlannerStatistics(ctx context.Context) {
-	logSQLiteOptimizeError("child exit", s.sqlitePlannerStatisticsWithin(context.WithoutCancel(ctx), sqliteOptimizeTimeout, false, true))
-}
-
-func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.Duration, full, reloadOnly bool) (result error) {
-	if s.IsPostgreSQL() || s.readOnly {
-		return nil
+	if !s.IsPostgreSQL() && !s.readOnly {
+		sqliteplanner.Reload(context.WithoutCancel(ctx), s.db.DB)
 	}
-	// Maintenance is best-effort, and an active call is already performing the
-	// same update. Skip duplicates instead of making cancellation wait on it.
-	if !reloadOnly {
-		if !s.sqliteOptimizeMu.TryLock() {
-			return nil
-		}
-		defer s.sqliteOptimizeMu.Unlock()
-	}
-	// Reload the in-memory statistics of every open connection. A connection
-	// opened later loads the persistent statistics with the schema, so do not
-	// open any for this. The pool hands out idle connections first. It opens
-	// more only while a caller holds one, and at its limit waits for that caller.
-	var connections []*sql.Conn
-	unreserved := func() bool { return len(connections) < max(1, s.db.Stats().OpenConnections) }
-	defer func() {
-		for _, conn := range connections {
-			_ = conn.Close()
-		}
-	}()
-	if full {
-		analyzeCtx, cancel := context.WithTimeout(ctx, dailyOptimizeTimeout)
-		conn, err := s.db.Conn(analyzeCtx)
-		if err == nil {
-			connections = append(connections, conn)
-			_, err = conn.ExecContext(analyzeCtx, "ANALYZE sqlite_schema; PRAGMA analysis_limit=0; ANALYZE messages")
-		}
-		cancel()
-		if err != nil {
-			result = fmt.Errorf("analyze SQLite messages: %w", err)
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	for unreserved() {
-		conn, err := s.db.Conn(ctx)
-		if err != nil {
-			if reloadOnly {
-				return err
-			}
-			return errors.Join(result, fmt.Errorf("reserve SQLite connection pool for planner statistics: %w", err))
-		}
-		connections = append(connections, conn)
-		if reloadOnly {
-			logSQLiteOptimizeError("child exit", reloadSQLiteConnection(ctx, conn))
-		}
-	}
-	if reloadOnly {
-		return nil
-	}
-
-	// Bound each ANALYZE to a sample so a large archive refreshes its
-	// statistics in milliseconds rather than scanning every index.
-	for _, conn := range connections {
-		if _, err := conn.ExecContext(ctx, sampledAnalysisLimitPragma()); err != nil {
-			return errors.Join(result, fmt.Errorf("limit SQLite planner statistics analysis: %w", err))
-		}
-	}
-	if err := optimizeSQLiteStatistics(ctx, connections[0]); err != nil {
-		result = errors.Join(result, fmt.Errorf("optimize SQLite planner statistics: %w", err))
-	}
-	// A connection opened since the first reservation may hold the old statistics.
-	for unreserved() {
-		conn, err := s.db.Conn(ctx)
-		if err != nil {
-			result = errors.Join(result, fmt.Errorf("reserve SQLite connection opened during planner maintenance: %w", err))
-			break
-		}
-		connections = append(connections, conn)
-	}
-	for _, conn := range connections {
-		if err := reloadSQLiteConnection(ctx, conn); err != nil {
-			return errors.Join(result, fmt.Errorf("reload SQLite planner statistics: %w", err))
-		}
-	}
-	return result
-}
-
-func reloadSQLiteConnection(ctx context.Context, conn *sql.Conn) error {
-	_, err := conn.ExecContext(ctx, "ANALYZE sqlite_schema")
-	return err
-}
-
-// optimizeSQLiteStatistics runs the sampled ANALYZE statements PRAGMA optimize
-// selects across all tables, except on FTS5 _data tables. Those tables carry no
-// statistics (see dropFTSDataStatistics), so optimize always selects them; once
-// analyzed only to be dropped again, every pass rewrote sqlite_stat1 and could
-// leave free pages behind in an archive VACUUM had just compacted.
-func optimizeSQLiteStatistics(ctx context.Context, conn *sql.Conn) error {
-	// Acquire the write lock before reading so concurrent ingest cannot invalidate the snapshot.
-	_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		// Release the transaction even if maintenance was canceled.
-		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-	}()
-
-	var statements string
-	err = conn.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(optimize, ';'), '')
-		FROM pragma_optimize(0x10003) WHERE optimize NOT IN (
-			SELECT printf('ANALYZE "main"."%w_data"', name) FROM sqlite_master
-			WHERE `+sqliteFTS5TablePredicate+`
-		)`).Scan(&statements)
-	if err == nil && statements != "" {
-		_, err = conn.ExecContext(ctx, statements)
-	}
-	if err != nil {
-		return err
-	}
-	if err := dropFTSDataStatistics(ctx, conn); err != nil {
-		return err
-	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
-	return err
-}
-
-const sqliteFTS5TablePredicate = `type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE % USING fts5%'`
-
-// dropFTSDataStatistics keeps planner statistics off FTS5 _data shadow tables.
-// FTS5 merges segments by deleting rowid ranges from _data, and trigger-
-// maintained indexes merge on nearly every insert. ANALYZE on a new archive
-// records an empty index as two rows; SQLite then plans each range delete as
-// a full scan, so ingest time grows with the square of the index size. FTS5
-// reaches these tables only through rowid and primary-key statements, so
-// statistics never improve their plans.
-// SQLite ignores NULL statistics, so rows left over from older archives are
-// nulled rather than deleted.
-func dropFTSDataStatistics(ctx context.Context, db contextStatementQuerier) error {
-	var analyzed bool
-	err := db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1')`,
-	).Scan(&analyzed)
-	if err != nil {
-		return fmt.Errorf("check SQLite planner statistics: %w", err)
-	}
-	if !analyzed {
-		return nil
-	}
-	_, err = db.ExecContext(ctx, `UPDATE sqlite_stat1 SET stat = NULL WHERE stat IS NOT NULL AND tbl IN (
-		SELECT name || '_data' FROM sqlite_master
-		WHERE `+sqliteFTS5TablePredicate+`
-	)`)
-	if err != nil {
-		return fmt.Errorf("drop FTS5 planner statistics: %w", err)
-	}
-	return nil
 }
 
 func (s *Store) optimizeSQLiteBestEffort(ctx context.Context, trigger string, full bool) {
-	logSQLiteOptimizeError(trigger, s.optimizeSQLiteWithin(ctx, sqliteOptimizeTimeout, full))
+	sqliteplanner.LogError(trigger, s.optimizeSQLiteWithin(ctx, sqliteplanner.Timeout, full))
 }
 
 // syncOptimizeInterval throttles the planner maintenance successful syncs
@@ -907,23 +742,6 @@ func (s *Store) optimizeAfterSync(ctx context.Context) {
 		}
 		s.optimizeSQLiteBestEffort(ctx, "successful sync", true)
 	}
-}
-
-func logSQLiteOptimizeError(trigger string, err error) {
-	if err == nil {
-		return
-	}
-	if isSQLiteContention(err) {
-		slog.Debug("SQLite planner statistics maintenance interrupted",
-			"trigger", trigger,
-			"error", err.Error(),
-		)
-		return
-	}
-	slog.Warn("SQLite planner statistics maintenance failed",
-		"trigger", trigger,
-		"error", err.Error(),
-	)
 }
 
 // LoggedReader exposes the store's query methods with placeholder rebinding

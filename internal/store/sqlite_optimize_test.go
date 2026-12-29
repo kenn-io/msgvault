@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -17,20 +16,9 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/sqliteplanner"
+	"go.kenn.io/msgvault/internal/testutil/logtest"
 )
-
-func plannerMaintenanceRecords(t *testing.T, buf *bytes.Buffer) []map[string]any {
-	t.Helper()
-	var records []map[string]any
-	for _, record := range decodeAll(t, buf) {
-		message, _ := record["msg"].(string)
-		if message == "SQLite planner statistics maintenance interrupted" ||
-			message == "SQLite planner statistics maintenance failed" {
-			records = append(records, record)
-		}
-	}
-	return records
-}
 
 type plannerMaintenanceSignalHandler struct {
 	slog.Handler
@@ -63,10 +51,10 @@ func TestOptimizeSQLiteCancellationLogsDebug(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = blocker.Close() })
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	s.optimizeSQLiteBestEffort(t.Context(), "cancellation proof", false)
 
-	records := plannerMaintenanceRecords(t, buf)
+	records := logtest.PlannerRecords(t, buf)
 	require.Len(records, 1)
 	assert.Equal("DEBUG", records[0]["level"])
 	assert.Equal("SQLite planner statistics maintenance interrupted", records[0]["msg"])
@@ -74,81 +62,6 @@ func TestOptimizeSQLiteCancellationLogsDebug(t *testing.T) {
 	errorText, ok := records[0]["error"].(string)
 	require.True(ok)
 	assert.Contains(errorText, "context deadline exceeded")
-}
-
-func TestPlannerMaintenanceLogLevel(t *testing.T) {
-	contextDeadlineText := errors.New("context deadline exceeded")
-	cases := []struct {
-		name      string
-		err       error
-		wantCount int
-		wantLevel string
-		wantMsg   string
-	}{
-		{name: "nil", wantCount: 0},
-		{
-			name:      "canceled",
-			err:       context.Canceled,
-			wantCount: 1,
-			wantLevel: "DEBUG",
-			wantMsg:   "SQLite planner statistics maintenance interrupted",
-		},
-		{
-			name:      "deadline exceeded",
-			err:       context.DeadlineExceeded,
-			wantCount: 1,
-			wantLevel: "DEBUG",
-			wantMsg:   "SQLite planner statistics maintenance interrupted",
-		},
-		{
-			name:      "wrapped canceled",
-			err:       fmt.Errorf("reserve connection: %w", context.Canceled),
-			wantCount: 1,
-			wantLevel: "DEBUG",
-			wantMsg:   "SQLite planner statistics maintenance interrupted",
-		},
-		{
-			name:      "wrapped deadline exceeded",
-			err:       fmt.Errorf("reserve connection: %w", context.DeadlineExceeded),
-			wantCount: 1,
-			wantLevel: "DEBUG",
-			wantMsg:   "SQLite planner statistics maintenance interrupted",
-		},
-		{
-			name:      "same text unrelated error",
-			err:       contextDeadlineText,
-			wantCount: 1,
-			wantLevel: "WARN",
-			wantMsg:   "SQLite planner statistics maintenance failed",
-		},
-		{
-			name:      "wrapped unrelated error",
-			err:       fmt.Errorf("database failure: %w", errors.New("database is closed")),
-			wantCount: 1,
-			wantLevel: "WARN",
-			wantMsg:   "SQLite planner statistics maintenance failed",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			buf := captureSlog(t)
-			logSQLiteOptimizeError("classifier", tc.err)
-
-			records := plannerMaintenanceRecords(t, buf)
-			require := require.New(t)
-			assert := assert.New(t)
-			require.Len(records, tc.wantCount)
-			for _, record := range records {
-				assert.Equal(tc.wantLevel, record["level"])
-				assert.Equal(tc.wantMsg, record["msg"])
-				assert.Equal("classifier", record["trigger"])
-				if tc.err != nil {
-					assert.Equal(tc.err.Error(), record["error"])
-				}
-			}
-		})
-	}
 }
 
 func TestPlannerMaintenanceDatabaseErrorWarns(t *testing.T) {
@@ -161,10 +74,10 @@ func TestPlannerMaintenanceDatabaseErrorWarns(t *testing.T) {
 	actualErr := s.optimizeSQLite(t.Context())
 	require.Error(actualErr)
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	s.optimizeSQLiteBestEffort(t.Context(), "closed database", false)
 
-	records := plannerMaintenanceRecords(t, buf)
+	records := logtest.PlannerRecords(t, buf)
 	require.Len(records, 1)
 	assert.Equal("WARN", records[0]["level"])
 	assert.Equal("SQLite planner statistics maintenance failed", records[0]["msg"])
@@ -207,7 +120,7 @@ func TestOptimizeSQLiteStatisticsSingleTransaction(t *testing.T) {
 	})
 
 	// The first run must analyze several tables in one commit.
-	require.NoError(optimizeSQLiteStatistics(t.Context(), conn))
+	require.NoError(sqliteplanner.OptimizeConnection(t.Context(), conn))
 	assert.Equal(t, 1, commits, "statistics maintenance must commit once across all analyzed tables")
 	var analyzedTables int
 	require.NoError(conn.QueryRowContext(t.Context(), "SELECT COUNT(DISTINCT tbl) FROM sqlite_stat1 WHERE stat IS NOT NULL").Scan(&analyzedTables))
@@ -223,7 +136,7 @@ func TestOptimizeSQLiteStatisticsSingleTransaction(t *testing.T) {
 	t.Cleanup(func() { require.NoError(observerConn.Close()) })
 	var before, after int
 	require.NoError(observerConn.QueryRowContext(t.Context(), "PRAGMA data_version").Scan(&before))
-	require.NoError(optimizeSQLiteStatistics(t.Context(), conn))
+	require.NoError(sqliteplanner.OptimizeConnection(t.Context(), conn))
 	require.NoError(observerConn.QueryRowContext(t.Context(), "PRAGMA data_version").Scan(&after))
 	assert.Equal(t, before, after, "maintenance on an analyzed archive must leave its statistics unchanged")
 }
@@ -240,12 +153,12 @@ func TestStoreCloseDatabaseErrorWarnsAndRunsCleanup(t *testing.T) {
 	_, actualErr := s.db.Conn(t.Context())
 	require.Error(actualErr)
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	closeErr := s.Close()
 	require.NoError(closeErr)
 	assert.True(cleaned)
 
-	records := plannerMaintenanceRecords(t, buf)
+	records := logtest.PlannerRecords(t, buf)
 	require.Len(records, 1)
 	assert.Equal("WARN", records[0]["level"])
 	assert.Equal("SQLite planner statistics maintenance failed", records[0]["msg"])
@@ -291,13 +204,13 @@ func TestStoreCloseCancellationLogsDebugAndRunsCleanup(t *testing.T) {
 	require.NoError(blocker.Close())
 	require.NoError(<-closeDone)
 
-	records := plannerMaintenanceRecords(t, &buf)
+	records := logtest.PlannerRecords(t, &buf)
 	require.Len(records, 1)
 	assert.Equal("DEBUG", records[0]["level"])
 	assert.Equal("SQLite planner statistics maintenance interrupted", records[0]["msg"])
 	assert.Equal("store close", records[0]["trigger"])
 	assert.True(cleaned)
-	for _, record := range decodeAll(t, &buf) {
+	for _, record := range logtest.Decode(t, &buf) {
 		assert.False(record["msg"] == "sql error" && record["level"] == "WARN")
 	}
 }
@@ -468,7 +381,7 @@ func TestOptimizeSQLiteOpensNoExtraConnections(t *testing.T) {
 	before := s.db.Stats().OpenConnections
 	require.Less(t, before, sqlitePoolSize, "the pool must have room for another connection")
 
-	require.NoError(t, s.optimizeSQLiteWithin(t.Context(), sqliteOptimizeTimeout, true))
+	require.NoError(t, s.optimizeSQLiteWithin(t.Context(), sqliteplanner.Timeout, true))
 	assert.Equal(t, before, s.db.Stats().OpenConnections)
 }
 
@@ -671,7 +584,7 @@ func TestDailyMaintenanceRetriesBusyCheckpoint(t *testing.T) {
 	_, err = s.db.DB.ExecContext(t.Context(), `UPDATE messages SET snippet = 'changed after the reader snapshot'`)
 	require.NoError(err)
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	report, err := s.RunDailyMaintenance(t.Context())
 	require.Error(err)
 	assert.Equal(3, report.CheckpointAttempts, "busy checkpoints are retried")
@@ -902,20 +815,6 @@ func TestCheckpointWALPassiveContextHonorsDeadlineWaitingForPool(t *testing.T) {
 	defer cancel()
 	err = s.CheckpointWALPassive(ctx)
 	require.ErrorIs(err, context.DeadlineExceeded)
-}
-
-func TestSQLiteContentionErrorsLogAtDebug(t *testing.T) {
-	for _, err := range []error{
-		sqlite3.Error{Code: sqlite3.ErrBusy},
-		fmt.Errorf("optimize: %w", sqlite3.Error{Code: sqlite3.ErrInterrupt}),
-		sqlite3.Error{Code: sqlite3.ErrLocked},
-	} {
-		buf := captureSlog(t)
-		logSQLiteOptimizeError("contention", err)
-		records := plannerMaintenanceRecords(t, buf)
-		require.Len(t, records, 1)
-		assert.Equal(t, "DEBUG", records[0]["level"], "%v is expected contention", err)
-	}
 }
 
 func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
