@@ -145,6 +145,8 @@
     onPersonDirectionsChange?: (directions: PersonFileDirection[]) => void;
     onRestorationComplete?: (epoch: number) => void;
     onConfigureVisualSearch?: () => void;
+    /** A search by meaning found it off; the caller changes the predicate to search by words. */
+    onSearchByMeaningOff?: () => void;
     onOpenTaskSettings?: () => void;
     onOpenItem?: (entryKey: string) => void;
     onOpenConversation?: (entryKey: string, messageID: number, conversationID: number) => void;
@@ -177,6 +179,7 @@
     onPersonDirectionsChange = undefined,
     onRestorationComplete = undefined,
     onConfigureVisualSearch = undefined,
+    onSearchByMeaningOff = undefined,
     onOpenTaskSettings = undefined,
     onOpenItem = undefined,
     onOpenConversation = undefined,
@@ -559,6 +562,10 @@
         visual.downloadUnannounced = false;
         loading = true;
         return requestPage(currentGeneration, undefined, signal);
+      } else if (onSearchByMeaningOff && requestPredicate.search_mode !== 'full_text' && new ExploreAPIError(response.status, responseError).code === 'vector_not_enabled') {
+        loading = true;
+        submitted = searchSubmitted;
+        onSearchByMeaningOff();
       } else if (response.status === 503 && isCacheUnavailable(responseError)) {
         unavailable = responseError;
         if (responseError.readiness === 'building') {

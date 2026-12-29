@@ -44,8 +44,6 @@
   import { groupingOptions, groupingByDimension } from '../../grouping/catalog';
   import { canonicalFingerprint, predicateFingerprint } from '../../explore/selection';
   import { ExploreSelectionState, ExploreState, navigationFingerprint } from '../../explore/state.svelte';
-  import { searchesByMeaning } from '../../search/modes';
-  import { getLocalEmbeddings } from '../../api/generated/api/api';
   import { contextPredicate, RelationshipsController } from '../../relationships/controller.svelte';
   import { DirectoryController } from '../../directory/controller.svelte';
   import { DirectoryReviewController } from '../../directory/review-controller.svelte';
@@ -127,8 +125,7 @@
       () => void,
       OperationsController,
       () => Promise<void>,
-      (personID: number) => void,
-      () => void
+      (personID: number) => void
     ]>;
     appearanceDefaults?: AppearanceDefaults;
     searchModeDefault?: ExploreSearchMode;
@@ -252,11 +249,6 @@
   function replaceCommittedNavigation(patch: Partial<ExploreURLState>): void {
     beforeCommit();
     exploreState.replaceCommittedNavigation(patch);
-  }
-  // The next search answers from words instead of reporting that search by meaning is off.
-  function searchByMeaningTurnedOff(): void {
-    exploreState.setSearchByMeaningOff(true);
-    if (searchesByMeaning(exploreState.current.searchMode)) replaceCommittedNavigation({ searchMode: 'full_text' });
   }
   // Directory text filters are committed drafts like the Everything typed
   // search: they rewrite the current history entry instead of pushing one.
@@ -686,20 +678,6 @@
   $effect(() => {
     const mode = searchModeDefault;
     untrack(() => exploreState.setConfiguredDefaultSearchMode(mode));
-  });
-  // Settings and other tabs turn search by meaning on and off, so a saved
-  // Semantic or Hybrid mode checks again on each workspace change and focus.
-  $effect(() => {
-    void exploreState.current.workspace;
-    void searchModeDefault;
-    if (!enabled || !untrack(() => searchesByMeaning(exploreState.savedSearchMode()))) return;
-    const controller = new AbortController();
-    const load = () => void getLocalEmbeddings({ ...client, signal: controller.signal }).then(({ data, response }) => {
-      if (!controller.signal.aborted && response.ok && data) exploreState.setSearchByMeaningOff(!data.enabled);
-    }).catch(() => undefined);
-    untrack(load);
-    window.addEventListener('focus', load);
-    return () => { controller.abort(); window.removeEventListener('focus', load); };
   });
   // sortNotice is shared across workspaces (Everything, Files, etc.). A
   // workspace-specific notice (e.g. the Files grouped End-cap pause message)
@@ -1480,8 +1458,7 @@
           () => void shellData.jobs.refresh(true),
           operationsController,
           () => directoryController.reloadFirstPage(),
-          openDirectoryPerson,
-          searchByMeaningTurnedOff
+          openDirectoryPerson
         )}{/if}
       {:else if exploreState.current.workspace === 'timeline'}
         <TimelineWorkspace
@@ -1649,6 +1626,7 @@
               bind:this={filesPage}
               onConfigureVisualSearch={openVisualAttachmentSettings}
               bind:submitted={loader.submitted}
+              onSearchByMeaningOff={() => exploreState.applySearchMode('full_text')}
               {client}
               embedded
               showHeader={false}

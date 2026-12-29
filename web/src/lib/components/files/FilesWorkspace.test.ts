@@ -22,6 +22,25 @@ function renderReady(props: ComponentProps<typeof FilesWorkspace>) {
   return view;
 }
 
+it('asks for a word search when search by meaning is off, and shows its results', async () => {
+  const modes: string[] = [];
+  const client = createAPIClient(async input => {
+    const body = await (input as Request).clone().json() as { predicate: { search_mode: string } };
+    modes.push(body.predicate.search_mode);
+    return body.predicate.search_mode === 'full_text'
+      ? Response.json(response())
+      : Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
+  });
+  const predicate = { query: 'orchard', filters: [], presentation: 'table' as const };
+  const sort = { field: 'occurred_at' as const, direction: 'desc' as const };
+  const onSearchByMeaningOff = vi.fn(() => void view.rerender({ predicate: { ...predicate, search_mode: 'full_text' } }));
+  const view = renderReady({ client, predicate: { ...predicate, search_mode: 'hybrid' }, sort, onSearchByMeaningOff });
+  await screen.findByText('fixture.pdf');
+  expect(modes).toEqual(['hybrid', 'full_text']);
+  expect(onSearchByMeaningOff).toHaveBeenCalledOnce();
+  expect(screen.queryByText('Search is off')).toBeNull();
+});
+
 it('offers setup with the visual search toggle hidden while visual search is not ready', async () => {
   const onConfigureVisualSearch = vi.fn();
   const readiness = new IntegrationReadiness(async () => undefined);

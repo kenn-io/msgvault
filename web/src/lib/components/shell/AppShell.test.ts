@@ -21,7 +21,6 @@ import { IntegrationReadiness } from '../../kata/kata-ready.svelte';
 import { mediaReadinessKey } from '../../search/media-ready.svelte';
 import { visualReadinessKey } from '../../search/visual-ready.svelte';
 import { SIDEBAR_COLLAPSED_KEY } from './navigation';
-import { searchModePreference } from '../../search/modes';
 import { pair, view } from './fixtures.test-support';
 import canonical from '../../../../tests/e2e/fixtures/operations-public.json';
 import { jobRun, jobLane, sourceStatus } from '../../jobs/fixtures.test-support';
@@ -656,48 +655,6 @@ describe('AppShell', () => {
       rendered.unmount();
       state.destroy();
       vi.unstubAllGlobals();
-    }
-  });
-
-  it('searches by words while search by meaning is off and keeps a remembered Hybrid mode', async () => {
-    searchModePreference.set('hybrid');
-    window.history.replaceState(null, '', '/?workspace=settings');
-    const state = new ExploreState(window);
-    const settings = createRawSnippet<unknown[]>((...params) => ({
-      render: () => '<button>Turned off</button>',
-      setup: (node: Element) => { node.addEventListener('click', () => (params[11]!() as () => void)()); }
-    }));
-    let on = true;
-    const client = createAPIClient(async input => new URL(input instanceof Request ? input.url : String(input)).pathname === '/api/v1/embeddings/local'
-      ? Response.json({ host: 'archive.example.test', enabled: on, provider: 'builtin', download_bytes: 0, phase: 'idle', done_bytes: 0, total_bytes: 0 })
-      : Response.json(exploreResponse()));
-    const rendered = render(AppShell, { client, state, settings: settings as never });
-    try {
-      expect(state.current.searchMode).toBe('hybrid');
-      on = false;
-      await fireEvent.click(await screen.findByRole('button', { name: 'Turned off' }));
-      expect(state.current.searchMode).toBe('full_text');
-      state.commitSearchIn('everything', 'orchard', state.current.searchMode);
-      expect(searchModePreference.value).toBe('hybrid');
-      on = true;
-      window.dispatchEvent(new Event('focus'));
-      await waitFor(() => expect(state.current.searchMode).toBe('hybrid'));
-      // A fresh visit starts in full text while search is off.
-      on = false;
-      window.history.replaceState(null, '', '/?workspace=settings');
-      const fresh = new ExploreState(window);
-      const reopened = render(AppShell, { client, state: fresh });
-      try {
-        await waitFor(() => expect(fresh.current.searchMode).toBe('full_text'));
-        expect(searchModePreference.value).toBe('hybrid');
-      } finally {
-        reopened.unmount();
-        fresh.destroy();
-      }
-    } finally {
-      rendered.unmount();
-      state.destroy();
-      searchModePreference.set(undefined);
     }
   });
 

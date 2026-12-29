@@ -87,7 +87,6 @@
     onOpenStatus = () => undefined,
     onCardDAVRequestConsumed = () => undefined,
     onAppearanceSaved = () => undefined,
-    onLocalSearchOff = () => undefined,
     onStatusChange = () => undefined,
     onDirectoryChange,
     onOpenPerson,
@@ -103,7 +102,6 @@
     onCategoryChange?: (categoryID: string) => void;
     onCardDAVRequestConsumed?: (key: number) => void;
     onAppearanceSaved?: (saved: SavedAppearance) => void;
-    onLocalSearchOff?: () => void;
     onStatusChange?: () => void;
     onDirectoryChange?: () => void | Promise<void>;
     onOpenPerson?: (personID: number) => void;
@@ -222,7 +220,6 @@
       localTurningOff = false;
       localStatus = data;
       localError = '';
-      onLocalSearchOff();
       refreshFeatureStatus();
       if (!configSaving) await loadSettings(true);
     } catch (cause) {

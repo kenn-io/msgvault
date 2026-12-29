@@ -1716,7 +1716,6 @@ it.each([
   let off = false;
   let finish!: () => void;
   const stopped = new Promise<void>(resolve => { finish = resolve; });
-  const onLocalSearchOff = vi.fn();
   const { client, operationsController, seen } = fixture(settingsDoc(), async request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
@@ -1725,16 +1724,14 @@ it.each([
     if (request.method === 'DELETE') { await stopped; off = true; }
     return Response.json(localStatus(off ? { provider: local.provider, download_bytes: 0 } : local));
   });
-  render(SettingsWorkspace, { client, operationsController, onLocalSearchOff });
+  render(SettingsWorkspace, { client, operationsController });
   const turnOff = await screen.findByRole('button', { name: 'Turn off, Search by meaning' });
   expect(within(searchRow()).getByText(chip, { selector: '.kit-chip__label' })).toBeDefined();
   await fireEvent.click(turnOff);
   expect(turnOff).toHaveProperty('disabled', true);
-  expect(onLocalSearchOff).not.toHaveBeenCalled();
   finish();
   await within(searchRow()).findByRole('button', { name: 'Turn on' });
   expect(within(searchRow()).queryByRole('button', { name: 'Turn off, Search by meaning' })).toBeNull();
-  expect(onLocalSearchOff).toHaveBeenCalledOnce();
   expect(seen.filter(request => request.path === '/api/v1/embeddings/local' && request.method === 'DELETE')).toHaveLength(1);
   expect(localPosts(seen)).toEqual([]);
 });
@@ -1750,7 +1747,6 @@ it('offers no Turn off during the first download', async () => {
 });
 
 it('keeps search on and reports a failed Turn off without turning it on', async () => {
-  const onLocalSearchOff = vi.fn();
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
@@ -1759,12 +1755,11 @@ it('keeps search on and reports a failed Turn off without turning it on', async 
     if (request.method === 'DELETE') return Response.json({ error: 'unavailable', message: 'config.toml is read-only' }, { status: 503 });
     return Response.json(localStatus({ enabled: true, provider: 'builtin' }));
   });
-  render(SettingsWorkspace, { client, operationsController, onLocalSearchOff });
+  render(SettingsWorkspace, { client, operationsController });
   await fireEvent.click(await screen.findByRole('button', { name: 'Turn off, Search by meaning' }));
   expect((await screen.findByRole('alert')).textContent).toContain('config.toml is read-only');
   expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull();
   expect(screen.getByRole('button', { name: 'Turn off, Search by meaning' })).toHaveProperty('disabled', false);
-  expect(onLocalSearchOff).not.toHaveBeenCalled();
   expect(localPosts(seen)).toEqual([]);
 });
 
