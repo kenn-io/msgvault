@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -400,7 +401,7 @@ func TestConversationPolicyPreviewPreservesArchive(t *testing.T) {
 	requirements.NoError(err)
 	target, pending, err := st.ConversationPolicyCleanupPending(ctx)
 	requirements.NoError(err)
-	preview := newPurgeExcludedMediaLocalCmd(defaultPurgeExcludedMediaDeps(ctx))
+	preview := mediapurge.Runtime{Open: openMediaPurgeArchive}.Command()
 	preview.SetArgs([]string{"--dry-run"})
 	requirements.NoError(preview.ExecuteContext(ctx))
 	after, err := st.ListConversationPolicies(ctx)

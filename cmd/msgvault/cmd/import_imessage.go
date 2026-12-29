@@ -89,9 +89,8 @@ func validateImessageFlags(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// imessageMediaPolicy is the media policy for Messages, shared by import and
-// purge. It applies the [imessage] config limits and lets a positive
-// --max-media-mb override the size cap (import passes 0 for no override).
+// imessageMediaPolicy applies the [imessage] limits to manual and scheduled
+// imports. A positive --max-media-mb overrides the size cap.
 func imessageMediaPolicy(overrideMB int64, cfg *config.Config) attachmentpolicy.Policy {
 	policy := cfg.IMessage.MediaPolicy()
 	if overrideMB > 0 {

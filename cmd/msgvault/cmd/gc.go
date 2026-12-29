@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -151,7 +152,7 @@ func runGCLocal(cmd *cobra.Command, options gcOptions) error {
 	// failed to remove. The daemon holds the attachment mutation lease around
 	// this whole subprocess (gc is an attachment-removal command) and runs an
 	// automatic repack afterwards for packed dead bytes.
-	removedBlobs, sweepErr := sweepUnreferencedLooseMedia(
+	removedBlobs, sweepErr := mediapurge.SweepLoose(
 		ctx, st, cfg.AttachmentsDir(), os.Remove,
 	)
 	if _, err := fmt.Fprintf(
