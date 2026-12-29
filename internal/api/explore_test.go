@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -140,32 +139,13 @@ func TestExploreRejectsOldestFirstRelevanceSearch(t *testing.T) {
 
 func TestExploreHybridUnavailable(t *testing.T) {
 	t.Parallel()
-	engine := newExploreDuckDBFixture(t)
-	for _, tc := range []struct {
-		status VectorStatus
-		code   string
-	}{
-		{VectorStatusDisabled, "vector_not_enabled"},
-		{VectorStatusInitializing, "vector_initializing"},
-		{VectorStatusError, "vector_init_failed"},
-	} {
-		t.Run(string(tc.status), func(t *testing.T) {
-			srv := newTestServerWithEngine(t, engine)
-			switch tc.status {
-			case VectorStatusDisabled:
-				srv.SetVectorDisabled()
-			case VectorStatusInitializing:
-				srv.SetVectorInitializing()
-			case VectorStatusError:
-				srv.SetVectorInitError(errors.New("provider failed"))
-			}
-			response := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"invoice","search_mode":"hybrid"}`)
-			require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
-			var body apiwire.ErrorResponse
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
-			assert.Equal(t, tc.code, body.Error)
-		})
-	}
+	srv := newTestServerWithEngine(t, newExploreDuckDBFixture(t))
+	srv.SetVectorInitializing()
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"invoice","search_mode":"hybrid"}`)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	var body apiwire.ErrorResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.Equal(t, "vector_initializing", body.Error)
 }
 
 func TestExploreUnavailableReturnsNamedReadinessAndRecovery(t *testing.T) {

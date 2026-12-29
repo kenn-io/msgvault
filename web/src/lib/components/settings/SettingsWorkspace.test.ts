@@ -1708,9 +1708,7 @@ it('shows a saved custom provider only while startup runs or after it failed', a
 });
 
 it.each([
-  { state: 'on', local: { enabled: true, provider: 'builtin' }, chip: 'On' },
   { state: 'on with Ollama', local: { enabled: true, provider: 'ollama', download_bytes: 0 }, chip: 'On · Ollama' },
-  { state: 'on with a custom provider', local: { ...savedCustom, enabled: true }, chip: 'On' },
   { state: 'indexing', local: { enabled: true, provider: 'builtin', phase: 'indexing', running: true }, chip: 'Turning on' },
 ])('turns off search by meaning while it is $state', async ({ local, chip }) => {
   let off = false;

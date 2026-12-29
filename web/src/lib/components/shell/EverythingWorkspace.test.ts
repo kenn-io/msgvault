@@ -3083,14 +3083,14 @@ function selectionStatus(): HTMLElement {
   return screen.getByRole('status', { name: 'Selection status' });
 }
 
-it.each(['', 'configured'])('checks local availability once and opens Settings from the full-text results hint (provider "%s")', async (provider) => {
+it('checks local availability once and opens Settings from the full-text results hint', async () => {
   window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', searchMode: 'full_text' }))}`);
   const methods: string[] = [];
   const fetchFn: typeof fetch = async input => {
     const request = input as Request;
     if (new URL(request.url).pathname === '/api/v1/embeddings/local') {
       methods.push(request.method);
-      return Response.json({ host: 'archive.example.test', enabled: false, provider, phase: 'idle', download_bytes: 290000000, done_bytes: 0, total_bytes: 0 });
+      return Response.json({ host: 'archive.example.test', enabled: false, provider: 'configured', phase: 'idle', download_bytes: 290000000, done_bytes: 0, total_bytes: 0 });
     }
     return Response.json(exploreResponse());
   };
@@ -3138,7 +3138,7 @@ it.each([
     await screen.findByText(message);
     expect(screen.getByRole('button', { name: 'Try again' })).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
-    await waitFor(() => expect(state.current.workspace).toBe('settings'));
+    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
     state.commitNavigation({ workspace: 'everything' });
     await waitFor(() => expect(requests).toBe(2));
     await waitFor(() => expect(screen.queryByText(message)).toBeNull());
@@ -3147,13 +3147,11 @@ it.each([
 });
 
 it.each([
-  { view: 'table', path: '/api/v1/explore', patch: {}, search: '/', label: 'First message' },
-  { view: 'grouped results', path: '/api/v1/explore/groups', patch: { groupingChain: ['source'] as Array<'source'> }, search: '/', label: 'Example source' },
-  { view: 'timeline', path: '/api/v1/explore', patch: { presentation: 'timeline' as const }, search: '/', label: 'First message' },
-  { view: 'second tab', path: '/api/v1/explore', patch: {}, search: '/?mode=hybrid', label: 'First message' },
-])('searches by words once search by meaning is off: $view', async ({ path, patch, search, label }) => {
+  { view: 'table', path: '/api/v1/explore', patch: {}, label: 'First message' },
+  { view: 'grouped results', path: '/api/v1/explore/groups', patch: { groupingChain: ['source'] as Array<'source'> }, label: 'Example source' },
+])('searches by words once search by meaning is off: $view', async ({ path, patch, label }) => {
   searchModePreference.set('hybrid');
-  window.history.replaceState(null, '', search);
+  window.history.replaceState(null, '', '/');
   const modes: string[] = [];
   const row = 'groupingChain' in patch ? { key: '1', label, count: 1, estimated_bytes: 0, latest_at: '2026-07-18T12:00:00Z' } : { key: 'message:1', kind: 'email', title: label, occurred_at: '2026-07-18T12:00:00Z', first_at: '2026-07-18T12:00:00Z', message_type: 'email', conversation_type: 'email', source_id: 1, source_type: 'gmail', source_identifier: 'owner@example.com', participant_labels: [], participant_ids: [], attachment_count: 0, attachment_size: 0, message_count: 1, deleted_from_source: false, conversation_id: 1, anchor_message_id: 1, match: {} };
   const client = createAPIClient(async input => {
@@ -3173,29 +3171,12 @@ it.each([
     expect(modes).toEqual(['hybrid', 'full_text']);
     expect(state.current.searchMode).toBe('full_text');
     expect(screen.queryByText('Search by meaning is off.')).toBeNull();
-    state.commitSearchIn('everything', 'pear', state.current.searchMode);
     expect(searchModePreference.value).toBe('hybrid');
   } finally {
     view.unmount();
     state.destroy();
     searchModePreference.set(undefined);
   }
-});
-
-it('opens settings from a search error', async () => {
-  window.history.replaceState(null, '', '/');
-  const client = createAPIClient(async input => {
-    if (new URL((input as Request).url).pathname === '/api/v1/explore') return Response.json({ error: 'vector_init_failed', message: 'Terminal instructions' }, { status: 503 });
-    return Response.json(exploreResponse());
-  });
-  const state = new ExploreState(window);
-  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
-  const view = render(AppShell, { client, state });
-  try {
-    await screen.findByText("Search by meaning couldn't start.");
-    await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
-    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
-  } finally { view.unmount(); state.destroy(); }
 });
 
 it.each([

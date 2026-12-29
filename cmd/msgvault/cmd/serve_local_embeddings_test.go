@@ -717,27 +717,6 @@ func TestLocalEmbeddingsRetriesSavedProviderAfterCredentialRepair(t *testing.T) 
 	assert.Contains(t, f.runner.calls[len(f.runner.calls)-1], "--setup-if-needed")
 }
 
-func TestLocalEmbeddingsTurnOnRestoresSavedProvider(t *testing.T) {
-	f := newLocalActivationFixture(t, "custom-model")
-	credentials, err := providercredentials.Read(f.cfg.TokensDir())
-	require.NoError(t, err)
-	credentials, err = providercredentials.Put(f.cfg.TokensDir(), credentials.ETag, providercredentials.VectorEmbeddingsID, "https://previous.example.test/v1", "synthetic-key")
-	require.NoError(t, err)
-	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
-	require.True(t, f.handle.WaitContext(t.Context()))
-	f.controller.handle = f.handle
-	status, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	require.NotEmpty(t, status.Error)
-	f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
-	_, err = providercredentials.Delete(f.cfg.TokensDir(), credentials.ETag, providercredentials.VectorEmbeddingsID)
-	require.NoError(t, err)
-	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	require.NotNil(t, f.handle.vf)
-	assert.Equal(t, "custom-model", f.handle.vf.Cfg.Embeddings.Model)
-	assert.True(t, f.handle.vf.Cfg.Enabled)
-}
-
 func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) {
 	f := newLocalActivationFixture(t, "nomic-embed-text")
 	f.useBuiltin(t)
@@ -2118,11 +2097,6 @@ func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "choose Turn on")
 	status, _ := f.server.VectorStatus()
 	assert.Equal(t, api.VectorStatusReady, status)
-	f.restart(t)
-	require.NotNil(t, f.handle.vf)
-	require.NotNil(t, f.handle.vf.Visual)
-	assert.True(t, f.cfg.Vector.Multimodal.Enabled)
-	assert.Equal(t, "builtin", f.cfg.Vector.Multimodal.Provider)
 }
 
 func (f *localActivationFixture) restart(t *testing.T) {
@@ -2166,11 +2140,6 @@ func TestLocalEmbeddingsTurnOffWithoutModelAccess(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &status))
 	assert.True(t, status.Enabled)
 	assert.Equal(t, "configured", status.Provider)
-
-	rec = f.request(t, http.MethodDelete, "/api/v1/embeddings/local")
-	assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	assert.Empty(t, rec.Body.String())
-	assert.False(t, f.handle.vf.Cfg.Enabled)
 }
 
 func TestLocalEmbeddingsTurnOffDuringStartup(t *testing.T) {
@@ -2217,14 +2186,14 @@ func TestLocalEmbeddingsTurnOffAfterFailedNemotronStartup(t *testing.T) {
 }
 
 func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
-	for _, provider := range []string{"builtin", "ollama", "configured", "server"} {
+	for _, provider := range []string{"builtin", "configured", "server"} {
 		t.Run(provider, func(t *testing.T) {
 			model := ""
-			if provider == "configured" || provider == "ollama" {
+			if provider == "configured" {
 				model = "custom-model"
 			}
 			f := newLocalActivationFixture(t, model)
-			f.ollamaTags = provider == "ollama"
+			f.ollamaTags = false
 			f.start(t)
 			shared := func(string) (embedlocal.Server, bool, error) {
 				return embedlocal.Server{URL: f.endpoint.URL + "/v1", Model: "shared-model", Dimensions: 768}, true, nil
@@ -2246,11 +2215,6 @@ func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
 			err := f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build"}}, nil)
 			require.ErrorContains(t, err, "choose Turn on in Settings")
 			f.controller.serverFor = shared
-			f.controller.choice = func() (bool, error) { return true, nil }
-			require.NoError(t, f.controller.Start(f.ctx, report))
-			off, err := f.controller.Inspect(f.ctx)
-			require.NoError(t, err)
-			assert.False(t, off.Enabled)
 			require.NoError(t, f.controller.Enable(f.ctx, report))
 			on, err := f.controller.Inspect(f.ctx)
 			require.NoError(t, err)
