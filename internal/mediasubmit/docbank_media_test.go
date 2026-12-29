@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
@@ -733,10 +734,10 @@ func TestBeeperMediaRetainActionFence(t *testing.T) {
 	t.Parallel()
 	for _, mutation := range []struct {
 		name  string
-		apply func(*testing.T, *mediaWorld, store.BeeperMediaOperation)
+		apply func(*testing.T, *mediaWorld, mediadelivery.Operation)
 		code  string
 	}{
-		{name: "dedup-hide", code: "no_live_occurrence", apply: func(t *testing.T, world *mediaWorld, operation store.BeeperMediaOperation) {
+		{name: "dedup-hide", code: "no_live_occurrence", apply: func(t *testing.T, world *mediaWorld, operation mediadelivery.Operation) {
 			t.Helper()
 			var survivor int64
 			require.NoError(t, world.st.DB().QueryRowContext(t.Context(), world.st.Rebind(
@@ -744,7 +745,7 @@ func TestBeeperMediaRetainActionFence(t *testing.T) {
 			_, err := world.st.MergeDuplicates(t.Context(), survivor, []int64{operation.MessageID}, "retain-hide")
 			require.NoError(t, err)
 		}},
-		{name: "source-delete", code: "no_live_occurrence", apply: func(t *testing.T, world *mediaWorld, operation store.BeeperMediaOperation) {
+		{name: "source-delete", code: "no_live_occurrence", apply: func(t *testing.T, world *mediaWorld, operation mediadelivery.Operation) {
 			t.Helper()
 			var sourceID int64
 			var sourceMessageID string
@@ -752,7 +753,7 @@ func TestBeeperMediaRetainActionFence(t *testing.T) {
 				Scan(&sourceID, &sourceMessageID))
 			require.NoError(t, world.st.MarkMessageDeleted(sourceID, sourceMessageID))
 		}},
-		{name: "attachment-replacement", code: "source_changed", apply: func(t *testing.T, world *mediaWorld, operation store.BeeperMediaOperation) {
+		{name: "attachment-replacement", code: "source_changed", apply: func(t *testing.T, world *mediaWorld, operation mediadelivery.Operation) {
 			t.Helper()
 			_, err := world.st.DB().ExecContext(t.Context(), world.st.Rebind(
 				`UPDATE attachments SET content_hash = ? WHERE id = ?`), strings.Repeat("f", 64), operation.AttachmentID)
@@ -770,7 +771,7 @@ func TestBeeperMediaRetainActionFence(t *testing.T) {
 			operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "retain-fence", time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
-			require.Equal(store.BeeperMediaOperationRetain, operation.Kind)
+			require.Equal(mediadelivery.OperationRetain, operation.Kind)
 			docbank := newFakeDocbank(t)
 			server := httptest.NewServer(docbank)
 			defer server.Close()
@@ -871,7 +872,7 @@ func TestBeeperMediaArtifactActionFence(t *testing.T) {
 				for range 4 {
 					op, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "artifact-fence", time.Now().UTC())
 					require.NoError(err)
-					if ok && op.Kind == store.BeeperMediaOperationArtifact {
+					if ok && op.Kind == mediadelivery.OperationArtifact {
 						break
 					}
 					_, err = worker.RunBatch(t.Context())
@@ -880,12 +881,12 @@ func TestBeeperMediaArtifactActionFence(t *testing.T) {
 				operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "artifact-fence", time.Now().UTC())
 				require.NoError(err)
 				require.True(ok)
-				require.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+				require.Equal(mediadelivery.OperationArtifact, operation.Kind)
 				mappings, err := world.st.ListLiveBeeperMediaMappings(t.Context(), "artifact-fence", operation.ProcessingKey, 100)
 				require.NoError(err)
 				require.NotEmpty(mappings)
 				donor := mappings[0]
-				var surviving store.BeeperMediaMapping
+				var surviving mediadelivery.Mapping
 				if shared {
 					require.Len(mappings, 2)
 					surviving = mappings[1]
@@ -960,7 +961,7 @@ func TestBeeperMediaProcessSupplierRace(t *testing.T) {
 	operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "destination-race", time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationProcess, operation.Kind)
+	assert.Equal(mediadelivery.OperationProcess, operation.Kind)
 	var sourceID int64
 	require.NoError(world.st.DB().QueryRowContext(t.Context(), `SELECT source_id FROM messages WHERE source_message_id = 'voice1'`).Scan(&sourceID))
 	archiveUID, err := world.st.ArchiveUIDContext(t.Context())
@@ -1043,7 +1044,7 @@ func TestBeeperMediaProcessRaceKeepsPendingSupplier(t *testing.T) {
 			operation, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "destination-race-shared", time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
-			require.Equal(store.BeeperMediaOperationProcess, operation.Kind)
+			require.Equal(mediadelivery.OperationProcess, operation.Kind)
 			var sourceID int64
 			require.NoError(world.st.DB().QueryRowContext(t.Context(), world.st.Rebind(`
 				SELECT source_id FROM messages WHERE source_message_id = ?`), retained.MessageID).Scan(&sourceID))
@@ -1086,7 +1087,7 @@ func TestBeeperMediaProcessRaceKeepsPendingSupplier(t *testing.T) {
 			resumed, ok, err := world.st.NextBeeperMediaOperation(t.Context(), "destination-race-shared", time.Now().UTC())
 			require.NoError(err)
 			require.True(ok)
-			assert.Equal(store.BeeperMediaOperationProcess, resumed.Kind)
+			assert.Equal(mediadelivery.OperationProcess, resumed.Kind)
 			assert.Equal(operation.OperationID, resumed.OperationID)
 			require.NoError(submitter.process(t.Context(), t.Context(), archiveUID, resumed))
 			deliveries = deliveryRows(t, world.st, "destination-race-shared")
@@ -1316,7 +1317,7 @@ func TestBeeperMediaTranscriptBoundary(t *testing.T) {
 	assert.Greater(len(docbank.transcripts[0]), 32768)
 	docbank.mu.Unlock()
 
-	candidate := store.BeeperMediaCandidate{SourceType: "beeper", SourceIdentifier: "signal",
+	candidate := mediadelivery.Candidate{SourceType: "beeper", SourceIdentifier: "signal",
 		SourceConversationID: "chat", SourceMessageID: "message-1", SourceAttachmentID: "beeper:mxc://audio",
 		SourcePartKey: "beeper:mxc://audio", ContentHash: strings.Repeat("a", 64), ByteLength: 10}
 	_, _, err := describeMedia(syntheticRaw(t, "message-1", "mxc://audio", strings.Repeat("x", 16777216)), candidate, "archive")

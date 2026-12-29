@@ -1,8 +1,6 @@
-package store_test
+package mediadelivery_test
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -14,98 +12,20 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 )
-
-type beeperAudio struct {
-	messageID, attachmentID int64
-	sourceMessageID, hash   string
-	raw                     []byte
-}
-
-func newBeeperMediaFixture(t *testing.T) *storetest.Fixture {
-	t.Helper()
-	f := storetest.New(t)
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
-		`UPDATE sources SET source_type = 'beeper', identifier = ? WHERE id = ?`), "signal", f.Source.ID)
-	require.NoError(t, err)
-	// A Beeper importer classifies each room; an unclassified chat room stays
-	// out of default search.
-	_, err = f.Store.RefreshConversationPolicy(t.Context(), []int64{f.ConvID}, time.Now())
-	require.NoError(t, err)
-	return f
-}
-
-// addBeeperAudio writes the message, raw JSON, and CAS entry for a Beeper
-// voice note.
-func addBeeperAudio(t *testing.T, st *store.Store, sourceID, conversationID int64, sourceMessageID, hash string) beeperAudio {
-	t.Helper()
-	messageID, err := st.UpsertMessage(&store.Message{ConversationID: conversationID, SourceID: sourceID,
-		SourceMessageID: sourceMessageID, MessageType: "beeper", SizeEstimate: 100})
-	require.NoError(t, err)
-	raw := []byte(fmt.Sprintf(`{"id":%q,"attachments":[{"id":"mxc://audio/%s"}]}`, sourceMessageID, sourceMessageID))
-	require.NoError(t, st.UpsertMessageRawWithFormat(messageID, raw, "beeper_json"))
-	require.NoError(t, st.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
-		Filename: "voice.wav", MIMEType: "audio/wav", StoragePath: hash[:2] + "/" + hash,
-		ContentHash: hash, Size: 44, SourceAttachmentID: "beeper:mxc://audio/" + sourceMessageID,
-		SourcePartKey: "beeper:mxc://audio/" + sourceMessageID, MediaType: "voice_note",
-		State: attachmentpolicy.StateStored, Role: store.AttachmentRoleStandalone,
-		RoleSource: store.AttachmentRoleSourceImporterSemantics,
-	}))
-	var attachmentID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT id FROM attachments WHERE message_id = ? AND content_hash = ?`), messageID, hash).Scan(&attachmentID))
-	return beeperAudio{messageID: messageID, attachmentID: attachmentID, sourceMessageID: sourceMessageID, hash: hash, raw: raw}
-}
-
-func (a beeperAudio) mapping(destination, revision, processingKey string) store.BeeperMediaMapping {
-	rawDigest := sha256.Sum256(a.raw)
-	transcript := ""
-	if processingKey != "" {
-		transcript = strings.Repeat("b", 64)
-	}
-	return store.BeeperMediaMapping{
-		DestinationKey: destination, OccurrenceRef: "msgvault:" + a.sourceMessageID, Revision: revision,
-		SourceType: "beeper", SourceIdentifier: "signal", SourceConversationID: "default-thread",
-		SourceMessageID: a.sourceMessageID, SourceAttachmentID: "beeper:mxc://audio/" + a.sourceMessageID,
-		SourcePartKey: "beeper:mxc://audio/" + a.sourceMessageID, MessageID: a.messageID,
-		AttachmentID: a.attachmentID, SourceSHA256: a.hash, ByteLength: 44,
-		RawHash: hex.EncodeToString(rawDigest[:]), TranscriptSHA256: transcript,
-		OccurrenceJSON: `{"ref":"msgvault:` + a.sourceMessageID + `","revision":"` + revision + `"}`,
-		Filename:       "voice.wav", MIMEType: "audio/wav", ProcessingKey: processingKey,
-		ProcessingProvider: "beeper", ProcessingProfile: "supplied-transcript",
-	}
-}
-
-func retainOperation(mapping store.BeeperMediaMapping) store.BeeperMediaOperation {
-	return store.BeeperMediaOperation{Kind: store.BeeperMediaOperationRetain, DestinationKey: mapping.DestinationKey,
-		OccurrenceRef: mapping.OccurrenceRef, Revision: mapping.Revision}
-}
-
-// retainAudio records a mapping and applies an accepted retention receipt.
-func retainAudio(t *testing.T, st *store.Store, mapping store.BeeperMediaMapping, occurrenceID string) {
-	t.Helper()
-	require.NoError(t, st.ReconcileBeeperMediaMapping(t.Context(), mapping))
-	prepared, err := st.PrepareBeeperMediaOperation(t.Context(), retainOperation(mapping))
-	require.NoError(t, err)
-	applied, err := st.FinishBeeperMediaOperation(t.Context(), prepared, store.BeeperMediaResult{
-		VaultUID: "vault", DocbankSourceID: "source-" + mapping.SourceSHA256[:4], SourceVersionID: "version",
-		ContentVersionID: "content", DocbankOccurrenceID: occurrenceID, CoverageState: "unprocessed",
-	})
-	require.NoError(t, err)
-	require.True(t, applied)
-}
 
 func TestBeeperMediaKeyChangeKeepsSharedDelivery(t *testing.T) {
 	require, assert := require.New(t), assert.New(t)
-	f := newBeeperMediaFixture(t)
-	first := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "first", strings.Repeat("a", 64))
-	second := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "second", first.hash)
-	a := first.mapping("shared", "revision", "old-key")
-	b := second.mapping("shared", "revision", "old-key")
-	retainAudio(t, f.Store, a, "first-occurrence")
-	retainAudio(t, f.Store, b, "second-occurrence")
+	f := mediafixture.NewBeeperMedia(t)
+	first := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "first", strings.Repeat("a", 64))
+	second := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "second", first.Hash)
+	a := first.Mapping("shared", "revision", "old-key")
+	b := second.Mapping("shared", "revision", "old-key")
+	mediafixture.RetainAudio(t, f.Store, a, "first-occurrence")
+	mediafixture.RetainAudio(t, f.Store, b, "second-occurrence")
 	// Make the old delivery due first without depending on clock precision.
 	_, err := f.Store.DB().ExecContext(t.Context(), `UPDATE beeper_media_deliveries
 		SET next_action_at = '2000-01-01 00:00:00' WHERE processing_key = 'old-key'`)
@@ -133,15 +53,15 @@ func liveMessageIDs(t *testing.T, st *store.Store) []string {
 func TestBeeperMediaOperationReplay(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
-	audio := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "message-1", strings.Repeat("a", 64))
-	mapping := audio.mapping("destination-a", "revision-1", "processing-a")
+	f := mediafixture.NewBeeperMedia(t)
+	audio := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "message-1", strings.Repeat("a", 64))
+	mapping := audio.Mapping("destination-a", "revision-1", "processing-a")
 	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), mapping))
 
 	operation, ok, err := f.Store.NextBeeperMediaOperation(t.Context(), mapping.DestinationKey, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationRetain, operation.Kind)
+	assert.Equal(mediadelivery.OperationRetain, operation.Kind)
 	parsed, err := uuid.Parse(operation.OperationID)
 	require.NoError(err)
 	assert.Equal(uuid.Version(4), parsed.Version())
@@ -155,16 +75,16 @@ func TestBeeperMediaOperationReplay(t *testing.T) {
 
 	wrong := first
 	wrong.OperationID = uuid.NewString()
-	applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), wrong, store.BeeperMediaResult{
+	applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), wrong, mediadelivery.Result{
 		VaultUID: "vault", DocbankSourceID: "wrong", DocbankOccurrenceID: "wrong"})
 	require.NoError(err)
 	assert.False(applied)
-	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), first, store.BeeperMediaResult{
+	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), first, mediadelivery.Result{
 		VaultUID: "vault", DocbankSourceID: "source", SourceVersionID: "version",
 		ContentVersionID: "content", DocbankOccurrenceID: "occurrence", CoverageState: "unprocessed"})
 	require.NoError(err)
 	assert.True(applied)
-	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), first, store.BeeperMediaResult{
+	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), first, mediadelivery.Result{
 		VaultUID: "vault", DocbankSourceID: "late", DocbankOccurrenceID: "late"})
 	require.NoError(err)
 	assert.False(applied)
@@ -172,7 +92,7 @@ func TestBeeperMediaOperationReplay(t *testing.T) {
 	artifact, ok, err := f.Store.NextBeeperMediaOperation(t.Context(), mapping.DestinationKey, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationArtifact, artifact.Kind)
+	assert.Equal(mediadelivery.OperationArtifact, artifact.Kind)
 	artifact.FrozenRequestJSON = `{"occurrence_id":"occurrence","sha256":"first"}`
 	artifact.DocbankSourceID, artifact.DocbankOccurrenceID = "source", "occurrence"
 	savedArtifact, err := f.Store.PrepareBeeperMediaOperation(t.Context(), artifact)
@@ -182,14 +102,14 @@ func TestBeeperMediaOperationReplay(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(savedArtifact.OperationID, replayed.OperationID)
 	assert.JSONEq(`{"occurrence_id":"occurrence","sha256":"first"}`, replayed.FrozenRequestJSON)
-	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), replayed, store.BeeperMediaResult{SuppliedInputID: "input"})
+	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), replayed, mediadelivery.Result{SuppliedInputID: "input"})
 	require.NoError(err)
 	assert.True(applied)
 
 	process, ok, err := f.Store.NextBeeperMediaOperation(t.Context(), mapping.DestinationKey, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationProcess, process.Kind)
+	assert.Equal(mediadelivery.OperationProcess, process.Kind)
 	assert.Equal("input", process.SuppliedInputID)
 	assert.NotEqual(replayed.OperationID, process.OperationID)
 	process.FrozenRequestJSON = `{"profile":"supplied-transcript","supplied_input_id":"input"}`
@@ -198,7 +118,7 @@ func TestBeeperMediaOperationReplay(t *testing.T) {
 	process, err = f.Store.PrepareBeeperMediaOperation(t.Context(), process)
 	require.NoError(err)
 	assert.Equal("source", process.DocbankSourceID)
-	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), process, store.BeeperMediaResult{
+	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), process, mediadelivery.Result{
 		JobID: "job", OperationState: "queued", CoverageState: "pending"})
 	require.NoError(err)
 	assert.True(applied)
@@ -206,13 +126,13 @@ func TestBeeperMediaOperationReplay(t *testing.T) {
 	status, ok, err := f.Store.NextBeeperMediaOperation(t.Context(), mapping.DestinationKey, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationStatus, status.Kind)
+	assert.Equal(mediadelivery.OperationStatus, status.Kind)
 	assert.Equal(process.OperationID, status.OperationID)
-	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), status, store.BeeperMediaResult{OperationState: "running"})
+	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), status, mediadelivery.Result{OperationState: "running"})
 	require.NoError(err)
 	assert.True(applied)
 	// A rejected poll blocks the delivery but keeps its job for restart.
-	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), status, store.BeeperMediaResult{ErrorCode: "unauthorized"})
+	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), status, mediadelivery.Result{ErrorCode: "unauthorized"})
 	require.NoError(err)
 	assert.True(applied)
 	_, ok, err = f.Store.NextBeeperMediaOperation(t.Context(), mapping.DestinationKey, time.Now().UTC().Add(time.Hour))
@@ -222,10 +142,10 @@ func TestBeeperMediaOperationReplay(t *testing.T) {
 	resumed, ok, err := f.Store.NextBeeperMediaOperation(t.Context(), mapping.DestinationKey, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationStatus, resumed.Kind)
+	assert.Equal(mediadelivery.OperationStatus, resumed.Kind)
 	assert.Equal("job", resumed.JobID)
 	assert.Equal(process.OperationID, resumed.OperationID)
-	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), resumed, store.BeeperMediaResult{
+	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), resumed, mediadelivery.Result{
 		OperationState: "succeeded", CoverageState: "transcribed", Terminal: true})
 	require.NoError(err)
 	assert.True(applied)
@@ -239,18 +159,18 @@ func TestBeeperMediaOperationReplay(t *testing.T) {
 	assert.Equal("transcribed", coverage)
 
 	// A completion for a superseded revision cannot publish over the new one.
-	other := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "message-2", strings.Repeat("c", 64))
-	old := other.mapping("destination-a", "revision-old", "")
+	other := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "message-2", strings.Repeat("c", 64))
+	old := other.Mapping("destination-a", "revision-old", "")
 	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), old))
-	oldOperation, err := f.Store.PrepareBeeperMediaOperation(t.Context(), retainOperation(old))
+	oldOperation, err := f.Store.PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(old))
 	require.NoError(err)
-	newer := other.mapping("destination-a", "revision-new", "")
+	newer := other.Mapping("destination-a", "revision-new", "")
 	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), newer))
-	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), oldOperation, store.BeeperMediaResult{
+	applied, err = f.Store.FinishBeeperMediaOperation(t.Context(), oldOperation, mediadelivery.Result{
 		VaultUID: "vault", DocbankSourceID: "stale", DocbankOccurrenceID: "stale"})
 	require.NoError(err)
 	assert.False(applied)
-	newOperation, err := f.Store.PrepareBeeperMediaOperation(t.Context(), retainOperation(newer))
+	newOperation, err := f.Store.PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(newer))
 	require.NoError(err)
 	assert.NotEqual(oldOperation.OperationID, newOperation.OperationID)
 	var oldState, oldSource string
@@ -266,18 +186,18 @@ func TestBeeperMediaOperationReplay(t *testing.T) {
 func TestBeeperMediaReconsiderBlocked(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
-	finish := map[string]store.BeeperMediaResult{
+	f := mediafixture.NewBeeperMedia(t)
+	finish := map[string]mediadelivery.Result{
 		"remote":    {ErrorCode: "forbidden"},
 		"codec":     {ErrorCode: "unsupported_media"},
 		"source":    {ErrorCode: "source_changed"},
 		"withdrawn": {ErrorCode: "no_live_occurrence", Revoked: true},
 	}
 	for i, name := range []string{"remote", "codec", "source", "withdrawn"} {
-		audio := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, name, strings.Repeat(string(rune('a'+i)), 64))
-		mapping := audio.mapping("reconsider", "r1", "")
+		audio := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, name, strings.Repeat(string(rune('a'+i)), 64))
+		mapping := audio.Mapping("reconsider", "r1", "")
 		require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), mapping))
-		prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), retainOperation(mapping))
+		prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(mapping))
 		require.NoError(err)
 		applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), prepared, finish[name])
 		require.NoError(err)
@@ -312,16 +232,16 @@ func TestBeeperMediaReconsiderBlocked(t *testing.T) {
 func TestBeeperMediaUnsupportedDelivery(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 	shared, solo := strings.Repeat("a", 64), strings.Repeat("c", 64)
-	first := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "first", shared)
-	second := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "second", shared)
-	remote := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "remote", solo)
-	finish := func(mapping store.BeeperMediaMapping, code string) {
+	first := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "first", shared)
+	second := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "second", shared)
+	remote := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "remote", solo)
+	finish := func(mapping mediadelivery.Mapping, code string) {
 		t.Helper()
-		prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), retainOperation(mapping))
+		prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(mapping))
 		require.NoError(err)
-		applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), prepared, store.BeeperMediaResult{ErrorCode: code})
+		applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{ErrorCode: code})
 		require.NoError(err)
 		require.True(applied)
 	}
@@ -342,10 +262,10 @@ func TestBeeperMediaUnsupportedDelivery(t *testing.T) {
 		require.NoError(rows.Err())
 		return result
 	}
-	firstMapping := first.mapping("unsupported", "r1", "shared-key")
-	secondMapping := second.mapping("unsupported", "r1", "shared-key")
-	remoteMapping := remote.mapping("unsupported", "r1", "solo-key")
-	for _, mapping := range []store.BeeperMediaMapping{firstMapping, secondMapping, remoteMapping} {
+	firstMapping := first.Mapping("unsupported", "r1", "shared-key")
+	secondMapping := second.Mapping("unsupported", "r1", "shared-key")
+	remoteMapping := remote.Mapping("unsupported", "r1", "solo-key")
+	for _, mapping := range []mediadelivery.Mapping{firstMapping, secondMapping, remoteMapping} {
 		require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), mapping))
 	}
 
@@ -367,19 +287,19 @@ func TestBeeperMediaUnsupportedDelivery(t *testing.T) {
 	assert.Equal(want["shared-key"], deliveries()["shared-key"])
 
 	// A changed source revision can supply the audio again.
-	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), first.mapping("unsupported", "r2", "shared-key")))
+	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), first.Mapping("unsupported", "r2", "shared-key")))
 	assert.Equal("pending-artifact::true", deliveries()["shared-key"])
 }
 
 func TestBeeperMediaWithdrawnDelivery(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 	hash := strings.Repeat("a", 64)
-	first := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "first", hash)
-	second := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "second", hash)
-	mappings := []store.BeeperMediaMapping{
-		first.mapping("withdrawn", "r1", "shared-key"), second.mapping("withdrawn", "r1", "shared-key"),
+	first := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "first", hash)
+	second := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "second", hash)
+	mappings := []mediadelivery.Mapping{
+		first.Mapping("withdrawn", "r1", "shared-key"), second.Mapping("withdrawn", "r1", "shared-key"),
 	}
 	for _, mapping := range mappings {
 		require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), mapping))
@@ -395,10 +315,10 @@ func TestBeeperMediaWithdrawnDelivery(t *testing.T) {
 		return fmt.Sprintf("%s:%s:%t", phase, code, scheduled)
 	}
 	for i, mapping := range mappings {
-		prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), retainOperation(mapping))
+		prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(mapping))
 		require.NoError(err)
 		require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, mapping.SourceMessageID))
-		applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), prepared, store.BeeperMediaResult{
+		applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{
 			ErrorCode: "no_live_occurrence", Revoked: true,
 		})
 		require.NoError(err)
@@ -412,22 +332,22 @@ func TestBeeperMediaWithdrawnDelivery(t *testing.T) {
 	assert.Equal("blocked:no_live_occurrence:false", deliveryState(), "a restart does not restore the source")
 
 	// Restoring the same revision resumes its delivery and preserves its receipt path.
-	require.NoError(f.Store.ClearMessageDeletedFromSource(f.Source.ID, first.sourceMessageID))
-	retainAudio(t, f.Store, mappings[0], "restored-occurrence")
+	require.NoError(f.Store.ClearMessageDeletedFromSource(f.Source.ID, first.SourceMessageID))
+	mediafixture.RetainAudio(t, f.Store, mappings[0], "restored-occurrence")
 	assert.Equal("pending-artifact::true", deliveryState())
 	operation, ok, err := f.Store.NextBeeperMediaOperation(t.Context(), "withdrawn", time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationArtifact, operation.Kind)
+	assert.Equal(mediadelivery.OperationArtifact, operation.Kind)
 }
 
 func TestBeeperMediaRevocationLifecycle(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
-	audio := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "superseded", strings.Repeat("a", 64))
-	old := audio.mapping("revocation", "old", "old-key")
-	newer := audio.mapping("revocation", "new", "new-key")
+	f := mediafixture.NewBeeperMedia(t)
+	audio := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "superseded", strings.Repeat("a", 64))
+	old := audio.Mapping("revocation", "old", "old-key")
+	newer := audio.Mapping("revocation", "new", "new-key")
 	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), old))
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		UPDATE beeper_media_deliveries
@@ -454,22 +374,22 @@ func TestBeeperMediaRevocationLifecycle(t *testing.T) {
 	assert.Equal("pending-process", phase)
 	assert.Empty(code)
 
-	bulk := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "bulk", strings.Repeat("b", 64))
-	bulkMapping := bulk.mapping("revocation-bulk", "r1", "bulk-key")
-	retainAudio(t, f.Store, bulkMapping, "bulk-occurrence")
+	bulk := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "bulk", strings.Repeat("b", 64))
+	bulkMapping := bulk.Mapping("revocation-bulk", "r1", "bulk-key")
+	mediafixture.RetainAudio(t, f.Store, bulkMapping, "bulk-occurrence")
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		UPDATE beeper_media_deliveries
 		SET phase = 'pending-artifact', next_action_at = CURRENT_TIMESTAMP
 		WHERE destination_key = ? AND processing_key = ?`), bulkMapping.DestinationKey, bulkMapping.ProcessingKey)
 	require.NoError(err)
-	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, bulk.sourceMessageID))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, bulk.SourceMessageID))
 	require.NoError(f.Store.RevokeStaleBeeperMediaMappings(t.Context(), bulkMapping.DestinationKey))
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT phase, error_code FROM beeper_media_deliveries
 		WHERE destination_key = ? AND processing_key = ?`), bulkMapping.DestinationKey, bulkMapping.ProcessingKey).Scan(&phase, &code))
 	assert.Equal("blocked", phase)
 	assert.Equal("no_live_occurrence", code)
-	require.NoError(f.Store.ClearMessageDeletedFromSource(f.Source.ID, bulk.sourceMessageID))
+	require.NoError(f.Store.ClearMessageDeletedFromSource(f.Source.ID, bulk.SourceMessageID))
 	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), bulkMapping))
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT phase, error_code FROM beeper_media_deliveries
@@ -479,21 +399,21 @@ func TestBeeperMediaRevocationLifecycle(t *testing.T) {
 
 	// The full sweep revokes pending and source-unavailable suppliers together.
 	// The shared delivery waits until the last supplier disappears.
-	pendingAudio := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "sweep-pending", strings.Repeat("e", 64))
-	sourceAudio := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "sweep-source", strings.Repeat("e", 64))
-	pendingMapping := pendingAudio.mapping("revocation-sweep", "r1", "sweep-key")
-	sourceMapping := sourceAudio.mapping("revocation-sweep", "r1", "sweep-key")
-	for _, mapping := range []store.BeeperMediaMapping{pendingMapping, sourceMapping} {
+	pendingAudio := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "sweep-pending", strings.Repeat("e", 64))
+	sourceAudio := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "sweep-source", strings.Repeat("e", 64))
+	pendingMapping := pendingAudio.Mapping("revocation-sweep", "r1", "sweep-key")
+	sourceMapping := sourceAudio.Mapping("revocation-sweep", "r1", "sweep-key")
+	for _, mapping := range []mediadelivery.Mapping{pendingMapping, sourceMapping} {
 		require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), mapping))
 	}
-	prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), retainOperation(sourceMapping))
+	prepared, err := f.Store.PrepareBeeperMediaOperation(t.Context(), mediafixture.RetainOperation(sourceMapping))
 	require.NoError(err)
-	applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), prepared, store.BeeperMediaResult{
+	applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{
 		ErrorCode: "source_unavailable", SourceUnavailable: true})
 	require.NoError(err)
 	require.True(applied)
-	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, pendingAudio.sourceMessageID))
-	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, sourceAudio.sourceMessageID))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, pendingAudio.SourceMessageID))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, sourceAudio.SourceMessageID))
 	require.NoError(f.Store.RevokeStaleBeeperMediaMappings(t.Context(), pendingMapping.DestinationKey))
 	var pendingState, sourceState string
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
@@ -513,13 +433,13 @@ func TestBeeperMediaRevocationLifecycle(t *testing.T) {
 	assert.Equal("blocked", phase)
 	assert.Equal("no_live_occurrence", code)
 
-	gapAudio := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "gap-revision", strings.Repeat("d", 64))
-	retainedGap := gapAudio.mapping("revocation-gap", "r1", "gap-key")
-	retainAudio(t, f.Store, retainedGap, "gap-occurrence")
+	gapAudio := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "gap-revision", strings.Repeat("d", 64))
+	retainedGap := gapAudio.Mapping("revocation-gap", "r1", "gap-key")
+	mediafixture.RetainAudio(t, f.Store, retainedGap, "gap-occurrence")
 	gapMapping := retainedGap
 	gapMapping.Revision = "r-gap"
 	gapMapping.RetentionOperationID = ""
-	gapMapping.RetentionState = store.BeeperMediaRetentionBlocked
+	gapMapping.RetentionState = mediadelivery.RetentionBlocked
 	gapMapping.ErrorCode = "source_raw_invalid"
 	gapMapping.NextActionAt = time.Time{}
 	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), gapMapping))
@@ -543,9 +463,9 @@ func TestBeeperMediaRevocationLifecycle(t *testing.T) {
 	assert.Equal("pending-artifact", phase)
 	assert.Empty(code)
 
-	observing := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "observing", strings.Repeat("c", 64))
-	observingMapping := observing.mapping("revocation-observing", "r1", "observing-key")
-	retainAudio(t, f.Store, observingMapping, "observing-occurrence")
+	observing := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "observing", strings.Repeat("c", 64))
+	observingMapping := observing.Mapping("revocation-observing", "r1", "observing-key")
+	mediafixture.RetainAudio(t, f.Store, observingMapping, "observing-occurrence")
 	dueAt := time.Now().UTC().Add(-time.Minute)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		UPDATE beeper_media_deliveries
@@ -556,11 +476,11 @@ func TestBeeperMediaRevocationLifecycle(t *testing.T) {
 		    next_action_at = ?
 		WHERE destination_key = ? AND processing_key = ?`), dueAt, observingMapping.DestinationKey, observingMapping.ProcessingKey)
 	require.NoError(err)
-	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, observing.sourceMessageID))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, observing.SourceMessageID))
 	operation, ok, err := f.Store.NextBeeperMediaOperation(t.Context(), observingMapping.DestinationKey, time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
-	assert.Equal(store.BeeperMediaOperationStatus, operation.Kind)
+	assert.Equal(mediadelivery.OperationStatus, operation.Kind)
 	assert.Equal("source-cccc", operation.DocbankSourceID)
 	assert.Equal("job-c", operation.JobID)
 }
@@ -583,13 +503,13 @@ func TestBeeperMediaUnchangedReconciliationDoesNotWrite(t *testing.T) {
 	for _, state := range []string{"pending", "retained", "blocked"} {
 		t.Run(state, func(t *testing.T) {
 			require := require.New(t)
-			audio := addBeeperAudio(t, st, source.ID, conversation, state, strings.Repeat("a", 64))
-			mapping := audio.mapping("unchanged", "r1", "shared-key")
+			audio := mediafixture.AddBeeperAudio(t, st, source.ID, conversation, state, strings.Repeat("a", 64))
+			mapping := audio.Mapping("unchanged", "r1", "shared-key")
 			if state == "blocked" {
-				mapping.RetentionState, mapping.ErrorCode = store.BeeperMediaRetentionBlocked, "source_raw_invalid"
+				mapping.RetentionState, mapping.ErrorCode = mediadelivery.RetentionBlocked, "source_raw_invalid"
 			}
 			if state == "retained" {
-				retainAudio(t, st, mapping, "retained-occurrence")
+				mediafixture.RetainAudio(t, st, mapping, "retained-occurrence")
 			} else {
 				require.NoError(st.ReconcileBeeperMediaMapping(t.Context(), mapping))
 			}
@@ -601,16 +521,16 @@ func TestBeeperMediaUnchangedReconciliationDoesNotWrite(t *testing.T) {
 func TestBeeperMediaLiveMappings(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 	hash := strings.Repeat("d", 64)
-	first := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "m1", hash)
-	second := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "m2", hash)
-	firstMapping, secondMapping := first.mapping("live", "r1", ""), second.mapping("live", "r1", "")
-	retainAudio(t, f.Store, firstMapping, "occurrence-1")
-	retainAudio(t, f.Store, secondMapping, "occurrence-2")
+	first := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "m1", hash)
+	second := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "m2", hash)
+	firstMapping, secondMapping := first.Mapping("live", "r1", ""), second.Mapping("live", "r1", "")
+	mediafixture.RetainAudio(t, f.Store, firstMapping, "occurrence-1")
+	mediafixture.RetainAudio(t, f.Store, secondMapping, "occurrence-2")
 	assert.Equal([]string{"m1=occurrence-1", "m2=occurrence-2"}, liveMessageIDs(t, f.Store))
 
-	_, err := f.Store.MergeDuplicates(t.Context(), second.messageID, []int64{first.messageID}, "batch-hide")
+	_, err := f.Store.MergeDuplicates(t.Context(), second.MessageID, []int64{first.MessageID}, "batch-hide")
 	require.NoError(err)
 	assert.Equal([]string{"m2=occurrence-2"}, liveMessageIDs(t, f.Store))
 	_, err = f.Store.UndoDedup(t.Context(), "batch-hide")
@@ -626,17 +546,17 @@ func TestBeeperMediaLiveMappings(t *testing.T) {
 
 	// Same-key byte replacement withdraws only the replaced occurrence.
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET content_hash = ? WHERE id = ?`),
-		strings.Repeat("e", 64), second.attachmentID)
+		strings.Repeat("e", 64), second.AttachmentID)
 	require.NoError(err)
 	assert.Equal([]string{"m1=occurrence-1"}, liveMessageIDs(t, f.Store))
 
 	// A reaction-only update does not withdraw an unchanged audio occurrence.
-	require.NoError(f.Store.UpsertMessageRawWithFormat(first.messageID,
+	require.NoError(f.Store.UpsertMessageRawWithFormat(first.MessageID,
 		[]byte(`{"id":"m1","reactions":[{"reactionKey":"👍"}],"attachments":[{"id":"mxc://audio/m1"}]}`), "beeper_json"))
 	assert.Equal([]string{"m1=occurrence-1"}, liveMessageIDs(t, f.Store))
 
 	// Hard deletion removes the last live occurrence.
-	_, err = f.Store.MergeDuplicates(t.Context(), second.messageID, []int64{first.messageID}, "batch-delete")
+	_, err = f.Store.MergeDuplicates(t.Context(), second.MessageID, []int64{first.MessageID}, "batch-delete")
 	require.NoError(err)
 	_, err = f.Store.DeleteDedupedBatch("batch-delete")
 	require.NoError(err)
@@ -649,31 +569,31 @@ func TestBeeperMediaLiveMappings(t *testing.T) {
 func TestBeeperMediaDiscovery(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 	initial, err := f.Store.LoadBeeperMediaScan(t.Context(), "missing")
 	require.NoError(err)
-	assert.Equal(store.BeeperMediaScan{DestinationKey: "missing"}, initial)
+	assert.Equal(mediadelivery.Scan{DestinationKey: "missing"}, initial)
 	var checkpoints int
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key = 'beeper_media_scan:missing'`).Scan(&checkpoints))
 	assert.Zero(checkpoints, "the first audio checkpoint load writes nothing")
-	var audios []beeperAudio
-	for i := range 101 {
-		audios = append(audios, addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID,
+	var audios []mediafixture.BeeperAudio
+	for i := range 3 {
+		audios = append(audios, mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID,
 			fmt.Sprintf("m%03d", i), fmt.Sprintf("%064x", i+1)))
 	}
 	gmail, err := f.Store.GetOrCreateSource("gmail", "other@example.com")
 	require.NoError(err)
 	gmailConversation, err := f.Store.EnsureConversation(t.Context(), gmail.ID, "gmail-thread", "Thread")
 	require.NoError(err)
-	addBeeperAudio(t, f.Store, gmail.ID, gmailConversation, "gmail-audio", strings.Repeat("f", 64))
-	_, err = f.Store.MergeDuplicates(t.Context(), audios[1].messageID, []int64{audios[0].messageID}, "hidden")
+	mediafixture.AddBeeperAudio(t, f.Store, gmail.ID, gmailConversation, "gmail-audio", strings.Repeat("f", 64))
+	_, err = f.Store.MergeDuplicates(t.Context(), audios[1].MessageID, []int64{audios[0].MessageID}, "hidden")
 	require.NoError(err)
 
-	page, err := f.Store.ListBeeperMediaCandidates(t.Context(), 0, 100)
+	page, err := f.Store.ListBeeperMediaCandidates(t.Context(), 0, 2)
 	require.NoError(err)
-	require.Len(page, 100)
-	assert.Equal(audios[1].attachmentID, page[0].AttachmentID)
-	rest, err := f.Store.ListBeeperMediaCandidates(t.Context(), page[99].AttachmentID, 100)
+	require.Len(page, 2)
+	assert.Equal(audios[1].AttachmentID, page[0].AttachmentID)
+	rest, err := f.Store.ListBeeperMediaCandidates(t.Context(), page[1].AttachmentID, 2)
 	require.NoError(err)
 	require.Len(rest, 1)
 	assert.Equal("gmail", rest[0].SourceType)
@@ -684,11 +604,11 @@ func TestBeeperMediaDiscovery(t *testing.T) {
 	scan, err := f.Store.LoadBeeperMediaScan(t.Context(), "discovery")
 	require.NoError(err)
 	advanced := scan
-	advanced.AfterAttachmentID, advanced.PassHighWater = page[99].AttachmentID, 200
+	advanced.AfterAttachmentID, advanced.PassHighWater = page[1].AttachmentID, 200
 	swapped, err := f.Store.AdvanceBeeperMediaScan(t.Context(), "discovery", scan, advanced)
 	require.NoError(err)
 	assert.True(swapped)
-	swapped, err = f.Store.AdvanceBeeperMediaScan(t.Context(), "discovery", scan, store.BeeperMediaScan{DestinationKey: "discovery"})
+	swapped, err = f.Store.AdvanceBeeperMediaScan(t.Context(), "discovery", scan, mediadelivery.Scan{DestinationKey: "discovery"})
 	require.NoError(err)
 	assert.False(swapped)
 	loaded, err := f.Store.LoadBeeperMediaScan(t.Context(), "discovery")
@@ -696,14 +616,14 @@ func TestBeeperMediaDiscovery(t *testing.T) {
 	assert.Equal(advanced, loaded)
 
 	// A failing item moves behind its peers instead of starving them.
-	poison, healthy := audios[1].mapping("discovery", "r", ""), audios[2].mapping("discovery", "r", "")
+	poison, healthy := audios[1].Mapping("discovery", "r", ""), audios[2].Mapping("discovery", "r", "")
 	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), poison))
 	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), healthy))
 	next, ok, err := f.Store.NextBeeperMediaOperation(t.Context(), "discovery", time.Now().UTC())
 	require.NoError(err)
 	require.True(ok)
 	assert.Equal(poison.OccurrenceRef, next.OccurrenceRef)
-	applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), next, store.BeeperMediaResult{ErrorCode: "server_error", Retry: true})
+	applied, err := f.Store.FinishBeeperMediaOperation(t.Context(), next, mediadelivery.Result{ErrorCode: "server_error", Retry: true})
 	require.NoError(err)
 	require.True(applied)
 	next, ok, err = f.Store.NextBeeperMediaOperation(t.Context(), "discovery", time.Now().UTC())
@@ -724,11 +644,11 @@ func TestBeeperMediaDiscovery(t *testing.T) {
 	_, err = f.Store.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 100)
 	require.Error(err)
 	require.NoError(f.Store.CompleteAttachmentChangeReconciliation(t.Context(), store.BeeperMediaAttachmentConsumerKey, again.BaselineSequence))
-	late := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "late", strings.Repeat("9", 64))
+	late := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "late", strings.Repeat("9", 64))
 	changes, err := f.Store.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 100)
 	require.NoError(err)
 	require.NotEmpty(changes)
-	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), late.mapping("discovery", "r", "")))
+	require.NoError(f.Store.ReconcileBeeperMediaMapping(t.Context(), late.Mapping("discovery", "r", "")))
 	require.NoError(f.Store.AdvanceAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey, changes[len(changes)-1].Sequence))
 	changes, err = f.Store.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 100)
 	require.NoError(err)
@@ -738,7 +658,7 @@ func TestBeeperMediaDiscovery(t *testing.T) {
 func TestBeeperMediaCandidateAttachmentStates(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 	gmail, err := f.Store.GetOrCreateSource("gmail", "rod@example.com")
 	require.NoError(err)
 	gmailConversation, err := f.Store.EnsureConversation(t.Context(), gmail.ID, "gmail-thread", "Thread")
@@ -746,30 +666,30 @@ func TestBeeperMediaCandidateAttachmentStates(t *testing.T) {
 	states := []string{"", "stored", "pending", "failed", "skipped"}
 	want := make(map[int64]string)
 	for i, state := range states {
-		audio := addBeeperAudio(t, f.Store, gmail.ID, gmailConversation,
+		audio := mediafixture.AddBeeperAudio(t, f.Store, gmail.ID, gmailConversation,
 			fmt.Sprintf("gmail-%s-%d", state, i), fmt.Sprintf("%064x", i+1))
 		if state == "" {
-			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = NULL WHERE id = ?`), audio.attachmentID)
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = NULL WHERE id = ?`), audio.AttachmentID)
 		} else {
 			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = ? WHERE id = ?`),
-				state, audio.attachmentID)
+				state, audio.AttachmentID)
 		}
 		require.NoError(err)
 		if state == "" || state == "stored" {
-			want[audio.attachmentID] = state
+			want[audio.AttachmentID] = state
 		}
 	}
-	zeroBytes := addBeeperAudio(t, f.Store, gmail.ID, gmailConversation, "gmail-zero-bytes", fmt.Sprintf("%064x", 9))
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET size = 0 WHERE id = ?`), zeroBytes.attachmentID)
+	zeroBytes := mediafixture.AddBeeperAudio(t, f.Store, gmail.ID, gmailConversation, "gmail-zero-bytes", fmt.Sprintf("%064x", 9))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET size = 0 WHERE id = ?`), zeroBytes.AttachmentID)
 	require.NoError(err)
 	// Legacy Beeper audio has a NULL state; only rows with archived bytes count.
-	legacyStored := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "beeper-legacy-stored", strings.Repeat("a", 64))
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = NULL WHERE id = ?`), legacyStored.attachmentID)
+	legacyStored := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "beeper-legacy-stored", strings.Repeat("a", 64))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = NULL WHERE id = ?`), legacyStored.AttachmentID)
 	require.NoError(err)
-	want[legacyStored.attachmentID] = ""
-	legacyMissing := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "beeper-legacy-missing", strings.Repeat("c", 64))
+	want[legacyStored.AttachmentID] = ""
+	legacyMissing := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "beeper-legacy-missing", strings.Repeat("c", 64))
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = NULL, storage_path = '' WHERE id = ?`),
-		legacyMissing.attachmentID)
+		legacyMissing.AttachmentID)
 	require.NoError(err)
 
 	candidates, err := f.Store.ListBeeperMediaCandidates(t.Context(), 0, 10)
@@ -785,7 +705,7 @@ func TestBeeperMediaCandidateAttachmentStates(t *testing.T) {
 func TestBeeperMediaMergeSkipsPreservedAudioWithOldProviderReference(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 
 	conversationIdentity := "!merge:beeper.local"
 	historicalConversation, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, conversationIdentity, "Thread")
@@ -796,18 +716,18 @@ func TestBeeperMediaMergeSkipsPreservedAudioWithOldProviderReference(t *testing.
 	require.NoError(err)
 
 	hash := strings.Repeat("a", 64)
-	historical := addBeeperAudio(t, f.Store, f.Source.ID, historicalConversation, "history-audio", hash)
-	live := addBeeperAudio(t, f.Store, destination.ID, destinationConversation, "live-audio", hash)
+	historical := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, historicalConversation, "history-audio", hash)
+	live := mediafixture.AddBeeperAudio(t, f.Store, destination.ID, destinationConversation, "live-audio", hash)
 	senderID, err := f.Store.EnsureParticipant("sender@example.test", "Example Sender", "example.test")
 	require.NoError(err)
 	sentAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		UPDATE messages SET sender_id = ?, sent_at = ? WHERE id IN (?, ?)
-	`), senderID, sentAt, historical.messageID, live.messageID)
+	`), senderID, sentAt, historical.MessageID, live.MessageID)
 	require.NoError(err)
 
 	// Preserve the old filename while the live occurrence keeps its own name.
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET filename = 'historical-audio.ogg' WHERE id = ?`), historical.attachmentID)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET filename = 'historical-audio.ogg' WHERE id = ?`), historical.AttachmentID)
 	require.NoError(err)
 	merged, err := f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
 		FromSourceID: f.Source.ID, IntoSourceID: destination.ID,
@@ -823,17 +743,17 @@ func TestBeeperMediaMergeSkipsPreservedAudioWithOldProviderReference(t *testing.
 		FROM attachments attachment
 		JOIN source_merge_preserved_attachments marker ON marker.attachment_id = attachment.id
 		WHERE attachment.message_id = ?
-	`), live.messageID).Scan(&copiedID, &copiedPartKey, &copiedProviderAttachmentID))
+	`), live.MessageID).Scan(&copiedID, &copiedPartKey, &copiedProviderAttachmentID))
 	assert.Contains(copiedProviderAttachmentID, "history-audio")
 	assert.Contains(copiedPartKey, "msgvault-archive:")
 
 	candidates, err := f.Store.ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1, "the survivor's provider reference is the only current audio candidate")
-	assert.Equal(live.attachmentID, candidates[0].AttachmentID)
+	assert.Equal(live.AttachmentID, candidates[0].AttachmentID)
 	assert.Equal("beeper:mxc://audio/live-audio", candidates[0].SourceAttachmentID)
 
-	stale := live.mapping("preserved-copy", "revision", "")
+	stale := live.Mapping("preserved-copy", "revision", "")
 	stale.SourceIdentifier = destination.Identifier
 	stale.SourceConversationID = conversationIdentity
 	stale.OccurrenceRef = "msgvault:preserved-copy"
@@ -847,7 +767,7 @@ func TestBeeperMediaMergeSkipsPreservedAudioWithOldProviderReference(t *testing.
 		SELECT retention_state, error_code FROM beeper_media_occurrences
 		WHERE destination_key = ? AND occurrence_ref = ? AND revision = ?
 	`), stale.DestinationKey, stale.OccurrenceRef, stale.Revision).Scan(&state, &errorCode))
-	assert.Equal(store.BeeperMediaRetentionRevoked, state)
+	assert.Equal(mediadelivery.RetentionRevoked, state)
 	assert.Equal("no_live_occurrence", errorCode)
 }
 
@@ -867,7 +787,7 @@ func TestBeeperMediaSchemaReopen(t *testing.T) {
 	require.NoError(err)
 	conversation, err := st.EnsureConversation(t.Context(), source.ID, "default-thread", "Thread")
 	require.NoError(err)
-	audio := addBeeperAudio(t, st, source.ID, conversation, "message-1", strings.Repeat("a", 64))
+	audio := mediafixture.AddBeeperAudio(t, st, source.ID, conversation, "message-1", strings.Repeat("a", 64))
 	_, err = st.DB().ExecContext(t.Context(), `DROP TABLE beeper_media_deliveries`)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `DROP TABLE beeper_media_occurrences`)
@@ -879,7 +799,7 @@ func TestBeeperMediaSchemaReopen(t *testing.T) {
 	var messages int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
 	assert.Equal(1, messages)
-	mapping := audio.mapping("destination", "revision", "processing")
+	mapping := audio.Mapping("destination", "revision", "processing")
 	require.NoError(st.ReconcileBeeperMediaMapping(t.Context(), mapping))
 	pending, ok, err := st.NextBeeperMediaOperation(t.Context(), "destination", time.Now().UTC())
 	require.NoError(err)
@@ -913,7 +833,7 @@ func TestBeeperMediaSchemaReopen(t *testing.T) {
 func TestMessageMediaOccurrences(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newBeeperMediaFixture(t)
+	f := mediafixture.NewBeeperMedia(t)
 	ctx := t.Context()
 	list := func(messageID int64) []store.MessageMediaOccurrence {
 		t.Helper()
@@ -921,107 +841,107 @@ func TestMessageMediaOccurrences(t *testing.T) {
 		require.NoError(err)
 		return occurrences
 	}
-	retentionState := func(audio beeperAudio) string {
+	retentionState := func(audio mediafixture.BeeperAudio) string {
 		t.Helper()
 		var state string
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT retention_state FROM beeper_media_occurrences
-			WHERE destination_key = 'reader' AND occurrence_ref = ?`), "msgvault:"+audio.sourceMessageID).Scan(&state))
+			WHERE destination_key = 'reader' AND occurrence_ref = ?`), "msgvault:"+audio.SourceMessageID).Scan(&state))
 		return state
 	}
 
-	retained := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "retained", strings.Repeat("1", 64))
-	retainAudio(t, f.Store, retained.mapping("reader", "r1", "key"), "occurrence-1")
-	occurrences := list(retained.messageID)
+	retained := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "retained", strings.Repeat("1", 64))
+	mediafixture.RetainAudio(t, f.Store, retained.Mapping("reader", "r1", "key"), "occurrence-1")
+	occurrences := list(retained.MessageID)
 	require.Len(occurrences, 1)
 	assert.Equal(store.MessageMediaOccurrence{
-		MessageID: retained.messageID, ConversationID: f.ConvID,
+		MessageID: retained.MessageID, ConversationID: f.ConvID,
 		ContainingTitle: "Default Thread",
-		AttachmentID:    retained.attachmentID, Filename: "voice.wav", Size: 44, AttachmentState: attachmentpolicy.StateStored,
-		OccurrenceRef: "msgvault:retained", Revision: "r1", RetentionState: store.BeeperMediaRetentionRetained,
+		AttachmentID:    retained.AttachmentID, Filename: "voice.wav", Size: 44, AttachmentState: attachmentpolicy.StateStored,
+		OccurrenceRef: "msgvault:retained", Revision: "r1", RetentionState: mediadelivery.RetentionRetained,
 		VaultUID: "vault", DocbankSourceID: "source-1111", SourceVersionID: "version",
 		ContentVersionID: "content", DeliveryProfile: "supplied-transcript", DeliveryPhase: "pending-artifact", BytesArchived: true,
 	}, occurrences[0])
 	date := time.Date(2026, time.July, 18, 12, 0, 0, 0, time.UTC)
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET subject = ?, sent_at = ? WHERE id = ?`), "Quarterly review", date, retained.messageID)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET subject = ?, sent_at = ? WHERE id = ?`), "Quarterly review", date, retained.MessageID)
 	require.NoError(err)
-	occurrences = list(retained.messageID)
+	occurrences = list(retained.MessageID)
 	assert.Equal("Quarterly review", occurrences[0].ContainingTitle)
 	require.NotNil(occurrences[0].OccurredAt)
 	assert.True(date.Equal(*occurrences[0].OccurredAt))
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET subject = '', sent_at = NULL WHERE id = ?`), retained.messageID)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET subject = '', sent_at = NULL WHERE id = ?`), retained.MessageID)
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE conversations SET title = '' WHERE id = ?`), f.ConvID)
 	require.NoError(err)
-	occurrences = list(retained.messageID)
+	occurrences = list(retained.MessageID)
 	assert.Empty(occurrences[0].ContainingTitle)
 	assert.Nil(occurrences[0].OccurredAt)
 	internalDate := date.Add(-time.Hour)
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sent_at = NULL, received_at = ?, internal_date = ? WHERE id = ?`), date, internalDate, retained.messageID)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sent_at = NULL, received_at = ?, internal_date = ? WHERE id = ?`), date, internalDate, retained.MessageID)
 	require.NoError(err)
-	occurrences = list(retained.messageID)
+	occurrences = list(retained.MessageID)
 	require.NotNil(occurrences[0].OccurredAt)
 	assert.True(date.Equal(*occurrences[0].OccurredAt))
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET received_at = NULL WHERE id = ?`), retained.messageID)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET received_at = NULL WHERE id = ?`), retained.MessageID)
 	require.NoError(err)
-	occurrences = list(retained.messageID)
+	occurrences = list(retained.MessageID)
 	require.NotNil(occurrences[0].OccurredAt)
 	assert.True(internalDate.Equal(*occurrences[0].OccurredAt))
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE beeper_media_deliveries SET phase = 'done',
 		operation_state = 'succeeded', supplied_input_id = 'input-key' WHERE destination_key = 'reader' AND processing_key = 'key'`))
 	require.NoError(err)
-	occurrences = list(retained.messageID)
+	occurrences = list(retained.MessageID)
 	require.Len(occurrences, 1)
 	assert.Equal("done", occurrences[0].DeliveryPhase)
 	assert.Equal("succeeded", occurrences[0].DeliveryOperationState)
 	assert.Equal("input-key", occurrences[0].SuppliedInputID)
 	awaiting := []store.MessageMediaOccurrence{{
-		AttachmentID: retained.attachmentID, Filename: "voice.wav", Size: 44, BytesArchived: true, AttachmentState: attachmentpolicy.StateStored,
+		AttachmentID: retained.AttachmentID, Filename: "voice.wav", Size: 44, BytesArchived: true, AttachmentState: attachmentpolicy.StateStored,
 	}}
-	other, err := f.Store.ListMessageMediaOccurrences(ctx, "other-destination", retained.messageID)
+	other, err := f.Store.ListMessageMediaOccurrences(ctx, "other-destination", retained.MessageID)
 	require.NoError(err)
 	assert.Equal(awaiting, other, "another destination has not discovered it")
 
-	pending := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "pending", strings.Repeat("2", 64))
-	require.NoError(f.Store.ReconcileBeeperMediaMapping(ctx, pending.mapping("reader", "r1", "")))
-	occurrences = list(pending.messageID)
+	pending := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "pending", strings.Repeat("2", 64))
+	require.NoError(f.Store.ReconcileBeeperMediaMapping(ctx, pending.Mapping("reader", "r1", "")))
+	occurrences = list(pending.MessageID)
 	require.Len(occurrences, 1)
-	assert.Equal(store.BeeperMediaRetentionPending, occurrences[0].RetentionState)
+	assert.Equal(mediadelivery.RetentionPending, occurrences[0].RetentionState)
 	assert.Empty(occurrences[0].DocbankSourceID)
 
-	revoked := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "revoked", strings.Repeat("3", 64))
-	revokedMapping := revoked.mapping("reader", "r1", "")
+	revoked := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "revoked", strings.Repeat("3", 64))
+	revokedMapping := revoked.Mapping("reader", "r1", "")
 	require.NoError(f.Store.ReconcileBeeperMediaMapping(ctx, revokedMapping))
-	prepared, err := f.Store.PrepareBeeperMediaOperation(ctx, retainOperation(revokedMapping))
+	prepared, err := f.Store.PrepareBeeperMediaOperation(ctx, mediafixture.RetainOperation(revokedMapping))
 	require.NoError(err)
 	applied, err := f.Store.FinishBeeperMediaOperation(ctx, prepared,
-		store.BeeperMediaResult{ErrorCode: "no_live_occurrence", Revoked: true})
+		mediadelivery.Result{ErrorCode: "no_live_occurrence", Revoked: true})
 	require.NoError(err)
 	require.True(applied)
-	listed := list(revoked.messageID)
+	listed := list(revoked.MessageID)
 	require.Len(listed, 1)
 	assert.True(listed[0].BytesArchived, "live audio with only a revoked mapping stays captured")
 	assert.Empty(listed[0].OccurrenceRef)
 
 	// Reading never revokes: the worker owns that transition.
-	deleted := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "deleted", strings.Repeat("4", 64))
-	retainAudio(t, f.Store, deleted.mapping("reader", "r1", ""), "occurrence-4")
-	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, deleted.sourceMessageID))
-	assert.Empty(list(deleted.messageID))
-	assert.Equal(store.BeeperMediaRetentionRetained, retentionState(deleted))
+	deleted := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "deleted", strings.Repeat("4", 64))
+	mediafixture.RetainAudio(t, f.Store, deleted.Mapping("reader", "r1", ""), "occurrence-4")
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, deleted.SourceMessageID))
+	assert.Empty(list(deleted.MessageID))
+	assert.Equal(mediadelivery.RetentionRetained, retentionState(deleted))
 
-	hidden := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "hidden", strings.Repeat("5", 64))
-	retainAudio(t, f.Store, hidden.mapping("reader", "r1", ""), "occurrence-5")
-	require.Len(list(hidden.messageID), 1)
-	_, err = f.Store.MergeDuplicates(t.Context(), retained.messageID, []int64{hidden.messageID}, "batch-hide")
+	hidden := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "hidden", strings.Repeat("5", 64))
+	mediafixture.RetainAudio(t, f.Store, hidden.Mapping("reader", "r1", ""), "occurrence-5")
+	require.Len(list(hidden.MessageID), 1)
+	_, err = f.Store.MergeDuplicates(t.Context(), retained.MessageID, []int64{hidden.MessageID}, "batch-hide")
 	require.NoError(err)
-	assert.Empty(list(hidden.messageID))
+	assert.Empty(list(hidden.MessageID))
 
-	replaced := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "replaced", strings.Repeat("6", 64))
-	retainAudio(t, f.Store, replaced.mapping("reader", "r1", ""), "occurrence-6")
+	replaced := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "replaced", strings.Repeat("6", 64))
+	mediafixture.RetainAudio(t, f.Store, replaced.Mapping("reader", "r1", ""), "occurrence-6")
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET content_hash = ? WHERE id = ?`),
-		strings.Repeat("7", 64), replaced.attachmentID)
+		strings.Repeat("7", 64), replaced.AttachmentID)
 	require.NoError(err)
-	listed = list(replaced.messageID)
+	listed = list(replaced.MessageID)
 	require.Len(listed, 1)
 	assert.True(listed[0].BytesArchived, "changed bytes remain captured without using the old occurrence")
 	assert.Empty(listed[0].OccurrenceRef)
@@ -1041,31 +961,31 @@ func TestMessageMediaOccurrences(t *testing.T) {
 		{"attachment.bin", "application/octet-stream", "", "credential_unavailable", false, false},
 		{"header.bin", "application/octet-stream", "", "unsupported_media", false, false},
 	} {
-		video := addBeeperAudio(t, f.Store, gmail.ID, gmailConversation, "gmail-"+file.name, digestString(file.name))
+		video := mediafixture.AddBeeperAudio(t, f.Store, gmail.ID, gmailConversation, "gmail-"+file.name, mediafixture.DigestString(file.name))
 		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET filename = ?, mime_type = ?, media_type = ?
-			WHERE id = ?`), file.name, file.mime, file.mediaType, video.attachmentID)
+			WHERE id = ?`), file.name, file.mime, file.mediaType, video.AttachmentID)
 		require.NoError(err)
-		mapping := video.mapping("reader", "r1", "")
+		mapping := video.Mapping("reader", "r1", "")
 		mapping.SourceType, mapping.SourceIdentifier, mapping.SourceConversationID = "gmail", "other@example.com", "gmail-thread"
 		if file.discovered {
-			mapping.RetentionState, mapping.ErrorCode = store.BeeperMediaRetentionBlocked, file.code
+			mapping.RetentionState, mapping.ErrorCode = mediadelivery.RetentionBlocked, file.code
 			require.NoError(f.Store.ReconcileBeeperMediaMapping(ctx, mapping))
 		} else {
 			require.NoError(f.Store.ReconcileBeeperMediaMapping(ctx, mapping))
-			prepared, err := f.Store.PrepareBeeperMediaOperation(ctx, retainOperation(mapping))
+			prepared, err := f.Store.PrepareBeeperMediaOperation(ctx, mediafixture.RetainOperation(mapping))
 			require.NoError(err)
-			applied, err := f.Store.FinishBeeperMediaOperation(ctx, prepared, store.BeeperMediaResult{ErrorCode: file.code})
+			applied, err := f.Store.FinishBeeperMediaOperation(ctx, prepared, mediadelivery.Result{ErrorCode: file.code})
 			require.NoError(err)
 			require.True(applied)
 		}
-		listed = list(video.messageID)
+		listed = list(video.MessageID)
 		for _, destination := range []string{"", "other-destination"} {
-			local, err := f.Store.ListMessageMediaOccurrences(ctx, destination, video.messageID)
+			local, err := f.Store.ListMessageMediaOccurrences(ctx, destination, video.MessageID)
 			require.NoError(err)
 			if file.hidden {
 				assert.Empty(local, file.name)
 			} else {
-				assert.Equal([]store.MessageMediaOccurrence{{AttachmentID: video.attachmentID,
+				assert.Equal([]store.MessageMediaOccurrence{{AttachmentID: video.AttachmentID,
 					Filename: file.name, Size: 44, BytesArchived: true, AttachmentState: attachmentpolicy.StateStored}}, local, file.name)
 			}
 		}
@@ -1074,32 +994,32 @@ func TestMessageMediaOccurrences(t *testing.T) {
 			continue
 		}
 		require.Len(listed, 1, file.name)
-		assert.Equal(store.BeeperMediaRetentionBlocked, listed[0].RetentionState, file.name)
+		assert.Equal(mediadelivery.RetentionBlocked, listed[0].RetentionState, file.name)
 		assert.Equal(file.code, listed[0].ErrorCode, file.name)
 		if file.name == "attachment.bin" {
 			mapping.DestinationKey = "duplicate-destination"
 			require.NoError(f.Store.ReconcileBeeperMediaMapping(ctx, mapping))
-			local, err := f.Store.ListMessageMediaOccurrences(ctx, "", video.messageID)
+			local, err := f.Store.ListMessageMediaOccurrences(ctx, "", video.MessageID)
 			require.NoError(err)
 			require.Len(local, 1, "multiple mappings classify one attachment")
-			_, err = f.Store.MergeDuplicates(t.Context(), retained.messageID, []int64{video.messageID}, "hide-generic")
+			_, err = f.Store.MergeDuplicates(t.Context(), retained.MessageID, []int64{video.MessageID}, "hide-generic")
 			require.NoError(err)
-			local, err = f.Store.ListMessageMediaOccurrences(ctx, "", video.messageID)
+			local, err = f.Store.ListMessageMediaOccurrences(ctx, "", video.MessageID)
 			require.NoError(err)
 			assert.Empty(local)
 		}
 		if file.name == "header.bin" {
 			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET content_hash = ? WHERE id = ?`),
-				digestString("replacement"), video.attachmentID)
+				mediafixture.DigestString("replacement"), video.AttachmentID)
 			require.NoError(err)
-			local, err := f.Store.ListMessageMediaOccurrences(ctx, "", video.messageID)
+			local, err := f.Store.ListMessageMediaOccurrences(ctx, "", video.MessageID)
 			require.NoError(err)
 			assert.Empty(local, "the old header classification does not follow replaced bytes")
 			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET content_hash = ? WHERE id = ?`),
-				video.hash, video.attachmentID)
+				video.Hash, video.AttachmentID)
 			require.NoError(err)
-			require.NoError(f.Store.MarkMessageDeleted(gmail.ID, video.sourceMessageID))
-			local, err = f.Store.ListMessageMediaOccurrences(ctx, "", video.messageID)
+			require.NoError(f.Store.MarkMessageDeleted(gmail.ID, video.SourceMessageID))
+			local, err = f.Store.ListMessageMediaOccurrences(ctx, "", video.MessageID)
 			require.NoError(err)
 			assert.Empty(local)
 		}
@@ -1113,23 +1033,23 @@ func TestMessageMediaOccurrences(t *testing.T) {
 		{"call", "audio/mpeg"},
 		{"note.ogg", "application/octet-stream"},
 	} {
-		audio := addBeeperAudio(t, f.Store, gmail.ID, gmailConversation, "gmail-stored-"+file.name,
-			digestString("stored-"+file.name))
+		audio := mediafixture.AddBeeperAudio(t, f.Store, gmail.ID, gmailConversation, "gmail-stored-"+file.name,
+			mediafixture.DigestString("stored-"+file.name))
 		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET filename = ?, mime_type = ?, media_type = ''
-			WHERE id = ?`), file.name, file.mime, audio.attachmentID)
+			WHERE id = ?`), file.name, file.mime, audio.AttachmentID)
 		require.NoError(err)
-		listed = list(audio.messageID)
+		listed = list(audio.MessageID)
 		require.Len(listed, 1, file.name)
 		assert.True(listed[0].BytesArchived, file.name)
 		if file.name == "note.ogg" {
-			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_role = 'unknown' WHERE id = ?`), audio.attachmentID)
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_role = 'unknown' WHERE id = ?`), audio.AttachmentID)
 			require.NoError(err)
-			listed = list(audio.messageID)
+			listed = list(audio.MessageID)
 			require.Len(listed, 1)
 			assert.True(listed[0].BytesArchived)
 			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sources SET identifier = '' WHERE id = ?`), gmail.ID)
 			require.NoError(err)
-			listed = list(audio.messageID)
+			listed = list(audio.MessageID)
 			require.Len(listed, 1)
 			assert.True(listed[0].BytesArchived)
 		}
@@ -1151,32 +1071,32 @@ func TestMessageMediaOccurrences(t *testing.T) {
 		{"slack:F04", "", "slack:pending:F04", false},
 		{"slack:F05", "", "none", false},
 	} {
-		audio := addBeeperAudio(t, f.Store, slack.ID, slackConversation, "alias-"+alias.sourceAttachmentID,
-			digestString(alias.sourceAttachmentID))
+		audio := mediafixture.AddBeeperAudio(t, f.Store, slack.ID, slackConversation, "alias-"+alias.sourceAttachmentID,
+			mediafixture.DigestString(alias.sourceAttachmentID))
 		storagePath := alias.placeholder
 		switch storagePath {
 		case "":
-			storagePath = audio.hash[:2] + "/" + audio.hash
+			storagePath = audio.Hash[:2] + "/" + audio.Hash
 		case "none":
 			storagePath = ""
 		}
 		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments
 			SET content_hash = '', storage_path = ?, attachment_state = NULLIF(?, ''), source_attachment_id = ?,
 			    filename = 'voice.ogg', mime_type = 'audio/ogg'
-			WHERE id = ?`), storagePath, alias.state, alias.sourceAttachmentID, audio.attachmentID)
+			WHERE id = ?`), storagePath, alias.state, alias.sourceAttachmentID, audio.AttachmentID)
 		require.NoError(err)
-		listed = list(audio.messageID)
+		listed = list(audio.MessageID)
 		require.Len(listed, 1, alias.sourceAttachmentID)
 		assert.Equal(alias.archived, listed[0].BytesArchived, alias.sourceAttachmentID)
 		assert.Empty(listed[0].OccurrenceRef, alias.sourceAttachmentID)
 	}
 
-	legacyMissing := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "legacy-missing-reader", strings.Repeat("c", 64))
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = NULL, storage_path = '' WHERE id = ?`), legacyMissing.attachmentID)
+	legacyMissing := mediafixture.AddBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "legacy-missing-reader", strings.Repeat("c", 64))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET attachment_state = NULL, storage_path = '' WHERE id = ?`), legacyMissing.AttachmentID)
 	require.NoError(err)
-	listed = list(legacyMissing.messageID)
+	listed = list(legacyMissing.MessageID)
 	require.Len(listed, 1)
-	assert.Equal(legacyMissing.attachmentID, listed[0].AttachmentID)
+	assert.Equal(legacyMissing.AttachmentID, listed[0].AttachmentID)
 	assert.Empty(listed[0].OccurrenceRef)
 
 	// Audio that never reached the archive is listed without Docbank identity; other media is not.
@@ -1204,9 +1124,9 @@ func TestMessageMediaOccurrences(t *testing.T) {
 			SkipReason: attachmentpolicy.SkipFetchFailure, Role: store.AttachmentRoleStandalone,
 			RoleSource: store.AttachmentRoleSourceImporterSemantics},
 	} {
-		require.NoError(f.Store.UpsertAttachmentRecord(ctx, retained.messageID, write))
+		require.NoError(f.Store.UpsertAttachmentRecord(ctx, retained.MessageID, write))
 	}
-	occurrences = list(retained.messageID)
+	occurrences = list(retained.MessageID)
 	require.Len(occurrences, 5)
 	assert.Equal("msgvault:retained", occurrences[0].OccurrenceRef)
 	assert.Equal(int64(12), occurrences[1].Size)
@@ -1219,7 +1139,7 @@ func TestMessageMediaOccurrences(t *testing.T) {
 		assert.Empty(occurrences[i+1].OccurrenceRef, filename)
 	}
 
-	local, err := f.Store.ListMessageMediaOccurrences(ctx, "", retained.messageID)
+	local, err := f.Store.ListMessageMediaOccurrences(ctx, "", retained.MessageID)
 	require.NoError(err)
 	require.Len(local, 5)
 	assert.True(local[0].BytesArchived)

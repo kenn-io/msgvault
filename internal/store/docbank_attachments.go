@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"go.kenn.io/kit/packstore"
+
+	"go.kenn.io/msgvault/internal/mediadelivery"
 )
 
 type DocbankAttachmentRef struct {
@@ -73,8 +75,8 @@ func IsURLStoragePath(storagePath string) bool {
 
 type DocbankAttachmentPage struct {
 	Files  []DocbankAttachmentDelivery
-	Before BeeperMediaScan
-	After  BeeperMediaScan
+	Before mediadelivery.Scan
+	After  mediadelivery.Scan
 	More   bool
 }
 
@@ -177,13 +179,13 @@ func (r docbankAttachmentPackResolver) Resolve(ctx context.Context, hash packsto
 }
 
 // LoadDocbankAttachmentScan persists a generation so backfill rejects stale pages.
-func (s *Store) LoadDocbankAttachmentScan(ctx context.Context, destination string) (BeeperMediaScan, error) {
+func (s *Store) LoadDocbankAttachmentScan(ctx context.Context, destination string) (mediadelivery.Scan, error) {
 	return s.loadBeeperMediaScan(ctx, destination, true)
 }
 
 // AdvanceDocbankAttachmentScan swaps an existing checkpoint without undoing a reset.
 func (s *Store) AdvanceDocbankAttachmentScan(
-	ctx context.Context, destination string, before, after BeeperMediaScan,
+	ctx context.Context, destination string, before, after mediadelivery.Scan,
 ) (bool, error) {
 	return s.advanceBeeperMediaScan(ctx, destination, before, after, false)
 }
@@ -233,7 +235,7 @@ func (s *Store) NextDocbankAttachmentPage(ctx context.Context, destination strin
 }
 
 // docbankAttachmentPassScan loads the checkpoint, restarting it for a new journal registration.
-func (s *Store) docbankAttachmentPassScan(ctx context.Context, destination string) (BeeperMediaScan, error) {
+func (s *Store) docbankAttachmentPassScan(ctx context.Context, destination string) (mediadelivery.Scan, error) {
 	key := DocbankAttachmentConsumerKey(destination)
 	consumer, err := s.GetAttachmentChangeConsumer(ctx, key)
 	var created bool
@@ -241,24 +243,24 @@ func (s *Store) docbankAttachmentPassScan(ctx context.Context, destination strin
 		consumer, created, err = s.RegisterAttachmentChangeConsumer(ctx, key)
 	}
 	if err != nil {
-		return BeeperMediaScan{}, err
+		return mediadelivery.Scan{}, err
 	}
 	scan, err := s.LoadDocbankAttachmentScan(ctx, destination)
 	if err != nil {
-		return BeeperMediaScan{}, err
+		return mediadelivery.Scan{}, err
 	}
 	if consumer.ReconciliationComplete || (!created && scan.BaselineSequence == consumer.BaselineSequence) {
 		return scan, nil
 	}
-	reset := BeeperMediaScan{
+	reset := mediadelivery.Scan{
 		DestinationKey: destination, Generation: scan.Generation, BaselineSequence: consumer.BaselineSequence,
 	}
 	swapped, err := s.AdvanceDocbankAttachmentScan(ctx, destination, scan, reset)
 	if err != nil {
-		return BeeperMediaScan{}, err
+		return mediadelivery.Scan{}, err
 	}
 	if !swapped {
-		return BeeperMediaScan{}, ErrDocbankAttachmentCursorChanged
+		return mediadelivery.Scan{}, ErrDocbankAttachmentCursorChanged
 	}
 	return reset, nil
 }
@@ -500,7 +502,7 @@ func (s *Store) RecordDocbankAttachmentRetry(
 	_, err := s.db.ExecContext(ctx, s.Rebind(`
 		UPDATE docbank_attachment_deliveries SET reason = ?, next_action_at = ?
 		WHERE destination_key = ? AND content_hash = ? AND state = 'sending'`),
-		reason, s.timestampValue(time.Now().UTC().Add(BeeperMediaRetryDelay)), destination, d.ContentHash)
+		reason, s.timestampValue(time.Now().UTC().Add(mediadelivery.RetryDelay)), destination, d.ContentHash)
 	if err != nil {
 		return fmt.Errorf("record attachment mirror retry: %w", err)
 	}
