@@ -1395,7 +1395,7 @@ jobs:
         if: matrix.name == 'library'
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/pgvector.json"
-          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/backupcmd ./internal/cliauth ./internal/cliscope ./internal/dedupcmd ./internal/profilecmd ./internal/enrichmentcmd ./internal/gmail/inventory ./internal/clioutput ./internal/cliprogress ./internal/importer/mboxzip ./internal/synccmd ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd ./internal/identitycmd" --
+          --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/... ./internal/backupcmd ./internal/cliauth ./internal/cliscope ./internal/dedupcmd ./internal/deletioncmd ./internal/profilecmd ./internal/enrichmentcmd ./internal/gmail/inventory ./internal/clioutput ./internal/cliprogress ./internal/importer/mboxzip ./internal/synccmd ./internal/evalcmd ./internal/daemonanalytics ./internal/repaircmd ./internal/identitycmd" --
           -shuffle=on -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
       - name: Upload test events

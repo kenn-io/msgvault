@@ -90,7 +90,7 @@ func outputAggregateTable(
 
 	for _, row := range rows {
 		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\n",
-			truncate(textutil.SanitizeTerminal(row.Key), 40),
+			clioutput.Truncate(textutil.SanitizeTerminal(row.Key), 40),
 			row.Count,
 			clioutput.FormatSize(row.TotalSize),
 			clioutput.FormatSize(row.AttachmentSize),
