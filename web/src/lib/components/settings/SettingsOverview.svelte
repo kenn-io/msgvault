@@ -54,7 +54,11 @@
   const consentID = $props.id();
 </script>
 
-{#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean, buildFailed = false, setupFailed = false)}
+{#snippet turnOff()}
+  <Button size="sm" surface="outline" tone="neutral" label="Turn off" ariaLabel={`Turn off, ${localLabels?.name ?? 'Search by meaning'}`} disabled={turningOff} onclick={onLocalSearchOff} />
+{/snippet}
+
+{#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean, buildFailed = false, setupFailed = false, offersOff = false)}
       {@const rebuilds = failed && buildFailed && !setupFailed && action?.kind === 'start' && action.id === 'messages'}
       {@const retries = rebuilds || (action?.kind === 'start' && action.id === failedBuild)}
       <span class="row__action">
@@ -86,6 +90,7 @@
         {:else if action?.kind === 'host'}
           <a class="row__guide" href={action.guideHref} target="_blank" rel="noreferrer">{action.guideLabel}</a>
         {/if}
+        {#if offersOff}{@render turnOff()}{/if}
       </span>
 {/snippet}
 
@@ -99,12 +104,17 @@
     {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || (enabled && (row.chip.text !== 'On' || !followedServer))) ? sentence(localError) : ''}
     {@const recovery = enabled && (row.chip.text !== 'On' || action?.kind === 'start' || authority || Boolean(error))}
     {@const setupFailed = enabled && !followedServer && Boolean(error) && !buildRetry}
+    <!-- The kit row has room for one button, so a row that also offers Turn off draws both. -->
+    {@const pairsOff = local && localEnabled && (local.kind === 'off' || local.kind === 'downloaded')}
     <li class="row" data-feature={row.id}>
       {#if local}
         <div class="row__local">
-          <SearchByMeaningRow state={local} itemNoun="messages" labels={error ? { ...localLabels, turnOn: 'Retry' } : localLabels} readonly={local.kind === 'ollama'} onturnon={() => onLocalSearch()} onusebuiltin={() => undefined} />
-          {#if localEnabled && local.kind !== 'downloading'}
-            <span class="row__off"><Button size="sm" surface="outline" tone="neutral" label="Turn off" ariaLabel={`Turn off, ${localLabels?.name ?? 'Search by meaning'}`} disabled={turningOff} onclick={onLocalSearchOff} /></span>
+          <SearchByMeaningRow state={local} itemNoun="messages" labels={error ? { ...localLabels, turnOn: 'Retry' } : localLabels} readonly={local.kind === 'ollama' || pairsOff} onturnon={() => onLocalSearch()} onusebuiltin={() => undefined} />
+          {#if localEnabled && !recovery && local.kind !== 'downloading'}
+            <span class="row__off">
+              {#if pairsOff}<Button size="sm" surface="soft" tone="info" label={error ? 'Retry' : localLabels?.turnOn ?? 'Turn on'} onclick={onLocalSearch} />{/if}
+              {@render turnOff()}
+            </span>
           {/if}
           <span class="row__chip-sizer" aria-hidden="true">
             {#each [localLabels?.off ?? 'Off', localLabels?.on ?? 'On', localLabels?.ollama ?? 'On · Ollama', localLabels?.turningOn ?? 'Turning on'] as text}<Chip size="xs" uppercase={false}><span data-label={text}></span></Chip>{/each}
@@ -116,7 +126,7 @@
               <span class="row__coverage">Message index <Chip size="xs" tone={row.chip.tone} uppercase={false}>{row.chip.text}</Chip></span>
               {#if error}<p class="row__error" role="alert">{error}</p>{/if}
             </div>
-            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name, Boolean(error) || buildRetry, true, setupFailed)}
+            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name, Boolean(error) || buildRetry, true, setupFailed, localEnabled)}
           </div>
         {/if}
       {:else}
@@ -163,14 +173,12 @@
   .row__chip-sizer { display: flex; flex-direction: column; grid-column: 2; grid-row: 1; height: 0; overflow: hidden; visibility: hidden; }
   .row__chip-sizer [data-label]::before { content: attr(data-label); }
   .row__local :global(.kit-search-by-meaning__action), .row__off { grid-column: 3; grid-row: 1; justify-self: end; }
-  .row__off { align-self: start; }
-  /* Turn off drops to its own line under Turn on or Retry. */
-  .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) ~ .row__off) { margin-top: calc(var(--control-h) + var(--control-gap)); }
+  .row__off { display: flex; align-self: start; gap: var(--control-gap); }
   .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1; contain: inline-size; text-wrap: balance; }
   .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { margin-top: calc(var(--control-gap) / -2); }
   .row__recovery-copy { display: grid; grid-column: 1 / 3; gap: calc(var(--control-gap) / 2); }
   .row__recovery { margin-top: var(--control-gap); display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: start; gap: var(--control-gap) var(--section-gap); }
-  .row:has(:global(.kit-search-by-meaning--no-action)):not(:has(.row__off)) .row__recovery { margin-top: calc((var(--font-size-md) * 1.45 - var(--control-h)) / 2); }
+  .row:has(:global(.kit-search-by-meaning--no-action)) .row__recovery { margin-top: calc((var(--font-size-md) * 1.45 - var(--control-h)) / 2); }
   .row__coverage { display: flex; align-items: center; gap: var(--control-gap); color: var(--text-muted); font-size: var(--font-size-xs); }
   .row__recovery .row__action { grid-column: 3; margin-top: calc((var(--font-size-xs) * 1.45 - var(--control-h)) / 2); }
   .row__error { grid-column: 1 / -1; margin: 0; color: var(--text-danger); font-size: var(--font-size-xs); contain: inline-size; }
@@ -224,8 +232,11 @@
     .row__recovery-copy { grid-column: 1 / -1; }
     .row__recovery .row__action { grid-column: 1 / -1; margin-top: 0; }
     .row__local :global(.kit-search-by-meaning__action), .row__off { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
-    .row__off, .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) ~ .row__off) { margin-top: var(--control-gap); }
-    .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1 / -1; grid-row: 3; }
+    .row__off { margin-top: var(--control-gap); }
+    .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1 / -1; }
+    /* The button takes the second line; without one, no line is left empty for it. */
+    .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__line),
+    .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__warning) { grid-row: 3; }
     .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { text-wrap: pretty; }
     .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { margin-top: 0; }
   }
