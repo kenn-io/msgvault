@@ -1085,11 +1085,11 @@ func (s *Server) buildPeopleInferenceSettingsResponse(ctx context.Context, confi
 
 func codexAuthFileConfigured(tokensDir string) bool {
 	home := filepath.Join(tokensDir, "people-codex")
-	directory, err := os.Lstat(home) //nolint:gosec // Only checks metadata under the configured daemon tokens directory.
+	directory, err := os.Lstat(home)
 	if err != nil || !directory.IsDir() || directory.Mode().Perm()&0o077 != 0 {
 		return false
 	}
-	auth, err := os.Lstat(filepath.Join(home, "auth.json")) //nolint:gosec // Fixed child name; metadata only.
+	auth, err := os.Lstat(filepath.Join(home, "auth.json"))
 	return err == nil && auth.Mode().IsRegular() && auth.Mode().Perm()&0o077 == 0 &&
 		auth.Size() > 0 && auth.Size() <= 1<<20
 }

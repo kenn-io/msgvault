@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
@@ -189,7 +190,7 @@ func (s *Server) runVisualOperation(
 		if s.operationHistoryReader != nil {
 			status, err := s.operationHistoryReader.LaneStatus(r.Context(), operations.KindVisualEmbedding)
 			if err != nil || status.Validate() != nil || status.HistoryAvailability != operations.HistoryAvailable {
-				writeOperationHistoryUnavailable(w)
+				operationhistory.WriteUnavailable(w)
 				return
 			}
 			if status.Active != nil {

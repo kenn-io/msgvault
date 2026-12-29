@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/query"
@@ -652,7 +653,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
 	)
-	registerAPIV1RawHumaOperationJSONRoute[OperationRunsResponse](
+	registerAPIV1RawHumaOperationJSONRoute[operationhistory.OperationRunsResponse](
 		apiV1, "listOperationRuns", http.MethodGet, "/operations/runs",
 		"List normalized operation history", withServer((*Server).handleOperationRuns),
 		http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError,
@@ -868,11 +869,11 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		return []*huma.Param{q, limit, source}
 	case "listOperationRuns":
 		kind := apiwire.QueryStringParam("kind", "Exact operation kind", false)
-		kind.Schema.Enum = stringsToAny(operationKindValues())
+		kind.Schema.Enum = stringsToAny(operationhistory.KindValues())
 		lane := apiwire.QueryStringParam("lane", "Exact semantic operation lane", false)
-		lane.Schema.Enum = stringsToAny(operationLaneValues())
+		lane.Schema.Enum = stringsToAny(operationhistory.LaneValues())
 		state := apiwire.QueryStringParam("state", "Exact operation state", false)
-		state.Schema.Enum = stringsToAny(operationStateValues())
+		state.Schema.Enum = stringsToAny(operationhistory.StateValues())
 		startedFrom := apiwire.QueryStringParam("started_from", "Inclusive canonical UTC RFC3339 lower bound", false)
 		startedFrom.Schema.Format = "date-time"
 		startedBefore := apiwire.QueryStringParam("started_before", "Exclusive canonical UTC RFC3339 upper bound", false)

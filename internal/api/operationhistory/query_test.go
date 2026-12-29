@@ -1,4 +1,4 @@
-package api
+package operationhistory
 
 import (
 	"net/http"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/operations"
 )
 
@@ -15,7 +16,7 @@ const operationTestArchive = "archive-fixture-01"
 
 func TestOperationCursorQueryParsesDefaultsAndNormalizedFilters(t *testing.T) {
 	t.Parallel()
-	codec := newOperationTokenCodec(operationTokenTestStore(t))
+	codec := NewCodec(operationTokenTestStore(t))
 	startedFrom := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	startedBefore := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	fractionalFrom := time.Date(2026, 8, 1, 0, 0, 0, 100000000, time.UTC)
@@ -55,7 +56,7 @@ func TestOperationCursorQueryParsesDefaultsAndNormalizedFilters(t *testing.T) {
 
 func TestOperationCursorQueryRejectsDuplicateUnknownAndNoncanonicalParameters(t *testing.T) {
 	t.Parallel()
-	codec := newOperationTokenCodec(operationTokenTestStore(t))
+	codec := NewCodec(operationTokenTestStore(t))
 	tests := []struct {
 		name     string
 		rawQuery string
@@ -92,21 +93,21 @@ func TestOperationCursorQueryExcludesLimitAndBindsCompleteNormalizedFilters(t *t
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	codec := newOperationTokenCodec(operationTokenTestStore(t))
+	codec := NewCodec(operationTokenTestStore(t))
 	first := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		"/api/v1/operations/runs?state=failed&limit=10&lane=messages&kind=source_sync&started_from=2026-08-01T00%3A00%3A00Z&started_before=2026-09-01T00%3A00%3A00Z", nil)
 	parsedFirst, err := parseOperationRunsQuery(first, codec, operationTestArchive)
 	require.NoError(err)
-	binding := operationCursorBinding{
+	binding := CursorBinding{
 		Position: operations.Position{
 			StartedAt: time.Date(2026, 8, 28, 12, 34, 56, 123456000, time.UTC),
-			ID:        mustOperationIntID(t, operations.KindSourceSync, 42),
+			ID:        apitest.MustOperationIntID(t, operations.KindSourceSync, 42),
 		},
 		MembershipRevision: 12,
 		AvailableKinds:     []operations.Kind{operations.KindSourceSync},
 		UnavailableKinds:   []operations.Kind{},
 	}
-	cursor, err := codec.encodeCursor(t.Context(), binding, parsedFirst.filter, operationTestArchive)
+	cursor, err := codec.EncodeCursor(t.Context(), binding, parsedFirst.filter, operationTestArchive)
 	require.NoError(err)
 
 	second := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
@@ -132,13 +133,6 @@ func TestOperationCursorQueryExcludesLimitAndBindsCompleteNormalizedFilters(t *t
 		"/api/v1/operations/runs?kind=source_sync&lane=messages&state=failed&started_from=2026-08-01T00%3A00%3A00Z&started_before=2026-09-01T00%3A00%3A00Z&cursor="+cursor, nil)
 	_, err = parseOperationRunsQuery(crossArchive, codec, "another-archive")
 	assert.ErrorIs(err, errInvalidOperationCursor)
-}
-
-func mustOperationIntID(t *testing.T, kind operations.Kind, value int64) operations.StableID {
-	t.Helper()
-	id, err := operations.NewInt64ID(kind, value)
-	require.NoError(t, err)
-	return id
 }
 
 func mustOperationTextID(t *testing.T, kind operations.Kind, value string) operations.StableID {
