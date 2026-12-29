@@ -195,21 +195,21 @@ func TestGetPersonNetworkContextBoundsHighDegreeEmploymentLayerInPublicOrder(t *
 	}, reads)
 }
 
-func seedNetworkBranches(t testing.TB, st *store.Store, count int) (int64, int64, []int64) {
-	t.Helper()
-	root := createNetworkPerson(t, st, "Root")
-	firstParent := createNetworkPerson(t, st, "First Parent")
-	secondParent := createNetworkPerson(t, st, "Second Parent")
-	createNetworkRelationship(t, st, root.ID, firstParent.ID, "friend")
-	createNetworkRelationship(t, st, root.ID, secondParent.ID, "friend")
+func seedNetworkBranches(tb testing.TB, st *store.Store, count int) (int64, int64, []int64) {
+	tb.Helper()
+	root := createNetworkPerson(tb, st, "Root")
+	firstParent := createNetworkPerson(tb, st, "First Parent")
+	secondParent := createNetworkPerson(tb, st, "Second Parent")
+	createNetworkRelationship(tb, st, root.ID, firstParent.ID, "friend")
+	createNetworkRelationship(tb, st, root.ID, secondParent.ID, "friend")
 	people := make([]int64, count)
 	for index := count - 1; index >= 0; index-- {
-		person := createNetworkPerson(t, st, fmt.Sprintf("Person %03d", index))
+		person := createNetworkPerson(tb, st, fmt.Sprintf("Person %03d", index))
 		people[index] = person.ID
-		createNetworkRelationship(t, st, firstParent.ID, person.ID, "friend")
+		createNetworkRelationship(tb, st, firstParent.ID, person.ID, "friend")
 	}
-	organization := createNetworkOrganization(t, st, "A Organization")
-	createNetworkEmployment(t, st, secondParent.ID, organization.ID, true)
+	organization := createNetworkOrganization(tb, st, "A Organization")
+	createNetworkEmployment(tb, st, secondParent.ID, organization.ID, true)
 	return root.ID, organization.ID, people
 }
 
@@ -230,17 +230,17 @@ func TestGetPersonNetworkContextAppliesNodeCapAfterLayerOrdering(t *testing.T) {
 	}, networkNodeIDsAtHop(graph.Nodes, 2))
 }
 
-func seedParallelRelationships(t testing.TB, st *store.Store, count int) int64 {
-	t.Helper()
-	root := createNetworkPerson(t, st, "Root")
-	peer := createNetworkPerson(t, st, "Peer")
+func seedParallelRelationships(tb testing.TB, st *store.Store, count int) int64 {
+	tb.Helper()
+	root := createNetworkPerson(tb, st, "Root")
+	peer := createNetworkPerson(tb, st, "Peer")
 	for index := range count {
 		slug := fmt.Sprintf("edge-%03d", index)
-		_, err := st.CreateRelationshipTypeContext(t.Context(), store.RelationshipTypeInput{
+		_, err := st.CreateRelationshipTypeContext(tb.Context(), store.RelationshipTypeInput{
 			Slug: slug, ForwardLabel: slug, ReverseLabel: slug, IsSymmetric: true,
 		})
-		require.NoError(t, err)
-		createNetworkRelationship(t, st, root.ID, peer.ID, slug)
+		require.NoError(tb, err)
+		createNetworkRelationship(tb, st, root.ID, peer.ID, slug)
 	}
 	return root.ID
 }
@@ -275,19 +275,19 @@ func TestGetPersonNetworkContextAppliesEdgeCapSeparately(t *testing.T) {
 
 // Insert the clique in reverse label order so choosing edges by ID alone
 // keeps the wrong prefix when the second layer is truncated.
-func seedNetworkClique(t testing.TB, st *store.Store, peerCount, cliqueSize int) (int64, []int64, [][]int64) {
-	t.Helper()
-	root := createNetworkPerson(t, st, "Root")
+func seedNetworkClique(tb testing.TB, st *store.Store, peerCount, cliqueSize int) (int64, []int64, [][]int64) {
+	tb.Helper()
+	root := createNetworkPerson(tb, st, "Root")
 	peers := make([]int64, peerCount)
 	for index := range peerCount {
-		peer := createNetworkPerson(t, st, fmt.Sprintf("Peer %03d", index))
+		peer := createNetworkPerson(tb, st, fmt.Sprintf("Peer %03d", index))
 		peers[index] = peer.ID
-		createNetworkRelationship(t, st, root.ID, peer.ID, "friend")
+		createNetworkRelationship(tb, st, root.ID, peer.ID, "friend")
 	}
 	cliqueEdges := make([][]int64, cliqueSize)
 	for left := cliqueSize - 1; left >= 0; left-- {
 		for right := cliqueSize - 1; right > left; right-- {
-			id := createNetworkRelationship(t, st, peers[left], peers[right], "friend")
+			id := createNetworkRelationship(tb, st, peers[left], peers[right], "friend")
 			cliqueEdges[left] = append(cliqueEdges[left], id)
 		}
 	}
