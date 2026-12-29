@@ -1072,6 +1072,10 @@ func TestInterruptedMediaPageProgressesAcrossRuns(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotEmpty(t, refs["slack:first"].ContentHash)
 			assert.Equal(t, attachmentpolicy.StatePending, refs["slack:second"].State)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+				`SELECT attachment_count FROM messages WHERE id = ?`), ids["C01:100.000001"]).Scan(&count))
+			assert.Equal(t, 2, count, "both the download and the pending marker count after cancellation")
 			assert.Equal(t, 1, sum.AttachmentsDownloaded)
 			assert.Equal(t, 1, sum.AttachmentsPending)
 			pending, err := st.ListSlackPendingAttachmentMessages(source.ID)

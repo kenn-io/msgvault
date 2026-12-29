@@ -300,8 +300,8 @@ func mapMessage(m *wire.Message, conversationID, sourceID int64) (store.Message,
 		IsFromMe:        m.IsSender,
 		Snippet:         sql.NullString{String: textcut.PrefixRunes(text, 100), Valid: text != ""},
 		SizeEstimate:    messageSizeEstimate(m, text),
-		HasAttachments:  len(m.Attachments) > 0,
-		AttachmentCount: len(m.Attachments),
+		// Attachment replacement counts the rows that survive the import.
+		PreserveAttachmentStats: true,
 	}
 	if m.IsSender {
 		switch m.SendStatus.Status {

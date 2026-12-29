@@ -338,13 +338,8 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 		refs = append(refs, stored)
 		sum.AttachmentsDownloaded++
 	}
-	if err := imp.store.ReplaceMessageBeeperAttachments(messageID, refs); err != nil {
-		sum.Errors++
-		return false
-	}
-	// The rows above are already replaced; refresh the message's attachment
-	// flags even after a cancel so they match those rows.
-	if err := imp.store.RecomputeMessageAttachmentStatsContext(context.WithoutCancel(ctx), messageID); err != nil {
+	// Finish recording downloads and retry markers even if the request budget expired.
+	if err := imp.store.ReplaceMessageBeeperAttachmentsContext(context.WithoutCancel(ctx), messageID, refs); err != nil {
 		sum.Errors++
 		return false
 	}
@@ -444,12 +439,7 @@ func (imp *Importer) clearPendingMarkers(ctx context.Context, messageID int64) e
 			keep = append(keep, ref)
 		}
 	}
-	if err := imp.store.ReplaceMessageBeeperAttachments(messageID, keep); err != nil {
-		return err
-	}
-	// The markers are already gone, so a later run will not revisit this
-	// message. Refresh its attachment flags even after a cancel.
-	return imp.store.RecomputeMessageAttachmentStatsContext(context.WithoutCancel(ctx), messageID)
+	return imp.store.ReplaceMessageBeeperAttachmentsContext(ctx, messageID, keep)
 }
 
 // BackfillMedia retries eligible Beeper attachment downloads for one account:
