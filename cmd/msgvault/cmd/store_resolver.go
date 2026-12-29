@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/cliauth"
 	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
@@ -203,6 +204,7 @@ type HTTPStoreInfo struct {
 
 	// localToken is the private runtime token of the local daemon.
 	localToken string
+	remoteHTTP *http.Client // shares pinned trust and the helper lease with auxiliary requests
 }
 
 // IsRemoteMode returns true when CLI requests should target the configured
@@ -268,14 +270,7 @@ func openHTTPStoreWithStartupCacheIntent(
 		return nil, HTTPStoreInfo{}, errors.New("nil config")
 	}
 	if isRemoteModeFor(inv) {
-		st, err := openRemoteStore(ctx, inv)
-		if err != nil {
-			return nil, HTTPStoreInfo{}, err
-		}
-		return st, HTTPStoreInfo{
-			Kind: HTTPStoreConfiguredRemote,
-			URL:  currentCfg.Remote.URL,
-		}, nil
+		return openRemoteStore(ctx, currentCfg)
 	}
 
 	rt, startup, err := ensureLocalDaemonRuntimeWithStartupCacheIntent(ctx, currentCfg, intent)
@@ -313,38 +308,38 @@ func newDaemonCLIClient(ctx context.Context, clientConfig daemonclient.Config) (
 	return daemonclient.New(clientConfig)
 }
 
-func openRemoteStore(ctx context.Context, state *invocation) (*daemonclient.Client, error) {
-	state = invocationState(ctx, state)
-	if state == nil || state.cfg == nil {
-		return nil, errors.New("invocation state is required")
+func openRemoteStore(ctx context.Context, cfg *config.Config) (*daemonclient.Client, HTTPStoreInfo, error) {
+	httpClient, err := cliauth.RemoteHTTPClient(cfg, http.DefaultClient)
+	if err != nil {
+		return nil, HTTPStoreInfo{}, err
 	}
-	currentCfg := state.cfg
 	clientConfig := daemonclient.Config{
-		URL:           currentCfg.Remote.URL,
-		AllowInsecure: currentCfg.Remote.AllowInsecure,
+		URL:           cfg.Remote.URL,
+		AllowInsecure: cfg.Remote.AllowInsecure,
+		HTTPClient:    httpClient,
 	}
-	if len(currentCfg.Remote.CredentialProvider) > 0 {
-		source, err := remoteCredentialSource(currentCfg)
+	if cfg.Remote.CredentialProvider == nil {
+		if err := cfg.ResolveRemoteKey(); err != nil {
+			return nil, HTTPStoreInfo{}, err
+		}
+		clientConfig.APIKey = cfg.Remote.AuthenticationKey()
+	} else if cfg.Remote.Delegation != nil {
+		source, err := remoteCredentialSource(cfg)
 		if err != nil {
-			return nil, err
+			return nil, HTTPStoreInfo{}, err
 		}
 		clientConfig.Credential = source.Token
-	} else {
-		if err := currentCfg.ResolveRemoteKey(); err != nil {
-			return nil, err
-		}
-		clientConfig.APIKey = currentCfg.Remote.AuthenticationKey()
 	}
 	st, err := newDaemonCLIClient(ctx, clientConfig)
 	if err != nil {
-		return nil, err
+		return nil, HTTPStoreInfo{}, err
 	}
 	st.SetBusyNotifier(reportDaemonBusyWait)
 	if err := verifyRemoteAPISchemaVersion(ctx, st); err != nil {
 		_ = st.Close()
-		return nil, err
+		return nil, HTTPStoreInfo{}, err
 	}
-	return st, nil
+	return st, HTTPStoreInfo{Kind: HTTPStoreConfiguredRemote, URL: cfg.Remote.URL, remoteHTTP: httpClient}, nil
 }
 
 func invocationState(ctx context.Context, state *invocation) *invocation {

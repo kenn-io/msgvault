@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-29"
 title: Remote Deployment
 description: Run msgvault in Docker on a remote host and provision it from a machine with a browser.
 ---
@@ -245,7 +245,27 @@ Open the daemon URL in a browser and sign in with the configured API key. For re
 
 ## Use the local CLI against a remote server
 
-Add a `[remote]` block to your local machine's config to point CLI commands at the server:
+Use [`msgvault remote configure`](../cli-reference.md#remote) to save the
+server for both the CLI and `msgvault mcp`. For example, obtain a trusted
+copy of the server or CA certificate in `server.pem`. With `jq` installed,
+you can include its PEM text and a [local token helper](credential-providers.md#supply-a-remote-api-token)
+in the same request.
+
+```bash
+jq -n --rawfile cert server.pem '{
+  version: 1, url: "https://mail.example.test",
+  certificate: $cert, credential_provider: ["example-credential-helper", "--account", "work"]
+}' | msgvault remote configure --json
+msgvault remote show --json
+msgvault stats
+```
+
+Replace the example command with a helper you trust. For a static key,
+replace `credential_provider` with `api_key_file: "remote.key"`. Omit
+`certificate` if your system already trusts the server's CA.
+
+You can also edit `[remote]` directly. For a trusted network using HTTP,
+the settings look like this.
 
 ```toml
 [remote]

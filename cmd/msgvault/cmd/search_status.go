@@ -111,7 +111,11 @@ func formatSearchStatus(prefix string, elapsed time.Duration, op *api.OperationH
 // nil when the daemon is idle, unreachable, or predates operation reporting.
 func daemonOperationFetcher(httpClient *http.Client, baseURL, apiKey, runtimeToken string) func(context.Context) *api.OperationHealth {
 	return func(ctx context.Context) *api.OperationHealth {
-		health := fetchDaemonHealthWithAPIKey(ctx, httpClient, baseURL, apiKey, runtimeToken)
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		// Use the selected transport for the entire probe. A public /health
+		// fallback would bypass remote trust and has no operation details.
+		health := fetchDaemonHealthEndpoint(ctx, httpClient, baseURL, apiKey, runtimeToken, false)
 		if health == nil {
 			return nil
 		}
