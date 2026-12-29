@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-29"
 title: Remote Deployment
 description: Run msgvault in Docker on a remote host and provision it from a machine with a browser.
 ---
@@ -31,6 +31,11 @@ Choose a published image from the [container package](https://github.com/kenn-io
 `latest` is not a stable-release guarantee and can refer to an older development snapshot. Repository-owned image publishing has been removed, so a new commit or release tag does not automatically update GHCR. Verify that the image you pick contains the version you need. To deploy current source before a matching image is published, follow [Container builds](../development.md#container-builds).
 
 Published images support `linux/amd64` (Intel and AMD NAS devices, standard servers) and `linux/arm64` (Raspberry Pi 4 and 5, newer NAS devices). Docker selects the matching architecture automatically.
+
+If the AMD64 image reports missing CPU features such as AVX2,
+[build the portable image](../development.md#container-builds) and load it
+on the server. In the generated Compose file, set `image: msgvault:dev-portable`
+and `pull_policy: never` so Compose uses your local build.
 
 ## 1) Run interactive setup and generate the bundle
 
