@@ -394,17 +394,6 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if err != nil {
 		return err
 	}
-	if retry {
-		// Building the live recipe with --setup-if-needed would retire
-		// a paused replacement. Resume the requested migration instead.
-		_, marker, err := config.GraniteMigrationDigest(snapshot)
-		if err != nil {
-			return err
-		}
-		if marker["target"] == "nemotron" {
-			return c.Start(runtimeCtx, report)
-		}
-	}
 	if retry && live != nil {
 		liveConfig := *c.state.cfg
 		liveConfig.Vector = live.Cfg
@@ -427,6 +416,15 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	var lane setupLanePlan
 	var configKeys toml.MetaData
 	if retry {
+		// Building the live recipe with --setup-if-needed would retire
+		// a paused replacement. Resume the requested migration instead.
+		_, marker, err := config.GraniteMigrationDigest(snapshot)
+		if err != nil {
+			return err
+		}
+		if marker["target"] == "nemotron" {
+			return c.Start(runtimeCtx, report)
+		}
 		lane = setupLanePlan{Action: planActionEnable, local: loaded.Vector.Embeddings.LocalOnly}
 	} else {
 		configKeys, err = toml.Decode(string(snapshot.Content), &map[string]any{})

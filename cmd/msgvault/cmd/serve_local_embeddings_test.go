@@ -2170,6 +2170,23 @@ func (f *localActivationFixture) request(t *testing.T, method, url string) *http
 	return rec
 }
 
+func TestLocalEmbeddingsTurnOffAfterFailedNemotronStartup(t *testing.T) {
+	f := newLocalActivationFixture(t, "nomic-embed-text")
+	f.useBuiltin(t)
+	requestNemotron(t, f, "http://localhost:4600")
+	endpoint := localEmbeddingEndpoint
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+	require.Nil(t, f.handle.vf)
+	localEmbeddingEndpoint = endpoint
+	require.NoError(t, f.controller.Disable(f.ctx))
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	require.NotNil(t, f.handle.vf)
+	assert.True(t, f.handle.vf.Cfg.Enabled)
+}
+
 func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
 	for _, provider := range []string{"builtin", "configured", "server"} {
 		t.Run(provider, func(t *testing.T) {
