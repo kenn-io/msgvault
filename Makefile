@@ -146,6 +146,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/daemonanalytics \
 	./internal/daemonclient \
 	./internal/dedup \
+	./internal/dedupcmd \
 	./internal/deletion \
 	./internal/discord \
 	./internal/emailpush \
