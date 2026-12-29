@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/deletioncmd"
 )
 
 var deleteDedupedCmd = &cobra.Command{
@@ -65,14 +66,14 @@ func runDeleteDeduped(cmd *cobra.Command, _ []string) error {
 	}
 
 	// --all-hidden always prompts, even when --yes is set; spec rung 03 invariant.
-	// Mode picks how EOF is handled: AllHidden treats closed stdin as a contract
-	// violation (must not be silently bypassed), YesNo treats it as cancel.
+	// Only --all-hidden treats closed input as an error.
 	if !deleteDedupedYes || deleteDedupedAllHidden {
-		mode := ConfirmModeYesNo
+		var ok bool
 		if deleteDedupedAllHidden {
-			mode = ConfirmModeAllHidden
+			ok, err = confirmDestructive(cmd.InOrStdin(), cmd.OutOrStdout(), ConfirmModeAllHidden)
+		} else {
+			ok, err = deletioncmd.ConfirmPurge(cmd.InOrStdin(), cmd.OutOrStdout())
 		}
-		ok, err := confirmDestructive(cmd.InOrStdin(), cmd.OutOrStdout(), mode)
 		if err != nil {
 			return err
 		}

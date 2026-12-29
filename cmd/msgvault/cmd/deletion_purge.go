@@ -154,7 +154,7 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 		if err := printDeletionPurgePlan(out, plan, opts.includeSynced); err != nil {
 			return err
 		}
-		confirmed, err := confirmDestructive(cmd.InOrStdin(), out, ConfirmModeYesNo)
+		confirmed, err := deletioncmd.ConfirmPurge(cmd.InOrStdin(), out)
 		if err != nil {
 			return err
 		}
