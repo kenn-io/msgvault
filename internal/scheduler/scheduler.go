@@ -527,52 +527,67 @@ func embeddingContext(ctx, lifetime context.Context) (context.Context, func()) {
 // job removes the old cron entry. Passing nil clears any existing job.
 // A schedule rejected by ValidateCronExpr leaves the previous job in place.
 func (s *Scheduler) SetEmbedJob(job *EmbedJob, schedule string, runAfterSync bool) error {
-	if job == nil {
-		s.mu.Lock()
-		s.cancelEmbed(errEmbeddingOff)
-		s.mu.Unlock()
-		s.RemoveJob(embedJobName)
-		return nil
-	}
-	if schedule != "" {
-		if err := ValidateCronExpr(schedule); err != nil {
-			return fmt.Errorf("invalid embed cron expression %q: %w", schedule, err)
-		}
-	}
 	s.mu.Lock()
-	if s.embedCtx.Err() != nil {
+	if job == nil {
+		s.cancelEmbed(errEmbeddingOff)
+	} else if s.embedCtx.Err() != nil {
 		s.embedCtx, s.cancelEmbed = context.WithCancelCause(s.ctx)
 	}
 	lifetime := s.embedCtx
 	s.mu.Unlock()
+
+	var run func(context.Context) error
 	maxRuntime := indexingPassRuntime
-	run := func(ctx context.Context) error {
-		ctx, finish := embeddingContext(ctx, lifetime)
-		defer finish()
-		err := job.Run(ctx)
-		if errors.Is(context.Cause(ctx), errEmbeddingOff) {
-			return ErrDeferUntilNextTrigger
+	if job != nil {
+		run = func(ctx context.Context) error {
+			ctx, finish := embeddingContext(ctx, lifetime)
+			defer finish()
+			err := job.Run(ctx)
+			if errors.Is(context.Cause(ctx), errEmbeddingOff) {
+				return ErrDeferUntilNextTrigger
+			}
+			return err
 		}
-		return err
-	}
-	// Keep the usual pass limit for the default remote configuration.
-	// Other configurations need room for every request in a split batch.
-	if job.RequestTimeout > 0 && (job.RequestTimeout != 30*time.Second || job.BatchSize != 32) {
-		const maxDuration = time.Duration(1<<63 - 1)
-		batchSize := int64(max(1, job.BatchSize))
-		if batchSize > int64(maxDuration)/2+1 {
-			maxRuntime = maxDuration
-		} else {
-			requests := (batchSize-1)*2 + 1
-			if job.RequestTimeout > maxDuration/time.Duration(requests) {
+		// Keep the usual pass limit for the default remote configuration.
+		// Other configurations need room for every request in a split batch.
+		if job.RequestTimeout > 0 && (job.RequestTimeout != 30*time.Second || job.BatchSize != 32) {
+			const maxDuration = time.Duration(1<<63 - 1)
+			batchSize := int64(max(1, job.BatchSize))
+			if batchSize > int64(maxDuration)/2+1 {
 				maxRuntime = maxDuration
 			} else {
-				maxRuntime = max(maxRuntime, time.Duration(requests*int64(job.RequestTimeout)))
+				requests := (batchSize-1)*2 + 1
+				if job.RequestTimeout > maxDuration/time.Duration(requests) {
+					maxRuntime = maxDuration
+				} else {
+					maxRuntime = max(maxRuntime, time.Duration(requests*int64(job.RequestTimeout)))
+				}
 			}
 		}
 	}
+	return s.setIndexingJob(embedJobName, "embed", run, schedule, runAfterSync, maxRuntime)
+}
+
+// setIndexingJob registers an indexing job as a preemptible background job
+// with a bounded pass. It waits for the gate without asking another holder
+// to yield, and yields to waiting syncs after the usual grace period.
+func (s *Scheduler) setIndexingJob(name, label string, run func(context.Context) error, schedule string, runAfterSync bool, maxRuntime time.Duration) error {
+	if run == nil {
+		s.mu.RLock()
+		registered := s.genericFuncs[name] != nil
+		s.mu.RUnlock()
+		if registered {
+			s.RemoveJob(name)
+		}
+		return nil
+	}
+	if schedule != "" {
+		if err := ValidateCronExpr(schedule); err != nil {
+			return fmt.Errorf("invalid %s cron expression %q: %w", label, schedule, err)
+		}
+	}
 	return s.addJob(Job{
-		Name: embedJobName, Schedule: schedule, Run: run,
+		Name: name, Schedule: schedule, Run: run,
 		Preemptible: true, CooperativePreemption: true, Background: true, MaxRuntime: maxRuntime,
 	}, runAfterSync)
 }
