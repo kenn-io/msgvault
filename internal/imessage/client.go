@@ -638,6 +638,34 @@ func (c *Client) importMessage(
 		summary.ConversationsImported++
 	}
 
+	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
+	existing, exists := stored[sourceMessageID]
+	keepArchivedChat := false
+	if exists && existing.ConversationID != convID {
+		others, err := c.otherChats(ctx, msg)
+		if err != nil {
+			return err
+		}
+		if len(others) > 0 {
+			// A message in two chats stays in the one that archived it. A move
+			// would take the policy of that chat to the other one.
+			convID, keepArchivedChat = existing.ConversationID, true
+		}
+		for _, other := range others {
+			if other.ChatGUID == nil {
+				continue
+			}
+			id, found, err := s.LookupConversationIDContext(ctx, sourceID, *other.ChatGUID)
+			if err != nil {
+				return fmt.Errorf("look up chat of message %d: %w", msg.ROWID, err)
+			}
+			if found && id == convID {
+				msg, keepArchivedChat = other, false
+				break
+			}
+		}
+	}
+
 	// Resolve sender
 	var senderID sql.NullInt64
 	if msg.IsFromMe != 0 {
@@ -698,8 +726,6 @@ func (c *Client) importMessage(
 	if !msgDate.IsZero() {
 		sentAt = sql.NullTime{Time: msgDate, Valid: true}
 	}
-	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
-	existing, exists := stored[sourceMessageID]
 	if !decoded {
 		if exists {
 			body, err = s.GetMessageBodyText(ctx, existing.ID)
@@ -748,17 +774,6 @@ func (c *Client) importMessage(
 		HasAttachments:          msg.HasAttachments != 0,
 		PreserveAttachmentStats: true,
 	}
-	if exists && existing.ConversationID != convID && msg.ChatROWID != nil {
-		// A message in two chats stays in the first one. A move would take the
-		// policy of that chat to the other one.
-		shared, err := c.inOtherChat(ctx, msg.ROWID, *msg.ChatROWID)
-		if err != nil {
-			return err
-		}
-		if shared {
-			message.ConversationID = existing.ConversationID
-		}
-	}
 	raw, err := marshalMessageRaw(msg, body)
 	if err != nil {
 		return err
@@ -766,6 +781,11 @@ func (c *Client) importMessage(
 	recipients, err := c.messageRecipients(ctx, s, sourceID, msg, senderID, ownerPID, phoneCache, emailCache, summary)
 	if err != nil {
 		return fmt.Errorf("resolve message recipients: %w", err)
+	}
+	if keepArchivedChat && msg.IsFromMe != 0 {
+		// The chat that archived the message has a new GUID or is gone, so its
+		// members are not known. Keep the recipients that were saved.
+		recipients = slices.DeleteFunc(recipients, func(set store.RecipientSet) bool { return set.Type == "to" })
 	}
 	labels := storedLabels[existing.ID]
 	if exists && existing.Matches(message, raw) && slices.Contains(labels, labelID) {
@@ -1061,16 +1081,33 @@ func (c *Client) chatMessagesNewestFirst(ctx context.Context, chatROWID int64) i
 	}
 }
 
-// inOtherChat reports whether a message is in a chat besides the given one.
-func (c *Client) inOtherChat(ctx context.Context, messageROWID, chatROWID int64) (bool, error) {
-	var shared bool
-	err := c.db.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM chat_message_join WHERE message_id = ? AND chat_id <> ?)`,
-		messageROWID, chatROWID).Scan(&shared)
-	if err != nil {
-		return false, fmt.Errorf("find other chats of message %d: %w", messageROWID, err)
+// otherChats returns the message as it is in each of its chats besides
+// msg's own, highest-numbered first.
+func (c *Client) otherChats(ctx context.Context, msg *messageRow) ([]*messageRow, error) {
+	if msg.ChatROWID == nil {
+		return nil, nil
 	}
-	return shared, nil
+	rows, err := c.db.QueryContext(ctx, `
+		SELECT c.ROWID, c.guid, c.display_name, c.chat_identifier
+		FROM chat_message_join cmj JOIN chat c ON c.ROWID = cmj.chat_id
+		WHERE cmj.message_id = ? AND cmj.chat_id <> ?
+		ORDER BY cmj.chat_id DESC`, msg.ROWID, *msg.ChatROWID)
+	if err != nil {
+		return nil, fmt.Errorf("find other chats of message %d: %w", msg.ROWID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var others []*messageRow
+	for rows.Next() {
+		other := *msg
+		if err := rows.Scan(&other.ChatROWID, &other.ChatGUID, &other.ChatDisplayName, &other.ChatIdentifier); err != nil {
+			return nil, fmt.Errorf("read other chat of message %d: %w", msg.ROWID, err)
+		}
+		others = append(others, &other)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read other chats of message %d: %w", msg.ROWID, err)
+	}
+	return others, nil
 }
 
 // ensureConversation gets or creates a conversation for the chat,

@@ -1975,15 +1975,20 @@ func TestImportSharedMessageKeepsChatPoliciesApart(t *testing.T) {
 // A message of a cold chat is added to another chat after it was archived. That
 // does not make the other chat cold.
 func TestImportLaterSharedMessageKeepsOtherChatFull(t *testing.T) {
-	for _, resumed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "full import", true: "resumed import"}[resumed], func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		resumed, renamed bool
+	}{{name: "full import"}, {name: "resumed import", resumed: true}, {name: "full import after chat A got a new GUID", renamed: true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			path, db := testutil.NewIMessageChatDB(t)
 			_, err := db.ExecContext(t.Context(), `
 				INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES
 					(1, 'iMessage;+;chat-a', 'chat-a', 'A'), (2, 'iMessage;+;chat-b', 'chat-b', 'B');
 				INSERT INTO message (ROWID, guid, text, date, is_from_me, handle_id, service)
-					VALUES (1, 'msg-1', 'archived in A', 725760000000000000, 0, 1, 'iMessage');
-				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1);`)
+					VALUES (1, 'msg-1', 'archived in A', 725760000000000000, 1, NULL, 'iMessage');
+				INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1);
+				INSERT INTO handle (ROWID, id) VALUES (2, 'other@example.test');
+				INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1), (2, 2);`)
 			require.NoError(t, err)
 			st := testutil.NewTestStore(t)
 			src, err := st.GetOrCreateSource("apple_messages", "local")
@@ -2003,7 +2008,11 @@ func TestImportLaterSharedMessageKeepsOtherChatFull(t *testing.T) {
 			client, err := NewClient(t.Context(), path)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = client.Close() })
-			if resumed {
+			if tc.renamed {
+				_, err = db.ExecContext(t.Context(), `UPDATE chat SET guid = 'iMessage;+;chat-a-new' WHERE ROWID = 1`)
+				require.NoError(t, err)
+			}
+			if tc.resumed {
 				client.ResumeAfter(t.Context(), 1, "msg-1")
 			}
 			_, err = client.Import(t.Context(), st, src.ID)
@@ -2020,6 +2029,11 @@ func TestImportLaterSharedMessageKeepsOtherChatFull(t *testing.T) {
 				SELECT c.source_conversation_id FROM messages m JOIN conversations c ON c.id = m.conversation_id
 				WHERE m.source_id = ? AND m.source_message_id = '1'`), src.ID).Scan(&archivedIn))
 			assert.Equal(t, "iMessage;+;chat-a", archivedIn, "the text stays in the cold chat")
+			var recipient string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT p.email_address FROM messages m JOIN message_recipients r ON r.message_id = m.id JOIN participants p ON p.id = r.participant_id
+				WHERE m.source_id = ? AND m.source_message_id = '1' AND r.recipient_type = 'to'`), src.ID).Scan(&recipient))
+			assert.Equal(t, "peer@example.test", recipient)
 		})
 	}
 }
