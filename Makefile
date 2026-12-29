@@ -200,6 +200,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/personenrichment \
 	./internal/personenrollment \
 	./internal/personmatchworker \
+	./internal/personnetwork \
 	./internal/personscope \
 	./internal/personscope/resolver \
 	./internal/plaud \

@@ -1,4 +1,4 @@
-package store_test
+package personnetwork_test
 
 import (
 	"fmt"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/personnetwork"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -21,6 +22,7 @@ func TestGetPersonNetworkContextUsesCuratedEdgesOnly(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	s := f.Store
 	root := createNetworkPerson(t, s, "Root")
 	peer := createNetworkPerson(t, s, "Peer")
@@ -36,7 +38,7 @@ func TestGetPersonNetworkContextUsesCuratedEdgesOnly(t *testing.T) {
 	require.NoError(s.ReplaceMessageRecipients(messageID, "from", []int64{root.ParticipantIDs[0]}, []string{"Root"}))
 	require.NoError(s.ReplaceMessageRecipients(messageID, "to", []int64{messageOnlyParticipantID}, []string{"Message Only"}))
 
-	graph, err := s.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 2})
 	require.NoError(err)
 	assert.Len(graph.Nodes, 3)
 	assert.Len(graph.Edges, 2)
@@ -47,12 +49,13 @@ func TestGetPersonNetworkContextReturnsRootOnly(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 1})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 1})
 	require.NoError(err)
 	require.Len(graph.Nodes, 1)
-	assert.Equal(store.NetworkNode{
+	assert.Equal(personnetwork.NetworkNode{
 		ID:       fmt.Sprintf("person:%d", root.ID),
 		Kind:     "person",
 		EntityID: root.ID,
@@ -64,6 +67,7 @@ func TestGetPersonNetworkContextReturnsRootOnly(t *testing.T) {
 
 func TestGetPersonNetworkContextUsesFirstHopAndStableFrontierOrder(t *testing.T) {
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 	zulu := createNetworkPerson(t, f.Store, "Zulu")
 	alpha := createNetworkPerson(t, f.Store, "Alpha")
@@ -72,10 +76,10 @@ func TestGetPersonNetworkContextUsesFirstHopAndStableFrontierOrder(t *testing.T)
 	createNetworkRelationship(t, f.Store, root.ID, alpha.ID, "friend")
 	createNetworkEmployment(t, f.Store, alpha.ID, organization.ID, true)
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 2})
 	require.NoError(t, err)
 	require.Len(t, graph.Nodes, 4)
-	assert.Equal(t, []store.NetworkNode{
+	assert.Equal(t, []personnetwork.NetworkNode{
 		{ID: fmt.Sprintf("person:%d", root.ID), Kind: "person", EntityID: root.ID, Label: "Root", Hop: 0},
 		{ID: fmt.Sprintf("person:%d", alpha.ID), Kind: "person", EntityID: alpha.ID, Label: "Alpha", Hop: 1},
 		{ID: fmt.Sprintf("person:%d", zulu.ID), Kind: "person", EntityID: zulu.ID, Label: "Zulu", Hop: 1},
@@ -87,6 +91,7 @@ func TestGetPersonNetworkContextReachesIncomingRelationships(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 	incoming := createNetworkPerson(t, f.Store, "Incoming")
 	_, err := f.Store.CreateRelationshipTypeContext(t.Context(), store.RelationshipTypeInput{
@@ -95,7 +100,7 @@ func TestGetPersonNetworkContextReachesIncomingRelationships(t *testing.T) {
 	require.NoError(err)
 	createNetworkRelationship(t, f.Store, incoming.ID, root.ID, "incoming")
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 1})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 1})
 	require.NoError(err)
 	assert.Equal([]string{
 		fmt.Sprintf("person:%d", root.ID),
@@ -108,13 +113,14 @@ func TestGetPersonNetworkContextReachesIncomingRelationships(t *testing.T) {
 
 func TestGetPersonNetworkContextExpandsOrganizationsToPeople(t *testing.T) {
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 	peer := createNetworkPerson(t, f.Store, "Peer")
 	organization := createNetworkOrganization(t, f.Store, "Example Works")
 	createNetworkEmployment(t, f.Store, root.ID, organization.ID, true)
 	createNetworkEmployment(t, f.Store, peer.ID, organization.ID, true)
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 2})
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		fmt.Sprintf("person:%d", root.ID),
@@ -128,15 +134,15 @@ func TestGetPersonNetworkContextBoundsHighDegreeEmploymentLayerInPublicOrder(t *
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	f.Store.SetPersonNetworkBoundsForTest(10, 20)
+	reader := f.Store.PersonNetwork()
+	reader.SetBoundsForTest(10, 20)
 	root := createNetworkPerson(t, f.Store, "Root")
 	organization := createNetworkOrganization(t, f.Store, "Example Works")
 	createNetworkEmployment(t, f.Store, root.ID, organization.ID, true)
 	reads := make([]networkSourceRead, 0, 4)
-	restore := f.Store.SetPersonNetworkSourceReadHookForTest(func(limit, count int) {
+	reader.SetSourceReadHookForTest(func(limit, count int) {
 		reads = append(reads, networkSourceRead{limit: limit, count: count})
 	})
-	t.Cleanup(restore)
 
 	const seededPeople = 40
 	people := make([]int64, 0, seededPeople)
@@ -166,7 +172,7 @@ func TestGetPersonNetworkContextBoundsHighDegreeEmploymentLayerInPublicOrder(t *
 	earlier := createNetworkPerson(t, f.Store, "AAA Beyond Employment Page")
 	createNetworkEmployment(t, f.Store, earlier.ID, organization.ID, true)
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 2})
 	require.NoError(err)
 	assert.True(graph.Truncated)
 	require.Len(graph.Nodes, 10)
@@ -177,7 +183,7 @@ func TestGetPersonNetworkContextBoundsHighDegreeEmploymentLayerInPublicOrder(t *
 	assert.Equal(wantHopTwo, networkNodeIDsAtHop(graph.Nodes, 2),
 		"the kept layer prefix follows label order, not employment ID order")
 
-	repeated, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2})
+	repeated, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 2})
 	require.NoError(err)
 	assert.Equal(graph, repeated)
 	assert.Equal([]networkSourceRead{
@@ -192,6 +198,7 @@ func TestGetPersonNetworkContextAppliesNodeCapAfterLayerOrdering(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 	firstParent := createNetworkPerson(t, f.Store, "First Parent")
 	secondParent := createNetworkPerson(t, f.Store, "Second Parent")
@@ -207,7 +214,7 @@ func TestGetPersonNetworkContextAppliesNodeCapAfterLayerOrdering(t *testing.T) {
 	organization := createNetworkOrganization(t, f.Store, "A Organization")
 	createNetworkEmployment(t, f.Store, secondParent.ID, organization.ID, true)
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 2})
 	require.NoError(err)
 	assert.True(graph.Truncated)
 	require.Len(graph.Nodes, 250)
@@ -224,13 +231,13 @@ func TestGetPersonNetworkContextAppliesEdgeCapSeparately(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 	peer := createNetworkPerson(t, f.Store, "Peer")
 	reads := make([]networkSourceRead, 0, 2)
-	restore := f.Store.SetPersonNetworkSourceReadHookForTest(func(limit, count int) {
+	reader.SetSourceReadHookForTest(func(limit, count int) {
 		reads = append(reads, networkSourceRead{limit: limit, count: count})
 	})
-	t.Cleanup(restore)
 	for index := range 501 {
 		slug := fmt.Sprintf("edge-%03d", index)
 		_, err := f.Store.CreateRelationshipTypeContext(t.Context(), store.RelationshipTypeInput{
@@ -240,7 +247,7 @@ func TestGetPersonNetworkContextAppliesEdgeCapSeparately(t *testing.T) {
 		createNetworkRelationship(t, f.Store, root.ID, peer.ID, slug)
 	}
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 1})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 1})
 	require.NoError(err)
 	assert.True(graph.Truncated)
 	assert.Len(graph.Nodes, 2)
@@ -251,7 +258,7 @@ func TestGetPersonNetworkContextAppliesEdgeCapSeparately(t *testing.T) {
 	}
 	assert.Equal(wantSlugs, networkRelationshipSlugs(graph.Edges))
 
-	repeated, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 1})
+	repeated, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 1})
 	require.NoError(err)
 	assert.Equal(graph, repeated)
 	assert.Equal([]networkSourceRead{
@@ -268,6 +275,7 @@ func TestGetPersonNetworkContextChargesEdgeBudgetForDistinctUnseenEdgesOnly(t *t
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 	peers := make([]*store.Person, 0, 249)
 	for index := range 249 {
@@ -283,12 +291,11 @@ func TestGetPersonNetworkContextChargesEdgeBudgetForDistinctUnseenEdgesOnly(t *t
 	}
 	const wantEdges = 249 + cliqueSize*(cliqueSize-1)/2
 	reads := make([]networkSourceRead, 0, 2)
-	restore := f.Store.SetPersonNetworkSourceReadHookForTest(func(limit, count int) {
+	reader.SetSourceReadHookForTest(func(limit, count int) {
 		reads = append(reads, networkSourceRead{limit: limit, count: count})
 	})
-	t.Cleanup(restore)
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 3})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 3})
 	require.NoError(err)
 	assert.False(graph.Truncated)
 	assert.Len(graph.Nodes, 250)
@@ -307,6 +314,7 @@ func TestGetPersonNetworkContextTruncatesLayerInPublicOrder(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 	peers := make([]*store.Person, 0, 248)
 	for index := range 248 {
@@ -329,7 +337,7 @@ func TestGetPersonNetworkContextTruncatesLayerInPublicOrder(t *testing.T) {
 	organization := createNetworkOrganization(t, f.Store, "Zeta Works")
 	createNetworkEmployment(t, f.Store, peers[cliqueSize-1].ID, organization.ID, true)
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 2})
 	require.NoError(err)
 	assert.True(graph.Truncated)
 	assert.Len(graph.Nodes, 250)
@@ -360,6 +368,7 @@ func TestGetPersonNetworkContextIncludesEndedRowsOnlyWhenRequested(t *testing.T)
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 	peer := createNetworkPerson(t, f.Store, "Peer")
 	organization := createNetworkOrganization(t, f.Store, "Example Works")
@@ -371,12 +380,12 @@ func TestGetPersonNetworkContextIncludesEndedRowsOnlyWhenRequested(t *testing.T)
 	require.NoError(err)
 	createNetworkEmployment(t, f.Store, peer.ID, organization.ID, false)
 
-	current, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2})
+	current, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 2})
 	require.NoError(err)
 	assert.Len(current.Nodes, 1)
 	assert.Empty(current.Edges)
 
-	history, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2, IncludeEnded: true})
+	history, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 2, IncludeEnded: true})
 	require.NoError(err)
 	assert.Len(history.Nodes, 3)
 	assert.Len(history.Edges, 2)
@@ -384,6 +393,7 @@ func TestGetPersonNetworkContextIncludesEndedRowsOnlyWhenRequested(t *testing.T)
 
 func TestGetPersonNetworkContextUsesEmploymentTitleRoleLabelFallback(t *testing.T) {
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 	titleOrganization := createNetworkOrganization(t, f.Store, "Title Works")
 	roleOrganization := createNetworkOrganization(t, f.Store, "Role Works")
@@ -401,7 +411,7 @@ func TestGetPersonNetworkContextUsesEmploymentTitleRoleLabelFallback(t *testing.
 		require.NoError(t, err)
 	}
 
-	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 1})
+	graph, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: 1})
 	require.NoError(t, err)
 	labels := make(map[string]string, len(graph.Edges))
 	for _, edge := range graph.Edges {
@@ -416,13 +426,14 @@ func TestGetPersonNetworkContextUsesEmploymentTitleRoleLabelFallback(t *testing.
 
 func TestGetPersonNetworkContextValidatesBoundsAndRoot(t *testing.T) {
 	f := storetest.New(t)
+	reader := f.Store.PersonNetwork()
 	root := createNetworkPerson(t, f.Store, "Root")
 
 	for _, depth := range []int{0, 4} {
-		_, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: depth})
-		require.ErrorIs(t, err, store.ErrPersonNetworkInvalid)
+		_, err := reader.Read(t.Context(), root.ID, personnetwork.Options{Depth: depth})
+		require.ErrorIs(t, err, personnetwork.ErrInvalid)
 	}
-	_, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID+999, store.PersonNetworkOptions{Depth: 1})
+	_, err := reader.Read(t.Context(), root.ID+999, personnetwork.Options{Depth: 1})
 	assert.ErrorIs(t, err, store.ErrPersonNotFound)
 }
 
@@ -468,7 +479,7 @@ func createNetworkEmployment(t *testing.T, s *store.Store, personID, organizatio
 	require.NoError(t, err)
 }
 
-func networkNodeIDs(nodes []store.NetworkNode) []string {
+func networkNodeIDs(nodes []personnetwork.NetworkNode) []string {
 	ids := make([]string, 0, len(nodes))
 	for _, node := range nodes {
 		ids = append(ids, node.ID)
@@ -476,7 +487,7 @@ func networkNodeIDs(nodes []store.NetworkNode) []string {
 	return ids
 }
 
-func networkNodeIDsAtHop(nodes []store.NetworkNode, hop int) []string {
+func networkNodeIDsAtHop(nodes []personnetwork.NetworkNode, hop int) []string {
 	ids := make([]string, 0)
 	for _, node := range nodes {
 		if node.Hop == hop {
@@ -486,7 +497,7 @@ func networkNodeIDsAtHop(nodes []store.NetworkNode, hop int) []string {
 	return ids
 }
 
-func networkRelationshipSlugs(edges []store.NetworkEdge) []string {
+func networkRelationshipSlugs(edges []personnetwork.NetworkEdge) []string {
 	slugs := make([]string, 0, len(edges))
 	for _, edge := range edges {
 		if edge.RelationshipTypeSlug != nil {

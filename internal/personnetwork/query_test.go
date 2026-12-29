@@ -1,4 +1,4 @@
-package store
+package personnetwork_test
 
 import (
 	"path/filepath"
@@ -7,50 +7,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/personnetwork"
+	"go.kenn.io/msgvault/internal/testutil"
 )
-
-func TestPersonNetworkIDValuesCTECastsEveryParameterOnlyIDRowAsBigint(t *testing.T) {
-	tests := []struct {
-		name    string
-		cteName string
-		want    string
-	}{
-		{
-			name:    "person frontier",
-			cteName: "frontier_people",
-			want:    "frontier_people(id) AS (VALUES (CAST(? AS BIGINT)), (CAST(? AS BIGINT)))",
-		},
-		{
-			name:    "organization frontier",
-			cteName: "frontier_organizations",
-			want:    "frontier_organizations(id) AS (VALUES (CAST(? AS BIGINT)), (CAST(? AS BIGINT)))",
-		},
-		{
-			name:    "seen relationship edges",
-			cteName: "admitted_relationships",
-			want:    "admitted_relationships(id) AS (VALUES (CAST(? AS BIGINT)), (CAST(? AS BIGINT)))",
-		},
-		{
-			name:    "seen employment edges",
-			cteName: "admitted_employments",
-			want:    "admitted_employments(id) AS (VALUES (CAST(? AS BIGINT)), (CAST(? AS BIGINT)))",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			query, args := personNetworkIDValuesCTE(test.cteName, []int64{9, 3})
-
-			assert.Equal(t, test.want, query)
-			assert.Equal(t, []any{int64(3), int64(9)}, args)
-		})
-	}
-}
 
 // This catches a layer query that scans person_relationships or employments
 // instead of probing the adjacency indexes for each frontier node. The
 // public-order sort over the candidates is expected; a table scan is not.
 func TestPersonNetworkLayerQueryProbesAdjacencyIndexes(t *testing.T) {
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "network-query-plan.db"))
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "network-query-plan.db"))
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 
 	tests := []struct {
@@ -99,9 +64,9 @@ func TestPersonNetworkLayerQueryProbesAdjacencyIndexes(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			query, args := st.personNetworkLayerSourcesQuery(
+			query, args := personnetwork.LayerSourcesQuery(st.PersonNetwork(),
 				test.people, test.organizations, test.seen, test.includeEnded, 501)
-			rows, err := st.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+			rows, err := st.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 			require.NoError(err)
 			defer func() { require.NoError(rows.Close()) }()
 			details := make([]string, 0)
