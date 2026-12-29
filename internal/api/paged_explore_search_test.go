@@ -84,7 +84,7 @@ func TestPagedExploreSearchRejectsBadSemanticCursors(t *testing.T) {
 			}
 			srv := NewServerWithOptions(ServerOptions{
 				Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-				Store: &fileCatalogStore{mockStore: &mockStore{stats: &StoreStats{}}, files: map[int64]store.FileMetadata{
+				Store: &fileCatalogStore{mockStore: &mockStore{stats: &StoreStats{}}, Files: map[int64]store.FileMetadata{
 					11: {ID: 11, MessageID: 1, ConversationID: 101, Filename: "older.txt", MimeType: "text/plain"},
 					12: {ID: 12, MessageID: 2, ConversationID: 102, Filename: "newest.pdf", MimeType: "application/pdf"},
 				}},

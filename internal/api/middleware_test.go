@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
@@ -527,7 +528,7 @@ func TestAPICacheControlDefaultsToNoStore(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	hash := strings.Repeat("ab", 32)
-	catalog := &fileCatalogStore{mockStore: &mockStore{}, files: map[int64]store.FileMetadata{
+	catalog := &fileCatalogStore{mockStore: &mockStore{}, Files: map[int64]store.FileMetadata{
 		7: {ID: 7, MessageID: 11, ConversationID: 21, Filename: "statement.pdf",
 			MimeType: "application/pdf", ContentHash: hash},
 	}}
@@ -541,7 +542,7 @@ func TestAPICacheControlDefaultsToNoStore(t *testing.T) {
 		Config:     &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:      catalog,
 		Engine:     &querytest.MockEngine{},
-		BlobStore:  fixedFileBlobStore{content: []byte("pdf bytes")},
+		BlobStore:  apitest.FixedFileBlobStore{Content: []byte("pdf bytes")},
 		Logger:     testLogger(),
 		SPAHandler: spa,
 	})

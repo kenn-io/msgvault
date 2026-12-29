@@ -454,7 +454,7 @@ func TestPersonFilesSemanticSearchIntersectsDirectionScopeEndToEnd(t *testing.T)
 		messages: []APIMessage{{ID: 2, Subject: "Newest"}, {ID: 3, Subject: "Other source"}},
 		total:    2, stats: &StoreStats{},
 	}
-	catalog := &fileCatalogStore{mockStore: messageStore, files: map[int64]store.FileMetadata{
+	catalog := &fileCatalogStore{mockStore: messageStore, Files: map[int64]store.FileMetadata{
 		12: {ID: 12, MessageID: 2, ConversationID: 102, Filename: "newest.pdf", MimeType: "application/pdf"},
 	}}
 	srv := NewServerWithOptions(ServerOptions{

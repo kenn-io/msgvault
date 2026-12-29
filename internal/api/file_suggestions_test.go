@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
@@ -323,13 +324,13 @@ func TestFileSuggestionsHTTPContentStates(t *testing.T) {
 		require.NoError(err)
 	}
 	dir := t.TempDir()
-	blobs := &countingFileBlobStore{}
+	blobs := &apitest.CountingFileBlobStore{}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: dir, Data: config.DataConfig{DataDir: dir}}, Store: f.Store, Logger: testLogger(), BlobStore: blobs})
 	w := suggestionPost(t, srv, "/api/v1/files/suggest", `{"filename_query":"report.pdf"}`)
 	require.Equal(200, w.Code, w.Body.String())
 	rows := suggestionRows(t, suggestionBody(t, w))
 	require.Len(rows, 3)
-	assert.Zero(blobs.calls)
+	assert.Zero(blobs.Calls)
 	states := []string{"unverified", "url_only", "metadata_only"} // Newest first.
 	for i, row := range rows {
 		assert.Equal(states[i], row["content_state"])

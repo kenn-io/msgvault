@@ -117,6 +117,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/api \
 	./internal/api/apitest \
 	./internal/api/directory \
+	./internal/api/filetest \
 	./internal/api/mediasearch \
 	./internal/api/mediasearch/mediatest \
 	./internal/api/openapitest \

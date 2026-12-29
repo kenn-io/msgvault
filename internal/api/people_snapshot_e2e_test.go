@@ -72,7 +72,7 @@ func TestIdentityRelatedFilesReuseBaseSemanticSnapshotBeforeIdentityNarrowing(t 
 			})
 			baseStore, ok := srv.store.(*mockStore)
 			requirements.True(ok)
-			srv.store = &fileCatalogStore{mockStore: baseStore, files: map[int64]store.FileMetadata{
+			srv.store = &fileCatalogStore{mockStore: baseStore, Files: map[int64]store.FileMetadata{
 				11: {ID: 11, MessageID: 1, ConversationID: 101, Filename: "older.txt"},
 				12: {ID: 12, MessageID: 2, ConversationID: 102, Filename: "newest.pdf"},
 			}}
@@ -147,7 +147,7 @@ func TestIdentitySemanticSnapshotRejectsWrongPredicateAndExpiry(t *testing.T) {
 	srv := newReviewSemanticServerWithHits(t, []vector.Hit{{MessageID: 1, Score: .9, Rank: 1}})
 	baseStore, ok := srv.store.(*mockStore)
 	require.True(t, ok)
-	srv.store = &fileCatalogStore{mockStore: baseStore, files: map[int64]store.FileMetadata{
+	srv.store = &fileCatalogStore{mockStore: baseStore, Files: map[int64]store.FileMetadata{
 		11: {ID: 11, MessageID: 1, ConversationID: 101, Filename: "older.txt"},
 	}}
 	srv.exploreState = newExploreServerState(func() time.Time { return now })
@@ -192,7 +192,7 @@ func TestIdentityScopeIntersectsBasePredicateAndRejectsCrossIdentityCursor(t *te
 	})
 	baseStore, ok := srv.store.(*mockStore)
 	requirements.True(ok)
-	srv.store = &fileCatalogStore{mockStore: baseStore, files: map[int64]store.FileMetadata{
+	srv.store = &fileCatalogStore{mockStore: baseStore, Files: map[int64]store.FileMetadata{
 		11: {ID: 11, MessageID: 1, ConversationID: 101, Filename: "older.txt"},
 		12: {ID: 12, MessageID: 2, ConversationID: 102, Filename: "newest.pdf"},
 	}}
@@ -294,7 +294,7 @@ func newIdentityScopeSemanticServer(t *testing.T) *Server {
 	}
 	hybridEngine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"})
 	baseStore := &mockStore{messages: []APIMessage{{ID: 1}, {ID: 2}}, total: 2, stats: &StoreStats{}}
-	catalog := &fileCatalogStore{mockStore: baseStore, files: map[int64]store.FileMetadata{
+	catalog := &fileCatalogStore{mockStore: baseStore, Files: map[int64]store.FileMetadata{
 		11: {ID: 11, MessageID: 1, ConversationID: 101, Filename: "alice.txt"},
 		12: {ID: 12, MessageID: 2, ConversationID: 102, Filename: "bob.pdf"},
 	}}
