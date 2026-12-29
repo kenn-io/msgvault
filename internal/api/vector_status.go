@@ -169,7 +169,7 @@ func (s *Server) SetVectorStale(detail string) {
 	}
 	s.vectorMu.Lock()
 	defer s.vectorMu.Unlock()
-	if s.vectorStaleLatch {
+	if s.vectorCfg.ExplicitlyDisabled() || s.vectorStaleLatch {
 		return
 	}
 	s.vectorStatus = VectorStatusStale

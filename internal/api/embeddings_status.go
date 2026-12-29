@@ -14,6 +14,11 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
+// EmbeddingStatusContext keeps coverage counts alive after setup until server shutdown.
+func (s *Server) EmbeddingStatusContext() context.Context {
+	return s.importContext
+}
+
 // SetEmbeddingStatus installs the status reader; etaWindow is the number of
 // recent batches the rate and ETA use, matching a foreground build.
 func (s *Server) SetEmbeddingStatus(read func(context.Context, int64) (vector.EmbeddingStatus, error), etaWindow int) {

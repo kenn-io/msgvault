@@ -2156,6 +2156,7 @@ func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
 			before := f.handle.vf.Cfg.Embeddings
 			require.NoError(t, f.controller.Disable(f.ctx))
 			f.server.SetVectorScopeDrift("late scope check")
+			f.server.SetVectorStale("late fingerprint check")
 			status, _ := f.server.VectorStatus()
 			assert.Equal(t, api.VectorStatusDisabled, status)
 			f.restart(t)
@@ -2174,6 +2175,46 @@ func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
 			assert.Equal(t, before.Endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
 		})
 	}
+}
+
+func TestLocalEmbeddingsTurnOffKeepsAdoptedBuiltin(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.ollamaTags = true
+	f.ollamaCatalog = `{"models":[{"name":"granite-embedding:30m"}]}`
+	f.start(t)
+	f.controller.choice = func() (bool, error) { return true, nil }
+	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{}, nil
+	}
+	report := func(api.LocalEmbeddingsStatus) {}
+	require.NoError(t, f.controller.Start(f.ctx, report))
+	before := f.handle.vf.Cfg.Embeddings
+	require.True(t, before.LocalOnly)
+	require.NoError(t, f.controller.Disable(f.ctx))
+	f.restart(t)
+	assert.Empty(t, f.cfg.Vector.Embeddings.Endpoint)
+	require.NoError(t, f.controller.Enable(f.ctx, report))
+	assert.True(t, f.handle.vf.Cfg.Embeddings.LocalOnly)
+	assert.Equal(t, before.Model, f.handle.vf.Cfg.Embeddings.Model)
+	require.Len(t, f.runner.calls, 1)
+	assert.NotContains(t, f.runner.calls[0], "--full-rebuild")
+}
+
+func TestLocalEmbeddingsTurnOffKeepsPhotosWithoutRuntime(t *testing.T) {
+	f := newLocalActivationFixture(t, "custom-model")
+	f.handle = &vectorInitHandle{done: make(chan struct{})}
+	f.controller.handle = f.handle
+	f.server.SetVectorInitError(errors.New("provider failed"))
+	close(f.handle.done)
+	path := f.cfg.ConfigFilePath()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	content = bytes.Replace(content, []byte("\n[vector.multimodal]\nenabled = false\n"), nil, 1)
+	require.NoError(t, os.WriteFile(path, content, 0o600))
+	require.NoError(t, f.controller.Disable(f.ctx))
+	f.restart(t)
+	assert.True(t, f.cfg.Vector.Multimodal.Enabled)
+	assert.Equal(t, "builtin", f.cfg.Vector.Multimodal.Provider)
 }
 
 func TestLocalEmbeddingsTurnOffDoesNotAddPhotos(t *testing.T) {
@@ -2259,5 +2300,6 @@ func TestLocalEmbeddingsTurnOffDuringBuild(t *testing.T) {
 	active, err := backend.ActiveGeneration(f.ctx)
 	require.NoError(t, err)
 	assert.Equal(t, partial.ID, active.ID)
+	request(http.MethodGet, "/api/v1/embeddings/status", http.StatusOK)
 	assert.Equal(t, int32(3), f.inputs.Load())
 }

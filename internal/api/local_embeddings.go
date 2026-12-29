@@ -142,7 +142,6 @@ func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbed
 	if work == nil {
 		work = s.localEmbeddings.Enable
 	}
-	// Published search features keep using ctx after setup finishes.
 	ctx, cancel := context.WithCancel(s.importContext)
 	ok := s.startModelWorkLocked(func(context.Context) {
 		report := func(status LocalEmbeddingsStatus) {
@@ -152,6 +151,7 @@ func (s *Server) startLocalEmbeddings(work func(context.Context, func(LocalEmbed
 			s.importMu.Unlock()
 		}
 		err := work(ctx, report)
+		cancel()
 		s.importMu.Lock()
 		close(s.localSetupDone)
 		s.localSetupDone, s.localSetupCancel = nil, nil

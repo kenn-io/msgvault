@@ -219,8 +219,18 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 	live := c.handle.vf
 	c.handle.mu.Unlock()
 	edits := []config.TableEdit{{Path: []string{tomlTableVector}, Values: map[string]any{"enabled": false}}}
+	// Startup can adopt the shared built-in model without saving its recipe.
+	if live != nil && live.Cfg.Embeddings.LocalOnly &&
+		!keys.IsDefined(tomlTableVector, tomlTableEmbeddings, "local_only") &&
+		!keys.IsDefined(tomlTableVector, tomlTableEmbeddings, "endpoint") &&
+		!keys.IsDefined(tomlTableVector, tomlTableEmbeddings, "model") {
+		e := live.Cfg.Embeddings
+		recipe := config.BuiltinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
+		recipe.Values["local_only"] = true
+		edits = append(edits, recipe)
+	}
 	// Built-in photos default to on only while text search is enabled.
-	if live != nil && live.Cfg.Multimodal.Enabled && live.Cfg.Multimodal.Provider == "builtin" {
+	if loaded.Vector.Multimodal.Enabled && loaded.Vector.Multimodal.Provider == "builtin" {
 		photos := map[string]any{}
 		for key, value := range map[string]any{"enabled": true, "provider": "builtin"} {
 			if !keys.IsDefined(tomlTableVector, "multimodal", key) {
