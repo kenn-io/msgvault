@@ -850,6 +850,9 @@ func classifyCLIRunGate(r *http.Request, auth requestAuthentication) (requestGat
 	}
 	if json.Unmarshal(body, &req) == nil && len(req.Args) > 0 {
 		req.Args = cligrammar.Legacy(req.Args)
+		if forwardedCLIPathFlag(r, req.Args) != "" {
+			return requestGateNone, "", nil
+		}
 		// Delegated callers are admitted by the same command and permission
 		// predicate as the handler, so rejected work never takes a gate slot.
 		if auth.Mode == AuthModeDelegated && !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
