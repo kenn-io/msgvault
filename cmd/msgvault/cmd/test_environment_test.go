@@ -21,7 +21,6 @@ import (
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/cachebuild"
-	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/duckdbutil"
@@ -60,13 +59,7 @@ func TestMain(m *testing.M) {
 		return desktop.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)
 	}
 	// Fixture servers need no provider pacing.
-	newChatwootAPIClient = func(url string, accountID int64, token string) (*chatwoot.Client, error) {
-		client, err := chatwoot.NewClient(url, accountID, token)
-		if err != nil {
-			return nil, err
-		}
-		return client.WithoutRateLimit(), nil
-	}
+	chatwootProfile.NewClient = clitest.NewChatwootClient
 	// Tests that run serve must never launch a real daemon.
 	startServeBackgroundProcessForRun = func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
 		return nil, errors.New("test reached the real background daemon launcher; stub it with stubStartServeBackgroundProcess or disable daemon auto-start")

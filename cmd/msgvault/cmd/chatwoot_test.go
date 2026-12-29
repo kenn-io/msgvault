@@ -1,29 +1,25 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/chatwoot"
+	"go.kenn.io/msgvault/internal/chatwoot/profile"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
-	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
 	"go.kenn.io/msgvault/internal/testutil/packfixture"
 )
 
@@ -54,7 +50,7 @@ func TestChatwootInboxesFailIndependently(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	src := config.ChatwootSource{URL: server.URL, AccountID: 9, APIKeyEnv: "EXAMPLE_CHATWOOT_TOKEN"}
-	_, err := registerChatwootProfile(t.Context(), st, src)
+	_, err := chatwootProfile.Register(t.Context(), st, src)
 	require.NoError(err)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Analytics.AutoBuildCache = false
@@ -69,7 +65,7 @@ func TestChatwootInboxesFailIndependently(t *testing.T) {
 	ctx := withInvocation(t.Context(), state)
 	for i, id := range []int64{7, 7, 8, 8, 7} {
 		failing.Store(id)
-		sum, err := importChatwootProfile(ctx, st, src, chatwootRunOptions{}, cfg)
+		sum, err := chatwootProfile.Import(ctx, st, src, profile.RunOptions{}, cfg)
 		require.ErrorContains(err, fmt.Sprintf("inbox %d", id))
 		assert.NotContains(err.Error(), fmt.Sprintf("inbox %d", 15-id))
 		require.NotNil(sum)
@@ -130,48 +126,6 @@ func TestChatwootPreLoopFailureRecordsOnlySelectedInboxes(t *testing.T) {
 	}
 }
 
-func TestChatwootRegisteredInboxSelection(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	src := config.ChatwootSource{Identifier: "support", URL: "https://chatwoot.example.com", AccountID: 9, ExcludeInboxes: []int64{8}}
-	cfg := &config.Config{Chatwoot: []config.ChatwootSource{src, {Identifier: "sales", URL: src.URL, AccountID: 10}}}
-	_, err := resolveChatwootProfiles(nil, cfg, true)
-	require.ErrorContains(err, "pass an identifier with --inbox")
-	profiles, err := resolveChatwootProfiles(nil, cfg, false)
-	require.NoError(err)
-	assert.Equal(cfg.Chatwoot, profiles)
-	profiles, err = resolveChatwootProfiles([]string{"support"}, cfg, true)
-	require.NoError(err)
-	assert.Equal([]config.ChatwootSource{src}, profiles)
-	cfg.Chatwoot = cfg.Chatwoot[:1]
-	profiles, err = resolveChatwootProfiles(nil, cfg, true)
-	require.NoError(err)
-	assert.Equal(cfg.Chatwoot, profiles)
-	for _, id := range []string{chatwoot.SourceIdentifier(src.URL, 9, 7), chatwoot.SourceIdentifier(src.URL, 9, 8), chatwoot.SourceIdentifier(src.URL, 10, 7)} {
-		_, err := st.GetOrCreateSource(chatwoot.SourceType, id)
-		require.NoError(err)
-	}
-	ids, err := resolveChatwootSyncInboxes(t.Context(), st, src, nil)
-	require.NoError(err)
-	assert.Equal([]int64{7}, ids)
-	ids, err = resolveChatwootSyncInboxes(t.Context(), st, src, []int64{7, 7})
-	require.NoError(err)
-	assert.Equal([]int64{7}, ids)
-	_, err = resolveChatwootSyncInboxes(t.Context(), st, src, []int64{8})
-	require.ErrorContains(err, "excluded")
-	_, err = resolveChatwootSyncInboxes(t.Context(), st, src, []int64{99})
-	require.ErrorContains(err, "not registered")
-	src.Inboxes = []int64{7, 999}
-	ids, err = resolveChatwootSyncInboxes(t.Context(), st, src, nil)
-	require.NoError(err)
-	assert.Equal([]int64{7}, ids)
-	src.ExcludeInboxes = append(src.ExcludeInboxes, 999)
-	ids, err = resolveChatwootSyncInboxes(t.Context(), st, src, nil)
-	require.NoError(err)
-	assert.Equal([]int64{7}, ids)
-}
-
 func TestChatwootInboxIDsAreDecimal(t *testing.T) {
 	require := require.New(t)
 	cmd := newSyncChatwootCmd()
@@ -192,103 +146,6 @@ func TestChatwootSyncRejectsExplicitEmptyInbox(t *testing.T) {
 		cmd := newSyncChatwootCmd()
 		require.NoError(t, cmd.ParseFlags(args))
 		require.ErrorContains(t, cmd.RunE(cmd, nil), "--inbox IDs must be positive decimal integers")
-	}
-}
-
-func TestChatwootOptionsPreserveSourcePolicies(t *testing.T) {
-	assert := assert.New(t)
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
-	no := false
-	yes := true
-	src := config.ChatwootSource{SelfAgentIDs: []int64{201}, IncludePrivate: &yes, Media: &no, MaxMediaMB: 3, RecordingMaxBytes: 3 << 30, ReconcileIntervalHours: 2}
-	opts := chatwootImportOptions(src, 7, cfg)
-	assert.Equal(int64(7), opts.InboxID)
-	assert.Equal([]int64{201}, opts.SelfAgentIDs)
-	assert.True(opts.IncludePrivate)
-	assert.Equal(attachmentpolicy.SkipAccountPolicy, opts.Policy.DisabledReason)
-	assert.Equal(int64(3<<20), opts.Policy.MaxBytes)
-	assert.Equal(int64(3<<30), opts.RecordingMaxBytes)
-	assert.Equal(int64(4<<30), chatwootImportOptions(config.ChatwootSource{}, 7, cfg).RecordingMaxBytes)
-	assert.Equal(2*time.Hour, opts.ReconcileInterval)
-	assert.Equal(cfg.AttachmentsDir(), opts.AttachmentsDir)
-}
-
-func TestChatwootRegistrationUsesDaemonEnvironmentAndExcludesInboxes(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	t.Setenv("EXAMPLE_CHATWOOT_TOKEN", "synthetic-token")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal("synthetic-token", r.Header.Get("Api_access_token"))
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/accounts/9/inboxes":
-			_, _ = w.Write([]byte(`{"payload":[{"id":7,"name":"Support","channel_type":"Channel::Api","auth_token":"do-not-store"},{"id":8,"name":"Excluded","channel_type":"Channel::Api"}]}`))
-		default:
-			assert.Fail("unexpected request", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
-	registered, err := registerChatwootProfile(t.Context(), st, config.ChatwootSource{Identifier: "support", URL: srv.URL, AccountID: 9, APIKeyEnv: "EXAMPLE_CHATWOOT_TOKEN", ExcludeInboxes: []int64{8}})
-	require.NoError(err)
-	require.Len(registered, 1)
-	assert.Equal(srv.URL+"/accounts/9/inboxes/7", registered[0].Identifier)
-	sources, err := st.ListSources(chatwoot.SourceType)
-	require.NoError(err)
-	require.Len(sources, 1)
-	assert.NotContains(fmt.Sprintf("%+v", *sources[0]), "do-not-store", "inbox channel credentials are not stored")
-}
-
-func TestChatwootSyncWarnsForMissingRegisteredInbox(t *testing.T) {
-	for _, mode := range []string{"include", "exclude", "all"} {
-		t.Run(mode, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			st := testutil.NewTestStore(t)
-			t.Setenv("EXAMPLE_CHATWOOT_TOKEN", "synthetic-token")
-			var logs bytes.Buffer
-			logger := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-			t.Cleanup(func() { slog.SetDefault(logger) })
-			var synced atomic.Bool
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/api/v1/accounts/9/inboxes":
-					_, _ = w.Write([]byte(`{"payload":[{"id":7}]}`))
-				case "/api/v1/accounts/9/agents":
-					_, _ = w.Write([]byte(`[]`))
-				case "/api/v1/accounts/9/conversations":
-					if r.URL.Query().Get("inbox_id") == "999" {
-						http.NotFound(w, r)
-						return
-					}
-					synced.Store(true)
-					_, _ = w.Write([]byte(`{"data":{"payload":[]}}`))
-				default:
-					assert.Fail("unexpected request", r.URL.Path)
-				}
-			}))
-			t.Cleanup(server.Close)
-			src := config.ChatwootSource{Identifier: "support", URL: server.URL, AccountID: 9, APIKeyEnv: "EXAMPLE_CHATWOOT_TOKEN"}
-			switch mode {
-			case "include":
-				src.Inboxes = []int64{7, 999}
-			case "exclude":
-				src.ExcludeInboxes = []int64{8}
-			}
-			for _, id := range []int64{7, 999} {
-				_, err := st.GetOrCreateSource(chatwoot.SourceType, chatwoot.SourceIdentifier(src.URL, 9, id))
-				require.NoError(err)
-			}
-			sum, err := importChatwootProfile(t.Context(), st, src, chatwootRunOptions{}, config.NewDefaultConfig())
-			require.NoError(err)
-			assert.Equal(1, sum.Sources)
-			assert.True(synced.Load())
-			assert.Contains(logs.String(), "inaccessible")
-			assert.Contains(logs.String(), "inbox=999")
-		})
 	}
 }
 
@@ -317,68 +174,4 @@ func TestChatwootScheduledJobUsesAccountIdentityAndDefersMediaPacking(t *testing
 	assert.True(fixture.Maintenance.PackPending(), "new media requests a later pack pass")
 	require.NoError(fixture.Maintenance.RunPendingPack(t.Context()))
 	assert.NotNil(fixture.PackedEntry(hash))
-}
-
-func TestChatwootProfileSyncRejectsDisablingArchivedPrivateNotes(t *testing.T) {
-	require := require.New(t)
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
-	st := testutil.NewTestStore(t)
-	t.Setenv("EXAMPLE_CHATWOOT_TOKEN", "synthetic-token")
-	message := chatwootapi.Message(101, 1700000000, nil)
-	message["private"] = true
-	fixture := chatwootapi.New(20, []map[string]any{message}, time.Now)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/accounts/3/inboxes" {
-			_, _ = w.Write([]byte(`{"payload":[{"id":7}]}`))
-			return
-		}
-		fixture.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	yes, no := true, false
-	src := config.ChatwootSource{Identifier: "support", URL: server.URL, AccountID: 3, APIKeyEnv: "EXAMPLE_CHATWOOT_TOKEN", IncludePrivate: &yes}
-	_, err := st.GetOrCreateSource(chatwoot.SourceType, chatwoot.SourceIdentifier(src.URL, 3, 7))
-	require.NoError(err)
-	sum, err := importChatwootProfile(t.Context(), st, src, chatwootRunOptions{}, cfg)
-	require.NoError(err)
-	require.Equal(1, sum.MessagesAdded)
-	for _, includePrivate := range []*bool{&no, nil} {
-		src.IncludePrivate = includePrivate
-		_, err = importChatwootProfile(t.Context(), st, src, chatwootRunOptions{}, cfg)
-		require.EqualError(err, "chatwoot inbox 7: chatwoot include_private cannot be turned off after private notes are archived; set include_private = true")
-	}
-}
-
-func TestChatwootLimitedProfileSyncReportsResumableWork(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
-	st := testutil.NewTestStore(t)
-	t.Setenv("EXAMPLE_CHATWOOT_TOKEN", "synthetic-token")
-	fixture := chatwootapi.New(20, []map[string]any{
-		chatwootapi.Message(101, 1700000000, nil),
-		chatwootapi.Message(102, 1700000001, nil),
-	}, time.Now)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/accounts/3/inboxes" {
-			_, _ = w.Write([]byte(`{"payload":[{"id":7}]}`))
-			return
-		}
-		fixture.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	src := config.ChatwootSource{Identifier: "support", URL: server.URL, AccountID: 3, APIKeyEnv: "EXAMPLE_CHATWOOT_TOKEN"}
-	_, err := st.GetOrCreateSource(chatwoot.SourceType, chatwoot.SourceIdentifier(src.URL, 3, 7))
-	require.NoError(err)
-	sum, err := importChatwootProfile(t.Context(), st, src, chatwootRunOptions{Limit: 1}, cfg)
-	require.NoError(err)
-	require.NotNil(sum)
-	assert.True(sum.Partial)
-	assert.Equal(1, sum.MessagesProcessed)
-	var output bytes.Buffer
-	printChatwootSummary(&output, src.Identifier, sum)
-	assert.Contains(output.String(), "1 messages processed (1 added)")
-	assert.Contains(output.String(), "Unfinished history or artifact work will resume on the next sync.")
 }

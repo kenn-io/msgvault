@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/chatwoot"
+	"go.kenn.io/msgvault/internal/chatwoot/profile"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/gcal"
@@ -135,7 +136,7 @@ func TestChatwootSyncSkipsRetiredInboxes(t *testing.T) {
 			} else {
 				assert.Empty(paths, "a retired-only profile must skip provider discovery")
 			}
-			_, err := resolveChatwootSyncInboxes(t.Context(), st, src, []int64{7})
+			_, err := profile.ResolveInboxes(t.Context(), st, src, []int64{7})
 			require.ErrorIs(err, store.ErrSourceRetired, "explicit inbox selections must report retirement")
 		})
 	}

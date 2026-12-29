@@ -1,4 +1,4 @@
-package cmd
+package profile
 
 import (
 	"bytes"
@@ -79,12 +79,12 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 			cfg.HomeDir = t.TempDir()
 			cfg.Data.DataDir = cfg.HomeDir
 			cfg.Chatwoot = []config.ChatwootSource{{URL: producer.URL, AccountID: 3, MaxMediaMB: 3, RecordingMaxBytes: tc.recordingMaxBytes}}
-			client, err := newChatwootAPIClient(producer.URL, 3, "synthetic-token")
+			client, err := clitest.NewChatwootClient(producer.URL, 3, "synthetic-token")
 			require.NoError(err)
 			importer := chatwoot.NewImporter(st, client)
 			_, err = importer.Register(t.Context(), []chatwoot.Inbox{{ID: 7, Name: "Example Inbox"}})
 			require.NoError(err)
-			_, err = importer.Import(t.Context(), chatwootImportOptions(cfg.Chatwoot[0], 7, cfg))
+			_, err = importer.Import(t.Context(), importOptions(cfg.Chatwoot[0], 7, cfg))
 			require.NoError(err)
 			if tc.storedMediaType != "" {
 				// Earlier imports kept the provider's file type even when the MIME type was audio.
@@ -159,7 +159,7 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	}))
 	t.Cleanup(producer.Close)
 	st := testutil.NewTestStore(t)
-	client, err := newChatwootAPIClient(producer.URL, 3, "synthetic-token")
+	client, err := clitest.NewChatwootClient(producer.URL, 3, "synthetic-token")
 	require.NoError(err)
 	importer := chatwoot.NewImporter(st, client)
 	_, err = importer.Register(t.Context(), []chatwoot.Inbox{{ID: 7, Name: "Example Voice Inbox", ChannelType: "Channel::Voice"}})
@@ -168,7 +168,7 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	src := config.ChatwootSource{URL: producer.URL, AccountID: 3}
-	opts := chatwootImportOptions(src, 7, cfg)
+	opts := importOptions(src, 7, cfg)
 	_, err = importer.Import(t.Context(), opts)
 	require.NoError(err)
 	candidates, err := st.ListBeeperMediaCandidates(t.Context(), 0, 100)

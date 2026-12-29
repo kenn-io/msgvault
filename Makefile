@@ -142,6 +142,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/carddavcmd \
 	./internal/chatresume \
 	./internal/chatwoot \
+	./internal/chatwoot/profile \
 	./internal/circleback \
 	./internal/cliauth \
 	./internal/cliscope \
