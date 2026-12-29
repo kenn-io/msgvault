@@ -640,11 +640,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("schedule sign-in code checks: %w", err)
 		}
 	}
-	if err := configureBeeperMediaJob(ctx, mediaSched, operationGate, s, blobStore,
+	if err := daemonjobs.ConfigureStoredMedia(ctx, mediaSched, operationGate, s, blobStore,
 		filepath.Join(cfg.Data.DataDir, "tmp", "beeper-media"), cfg.AttachmentsDir(), cfg.Integrations.Docbank, logger); err != nil {
 		logger.Warn("Beeper media submission unavailable", "error", err)
 	}
-	if err := configureRecordingReferenceJob(ctx, mediaSched, operationGate, s, cfg.Integrations.Docbank, logger); err != nil {
+	if err := daemonjobs.ConfigureRecordingReferences(ctx, mediaSched, operationGate, s, cfg.Integrations.Docbank, logger); err != nil {
 		logger.Warn("Recording reference submission unavailable", "error", err)
 	}
 	if err := registerActivityProjectionJob(
@@ -1220,11 +1220,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	schedAdapter := &daemonjobs.Adapter{Primary: sched, Media: mediaSched}
 
-	messageRecordings, err := newMessageRecordingReader(ctx, s, cfg.Integrations.Docbank)
+	messageRecordings, err := daemonjobs.NewMessageRecordingReader(ctx, s, cfg.Integrations.Docbank)
 	if err != nil {
 		logger.Warn("Message transcripts unavailable", "error", err)
 	}
-	docbankAttachments, err := newDocbankAttachmentReader(ctx, s, cfg.Integrations.Docbank, messageRecordings.Client)
+	docbankAttachments, err := daemonjobs.NewDocbankAttachmentReader(ctx, s, cfg.Integrations.Docbank, messageRecordings.Client)
 	if err != nil {
 		logger.Warn("Attachment mirror status unavailable", "error", err)
 	}

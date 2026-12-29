@@ -1,20 +1,15 @@
-package cmd
+package daemonjobs
 
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
-	"encoding/json/v2"
 	"fmt"
-	"go.kenn.io/msgvault/internal/api/idletrack"
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -22,128 +17,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/scheduler"
-	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/store/packcatalog"
+	"go.kenn.io/msgvault/internal/testutil/docbanktest"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
-
-const beeperMediaTestKeyEnv = "MSGVAULT_TEST_BEEPER_MEDIA_KEY"
-
-// storedBeeperVoiceNote writes the message, raw JSON, attachment row and
-// loose CAS blob for one captured WAV voice note.
-func storedBeeperVoiceNote(t *testing.T) (*store.Store, *attachmentstore.Store) {
-	t.Helper()
-	f := storetest.New(t)
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
-		`UPDATE sources SET source_type = 'beeper', identifier = ? WHERE id = ?`), "signal", f.Source.ID)
-	require.NoError(t, err)
-	messageID := f.CreateMessage("voice1")
-	raw, err := json.Marshal(map[string]any{
-		"id": "voice1", "timestamp": "2026-09-16T10:11:12.123Z",
-		"attachments": []map[string]any{{"id": "mxc://beeper.local/voice1", "type": "audio",
-			"isVoiceNote": true, "mimeType": "audio/wav", "fileName": "voice.wav"}},
-	})
-	require.NoError(t, err)
-	require.NoError(t, f.Store.UpsertMessageRawWithFormat(messageID, raw, "beeper_json"))
-	wav := testWAV()
-	digest := sha256.Sum256(wav)
-	hash := hex.EncodeToString(digest[:])
-	dir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, hash[:2]), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, hash[:2], hash), wav, 0o600))
-	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
-		Filename: "voice.wav", MIMEType: "audio/wav", StoragePath: hash[:2] + "/" + hash, ContentHash: hash,
-		Size: int64(len(wav)), SourceAttachmentID: "beeper:mxc://beeper.local/voice1",
-		SourcePartKey: "beeper:mxc://beeper.local/voice1", MediaType: "voice_note",
-		State: attachmentpolicy.StateStored, Role: store.AttachmentRoleStandalone,
-		RoleSource: store.AttachmentRoleSourceImporterSemantics,
-	}))
-	blobs, err := attachmentstore.New(packcatalog.New(f.Store), dir)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
-	return f.Store, blobs
-}
-
-// retentionServer accepts Docbank supplied-media retention requests.
-type retentionServer struct {
-	mu         sync.Mutex
-	requests   int
-	operations []string
-	hang       atomic.Bool
-	failStatus atomic.Int32
-	arrived    chan struct{}
-	release    chan struct{}
-}
-
-func newRetentionServer(t *testing.T) (*retentionServer, *httptest.Server) {
-	t.Helper()
-	server := &retentionServer{arrived: make(chan struct{}, 10), release: make(chan struct{})}
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		server.mu.Lock()
-		server.requests++
-		server.mu.Unlock()
-		if status := server.failStatus.Load(); status != 0 {
-			http.Error(w, "secret response body", int(status))
-			server.arrived <- struct{}{}
-			return
-		}
-		if !assert.Equal(t, "synthetic-key", r.Header.Get("X-Api-Key")) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		reader, err := r.MultipartReader()
-		if !assert.NoError(t, err) {
-			return
-		}
-		part, err := reader.NextPart()
-		if !assert.NoError(t, err) {
-			return
-		}
-		var metadata struct {
-			OperationID string `json:"operation_id"`
-		}
-		assert.NoError(t, json.UnmarshalRead(part, &metadata))
-		server.arrived <- struct{}{}
-		_, _ = io.Copy(io.Discard, r.Body)
-		if server.hang.Load() {
-			select {
-			case <-r.Context().Done():
-				server.mu.Lock()
-				server.operations = append(server.operations, metadata.OperationID)
-				server.mu.Unlock()
-				return
-			case <-server.release:
-			}
-		}
-		server.mu.Lock()
-		server.operations = append(server.operations, metadata.OperationID)
-		server.mu.Unlock()
-		data, err := json.Marshal(map[string]string{"vault_uid": "vault", "source_id": "source",
-			"source_version_id": "version", "content_version_id": "content", "occurrence_id": "occurrence",
-			"operation_id": metadata.OperationID, "operation_state": "succeeded", "coverage_state": "unprocessed"})
-		if !assert.NoError(t, err) {
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
-	}))
-	t.Cleanup(httpServer.Close)
-	return server, httpServer
-}
-
-func (s *retentionServer) requestCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.requests
-}
 
 func retentionRows(t *testing.T, st *store.Store) map[string]string {
 	t.Helper()
@@ -170,8 +54,8 @@ func consumerRegistered(t *testing.T, st *store.Store) bool {
 func TestBeeperMediaConfig(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, blobs := storedBeeperVoiceNote(t)
-	server, httpServer := newRetentionServer(t)
+	st, blobs := mediafixture.StoredBeeperVoiceNote(t)
+	server, httpServer := docbanktest.NewRetentionServer(t)
 	archiveUID, err := st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
 	destination := docbankmedia.DestinationKey(httpServer.URL, archiveUID)
@@ -179,29 +63,29 @@ func TestBeeperMediaConfig(t *testing.T) {
 	defer func() { <-sched.Stop().Done() }()
 
 	// Absent configuration registers nothing.
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{}, nil))
-	assert.False(sched.IsJobScheduled(beeperMediaSubmitJob))
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{}, nil))
+	assert.False(sched.IsJobScheduled(MediaSubmitJob))
 	assert.False(consumerRegistered(t, st))
 
 	// Remote plaintext is refused before any job exists.
-	require.Error(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
-		Enabled: true, URL: "http://docbank.example.com", APIKeyEnv: beeperMediaTestKeyEnv, AllSourcesUploadConsent: true}, nil))
-	assert.False(sched.IsJobScheduled(beeperMediaSubmitJob))
+	require.Error(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
+		Enabled: true, URL: "http://docbank.example.com", APIKeyEnv: docbanktest.MediaKeyEnv, AllSourcesUploadConsent: true}, nil))
+	assert.False(sched.IsJobScheduled(MediaSubmitJob))
 
 	// Without upload consent the job records local discovery only.
-	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
-		Enabled: true, URL: httpServer.URL, APIKeyEnv: beeperMediaTestKeyEnv}, nil))
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+	t.Setenv(docbanktest.MediaKeyEnv, "synthetic-key")
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
+		Enabled: true, URL: httpServer.URL, APIKeyEnv: docbanktest.MediaKeyEnv}, nil))
+	require.NoError(sched.TriggerJob(MediaSubmitJob))
 	assert.Equal(map[string]string{destination: "pending::"}, retentionRows(t, st))
-	assert.Zero(server.requestCount())
+	assert.Zero(server.RequestCount())
 	assert.True(consumerRegistered(t, st))
 
 	// A missing credential blocks the operation without scheduling a retry.
-	t.Setenv(beeperMediaTestKeyEnv, "")
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
-		Enabled: true, URL: httpServer.URL, APIKeyEnv: beeperMediaTestKeyEnv, AllSourcesUploadConsent: true}, nil))
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+	t.Setenv(docbanktest.MediaKeyEnv, "")
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
+		Enabled: true, URL: httpServer.URL, APIKeyEnv: docbanktest.MediaKeyEnv, AllSourcesUploadConsent: true}, nil))
+	require.NoError(sched.TriggerJob(MediaSubmitJob))
 	var state, code, operationID string
 	var scheduled bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
@@ -211,13 +95,13 @@ func TestBeeperMediaConfig(t *testing.T) {
 	assert.Equal("blocked", state)
 	assert.Equal("credential_unavailable", code)
 	assert.False(scheduled)
-	assert.Zero(server.requestCount())
+	assert.Zero(server.RequestCount())
 	blockedOperationID := operationID
 
 	// Startup reconsideration reopens the same operation. A failing peer still retries.
-	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
-		Enabled: true, URL: httpServer.URL, APIKeyEnv: beeperMediaTestKeyEnv, AllSourcesUploadConsent: true}, nil))
+	t.Setenv(docbanktest.MediaKeyEnv, "synthetic-key")
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
+		Enabled: true, URL: httpServer.URL, APIKeyEnv: docbanktest.MediaKeyEnv, AllSourcesUploadConsent: true}, nil))
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT retention_state, error_code, retention_operation_id, next_action_at IS NOT NULL
 		FROM beeper_media_occurrences WHERE destination_key = ?`), destination).
@@ -227,21 +111,21 @@ func TestBeeperMediaConfig(t *testing.T) {
 	assert.Equal(blockedOperationID, operationID)
 	assert.True(scheduled)
 
-	server.failStatus.Store(http.StatusServiceUnavailable)
+	server.FailStatus.Store(http.StatusServiceUnavailable)
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE beeper_media_occurrences SET next_action_at = '2000-01-01 00:00:00.000'`)
 	require.NoError(err)
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+	require.NoError(sched.TriggerJob(MediaSubmitJob))
 	assert.Equal(map[string]string{destination: "pending:server_error:"}, retentionRows(t, st))
 	var retryScheduled bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT next_action_at IS NOT NULL FROM beeper_media_occurrences WHERE destination_key = ?`), destination).
 		Scan(&retryScheduled))
 	assert.True(retryScheduled)
-	assert.Equal(1, server.requestCount())
+	assert.Equal(1, server.RequestCount())
 
 	// Disabling removes the job and its journal consumer but keeps receipts.
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{}, nil))
-	assert.False(sched.IsJobScheduled(beeperMediaSubmitJob))
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{}, nil))
+	assert.False(sched.IsJobScheduled(MediaSubmitJob))
 	assert.False(consumerRegistered(t, st))
 	assert.Len(retentionRows(t, st), 1)
 }
@@ -251,53 +135,53 @@ func TestBeeperMediaConfig(t *testing.T) {
 func TestBeeperMediaInvalidConfigUnregisters(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, blobs := storedBeeperVoiceNote(t)
-	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
-	_, httpServer := newRetentionServer(t)
+	st, blobs := mediafixture.StoredBeeperVoiceNote(t)
+	t.Setenv(docbanktest.MediaKeyEnv, "synthetic-key")
+	_, httpServer := docbanktest.NewRetentionServer(t)
 	sched := scheduler.New(nil)
 	defer func() { <-sched.Stop().Done() }()
 	cfg := config.DocbankIntegrationConfig{Enabled: true, URL: httpServer.URL,
-		APIKeyEnv: beeperMediaTestKeyEnv, AllSourcesUploadConsent: true}
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+		APIKeyEnv: docbanktest.MediaKeyEnv, AllSourcesUploadConsent: true}
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
+	require.NoError(sched.TriggerJob(MediaSubmitJob))
 	require.True(consumerRegistered(t, st))
 	require.Len(retentionRows(t, st), 1)
 
 	// An invalid endpoint removes the job and consumer but keeps receipts.
 	invalid := cfg
 	invalid.URL = "http://docbank.example.com"
-	require.Error(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), invalid, nil))
-	assert.False(sched.IsJobScheduled(beeperMediaSubmitJob))
+	require.Error(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), invalid, nil))
+	assert.False(sched.IsJobScheduled(MediaSubmitJob))
 	assert.False(consumerRegistered(t, st))
 	assert.Len(retentionRows(t, st), 1)
 
 	// A valid restart registers the consumer again.
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
+	require.NoError(sched.TriggerJob(MediaSubmitJob))
 	assert.True(consumerRegistered(t, st))
 }
 
 func TestBeeperMediaScheduledRoute(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, blobs := storedBeeperVoiceNote(t)
-	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
-	server, httpServer := newRetentionServer(t)
+	st, blobs := mediafixture.StoredBeeperVoiceNote(t)
+	t.Setenv(docbanktest.MediaKeyEnv, "synthetic-key")
+	server, httpServer := docbanktest.NewRetentionServer(t)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(daemonjobs.Label(gate, "media")).WithYieldPollInterval(10 * time.Millisecond)
+	sched := scheduler.New(nil).WithWorkTracker(Label(gate, "media")).WithYieldPollInterval(10 * time.Millisecond)
 	defer func() { <-sched.Stop().Done() }()
 	cfg := config.DocbankIntegrationConfig{Enabled: true, URL: httpServer.URL,
-		APIKeyEnv: beeperMediaTestKeyEnv, AllSourcesUploadConsent: true}
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
+		APIKeyEnv: docbanktest.MediaKeyEnv, AllSourcesUploadConsent: true}
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
 	archiveUID, err := st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
 	destination := docbankmedia.DestinationKey(httpServer.URL, archiveUID)
 
 	// A waiting operation interrupts the upload; the saved request survives.
-	server.hang.Store(true)
+	server.Hang.Store(true)
 	done := make(chan error, 1)
-	go func() { done <- sched.TriggerJob(beeperMediaSubmitJob) }()
-	<-server.arrived
+	go func() { done <- sched.TriggerJob(MediaSubmitJob) }()
+	<-server.Arrived
 	requestAcquired := make(chan func(), 1)
 	go func() {
 		release, ok := gate.BeginRequestWorkContext(t.Context(), "request")
@@ -318,27 +202,27 @@ func TestBeeperMediaScheduledRoute(t *testing.T) {
 	assert.Equal(map[string]string{destination: "pending::"}, retentionRows(t, st))
 
 	// The queued follow-up resumes with the same operation ID after the request.
-	server.hang.Store(false)
+	server.Hang.Store(false)
 	releaseRequest()
 	require.Eventually(func() bool {
 		status := sched.JobStatus()[0]
 		return !status.Running && !status.Queued && !status.Pending && !status.LastRun.IsZero()
 	}, time.Minute, 10*time.Millisecond)
 	assert.Equal(map[string]string{destination: "retained::source"}, retentionRows(t, st))
-	server.mu.Lock()
-	require.Len(server.operations, 2)
-	assert.Equal(server.operations[0], server.operations[1])
-	server.mu.Unlock()
+	server.Mu.Lock()
+	require.Len(server.Operations, 2)
+	assert.Equal(server.Operations[0], server.Operations[1])
+	server.Mu.Unlock()
 
 	// A new destination starts its own delivery scope.
-	otherServer, otherHTTP := newRetentionServer(t)
+	otherServer, otherHTTP := docbanktest.NewRetentionServer(t)
 	cfg.URL = otherHTTP.URL
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
 	otherDestination := docbankmedia.DestinationKey(otherHTTP.URL, archiveUID)
-	otherServer.hang.Store(true)
+	otherServer.Hang.Store(true)
 	stopped := make(chan error, 1)
-	go func() { stopped <- sched.TriggerJob(beeperMediaSubmitJob) }()
-	<-otherServer.arrived
+	go func() { stopped <- sched.TriggerJob(MediaSubmitJob) }()
+	<-otherServer.Arrived
 	select {
 	case <-sched.Stop().Done():
 	case <-time.After(time.Minute):
@@ -348,13 +232,13 @@ func TestBeeperMediaScheduledRoute(t *testing.T) {
 	assert.Equal(map[string]string{
 		destination: "retained::source", otherDestination: "pending::",
 	}, retentionRows(t, st))
-	require.Error(sched.TriggerJob(beeperMediaSubmitJob))
+	require.Error(sched.TriggerJob(MediaSubmitJob))
 }
 
 func TestStoredMediaSchedulerUsesOtherSourceProfile(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, blobs := storedBeeperVoiceNote(t)
+	st, blobs := mediafixture.StoredBeeperVoiceNote(t)
 	_, err := st.DB().ExecContext(t.Context(), `UPDATE attachments SET attachment_role = 'preview'
 		WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'voice1')`)
 	require.NoError(err)
@@ -364,10 +248,10 @@ func TestStoredMediaSchedulerUsesOtherSourceProfile(t *testing.T) {
 	require.NoError(err)
 	messageID, err := st.UpsertMessage(&store.Message{
 		ConversationID: conversation, SourceID: source.ID, SourceMessageID: "mail-audio-1",
-		MessageType: "gmail", SizeEstimate: int64(len(testWAV())),
+		MessageType: "gmail", SizeEstimate: int64(len(mediafixture.VoiceNoteWAV())),
 	})
 	require.NoError(err)
-	wav := testWAV()
+	wav := mediafixture.VoiceNoteWAV()
 	digest := sha256.Sum256(wav)
 	hash := hex.EncodeToString(digest[:])
 	require.NoError(st.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
@@ -376,13 +260,13 @@ func TestStoredMediaSchedulerUsesOtherSourceProfile(t *testing.T) {
 		SourcePartKey: "mime:1.2", State: attachmentpolicy.StateStored,
 		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
-	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
-	_, httpServer := newRetentionServer(t)
+	t.Setenv(docbanktest.MediaKeyEnv, "synthetic-key")
+	_, httpServer := docbanktest.NewRetentionServer(t)
 	sched := scheduler.New(nil)
 	cfg := config.DocbankIntegrationConfig{Enabled: true, URL: httpServer.URL,
-		APIKeyEnv: beeperMediaTestKeyEnv, AllSourcesUploadConsent: true, ASRProfile: "asr"}
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+		APIKeyEnv: docbanktest.MediaKeyEnv, AllSourcesUploadConsent: true, ASRProfile: "asr"}
+	require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg, nil))
+	require.NoError(sched.TriggerJob(MediaSubmitJob))
 	archiveUID, err := st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
 	destination := docbankmedia.DestinationKey(httpServer.URL, archiveUID)
@@ -397,12 +281,12 @@ func TestStoredMediaRequiresAllSourcesConsent(t *testing.T) {
 	for _, provider := range []string{"beeper", "gmail"} {
 		t.Run(provider, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
-			st, blobs := storedBeeperVoiceNote(t)
+			st, blobs := mediafixture.StoredBeeperVoiceNote(t)
 			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type = ?`), provider)
 			require.NoError(err)
 			t.Setenv("MSGVAULT_HOME", t.TempDir())
-			t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
-			server, httpServer := newRetentionServer(t)
+			t.Setenv(docbanktest.MediaKeyEnv, "synthetic-key")
+			server, httpServer := docbanktest.NewRetentionServer(t)
 			sched := scheduler.New(nil)
 			t.Cleanup(func() { <-sched.Stop().Done() })
 			path := filepath.Join(t.TempDir(), "config.toml")
@@ -411,21 +295,21 @@ enabled = true
 url = %q
 api_key_env = %q
 upload_consent = true
-`, httpServer.URL, beeperMediaTestKeyEnv)
+`, httpServer.URL, docbanktest.MediaKeyEnv)
 			require.NoError(os.WriteFile(path, []byte(content), 0o600))
 			cfg, err := config.Load(path, "")
 			require.NoError(err)
-			require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg.Integrations.Docbank, nil))
-			require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
-			assert.Zero(server.requestCount(), "existing consent must keep all audio local")
+			require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg.Integrations.Docbank, nil))
+			require.NoError(sched.TriggerJob(MediaSubmitJob))
+			assert.Zero(server.RequestCount(), "existing consent must keep all audio local")
 
 			content += "all_sources_upload_consent = true\n"
 			require.NoError(os.WriteFile(path, []byte(content), 0o600))
 			cfg, err = config.Load(path, "")
 			require.NoError(err)
-			require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg.Integrations.Docbank, nil))
-			require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
-			assert.Equal(1, server.requestCount(), "new consent must allow the stored audio upload")
+			require.NoError(ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), cfg.Integrations.Docbank, nil))
+			require.NoError(sched.TriggerJob(MediaSubmitJob))
+			assert.Equal(1, server.RequestCount(), "new consent must allow the stored audio upload")
 			archiveUID, err := st.ArchiveUIDContext(t.Context())
 			require.NoError(err)
 			assert.Equal(map[string]string{docbankmedia.DestinationKey(httpServer.URL, archiveUID): "retained::source"}, retentionRows(t, st))
@@ -439,20 +323,20 @@ upload_consent = true
 func TestBeeperMediaGatedStoreWrites(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, blobs := storedBeeperVoiceNote(t)
-	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
+	st, blobs := mediafixture.StoredBeeperVoiceNote(t)
+	t.Setenv(docbanktest.MediaKeyEnv, "synthetic-key")
 	wait := beeperMediaGateWait
 	beeperMediaGateWait = 100 * time.Millisecond
 	t.Cleanup(func() { beeperMediaGateWait = wait })
-	server, httpServer := newRetentionServer(t)
+	server, httpServer := docbanktest.NewRetentionServer(t)
 	gate := api.NewSerialOperationGate()
 	logger := slog.New(slog.DiscardHandler)
-	sched, media := daemonjobs.New(nil, logger, nil, gate, nil)
+	sched, media := New(nil, logger, nil, gate, nil)
 	require.NoError(sched.AddJob(scheduler.Job{Name: "test-gated-job", Schedule: "0 0 1 1 *",
 		Run: func(context.Context) error { return nil }}))
 	cfg := config.DocbankIntegrationConfig{Enabled: true, URL: httpServer.URL,
-		APIKeyEnv: beeperMediaTestKeyEnv, AllSourcesUploadConsent: true}
-	require.NoError(configureBeeperMediaJob(t.Context(), media, gate, st, blobs, t.TempDir(), t.TempDir(), cfg, logger))
+		APIKeyEnv: docbanktest.MediaKeyEnv, AllSourcesUploadConsent: true}
+	require.NoError(ConfigureStoredMedia(t.Context(), media, gate, st, blobs, t.TempDir(), t.TempDir(), cfg, logger))
 	archiveUID, err := st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
 	destination := docbankmedia.DestinationKey(httpServer.URL, archiveUID)
@@ -462,17 +346,17 @@ func TestBeeperMediaGatedStoreWrites(t *testing.T) {
 	// While a backup freeze holds the gate, the pass ends before any write.
 	freeze, ok := gate.BeginLabeledWorkContext(waitCtx, "backup freeze")
 	require.True(ok)
-	require.NoError(media.TriggerJob(beeperMediaSubmitJob))
+	require.NoError(media.TriggerJob(MediaSubmitJob))
 	assert.Empty(retentionRows(t, st))
 	assert.False(consumerRegistered(t, st))
-	assert.Zero(server.requestCount())
+	assert.Zero(server.RequestCount())
 	freeze()
 
 	// An upload in flight holds no gate, so the freeze starts at once.
-	server.hang.Store(true)
+	server.Hang.Store(true)
 	done := make(chan error, 1)
-	go func() { done <- media.TriggerJob(beeperMediaSubmitJob) }()
-	<-server.arrived
+	go func() { done <- media.TriggerJob(MediaSubmitJob) }()
+	<-server.Arrived
 	_, _, held := gate.Holder()
 	assert.False(held, "an upload in flight holds no operation gate")
 	assert.Equal(map[string]string{destination: "pending::"}, retentionRows(t, st))
@@ -480,7 +364,7 @@ func TestBeeperMediaGatedStoreWrites(t *testing.T) {
 	require.True(ok)
 
 	// The finished upload can't record its receipt under the freeze.
-	close(server.release)
+	close(server.Release)
 	select {
 	case err := <-done:
 		require.NoError(err)
@@ -491,22 +375,22 @@ func TestBeeperMediaGatedStoreWrites(t *testing.T) {
 	freeze()
 
 	// The next pass replays the saved operation ID and records the receipt.
-	require.NoError(media.TriggerJob(beeperMediaSubmitJob))
+	require.NoError(media.TriggerJob(MediaSubmitJob))
 	assert.Equal(map[string]string{destination: "retained::source"}, retentionRows(t, st))
-	server.mu.Lock()
-	require.Len(server.operations, 2)
-	assert.Equal(server.operations[0], server.operations[1])
-	server.mu.Unlock()
+	server.Mu.Lock()
+	require.Len(server.Operations, 2)
+	assert.Equal(server.Operations[0], server.Operations[1])
+	server.Mu.Unlock()
 
 	// Daemon shutdown cancels an upload in flight and drains both schedulers.
-	otherServer, otherHTTP := newRetentionServer(t)
+	otherServer, otherHTTP := docbanktest.NewRetentionServer(t)
 	cfg.URL = otherHTTP.URL
-	require.NoError(configureBeeperMediaJob(t.Context(), media, gate, st, blobs, t.TempDir(), t.TempDir(), cfg, logger))
-	otherServer.hang.Store(true)
+	require.NoError(ConfigureStoredMedia(t.Context(), media, gate, st, blobs, t.TempDir(), t.TempDir(), cfg, logger))
+	otherServer.Hang.Store(true)
 	stopped := make(chan error, 1)
-	go func() { stopped <- media.TriggerJob(beeperMediaSubmitJob) }()
-	<-otherServer.arrived
-	require.NoError(daemonjobs.Shutdown(waitCtx, io.Discard, nil, daemonjobs.Group{sched, media}, gate, false))
+	go func() { stopped <- media.TriggerJob(MediaSubmitJob) }()
+	<-otherServer.Arrived
+	require.NoError(Shutdown(waitCtx, io.Discard, nil, Group{sched, media}, gate, false))
 	shutdownWait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	select {
@@ -519,7 +403,7 @@ func TestBeeperMediaGatedStoreWrites(t *testing.T) {
 		destination: "retained::source", docbankmedia.DestinationKey(otherHTTP.URL, archiveUID): "pending::",
 	}, retentionRows(t, st))
 	assert.True(gate.Draining())
-	require.Error(media.TriggerJob(beeperMediaSubmitJob))
+	require.Error(media.TriggerJob(MediaSubmitJob))
 	require.Error(sched.TriggerJob("test-gated-job"))
 }
 
@@ -528,31 +412,31 @@ func TestBeeperMediaGatedStoreWrites(t *testing.T) {
 func TestBeeperMediaJobStatus(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, blobs := storedBeeperVoiceNote(t)
-	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
-	_, httpServer := newRetentionServer(t)
+	st, blobs := mediafixture.StoredBeeperVoiceNote(t)
+	t.Setenv(docbanktest.MediaKeyEnv, "synthetic-key")
+	_, httpServer := docbanktest.NewRetentionServer(t)
 	gate := api.NewSerialOperationGate()
 	logger := slog.New(slog.DiscardHandler)
-	sched, media := daemonjobs.New(nil, logger, nil, gate, nil)
-	defer func() { <-daemonjobs.Group{sched, media}.Stop().Done() }()
+	sched, media := New(nil, logger, nil, gate, nil)
+	defer func() { <-Group{sched, media}.Stop().Done() }()
 	require.NoError(sched.AddJob(scheduler.Job{Name: "test-gated-job", Schedule: "0 0 1 1 *",
 		Run: func(context.Context) error { return nil }}))
-	require.NoError(configureBeeperMediaJob(t.Context(), media, gate, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
-		Enabled: true, URL: httpServer.URL, APIKeyEnv: beeperMediaTestKeyEnv}, logger))
-	var adapter api.SyncScheduler = &daemonjobs.Adapter{Primary: sched, Media: media}
+	require.NoError(ConfigureStoredMedia(t.Context(), media, gate, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
+		Enabled: true, URL: httpServer.URL, APIKeyEnv: docbanktest.MediaKeyEnv}, logger))
+	var adapter api.SyncScheduler = &Adapter{Primary: sched, Media: media}
 
-	assert.True(adapter.IsJobScheduled(beeperMediaSubmitJob))
+	assert.True(adapter.IsJobScheduled(MediaSubmitJob))
 	assert.True(adapter.IsJobScheduled("test-gated-job"))
-	require.NoError(adapter.TriggerJob(beeperMediaSubmitJob))
+	require.NoError(adapter.TriggerJob(MediaSubmitJob))
 	jobs := map[string]api.JobStatus{}
 	for _, job := range adapter.JobStatus() {
 		jobs[job.Name] = job
 	}
-	require.Contains(jobs, beeperMediaSubmitJob)
+	require.Contains(jobs, MediaSubmitJob)
 	require.Contains(jobs, "test-gated-job")
-	assert.Equal(beeperMediaSubmitCron, jobs[beeperMediaSubmitJob].Schedule)
-	assert.False(jobs[beeperMediaSubmitJob].LastRun.IsZero())
-	assert.Empty(jobs[beeperMediaSubmitJob].LastError)
+	assert.Equal(beeperMediaSubmitCron, jobs[MediaSubmitJob].Schedule)
+	assert.False(jobs[MediaSubmitJob].LastRun.IsZero())
+	assert.Empty(jobs[MediaSubmitJob].LastError)
 	archiveUID, err := st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
 	assert.Equal(map[string]string{docbankmedia.DestinationKey(httpServer.URL, archiveUID): "pending::"},
@@ -565,13 +449,13 @@ func TestBeeperMediaDoesNotPreventIdleShutdown(t *testing.T) {
 		idle := idletrack.New(3*time.Minute, func() { close(idleShutdown) })
 		logger := slog.New(slog.DiscardHandler)
 		gate := api.NewSerialOperationGate()
-		sched, media := daemonjobs.New(nil, logger, idle, gate, nil)
-		defer func() { <-daemonjobs.Group{sched, media}.Stop().Done() }()
+		sched, media := New(nil, logger, idle, gate, nil)
+		defer func() { <-Group{sched, media}.Stop().Done() }()
 		// Exercise scheduler activity without bringing PostgreSQL's shared pool
 		// and background readers into the synctest bubble.
 		var passes atomic.Int32
 		require.NoError(t, media.AddJob(scheduler.Job{
-			Name: beeperMediaSubmitJob, Schedule: beeperMediaSubmitCron,
+			Name: MediaSubmitJob, Schedule: beeperMediaSubmitCron,
 			Run: func(context.Context) error {
 				passes.Add(1)
 				return nil
@@ -591,36 +475,18 @@ func TestBeeperMediaDoesNotPreventIdleShutdown(t *testing.T) {
 	})
 }
 
-func testWAV() []byte {
-	audio := make([]byte, 1600)
-	data := make([]byte, 44+len(audio))
-	copy(data[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(data[4:8], uint32(len(data)-8))
-	copy(data[8:16], "WAVEfmt ")
-	binary.LittleEndian.PutUint32(data[16:20], 16)
-	binary.LittleEndian.PutUint16(data[20:22], 1)
-	binary.LittleEndian.PutUint16(data[22:24], 1)
-	binary.LittleEndian.PutUint32(data[24:28], 8000)
-	binary.LittleEndian.PutUint32(data[28:32], 16000)
-	binary.LittleEndian.PutUint16(data[32:34], 2)
-	binary.LittleEndian.PutUint16(data[34:36], 16)
-	copy(data[36:40], "data")
-	binary.LittleEndian.PutUint32(data[40:44], uint32(len(audio)))
-	return data
-}
-
 func TestNewMessageRecordingReader(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
 
-	reader, err := newMessageRecordingReader(t.Context(), st, config.DocbankIntegrationConfig{URL: "https://docbank.example.com"})
+	reader, err := NewMessageRecordingReader(t.Context(), st, config.DocbankIntegrationConfig{URL: "https://docbank.example.com"})
 	require.NoError(err)
 	require.NotNil(reader)
 	assert.Same(st, reader.Store)
 	assert.Nil(reader.Client)
 
-	reader, err = newMessageRecordingReader(t.Context(), st, config.DocbankIntegrationConfig{Enabled: true, URL: "ftp://x"})
+	reader, err = NewMessageRecordingReader(t.Context(), st, config.DocbankIntegrationConfig{Enabled: true, URL: "ftp://x"})
 	require.Error(err)
 	require.NotNil(reader)
 	assert.Nil(reader.Client)
@@ -629,8 +495,8 @@ func TestNewMessageRecordingReader(t *testing.T) {
 	archiveUID, err := st.ArchiveUIDContext(t.Context())
 	require.NoError(err)
 	for _, consent := range []bool{false, true} {
-		reader, err = newMessageRecordingReader(t.Context(), st, config.DocbankIntegrationConfig{
-			Enabled: true, URL: "https://docbank.example.com/", APIKeyEnv: beeperMediaTestKeyEnv,
+		reader, err = NewMessageRecordingReader(t.Context(), st, config.DocbankIntegrationConfig{
+			Enabled: true, URL: "https://docbank.example.com/", APIKeyEnv: docbanktest.MediaKeyEnv,
 			AllSourcesUploadConsent: consent,
 		})
 		require.NoError(err)
@@ -645,11 +511,11 @@ func TestNewMessageRecordingReader(t *testing.T) {
 func TestPrivateNetworkDocbankRuntime(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	st, blobs := storedBeeperVoiceNote(t)
+	st, blobs := mediafixture.StoredBeeperVoiceNote(t)
 	for _, trust := range []bool{false, true} {
 		cfg := config.DocbankIntegrationConfig{Enabled: true, URL: "http://docbank:8485", TrustPrivateNetwork: trust, AttachmentUploadConsent: true, ReferenceConsent: true}
 		sched := scheduler.New(nil)
-		reader, err := newMessageRecordingReader(t.Context(), st, cfg)
+		reader, err := NewMessageRecordingReader(t.Context(), st, cfg)
 		if trust {
 			requirements.NoError(err)
 			assertions.NotNil(reader.Client)
@@ -663,7 +529,7 @@ func TestPrivateNetworkDocbankRuntime(t *testing.T) {
 		} else {
 			requirements.Error(err)
 		}
-		err = configureRecordingReferenceJob(t.Context(), sched, nil, st, cfg, nil)
+		err = ConfigureRecordingReferences(t.Context(), sched, nil, st, cfg, nil)
 		if trust {
 			requirements.NoError(err)
 			assertions.True(sched.IsJobScheduled(recordingReferenceJob))
@@ -676,11 +542,11 @@ func TestPrivateNetworkDocbankRuntime(t *testing.T) {
 
 func TestVoiceTranscriptSearchDisabledWhenDocbankOff(t *testing.T) {
 	require, assert := require.New(t), assert.New(t)
-	st, blobs := storedBeeperVoiceNote(t)
+	st, blobs := mediafixture.StoredBeeperVoiceNote(t)
 	sched := scheduler.New(nil)
 	defer func() { <-sched.Stop().Done() }()
 	require.NoError(st.SetVoiceTranscriptSearch(t.Context(), true))
-	err := configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{VoiceTranscriptSearch: true}, nil)
+	err := ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{VoiceTranscriptSearch: true}, nil)
 	require.NoError(err)
 	var value string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='voice_transcript_search_enabled'`).Scan(&value))

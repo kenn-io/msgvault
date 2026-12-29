@@ -1,4 +1,4 @@
-package cmd
+package daemonjobs
 
 import (
 	"context"
@@ -20,7 +20,7 @@ const (
 	recordingReferenceGateLabel = "Recording reference submission"
 )
 
-func configureRecordingReferenceJob(ctx context.Context, sched *scheduler.Scheduler, gate api.LabeledOperationGate, st *store.Store, cfg config.DocbankIntegrationConfig, logger *slog.Logger) error {
+func ConfigureRecordingReferences(ctx context.Context, sched *scheduler.Scheduler, gate api.LabeledOperationGate, st *store.Store, cfg config.DocbankIntegrationConfig, logger *slog.Logger) error {
 	sched.RemoveJob(recordingReferenceJob)
 	if !cfg.Enabled || !cfg.ReferenceConsent {
 		return nil

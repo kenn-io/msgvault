@@ -1,4 +1,4 @@
-package cmd
+package daemonjobs
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	beeperMediaSubmitJob  = "beeper-media-submit"
+	MediaSubmitJob        = "beeper-media-submit"
 	beeperMediaSubmitCron = "* * * * *"
 	beeperMediaGateLabel  = "Stored media submission"
 )
@@ -54,7 +54,7 @@ func withBeeperMediaGate(ctx context.Context, gate api.LabeledOperationGate, lab
 	return write()
 }
 
-func configureBeeperMediaJob(
+func ConfigureStoredMedia(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
 	gate api.LabeledOperationGate,
@@ -95,7 +95,7 @@ func configureDocbankAttachmentJob(
 		destination := ""
 		if cfg.Enabled && cfg.AttachmentUploadConsent {
 			var err error
-			destination, err = docbankAttachmentDestination(ctx, st, cfg)
+			destination, err = AttachmentDestination(ctx, st, cfg)
 			if err != nil {
 				return err
 			}
@@ -147,7 +147,7 @@ func docbankAttachmentJobError(more bool, err error) error {
 
 // removeBeeperMediaRoute drops the job and its journal consumer; receipts stay.
 func removeBeeperMediaRoute(ctx context.Context, sched *scheduler.Scheduler, gate api.LabeledOperationGate, st *store.Store) error {
-	sched.RemoveJob(beeperMediaSubmitJob)
+	sched.RemoveJob(MediaSubmitJob)
 	err := withBeeperMediaGate(ctx, gate, beeperMediaGateLabel, func() error {
 		return st.UnregisterAttachmentChangeConsumer(ctx, store.BeeperMediaAttachmentConsumerKey)
 	})
@@ -187,7 +187,7 @@ func addBeeperMediaRoute(
 		submitter.WithVoiceTranscriptSearch(client)
 	}
 	return sched.AddJob(scheduler.Job{
-		Name:     beeperMediaSubmitJob,
+		Name:     MediaSubmitJob,
 		Schedule: beeperMediaSubmitCron,
 		Run: func(ctx context.Context) error {
 			result, err := submitter.RunBatch(ctx)
@@ -220,8 +220,8 @@ func docbankMediaClient(
 	return client, docbankmedia.DestinationKey(cfg.URL, archiveUID), nil
 }
 
-// newMessageRecordingReader lists archived audio even when Docbank is off.
-func newMessageRecordingReader(
+// NewMessageRecordingReader lists archived audio even when Docbank is off.
+func NewMessageRecordingReader(
 	ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig,
 ) (*mediasearch.MessageRecordingReader, error) {
 	reader := &mediasearch.MessageRecordingReader{Store: st}
@@ -244,18 +244,18 @@ func docbankAttachmentDestinationKey(endpoint, archiveUID, folder string) string
 	return "attachments:" + hex.EncodeToString(digest[:])
 }
 
-func newDocbankAttachmentReader(ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig, client *docbankmedia.Client) (*mediasearch.DocbankAttachmentReader, error) {
+func NewDocbankAttachmentReader(ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig, client *docbankmedia.Client) (*mediasearch.DocbankAttachmentReader, error) {
 	if !cfg.Enabled || !cfg.AttachmentUploadConsent {
 		return nil, nil //nolint:nilnil // a nil reader means attachment mirroring is off; callers branch on it
 	}
-	destination, err := docbankAttachmentDestination(ctx, st, cfg)
+	destination, err := AttachmentDestination(ctx, st, cfg)
 	if err != nil {
 		return nil, err
 	}
 	return &mediasearch.DocbankAttachmentReader{Store: st, Client: client, Destination: destination, Folder: cfg.MirrorFolder(), SearchProfile: cfg.AttachmentSearchProfile}, nil
 }
 
-func docbankAttachmentDestination(ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig) (string, error) {
+func AttachmentDestination(ctx context.Context, st *store.Store, cfg config.DocbankIntegrationConfig) (string, error) {
 	uid, err := st.ArchiveUIDContext(ctx)
 	if err != nil {
 		return "", err

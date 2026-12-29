@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil/katatest"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -176,7 +177,7 @@ func TestKataContextLabelsPassagesWithoutDisplay(t *testing.T) {
 func TestKataDocbankThroughDaemonAdapter(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, _ := storedBeeperVoiceNote(t)
+	st, _ := mediafixture.StoredBeeperVoiceNote(t)
 	var messageID, attachmentID int64
 	var hash string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT message_id, id, content_hash FROM attachments`).Scan(&messageID, &attachmentID, &hash))
