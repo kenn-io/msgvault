@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -30,23 +30,23 @@ func TestScheduledBeeperAccountsKeepIndependentFailuresAcrossPartialPass(t *test
 		return nil
 	}}
 	ctx := withInvocation(t.Context(), state)
-	rotation := &scheduledAccountRotation{}
+	rotation := &syncattempt.Rotation{Record: recordSyncAttempt}
 	accounts := []string{"signal", "telegram"}
 	rebuild := func() error { return nil }
 	fail := func(string) (bool, error) { return false, errors.New("synthetic outage") }
-	require.Error(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil, fail, rebuild))
+	require.Error(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil, fail, rebuild))
 	assert.Equal(2, events, "each account starts its own outage")
 	var visited []string
-	require.NoError(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil, func(account string) (bool, error) {
+	require.NoError(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil, func(account string) (bool, error) {
 		visited = append(visited, account)
 		return true, nil // Budget exhausted before completing this account.
 	}, rebuild))
 	assert.Equal([]string{"signal"}, visited)
-	require.Error(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil, fail, rebuild))
+	require.Error(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil, fail, rebuild))
 	assert.Equal(2, events, "a budget stop leaves both outages unresolved")
-	require.NoError(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
+	require.NoError(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil,
 		func(string) (bool, error) { return false, nil }, rebuild))
-	require.Error(runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
+	require.Error(rotation.Run(ctx, sourceTypeBeeper, syncattempt.Cooperative, accounts, nil,
 		func(string) (bool, error) { return true, errors.New("synthetic outage") }, rebuild))
 	assert.Equal(3, events, "a stopped attempt still records a real error after recovery")
 }
@@ -166,121 +166,6 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	assert.Contains(logs.String(), fmt.Sprintf("msgvault update-account --source-id %d --history-only", blocked.ID))
 }
 
-func TestScheduledBeeperAttemptsRebuildAfterPartialFailure(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	var attempted []string
-	rebuilds := 0
-	err := runScheduledAccountAttempts(
-		t.Context(), sourceTypeBeeper, cooperativeAccountPreemption,
-		[]string{"signal", "telegram"},
-		&scheduledAccountRotation{},
-		nil,
-		func(accountID string) (bool, error) {
-			attempted = append(attempted, accountID)
-			if accountID == "signal" {
-				return false, errors.New("partial sync")
-			}
-			return false, nil
-		},
-		func() error {
-			rebuilds++
-			return nil
-		},
-	)
-
-	require.ErrorContains(err, "beeper signal: partial sync")
-	assert.Equal([]string{"signal", "telegram"}, attempted, "one failure must not starve later accounts")
-	assert.Equal(1, rebuilds, "any attempted import may write messages and must trigger a cache rebuild")
-}
-
-func TestScheduledBeeperAttemptsReturnsRefreshError(t *testing.T) {
-	importErr := errors.New("partial sync")
-	refreshErr := errors.New("refresh failed")
-
-	err := runScheduledAccountAttempts(
-		t.Context(), sourceTypeBeeper, cooperativeAccountPreemption,
-		[]string{"signal"},
-		&scheduledAccountRotation{},
-		nil,
-		func(string) (bool, error) { return false, importErr },
-		func() error { return refreshErr },
-	)
-
-	require.ErrorIs(t, err, importErr)
-	require.ErrorIs(t, err, refreshErr)
-}
-
-func TestScheduledBeeperAttemptsRotatesAfterStop(t *testing.T) {
-	assert := assert.New(t)
-	rotation := &scheduledAccountRotation{}
-	accounts := []string{"a", "b", "c"}
-	noRebuild := func() error { return nil }
-
-	var first []string
-	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
-		func(id string) (bool, error) {
-			first = append(first, id)
-			return id == "b", nil
-		}, noRebuild))
-	assert.Equal([]string{"a", "b"}, first, "a stopped account ends the job")
-
-	var second []string
-	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
-		func(id string) (bool, error) {
-			second = append(second, id)
-			return false, nil
-		}, noRebuild))
-	assert.Equal([]string{"c", "a", "b"}, second, "the next run reaches accounts after the stopped account")
-
-	var third []string
-	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil,
-		func(id string) (bool, error) {
-			third = append(third, id)
-			return false, nil
-		}, noRebuild))
-	assert.Equal([]string{"a", "b", "c"}, third, "a complete run restarts from the first account")
-}
-
-func TestScheduledBeeperAttemptsStopBetweenAccounts(t *testing.T) {
-	assert := assert.New(t)
-	rotation := &scheduledAccountRotation{}
-	var attempted []string
-	stopped := false
-	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, []string{"a", "b", "c"}, rotation,
-		func() bool { return stopped },
-		func(id string) (bool, error) {
-			attempted = append(attempted, id)
-			stopped = true // budget spent by the first account
-			return false, nil
-		}, func() error { return nil }))
-	assert.Equal([]string{"a"}, attempted)
-	assert.Equal([]string{"b", "c", "a"}, rotation.order([]string{"a", "b", "c"}),
-		"the next run starts with the first account not reached")
-}
-
-func TestScheduledBeeperAttemptsResumeAtAccountInterruptedByYield(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	rotation := &scheduledAccountRotation{}
-	ctx, cancel := context.WithCancel(t.Context())
-	var attempted []string
-	err := runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, []string{"a", "b", "c"}, rotation, nil,
-		func(id string) (bool, error) {
-			attempted = append(attempted, id)
-			if id == "b" {
-				cancel() // an API request made the scheduled job yield mid-account
-				return false, context.Canceled
-			}
-			return false, nil
-		}, func() error { return nil })
-	require.ErrorIs(err, context.Canceled)
-	assert.Equal([]string{"a", "b"}, attempted)
-	assert.Equal([]string{"c", "a", "b"}, rotation.order([]string{"a", "b", "c"}),
-		"the next run reaches accounts after the interrupted account")
-}
-
 func TestPrintBeeperSummaryReportsIdentityReplayPending(t *testing.T) {
 	assert := assert.New(t)
 	cmd := newSyncBeeperCmd()
@@ -368,19 +253,6 @@ func TestAddBeeperCommandForwardsTokenEnv(t *testing.T) {
 	require.NoError(t, cmd.Execute(), "add-beeper")
 	assert.Equal(1, int(requests.Load()), "runner endpoint calls")
 	assert.Contains(stdout.String(), "Added signal")
-}
-
-func TestScheduledBeeperAttemptsRotateWhenEveryAccountStops(t *testing.T) {
-	rotation := &scheduledAccountRotation{}
-	var attempted []string
-	for range 3 {
-		require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, []string{"a", "b", "c"}, rotation, nil,
-			func(id string) (bool, error) {
-				attempted = append(attempted, id)
-				return true, nil
-			}, func() error { return nil }))
-	}
-	assert.Equal(t, []string{"a", "b", "c"}, attempted, "each stopped account yields the next tick")
 }
 
 func TestScheduledBeeperHistoryOnlyDoesNotWarnOrClearMarker(t *testing.T) {
