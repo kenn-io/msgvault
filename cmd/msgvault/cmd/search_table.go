@@ -9,7 +9,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // A zero width means the writer is not a terminal and text stays complete.
@@ -23,10 +22,6 @@ func searchTableTerminalWidth(out io.Writer) int {
 		return 80
 	}
 	return width
-}
-
-func normalizeSearchTableText(text string) string {
-	return strings.Join(strings.Fields(textutil.SanitizeTerminal(text)), " ")
 }
 
 // Markers share the subject allocation but remain visible when text is cut.

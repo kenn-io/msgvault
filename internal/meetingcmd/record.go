@@ -1,4 +1,4 @@
-package cmd
+package meetingcmd
 
 import (
 	"encoding/json/v2"
@@ -12,16 +12,17 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
-func newMeetingLinksCommand(deps meetingCommandDeps) *cobra.Command {
+func newMeetingLinksCommand(deps Runtime) *cobra.Command {
 	var jsonOutput bool
 	command := &cobra.Command{Use: "links <note-id|ref>", Short: "Show linked calendar events and notes", Long: "Show linked calendar events and notes. Takes a note ID, msg:<id>, or evt:<id>[@occurrence key].", Args: cobra.ExactArgs(1)}
 	command.Flags().BoolVar(&jsonOutput, "json", false, "print the meeting record as JSON")
 	command.RunE = func(cmd *cobra.Command, args []string) error {
 		ref, err := meetingLinksRef(args[0])
 		if err != nil {
-			return usageErr(cmd, err)
+			return deps.UsageError(cmd, err)
 		}
 		client, cleanup, err := openMeetingCommandClient(cmd.Context(), deps)
 		if err != nil {
@@ -38,7 +39,7 @@ func newMeetingLinksCommand(deps meetingCommandDeps) *cobra.Command {
 		if err := writeMeetingRecord(cmd.OutOrStdout(), record); err != nil {
 			return err
 		}
-		return writeCalendarExpansionWarnings(cmd.ErrOrStderr(), record.Unexpandable)
+		return WriteExpansionWarnings(cmd.ErrOrStderr(), record.Unexpandable)
 	}
 	return command
 }
@@ -69,11 +70,11 @@ func writeMeetingRecord(out io.Writer, record store.MeetingRecord) error {
 			return fmt.Errorf("write meeting links: %w", err)
 		}
 	} else {
-		writer := newTableWriter(out)
+		writer := textutil.NewTableWriter(out)
 		_, _ = fmt.Fprintln(writer, "EVENT\tSTART\tEND\tSTATUS\tTITLE")
 		for _, link := range record.Links {
-			status := calendarOccurrenceStatus(calendarwindow.CalendarOccurrence{Status: link.Status, DeletedFromSource: link.DeletedFromSource})
-			_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", link.Ref, meetingTimeText(link.Start), meetingTimeText(link.End), status, normalizeSearchTableText(link.Subject))
+			status := OccurrenceStatus(calendarwindow.CalendarOccurrence{Status: link.Status, DeletedFromSource: link.DeletedFromSource})
+			_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", link.Ref, meetingTimeText(link.Start), meetingTimeText(link.End), status, textutil.TableText(link.Subject))
 		}
 		if err := writer.Flush(); err != nil {
 			return fmt.Errorf("write meeting links: %w", err)

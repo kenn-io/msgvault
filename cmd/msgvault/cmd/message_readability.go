@@ -7,6 +7,7 @@ import (
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/embed"
 )
 
@@ -36,7 +37,7 @@ func readableMessageBody(messageType, body string) string {
 }
 
 func searchSnippetText(text string) string {
-	text = normalizeSearchTableText(text)
+	text = textutil.TableText(text)
 	if short := textcut.PrefixRunes(text, 160); short != text {
 		return short + "…"
 	}

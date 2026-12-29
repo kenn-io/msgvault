@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/meetingcmd"
 	"go.kenn.io/msgvault/internal/personcard"
 )
 
@@ -99,7 +100,7 @@ func newPersonCardCommand(deps personCardCommandDeps) *cobra.Command {
 				}
 				return nil
 			}
-			return writeMeetingJSON(cmd, result)
+			return meetingcmd.WriteJSON(cmd, result)
 		},
 	}
 

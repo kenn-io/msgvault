@@ -1,4 +1,4 @@
-package cmd
+package meetingcmd
 
 import (
 	"context"
@@ -13,7 +13,7 @@ type meetingDecisionClientBackend interface {
 	DecideMeetingLink(ctx context.Context, left, right, decision string) (store.MeetingLinkDecisionResult, error)
 }
 
-func newMeetingDecisionCommand(deps meetingCommandDeps, decision string) *cobra.Command {
+func newMeetingDecisionCommand(deps Runtime, decision string) *cobra.Command {
 	name := decision
 	if decision == "clear" {
 		name = "reset-link"
@@ -26,11 +26,11 @@ func newMeetingDecisionCommand(deps meetingCommandDeps, decision string) *cobra.
 		RunE: func(cmd *cobra.Command, args []string) error {
 			left, err := meetingLinksRef(args[0])
 			if err != nil {
-				return usageErr(cmd, err)
+				return deps.UsageError(cmd, err)
 			}
 			right, err := meetingLinksRef(args[1])
 			if err != nil {
-				return usageErr(cmd, err)
+				return deps.UsageError(cmd, err)
 			}
 			client, cleanup, err := openMeetingCommandClient(cmd.Context(), deps)
 			if err != nil {

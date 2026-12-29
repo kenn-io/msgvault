@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -13,9 +12,9 @@ import (
 	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/meetingcmd"
+	"go.kenn.io/msgvault/internal/textutil"
 )
-
-const calendarEventDeletedStatus = "deleted"
 
 type calendarEventsClient interface {
 	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (calendarwindow.CalendarOccurrencePage, error)
@@ -101,42 +100,15 @@ func newCalendarEventsCommand(open calendarEventsOpen) *cobra.Command {
 				if o.AllDay {
 					start, end = o.StartDate, o.EndDate
 				}
-				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%d\t%s\t%s\n", start, end, calendarOccurrenceStatus(o), o.MessageID, o.Ref, normalizeSearchTableText(o.Subject))
+				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%d\t%s\t%s\n", start, end, meetingcmd.OccurrenceStatus(o), o.MessageID, o.Ref, textutil.TableText(o.Subject))
 			}
 			if err := writer.Flush(); err != nil {
 				return fmt.Errorf("write calendar events: %w", err)
 			}
 		}
-		return writeCalendarExpansionWarnings(cmd.ErrOrStderr(), page.Unexpandable)
+		return meetingcmd.WriteExpansionWarnings(cmd.ErrOrStderr(), page.Unexpandable)
 	}
 	return command
-}
-
-func writeCalendarExpansionWarnings(out io.Writer, events []calendarwindow.CalendarUnexpandable) error {
-	if len(events) == 0 {
-		return nil
-	}
-	noun := "events"
-	if len(events) == 1 {
-		noun = "event"
-	}
-	if _, err := fmt.Fprintf(out, "%d %s could not be expanded: ", len(events), noun); err != nil {
-		return fmt.Errorf("write calendar events: %w", err)
-	}
-	for i, event := range events {
-		if i > 0 {
-			if _, err := fmt.Fprint(out, ", "); err != nil {
-				return fmt.Errorf("write calendar events: %w", err)
-			}
-		}
-		if _, err := fmt.Fprintf(out, "message %d (%s)", event.MessageID, event.Reason); err != nil {
-			return fmt.Errorf("write calendar events: %w", err)
-		}
-	}
-	if _, err := fmt.Fprintln(out); err != nil {
-		return fmt.Errorf("write calendar events: %w", err)
-	}
-	return nil
 }
 
 func parseCalendarEventsBound(value string) (time.Time, error) {
@@ -158,11 +130,4 @@ func parseCalendarEventsBound(value string) (time.Time, error) {
 	// Send midnight at the resolved instant so all-day filtering keeps the
 	// requested civil date even when the local clock skips midnight or a day.
 	return boundary.In(time.FixedZone("", int(parsed.Sub(boundary)/time.Second))), nil
-}
-
-func calendarOccurrenceStatus(o calendarwindow.CalendarOccurrence) string {
-	if o.DeletedFromSource {
-		return calendarEventDeletedStatus
-	}
-	return o.Status
 }

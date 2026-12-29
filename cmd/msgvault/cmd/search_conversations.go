@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // writeConversationSearchTable renders hits for the terminal behind out.
@@ -48,7 +49,7 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 		row := []searchTableCell{
 			{text: strconv.FormatInt(hit.ID, 10)},
 			{text: formatSummaryDate(hit.NewestAt)},
-			{text: normalizeSearchTableText(strings.Join(hit.Participants, ", "))},
+			{text: textutil.TableText(strings.Join(hit.Participants, ", "))},
 			{text: summaryTableText(hit.Subject, hit.ConversationTitle, hit.Snippet)},
 			{text: strconv.FormatInt(hit.MessageCount, 10)},
 		}

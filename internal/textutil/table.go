@@ -45,3 +45,8 @@ func (t *TableWriter) Flush() error {
 func PadRight(s string, width int) string {
 	return s + strings.Repeat(" ", max(width-termtext.DisplayWidth(s), 0))
 }
+
+// TableText removes terminal controls and folds whitespace into single spaces.
+func TableText(text string) string {
+	return strings.Join(strings.Fields(SanitizeTerminal(text)), " ")
+}

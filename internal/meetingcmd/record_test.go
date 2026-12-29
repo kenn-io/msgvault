@@ -1,4 +1,4 @@
-package cmd
+package meetingcmd
 
 import (
 	"bytes"
@@ -50,7 +50,7 @@ func TestMeetingLinksCLIPartialRecord(t *testing.T) {
 				input.MessageIDs = []int64{}
 			}
 			client := &meetingRecordClient{record: &input}
-			command := newMeetingLinksCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) { return client, func() {}, nil }})
+			command := newMeetingLinksCommand(Runtime{Open: func(context.Context) (mcp.MeetingBackend, func(), error) { return client, func() {}, nil }})
 			var out, stderr bytes.Buffer
 			command.SetOut(&out)
 			command.SetErr(&stderr)
@@ -59,7 +59,7 @@ func TestMeetingLinksCLIPartialRecord(t *testing.T) {
 				args = append(args, "--json")
 			}
 			command.SetArgs(args)
-			require.NoError(command.Execute())
+			require.NoError(command.ExecuteContext(t.Context()))
 			if tc.jsonOutput {
 				assert.Contains(out.String(), `"unexpandable":[{"message_id":7,"reason":"unsupported recurrence"}]`)
 				assert.Empty(stderr.String())
@@ -84,11 +84,11 @@ func TestMeetingLinksCLIReferenceNormalization(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			client := &meetingRecordClient{}
-			command := newMeetingLinksCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) { return client, func() {}, nil }})
+			command := newMeetingLinksCommand(Runtime{Open: func(context.Context) (mcp.MeetingBackend, func(), error) { return client, func() {}, nil }})
 			var out bytes.Buffer
 			command.SetOut(&out)
 			command.SetArgs([]string{tc.input, "--json"})
-			require.NoError(command.Execute())
+			require.NoError(command.ExecuteContext(t.Context()))
 			assert.Equal([]string{tc.want}, client.refs)
 		})
 	}

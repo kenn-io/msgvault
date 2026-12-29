@@ -1,10 +1,14 @@
-package cmd
+package meetingcmd
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,9 +17,22 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func executeMeetingsCommand(t *testing.T, client mcp.MeetingBackend, args ...string) (string, error) {
+	t.Helper()
+	command := New(Runtime{Open: func(context.Context) (mcp.MeetingBackend, func(), error) { return client, func() {}, nil }})
+	command.SilenceUsage = true
+	var stdout bytes.Buffer
+	command.SetOut(&stdout)
+	command.SetErr(io.Discard)
+	command.SetArgs(args)
+	err := command.ExecuteContext(t.Context())
+	return stdout.String(), err
+}
 
 func TestMeetingSubtitleTwentyCLIAndHTTP(t *testing.T) {
 	checks := assert.New(t)
@@ -33,7 +50,7 @@ func TestMeetingSubtitleTwentyCLIAndHTTP(t *testing.T) {
 	must.NoError(err)
 	t.Cleanup(func() { checks.NoError(client.Close()) })
 	want := "WEBVTT\n\n1\n00:00:10.000 --> 00:00:12.000\nA: Hello\n\n"
-	stdout, _, err := executeMeetingsCommand(t, client, "context", "--id", meetingTestInt64(archived.MessageID), "--format", "vtt")
+	stdout, err := executeMeetingsCommand(t, client, "context", "--id", strconv.FormatInt(archived.MessageID, 10), "--format", "vtt")
 	must.NoError(err)
 	checks.Equal(want, stdout)
 }
@@ -62,7 +79,7 @@ func TestMeetingSubtitleWhitespace(t *testing.T) {
 			t.Cleanup(func() { checks.NoError(client.Close()) })
 			output := filepath.Join(t.TempDir(), "meeting")
 			must.NoError(os.WriteFile(output, []byte("keep"), 0600))
-			stdout, _, err := executeMeetingsCommand(t, client, "context", "--id", meetingTestInt64(archived.MessageID), "--format", tc.format, "-o", output)
+			stdout, err := executeMeetingsCommand(t, client, "context", "--id", strconv.FormatInt(archived.MessageID, 10), "--format", tc.format, "-o", output)
 			must.NoError(err)
 			saved, err := os.ReadFile(output)
 			must.NoError(err)
@@ -89,7 +106,7 @@ func TestMeetingSubtitleMarkupPreservesFile(t *testing.T) {
 	t.Cleanup(func() { checks.NoError(client.Close()) })
 	output := filepath.Join(t.TempDir(), "meeting.srt")
 	must.NoError(os.WriteFile(output, []byte("keep"), 0600))
-	stdout, _, err := executeMeetingsCommand(t, client, "context", "--id", meetingTestInt64(archived.MessageID), "--format", "srt", "-o", output)
+	stdout, err := executeMeetingsCommand(t, client, "context", "--id", strconv.FormatInt(archived.MessageID, 10), "--format", "srt", "-o", output)
 	must.ErrorContains(err, "vtt")
 	checks.Empty(stdout)
 	saved, err := os.ReadFile(output)

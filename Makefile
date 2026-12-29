@@ -199,6 +199,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/mediapurge \
 	./internal/mediasubmit \
 	./internal/meetingarchive \
+	./internal/meetingcmd \
 	./internal/meetingidentity \
 	./internal/meetingimport \
 	./internal/messageimport \

@@ -9,17 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
-	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/meetingcontent"
+	"go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/meetingcmd"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -79,18 +77,18 @@ func newMeetingCommandClient(t *testing.T) (*daemonclient.Client, []meetingimpor
 func meetingTestInt64(value int64) string { return strconv.FormatInt(value, 10) }
 
 func executeMeetingsCommand(
-	t *testing.T, client meetingCommandClient, args ...string,
+	t *testing.T, client mcp.MeetingBackend, args ...string,
 ) (string, string, error) {
 	t.Helper()
 	return executeMeetingsCommandContext(t.Context(), client, args...)
 }
 
 func executeMeetingsCommandContext(
-	ctx context.Context, client meetingCommandClient, args ...string,
+	ctx context.Context, client mcp.MeetingBackend, args ...string,
 ) (string, string, error) {
-	command := newMeetingsCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) {
-		return client, func() {}, nil
-	}})
+	deps := meetingRuntime()
+	deps.Open = func(context.Context) (mcp.MeetingBackend, func(), error) { return client, func() {}, nil }
+	command := meetingcmd.New(deps)
 	silenceUsageInRunE(command)
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
@@ -234,32 +232,4 @@ func TestMeetingsCommandsReportMissingDaemonRoute(t *testing.T) {
 	_, _, err = executeMeetingsCommand(t, client, "metrics", "--json")
 	requirements.Error(err)
 	requirements.ErrorContains(err, "meeting intelligence is unavailable")
-}
-
-func TestMeetingDateFlagsOnADayWithNoMidnight(t *testing.T) {
-	// Sao Paulo skipped from 00:00 to 01:00 on this day.
-	saoPaulo, err := time.LoadLocation("America/Sao_Paulo")
-	require.NoError(t, err)
-	got, err := parseMeetingCLIDate("2018-11-04", saoPaulo)
-	require.NoError(t, err)
-	assert.Equal(t, "2018-11-04 01:00", got.In(saoPaulo).Format("2006-01-02 15:04"))
-}
-
-func TestMeetingActionsKeepEachActionOnOneRow(t *testing.T) {
-	command := &cobra.Command{}
-	var out bytes.Buffer
-	command.SetOut(&out)
-	require.NoError(t, writeMeetingActions(command, &meetingcontent.ActionsPage{
-		Rows: []meetingcontent.ActionRow{
-			{
-				Meeting: meetingcontent.MeetingRef{Title: "Plan\nreview"},
-				Action:  meetingcontent.Action{Title: "Send\tthe\ndraft", AssigneeName: "Alice\nExample"},
-			},
-			{Meeting: meetingcontent.MeetingRef{Title: "Status"}, Action: meetingcontent.Action{Title: "Publish"}},
-		},
-	}, time.UTC))
-	lines := strings.Split(out.String(), "\n")
-	require.GreaterOrEqual(t, len(lines), 3)
-	assert.Regexp(t, `^Plan review\s+-\s+Alice Example\s+Send the draft$`, strings.TrimSpace(lines[1]))
-	assert.Regexp(t, `^Status\s+-\s+-\s+Publish$`, strings.TrimSpace(lines[2]))
 }

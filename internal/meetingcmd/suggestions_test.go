@@ -1,4 +1,4 @@
-package cmd
+package meetingcmd
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/calendarwindow"
+	"go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -34,7 +35,7 @@ func TestMeetingSuggestionsCLI(t *testing.T) {
 		t.Run(tc.want, func(t *testing.T) {
 			r := require.New(t)
 			client := &suggestionCLIClient{}
-			command := newMeetingsCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) { return client, func() {}, nil }})
+			command := New(Runtime{Open: func(context.Context) (mcp.MeetingBackend, func(), error) { return client, func() {}, nil }})
 			var out bytes.Buffer
 			command.SetOut(&out)
 			args := []string{"suggest", "msg:3"}
@@ -42,7 +43,7 @@ func TestMeetingSuggestionsCLI(t *testing.T) {
 				args = append(args, "--json")
 			}
 			command.SetArgs(args)
-			r.NoError(command.Execute())
+			r.NoError(command.ExecuteContext(t.Context()))
 			r.Contains(out.String(), tc.want)
 			r.True(client.called)
 			r.Equal("msg:3", client.ref)

@@ -1,4 +1,4 @@
-package cmd
+package meetingcmd
 
 import (
 	"bytes"
@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -31,11 +32,11 @@ func TestMeetingDecisionCLIOutput(t *testing.T) {
 		{"reset-link", "clear", "No saved choice: msg:3 evt:7@20270314\n"},
 	} {
 		client := &meetingDecisionClient{}
-		command := newMeetingsCommand(meetingCommandDeps{open: func(context.Context) (meetingCommandClient, func(), error) { return client, func() {}, nil }})
+		command := New(Runtime{Open: func(context.Context) (mcp.MeetingBackend, func(), error) { return client, func() {}, nil }})
 		var out bytes.Buffer
 		command.SetOut(&out)
 		command.SetArgs([]string{tc.action, "msg:3", "evt:7@20270314"})
-		require.NoError(command.Execute())
+		require.NoError(command.ExecuteContext(t.Context()))
 		assert.Equal(tc.output, out.String())
 		assert.Equal([]string{"msg:3", "evt:7@20270314", tc.decision}, client.args)
 	}
