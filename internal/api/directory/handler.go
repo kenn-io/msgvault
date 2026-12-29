@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -16,6 +17,8 @@ import (
 // servers continue to return the route's feature-unavailable response.
 type Handler struct {
 	Store                any
+	BriefGenerator       func() PersonBriefGenerator
+	SenderAuth           func(ctx context.Context, id, sourceID int64, messageType, from string) *senderauth.Verdict
 	ClockNow             func() time.Time
 	Config               *config.Config
 	Logger               *slog.Logger

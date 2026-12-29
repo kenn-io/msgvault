@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
@@ -517,7 +518,7 @@ type Server struct {
 	// daemon's people sweep worker. Nil in every process that does not own the
 	// worker, which makes POST /people/{id}/brief/generate report unavailable.
 	personBriefGeneratorMu sync.RWMutex
-	personBriefGenerator   PersonBriefGenerator
+	personBriefGenerator   directory.PersonBriefGenerator
 	// peopleInferenceHTTPClient is the HTTP transport for synthetic provider
 	// checks. Nil uses the process default; tests route fixed vendor hosts to
 	// local HTTP fixtures without changing the configured egress policy.
@@ -534,13 +535,13 @@ type Server struct {
 
 // SetPersonBriefGenerator installs the daemon's manual brief runner. The
 // daemon calls it once at startup when the people sweep is enabled.
-func (s *Server) SetPersonBriefGenerator(generate PersonBriefGenerator) {
+func (s *Server) SetPersonBriefGenerator(generate directory.PersonBriefGenerator) {
 	s.personBriefGeneratorMu.Lock()
 	s.personBriefGenerator = generate
 	s.personBriefGeneratorMu.Unlock()
 }
 
-func (s *Server) personBriefGeneratorFunc() PersonBriefGenerator {
+func (s *Server) personBriefGeneratorFunc() directory.PersonBriefGenerator {
 	s.personBriefGeneratorMu.RLock()
 	defer s.personBriefGeneratorMu.RUnlock()
 	return s.personBriefGenerator

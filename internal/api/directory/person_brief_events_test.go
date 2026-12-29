@@ -1,4 +1,4 @@
-package api
+package directory_test
 
 import (
 	"encoding/json"
@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 )
 
@@ -43,14 +44,14 @@ func TestPersonBriefHTTPEventAndLegacyHistoryRemainReadable(t *testing.T) {
 	require.NoError(err)
 	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
-	var brief PersonBrief
+	var brief directory.PersonBrief
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &brief))
 	assert.Equal(rendered.Text, brief.RenderedText)
 	require.Len(brief.Sentences, 1)
 	assert.Equal(rendered.Text, brief.Sentences[0].Text)
 	response = apitest.DoRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, "/versions"), nil, nil)
 	require.Equal(http.StatusOK, response.Code)
-	var versions PersonBriefVersionsResponse
+	var versions directory.PersonBriefVersionsResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &versions))
 	require.Len(versions.Versions, 2)
 	assert.Equal("v1", versions.Versions[1].ProgramVersion)
@@ -82,7 +83,7 @@ func TestPersonBriefHTTPEventCitationSurvivesMissingOrdinaryPointer(t *testing.T
 	require.NoError(t, err)
 	response := apitest.DoRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var brief PersonBrief
+	var brief directory.PersonBrief
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &brief))
 	require.Len(t, brief.Sentences, 2)
 	assert.Empty(t, brief.Sentences[0].EvidenceOrdinals)
