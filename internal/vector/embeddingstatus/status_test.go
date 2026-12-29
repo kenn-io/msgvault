@@ -1,6 +1,6 @@
 //go:build sqlite_vec
 
-package cmd
+package embeddingstatus
 
 import (
 	"bytes"
@@ -38,7 +38,7 @@ func (p *statusProvider) Embed(_ context.Context, text []string) ([][]float32, e
 
 type embeddingProjectionFixture struct {
 	cfg        *config.Config
-	source     embeddingStatusSource
+	source     Source
 	provider   *statusProvider
 	worker     *embed.Worker
 	generation vector.GenerationID
@@ -71,7 +71,7 @@ func newEmbeddingProjectionFixture(t *testing.T) *embeddingProjectionFixture {
 	provider := &statusProvider{}
 	worker := embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st, Client: provider, BatchSize: 2, MaxConsecutiveFailures: 1, Recorder: st, Diagnostics: st})
 	return &embeddingProjectionFixture{
-		cfg: cfg, source: embeddingStatusSource{st: st, backend: backend, cfg: cfg.Vector, coverage: newEmbeddingCoverageCache(t.Context(), nil)},
+		cfg: cfg, source: New(t.Context(), st, backend, cfg.Vector),
 		provider: provider, worker: worker, messageID: id, sourceID: source.ID,
 	}
 }
@@ -99,7 +99,7 @@ func (f *embeddingProjectionFixture) fail(t *testing.T) {
 func (f *embeddingProjectionFixture) read(t *testing.T, sourceID int64) vector.EmbeddingStatus {
 	t.Helper()
 	f.source.coverage = newEmbeddingCoverageCache(t.Context(), nil)
-	status, err := f.source.read(t.Context(), sourceID)
+	status, err := f.source.Read(t.Context(), sourceID)
 	require.NoError(t, err)
 	return status
 }
@@ -110,9 +110,9 @@ func TestEmbeddingStatusProjectionValidatesSources(t *testing.T) {
 	f := newEmbeddingProjectionFixture(t)
 	empty, err := f.source.st.GetOrCreateSource("gmail", "empty@example.com")
 	require.NoError(err)
-	_, err = f.source.read(t.Context(), empty.ID+100)
+	_, err = f.source.Read(t.Context(), empty.ID+100)
 	require.ErrorIs(err, vector.ErrEmbeddingStatusUnknownSource)
-	_, err = f.source.read(t.Context(), empty.ID)
+	_, err = f.source.Read(t.Context(), empty.ID)
 	require.ErrorIs(err, vector.ErrEmbeddingStatusSourceOutOfScope)
 	f.source.cfg.Embed.Scope.SourceIDs = []int64{f.sourceID, empty.ID}
 	status := f.read(t, empty.ID)
@@ -178,7 +178,7 @@ func TestEmbeddingStatusProjectionPreservesCoverageAndScopesDiagnostics(t *testi
 			}
 			var logs bytes.Buffer
 			f.source.coverage = newEmbeddingCoverageCache(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
-			status, err := f.source.read(t.Context(), sourceID)
+			status, err := f.source.Read(t.Context(), sourceID)
 			require.NoError(err, "optional diagnostics cannot discard coverage and run status")
 			if tc.broader || tc.replacement {
 				assert.Nil(status.Diagnostics, "diagnostics must describe the coverage scope and generation fingerprint")

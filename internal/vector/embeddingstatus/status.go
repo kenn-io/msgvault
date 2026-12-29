@@ -1,4 +1,5 @@
-package cmd
+// Package embeddingstatus reads embedding coverage and generation diagnostics for the daemon.
+package embeddingstatus
 
 import (
 	"context"
@@ -120,17 +121,22 @@ func (c *embeddingCoverageCache) count(key string, st *store.Store, gen int64, m
 	return coverage, nil
 }
 
-// embeddingStatusSource reads archive coverage and generation diagnostics.
-type embeddingStatusSource struct {
+// Source reads archive coverage and generation diagnostics.
+type Source struct {
 	st       *store.Store
 	backend  vector.Backend
 	cfg      vector.Config
 	coverage *embeddingCoverageCache
 }
 
-// read returns coverage and the latest batch diagnostics for the generation
+// New creates a source whose coverage refreshes end when ctx is canceled.
+func New(ctx context.Context, st *store.Store, backend vector.Backend, cfg vector.Config) Source {
+	return Source{st: st, backend: backend, cfg: cfg, coverage: newEmbeddingCoverageCache(ctx, nil)}
+}
+
+// Read returns coverage and the latest batch diagnostics for the generation
 // being built, or the active one. The API handler adds liveness.
-func (src embeddingStatusSource) read(ctx context.Context, sourceID int64) (vector.EmbeddingStatus, error) {
+func (src Source) Read(ctx context.Context, sourceID int64) (vector.EmbeddingStatus, error) {
 	st, backend, cfg := src.st, src.backend, src.cfg
 	status := vector.EmbeddingStatus{Generation: vector.EmbeddingGenerationStatus{State: "not_initialized"}, CoverageSampledAt: time.Now().UTC()}
 	active, activeErr := backend.ActiveGeneration(ctx)
