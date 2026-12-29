@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
@@ -360,7 +361,7 @@ func daemonLifetimeLine(rt *DaemonRuntime) string {
 		return "  Stays running until msgvault daemon stop"
 	}
 	if timeout > 0 {
-		return "  Exits after " + compactDuration(timeout) + " idle (started automatically)"
+		return "  Exits after " + cliprogress.CompactDuration(timeout) + " idle (started automatically)"
 	}
 	return "  Stays running (started automatically)"
 }
