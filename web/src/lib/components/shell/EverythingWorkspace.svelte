@@ -478,7 +478,7 @@
   }
 
   let localSetup = $state<LocalEmbeddingsStatus>();
-  const localSearchOff = $derived(localSetup && localSetup.provider !== 'configured' && !localSetup.enabled && !localSetup.running && localSetup.phase === 'idle' && !loader.loading && Boolean(loader.result) && Boolean(exploreState.current.query.trim()));
+  const localSearchOff = $derived(localSetup && !localSetup.enabled && !localSetup.running && localSetup.phase === 'idle' && !loader.loading && Boolean(loader.result) && Boolean(exploreState.current.query.trim()));
   $effect(() => {
     localSetup = undefined;
     if (!enabled || exploreState.current.workspace !== 'everything' || exploreState.current.searchMode !== 'full_text') return;
@@ -495,7 +495,12 @@
   function openSearchSettings(): void {
     commitNavigation({ workspace: 'settings', settingsCategory: 'overview', settingsAuthority: '', selectedRow: null, conversationAnchor: null });
   }
-  const searchMessage = $derived(loader.errorCode === 'vector_not_enabled' ? 'Search by meaning is off.' : loader.errorCode === 'index_stale' ? staleSearchMessage(loader.error || loader.pageError) : undefined);
+  const meaningMessages: Record<string, string> = {
+    vector_not_enabled: 'Search by meaning is off.',
+    vector_initializing: 'Search by meaning is starting. Try again in a moment.',
+    vector_init_failed: "Search by meaning couldn't start."
+  };
+  const searchMessage = $derived(loader.errorCode === 'index_stale' ? staleSearchMessage(loader.error || loader.pageError) : meaningMessages[loader.errorCode ?? '']);
   const searchErrorAction = $derived(searchMessage ? { label: 'Open Settings', onclick: openSearchSettings } : undefined);
 
   const coverageFiltersFingerprint = $derived(canonicalFingerprint(exploreState.current.filters));

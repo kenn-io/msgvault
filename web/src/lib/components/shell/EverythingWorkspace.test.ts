@@ -590,7 +590,7 @@ describe('EverythingWorkspace', () => {
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
     expect(await screen.findByText(/Semantic index: 50% of 2 items/)).toBeDefined();
-    expect(await screen.findByText('Vector search is still building.')).toBeDefined();
+    expect(await screen.findByText('Search by meaning is starting. Try again in a moment.')).toBeDefined();
     expect(screen.getByRole('radio', { name: 'Semantic' }).getAttribute('aria-checked')).toBe('true');
     expect(state.current.searchMode).toBe('semantic');
     rendered.unmount();
@@ -3109,7 +3109,7 @@ it('checks local availability once and opens Settings from the full-text results
     const request = input as Request;
     if (new URL(request.url).pathname === '/api/v1/embeddings/local') {
       methods.push(request.method);
-      return Response.json({ host: 'archive.example.test', enabled: false, provider: '', phase: 'idle', download_bytes: 290000000, done_bytes: 0, total_bytes: 0 });
+      return Response.json({ host: 'archive.example.test', enabled: false, provider: 'configured', phase: 'idle', download_bytes: 290000000, done_bytes: 0, total_bytes: 0 });
     }
     return Response.json(exploreResponse());
   };
@@ -3136,10 +3136,10 @@ it('checks local availability once and opens Settings from the full-text results
 
 it.each([
   { view: 'table', code: 'index_stale', detail: 'embedding scope account missing; fix [vector.embed.scope] accounts and restart the daemon', message: 'Check the embedding account scope in Settings and restart.', patch: {}, path: '/api/v1/explore' },
-  { view: 'table', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: {}, path: '/api/v1/explore' },
+  { view: 'table', code: 'vector_initializing', detail: 'Terminal instructions', message: 'Search by meaning is starting. Try again in a moment.', patch: {}, path: '/api/v1/explore' },
   { view: 'table', code: 'index_stale', detail: 'if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild', message: 'Check the embedding account scope in Settings and restart, or rebuild the search index.', patch: {}, path: '/api/v1/explore' },
-  { view: 'grouped results', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: { groupingChain: ['source'] as Array<'source'> }, path: '/api/v1/explore/groups' },
-  { view: 'timeline', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: { presentation: 'timeline' as const }, path: '/api/v1/explore' },
+  { view: 'grouped results', code: 'vector_init_failed', detail: 'Terminal instructions', message: "Search by meaning couldn't start.", patch: { groupingChain: ['source'] as Array<'source'> }, path: '/api/v1/explore/groups' },
+  { view: 'timeline', code: 'vector_initializing', detail: 'Terminal instructions', message: 'Search by meaning is starting. Try again in a moment.', patch: { presentation: 'timeline' as const }, path: '/api/v1/explore' },
 ])('offers settings for $code in $view: $message', async ({ code, detail, message, patch, path }) => {
   window.history.replaceState(null, '', '/');
   let requests = 0;
@@ -3157,50 +3157,45 @@ it.each([
     await screen.findByText(message);
     expect(screen.getByRole('button', { name: 'Try again' })).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
-    await waitFor(() => expect(state.current.workspace).toBe('settings'));
+    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
     state.commitNavigation({ workspace: 'everything' });
     await waitFor(() => expect(requests).toBe(2));
     await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    expect(state.current.searchMode).toBe('semantic');
   } finally { view.unmount(); state.destroy(); }
 });
 
-it('says search by meaning is off once', async () => {
+it.each([
+  { view: 'table', path: '/api/v1/explore', patch: {}, label: 'First message' },
+  { view: 'grouped results', path: '/api/v1/explore/groups', patch: { groupingChain: ['source'] as Array<'source'> }, label: 'Example source' },
+])('searches by words once search by meaning is off: $view', async ({ path, patch, label }) => {
+  searchModePreference.set('hybrid');
   window.history.replaceState(null, '', '/');
-  let coverageAnswered = false;
+  const modes: string[] = [];
+  const row = 'groupingChain' in patch ? { key: '1', label, count: 1, estimated_bytes: 0, latest_at: '2026-07-18T12:00:00Z' } : { key: 'message:1', kind: 'email', title: label, occurred_at: '2026-07-18T12:00:00Z', first_at: '2026-07-18T12:00:00Z', message_type: 'email', conversation_type: 'email', source_id: 1, source_type: 'gmail', source_identifier: 'owner@example.com', participant_labels: [], participant_ids: [], attachment_count: 0, attachment_size: 0, message_count: 1, deleted_from_source: false, conversation_id: 1, anchor_message_id: 1, match: {} };
   const client = createAPIClient(async input => {
-    const path = new URL((input as Request).url).pathname;
-    if (path === '/api/v1/explore') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
-    if (path.endsWith('/coverage')) {
-      coverageAnswered = true;
-      return Response.json({ status: 'disabled', eligible_count: 0, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', actions: [] });
-    }
-    return Response.json(exploreResponse());
-  });
+    const request = input as Request;
+    if (new URL(request.url).pathname !== path) return Response.json(exploreResponse());
+    const body = await request.clone().json();
+    modes.push(body.search_mode);
+    if (body.search_mode !== 'full_text') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
+    return Response.json(exploreResponse({ rows: [row], total_count: 1 }));
+  }, async () => Response.json({ host: 'archive.example.test', enabled: false, provider: 'builtin', phase: 'idle', download_bytes: 0, done_bytes: 0, total_bytes: 0 }));
   const state = new ExploreState(window);
-  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
+  state.replaceTransient({ query: 'orchard', searchMode: 'hybrid', ...patch });
   const view = render(AppShell, { client, state });
   try {
-    await screen.findByText('Search by meaning is off.');
-    await waitFor(() => expect(coverageAnswered).toBe(true));
-    await new Promise(resolve => setTimeout(resolve, 50));
-    expect(screen.queryByText(/Semantic search is disabled/)).toBeNull();
-  } finally { view.unmount(); state.destroy(); }
-});
-
-it('opens settings from a search error', async () => {
-  window.history.replaceState(null, '', '/');
-  const client = createAPIClient(async input => {
-    if (new URL((input as Request).url).pathname === '/api/v1/explore') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
-    return Response.json(exploreResponse());
-  });
-  const state = new ExploreState(window);
-  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
-  const view = render(AppShell, { client, state });
-  try {
-    await screen.findByText('Search by meaning is off.');
-    await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
-    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
-  } finally { view.unmount(); state.destroy(); }
+    await screen.findByText(label);
+    await screen.findByRole('button', { name: 'Turn on' });
+    expect(modes).toEqual(['hybrid', 'full_text']);
+    expect(state.current.searchMode).toBe('full_text');
+    expect(screen.queryByText('Search by meaning is off.')).toBeNull();
+    expect(searchModePreference.value).toBe('hybrid');
+  } finally {
+    view.unmount();
+    state.destroy();
+    searchModePreference.set(undefined);
+  }
 });
 
 it.each([

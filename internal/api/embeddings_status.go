@@ -14,6 +14,11 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
+// EmbeddingStatusContext keeps coverage counts alive after setup until server shutdown.
+func (s *Server) EmbeddingStatusContext() context.Context {
+	return s.importContext
+}
+
 // SetEmbeddingStatus installs the status reader; etaWindow is the number of
 // recent batches the rate and ETA use, matching a foreground build.
 func (s *Server) SetEmbeddingStatus(read func(context.Context, int64) (vector.EmbeddingStatus, error), etaWindow int) {
@@ -66,14 +71,14 @@ func (s *Server) loadEmbeddingStatus(ctx context.Context, sourceID int64) (vecto
 	const unavailable = "embedding status is unavailable; initialize or upgrade the archive with the daemon and retry"
 	s.vectorMu.RLock()
 	read, etaWindow := s.embeddingStatus, s.embeddingETAWindow
-	vectorStatus := s.vectorStatus
+	disabled := s.vectorCfg.ExplicitlyDisabled() || s.vectorStatus == VectorStatusDisabled
 	s.vectorMu.RUnlock()
 	status := vector.EmbeddingStatus{
 		Generation: vector.EmbeddingGenerationStatus{State: "not_initialized"},
 		Job:        vector.EmbeddingJobState{State: "idle"},
 	}
 	if read == nil {
-		if vectorStatus == VectorStatusDisabled {
+		if disabled {
 			return status, etaWindow, errors.New("vector search is disabled; set [vector] enabled = true and restart the daemon")
 		}
 		return status, etaWindow, errors.New(unavailable)

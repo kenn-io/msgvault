@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -72,6 +73,7 @@ type localActivationFixture struct {
 	controller    *localEmbeddingsController
 	runner        *localBuildTestRunner
 	inputs        atomic.Int32
+	blockSecond   chan struct{}
 	kitInputs     atomic.Int32
 	installs      int
 	ollamaTags    bool
@@ -132,7 +134,11 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		if kit {
 			f.kitInputs.Add(int32(count))
 		}
-		f.inputs.Add(int32(count))
+		if f.inputs.Add(int32(count)) == 2 && f.blockSecond != nil {
+			close(f.blockSecond)
+			<-r.Context().Done()
+			return
+		}
 		dimension := 768
 		if body.Dimensions > 0 {
 			dimension = body.Dimensions
@@ -187,7 +193,7 @@ func (f *localActivationFixture) initDaemon(t *testing.T) {
 	f.ctx = withInvocation(t.Context(), f.state)
 	f.scheduler = scheduler.New(nil)
 	gate := api.NewSerialOperationGate()
-	f.runner = &localBuildTestRunner{adapter: &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: gate}}
+	f.runner = &localBuildTestRunner{adapter: &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: gate, embeddingsScheduler: f.scheduler}}
 	f.server = api.NewServerWithOptions(api.ServerOptions{OperationGate: gate, Config: f.cfg, Store: &storeAPIAdapter{store: f.store, config: f.cfg}, OperationHistoryReader: &storeAPIAdapter{store: f.store, config: f.cfg}, Logger: f.state.logger, VectorCfg: f.cfg.Vector})
 	f.controller = &localEmbeddingsController{gate: gate, state: f.state, store: f.store, dbPath: f.cfg.DatabaseDSN(), server: f.server, scheduler: f.scheduler, runner: f.runner,
 		inspect: func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
@@ -299,7 +305,9 @@ func TestLocalEmbeddingsPreservesConfiguredLocalProvider(t *testing.T) {
 				embeddings := map[string]any{"model": "custom-model"}
 				if !tc.savedBuiltin {
 					endpoint := "https://api.example.test/v1"
-					if tc.catalog != "" {
+					if tc.catalog == "" {
+						f.runner.buildErr = errors.New("stop before contacting the remote provider")
+					} else {
 						endpoint = f.cfg.Chat.Server + "/v1"
 					}
 					embeddings["endpoint"] = endpoint
@@ -321,7 +329,10 @@ func TestLocalEmbeddingsPreservesConfiguredLocalProvider(t *testing.T) {
 				require.False(status.Enabled, "saved settings cannot enable search before runtime publication")
 				err = f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
 				require.Error(err)
-				if tc.wantError != "" {
+				if f.runner.buildErr != nil {
+					require.ErrorIs(err, f.runner.buildErr)
+					before = bytes.Replace(before, []byte("[vector]\nenabled = false"), []byte("[vector]\nenabled = true"), 1)
+				} else if tc.wantError != "" {
 					require.ErrorContains(err, tc.wantError)
 				}
 				after, err := os.ReadFile(f.cfg.ConfigFilePath())
@@ -705,28 +716,6 @@ func TestLocalEmbeddingsRetriesSavedProviderAfterCredentialRepair(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, written.Content, after)
 	assert.Contains(t, f.runner.calls[len(f.runner.calls)-1], "--setup-if-needed")
-}
-
-func TestLocalEmbeddingsRetryRespectsSavedDisable(t *testing.T) {
-	f := newLocalActivationFixture(t, "custom-model")
-	credentials, err := providercredentials.Read(f.cfg.TokensDir())
-	require.NoError(t, err)
-	credentials, err = providercredentials.Put(f.cfg.TokensDir(), credentials.ETag, providercredentials.VectorEmbeddingsID, "https://previous.example.test/v1", "synthetic-key")
-	require.NoError(t, err)
-	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
-	require.True(t, f.handle.WaitContext(t.Context()))
-	f.controller.handle = f.handle
-	status, err := f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	require.NotEmpty(t, status.Error)
-	written := f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
-	_, err = providercredentials.Delete(f.cfg.TokensDir(), credentials.ETag, providercredentials.VectorEmbeddingsID)
-	require.NoError(t, err)
-	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "configured but disabled")
-	assert.Nil(t, f.handle.vf)
-	after, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	assert.Equal(t, written.Content, after)
 }
 
 func TestLocalEmbeddingsTurnsOnDisabledBuiltinAfterStartupFailure(t *testing.T) {
@@ -2074,7 +2063,8 @@ func TestLocalEmbeddingsDirFollowsRunningServers(t *testing.T) {
 	}
 }
 
-func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
+func newLocalActivationWithPhotos(t *testing.T) *localActivationFixture {
+	t.Helper()
 	f := newLocalActivationFixture(t, "")
 	path := f.cfg.ConfigFilePath()
 	content, err := os.ReadFile(path)
@@ -2091,8 +2081,304 @@ func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
 		return vf, err
 	}
 	t.Cleanup(func() { setupVectorFeaturesForRun = previous })
+	return f
+}
+
+func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
+	f := newLocalActivationWithPhotos(t)
 	f.start(t)
 	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	require.NotNil(t, f.handle.vf.Visual)
 	assert.Equal(t, "builtin", f.handle.vf.Cfg.Multimodal.Provider)
+	visualBefore := f.handle.vf.Visual
+	require.NoError(t, f.controller.Disable(f.ctx))
+	assert.Same(t, visualBefore, f.handle.vf.Visual)
+	rec := f.request(t, http.MethodGet, "/api/v1/embeddings/status")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Contains(t, rec.Body.String(), "vector search is disabled")
+	status, _ := f.server.VectorStatus()
+	assert.Equal(t, api.VectorStatusReady, status)
+}
+
+// Photo search shares the daemon's vector status. With search by meaning off,
+// Explore must still say so, so the page can retry by words.
+func TestExploreSaysSearchIsOffWhilePhotosStart(t *testing.T) {
+	for _, phase := range []string{"starting", "failed"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newLocalActivationWithPhotos(t)
+			f.editConfig(t, []config.TableEdit{
+				{Path: []string{"vector"}, Values: map[string]any{"enabled": false}},
+				{Path: []string{"vector", "multimodal"}, Values: map[string]any{"enabled": true, "provider": builtinProvider}},
+			})
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			f.cfg, err = f.cfg.ReloadConfigFile(snapshot)
+			require.NoError(t, err)
+			f.cfg.Server.APIKey = "owner"
+			f.initDaemon(t)
+			finish := make(chan struct{})
+			setupVectorFeaturesForRun = func(context.Context, *store.Store, string, bool, ...visual.StreamOpener) (*vectorFeatures, error) {
+				<-finish
+				return nil, errors.New("photo search failed")
+			}
+			f.server.SetVectorInitializing() // runServe reports this for any enabled lane.
+			f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+			release := sync.OnceFunc(func() { close(finish); <-f.handle.done })
+			t.Cleanup(release)
+			if phase == "failed" {
+				release()
+			}
+
+			for _, mode := range []string{"semantic", "hybrid"} {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore",
+					strings.NewReader(`{"query":"orchard","search_mode":"`+mode+`"}`))
+				req.Header.Set("Authorization", "Bearer owner")
+				req.Header.Set("Content-Type", "application/json")
+				req.RemoteAddr = "127.0.0.1:1234"
+				rec := httptest.NewRecorder()
+				f.server.Router().ServeHTTP(rec, req)
+				assert.Contains(t, rec.Body.String(), "vector_not_enabled", mode)
+			}
+		})
+	}
+}
+
+func (f *localActivationFixture) restart(t *testing.T) {
+	t.Helper()
+	<-f.scheduler.Stop().Done()
+	require.NoError(t, f.server.Shutdown(t.Context()))
+	f.handle.CloseFeatures(f.state.logger)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	f.cfg, err = f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	require.True(t, f.cfg.Vector.ExplicitlyDisabled())
+	f.initDaemon(t)
+	f.controller.openers = []visual.StreamOpener{vectorInitVisualOpener{}}
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler, f.controller.openers...)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+}
+
+func (f *localActivationFixture) request(t *testing.T, method, url string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), method, url, nil)
+	req.Header.Set("Authorization", "Bearer owner")
+	req.RemoteAddr = "127.0.0.1:1234"
+	rec := httptest.NewRecorder()
+	f.server.Router().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestLocalEmbeddingsTurnOffAfterFailedNemotronStartup(t *testing.T) {
+	f := newLocalActivationFixture(t, "nomic-embed-text")
+	f.useBuiltin(t)
+	requestNemotron(t, f, "http://localhost:4600")
+	endpoint := localEmbeddingEndpoint
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "", embedlocal.ErrNotFound }
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+	require.Nil(t, f.handle.vf)
+	localEmbeddingEndpoint = endpoint
+	require.NoError(t, f.controller.Disable(f.ctx))
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	require.NotNil(t, f.handle.vf)
+	assert.True(t, f.handle.vf.Cfg.Enabled)
+}
+
+func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
+	for _, provider := range []string{"builtin", "configured", "server"} {
+		t.Run(provider, func(t *testing.T) {
+			model := ""
+			if provider == "configured" {
+				model = "custom-model"
+			}
+			f := newLocalActivationFixture(t, model)
+			f.ollamaTags = false
+			f.start(t)
+			shared := func(string) (embedlocal.Server, bool, error) {
+				return embedlocal.Server{URL: f.endpoint.URL + "/v1", Model: "shared-model", Dimensions: 768}, true, nil
+			}
+			if provider == "server" {
+				f.controller.serverFor = shared
+			}
+			report := func(api.LocalEmbeddingsStatus) {}
+			if model == "" {
+				require.NoError(t, f.controller.Enable(f.ctx, report))
+			}
+			before := f.handle.vf.Cfg.Embeddings
+			require.NoError(t, f.controller.Disable(f.ctx))
+			f.server.SetVectorScopeDrift("late scope check")
+			f.server.SetVectorStale("late fingerprint check")
+			status, _ := f.server.VectorStatus()
+			assert.Equal(t, api.VectorStatusDisabled, status)
+			f.restart(t)
+			err := f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build"}}, nil)
+			require.ErrorContains(t, err, "vector search not enabled")
+			f.controller.serverFor = shared
+			require.NoError(t, f.controller.Enable(f.ctx, report))
+			on, err := f.controller.Inspect(f.ctx)
+			require.NoError(t, err)
+			assert.True(t, on.Enabled)
+			assert.Equal(t, provider, on.Provider)
+			assert.Equal(t, before.Model, f.handle.vf.Cfg.Embeddings.Model)
+			assert.Equal(t, before.Endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
+		})
+	}
+}
+
+func TestEmbeddingsBuildRunsAfterHandEditedTurnOn(t *testing.T) {
+	f := newLocalActivationFixture(t, "custom-model")
+	f.start(t)
+	require.NoError(t, f.controller.Disable(f.ctx))
+	f.editConfig(t, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": true}}})
+	require.NoError(t, f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--yes"}}, nil))
+}
+
+func TestLocalEmbeddingsTurnOffKeepsAdoptedBuiltin(t *testing.T) {
+	f := newLocalActivationWithPhotos(t)
+	f.ollamaTags = true
+	f.ollamaCatalog = `{"models":[{"name":"granite-embedding:30m"}]}`
+	f.start(t)
+	f.controller.choice = func() (bool, error) { return true, nil }
+	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{}, nil
+	}
+	report := func(api.LocalEmbeddingsStatus) {}
+	require.NoError(t, f.controller.Start(f.ctx, report))
+	before := f.handle.vf.Cfg.Embeddings
+	require.True(t, before.LocalOnly)
+	require.NoError(t, f.controller.Disable(f.ctx))
+	f.restart(t)
+	require.True(t, f.cfg.Vector.Multimodal.Enabled)
+	require.NotNil(t, f.handle.vf)
+	require.NotNil(t, f.handle.vf.Visual)
+	assert.Empty(t, f.cfg.Vector.Embeddings.Endpoint)
+	require.NoError(t, f.controller.Enable(f.ctx, report))
+	assert.True(t, f.handle.vf.Cfg.Embeddings.LocalOnly)
+	assert.Equal(t, before.Model, f.handle.vf.Cfg.Embeddings.Model)
+	require.Len(t, f.runner.calls, 1)
+	assert.NotContains(t, f.runner.calls[0], "--full-rebuild")
+}
+
+func TestLocalEmbeddingsTurnOffKeepsPhotosWithoutRuntime(t *testing.T) {
+	f := newLocalActivationFixture(t, "custom-model")
+	f.handle = &vectorInitHandle{done: make(chan struct{})}
+	f.controller.handle = f.handle
+	f.server.SetVectorInitError(errors.New("provider failed"))
+	close(f.handle.done)
+	path := f.cfg.ConfigFilePath()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	content = bytes.Replace(content, []byte("\n[vector.multimodal]\nenabled = false\n"), nil, 1)
+	require.NoError(t, os.WriteFile(path, content, 0o600))
+	require.NoError(t, f.controller.Disable(f.ctx))
+	f.restart(t)
+	assert.True(t, f.cfg.Vector.Multimodal.Enabled)
+	assert.Equal(t, "builtin", f.cfg.Vector.Multimodal.Provider)
+}
+
+func TestLocalEmbeddingsTurnOffDoesNotAddPhotos(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.start(t)
+	path := f.cfg.ConfigFilePath()
+	require.NoError(t, os.WriteFile(path, []byte("[vector]\nEnabled = false\n"), 0o600))
+	require.NoError(t, f.controller.Disable(f.ctx))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "multimodal")
+	assert.NotContains(t, string(content), "Enabled")
+	assert.Contains(t, string(content), "enabled = false")
+}
+
+func TestLocalEmbeddingsTurnOffFailedSave(t *testing.T) {
+	f := newLocalActivationFixture(t, "custom-model")
+	f.start(t)
+	before := f.handle.vf
+	require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), []byte("[invalid"), 0o600))
+	require.Error(t, f.controller.Disable(f.ctx))
+	assert.Same(t, before, f.handle.vf)
+	status, _ := f.server.VectorStatus()
+	assert.Equal(t, api.VectorStatusReady, status)
+}
+
+func startBlockedLocalBuild(t *testing.T) *localActivationFixture {
+	t.Helper()
+	f := newLocalActivationFixture(t, "custom-model")
+	f.blockSecond = make(chan struct{})
+	saved := f.editConfig(t, []config.TableEdit{
+		{Path: []string{"vector"}, Values: map[string]any{"enabled": false}},
+		{Path: []string{"vector", "embeddings"}, Values: map[string]any{"batch_size": 1}},
+	})
+	loaded, err := f.cfg.ReloadConfigFile(saved)
+	require.NoError(t, err)
+	*f.cfg = *loaded
+	f.cfg.Server.APIKey = "owner"
+	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "second", "Pear", "A pear tree is growing.")
+	require.NoError(t, err)
+	f.start(t)
+	f.server.SetLocalEmbeddings(f.controller)
+	const path = "/api/v1/embeddings/local"
+	rec := f.request(t, http.MethodPost, path)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	select {
+	case <-f.blockSecond:
+	case <-time.After(10 * time.Second):
+		require.FailNowf(t, "second input missing", "%s", f.request(t, http.MethodGet, path).Body.String())
+	}
+	return f
+}
+
+func TestLocalEmbeddingsTurnOffFailedSaveDuringBuild(t *testing.T) {
+	f := startBlockedLocalBuild(t)
+	require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), []byte("[invalid"), 0o600))
+	rec := f.request(t, http.MethodDelete, "/api/v1/embeddings/local")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+
+	// The first poll must count from scratch after setup was canceled.
+	rec = f.request(t, http.MethodGet, "/api/v1/embeddings/status")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+func TestLocalEmbeddingsTurnOffDuringBuild(t *testing.T) {
+	f := startBlockedLocalBuild(t)
+	const path = "/api/v1/embeddings/local"
+	request := func(method, url string, code int) []byte {
+		t.Helper()
+		rec := f.request(t, method, url)
+		require.Equal(t, code, rec.Code, rec.Body.String())
+		return rec.Body.Bytes()
+	}
+	request(http.MethodDelete, path, http.StatusNoContent)
+	backend := f.handle.vf.Backend
+	partial, err := backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, partial)
+	result := string(request(http.MethodGet, "/api/v1/search?q=orchard&mode=auto", http.StatusOK))
+	assert.Contains(t, result, "Orchard")
+	assert.Contains(t, result, "vector_not_enabled")
+	assert.Equal(t, int32(2), f.inputs.Load())
+	request(http.MethodPost, path, http.StatusAccepted)
+	deadline := time.After(10 * time.Second)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		var status api.LocalEmbeddingsStatus
+		require.NoError(t, json.Unmarshal(request(http.MethodGet, path, http.StatusOK), &status))
+		if !status.Running {
+			require.Empty(t, status.Error)
+			break
+		}
+		select {
+		case <-deadline:
+			require.FailNow(t, "resumed build did not finish")
+		case <-poll.C:
+		}
+	}
+	active, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, partial.ID, active.ID)
+	request(http.MethodGet, "/api/v1/embeddings/status", http.StatusOK)
+	assert.Equal(t, int32(3), f.inputs.Load())
 }

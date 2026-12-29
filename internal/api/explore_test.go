@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -134,6 +135,17 @@ func TestExploreRejectsOldestFirstRelevanceSearch(t *testing.T) {
 			assert.Contains(t, response.Body.String(), "invalid_sort")
 		})
 	}
+}
+
+func TestExploreHybridUnavailable(t *testing.T) {
+	t.Parallel()
+	srv := newTestServerWithEngine(t, newExploreDuckDBFixture(t))
+	srv.SetVectorInitializing()
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"invoice","search_mode":"hybrid"}`)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	var body apiwire.ErrorResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.Equal(t, "vector_initializing", body.Error)
 }
 
 func TestExploreUnavailableReturnsNamedReadinessAndRecovery(t *testing.T) {

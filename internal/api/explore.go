@@ -1716,7 +1716,7 @@ func (s *Server) resolveExploreVectorSearch(
 		// snapshot must belong to the CURRENT active generation.
 		_, backend, cfg := s.vectorComponents()
 		if backend == nil {
-			apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+			s.writeVectorUnavailable(w)
 			return query.SearchSpec{}, "", false
 		}
 		expectedFingerprint := ""
@@ -1746,7 +1746,7 @@ func (s *Server) resolveExploreVectorSearch(
 	}
 	hybridEngine, _, _ := s.vectorComponents()
 	if hybridEngine == nil {
-		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
+		s.writeVectorUnavailable(w)
 		return query.SearchSpec{}, "", false
 	}
 	exploreCtx, err := request.exploreContext()
