@@ -12,11 +12,6 @@ import (
 )
 
 func TestDeletionManifestCommandsUseDaemonRunner(t *testing.T) {
-	savedCancelAll := cancelAll
-	t.Cleanup(func() {
-		cancelAll = savedCancelAll
-	})
-
 	tests := []struct {
 		name   string
 		cmd    func() *cobra.Command
@@ -25,32 +20,22 @@ func TestDeletionManifestCommandsUseDaemonRunner(t *testing.T) {
 		stdout string
 	}{
 		{
-			name: "list",
-			cmd: func() *cobra.Command {
-				return &cobra.Command{
-					Use:  "list-deletions",
-					RunE: runListDeletions,
-				}
-			},
+			name:   "list",
+			cmd:    deletionRuntime.List,
+			args:   []string{},
 			want:   []string{"list-deletions"},
 			stdout: "No deletion batches found.\n",
 		},
 		{
-			name: "show",
-			cmd: func() *cobra.Command {
-				return &cobra.Command{
-					Use:  "show-deletion <batch-id>",
-					Args: cobra.ExactArgs(1),
-					RunE: runShowDeletion,
-				}
-			},
+			name:   "show",
+			cmd:    deletionRuntime.Show,
 			args:   []string{"batch-123"},
 			want:   []string{"show-deletion", "batch-123"},
 			stdout: "Deletion batch: batch-123\n",
 		},
 		{
 			name:   "cancel-all",
-			cmd:    newCancelDeletionRoutingTestCommand,
+			cmd:    deletionRuntime.Cancel,
 			args:   []string{"--all"},
 			want:   []string{"cancel-deletion", "--all"},
 			stdout: "Cancelled 2 batch(es).\n",
@@ -461,16 +446,11 @@ func TestDeleteStagedConfirmationAndScopePromptsShareInput(t *testing.T) {
 func TestCancelDeletionUsageErrorBeforeDaemonRunner(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	savedCancelAll := cancelAll
-	t.Cleanup(func() {
-		cancelAll = savedCancelAll
-	})
 
 	server, requests := newDaemonCLIRunnerTestServer(t, nil, `{"type":"complete"}`)
 	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	_ = testCtx
 
-	cmd := newCancelDeletionRoutingTestCommand()
+	cmd := deletionRuntime.Cancel()
 	cmd.SetContext(testCtx)
 	cmd.SetArgs([]string{"--all", "batch-123"})
 
@@ -536,16 +516,5 @@ func newDeleteStagedRoutingTestCommand() *cobra.Command {
 	_ = cmd.Flags().MarkHidden("scope-escalation-confirmed")
 	cmd.MarkFlagsMutuallyExclusive("permanent", "yes")
 	cmd.MarkFlagsMutuallyExclusive("account", "source-id")
-	return cmd
-}
-
-func newCancelDeletionRoutingTestCommand() *cobra.Command {
-	cancelAll = false
-	cmd := &cobra.Command{
-		Use:  "cancel-deletion [batch-id]",
-		Args: cobra.MaximumNArgs(1),
-		RunE: runCancelDeletion,
-	}
-	cmd.Flags().BoolVar(&cancelAll, "all", false, "Cancel all")
 	return cmd
 }
