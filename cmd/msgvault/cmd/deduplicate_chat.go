@@ -13,20 +13,21 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/chatdedup"
 )
 
-func parseChatPair(value string) (store.ChatPairSelection, error) {
+func parseChatPair(value string) (chatdedup.ChatPairSelection, error) {
 	parts := strings.Split(value, ":")
 	if len(parts) != 3 {
-		return store.ChatPairSelection{}, errors.New("invalid --pair: expected archive:live:fingerprint")
+		return chatdedup.ChatPairSelection{}, errors.New("invalid --pair: expected archive:live:fingerprint")
 	}
 	a, e1 := strconv.ParseInt(parts[0], 10, 64)
 	l, e2 := strconv.ParseInt(parts[1], 10, 64)
 	digest, e3 := hex.DecodeString(parts[2])
 	if e1 != nil || e2 != nil || a <= 0 || l <= 0 || a == l || e3 != nil || len(digest) != 32 || parts[2] != strings.ToLower(parts[2]) {
-		return store.ChatPairSelection{}, errors.New("invalid --pair: expected archive:live:fingerprint")
+		return chatdedup.ChatPairSelection{}, errors.New("invalid --pair: expected archive:live:fingerprint")
 	}
-	return store.ChatPairSelection{ArchiveConversationID: a, LiveConversationID: l, Fingerprint: parts[2]}, nil
+	return chatdedup.ChatPairSelection{ArchiveConversationID: a, LiveConversationID: l, Fingerprint: parts[2]}, nil
 }
 func validateChatDeduplicateFlags() error {
 	if !dedupAcrossConversations {
@@ -115,7 +116,7 @@ func runDeduplicateChat(cmd *cobra.Command, st *store.Store, dbPath string, sour
 		fmt.Println("Dry run complete. No changes made.")
 		return nil
 	}
-	selections := make([]store.ChatPairSelection, 0, len(dedupChatPairs))
+	selections := make([]chatdedup.ChatPairSelection, 0, len(dedupChatPairs))
 	for _, v := range dedupChatPairs {
 		p, err := parseChatPair(v)
 		if err != nil {

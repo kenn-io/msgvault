@@ -231,6 +231,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/sourceops \
 	./internal/store \
 	./internal/store/carddavtest \
+	./internal/store/chatdedup \
 	./internal/store/conversationtest \
 	./internal/store/directorytest \
 	./internal/store/icalendartest \

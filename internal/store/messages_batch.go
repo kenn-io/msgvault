@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
@@ -585,7 +586,7 @@ func (s *Store) persistMessagesBatchPG(
 		if len(convIDs) > 0 {
 			b.Queue(
 				`INSERT INTO chat_members_dirty (conversation_id)
-				 SELECT id FROM conversations WHERE id = ANY($1::bigint[]) AND conversation_type IN `+chatConversationTypesSQL+`
+				 SELECT id FROM conversations WHERE id = ANY($1::bigint[]) AND conversation_type IN `+identityindex.ChatConversationTypesSQL+`
 				 ON CONFLICT (conversation_id) DO UPDATE SET conversation_id = excluded.conversation_id`, convIDs,
 			)
 			execCount++

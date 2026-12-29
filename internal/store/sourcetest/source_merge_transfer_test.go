@@ -15,22 +15,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-func mergeFixtureMessage(t *testing.T, st *store.Store, sourceID int64, chat, providerID, body string, minute int) (int64, int64) {
-	t.Helper()
-	require := require.New(t)
-	conversation, err := st.EnsureConversation(t.Context(), sourceID, "!"+chat+":example.test", "Example chat")
-	require.NoError(err)
-	sender, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
-	require.NoError(err)
-	message, err := st.UpsertMessage(&store.Message{SourceID: sourceID, ConversationID: conversation,
-		SourceMessageID: providerID, MessageType: "beeper", SenderID: sql.NullInt64{Int64: sender, Valid: true},
-		SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, minute, 0, 0, time.UTC), Valid: true}})
-	require.NoError(err)
-	require.NoError(st.UpsertMessageBody(message, sql.NullString{String: body, Valid: true}, sql.NullString{}))
-	require.NoError(st.UpsertMessageRaw(message, []byte("synthetic raw "+body)))
-	return message, conversation
-}
-
 func TestMergeSourcesEmailFingerprintRequiresMatchingCompleteRecipients(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -197,9 +181,9 @@ func TestRecomputeConversationStatsIncludesProviderDeletedMessages(t *testing.T)
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("beeper", "stats@example.test")
 	require.NoError(err)
-	live, conversation := mergeFixtureMessage(t, st, source.ID, "stats-room", "live", "live body", 1)
-	hidden, _ := mergeFixtureMessage(t, st, source.ID, "stats-room", "hidden", "hidden body", 2)
-	removed, _ := mergeFixtureMessage(t, st, source.ID, "stats-room", "removed", "removed body", 3)
+	live, conversation := storetest.MergeFixtureMessage(t, st, source.ID, "stats-room", "live", "live body", 1)
+	hidden, _ := storetest.MergeFixtureMessage(t, st, source.ID, "stats-room", "hidden", "hidden body", 2)
+	removed, _ := storetest.MergeFixtureMessage(t, st, source.ID, "stats-room", "removed", "removed body", 3)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET snippet = 'live preview' WHERE id = ?`), live)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_at = ? WHERE id = ?`), time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), hidden)
@@ -228,10 +212,10 @@ func TestMergeSourcesTransfersAndPreservesEvidence(t *testing.T) {
 	require.NoError(err)
 	into, err := st.GetOrCreateSource("beeper", "live-example")
 	require.NoError(err)
-	survivor, destChat := mergeFixtureMessage(t, st, into.ID, "shared", "200", "overlap", 1)
-	duplicate, oldChat := mergeFixtureMessage(t, st, from.ID, "shared", "100", "overlap", 1)
-	unique, uniqueChat := mergeFixtureMessage(t, st, from.ID, "disjoint", "200", "different", 2)
-	repeated, _ := mergeFixtureMessage(t, st, from.ID, "shared", "101", "overlap", 3)
+	survivor, destChat := storetest.MergeFixtureMessage(t, st, into.ID, "shared", "200", "overlap", 1)
+	duplicate, oldChat := storetest.MergeFixtureMessage(t, st, from.ID, "shared", "100", "overlap", 1)
+	unique, uniqueChat := storetest.MergeFixtureMessage(t, st, from.ID, "disjoint", "200", "different", 2)
+	repeated, _ := storetest.MergeFixtureMessage(t, st, from.ID, "shared", "101", "overlap", 3)
 	require.NoError(st.AddAccountIdentity(from.ID, "owner@example.test", "manual"))
 	sourceLabel, err := st.EnsureLabel(t.Context(), from.ID, "source-label", "Example label", "user")
 	require.NoError(err)
@@ -317,7 +301,7 @@ func TestMergeSourcesTransfersAndPreservesEvidence(t *testing.T) {
 	require.NoError(err)
 	assert.Empty(pending, "historical media cannot be fetched from the destination provider")
 	// New live IDs must never overwrite a moved row, including a disjoint chat.
-	future, _ := mergeFixtureMessage(t, st, into.ID, "disjoint", "200", "future live", 4)
+	future, _ := storetest.MergeFixtureMessage(t, st, into.ID, "disjoint", "200", "future live", 4)
 	assert.NotEqual(unique, future)
 	_, marked, err := st.GetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(into.ID))
 	require.NoError(err)
@@ -373,9 +357,9 @@ func TestMergeSourcesPreservesAmbiguousRepeatedMessages(t *testing.T) {
 	require.NoError(err)
 	into, err := st.GetOrCreateSource("beeper", "live-example")
 	require.NoError(err)
-	mergeFixtureMessage(t, st, into.ID, "shared", "1", "repeated", 1)
-	left, _ := mergeFixtureMessage(t, st, from.ID, "shared", "2", "repeated", 1)
-	right, _ := mergeFixtureMessage(t, st, from.ID, "shared", "3", "repeated", 1)
+	storetest.MergeFixtureMessage(t, st, into.ID, "shared", "1", "repeated", 1)
+	left, _ := storetest.MergeFixtureMessage(t, st, from.ID, "shared", "2", "repeated", 1)
+	right, _ := storetest.MergeFixtureMessage(t, st, from.ID, "shared", "3", "repeated", 1)
 	result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
 	require.NoError(err)
 	assert.Zero(result.DuplicatesHidden)
@@ -423,7 +407,7 @@ func TestMergeSourcesPreservesDestinationAttachmentEligibility(t *testing.T) {
 	require.NoError(err)
 	var messages []int64
 	for _, source := range []*store.Source{from, into} {
-		message, _ := mergeFixtureMessage(
+		message, _ := storetest.MergeFixtureMessage(
 			t, st, source.ID, "shared", fmt.Sprintf("provider-message-%d", source.ID), "same body", 1)
 		messages = append(messages, message)
 		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`
@@ -652,9 +636,9 @@ func TestMergeSourcesDoesNotHideLastLiveCopy(t *testing.T) {
 	require.NoError(err)
 	into, err := st.GetOrCreateSource("beeper", "live-example")
 	require.NoError(err)
-	old, _ := mergeFixtureMessage(t, st, into.ID, "shared", "1", "same", 1)
-	live, _ := mergeFixtureMessage(t, st, from.ID, "shared", "2", "same", 1)
-	deleted, _ := mergeFixtureMessage(t, st, from.ID, "shared", "3", "deleted", 2)
+	old, _ := storetest.MergeFixtureMessage(t, st, into.ID, "shared", "1", "same", 1)
+	live, _ := storetest.MergeFixtureMessage(t, st, from.ID, "shared", "2", "same", 1)
+	deleted, _ := storetest.MergeFixtureMessage(t, st, from.ID, "shared", "3", "deleted", 2)
 	deletedAt := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_at = ?, delete_batch_id = 'original-batch' WHERE id IN (?, ?)`), deletedAt, old, deleted)
 	require.NoError(err)
@@ -682,7 +666,7 @@ func TestMergeSourcesInvalidatesContextualEmbeddingsOnOwnershipChange(t *testing
 	into, err := st.GetOrCreateSource("beeper", "live-example")
 	require.NoError(err)
 	require.NoError(st.EnableEmbeddingChangeJournal(t.Context()))
-	id, _ := mergeFixtureMessage(t, st, from.ID, "unique", "old", "body", 1)
+	id, _ := storetest.MergeFixtureMessage(t, st, from.ID, "unique", "old", "body", 1)
 	before, err := st.LatestEmbeddingChangeSequence(t.Context())
 	require.NoError(err)
 	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
@@ -705,8 +689,8 @@ func TestMergeSourcesRejectsKnownDifferentBeeperNetworks(t *testing.T) {
 	require.NoError(err)
 	into, err := st.GetOrCreateSource("beeper", "live-example")
 	require.NoError(err)
-	_, fromChat := mergeFixtureMessage(t, st, from.ID, "old-room", "old", "old body", 1)
-	_, intoChat := mergeFixtureMessage(t, st, into.ID, "live-room", "new", "new body", 2)
+	_, fromChat := storetest.MergeFixtureMessage(t, st, from.ID, "old-room", "old", "old body", 1)
+	_, intoChat := storetest.MergeFixtureMessage(t, st, into.ID, "live-room", "new", "new body", 2)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = ? WHERE id = ?`), `{"network":"signal"}`, fromChat)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = ? WHERE id = ?`), `{"network":"whatsapp"}`, intoChat)
@@ -723,9 +707,9 @@ func TestMergeSourcesAllowsOverlappingBeeperNetworkFamilies(t *testing.T) {
 	require.NoError(err)
 	into, err := st.GetOrCreateSource("beeper", "live-example")
 	require.NoError(err)
-	_, fromChat := mergeFixtureMessage(t, st, from.ID, "history-signal", "history-message", "history body", 1)
-	_, intoSignalChat := mergeFixtureMessage(t, st, into.ID, "live-signal", "live-signal-message", "live signal body", 2)
-	_, intoWhatsAppChat := mergeFixtureMessage(t, st, into.ID, "live-whatsapp", "live-whatsapp-message", "live WhatsApp body", 3)
+	_, fromChat := storetest.MergeFixtureMessage(t, st, from.ID, "history-signal", "history-message", "history body", 1)
+	_, intoSignalChat := storetest.MergeFixtureMessage(t, st, into.ID, "live-signal", "live-signal-message", "live signal body", 2)
+	_, intoWhatsAppChat := storetest.MergeFixtureMessage(t, st, into.ID, "live-whatsapp", "live-whatsapp-message", "live WhatsApp body", 3)
 	for _, item := range []struct {
 		conversationID int64
 		network        string
@@ -804,8 +788,8 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 			require.NoError(err)
 			into, err := st.GetOrCreateSource("beeper", "live-example")
 			require.NoError(err)
-			oldMessage, oldRoom := mergeFixtureMessage(t, st, from.ID, "shared-room", "old", "history", 1)
-			_, liveRoom := mergeFixtureMessage(t, st, into.ID, "shared-room", "new", "current", 2)
+			oldMessage, oldRoom := storetest.MergeFixtureMessage(t, st, from.ID, "shared-room", "old", "history", 1)
+			_, liveRoom := storetest.MergeFixtureMessage(t, st, into.ID, "shared-room", "new", "current", 2)
 			for room, network := range map[int64]string{oldRoom: tt.fromNetwork, liveRoom: tt.intoNetwork} {
 				if network != "" {
 					_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = ? WHERE id = ?`),
@@ -828,7 +812,7 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 				legacy, err := st.GetOrCreateSource("beeper", "legacy-example")
 				require.NoError(err)
 				legacyID = legacy.ID
-				mergeFixtureMessage(t, st, legacyID, "legacy-room", "legacy", "legacy body", 3)
+				storetest.MergeFixtureMessage(t, st, legacyID, "legacy-room", "legacy", "legacy body", 3)
 				servicesBySource[legacyID] = "facebookgo"
 			}
 			for id, services := range servicesBySource {
@@ -895,7 +879,7 @@ func TestMergeSourcesKeepsBridgeTypeFromSharedRoom(t *testing.T) {
 	source := func(identifier, slug, chat string) (int64, int64) {
 		s, err := st.GetOrCreateSource("beeper", identifier)
 		require.NoError(err)
-		_, room := mergeFixtureMessage(t, st, s.ID, chat, identifier, identifier+" body", 1)
+		_, room := storetest.MergeFixtureMessage(t, st, s.ID, chat, identifier, identifier+" body", 1)
 		_, _, err = st.EnsureCommunicationServiceContext(t.Context(), store.CommunicationServiceInput{
 			Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone,
 			Normalization: store.NormalizationLower, NormalizationVersion: 1,
@@ -935,10 +919,10 @@ func TestMergeSourcesCanConsolidatePreviouslyMergedHistory(t *testing.T) {
 	require.NoError(err)
 	third, err := st.GetOrCreateSource("beeper", "third-example")
 	require.NoError(err)
-	message, conversation := mergeFixtureMessage(t, st, first.ID, "historical-room", "provider-original", "body", 1)
+	message, conversation := storetest.MergeFixtureMessage(t, st, first.ID, "historical-room", "provider-original", "body", 1)
 	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: first.ID, IntoSourceID: second.ID})
 	require.NoError(err)
-	mergeFixtureMessage(t, st, third.ID, "historical-room", "live-provider", "body", 1)
+	storetest.MergeFixtureMessage(t, st, third.ID, "historical-room", "live-provider", "body", 1)
 	result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: second.ID, IntoSourceID: third.ID})
 	require.NoError(err)
 	assert.Equal(int64(1), result.DuplicatesHidden, "stable original conversation identity survives earlier namespacing")
@@ -965,7 +949,7 @@ func TestMergeSourcesSequentialDedupIgnoresPreservedAttachments(t *testing.T) {
 	hash := strings.Repeat("c", 64)
 	var messageIDs []int64
 	for _, source := range []*store.Source{first, second, third} {
-		messageID, _ := mergeFixtureMessage(t, st, source.ID, "shared-room", "message-"+source.Identifier, "same body", 1)
+		messageID, _ := storetest.MergeFixtureMessage(t, st, source.ID, "shared-room", "message-"+source.Identifier, "same body", 1)
 		messageIDs = append(messageIDs, messageID)
 		require.NoError(st.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
 			Filename: source.Identifier + ".txt", MIMEType: "text/plain", StoragePath: hash[:2] + "/" + hash,
@@ -1130,8 +1114,8 @@ func TestMergeSourcesRetainsEarlierDuplicateEvidence(t *testing.T) {
 	require.NoError(err)
 	third, err := st.GetOrCreateSource("beeper", "third-example")
 	require.NoError(err)
-	hidden, _ := mergeFixtureMessage(t, st, first.ID, "shared-room", "old-provider", "body", 1)
-	survivor, _ := mergeFixtureMessage(t, st, second.ID, "shared-room", "live-provider", "body", 1)
+	hidden, _ := storetest.MergeFixtureMessage(t, st, first.ID, "shared-room", "old-provider", "body", 1)
+	survivor, _ := storetest.MergeFixtureMessage(t, st, second.ID, "shared-room", "live-provider", "body", 1)
 	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: first.ID, IntoSourceID: second.ID})
 	require.NoError(err)
 	var basis string

@@ -1,4 +1,4 @@
-package sourcetest
+package chatdedup_test
 
 import (
 	"database/sql"
@@ -9,7 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/chatdedup"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // Set the fixture's initial payload without recording a synthetic edit.
@@ -21,7 +23,7 @@ func setChatFixtureRaw(t *testing.T, st *store.Store, id int64, raw string) {
 
 func chatFixtureMessage(t *testing.T, st *store.Store, sourceID int64, chat, providerID, body string, minute int) (int64, int64) {
 	t.Helper()
-	id, conversation := mergeFixtureMessage(t, st, sourceID, chat, providerID, body, minute)
+	id, conversation := storetest.MergeFixtureMessage(t, st, sourceID, chat, providerID, body, minute)
 	setChatFixtureRaw(t, st, id, `{"id":"synthetic"}`)
 	return id, conversation
 }
@@ -32,7 +34,7 @@ func TestChatDuplicatesRejectsOtherSources(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.PlanChatDuplicates(t.Context(), src.ID)
 	require.ErrorContains(t, err, "Beeper")
-	_, err = st.HideChatDuplicates(t.Context(), src.ID, "batch", []store.ChatPairSelection{{ArchiveConversationID: 1, LiveConversationID: 2}})
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "batch", []chatdedup.ChatPairSelection{{ArchiveConversationID: 1, LiveConversationID: 2}})
 	require.ErrorContains(t, err, "Beeper")
 }
 
@@ -57,10 +59,10 @@ func TestChatDuplicatesPostgresConcurrentRawWrite(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(t.Context(), st.Rebind(`UPDATE message_raw SET raw_format=raw_format WHERE message_id=?`), survivor)
 	require.NoError(t, err)
-	_, err = st.HideChatDuplicates(t.Context(), src.ID, "locked-batch", []store.ChatPairSelection{plan.Pairs[0].ChatPairSelection})
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "locked-batch", []chatdedup.ChatPairSelection{plan.Pairs[0].ChatPairSelection})
 	require.ErrorContains(t, err, "lock chat duplicate evidence")
 	require.NoError(t, tx.Rollback())
-	n, err := st.HideChatDuplicates(t.Context(), src.ID, "locked-batch", []store.ChatPairSelection{plan.Pairs[0].ChatPairSelection})
+	n, err := st.HideChatDuplicates(t.Context(), src.ID, "locked-batch", []chatdedup.ChatPairSelection{plan.Pairs[0].ChatPairSelection})
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 }
@@ -107,7 +109,7 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sent_at=? WHERE id=?`), time.Date(2026, 1, 1, 0, 3, 0, 0, time.UTC), id)
 		require.NoError(t, err)
 	}
-	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
+	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []chatdedup.ChatPairSelection{pair.ChatPairSelection})
 	require.ErrorContains(t, err, "plan changed")
 	for _, id := range []int64{loser, survivor} {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sent_at=? WHERE id=?`), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), id)
@@ -115,11 +117,11 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	}
 	// A changed body invalidates the original review token.
 	require.NoError(t, st.UpsertMessageBody(survivor, sql.NullString{String: "changed", Valid: true}, sql.NullString{}))
-	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
+	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []chatdedup.ChatPairSelection{pair.ChatPairSelection})
 	require.ErrorContains(t, err, "plan changed")
 	require.NoError(t, st.UpsertMessageBody(survivor, sql.NullString{String: "synthetic body", Valid: true}, sql.NullString{}))
 	// Duplicate selections are rejected.
-	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection, pair.ChatPairSelection})
+	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []chatdedup.ChatPairSelection{pair.ChatPairSelection, pair.ChatPairSelection})
 	require.ErrorContains(t, err, "plan changed")
 	// A label added after review also invalidates the action atomically.
 	var labelID int64
@@ -127,7 +129,7 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,?)`), loser, labelID)
 	require.NoError(t, err)
-	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
+	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []chatdedup.ChatPairSelection{pair.ChatPairSelection})
 	require.ErrorContains(t, err, "plan changed")
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_labels WHERE message_id=? AND label_id=?`), loser, labelID)
 	require.NoError(t, err)
@@ -138,7 +140,7 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	if !st.IsPostgreSQL() {
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&beforeHideSeq))
 	}
-	n, err := st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
+	n, err := st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []chatdedup.ChatPairSelection{pair.ChatPairSelection})
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 	var beforeUndoSeq int64
@@ -387,13 +389,13 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, true, 0, 0},
 		{"incoming reply", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			reply, _ := mergeFixtureMessage(t, s, source, "reply", "reply-to-archive", "reply body", 5)
+			reply, _ := storetest.MergeFixtureMessage(t, s, source, "reply", "reply-to-archive", "reply body", 5)
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), a, reply)
 			require.NoError(t, e)
 		}, false, true, 0, 0},
 		{"outgoing reply missing from survivor", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			parent, _ := mergeFixtureMessage(t, s, source, "parent", "parent", "parent body", 5)
+			parent, _ := storetest.MergeFixtureMessage(t, s, source, "parent", "parent", "parent body", 5)
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, a)
 			require.NoError(t, e)
 		}, false, false, 0, 0},
@@ -576,10 +578,10 @@ func TestChatDuplicatesAnyStalePairRejectsBatch(t *testing.T) {
 	plan, err := st.PlanChatDuplicates(t.Context(), src.ID)
 	require.NoError(t, err)
 	require.Len(t, plan.Pairs, 2)
-	selections := []store.ChatPairSelection{plan.Pairs[0].ChatPairSelection, plan.Pairs[1].ChatPairSelection}
+	selections := []chatdedup.ChatPairSelection{plan.Pairs[0].ChatPairSelection, plan.Pairs[1].ChatPairSelection}
 	stale := selections[1]
 	stale.Fingerprint = "stale"
-	_, err = st.HideChatDuplicates(t.Context(), src.ID, "multi", []store.ChatPairSelection{selections[0], stale})
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "multi", []chatdedup.ChatPairSelection{selections[0], stale})
 	require.ErrorContains(t, err, "plan changed")
 	var n int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE delete_batch_id=?`), "multi").Scan(&n))
@@ -629,7 +631,7 @@ func TestChatDuplicateRepeatedOverlaps(t *testing.T) {
 	assert.Zero(t, p.ArchiveUnmatched)
 	assert.Zero(t, p.LiveUnmatched)
 	assert.Empty(t, p.Fingerprint)
-	_, err = st.HideChatDuplicates(t.Context(), src.ID, "synthetic-batch", []store.ChatPairSelection{p.ChatPairSelection})
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "synthetic-batch", []chatdedup.ChatPairSelection{p.ChatPairSelection})
 	require.ErrorContains(t, err, "plan changed")
 }
 
@@ -660,7 +662,7 @@ func TestChatDuplicateReviewBindsSubjectAndReplyParents(t *testing.T) {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET subject='changed' WHERE id=?`), id)
 		require.NoError(t, err)
 	}
-	_, err = st.HideChatDuplicates(t.Context(), src.ID, "stale-subject", []store.ChatPairSelection{selection})
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "stale-subject", []chatdedup.ChatPairSelection{selection})
 	require.ErrorContains(t, err, "plan changed")
 	for _, id := range children {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET subject=NULL WHERE id=?`), id)
@@ -669,7 +671,7 @@ func TestChatDuplicateReviewBindsSubjectAndReplyParents(t *testing.T) {
 	for _, id := range parents {
 		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: "changed parent", Valid: true}, sql.NullString{}))
 	}
-	_, err = st.HideChatDuplicates(t.Context(), src.ID, "stale-parent-body", []store.ChatPairSelection{selection})
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "stale-parent-body", []chatdedup.ChatPairSelection{selection})
 	require.ErrorContains(t, err, "plan changed")
 	for _, id := range parents {
 		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: "parent", Valid: true}, sql.NullString{}))
@@ -679,6 +681,6 @@ func TestChatDuplicateReviewBindsSubjectAndReplyParents(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sent_at=? WHERE id=?`), time.Date(2026, 1, 1, 0, 2, 0, 0, time.UTC), parents[1])
 	require.NoError(t, err)
-	_, err = st.HideChatDuplicates(t.Context(), src.ID, "stale-parent", []store.ChatPairSelection{selection})
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "stale-parent", []chatdedup.ChatPairSelection{selection})
 	require.ErrorContains(t, err, "plan changed")
 }
