@@ -34,7 +34,7 @@ func TestCalDAVAccountFailureCountsAgainstEachCalendar(t *testing.T) {
 		})(ctx)
 		require.ErrorContains(t, err, "password")
 	}
-	runs, err := st.ListSourceFailureRuns(ctx, 1)
+	runs, err := syncattempt.ListSourceFailureRuns(ctx, st.LoggedReader(), 1)
 	require.NoError(t, err)
 	failing := map[string]int{}
 	for _, run := range runs {

@@ -70,7 +70,7 @@ func TestGitHubSyncRecordsFailureBeforeImporterStarts(t *testing.T) {
 			for range 3 {
 				require.Error(t, attempts.Wrap(func(ctx context.Context) error { return runConfiguredGitHubSync(ctx, st) })(ctx))
 			}
-			runs, err := st.ListSourceFailureRuns(ctx, 3)
+			runs, err := syncattempt.ListSourceFailureRuns(ctx, st.LoggedReader(), 3)
 			require.NoError(t, err)
 			if accounts > 1 {
 				// The failing token may belong to either account, so neither is blamed.

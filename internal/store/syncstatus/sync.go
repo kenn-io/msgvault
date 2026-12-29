@@ -22,6 +22,12 @@ const RefreshLabelsMarker = ":refresh-labels:"
 // ReanchorBaselineMarker identifies cursor repairs that fetched no messages.
 const ReanchorBaselineMarker = "beeper-reanchor:v1"
 
+// Interrupted runs use these diagnostics and do not count as sync failures.
+const (
+	WorkerExitedMessage = "sync worker exited before recording completion"
+	RunRestartedError   = "daemon_restarted"
+)
+
 // SyncTypeWebhook identifies pushed changes between polls.
 const SyncTypeWebhook = "webhook"
 

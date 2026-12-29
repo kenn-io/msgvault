@@ -38,7 +38,7 @@ func TestSyncAttemptsRecordFailureBeforeImporterStarts(t *testing.T) {
 		})(ctx)
 		require.ErrorIs(t, err, missingKey)
 	}
-	runs, err := st.ListSourceFailureRuns(ctx, 3)
+	runs, err := ListSourceFailureRuns(ctx, st.LoggedReader(), 3)
 	require.NoError(t, err)
 	require.Len(t, runs, 1, "failures before the importer starts still reach sync history")
 	assert.Equal(t, missingKey.Error(), runs[0].LastError)
@@ -54,7 +54,7 @@ func TestSyncAttemptsRecordFailureBeforeImporterStarts(t *testing.T) {
 		return nil
 	})(ctx)
 	require.NoError(t, err)
-	runs, err = st.ListSourceFailureRuns(ctx, 3)
+	runs, err = ListSourceFailureRuns(ctx, st.LoggedReader(), 3)
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
 	assert.Equal(t, 4, runs[0].ConsecutiveFailures)
@@ -65,7 +65,7 @@ func TestSyncAttemptsRecordFailureBeforeImporterStarts(t *testing.T) {
 		return nil
 	})(ctx))
 	attempts.Record(ctx, "granola", "notes", missingKey)
-	runs, err = st.ListSourceFailureRuns(ctx, 3)
+	runs, err = ListSourceFailureRuns(ctx, st.LoggedReader(), 3)
 	require.NoError(t, err)
 	assert.Equal(t, 4, runs[0].ConsecutiveFailures)
 }

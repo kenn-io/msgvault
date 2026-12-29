@@ -467,7 +467,7 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
 			SELECT key, value FROM src.archive_metadata
 			WHERE key IN (SELECT ? || CAST(source_id AS TEXT) FROM selected_message_sources)
-			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, beeperReanchorMarkerPrefix); err != nil {
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, BeeperReanchorMarkerPrefix); err != nil {
 			return nil, fmt.Errorf("copy Beeper re-anchor markers: %w", err)
 		}
 	}

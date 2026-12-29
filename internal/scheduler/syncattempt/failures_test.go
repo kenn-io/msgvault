@@ -1,4 +1,4 @@
-package store_test
+package syncattempt
 
 import (
 	"testing"
@@ -53,7 +53,7 @@ func TestListSourceFailureRunsCountsFailuresSinceLastSuccess(t *testing.T) {
 	_, err = st.UpdateSourceSettingsContext(ctx, idle.ID, store.SourceSettingsUpdate{HistoryOnly: &historyOnly})
 	require.NoError(t, err)
 
-	runs, err := st.ListSourceFailureRuns(ctx, 3)
+	runs, err := ListSourceFailureRuns(ctx, st.LoggedReader(), 3)
 	require.NoError(t, err)
 	require.Len(t, runs, 1, "only sources with three failures since their last success, excluding history-only ones")
 	got := runs[0]
@@ -64,7 +64,7 @@ func TestListSourceFailureRunsCountsFailuresSinceLastSuccess(t *testing.T) {
 	assert.False(t, got.FailingSince.IsZero())
 	assert.False(t, got.LastSuccessAt.IsZero())
 
-	runs, err = st.ListSourceFailureRuns(ctx, 2)
+	runs, err = ListSourceFailureRuns(ctx, st.LoggedReader(), 2)
 	require.NoError(t, err)
 	require.Len(t, runs, 2)
 	assert.Equal(t, "flaky@example.com", runs[1].Identifier)
@@ -102,13 +102,13 @@ func TestListSourceFailureRunsExcludesReanchorBlockedAndListsThemSeparately(t *t
 		failRun(stillFailing.ID, "unauthorized (401)")
 	}
 
-	runs, err := st.ListSourceFailureRuns(ctx, 3)
+	runs, err := ListSourceFailureRuns(ctx, st.LoggedReader(), 3)
 	require.NoError(t, err)
 	require.Len(t, runs, 1, "re-anchor-blocked sources must stay out of failing runs")
 	assert.Equal(t, stillFailing.ID, runs[0].SourceID)
 	assert.Equal(t, "active-failing", runs[0].Identifier)
 
-	blocked, err := st.ListReanchorBlockedSources(ctx)
+	blocked, err := listReanchorBlockedSources(ctx, st.LoggedReader())
 	require.NoError(t, err)
 	require.Len(t, blocked, 2)
 	assert.Equal(t, blockedWithFailures.ID, blocked[0].SourceID)
@@ -128,10 +128,10 @@ func TestListSourceFailureRunsExcludesReanchorBlockedAndListsThemSeparately(t *t
 	_, err = st.UpdateSourceSettingsContext(ctx, blockedWithFailures.ID, store.SourceSettingsUpdate{HistoryOnly: &historyOnly})
 	require.NoError(t, err)
 
-	runs, err = st.ListSourceFailureRuns(ctx, 3)
+	runs, err = ListSourceFailureRuns(ctx, st.LoggedReader(), 3)
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
-	blocked, err = st.ListReanchorBlockedSources(ctx)
+	blocked, err = listReanchorBlockedSources(ctx, st.LoggedReader())
 	require.NoError(t, err)
 	require.Len(t, blocked, 1)
 	assert.Equal(t, "fresh-reanchor", blocked[0].Identifier)
@@ -139,7 +139,7 @@ func TestListSourceFailureRunsExcludesReanchorBlockedAndListsThemSeparately(t *t
 	// Accepting re-anchor deletes the marker and clears fresh-reanchor too.
 	_, err = st.UpdateSourceSettingsContext(ctx, blockedFresh.ID, store.SourceSettingsUpdate{AcceptReanchor: true})
 	require.NoError(t, err)
-	blocked, err = st.ListReanchorBlockedSources(ctx)
+	blocked, err = listReanchorBlockedSources(ctx, st.LoggedReader())
 	require.NoError(t, err)
 	assert.Empty(t, blocked)
 }

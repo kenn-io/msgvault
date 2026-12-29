@@ -93,11 +93,11 @@ func New(ctx context.Context, s *store.Store, cfg *config.Config, logger *slog.L
 }
 
 func listSyncAlertSnapshot(ctx context.Context, s *store.Store, cfg *config.Config) (syncalert.Snapshot, error) {
-	runs, err := s.ListSourceFailureRuns(ctx, syncalert.FailingThreshold)
+	runs, err := ListSourceFailureRuns(ctx, s.LoggedReader(), syncalert.FailingThreshold)
 	if err != nil {
 		return syncalert.Snapshot{}, err
 	}
-	blocked, err := s.ListReanchorBlockedSources(ctx)
+	blocked, err := listReanchorBlockedSources(ctx, s.LoggedReader())
 	if err != nil {
 		return syncalert.Snapshot{}, err
 	}
@@ -117,7 +117,7 @@ func listSyncAlertSnapshot(ctx context.Context, s *store.Store, cfg *config.Conf
 			})
 			continue
 		}
-		snap.Failing = append(snap.Failing, syncalert.Source(run))
+		snap.Failing = append(snap.Failing, run)
 	}
 	for _, src := range blocked {
 		snap.Attention = append(snap.Attention, syncalert.AttentionSource{
@@ -152,7 +152,7 @@ func (a *Tracker) Wrap(run func(context.Context) error) func(context.Context) er
 			return ctx.Err()
 		}
 		var attempt *syncAttemptState
-		if before, err := a.store.LatestSyncRunID(ctx); err == nil {
+		if before, err := latestSyncRunID(ctx, a.store.LoggedReader()); err == nil {
 			attempt = &syncAttemptState{before: before}
 			ctx = context.WithValue(ctx, syncAttemptKey{}, attempt)
 		}

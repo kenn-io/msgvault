@@ -1,4 +1,4 @@
-package store
+package syncattempt
 
 import (
 	"context"
@@ -6,24 +6,15 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/syncstatus"
+	"go.kenn.io/msgvault/internal/syncalert"
 )
 
-// SourceFailureRun is a source's failed sync attempts since its last
-// successful one.
-type SourceFailureRun struct {
-	SourceID            int64
-	SourceType          string
-	Identifier          string
-	ConsecutiveFailures int
-	FailingSince        time.Time
-	LastSuccessAt       time.Time
-	LastError           string
-}
-
-// ReanchorBlockedSource is an active source paused until an operator
+// reanchorBlockedSource is an active source paused until an operator
 // re-anchors it or marks it history-only.
-type ReanchorBlockedSource struct {
+type reanchorBlockedSource struct {
 	SourceID            int64
 	SourceType          string
 	Identifier          string
@@ -41,7 +32,7 @@ type ReanchorBlockedSource struct {
 func failedAttempt(alias string) string {
 	msg := "COALESCE(" + alias + ".error_message, '')"
 	return alias + ".status = 'failed' AND " + syncstatus.PollingRun(alias) +
-		" AND " + msg + " NOT IN ('" + syncRunRestartedError + "', '" + syncWorkerExitedMessage + "')" +
+		" AND " + msg + " NOT IN ('" + syncstatus.RunRestartedError + "', '" + syncstatus.WorkerExitedMessage + "')" +
 		" AND NOT (COALESCE(" + alias + ".errors_count, 0) = 0 AND (" +
 		msg + " LIKE '%context canceled%' OR " +
 		msg + " LIKE '%" + jobctx.ErrYieldedToWaiter.Error() + "%'))"
@@ -51,16 +42,16 @@ func failedAttempt(alias string) string {
 // sync attempts since their last successful one, with the newest error.
 // Retired, merged, history-only, and re-anchor-blocked sources are left out
 // because nothing schedules them.
-func (s *Store) ListSourceFailureRuns(ctx context.Context, minFailures int) ([]SourceFailureRun, error) {
-	rows, err := s.db.QueryContext(ctx, sourceFailureRunsQuery(), minFailures)
+func ListSourceFailureRuns(ctx context.Context, db store.LoggedReader, minFailures int) ([]syncalert.Source, error) {
+	rows, err := db.QueryContext(ctx, sourceFailureRunsQuery(), minFailures)
 	if err != nil {
 		return nil, fmt.Errorf("list source failure runs: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []SourceFailureRun
+	var out []syncalert.Source
 	for rows.Next() {
-		var run SourceFailureRun
-		var since, lastSuccess nullableTimestamp
+		var run syncalert.Source
+		var since, lastSuccess sqliteutil.NullableTimestamp
 		var lastErr *string
 		if err := rows.Scan(&run.SourceID, &run.SourceType, &run.Identifier, &run.ConsecutiveFailures, &since, &lastSuccess, &lastErr); err != nil {
 			return nil, fmt.Errorf("scan source failure run: %w", err)
@@ -98,7 +89,7 @@ func sourceFailureRunsQuery() string {
 				  AND (ss.retired_at IS NOT NULL OR ss.merged_into_source_id IS NOT NULL OR ss.history_only))
 			  AND NOT EXISTS (
 				SELECT 1 FROM archive_metadata am
-				WHERE am.key = '` + beeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT))
+				WHERE am.key = '` + store.BeeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT))
 		), failures AS (
 			SELECT a.id AS source_id, COUNT(*) AS failed_runs,
 			       MIN(r.started_at) AS failing_since, MAX(r.id) AS last_failed_id
@@ -117,19 +108,19 @@ func sourceFailureRunsQuery() string {
 	`
 }
 
-// ListReanchorBlockedSources returns active (non-retired, non-merged,
+// listReanchorBlockedSources returns active (non-retired, non-merged,
 // non-history-only) sources that carry a Beeper re-anchor marker, along with
 // the marker reason and any failed polling runs since their last success.
-func (s *Store) ListReanchorBlockedSources(ctx context.Context) ([]ReanchorBlockedSource, error) {
-	rows, err := s.db.QueryContext(ctx, reanchorBlockedSourcesQuery())
+func listReanchorBlockedSources(ctx context.Context, db store.LoggedReader) ([]reanchorBlockedSource, error) {
+	rows, err := db.QueryContext(ctx, reanchorBlockedSourcesQuery())
 	if err != nil {
 		return nil, fmt.Errorf("list reanchor-blocked sources: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []ReanchorBlockedSource
+	var out []reanchorBlockedSource
 	for rows.Next() {
-		var src ReanchorBlockedSource
-		var since, lastSuccess nullableTimestamp
+		var src reanchorBlockedSource
+		var since, lastSuccess sqliteutil.NullableTimestamp
 		var lastErr *string
 		if err := rows.Scan(
 			&src.SourceID, &src.SourceType, &src.Identifier, &src.MarkerReason,
@@ -158,7 +149,7 @@ func reanchorBlockedSourcesQuery() string {
 			         WHERE ok.source_id = src.id AND ok.status = 'completed' AND ` + syncstatus.PollingRun("ok") + `
 			         ORDER BY ok.id DESC LIMIT 1) AS last_ok_id
 			FROM sources src
-			JOIN archive_metadata am ON am.key = '` + beeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT)
+			JOIN archive_metadata am ON am.key = '` + store.BeeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT)
 			WHERE NOT EXISTS (
 				SELECT 1 FROM source_settings ss
 				WHERE ss.source_id = src.id
@@ -181,17 +172,12 @@ func reanchorBlockedSourcesQuery() string {
 	`
 }
 
-// LatestSyncRunID returns the newest sync run ID in the archive, or 0 when
+// latestSyncRunID returns the newest sync run ID in the archive, or 0 when
 // there is none. A run with a higher ID was started after the call.
-func (s *Store) LatestSyncRunID(ctx context.Context) (int64, error) {
+func latestSyncRunID(ctx context.Context, db store.LoggedReader) (int64, error) {
 	var id int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM sync_runs`).Scan(&id); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM sync_runs`).Scan(&id); err != nil {
 		return 0, fmt.Errorf("latest sync run id: %w", err)
 	}
 	return id, nil
-}
-
-// LastSourceSyncsContext reports each source's last successful message poll.
-func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error) {
-	return syncstatus.LastSourceSyncsContext(ctx, s.db.QueryContext)
 }

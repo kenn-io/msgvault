@@ -348,7 +348,7 @@ func (s *Store) messagingRouteSelectWithSenderSQL(bySender string) string {
  EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id=c.id)
   AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.deleted_from_source_at IS NULL),
  COALESCE(srf.failure,''),
- EXISTS(SELECT 1 FROM archive_metadata am WHERE am.key='` + beeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT))
+ EXISTS(SELECT 1 FROM archive_metadata am WHERE am.key='` + BeeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT))
  FROM conversations c JOIN sources src ON src.id=c.source_id
  LEFT JOIN source_messaging_route_failures srf ON srf.source_id=src.id`
 }

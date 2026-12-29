@@ -45,8 +45,6 @@ const (
 	SyncRunItemFilesPendingMessage = "Message files still need saving"
 
 	manualTransactionCleanupTimeout = 5 * time.Second
-	syncWorkerExitedMessage         = "sync worker exited before recording completion"
-	syncRunRestartedError           = "daemon_restarted"
 )
 
 // ErrSyncRunNotFound is returned by the sync-run getters (GetActiveSync,
@@ -437,7 +435,7 @@ type SyncRun struct {
 // WasAbandoned reports whether a worker or daemon exited before finishing the run.
 func (r *SyncRun) WasAbandoned() bool {
 	return r.Status == SyncStatusFailed &&
-		(r.ErrorMessage.String == syncWorkerExitedMessage || r.ErrorMessage.String == syncRunRestartedError)
+		(r.ErrorMessage.String == syncstatus.WorkerExitedMessage || r.ErrorMessage.String == syncstatus.RunRestartedError)
 }
 
 // RecoverSyncRunsContext terminalizes source runs whose owning daemon ended.
@@ -449,7 +447,7 @@ func (s *Store) RecoverSyncRunsContext(ctx context.Context, recoveredAt time.Tim
 	}
 	result, err := s.db.ExecContext(ctx, s.Rebind(`UPDATE sync_runs
 		SET status = 'failed', completed_at = ?, error_message = ?
-		WHERE status = 'running'`), s.dialect.TimestampParam(recoveredAt.UTC()), syncRunRestartedError)
+		WHERE status = 'running'`), s.dialect.TimestampParam(recoveredAt.UTC()), syncstatus.RunRestartedError)
 	if err != nil {
 		return 0, fmt.Errorf("recover source sync runs: %w", err)
 	}
@@ -755,7 +753,7 @@ func (s *Store) recoverAbandonedSyncSourceQueries(
 		UPDATE sync_runs
 		SET status = 'failed', completed_at = %s,
 			error_message = ?
-		WHERE source_id = ? AND status = 'running'`, now)), syncWorkerExitedMessage, sourceID); err != nil {
+		WHERE source_id = ? AND status = 'running'`, now)), syncstatus.WorkerExitedMessage, sourceID); err != nil {
 		return fmt.Errorf("fail abandoned sync: %w", err)
 	}
 	return nil
@@ -858,7 +856,7 @@ func (s *Store) FailUnfinishedSyncOperationsContext(ctx context.Context) (int64,
 				SELECT id FROM sync_operations
 				WHERE status IN ('pending', 'running', 'failed')
 			  )
-		`, now), syncWorkerExitedMessage); err != nil {
+		`, now), syncstatus.WorkerExitedMessage); err != nil {
 			return fmt.Errorf("fail unfinished sync operation runs: %w", err)
 		}
 		result, err := tx.ExecContext(ctx, fmt.Sprintf(`
@@ -1012,7 +1010,7 @@ func (s *Store) FinishSyncOperation(ctx context.Context, operationID, status str
 			UPDATE sync_runs
 			SET status = 'failed', completed_at = %s, error_message = ?
 			WHERE operation_id = ? AND status = 'running'
-		`, now), syncWorkerExitedMessage, operationID); err != nil {
+		`, now), syncstatus.WorkerExitedMessage, operationID); err != nil {
 			return fmt.Errorf("fail running sync runs for operation %q: %w", operationID, err)
 		}
 		return nil
@@ -2589,4 +2587,9 @@ func (s *Store) GetSourceByIdentifier(ctx context.Context, identifier string) (*
 	}
 
 	return source, nil
+}
+
+// LastSourceSyncsContext reports each source's last successful message poll.
+func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error) {
+	return syncstatus.LastSourceSyncsContext(ctx, s.db.QueryContext)
 }

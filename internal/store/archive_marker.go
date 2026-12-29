@@ -44,7 +44,8 @@ func (s *Store) DeleteArchiveMarker(ctx context.Context, key string) error {
 // whose installation must be manually re-verified before scheduled syncs
 // resume.
 func BeeperReanchorMarkerKey(sourceID int64) string {
-	return fmt.Sprintf("%s%d", beeperReanchorMarkerPrefix, sourceID)
+	return fmt.Sprintf("%s%d", BeeperReanchorMarkerPrefix, sourceID)
 }
 
-const beeperReanchorMarkerPrefix = "beeper.reanchor_required:"
+// BeeperReanchorMarkerPrefix identifies blocked sources in archive metadata queries.
+const BeeperReanchorMarkerPrefix = "beeper.reanchor_required:"

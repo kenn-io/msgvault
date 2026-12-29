@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/meetingimport"
+	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -206,7 +207,7 @@ func TestCancelledHexSyncsAreNotFailures(t *testing.T) {
 		_, err := imp.Import(ctx, opts)
 		must.ErrorIs(err, context.Canceled)
 	}
-	runs, err := st.ListSourceFailureRuns(t.Context(), 1)
+	runs, err := syncattempt.ListSourceFailureRuns(t.Context(), st.LoggedReader(), 1)
 	must.NoError(err)
 	assert.Empty(t, runs, "stopping a scan between meetings is an interruption, not a failure")
 }
@@ -306,7 +307,7 @@ func TestCancelBetweenMeetingsPreservesEarlierFailure(t *testing.T) {
 		must.ErrorIs(err, meetingarchive.ErrRecordingTooLarge, "earlier failure survives cancel between meetings")
 		must.ErrorIs(err, context.Canceled)
 		assert.Equal(t, int64(1), sum.Errors)
-		runs, err := st.ListSourceFailureRuns(t.Context(), 1)
+		runs, err := syncattempt.ListSourceFailureRuns(t.Context(), st.LoggedReader(), 1)
 		must.NoError(err)
 		must.Len(runs, 1, "a run with an earlier failure before cancel still counts as a failed sync")
 		assert.Equal(t, "hex sync failed", runs[0].LastError)

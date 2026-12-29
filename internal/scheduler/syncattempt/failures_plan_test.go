@@ -1,4 +1,4 @@
-package store
+package syncattempt
 
 import (
 	"path/filepath"
@@ -8,21 +8,22 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // openFailureHistoryStore opens a SQLite archive with sources sources, each
 // with runs sync runs that alternate between failed and completed, so every
 // source has a long history before its newest success.
-func openFailureHistoryStore(tb testing.TB, sources, runs int) *Store {
+func openFailureHistoryStore(tb testing.TB, sources, runs int) *store.Store {
 	tb.Helper()
-	s, err := OpenForTest(tb.Context(), filepath.Join(tb.TempDir(), "failures.db"))
+	s, err := store.OpenForTest(tb.Context(), filepath.Join(tb.TempDir(), "failures.db"))
 	require.NoError(tb, err)
 	tb.Cleanup(func() { require.NoError(tb, s.Close()) })
 	require.NoError(tb, s.InitSchema())
 	for i := range sources {
 		src, err := s.GetOrCreateSourceContext(tb.Context(), "beeper", "acct-"+strconv.Itoa(i))
 		require.NoError(tb, err)
-		_, err = s.db.ExecContext(tb.Context(), `
+		_, err = s.DB().ExecContext(tb.Context(), `
 			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
 			INSERT INTO sync_runs (source_id, started_at, completed_at, status, error_message)
 			SELECT ?, datetime(i * 60, 'unixepoch'), datetime(i * 60 + 5, 'unixepoch'),
@@ -31,7 +32,7 @@ func openFailureHistoryStore(tb testing.TB, sources, runs int) *Store {
 			FROM n`, runs, src.ID)
 		require.NoError(tb, err)
 	}
-	_, err = s.db.ExecContext(tb.Context(), `ANALYZE`)
+	_, err = s.DB().ExecContext(tb.Context(), `ANALYZE`)
 	require.NoError(tb, err)
 	return s
 }
@@ -42,7 +43,7 @@ func openFailureHistoryStore(tb testing.TB, sources, runs int) *Store {
 // not grow with failed runs times completed runs.
 func TestSourceFailureRunsFindLastSuccessOncePerSource(t *testing.T) {
 	s := openFailureHistoryStore(t, 3, 40)
-	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+sourceFailureRunsQuery(), 3)
+	rows, err := s.LoggedReader().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+sourceFailureRunsQuery(), 3)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	type step struct {
@@ -97,7 +98,7 @@ func BenchmarkListSourceFailureRuns(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				_, err := s.ListSourceFailureRuns(b.Context(), 3)
+				_, err := ListSourceFailureRuns(b.Context(), s.LoggedReader(), 3)
 				require.NoError(b, err)
 			}
 		})
@@ -109,12 +110,12 @@ func BenchmarkListSourceFailureRuns(b *testing.B) {
 		for range 5 {
 			require.NoError(b, s.RecordNotStartedSync(b.Context(), stale.ID, "unauthorized (401)"))
 		}
-		_, err = s.db.ExecContext(b.Context(), `ANALYZE`)
+		_, err = s.DB().ExecContext(b.Context(), `ANALYZE`)
 		require.NoError(b, err)
 		b.ReportAllocs()
 		b.ResetTimer()
 		for b.Loop() {
-			runs, err := s.ListSourceFailureRuns(b.Context(), 3)
+			runs, err := ListSourceFailureRuns(b.Context(), s.LoggedReader(), 3)
 			require.NoError(b, err)
 			require.Len(b, runs, 1)
 		}
