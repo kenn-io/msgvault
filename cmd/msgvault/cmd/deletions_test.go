@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -158,7 +159,7 @@ func TestDeleteStagedFailsFastWhenArchiveOwned(t *testing.T) {
 	require.NoError(
 		err, "CreateManifest")
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 

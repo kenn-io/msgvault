@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
@@ -198,7 +199,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	logger := state.logger
 	if runtime := findAnyDaemonRuntimeContext(cmd.Context(), cfg.Data.DataDir); runtime != nil {
-		return daemonOwnerLockHeldError{url: urlFromDaemonRuntime(runtime)}
+		return cliarchive.DaemonOwnerLockHeldError{URL: urlFromDaemonRuntime(runtime)}
 	}
 
 	// Missing provider credentials should not prevent the daemon from serving

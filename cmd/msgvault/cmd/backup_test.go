@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/query"
@@ -85,22 +86,22 @@ func TestBackupRestoreTargetCoordinatorMatchesConfiguredDatabasePath(t *testing.
 	t.Cleanup(func() { require.NoError(lease.Release(), "release restore coordination") })
 
 	for _, dir := range []string{lockDir, target} {
-		held, err := daemonOwnerLockHeld(dir)
+		held, err := cliarchive.DaemonOwnerLockHeld(dir)
 		require.NoError(err, "probe daemon ownership")
 		assert.True(held, "daemon ownership must be held in %s", dir)
-		writer, writeErr := tryAcquireWriteOwnerLock(dir)
+		writer, writeErr := cliarchive.TryAcquireWriteOwnerLock(dir)
 		if writer != nil {
 			require.NoError(writer.Close(), "release unexpected writer")
 		}
-		var heldErr writeOwnerLockHeldError
+		var heldErr cliarchive.WriteOwnerLockHeldError
 		require.ErrorAs(writeErr, &heldErr, "writer must be excluded in %s", dir)
 	}
 	require.NoError(lease.Release(), "release restore coordination")
 	for _, dir := range []string{lockDir, target} {
-		held, err := daemonOwnerLockHeld(dir)
+		held, err := cliarchive.DaemonOwnerLockHeld(dir)
 		require.NoError(err)
 		assert.False(held, "daemon ownership must be released in %s", dir)
-		writer, err := tryAcquireWriteOwnerLock(dir)
+		writer, err := cliarchive.TryAcquireWriteOwnerLock(dir)
 		require.NoError(err, "writer ownership must be released in %s", dir)
 		require.NoError(writer.Close())
 	}
@@ -165,17 +166,17 @@ func TestBackupRestoreTargetCoordinatorDefersMissingCaseVariantMatch(t *testing.
 	require.NoError(err, "acquire folded restore target coordination")
 	t.Cleanup(func() { require.NoError(lease.Release(), "release folded restore coordination") })
 
-	writer, writeErr := tryAcquireWriteOwnerLock(configuredDataDir)
+	writer, writeErr := cliarchive.TryAcquireWriteOwnerLock(configuredDataDir)
 	if writer != nil {
 		require.NoError(writer.Close(), "release unexpected case-variant writer")
 	}
 	assert.Nil(t, writer, "case-variant writer must remain excluded")
-	var heldErr writeOwnerLockHeldError
+	var heldErr cliarchive.WriteOwnerLockHeldError
 	require.ErrorAs(writeErr, &heldErr, "case-variant data-directory write lock is held")
 }
 
 func TestRestoreUnrelatedTargetLockArtifacts(t *testing.T) {
-	for _, name := range []string{daemonOwnerLockFile, writeOwnerLockFile} {
+	for _, name := range []string{cliarchive.DaemonOwnerLockFile, cliarchive.WriteOwnerLockFile} {
 		for _, kind := range []string{"nonempty", "symlink", "directory", "empty"} {
 			t.Run(name+"/"+kind, func(t *testing.T) {
 				target := t.TempDir()
@@ -220,7 +221,7 @@ func TestRestoreUnrelatedTargetLockArtifacts(t *testing.T) {
 func TestRefuseRestoreIntoLiveDaemonHomeBlocksConfiguredExternalDatabase(t *testing.T) {
 	dataDir := t.TempDir()
 	target := t.TempDir()
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	cfg := &config.Config{Data: config.DataConfig{
@@ -267,8 +268,8 @@ func TestRestoreUnrelatedCaseSensitiveSibling(t *testing.T) {
 	t.Cleanup(func() { require.NoError(root.Close()) })
 	_, err = coordinator.AcquireRestoreTarget(t.Context(), root)
 	require.ErrorContains(err, "not empty")
-	require.NoFileExists(daemonOwnerLockPath(target))
-	require.NoFileExists(writeOwnerLockPath(target))
+	require.NoFileExists(cliarchive.DaemonOwnerLockPath(target))
+	require.NoFileExists(cliarchive.WriteOwnerLockPath(target))
 	require.NoError(os.Remove(content))
 
 	// A failed attempt may leave lock files; the next attempt must accept them.
@@ -283,17 +284,17 @@ func TestRestoreUnrelatedCaseSensitiveSibling(t *testing.T) {
 				return
 			}
 			checked = true
-			owner, ownerErr := tryAcquireDaemonOwnerLock(target)
+			owner, ownerErr := cliarchive.TryAcquireDaemonOwnerLock(target)
 			if owner != nil {
 				require.NoError(owner.Close())
 			}
-			var held daemonOwnerLockHeldError
+			var held cliarchive.DaemonOwnerLockHeldError
 			require.ErrorAs(ownerErr, &held)
-			writer, writerErr := tryAcquireWriteOwnerLock(target)
+			writer, writerErr := cliarchive.TryAcquireWriteOwnerLock(target)
 			if writer != nil {
 				require.NoError(writer.Close())
 			}
-			var writeHeld writeOwnerLockHeldError
+			var writeHeld cliarchive.WriteOwnerLockHeldError
 			require.ErrorAs(writerErr, &writeHeld)
 		},
 	})
@@ -451,7 +452,7 @@ func TestRunBackupRestoreRejectsLiveDestinationFromDifferentHome(t *testing.T) {
 	liveB, err := os.ReadFile(dbB)
 	require.NoError(err, "read destination archive")
 
-	owner, err := tryAcquireDaemonOwnerLock(homeB)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(homeB)
 	require.NoError(err, "claim destination daemon ownership")
 	t.Cleanup(func() {
 		if owner != nil {
@@ -564,8 +565,8 @@ func TestRunBackupRestoreIntoNonexistentConfiguredDataDir(t *testing.T) {
 	cmd.SetOut(io.Discard)
 	require.NoError(runBackupRestore(cmd, nil), "restore into fresh configured archive home")
 	assert.FileExists(filepath.Join(target, "msgvault.db"), "restored database")
-	assert.FileExists(daemonOwnerLockPath(target), "restore exclusion lock artifact is preserved")
-	held, probeErr := daemonOwnerLockHeld(target)
+	assert.FileExists(cliarchive.DaemonOwnerLockPath(target), "restore exclusion lock artifact is preserved")
+	held, probeErr := cliarchive.DaemonOwnerLockHeld(target)
 	require.NoError(probeErr, "probe released restore exclusion")
 	assert.False(held, "restore releases daemon exclusion after all cleanup")
 }
@@ -628,9 +629,9 @@ func TestRunBackupRestoreRejectsDaemonClaimAfterPreflight(t *testing.T) {
 	backupRestoreJobs = 1
 	backupRestoreLooseAttachments = false
 	backupRestoreIntegrityCheck = false
-	var owner *daemonOwnerLock
+	var owner *cliarchive.DaemonOwnerLock
 	backupRestoreAfterDaemonPreflight = func() {
-		owner, err = tryAcquireDaemonOwnerLock(target)
+		owner, err = cliarchive.TryAcquireDaemonOwnerLock(target)
 		require.NoError(err, "claim daemon ownership after restore preflight")
 	}
 	t.Cleanup(func() {
@@ -649,11 +650,11 @@ func TestRunBackupRestoreRejectsDaemonClaimAfterPreflight(t *testing.T) {
 	require.NoError(readErr, "read target database after rejected restore")
 	assert.Equal(liveDatabase, got, "rejected restore preserves the live target database")
 	for _, dir := range []string{configuredDir, target} {
-		writer, err := tryAcquireWriteOwnerLock(dir)
+		writer, err := cliarchive.TryAcquireWriteOwnerLock(dir)
 		require.NoError(err, "failed restore releases writer ownership in %s", dir)
 		require.NoError(writer.Close())
 	}
-	held, err := daemonOwnerLockHeld(configuredDir)
+	held, err := cliarchive.DaemonOwnerLockHeld(configuredDir)
 	require.NoError(err)
 	assert.False(held, "failed restore releases configured daemon ownership")
 	require.NoError(owner.Close(), "release raced daemon ownership")
@@ -664,10 +665,10 @@ func TestRunBackupRestoreRejectsDaemonClaimAfterPreflight(t *testing.T) {
 	require.NoError(err)
 	assert.NotEqual(liveDatabase, got, "successful retry replaces target database")
 	for _, dir := range []string{configuredDir, target} {
-		held, err := daemonOwnerLockHeld(dir)
+		held, err := cliarchive.DaemonOwnerLockHeld(dir)
 		require.NoError(err)
 		assert.False(held, "successful restore releases daemon ownership in %s", dir)
-		writer, err := tryAcquireWriteOwnerLock(dir)
+		writer, err := cliarchive.TryAcquireWriteOwnerLock(dir)
 		require.NoError(err, "successful restore releases writer ownership in %s", dir)
 		require.NoError(writer.Close())
 	}
@@ -724,18 +725,18 @@ func TestDaemonRestoreTargetCoordinatorHoldsDaemonAndWriteLeasesThroughoutRestor
 				return
 			}
 			checkedDuringRestore = true
-			contender, acquireErr := tryAcquireDaemonOwnerLock(target)
+			contender, acquireErr := cliarchive.TryAcquireDaemonOwnerLock(target)
 			if contender != nil {
 				require.NoError(contender.Close(), "release unexpected contender ownership")
 			}
-			var heldErr daemonOwnerLockHeldError
+			var heldErr cliarchive.DaemonOwnerLockHeldError
 			require.ErrorAs(acquireErr, &heldErr,
 				"daemon ownership must remain excluded during restore")
-			writer, writeErr := tryAcquireWriteOwnerLock(target)
+			writer, writeErr := cliarchive.TryAcquireWriteOwnerLock(target)
 			if writer != nil {
 				require.NoError(writer.Close(), "release unexpected direct-writer ownership")
 			}
-			var writeHeldErr writeOwnerLockHeldError
+			var writeHeldErr cliarchive.WriteOwnerLockHeldError
 			require.ErrorAs(writeErr, &writeHeldErr,
 				"direct SQLite writers must remain excluded during restore")
 		},
@@ -747,10 +748,10 @@ func TestDaemonRestoreTargetCoordinatorHoldsDaemonAndWriteLeasesThroughoutRestor
 	assert.NoFileExists(customVectorPath+"-wal", "restore lease removes the vector WAL")
 	assert.NoFileExists(customVectorPath+"-shm", "restore lease removes the vector shared-memory file")
 	assert.NoFileExists(customVectorPath+"-journal", "restore lease removes the vector journal")
-	owner, err := tryAcquireDaemonOwnerLock(target)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(target)
 	require.NoError(err, "target coordination releases after restore")
 	require.NoError(owner.Close(), "release post-restore ownership")
-	writer, err := tryAcquireWriteOwnerLock(target)
+	writer, err := cliarchive.TryAcquireWriteOwnerLock(target)
 	require.NoError(err, "target coordination releases direct-writer exclusion after restore")
 	require.NoError(writer.Close(), "release post-restore direct-writer ownership")
 }
@@ -869,18 +870,18 @@ func TestDaemonRestoreTargetCoordinatorCanonicalizesMissingSymlinkedParent(t *te
 				return
 			}
 			checkedDuringRestore = true
-			contender, acquireErr := tryAcquireDaemonOwnerLock(configuredDataDir)
+			contender, acquireErr := cliarchive.TryAcquireDaemonOwnerLock(configuredDataDir)
 			if contender != nil {
 				require.NoError(contender.Close(), "release unexpected contender ownership")
 			}
-			var heldErr daemonOwnerLockHeldError
+			var heldErr cliarchive.DaemonOwnerLockHeldError
 			require.ErrorAs(acquireErr, &heldErr,
 				"daemon ownership through the symlinked spelling must remain excluded")
 		},
 	})
 	require.NoError(err, "restore through canonicalized daemon target coordination")
 	require.True(checkedDuringRestore, "daemon ownership was checked during restore")
-	owner, err := tryAcquireDaemonOwnerLock(configuredDataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(configuredDataDir)
 	require.NoError(err, "restore releases canonicalized daemon exclusion")
 	require.NoError(owner.Close(), "release post-restore daemon ownership")
 }
@@ -1100,7 +1101,7 @@ func TestRefuseRestoreIntoLiveDaemonHomeBlocksUnverifiableDaemonOwner(t *testing
 
 	require := require.New(t)
 	dataDir := t.TempDir()
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "acquire daemon ownership")
 	t.Cleanup(func() { require.NoError(owner.Close(), "release daemon ownership") })
 	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1_000, true })
@@ -1132,7 +1133,7 @@ func TestRefuseRestoreIntoLiveDaemonHomeFailsClosedWhenLockCannotBeProbed(t *tes
 
 	require := require.New(t)
 	dataDir := t.TempDir()
-	require.NoError(os.Mkdir(daemonOwnerLockPath(dataDir), 0o700),
+	require.NoError(os.Mkdir(cliarchive.DaemonOwnerLockPath(dataDir), 0o700),
 		"make daemon lock path unopenable as a file")
 
 	savedCfg := cfg

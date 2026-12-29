@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -51,7 +52,7 @@ func TestAcquireDirectSQLiteWriteLockSkipsPostgreSQL(t *testing.T) {
 	cfg := lifecycleTestConfig(dataDir)
 	cfg.Data.DatabaseURL = "postgres://user:pass@example.com:5432/msgvault"
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(t, err, "pre-acquire sqlite lock")
 	t.Cleanup(func() { _ = owner.Close() })
 
@@ -75,14 +76,14 @@ func TestAcquireDirectSQLiteWriteLock_HoldsThenReleases(t *testing.T) {
 	require.NotNil(release, "release func")
 
 	// While a direct writer owns the archive, no second writer can claim it.
-	blocked, err := tryAcquireWriteOwnerLock(dataDir)
+	blocked, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	assert.Nil(t, blocked, "second owner")
-	require.ErrorAs(err, &writeOwnerLockHeldError{}, "second acquisition blocked")
+	require.ErrorAs(err, &cliarchive.WriteOwnerLockHeldError{}, "second acquisition blocked")
 
 	release()
 
 	// After release the archive is free again.
-	reacquired, err := tryAcquireWriteOwnerLock(dataDir)
+	reacquired, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "reacquire after release")
 
@@ -115,14 +116,14 @@ func TestOpenWritableStoreAndInitOwnsArchiveUntilCleanup(t *testing.T) {
 		}
 	}()
 
-	blocked, err := tryAcquireWriteOwnerLock(dataDir)
+	blocked, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	assert.Nil(t, blocked, "second owner while store is open")
-	require.ErrorAs(err, &writeOwnerLockHeldError{}, "store helper holds write-owner lock")
+	require.ErrorAs(err, &cliarchive.WriteOwnerLockHeldError{}, "store helper holds write-owner lock")
 
 	cleanup()
 	cleanup = nil
 
-	reacquired, err := tryAcquireWriteOwnerLock(dataDir)
+	reacquired, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "cleanup releases write-owner lock")
 
@@ -138,7 +139,7 @@ func TestAcquireDirectSQLiteWriteLock_ActionableErrorWhenOwned(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := lifecycleTestConfig(dataDir)
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "pre-acquire owner")
 
@@ -155,7 +156,7 @@ func TestDirectWriterOwnsArchive_TrueWhenHeldWithoutDaemon(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := lifecycleTestConfig(dataDir)
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(t, err, "acquire owner lock")
 	t.Cleanup(func() { _ = owner.Close() })
 
@@ -179,7 +180,7 @@ func TestDirectWriterOwnsArchive_FalseWhenArchiveFree(t *testing.T) {
 	assert.False(t, owned, "free archive")
 
 	// And the archive is still claimable afterwards (the probe released it).
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "probe did not leak the lock")
 
@@ -200,7 +201,7 @@ func TestDirectWriterOwnsArchive_FalseWhenDaemonRecordPresent(t *testing.T) {
 	require.NoError(
 		err, "write daemon runtime record")
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 
@@ -218,7 +219,7 @@ func TestDaemonAutostartPreflight_BlocksWhenDirectWriterOwnsArchive(t *testing.T
 	dataDir := t.TempDir()
 	cfg := lifecycleTestConfig(dataDir)
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(t, err, "acquire owner lock")
 	t.Cleanup(func() { _ = owner.Close() })
 
@@ -248,7 +249,7 @@ func TestDeduplicateFailsFastWhenArchiveOwned(t *testing.T) {
 	ctx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
 	_ = ctx
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 
@@ -270,7 +271,7 @@ func TestEmbeddingsRetireFailsFastWhenArchiveOwned(t *testing.T) {
 	dataDir := t.TempDir()
 	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 
@@ -292,7 +293,7 @@ func TestEmbeddingsPruneFailsFastWhenArchiveOwned(t *testing.T) {
 	dataDir := t.TempDir()
 	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(err, "acquire owner lock")
 	t.Cleanup(func() { _ = owner.Close() })
 
@@ -319,7 +320,7 @@ func TestEmbeddingsListReadsMetadataWhenArchiveOwned(t *testing.T) {
 	require.NoError(
 		st.Close(), "close test archive")
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 
@@ -343,7 +344,7 @@ func TestInitDBFailsFastWhenArchiveOwned(t *testing.T) {
 	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
 	_ = testCtx
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 
@@ -366,7 +367,7 @@ func TestVerifyDaemonAutostartFailsFastWhenArchiveOwned(t *testing.T) {
 	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
 	_ = testCtx
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 
@@ -395,7 +396,7 @@ func TestBuildCacheFailsFastWhenArchiveOwned(t *testing.T) {
 	require.NoError(
 		st.Close(), "close test archive")
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 
@@ -413,7 +414,7 @@ func TestBuildCacheDaemonChildBypassesArchiveOwnershipLock(t *testing.T) {
 	dataDir := t.TempDir()
 	testCfg := lifecycleTestConfig(dataDir)
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(t, err, "acquire daemon owner lock")
 	t.Cleanup(func() { _ = owner.Close() })
 
@@ -427,7 +428,7 @@ func TestDaemonCLIChildBypassesArchiveOwnershipLock(t *testing.T) {
 	dataDir := t.TempDir()
 	testCfg := lifecycleTestConfig(dataDir)
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(t, err, "acquire daemon owner lock")
 	t.Cleanup(func() { _ = owner.Close() })
 
@@ -460,7 +461,7 @@ func TestCreateSubsetFailsFastWhenArchiveOwned(t *testing.T) {
 	subsetRows = 1
 	subsetOutput = t.TempDir()
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "acquire owner lock")
 
@@ -486,7 +487,7 @@ func TestOpenHTTPStoreFailsWhenDirectWriterOwnsArchive(t *testing.T) {
 		return nil, errors.New("unreachable")
 	})
 
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(t, err, "acquire owner lock")
 	t.Cleanup(func() { _ = owner.Close() })
 
@@ -520,7 +521,7 @@ func TestDaemonAutostartPreflight_AllowsLiveDaemonWithSkewedCreateTime(t *testin
 	require.NoError(err, "write runtime record")
 
 	// The daemon also holds the write-owner lock for its whole lifetime.
-	owner, err := tryAcquireWriteOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(err, "acquire owner lock")
 	t.Cleanup(func() { _ = owner.Close() })
 
@@ -554,10 +555,10 @@ func TestDaemonAutostartPreflight_AllowsProvedDaemonWithMismatchedCreateTime(t *
 	})
 	require.NoError(err, "write runtime record")
 
-	daemonOwner, err := tryAcquireDaemonOwnerLock(dataDir)
+	daemonOwner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err, "acquire daemon owner lock")
 	t.Cleanup(func() { require.NoError(daemonOwner.Close(), "release daemon owner lock") })
-	writeOwner, err := tryAcquireWriteOwnerLock(dataDir)
+	writeOwner, err := cliarchive.TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(err, "acquire write owner lock")
 	t.Cleanup(func() { require.NoError(writeOwner.Close(), "release write owner lock") })
 

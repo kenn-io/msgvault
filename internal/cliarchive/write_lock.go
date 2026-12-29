@@ -1,4 +1,4 @@
-package cmd
+package cliarchive
 
 import (
 	"context"
@@ -9,44 +9,44 @@ import (
 	"github.com/gofrs/flock"
 )
 
-const writeOwnerLockFile = "db.write.lock"
+const WriteOwnerLockFile = "db.write.lock"
 
-type writeOwnerLock struct {
+type WriteOwnerLock struct {
 	path string
 	lock *flock.Flock
 }
 
-func writeOwnerLockPath(dataDir string) string {
-	return filepath.Join(dataDir, writeOwnerLockFile)
+func WriteOwnerLockPath(dataDir string) string {
+	return filepath.Join(dataDir, WriteOwnerLockFile)
 }
 
-func acquireWriteOwnerLock(ctx context.Context, dataDir string) (*writeOwnerLock, error) {
+func AcquireWriteOwnerLock(ctx context.Context, dataDir string) (*WriteOwnerLock, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	default:
 	}
-	return tryAcquireWriteOwnerLock(dataDir)
+	return TryAcquireWriteOwnerLock(dataDir)
 }
 
-func tryAcquireWriteOwnerLock(dataDir string) (*writeOwnerLock, error) {
+func TryAcquireWriteOwnerLock(dataDir string) (*WriteOwnerLock, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data dir for write lock: %w", err)
 	}
 
-	path := writeOwnerLockPath(dataDir)
+	path := WriteOwnerLockPath(dataDir)
 	lock := flock.New(path)
 	locked, err := lock.TryLock()
 	if err != nil {
 		return nil, fmt.Errorf("acquire sqlite write-owner lock %s: %w", path, err)
 	}
 	if !locked {
-		return nil, writeOwnerLockHeldError{path: path}
+		return nil, WriteOwnerLockHeldError{path: path}
 	}
-	return &writeOwnerLock{path: path, lock: lock}, nil
+	return &WriteOwnerLock{path: path, lock: lock}, nil
 }
 
-func (l *writeOwnerLock) Close() error {
+func (l *WriteOwnerLock) Close() error {
 	if l == nil || l.lock == nil {
 		return nil
 	}
@@ -56,11 +56,11 @@ func (l *writeOwnerLock) Close() error {
 	return nil
 }
 
-type writeOwnerLockHeldError struct {
+type WriteOwnerLockHeldError struct {
 	path string
 }
 
-func (e writeOwnerLockHeldError) Error() string {
+func (e WriteOwnerLockHeldError) Error() string {
 	return fmt.Sprintf(
 		"sqlite archive is already owned by another msgvault process "+
 			"(write-owner lock %s is held); stop 'msgvault serve', "+
