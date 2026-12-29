@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -24,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cliauth"
 	"go.kenn.io/msgvault/internal/config"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/importer"
@@ -31,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
 func setupCommandOAuth(t *testing.T) (*oauth.Manager, *invocation) {
@@ -66,7 +66,7 @@ func TestCommandGmailHeadlessRecoveryForcesBrowserAuthorization(t *testing.T) {
 	for line := range strings.SplitSeq(out.String(), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "msgvault add-account ") {
-			fields := headlessNativeArgs(t, "cmd", fixture, line)
+			fields := clitest.HeadlessNativeArgLists(t, "cmd", fixture, line)[0]
 			cmd := newAddAccountCmd()
 			require.NoError(cmd.ParseFlags(fields[1:]))
 			require.NoError(cmd.Args(cmd, cmd.Flags().Args()))
@@ -100,9 +100,12 @@ func TestCommandTokenExport(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer server.Close()
-	var out bytes.Buffer
-	exporter := &tokenExporter{httpClient: server.Client(), tokensDir: cfg.TokensDir(), tokenCommands: cfg.OAuth.Tokens, stdout: &out, stderr: &out}
-	_, err := exporter.export(t.Context(), "reader@example.com", server.URL, "example-key", true)
+	cfg.Remote.URL = server.URL
+	cfg.Remote.APIKey = "example-key"
+	cfg.Remote.AllowInsecure = true
+	cmd := cliauth.NewExportTokenCommand(exportTokenConfig)
+	cmd.SetContext(withInvocation(t.Context(), state))
+	err := cmd.RunE(cmd, []string{"reader@example.com"})
 	require.NoError(t, err)
 	assert.Contains(t, string(uploaded), "example-refresh")
 	_, err = os.Stat(filepath.Join(cfg.TokensDir(), "reader@example.com.json"))
@@ -330,9 +333,11 @@ func TestCommandCredentialOperationsHonorCancellation(t *testing.T) {
 		"token cleanup":      func() error { return mgr.DeleteToken(ctx, "reader@example.com") },
 		"readonly selection": func() error { return refuseReadonlyUnderAliasSpelling(ctx, mgr, "reader@example.com", "") },
 		"export": func() error {
-			exporter := &tokenExporter{tokensDir: state.cfg.TokensDir(), tokenCommands: state.cfg.OAuth.Tokens}
-			_, err := exporter.export(ctx, "reader@example.com", "https://archive.example", "example-key", false)
-			return err
+			cmd := cliauth.NewExportTokenCommand(exportTokenConfig)
+			cmd.SetContext(ctx)
+			require.NoError(t, cmd.Flags().Set("to", "https://archive.example"))
+			require.NoError(t, cmd.Flags().Set("api-key", "example-key"))
+			return cmd.RunE(cmd, []string{"reader@example.com"})
 		},
 	} {
 		t.Run(name, func(t *testing.T) { require.ErrorIs(t, call(), context.Canceled) })
@@ -464,57 +469,6 @@ func TestCommandGrantDecisionReadsExactTokenOnce(t *testing.T) {
 	}
 }
 
-func headlessNativeArgs(t *testing.T, shell, fixture, line string) []string {
-	t.Helper()
-	return headlessNativeArgLists(t, shell, fixture, line)[0]
-}
-
-// headlessNativeArgLists returns the arguments that shell passes for each line.
-// sh and pwsh run all lines in one process, because starting a shell is slow.
-func headlessNativeArgLists(t *testing.T, shell, fixture string, lines ...string) [][]string {
-	t.Helper()
-	path, err := exec.LookPath(shell)
-	if err != nil {
-		t.Skipf("native shell unavailable: %s", shell)
-	}
-	var script strings.Builder
-	var output []byte
-	run := func(command *exec.Cmd) {
-		t.Helper()
-		data, err := command.CombinedOutput()
-		require.NoError(t, err, "%s", data)
-		output = append(output, data...)
-	}
-	for _, line := range lines {
-		tail := strings.TrimPrefix(strings.TrimPrefix(line, "'msgvault' "), "msgvault ")
-		switch shell {
-		case "cmd":
-			command := exec.CommandContext(t.Context(), path, "/d", "/c", ".\\"+filepath.Base(fixture)+" argv "+tail)
-			command.Dir = filepath.Dir(fixture)
-			run(command)
-		case "pwsh":
-			script.WriteString("& '" + strings.ReplaceAll(fixture, "'", "''") + "' argv " + tail + "\n")
-		case "sh":
-			script.WriteString("\"$1\" argv " + tail + " || exit 1\n")
-		}
-	}
-	switch shell {
-	case "pwsh":
-		run(exec.CommandContext(t.Context(), path, "-NoProfile", "-NonInteractive", "-Command", script.String()))
-	case "sh":
-		run(exec.CommandContext(t.Context(), path, "-c", script.String(), "sh", filepath.ToSlash(fixture)))
-	}
-	var lists [][]string
-	decoder := jsontext.NewDecoder(bytes.NewReader(output))
-	for decoder.PeekKind() == '[' {
-		var args []string
-		require.NoError(t, json.UnmarshalDecode(decoder, &args), "%s", output)
-		lists = append(lists, args)
-	}
-	require.Len(t, lists, len(lines), "%s", output)
-	return lists
-}
-
 func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
 	saveAddAccountFlags(t)
 	oldWrite, oldApp := calAddWrite, calAddOAuthApp
@@ -605,7 +559,7 @@ func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
 			for _, tc := range cases[shell] {
 				lines = append(lines, tc.line)
 			}
-			got := headlessNativeArgLists(t, shell, fixture, lines...)
+			got := clitest.HeadlessNativeArgLists(t, shell, fixture, lines...)
 			for i, tc := range cases[shell] {
 				t.Run(tc.name, func(t *testing.T) { tc.check(t, got[i]) })
 			}

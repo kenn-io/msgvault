@@ -139,6 +139,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/chatresume \
 	./internal/chatwoot \
 	./internal/circleback \
+	./internal/cliauth \
 	./internal/collectionops \
 	./internal/config \
 	./internal/daemonanalytics \
