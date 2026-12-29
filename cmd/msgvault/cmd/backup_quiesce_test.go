@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 )
 
 // quiesceFreezeCoordinator plays the daemon's side of a backup freeze for
@@ -172,7 +173,7 @@ func TestBackupQuiesceOrderingAndGating(t *testing.T) {
 			gate := api.NewSerialOperationGate()
 			ready := make(chan struct{})
 			close(ready)
-			initializer := afterArchiveUpgrade{ready: ready, work: daemonAnalyticsCacheWorkTracker(noopWorkTracker{}, gate)}
+			initializer := afterArchiveUpgrade{ready: ready, work: daemonAnalyticsCacheWorkTracker(daemonjobs.Combine(), gate)}
 			done, ok := initializer.BeginWorkContext(t.Context())
 			require.True(t, ok)
 			jobs := daemonanalytics.NewJobs(t.Context(), nil, nil, func(context.Context, daemonanalytics.RefreshMode) error { return nil })

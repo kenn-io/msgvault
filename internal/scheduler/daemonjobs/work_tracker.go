@@ -1,4 +1,4 @@
-package cmd
+package daemonjobs
 
 import (
 	"context"
@@ -9,9 +9,9 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 )
 
-// labelWorkTracker wraps an operation gate so acquisitions from this caller
+// Label wraps an operation gate so acquisitions from this caller
 // identify themselves to waiters (the busy response names the holder).
-func labelWorkTracker(gate api.LabeledOperationGate, label string) scheduler.WorkTracker {
+func Label(gate api.LabeledOperationGate, label string) scheduler.WorkTracker {
 	if gate == nil {
 		return nil
 	}
@@ -74,7 +74,7 @@ func (t labeledWorkTracker) ShouldYield() bool {
 	return t.gate.HasRequestWaiters()
 }
 
-func combineWorkTrackers(trackers ...scheduler.WorkTracker) scheduler.WorkTracker {
+func Combine(trackers ...scheduler.WorkTracker) scheduler.WorkTracker {
 	filtered := make([]scheduler.WorkTracker, 0, len(trackers))
 	for _, tracker := range trackers {
 		if tracker != nil {

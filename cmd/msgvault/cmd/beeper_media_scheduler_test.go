@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -283,7 +284,7 @@ func TestBeeperMediaScheduledRoute(t *testing.T) {
 	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
 	server, httpServer := newRetentionServer(t)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "media")).WithYieldPollInterval(10 * time.Millisecond)
+	sched := scheduler.New(nil).WithWorkTracker(daemonjobs.Label(gate, "media")).WithYieldPollInterval(10 * time.Millisecond)
 	defer func() { <-sched.Stop().Done() }()
 	cfg := config.DocbankIntegrationConfig{Enabled: true, URL: httpServer.URL,
 		APIKeyEnv: beeperMediaTestKeyEnv, AllSourcesUploadConsent: true}
@@ -446,7 +447,7 @@ func TestBeeperMediaGatedStoreWrites(t *testing.T) {
 	server, httpServer := newRetentionServer(t)
 	gate := api.NewSerialOperationGate()
 	logger := slog.New(slog.DiscardHandler)
-	sched, media := newServeSchedulers(nil, logger, nil, gate, nil)
+	sched, media := daemonjobs.New(nil, logger, nil, gate, nil)
 	require.NoError(sched.AddJob(scheduler.Job{Name: "test-gated-job", Schedule: "0 0 1 1 *",
 		Run: func(context.Context) error { return nil }}))
 	cfg := config.DocbankIntegrationConfig{Enabled: true, URL: httpServer.URL,
@@ -505,7 +506,7 @@ func TestBeeperMediaGatedStoreWrites(t *testing.T) {
 	stopped := make(chan error, 1)
 	go func() { stopped <- media.TriggerJob(beeperMediaSubmitJob) }()
 	<-otherServer.arrived
-	require.NoError(shutdownServeRuntime(waitCtx, io.Discard, nil, serveSchedulers{sched, media}, gate, false))
+	require.NoError(daemonjobs.Shutdown(waitCtx, io.Discard, nil, daemonjobs.Group{sched, media}, gate, false))
 	shutdownWait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	select {
@@ -532,13 +533,13 @@ func TestBeeperMediaJobStatus(t *testing.T) {
 	_, httpServer := newRetentionServer(t)
 	gate := api.NewSerialOperationGate()
 	logger := slog.New(slog.DiscardHandler)
-	sched, media := newServeSchedulers(nil, logger, nil, gate, nil)
-	defer func() { <-serveSchedulers{sched, media}.Stop().Done() }()
+	sched, media := daemonjobs.New(nil, logger, nil, gate, nil)
+	defer func() { <-daemonjobs.Group{sched, media}.Stop().Done() }()
 	require.NoError(sched.AddJob(scheduler.Job{Name: "test-gated-job", Schedule: "0 0 1 1 *",
 		Run: func(context.Context) error { return nil }}))
 	require.NoError(configureBeeperMediaJob(t.Context(), media, gate, st, blobs, t.TempDir(), t.TempDir(), config.DocbankIntegrationConfig{
 		Enabled: true, URL: httpServer.URL, APIKeyEnv: beeperMediaTestKeyEnv}, logger))
-	var adapter api.SyncScheduler = &schedulerAdapter{scheduler: sched, media: media}
+	var adapter api.SyncScheduler = &daemonjobs.Adapter{Primary: sched, Media: media}
 
 	assert.True(adapter.IsJobScheduled(beeperMediaSubmitJob))
 	assert.True(adapter.IsJobScheduled("test-gated-job"))
@@ -564,8 +565,8 @@ func TestBeeperMediaDoesNotPreventIdleShutdown(t *testing.T) {
 		idle := idletrack.New(3*time.Minute, func() { close(idleShutdown) })
 		logger := slog.New(slog.DiscardHandler)
 		gate := api.NewSerialOperationGate()
-		sched, media := newServeSchedulers(nil, logger, idle, gate, nil)
-		defer func() { <-serveSchedulers{sched, media}.Stop().Done() }()
+		sched, media := daemonjobs.New(nil, logger, idle, gate, nil)
+		defer func() { <-daemonjobs.Group{sched, media}.Stop().Done() }()
 		// Exercise scheduler activity without bringing PostgreSQL's shared pool
 		// and background readers into the synctest bubble.
 		var passes atomic.Int32

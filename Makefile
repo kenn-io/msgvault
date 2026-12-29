@@ -224,6 +224,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/savedview \
 	./internal/scheduler \
 	./internal/scheduler/attachmentjobs \
+	./internal/scheduler/daemonjobs \
 	./internal/scheduler/pushsync \
 	./internal/scheduler/syncattempt \
 	./internal/signalandroid \

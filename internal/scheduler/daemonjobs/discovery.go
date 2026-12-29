@@ -1,4 +1,4 @@
-package cmd
+package daemonjobs
 
 import (
 	"context"
@@ -10,11 +10,11 @@ import (
 
 const filenameDiscoveryJobName = "filename-discovery"
 
-// Registration does no archive work. The normal scheduler owns each bounded
-// batch's cancellation, yielding and retry after a writer-lock failure.
+// RegisterFilenameDiscovery schedules discovery without touching the archive.
+// The scheduler owns each bounded batch's cancellation, yielding and retry after a writer-lock failure.
 // Background keeps a pass that waits behind a long sync from asking that
 // sync to yield every minute.
-func registerFilenameDiscoveryJob(sched *scheduler.Scheduler, st *store.Store) error {
+func RegisterFilenameDiscovery(sched *scheduler.Scheduler, st *store.Store) error {
 	return sched.AddJob(scheduler.Job{
 		Name:        filenameDiscoveryJobName,
 		Interval:    5 * time.Second,
