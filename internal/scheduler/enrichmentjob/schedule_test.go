@@ -29,8 +29,8 @@ func TestPersonEnrichmentScheduleResumesRunningRunsAcrossSecondPage(t *testing.T
 	require := require.New(t)
 	f := storetest.New(t)
 	occurrence := time.Date(2026, 8, 23, 15, 42, 37, 0, time.FixedZone("offset", 2*60*60))
-	oldIDs := make([]int64, 0, 201)
-	for i := range 201 {
+	var oldIDs []int64
+	for i := range 3 {
 		run, created, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
 			Kind: "manual", RequestedBy: "old-" + strconv.Itoa(i),
 			RequestedAt: occurrence.Add(-time.Duration(i+1) * time.Minute),
@@ -40,9 +40,10 @@ func TestPersonEnrichmentScheduleResumesRunningRunsAcrossSecondPage(t *testing.T
 		oldIDs = append(oldIDs, run.ID)
 	}
 	slices.Reverse(oldIDs)
-	calls := make([]int64, 0, 202)
+	var calls []int64
 	runner := &schedule{
-		Store: f.Store,
+		Store:           f.Store,
+		runningPageSize: 2,
 		Worker: scheduleEnrichmentWorkerFunc(func(_ context.Context, runID int64) (bool, error) {
 			calls = append(calls, runID)
 			return false, nil
@@ -51,21 +52,22 @@ func TestPersonEnrichmentScheduleResumesRunningRunsAcrossSecondPage(t *testing.T
 	}
 
 	require.NoError(runner.Wake(t.Context(), occurrence))
-	require.GreaterOrEqual(len(calls), 202)
-	assert.Equal(oldIDs, calls[:201], "all captured old runs must resume oldest-first")
+	require.Len(calls, 4)
+	assert.Equal(oldIDs, calls[:3], "all captured old runs must resume oldest-first")
 	current, err := f.Store.ListRunningRuns(t.Context(), personenrichment.RunningRunFilter{Limit: 200})
 	require.NoError(err)
 	assert.Empty(current)
 
-	before := len(calls)
 	require.NoError(runner.Wake(t.Context(), occurrence))
-	assert.Len(calls, before, "the same canonical occurrence must not create another spend scope")
+	assert.Len(calls, 4, "the same canonical occurrence must not create another spend scope")
 	var scheduled int
+	var scheduledID int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
-		SELECT COUNT(*) FROM person_enrichment_runs
+		SELECT COUNT(*), MIN(id) FROM person_enrichment_runs
 		WHERE kind = 'scheduled' AND requested_by = ?`),
-		canonicalOccurrence(occurrence)).Scan(&scheduled))
+		canonicalOccurrence(occurrence)).Scan(&scheduled, &scheduledID))
 	assert.Equal(1, scheduled)
+	assert.Equal(scheduledID, calls[3])
 }
 
 func TestPersonEnrichmentScheduleClaimsQueuedRunsBeforeNewOccurrence(t *testing.T) {

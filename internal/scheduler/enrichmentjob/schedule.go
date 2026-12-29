@@ -2,6 +2,7 @@
 package enrichmentjob
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ type schedule struct {
 	Worker                    Worker
 	CatchUpLimit              int
 	ActiveProfileFingerprints []string
+	runningPageSize           int
 }
 
 func (r *schedule) Wake(ctx context.Context, occurrence time.Time) error {
@@ -33,18 +35,19 @@ func (r *schedule) Wake(ctx context.Context, occurrence time.Time) error {
 		r.CatchUpLimit < 1 || r.CatchUpLimit > 200 {
 		return errors.New("person enrichment schedule is invalid")
 	}
+	pageSize := cmp.Or(r.runningPageSize, 200)
 	runs := make([]personenrichment.DurableRun, 0)
 	var afterID int64
 	var afterRequestedAt time.Time
 	for {
 		page, err := r.Store.ListRunningRuns(ctx, personenrichment.RunningRunFilter{
-			AfterRequestedAt: afterRequestedAt, AfterID: afterID, Limit: 200,
+			AfterRequestedAt: afterRequestedAt, AfterID: afterID, Limit: pageSize,
 		})
 		if err != nil {
 			return fmt.Errorf("list running person enrichment runs: %w", err)
 		}
 		runs = append(runs, page...)
-		if len(page) < 200 {
+		if len(page) < pageSize {
 			break
 		}
 		afterID = page[len(page)-1].ID
