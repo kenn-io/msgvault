@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -349,12 +350,12 @@ func TestConversationPolicyPreviewPreservesArchive(t *testing.T) {
 		return hash
 	}
 	packedHash := addBlob("synthetic packed preview content")
-	maintenance, err := newAttachmentMaintenance(st, cfg.AttachmentsDir(), nil, true)
+	maintenance, err := attachmentjobs.New(st, cfg.AttachmentsDir(), nil, true)
 	requirements.NoError(err)
-	packed, err := maintenance.pack(ctx, 0)
+	packed, err := maintenance.Pack(ctx, 0)
 	requirements.NoError(err)
 	requirements.Equal(1, packed.BlobsPacked)
-	requirements.NoError(maintenance.close())
+	requirements.NoError(maintenance.Close())
 	addBlob("synthetic loose preview content")
 	files := func() map[string][32]byte {
 		result := make(map[string][32]byte)

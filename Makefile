@@ -219,6 +219,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
+	./internal/scheduler/attachmentjobs \
 	./internal/scheduler/syncattempt \
 	./internal/signalandroid \
 	./internal/signalexport \
@@ -251,6 +252,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil/cachetest \
 	./internal/testutil/carddavfixture \
 	./internal/testutil/imaptest \
+	./internal/testutil/packfixture \
 	./internal/testutil/storetest \
 	./internal/testutil/msginspect \
 	./internal/textimport \

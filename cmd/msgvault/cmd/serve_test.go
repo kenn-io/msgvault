@@ -37,9 +37,11 @@ import (
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -1305,9 +1307,9 @@ func TestStoreAPIAdapterRunCLISyncDefersPacking(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			f := newAttachmentMaintenanceFixture(t)
-			hash := f.addLoose([]byte("CLI sync attachment payload"))
-			adapter := &storeAPIAdapter{store: f.store, attachmentMaintenance: f.maintenance}
+			f := packfixture.New(t, attachmentjobs.New, true)
+			hash := f.AddLoose([]byte("CLI sync attachment payload"))
+			adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 			var events []api.CLISyncEvent
 			runnerCalls := 0
 
@@ -1321,7 +1323,7 @@ func TestStoreAPIAdapterRunCLISyncDefersPacking(t *testing.T) {
 				func(_ context.Context, args []string, _ func(string, string) error) error {
 					runnerCalls++
 					assert.Equal([]string{"sync", "--", "alice@example.com"}, args)
-					assert.Nil(f.packedEntry(hash), "packing must follow subprocess success")
+					assert.Nil(f.PackedEntry(hash), "packing must follow subprocess success")
 					return tt.predecessorErr
 				},
 			)
@@ -1332,10 +1334,10 @@ func TestStoreAPIAdapterRunCLISyncDefersPacking(t *testing.T) {
 				require.NoError(err)
 			}
 			assert.Equal(1, runnerCalls)
-			assert.Nil(f.packedEntry(hash))
-			assert.NotContains(f.logs.String(), "automatic attachment maintenance complete")
+			assert.Nil(f.PackedEntry(hash))
+			assert.NotContains(f.Logs.String(), "automatic attachment maintenance complete")
 			assert.Empty(events)
-			assert.True(f.maintenance.packPending.Load())
+			assert.True(f.Maintenance.PackPending())
 		})
 	}
 }
@@ -1513,9 +1515,9 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			f := newAttachmentMaintenanceFixture(t)
-			hash := f.addLoose([]byte("generic CLI attachment payload"))
-			adapter := &storeAPIAdapter{store: f.store, attachmentMaintenance: f.maintenance}
+			f := packfixture.New(t, attachmentjobs.New, true)
+			hash := f.AddLoose([]byte("generic CLI attachment payload"))
+			adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 			var events []api.CLIRunEvent
 			runnerCalls := 0
 
@@ -1537,7 +1539,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 					assert.Equal(tt.args, args)
 					assert.Equal(map[string]string{"TEST": "value"}, env)
 					assert.Equal("/tmp", cwd)
-					assert.Nil(f.packedEntry(hash), "packing must follow subprocess success")
+					assert.Nil(f.PackedEntry(hash), "packing must follow subprocess success")
 					return tt.predecessorErr
 				},
 			)
@@ -1548,9 +1550,9 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 				require.NoError(err)
 			}
 			assert.Equal(1, runnerCalls)
-			assert.Nil(f.packedEntry(hash))
+			assert.Nil(f.PackedEntry(hash))
 			assert.Empty(events)
-			assert.Equal(tt.wantPending, f.maintenance.packPending.Load())
+			assert.Equal(tt.wantPending, f.Maintenance.PackPending())
 		})
 	}
 }
@@ -1600,14 +1602,14 @@ func TestStoreAPIAdapterRunCLIRepairMessageUsesDedicatedLocalArgv(t *testing.T) 
 func TestStoreAPIAdapterRunCLIRepairMessageDefersPacking(t *testing.T) {
 	for _, audit := range []bool{false, true} {
 		t.Run(fmt.Sprintf("audit=%v", audit), func(t *testing.T) {
-			f := newAttachmentMaintenanceFixture(t)
-			hash := f.addLoose([]byte("repair attachment"))
-			adapter := &storeAPIAdapter{attachmentMaintenance: f.maintenance}
+			f := packfixture.New(t, attachmentjobs.New, true)
+			hash := f.AddLoose([]byte("repair attachment"))
+			adapter := &storeAPIAdapter{attachmentMaintenance: f.Maintenance}
 			err := adapter.runCLIRepairMessageWithRunner(t.Context(), api.CLIRepairMessageRequest{Audit: audit}, nil,
 				func(context.Context, []string, func(string, string) error) error { return nil })
 			require.NoError(t, err)
-			assert.Nil(t, f.packedEntry(hash))
-			assert.Equal(t, !audit, f.maintenance.packPending.Load())
+			assert.Nil(t, f.PackedEntry(hash))
+			assert.Equal(t, !audit, f.Maintenance.PackPending())
 		})
 	}
 }
@@ -1657,9 +1659,9 @@ func TestStoreAPIAdapterAppendsServerOwnedGrantDecision(t *testing.T) {
 func TestStoreAPIAdapterInterceptsExplicitRepackInDaemonParent(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newAttachmentMaintenanceFixture(t)
-	oldPackID := f.makeZeroLivePack([]byte("explicit parent repack dead bytes"))
-	adapter := &storeAPIAdapter{store: f.store, attachmentMaintenance: f.maintenance}
+	f := packfixture.New(t, attachmentjobs.New, true)
+	oldPackID := f.MakeZeroLivePack([]byte("explicit parent repack dead bytes"))
+	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 	var events []api.CLIRunEvent
 
 	err := adapter.runCLICommandWithRunner(
@@ -1675,7 +1677,7 @@ func TestStoreAPIAdapterInterceptsExplicitRepackInDaemonParent(t *testing.T) {
 	)
 
 	require.NoError(err)
-	has, err := f.store.HasPackRecordContext(t.Context(), oldPackID)
+	has, err := f.Store.HasPackRecordContext(t.Context(), oldPackID)
 	require.NoError(err)
 	assert.False(has)
 	require.Len(events, 1)
@@ -1684,9 +1686,8 @@ func TestStoreAPIAdapterInterceptsExplicitRepackInDaemonParent(t *testing.T) {
 }
 
 func TestStoreAPIAdapterRejectsExplicitRepackInLooseAttachmentMode(t *testing.T) {
-	f := newAttachmentMaintenanceFixture(t)
-	f.maintenance.packCreationEnabled = false
-	adapter := &storeAPIAdapter{store: f.store, attachmentMaintenance: f.maintenance}
+	f := packfixture.New(t, attachmentjobs.New, false)
+	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 
 	err := adapter.runCLICommandWithRunner(
 		t.Context(), api.CLIRunRequest{Args: []string{"repack-attachments"}},
@@ -1704,9 +1705,9 @@ func TestStoreAPIAdapterRejectsExplicitRepackInLooseAttachmentMode(t *testing.T)
 func TestStoreAPIAdapterExplicitRepackAcceptsLoggingPassthroughFlags(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newAttachmentMaintenanceFixture(t)
-	oldPackID := f.makeZeroLivePack([]byte("explicit repack with root logging flags"))
-	adapter := &storeAPIAdapter{store: f.store, attachmentMaintenance: f.maintenance}
+	f := packfixture.New(t, attachmentjobs.New, true)
+	oldPackID := f.MakeZeroLivePack([]byte("explicit repack with root logging flags"))
+	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 
 	err := adapter.runCLICommandWithRunner(
 		t.Context(), api.CLIRunRequest{Args: []string{
@@ -1720,7 +1721,7 @@ func TestStoreAPIAdapterExplicitRepackAcceptsLoggingPassthroughFlags(t *testing.
 	)
 
 	require.NoError(err)
-	has, err := f.store.HasPackRecordContext(t.Context(), oldPackID)
+	has, err := f.Store.HasPackRecordContext(t.Context(), oldPackID)
 	require.NoError(err)
 	assert.False(has)
 }
@@ -1766,9 +1767,9 @@ func TestStoreAPIAdapterRepackAfterSuccessfulRemovalOnly(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			f := newAttachmentMaintenanceFixture(t)
-			oldPackID := f.makeZeroLivePack([]byte("post removal dead bytes"))
-			adapter := &storeAPIAdapter{store: f.store, attachmentMaintenance: f.maintenance}
+			f := packfixture.New(t, attachmentjobs.New, true)
+			oldPackID := f.MakeZeroLivePack([]byte("post removal dead bytes"))
+			adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 			runnerCalls := 0
 
 			err := adapter.runCLICommandWithRunner(
@@ -1786,7 +1787,7 @@ func TestStoreAPIAdapterRepackAfterSuccessfulRemovalOnly(t *testing.T) {
 				require.NoError(err)
 			}
 			assert.Equal(1, runnerCalls)
-			has, hasErr := f.store.HasPackRecordContext(t.Context(), oldPackID)
+			has, hasErr := f.Store.HasPackRecordContext(t.Context(), oldPackID)
 			require.NoError(hasErr)
 			assert.Equal(!tt.wantRemoved, has)
 		})
@@ -1796,8 +1797,8 @@ func TestStoreAPIAdapterRepackAfterSuccessfulRemovalOnly(t *testing.T) {
 func TestStoreAPIAdapterPostRemovalRepackWarningPreservesSuccess(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	maintenance, _ := newFailingAttachmentMaintenance(t)
-	adapter := &storeAPIAdapter{store: maintenance.store, attachmentMaintenance: maintenance}
+	maintenance, _, catalog := packfixture.Failing(t, attachmentjobs.New)
+	adapter := &storeAPIAdapter{store: catalog, attachmentMaintenance: maintenance}
 	var events []api.CLIRunEvent
 
 	err := adapter.runCLICommandWithRunner(
@@ -1820,9 +1821,9 @@ func TestStoreAPIAdapterPostRemovalRepackWarningPreservesSuccess(t *testing.T) {
 func TestStoreAPIAdapterPostRemovalRepackCancellationPreservesSuccess(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newAttachmentMaintenanceFixture(t)
-	oldPackID := f.makeZeroLivePack([]byte("canceled post-removal repack remains retryable"))
-	adapter := &storeAPIAdapter{store: f.store, attachmentMaintenance: f.maintenance}
+	f := packfixture.New(t, attachmentjobs.New, true)
+	oldPackID := f.MakeZeroLivePack([]byte("canceled post-removal repack remains retryable"))
+	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 	ctx, cancel := context.WithCancel(t.Context())
 	var events []api.CLIRunEvent
 
@@ -1840,18 +1841,18 @@ func TestStoreAPIAdapterPostRemovalRepackCancellationPreservesSuccess(t *testing
 
 	require.NoError(err, "maintenance cancellation cannot erase committed removal success")
 	assert.Empty(events, "cancellation is informational, not a streamed warning")
-	has, err := f.store.HasPackRecordContext(t.Context(), oldPackID)
+	has, err := f.Store.HasPackRecordContext(t.Context(), oldPackID)
 	require.NoError(err)
 	assert.True(has, "canceled cleanup remains inventoried for retry")
-	assert.Contains(f.logs.String(), "automatic attachment repack canceled")
+	assert.Contains(f.Logs.String(), "automatic attachment repack canceled")
 }
 
 func TestStoreAPIAdapterExplicitRepackCancellationFailsFast(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newAttachmentMaintenanceFixture(t)
-	oldPackID := f.makeZeroLivePack([]byte("explicit canceled repack is fail-fast"))
-	adapter := &storeAPIAdapter{store: f.store, attachmentMaintenance: f.maintenance}
+	f := packfixture.New(t, attachmentjobs.New, true)
+	oldPackID := f.MakeZeroLivePack([]byte("explicit canceled repack is fail-fast"))
+	adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -1864,7 +1865,7 @@ func TestStoreAPIAdapterExplicitRepackCancellationFailsFast(t *testing.T) {
 	)
 
 	require.ErrorIs(err, context.Canceled)
-	has, getErr := f.store.HasPackRecordContext(t.Context(), oldPackID)
+	has, getErr := f.Store.HasPackRecordContext(t.Context(), oldPackID)
 	require.NoError(getErr)
 	assert.True(has, "fail-fast cancellation leaves physical inventory untouched")
 }

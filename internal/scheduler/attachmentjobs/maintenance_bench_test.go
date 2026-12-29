@@ -1,4 +1,4 @@
-package cmd
+package attachmentjobs
 
 import (
 	"crypto/sha256"
@@ -18,7 +18,7 @@ type attachmentMaintenanceBenchmark struct {
 	b           *testing.B
 	store       *store.Store
 	dir         string
-	maintenance *attachmentMaintenance
+	maintenance *Maintenance
 	messageID   int64
 	sequence    int
 }
@@ -41,10 +41,10 @@ func newAttachmentMaintenanceBenchmark(b *testing.B) *attachmentMaintenanceBench
 	})
 	require.NoError(b, err)
 	dir := filepath.Join(root, "attachments")
-	maintenance, err := newAttachmentMaintenance(s, dir, nil, true)
+	maintenance, err := New(s, dir, nil, true)
 	require.NoError(b, err)
 	b.Cleanup(func() {
-		require.NoError(b, maintenance.close())
+		require.NoError(b, maintenance.Close())
 		require.NoError(b, s.Close())
 	})
 	return &attachmentMaintenanceBenchmark{
@@ -76,7 +76,7 @@ func BenchmarkAttachmentMaintenancePack(b *testing.B) {
 		addMaintenanceBenchmarkPackCorpus(fixture, i)
 		require.NoError(b, os.MkdirAll(filepath.Join(fixture.dir, "packs"), 0o700))
 		b.StartTimer()
-		stats, err := fixture.maintenance.pack(b.Context(), 0)
+		stats, err := fixture.maintenance.Pack(b.Context(), 0)
 		b.StopTimer()
 		require.NoError(b, err)
 		require.Equal(b, 259, stats.BlobsPacked)
@@ -100,7 +100,7 @@ func BenchmarkAttachmentMaintenanceRepack(b *testing.B) {
 		liveHash := fixture.addLoose(maintenanceBenchmarkBytes(1<<20, uint64(i*1000+401)))
 		deadHash := fixture.addLoose(maintenanceBenchmarkBytes((8<<20)+(256<<10), uint64(i*1000+402)))
 		deadSmallHash := fixture.addLoose(maintenanceBenchmarkBytes(4<<10, uint64(i*1000+403)))
-		_, err := fixture.maintenance.pack(b.Context(), 0)
+		_, err := fixture.maintenance.Pack(b.Context(), 0)
 		require.NoError(b, err)
 		entry, err := fixture.store.GetAttachmentPackEntry(b.Context(), liveHash)
 		require.NoError(b, err)
@@ -113,7 +113,7 @@ func BenchmarkAttachmentMaintenanceRepack(b *testing.B) {
 			time.Now().UTC().Add(-48*time.Hour).Format(time.RFC3339), entry.PackID)
 		require.NoError(b, err)
 		b.StartTimer()
-		stats, err := fixture.maintenance.repack(b.Context(), 0)
+		stats, err := fixture.maintenance.Repack(b.Context(), 0)
 		b.StopTimer()
 		require.NoError(b, err)
 		require.Equal(b, 1, stats.BlobsRepacked)

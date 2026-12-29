@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
@@ -409,7 +410,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	// Closed on shutdown so cached pack readers don't hold attachment pack
 	// files open past the daemon's lifetime (blocks deletion on Windows).
-	attachmentMaint, err := newAttachmentMaintenance(
+	attachmentMaint, err := attachmentjobs.New(
 		s, cfg.AttachmentsDir(), logger, !cfg.Data.LooseAttachments,
 	)
 	if err != nil {
@@ -417,7 +418,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	defer func() {
 		if resourceCleanupSafe {
-			_ = attachmentMaint.close()
+			_ = attachmentMaint.Close()
 		}
 	}()
 	var initialAnalyticsEngine query.Engine
@@ -455,7 +456,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			logger.Warn("conversation policy refresh did not stop; retaining archive resources")
 		}
 	}()
-	blobStore := attachmentMaint.blob
+	blobStore := attachmentMaint.Blob
 
 	// Vector misconfiguration still fails startup fast; the expensive
 	// backend open/migrate/backfill runs in the background after the API
@@ -511,7 +512,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	var sched *scheduler.Scheduler
 	syncFunc := func(ctx context.Context, email string) error {
 		ctx = withInvocation(ctx, state)
-		err := runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+		err := attachmentjobs.RunScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 			return runScheduledSync(ctx, email, s, getOAuthMgr, state)
 		})
 		queueActivityProjection(sched, logger)
@@ -589,7 +590,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			Name:     jobName,
 			Schedule: source.Schedule,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+				return attachmentjobs.RunScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runScheduledSynctechSMSSource(ctx, s, source)
 				})
 			}),
@@ -611,7 +612,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			Name:     jobName,
 			Schedule: source.Schedule,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runScheduledSource(ctx, attachmentMaint, false, func(ctx context.Context) error {
+				return attachmentjobs.RunScheduledSource(ctx, attachmentMaint, false, func(ctx context.Context) error {
 					return runScheduledWhatsAppApple(ctx, s, source)
 				})
 			}),
@@ -628,7 +629,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 				Name:     jobName,
 				Schedule: cfg.IMessage.Schedule,
 				Run: scheduledSourceRun(func(ctx context.Context) error {
-					return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+					return attachmentjobs.RunScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 						return runScheduledIMessage(ctx, s, cfg.IMessage)
 					})
 				}),
@@ -661,7 +662,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			Name:     jobName,
 			Schedule: source.Schedule,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runScheduledSource(ctx, attachmentMaint, false, func(ctx context.Context) error {
+				return attachmentjobs.RunScheduledSource(ctx, attachmentMaint, false, func(ctx context.Context) error {
 					return runConfiguredGCalSync(ctx, s, source)
 				})
 			}),
@@ -671,10 +672,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 			logger.Info("scheduled gcal source", "source", source.Name, "schedule", source.Schedule)
 		}
 	}
-	if err := registerAttachmentMaintenanceJob(sched, attachmentMaint); err != nil {
+	if err := attachmentjobs.RegisterDaily(sched, attachmentMaint); err != nil {
 		return fmt.Errorf("schedule attachment maintenance: %w", err)
 	}
-	if err := registerAttachmentPackJob(sched, attachmentMaint); err != nil {
+	if err := attachmentjobs.RegisterPack(sched, attachmentMaint); err != nil {
 		return fmt.Errorf("schedule attachment packing: %w", err)
 	}
 	if err := registerSQLiteMaintenanceJob(sched, s); err != nil {
@@ -758,7 +759,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.TelegramSyncJobName, Schedule: cfg.Telegram.Schedule, Preemptible: true,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+				return attachmentjobs.RunScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runConfiguredTelegramSync(ctx, s, defaultTelegramAccountSyncer)
 				})
 			}),
@@ -779,7 +780,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			Schedule:    cfg.Slack.Schedule,
 			Preemptible: true,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+				return attachmentjobs.RunScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runConfiguredSlackSync(ctx, s)
 				})
 			}),
@@ -797,7 +798,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.InlineJobName, Schedule: cfg.Inline.Schedule, Preemptible: true,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+				return attachmentjobs.RunScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runConfiguredInlineSync(ctx, s)
 				})
 			}),
@@ -1057,7 +1058,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			Name:     jobName,
 			Schedule: source.Schedule,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+				return attachmentjobs.RunScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runConfiguredTwilioSync(ctx, s, source)
 				})
 			}),
@@ -1085,7 +1086,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			Name:     jobName,
 			Schedule: source.Schedule,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+				return attachmentjobs.RunScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runConfiguredBlandSync(ctx, s, source)
 				})
 			}),
@@ -2021,7 +2022,7 @@ type storeAPIAdapter struct {
 	// draftCacheRefresh rebuilds the analytics cache after a draft is durable,
 	// the same best-effort hook the meeting importer uses.
 	draftCacheRefresh     func(context.Context, string) error
-	attachmentMaintenance *attachmentMaintenance
+	attachmentMaintenance *attachmentjobs.Maintenance
 	meetingImporter       *meetingimport.Importer
 	messageImporter       *messageimport.Importer
 	// analyticsDir is the daemon's Parquet analytics cache directory, used
@@ -2677,7 +2678,7 @@ func (a *storeAPIAdapter) runCLISyncWithRunner(
 		}
 		return emit(api.CLISyncEvent{Type: stream, Data: data})
 	}
-	return runAttachmentIngest(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
+	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
 		return run(ctx, cliSyncSubprocessArgs(req), emitSubprocess)
 	})
 }
@@ -2824,7 +2825,7 @@ func (a *storeAPIAdapter) runCLIRepairMessageWithRunner(
 	if req.Audit {
 		return runRepair(ctx)
 	}
-	return runAttachmentIngest(ctx, a.attachmentMaintenance, runRepair)
+	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, runRepair)
 }
 
 func cliRepairMessageSubprocessArgs(req api.CLIRepairMessageRequest) []string {
@@ -2961,7 +2962,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		if a.attachmentMaintenance == nil {
 			return errors.New("attachment maintenance is unavailable")
 		}
-		stats, err := a.attachmentMaintenance.repack(ctx, 0)
+		stats, err := a.attachmentMaintenance.Repack(ctx, 0)
 		if err != nil {
 			return err
 		}
@@ -2984,20 +2985,20 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			}
 			return emit(api.CLIRunEvent{Type: cliStreamStderr, Data: message})
 		}
-		return runAfterSuccessfulAttachmentRemoval(
+		return attachmentjobs.Remove(
 			ctx, a.attachmentMaintenance, runSubprocess, emitWarning,
 		)
 	}
-	return runAttachmentIngest(ctx, a.attachmentMaintenance, runSubprocess)
+	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, runSubprocess)
 }
 
 // Lease each media write so downloads can proceed while packing runs.
-func matrixMediaMutation(maintenance *attachmentMaintenance) func(context.Context, func() error) error {
+func matrixMediaMutation(maintenance *attachmentjobs.Maintenance) func(context.Context, func() error) error {
 	if maintenance == nil {
 		return nil
 	}
 	return func(ctx context.Context, write func() error) error {
-		return runScheduledSource(ctx, maintenance, true, func(context.Context) error { return write() })
+		return attachmentjobs.RunScheduledSource(ctx, maintenance, true, func(context.Context) error { return write() })
 	}
 }
 
@@ -3204,7 +3205,7 @@ func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
 		}
 		return nil
 	}
-	err := runAfterSuccessfulAttachmentRemoval(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
+	err := attachmentjobs.Remove(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
 		if !noBackup {
 			if a.config == nil {
 				return errors.New("configuration is unavailable")

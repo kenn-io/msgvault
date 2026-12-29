@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 )
 
 var unpackAttachmentsCmd = &cobra.Command{
@@ -82,12 +83,12 @@ func runUnpackAttachmentsLocal(cmd *cobra.Command) (runErr error) {
 	}
 	defer cleanup()
 
-	maintenance, err := newAttachmentMaintenance(s, cfg.AttachmentsDir(), nil, false)
+	maintenance, err := attachmentjobs.New(s, cfg.AttachmentsDir(), nil, false)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = maintenance.close() }()
-	stats, err := maintenance.unpack(cmd.Context())
+	defer func() { _ = maintenance.Close() }()
+	stats, err := maintenance.Unpack(cmd.Context())
 	if err != nil {
 		return err
 	}

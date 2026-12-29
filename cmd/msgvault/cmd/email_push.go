@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	syncer "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
@@ -277,7 +278,7 @@ func (r *emailPushRuntime) Stop() {
 	r.wg.Wait()
 }
 
-func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sched *scheduler.Scheduler, state *invocation, maintenance *attachmentMaintenance, getOAuthMgr func(context.Context, string) (*oauth.Manager, error)) (*emailPushRuntime, error) {
+func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sched *scheduler.Scheduler, state *invocation, maintenance *attachmentjobs.Maintenance, getOAuthMgr func(context.Context, string) (*oauth.Manager, error)) (*emailPushRuntime, error) {
 	bindings, err := emailPushBindings(ctx, cfg, st, sched, state.logger)
 	if err != nil {
 		return nil, err
@@ -291,7 +292,7 @@ func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sc
 		defer queueActivityProjection(sched, state.logger)
 		ctx = withInvocation(ctx, state)
 		var summary *gmail.SyncSummary
-		err := runScheduledSource(ctx, maintenance, true, func(ctx context.Context) error {
+		err := attachmentjobs.RunScheduledSource(ctx, maintenance, true, func(ctx context.Context) error {
 			var err error
 			summary, err = runEmailPushSource(ctx, src, st, state, getOAuthMgr)
 			return err
