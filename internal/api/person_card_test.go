@@ -358,15 +358,17 @@ func TestGetPersonCardPaginatesFactDecisionsAndReportsScanLimit(t *testing.T) {
 		personCardFactDecisionMaxPages = origMaxPages
 	})
 
-	_, st, personID, targets := newPersonFactAPIFixture(t)
+	st := testutil.NewTestStore(t)
+	personID, targets := apitest.SeedPersonFactTargets(t, st)
+	apitest.ApplyPersonFactGeneration(t, st, personID, targets[store.AttributeSlugPrimaryChannel], "first", `"chat"`)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 	target := targets[store.AttributeSlugPrimaryChannel]
 
 	// Save one non-sensitive fact change ("phone"), then record 4 newer
 	// retained decisions on top of it.
-	applyPersonFactAPIGeneration(t, st, personID, target, "saved-phone", `"phone"`)
+	apitest.ApplyPersonFactGeneration(t, st, personID, target, "saved-phone", `"phone"`)
 	for i := range 4 {
-		applyPersonFactAPIGeneration(t, st, personID, target, fmt.Sprintf("retained-%d", i), `"phone"`)
+		apitest.ApplyPersonFactGeneration(t, st, personID, target, fmt.Sprintf("retained-%d", i), `"phone"`)
 	}
 	allDecisions, err := st.ListPersonFactDecisionsContext(t.Context(), personID, personfacts.DecisionFilter{Limit: 100})
 	require.NoError(t, err)

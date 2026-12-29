@@ -972,6 +972,11 @@ func newOrganizationTestServer(t *testing.T) *api.Server {
 func newOrganizationTestServerWithStore(t *testing.T) (*api.Server, *store.Store) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
+	return newDirectoryHTTPServer(t, st), st
+}
+
+func newDirectoryHTTPServer(t *testing.T, st api.MessageStore) *api.Server {
+	t.Helper()
 	srv := api.NewServerWithOptions(api.ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:  st,
@@ -979,7 +984,7 @@ func newOrganizationTestServerWithStore(t *testing.T) (*api.Server, *store.Store
 	})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	return srv, st
+	return srv
 }
 
 func mustAPIOrganizationAttributeDefinition(t *testing.T, st *store.Store, slug string) *store.AttributeDefinition {
