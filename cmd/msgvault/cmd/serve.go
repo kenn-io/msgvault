@@ -84,6 +84,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
 	"go.kenn.io/msgvault/internal/synctechsms"
@@ -2323,6 +2324,12 @@ func (a *storeAPIAdapter) ForeignContactValuesContext(ctx context.Context, messa
 
 func (a *storeAPIAdapter) PopulateMessageBodiesContext(ctx context.Context, messages []store.APIMessage) error {
 	return a.store.PopulateMessageBodiesContext(ctx, messages)
+}
+
+var _ visibility.Archive = (*storeAPIAdapter)(nil)
+
+func (a *storeAPIAdapter) Rebind(query string) string {
+	return a.store.Rebind(query)
 }
 
 func (a *storeAPIAdapter) GetMessageContext(ctx context.Context, id int64) (*api.APIMessage, error) {

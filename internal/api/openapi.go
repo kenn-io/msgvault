@@ -28,8 +28,8 @@ import (
 //
 // Replace the next line with each bump. If two branches take the same version
 // and the schema stays the same, only this line makes Git report a conflict.
-// 7.0.0 extends visual search upload consent to photos in email bodies.
-const APISchemaVersion = "7.0.0"
+// 7.1.0 answers message_hidden for the ID of a message that deduplication hid.
+const APISchemaVersion = "7.1.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

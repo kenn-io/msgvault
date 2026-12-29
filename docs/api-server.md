@@ -242,7 +242,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **7.0.0**.
+it is separate from the binary release version. The current schema is **7.1.0**.
+
+Schema 7.1.0 answers `message_hidden` for the ID of a message that deduplication hid, so clients do not try that number as a provider ID.
 
 Schema 7.0.0 extends visual upload consent to photos in email bodies.
 Sending `{"consent":true}` on `POST /api/v1/multimodal/build` now covers them as well as attachments.
@@ -2291,6 +2293,8 @@ this feed invalidates them.
 **Endpoint:** `GET /api/v1/messages/{id}`
 
 Full message details including body and attachment metadata.
+
+Direct reads of a message, attachment, or inline part hidden by [deduplication](usage/deduplication.md) return `404`. An attachment stays available while any visible message uses it. For a hidden numeric `id`, the `GET /api/v1/cli/message` routes return `404` with code `message_hidden` and never try it as a provider message ID. An agent token that cannot read the hidden message is not told it exists.
 
 **Response:**
 
