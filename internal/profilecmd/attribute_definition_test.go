@@ -1,18 +1,15 @@
-package cmd
+package profilecmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/config"
 )
 
 const testAttributeDefinitionJSON = `{
@@ -41,24 +38,13 @@ const testAttributeDefinitionJSON = `{
 	"updated_at":"2026-07-30T12:00:00Z"
 }`
 
-func runAttributeCommand(
-	ctx context.Context, t *testing.T, template *cobra.Command, args ...string,
-) (string, error) {
+func runAttributeCommand(t *testing.T, command *cobra.Command, action string, args ...string) (string, error) {
 	t.Helper()
 	var output bytes.Buffer
-	command := &cobra.Command{Use: template.Use, Args: template.Args, RunE: template.RunE}
-	command.Flags().AddFlagSet(template.Flags())
-	command.Flags().VisitAll(func(flag *pflag.Flag) {
-		// Reset the bound package variable too: a previous test's flag value
-		// (e.g. --dry-run) must not leak into this run's request.
-		require.NoError(t, flag.Value.Set(flag.DefValue))
-		flag.Changed = false
-	})
 	command.SetOut(&output)
 	command.SetErr(&output)
-	command.SetArgs(args)
-	command.SetContext(ctx)
-	err := command.ExecuteContext(ctx)
+	command.SetArgs(append([]string{action}, args...))
+	err := command.ExecuteContext(t.Context())
 	return output.String(), err
 }
 
@@ -75,12 +61,8 @@ func TestAttributeDefinitionListPrintsRegistryAndForwardsFilter(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_ = testCtx
 
-	output, err := runAttributeCommand(testCtx, t, attributeDefinitionListCmd,
+	output, err := runAttributeCommand(t, testRuntime(server.URL).AttributeDefinitions(), "list",
 		"--object-type", "person")
 	require.NoError(err)
 	assert.Contains(query, "object_type=person")
@@ -98,12 +80,8 @@ func TestAttributeDefinitionCreateDryRunValidatesLocally(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_ = testCtx
 
-	output, err := runAttributeCommand(testCtx, t, attributeDefinitionCreateCmd,
+	output, err := runAttributeCommand(t, testRuntime(server.URL).AttributeDefinitions(), "create",
 		"--definition", `{"object_type":"person","slug":"scratch_note",
 			"label":"Scratch note","value_type":"text","field_type":"text",
 			"is_sensitive":true}`,
@@ -116,7 +94,7 @@ func TestAttributeDefinitionCreateDryRunValidatesLocally(t *testing.T) {
 }
 
 func TestAttributeDefinitionCreateDryRunAllowsOmittedSlug(t *testing.T) {
-	output, err := runAttributeCommand(t.Context(), t, attributeDefinitionCreateCmd,
+	output, err := runAttributeCommand(t, testRuntime("").AttributeDefinitions(), "create",
 		"--definition", `{"object_type":"person","label":"Favorite color",
 			"value_type":"text","field_type":"text","cardinality":"single"}`,
 		"--dry-run")
@@ -153,7 +131,7 @@ func TestAttributeDefinitionCreateDryRunAppliesServerValidationLocally(t *testin
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := runAttributeCommand(t.Context(), t, attributeDefinitionCreateCmd,
+			_, err := runAttributeCommand(t, testRuntime("").AttributeDefinitions(), "create",
 				"--definition", test.document, "--dry-run")
 			require.Error(t, err, "dry run must reject what the server would reject")
 			assert.Contains(t, err.Error(), test.wantErr)
@@ -162,7 +140,7 @@ func TestAttributeDefinitionCreateDryRunAppliesServerValidationLocally(t *testin
 }
 
 func TestAttributeDefinitionCreateRejectsUnsupportedUniqueness(t *testing.T) {
-	_, err := runAttributeCommand(t.Context(), t, attributeDefinitionCreateCmd,
+	_, err := runAttributeCommand(t, testRuntime("").AttributeDefinitions(), "create",
 		"--definition", `{"object_type":"person","slug":"employee_number",
 			"label":"Employee number","value_type":"text","field_type":"text",
 			"is_unique":true}`,
@@ -187,12 +165,8 @@ func TestAttributeDefinitionRenameUsesFreshRevisionETag(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_ = testCtx
 
-	_, err := runAttributeCommand(testCtx, t, attributeDefinitionRenameCmd,
+	_, err := runAttributeCommand(t, testRuntime(server.URL).AttributeDefinitions(), "rename",
 		"3", "--label", "Conversation starters")
 	require.NoError(err)
 	assert.Equal(`"attribute-definition-3-r7"`, patchIfMatch)
@@ -213,12 +187,8 @@ func TestAttributeDefinitionClearDescriptionSendsEmptyString(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	testCtx := withStoreResolverConfig(t, &config.Config{
-		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
-	})
-	_ = testCtx
 
-	_, err := runAttributeCommand(testCtx, t, attributeDefinitionRenameCmd,
+	_, err := runAttributeCommand(t, testRuntime(server.URL).AttributeDefinitions(), "rename",
 		"3", "--clear-description")
 	require.NoError(err)
 	assert.Equal(`""`, string(description))
@@ -237,8 +207,7 @@ func TestAttributeDefinitionDeleteWarnsEnrichmentProvider(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	out, err := runAttributeCommand(ctx, t, attributeDefinitionDeleteCmd, "3")
+	out, err := runAttributeCommand(t, testRuntime(server.URL).AttributeDefinitions(), "delete", "3")
 	require.NoError(t, err)
 	assert.Contains(t, out, `Provider "primary" still lists the deleted field "`)
 }
