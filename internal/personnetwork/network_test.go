@@ -476,47 +476,47 @@ func TestGetPersonNetworkContextValidatesBoundsAndRoot(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrPersonNotFound)
 }
 
-func createNetworkPerson(t testing.TB, s *store.Store, name string) *store.Person {
-	t.Helper()
+func createNetworkPerson(tb testing.TB, s *store.Store, name string) *store.Person {
+	tb.Helper()
 	identifier := strings.ToLower(strings.ReplaceAll(name, " ", "-")) + "@example.test"
 	participantID, err := s.EnsureParticipant(identifier, name, "example.test")
-	require.NoError(t, err)
-	person, _, err := s.CreatePersonFromParticipantContext(t.Context(), participantID)
-	require.NoError(t, err)
-	person, err = s.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, &name)
-	require.NoError(t, err)
+	require.NoError(tb, err)
+	person, _, err := s.CreatePersonFromParticipantContext(tb.Context(), participantID)
+	require.NoError(tb, err)
+	person, err = s.UpdatePersonDisplayNameContext(tb.Context(), person.ID, person.Revision, &name)
+	require.NoError(tb, err)
 	return person
 }
 
-func createNetworkOrganization(t testing.TB, s *store.Store, name string) *store.Organization {
-	t.Helper()
-	organization, err := s.CreateOrganizationContext(t.Context(), store.OrganizationInput{Name: name})
-	require.NoError(t, err)
+func createNetworkOrganization(tb testing.TB, s *store.Store, name string) *store.Organization {
+	tb.Helper()
+	organization, err := s.CreateOrganizationContext(tb.Context(), store.OrganizationInput{Name: name})
+	require.NoError(tb, err)
 	return organization
 }
 
-func createNetworkRelationship(t testing.TB, s *store.Store, sourceID, targetID int64, typeSlug string) int64 {
-	t.Helper()
-	relationship, err := s.AddPersonRelationshipContext(t.Context(), store.PersonRelationshipInput{
+func createNetworkRelationship(tb testing.TB, s *store.Store, sourceID, targetID int64, typeSlug string) int64 {
+	tb.Helper()
+	relationship, err := s.AddPersonRelationshipContext(tb.Context(), store.PersonRelationshipInput{
 		SourcePersonID: sourceID,
 		TargetPersonID: targetID,
 		TypeSlug:       typeSlug,
 		Source:         store.ProvenanceUser,
 		Actor:          "test",
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return relationship.ID
 }
 
-func createNetworkEmployment(t testing.TB, s *store.Store, personID, organizationID int64, current bool) {
-	t.Helper()
-	_, err := s.AddEmploymentContext(t.Context(), store.EmploymentInput{
+func createNetworkEmployment(tb testing.TB, s *store.Store, personID, organizationID int64, current bool) {
+	tb.Helper()
+	_, err := s.AddEmploymentContext(tb.Context(), store.EmploymentInput{
 		PersonID:       personID,
 		OrganizationID: organizationID,
 		IsCurrent:      &current,
 		Source:         store.ProvenanceUser,
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 }
 
 func networkNodeIDs(nodes []personnetwork.NetworkNode) []string {
