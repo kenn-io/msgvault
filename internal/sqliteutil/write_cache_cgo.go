@@ -76,11 +76,11 @@ func SQLiteConnection(driverConn any) (*sqlite3.SQLiteConn, bool) {
 }
 
 func (c *writeCacheConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	stmt, err := c.take(ctx, query, args)
+	stmt, reuse, err := c.take(ctx, query, args)
 	if err != nil {
 		return nil, err
 	}
-	if stmt == nil {
+	if !reuse {
 		return c.SQLiteConn.ExecContext(ctx, query, args) //nolint:wrapcheck // Preserve database/sql driver sentinels and typed errors.
 	}
 	result, err := stmt.ExecContext(ctx, args)
@@ -92,11 +92,11 @@ func (c *writeCacheConn) ExecContext(ctx context.Context, query string, args []d
 }
 
 func (c *writeCacheConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	stmt, err := c.take(ctx, query, args)
+	stmt, reuse, err := c.take(ctx, query, args)
 	if err != nil {
 		return nil, err
 	}
-	if stmt == nil {
+	if !reuse {
 		return c.SQLiteConn.QueryContext(ctx, query, args) //nolint:wrapcheck // Preserve database/sql driver sentinels and typed errors.
 	}
 	rows, err := stmt.QueryContext(ctx, args)
@@ -137,18 +137,18 @@ func (r *writeCacheRows) Close() error {
 	return r.conn.put(r.query, stmt)
 }
 
-// take returns a compiled statement that nobody else uses, or nil when the
-// driver should run the query itself.
-func (c *writeCacheConn) take(ctx context.Context, query string, args []driver.NamedValue) (*sqlite3.SQLiteStmt, error) {
+// take returns a compiled statement that nobody else uses. It reports false
+// when the driver should run the query itself.
+func (c *writeCacheConn) take(ctx context.Context, query string, args []driver.NamedValue) (*sqlite3.SQLiteStmt, bool, error) {
 	if c.limit <= 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	if !singleWrite(query) {
 		if strings.Contains(strings.ToLower(query), "defer_foreign_keys") {
 			c.limit = 0
-			return nil, c.clear()
+			return nil, false, c.clear()
 		}
-		return nil, nil
+		return nil, false, nil
 	}
 	var stmt *sqlite3.SQLiteStmt
 	if i := slices.IndexFunc(c.writes, func(w cachedWrite) bool { return w.query == query }); i >= 0 {
@@ -157,28 +157,31 @@ func (c *writeCacheConn) take(ctx context.Context, query string, args []driver.N
 	} else {
 		prepared, err := c.PrepareContext(ctx, query)
 		if err != nil {
-			return nil, err //nolint:wrapcheck // Preserve the driver's typed errors.
+			return nil, false, err //nolint:wrapcheck // Preserve the driver's typed errors.
 		}
 		var ok bool
 		if stmt, ok = prepared.(*sqlite3.SQLiteStmt); !ok {
-			return nil, errors.Join(fmt.Errorf("SQLite driver returned %T", prepared), prepared.Close())
+			return nil, false, errors.Join(fmt.Errorf("SQLite driver returned %T", prepared), prepared.Close())
 		}
 	}
 	// The driver reports a wrong argument count better than the statement.
 	if stmt.NumInput() != len(args) {
-		return nil, c.put(query, stmt)
+		return nil, false, c.put(query, stmt)
 	}
-	return stmt, nil
+	return stmt, true, nil
 }
 
 func (c *writeCacheConn) put(query string, stmt *sqlite3.SQLiteStmt) error {
-	var err error
-	if len(c.writes) >= c.limit {
-		err = c.writes[0].stmt.Close()
-		c.writes = slices.Delete(c.writes, 0, 1)
-	}
 	c.writes = append(c.writes, cachedWrite{query: query, stmt: stmt})
-	return err
+	if len(c.writes) <= c.limit {
+		return nil
+	}
+	oldest := c.writes[0].stmt
+	c.writes = slices.Delete(c.writes, 0, 1)
+	if err := oldest.Close(); err != nil {
+		return fmt.Errorf("close compiled write: %w", err)
+	}
+	return nil
 }
 
 func (c *writeCacheConn) clear() error {

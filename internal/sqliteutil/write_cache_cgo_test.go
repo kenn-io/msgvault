@@ -103,6 +103,7 @@ func TestReusedWriteRunsWhileItsRowsAreOpen(t *testing.T) {
 	conn, _ := openWriteCacheConn(t)
 	rows, err := conn.QueryContext(t.Context(), insert, 1, 1)
 	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
 	require.True(t, rows.Next())
 	var second int64
 	require.NoError(t, conn.QueryRowContext(t.Context(), insert, 1, 1).Scan(&second))
@@ -114,7 +115,6 @@ func TestReusedWriteRunsWhileItsRowsAreOpen(t *testing.T) {
 		ids = append(ids, id)
 	}
 	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
 	assert.Equal(t, []int64{1, 2}, ids)
 }
 
