@@ -5,9 +5,11 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -28,4 +30,16 @@ func (r Runtime) PositiveID(cmd *cobra.Command, raw, kind string) (int64, error)
 		return 0, r.UsageError(cmd, fmt.Errorf("%s ID must be a positive integer", kind))
 	}
 	return id, nil
+}
+
+// DisplayName renders a safe terminal label for a person.
+func DisplayName(name *string) string {
+	if name == nil {
+		return "-"
+	}
+	safe := textutil.SanitizeTerminal(*name)
+	if strings.TrimSpace(safe) == "" {
+		return "-"
+	}
+	return safe
 }
