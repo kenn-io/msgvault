@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"cmp"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,26 +92,20 @@ func mapMediaType(waMessageType int) string {
 	}
 }
 
+// skippedTypes are the message types that the import does not archive.
+var skippedTypes = []int{
+	7,  // system message
+	10, // missed call
+	11, // status/story
+	15, // deleted message
+	64, // deleted message
+	66, // poll
+	99, // album
+}
+
 // isSkippedType returns true if the message type should be skipped during import.
 func isSkippedType(waMessageType int) bool {
-	switch waMessageType {
-	case 7: // system message
-		return true
-	case 10: // missed call
-		return true
-	case 15: // deleted message
-		return true
-	case 64: // deleted message
-		return true
-	case 66: // poll
-		return true
-	case 99: // album
-		return true
-	case 11: // status/story
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(skippedTypes, waMessageType)
 }
 
 // lidServer is the WhatsApp JID server value for Linked Device IDs (LIDs).

@@ -748,6 +748,17 @@ func (c *Client) importMessage(
 		HasAttachments:          msg.HasAttachments != 0,
 		PreserveAttachmentStats: true,
 	}
+	if exists && existing.ConversationID != convID && msg.ChatROWID != nil {
+		// A message in two chats stays in the first one. A move would take the
+		// policy of that chat to the other one.
+		shared, err := c.inOtherChat(ctx, msg.ROWID, *msg.ChatROWID)
+		if err != nil {
+			return err
+		}
+		if shared {
+			message.ConversationID = existing.ConversationID
+		}
+	}
 	raw, err := marshalMessageRaw(msg, body)
 	if err != nil {
 		return err
@@ -1048,6 +1059,18 @@ func (c *Client) chatMessagesNewestFirst(ctx context.Context, chatROWID int64) i
 			yield(nil, fmt.Errorf("read messages of chat %d: %w", chatROWID, err))
 		}
 	}
+}
+
+// inOtherChat reports whether a message is in a chat besides the given one.
+func (c *Client) inOtherChat(ctx context.Context, messageROWID, chatROWID int64) (bool, error) {
+	var shared bool
+	err := c.db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM chat_message_join WHERE message_id = ? AND chat_id <> ?)`,
+		messageROWID, chatROWID).Scan(&shared)
+	if err != nil {
+		return false, fmt.Errorf("find other chats of message %d: %w", messageROWID, err)
+	}
+	return shared, nil
 }
 
 // ensureConversation gets or creates a conversation for the chat,
