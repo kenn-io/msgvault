@@ -1,4 +1,4 @@
-package cmd
+package cliarchive
 
 import (
 	"path/filepath"
@@ -13,7 +13,7 @@ func TestWriteOwnerLockPath(t *testing.T) {
 
 	assert.Equal(t,
 		filepath.Join(dataDir, "db.write.lock"),
-		writeOwnerLockPath(dataDir),
+		WriteOwnerLockPath(dataDir),
 		"write owner lock path")
 }
 
@@ -23,21 +23,21 @@ func TestTryAcquireWriteOwnerLockExcludesSecondOwner(t *testing.T) {
 
 	dataDir := t.TempDir()
 
-	first, err := tryAcquireWriteOwnerLock(dataDir)
+	first, err := TryAcquireWriteOwnerLock(dataDir)
 	require.NoError(
 		err, "first lock")
 
 	t.Cleanup(func() { require.NoError(first.Close(), "close first lock") })
 
-	second, err := tryAcquireWriteOwnerLock(dataDir)
+	second, err := TryAcquireWriteOwnerLock(dataDir)
 	assert.Nil(second, "second lock")
 	require.Error(err, "second acquisition should fail")
-	require.ErrorAs(err, &writeOwnerLockHeldError{}, "error type")
+	require.ErrorAs(err, &WriteOwnerLockHeldError{}, "error type")
 	assert.Contains(err.Error(), "msgvault process", "error text")
 	require.NoError(
 		first.Close(), "release first lock")
 
-	third, err := acquireWriteOwnerLock(t.Context(), dataDir)
+	third, err := AcquireWriteOwnerLock(t.Context(), dataDir)
 	require.NoError(
 		err, "third lock after release")
 

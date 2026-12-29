@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -758,7 +759,7 @@ func TestRunServeContenderCannotReplaceSavedPort(t *testing.T) {
 	dir := t.TempDir()
 	cfg := lifecycleTestConfig(dir)
 	cfg.Server.APIPort = 0
-	lock, err := tryAcquireDaemonOwnerLock(dir)
+	lock, err := cliarchive.TryAcquireDaemonOwnerLock(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, lock.Close()) })
 
@@ -771,7 +772,7 @@ func TestRunServeContenderCannotReplaceSavedPort(t *testing.T) {
 
 	cmd := &cobra.Command{Use: "serve"}
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	require.ErrorAs(t, runServe(cmd, nil), &daemonOwnerLockHeldError{})
+	require.ErrorAs(t, runServe(cmd, nil), &cliarchive.DaemonOwnerLockHeldError{})
 	saved, err := os.ReadFile(servePortPath(dir))
 	require.NoError(t, err)
 	assert.Equal(t, strconv.Itoa(port), strings.TrimSpace(string(saved)))

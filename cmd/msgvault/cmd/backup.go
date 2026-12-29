@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/backupcmd"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
@@ -529,7 +530,7 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 
 // acquireRestoreExclusionLocks follows daemon startup's lock order and verifies
 // that pathname-based locks refer to the files in the pinned directory.
-func acquireRestoreExclusionLocks(root *os.Root, dir string) (daemonLock *daemonOwnerLock, writeLock *writeOwnerLock, err error) {
+func acquireRestoreExclusionLocks(root *os.Root, dir string) (daemonLock *cliarchive.DaemonOwnerLock, writeLock *cliarchive.WriteOwnerLock, err error) {
 	defer func() {
 		if err != nil {
 			_ = writeLock.Close()
@@ -537,7 +538,7 @@ func acquireRestoreExclusionLocks(root *os.Root, dir string) (daemonLock *daemon
 			daemonLock, writeLock = nil, nil
 		}
 	}()
-	for _, name := range []string{daemonOwnerLockFile, writeOwnerLockFile} {
+	for _, name := range []string{cliarchive.DaemonOwnerLockFile, cliarchive.WriteOwnerLockFile} {
 		file, openErr := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
 		if openErr != nil {
 			return nil, nil, fmt.Errorf("create restore exclusion lock %s: %w", name, openErr)
@@ -546,17 +547,17 @@ func acquireRestoreExclusionLocks(root *os.Root, dir string) (daemonLock *daemon
 			return nil, nil, fmt.Errorf("close restore exclusion lock file %s: %w", name, closeErr)
 		}
 	}
-	daemonLock, err = tryAcquireDaemonOwnerLock(dir)
+	daemonLock, err = cliarchive.TryAcquireDaemonOwnerLock(dir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("acquire daemon exclusion for restore: %w", err)
 	}
-	writeLock, err = tryAcquireWriteOwnerLock(dir)
+	writeLock, err = cliarchive.TryAcquireWriteOwnerLock(dir)
 	if err != nil {
 		return daemonLock, nil, fmt.Errorf("acquire direct-writer exclusion for restore: %w", err)
 	}
 	for _, lock := range []struct{ name, path string }{
-		{daemonOwnerLockFile, daemonOwnerLockPath(dir)},
-		{writeOwnerLockFile, writeOwnerLockPath(dir)},
+		{cliarchive.DaemonOwnerLockFile, cliarchive.DaemonOwnerLockPath(dir)},
+		{cliarchive.WriteOwnerLockFile, cliarchive.WriteOwnerLockPath(dir)},
 	} {
 		rootInfo, statErr := root.Stat(lock.name)
 		if statErr != nil {
@@ -732,7 +733,7 @@ func (c *daemonRestoreTargetCoordinator) validateRestoreTargetContents(
 		return fmt.Errorf("inspect coordinated restore target: %w", err)
 	}
 	for _, entry := range entries {
-		if allowLockFiles && (entry.Name() == daemonOwnerLockFile || entry.Name() == writeOwnerLockFile) {
+		if allowLockFiles && (entry.Name() == cliarchive.DaemonOwnerLockFile || entry.Name() == cliarchive.WriteOwnerLockFile) {
 			info, err := entry.Info()
 			if err != nil {
 				return fmt.Errorf("inspect restore target entry %s: %w", entry.Name(), err)
@@ -750,10 +751,10 @@ func (c *daemonRestoreTargetCoordinator) validateRestoreTargetContents(
 }
 
 type daemonRestoreTargetLease struct {
-	daemonOwner          *daemonOwnerLock
-	writeOwner           *writeOwnerLock
-	targetDaemonOwner    *daemonOwnerLock
-	targetWriteOwner     *writeOwnerLock
+	daemonOwner          *cliarchive.DaemonOwnerLock
+	writeOwner           *cliarchive.WriteOwnerLock
+	targetDaemonOwner    *cliarchive.DaemonOwnerLock
+	targetWriteOwner     *cliarchive.WriteOwnerLock
 	targetRoot           *os.Root
 	databaseFileName     string
 	databaseInfo         fs.FileInfo
@@ -921,7 +922,7 @@ func refuseRestoreIntoDaemonHome(target, dataDir string) error {
 			"backup restore: target %s is the live archive home of a running daemon; stop the destination daemon first or restore elsewhere",
 			target)
 	}
-	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
+	ownershipHeld, err := cliarchive.DaemonOwnerLockHeld(dataDir)
 	if err != nil {
 		return fmt.Errorf("backup restore: inspect daemon ownership: %w", err)
 	}
