@@ -181,9 +181,14 @@ Search mode is always explicit:
 
 A coverage notice below the toolbar reports semantic coverage across six
 distinct states: disabled, building, stale, incomplete, unavailable, and ready.
-msgvault never silently switches the mode you asked for. Semantic-only results
-cannot include unembedded content, while Hybrid keeps full-text coverage and
-labels the semantic contribution.
+Semantic-only results cannot include unembedded content, while Hybrid keeps
+full-text coverage and labels the semantic contribution.
+
+msgvault switches the mode you asked for only when search by meaning is off or
+was never set up. A Semantic or Hybrid search then shows word matches, the mode
+control reads **Full text**, and a hint below the results says search by meaning
+is off. The tab stays on **Full text** until you pick another mode, and your
+saved default search mode doesn't change.
 
 If a search fails, the UI explains what happened and preserves your query.
 **Timed out** means the selected search backend did not finish within the
@@ -192,9 +197,9 @@ result, and your query and filters remain available to retry. **Incompatible
 mode** means the daemon, browser contract, or current index cannot safely honor
 the mode you selected. Update or rebuild the named component, or switch to a
 supported mode. msgvault does not quietly fall back to full-text search for
-either state. When search by meaning is disabled or its index needs a restart
-or rebuild, the error offers **Open Settings** to jump straight to
-**Settings → Overview**.
+either state. When search by meaning is starting, couldn't start, or its index
+needs a restart or rebuild, the error offers **Open Settings** to jump straight
+to **Settings → Overview**.
 
 ### Recording matches
 

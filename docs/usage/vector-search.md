@@ -90,11 +90,13 @@ is running. It shows the download size and proceeds without asking.
 
 ## Turn off search by meaning
 
-Click **Turn off** in the same row while search by meaning is on or indexing. You
-don't need to restart MsgVault. It stops indexing messages and sending their text
-to the provider, and searches match words. If you were searching in Semantic or
-Hybrid mode, the Web UI switches to full text. Semantic people search uses the
-same provider, so it stops too. Photo search has its own setting and stays on.
+Click **Turn off** in the same row while search by meaning is on, indexing, or
+failed to start. You don't need to restart MsgVault. It stops indexing messages
+and sending their text to the provider, and searches match words. If a tab is in
+Semantic or Hybrid mode, the Web UI switches it to **Full text** on its next
+search, and that tab stays on **Full text** until you pick another mode. Your
+saved default search mode doesn't change. Semantic people search uses the same
+provider, so it stops too. Photo search has its own setting and doesn't change.
 
 Search stays off after a restart, even if another app still shares its embedding
 server or built-in search with MsgVault. **Turn off** saves
