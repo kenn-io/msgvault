@@ -3,6 +3,7 @@ package analytics
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"slices"
 
 	"go.kenn.io/msgvault/internal/query"
@@ -24,7 +25,7 @@ func (e *Engine) ArchiveWhileCacheEmpty() *LiveExploreEngine {
 }
 
 // AddNewMail adds saved email to the newest page and returns the number of
-// rows shown that aren't in the cache. Pass sorted match IDs, or nil without a search.
+// rows shown that aren't in the cache. Pass match IDs, or nil without a search.
 func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, limit int, matches []int64) (int, error) {
 	if e.live == nil {
 		return 0, nil
@@ -33,35 +34,22 @@ func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, li
 	if err != nil || state.Revision() != page.CacheRevision {
 		return 0, err
 	}
-	ids := matches
-	if matches != nil {
-		i, found := slices.BinarySearch(matches, state.LastMessageID)
-		if found {
-			i++
-		}
-		ids = matches[i:]
-		if len(ids) == 0 {
-			return 0, nil
-		}
-	}
 	ctx, release, revision, err := e.live.BeginExploreSnapshot(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer release()
 	// Later pages only read the cache. Don't show a partial batch.
-	if matches == nil {
-		ids, err = e.live.newMailIDs(ctx, state.LastMessageID, limit+1)
-		if err != nil || len(ids) == 0 || len(ids) > limit {
-			return 0, err
-		}
+	ids, err := e.live.newMailIDs(ctx, state.LastMessageID, limit+1, matches)
+	if err != nil || len(ids) == 0 || len(ids) > limit {
+		return 0, err
 	}
 	fresh, err := e.live.Explore(ctx, query.ExploreRequest{
 		Context: query.Context{Kinds: []query.EntryKind{query.EntryEmail}},
 		Search:  query.SearchSpec{Mode: query.SearchFullText, CandidateMessageIDs: ids, LexicalIndexRevision: revision},
 		Page:    query.PageSpec{Limit: limit},
 	})
-	if err != nil || fresh.TotalCount > int64(limit) {
+	if err != nil {
 		return 0, err
 	}
 
@@ -113,8 +101,16 @@ func mergeNewMail(page *query.ExploreResponse, fresh []query.EntryRow, limit int
 	return added
 }
 
-func (e *LiveExploreEngine) newMailIDs(ctx context.Context, after int64, limit int) ([]int64, error) {
+func (e *LiveExploreEngine) newMailIDs(ctx context.Context, after int64, limit int, matches []int64) ([]int64, error) {
 	email, args := query.SQLiteMessageTypeCondition("m", []string{query.MessageTypeEmail})
+	if matches != nil {
+		encoded, err := json.Marshal(matches)
+		if err != nil {
+			return nil, err
+		}
+		email += " AND m.id IN (SELECT value FROM json_each(?))"
+		args = append(args, string(encoded))
+	}
 	rows, err := e.QueryContext(ctx, `
 		SELECT m.id FROM messages m
 		WHERE `+email+` AND m.id > ? AND m.sent_at IS NOT NULL AND m.deleted_at IS NULL

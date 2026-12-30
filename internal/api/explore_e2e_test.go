@@ -1583,6 +1583,10 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 
 	mock := f.srv.store.(*mockStore)
 	matches := mock.messages
+	mock.messages = []APIMessage{}
+	mock.total = 0
+	check(searchPage(4, ""), 0)
+
 	mock.messages = append(matches, APIMessage{ID: chatID}, APIMessage{ID: backdated})
 	mock.total = 5
 	check(searchPage(4, ""), 2, 4, 1, 3, backdated)
