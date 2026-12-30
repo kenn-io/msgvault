@@ -51,21 +51,9 @@ func bindImportResult[T any](
 	}
 }
 
-// daemonImportCommand reports an import that runCLIImport runs. Every other
-// import still runs in a child process.
-func daemonImportCommand(args []string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	switch args[0] {
-	case "import", "import-discord-package", "import-gvoice", "import-ics", "import-imazing-csv",
-		"import-imessage", "import-line", "import-linkedin", "import-messages", "import-messenger",
-		"import-reddit", "import-signal", "import-slackdump", "import-synctech-sms", "import-telegram",
-		"import-tiktok", "import-whatsapp", "import-x":
-		return true
-	default:
-		return false
-	}
+// importCommand reports a file import, which the daemon runs itself.
+func importCommand(args []string) bool {
+	return len(args) > 0 && (args[0] == "import" || strings.HasPrefix(args[0], "import-"))
 }
 
 func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) (err error) {
@@ -96,9 +84,11 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 		}}
 		group.AddCommand(newImportGoogleChatCmd(run), newImportInstagramCmd(run),
 			newImportSignalExportCmd(run), newImportWeechatCmd(run))
-		root.AddCommand(group, newImportDiscordPackageCmd(run), newImportGvoiceCmd(run), newImportICSCommand(run),
+		root.AddCommand(group, newImportDiscordPackageCmd(run), newImportEMLCommand(run), newImportEmlxCmd(run),
+			newImportGvoiceCmd(run), newImportICSCommand(run),
 			newImportIMazingCSVCmd(run), newImportImessageCmd(run), newImportLineCmd(run), newImportLinkedInCmd(run),
-			newImportMessagesCmd(run), newImportMessengerCmd(run), newImportRedditCmd(run), newImportSignalCmd(run),
+			newImportMaildirCommand(run), newImportMboxCmd(run), newImportMessagesCmd(run), newImportMessengerCmd(run),
+			newImportPstCmd(run), newImportRedditCmd(run), newImportSignalCmd(run),
 			newImportSlackdumpCmd(run), newImportSynctechSMSCmd(run), newImportTelegramCmd(run),
 			newImportTikTokCmd(run), newImportWhatsAppCmd(run), newImportXCmd(run))
 	})
@@ -107,6 +97,8 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 	}
 	// Only this side has the typed error that decides the code and hint, so the
 	// error is printed here, and the client must not print another.
+	// A canceled mail import that also failed is reported as this failure, not as
+	// interrupted.
 	command, _, findErr := tree.Find(req.Args)
 	if findErr != nil {
 		command = tree
@@ -154,7 +146,10 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	}
 	return operation(ctx, importcmd.Archive{
 		Store: a.store, Config: cfg, Dir: dir,
-		Logger: logger, Out: out, Err: errOut,
+		Logger: logger, Out: out, Err: errOut, RemoteImages: configuredRemoteImageFetcher(cfg),
+		Migrate: func(ctx context.Context) error {
+			return runStartupMigrationsWithNotice(ctx, a.store, state, errOut)
+		},
 		RefreshCache: func(ctx context.Context) error {
 			return cachebuild.RefreshAfterWrite(ctx, cfg.DatabaseDSN(), cfg, logger,
 				func(ctx context.Context, _, _ string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {

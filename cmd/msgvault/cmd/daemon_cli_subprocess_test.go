@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -29,12 +28,8 @@ func TestHelperProcess(t *testing.T) {
 		return
 	}
 	switch os.Getenv("GO_HELPER_MODE") {
-	case "mail-checkpoint":
-		runMailCheckpointHelper()
 	case "paused":
 		os.Exit(ExitCodeSyncPaused)
-	case "interrupted":
-		os.Exit(130)
 	case "exit3":
 		os.Exit(3)
 	case "startup-error":
@@ -69,68 +64,10 @@ func TestHelperProcess(t *testing.T) {
 	}
 }
 
-func runMailCheckpointHelper() {
-	fmt.Println("ready")
-	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
-		os.Exit(1)
-	}
-	if os.Getenv("GO_IMPORT_COMPLETE") == "1" {
-		fmt.Println("Import complete.")
-		os.Exit(0)
-	}
-	fmt.Println("checkpoint saved")
-	os.Exit(130)
-}
-
-func TestDaemonCLICompletedImportAfterCancel(t *testing.T) {
-	t.Setenv("GO_IMPORT_COMPLETE", "1")
-	stdout, err := cancelImport(t, "import-mbox")
-	require.Contains(t, stdout, "Import complete.")
-	require.NoError(t, err)
-}
-
-func TestDaemonCLIImportCancellation(t *testing.T) {
-	for _, command := range []string{"import-mbox", "import-pst"} {
-		t.Run(command, func(t *testing.T) {
-			stdout, err := cancelImport(t, command)
-			require.EqualError(t, err, cliSubprocessExitSentinel)
-			require.Contains(t, stdout, "checkpoint saved")
-		})
-	}
-}
-
-func cancelImport(t *testing.T, command string) (string, error) {
-	t.Helper()
-	useTestCLIExecutable(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var stdout strings.Builder
-	err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{command}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": "mail-checkpoint"}, "", func(stream, data string) error {
-		if stream != "stdout" {
-			return nil
-		}
-		stdout.WriteString(data)
-		if strings.Contains(stdout.String(), "ready") {
-			cancel()
-		}
-		return nil
-	})
-	return stdout.String(), err
-}
-
 func helperProcessCommand(ctx context.Context, mode string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperProcess") //nolint:gosec // os.Args[0] is the test binary; args are fixed test flags.
 	cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "GO_HELPER_MODE="+mode)
 	return cmd
-}
-
-func TestDaemonImportCancellationRequiresRequest(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	waitForDaemonImportCancellation(strings.NewReader(""), cancel)
-	require.NoError(t, ctx.Err(), "a closed pipe must not look like a requested stop")
-	waitForDaemonImportCancellation(strings.NewReader("\n"), cancel)
-	require.ErrorIs(t, ctx.Err(), context.Canceled)
 }
 
 func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
@@ -142,10 +79,7 @@ func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
 	}{
 		{name: "other exit", mode: "exit3", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "paused", mode: "paused", command: "sync-omi", wantEvents: []string{"outcome=paused"}},
-		{name: "interrupted mbox", mode: "interrupted", command: "import-mbox", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
-		{name: "interrupted pst", mode: "interrupted", command: "import-pst", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
-		{name: "interrupted other command", mode: "interrupted", command: "sync-omi", wantError: cliSubprocessExitSentinel},
-		{name: "interrupted emit failure", mode: "interrupted", command: "import-mbox", emitErr: emitErr},
+		{name: "paused emit failure", mode: "paused", command: "sync-omi", emitErr: emitErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			waitErr := helperProcessCommand(t.Context(), tc.mode).Run()
@@ -334,11 +268,4 @@ func TestStreamDaemonCLIPipeDrainsAfterEmitFailure(t *testing.T) {
 	assert.Zero(t, r1.Len())
 	assert.Zero(t, r2.Len())
 	assert.Zero(t, r3.Len())
-}
-
-func useTestCLIExecutable(t *testing.T) {
-	t.Helper()
-	previous := daemonCLIExecutableResolver
-	daemonCLIExecutableResolver = os.Executable
-	t.Cleanup(func() { daemonCLIExecutableResolver = previous })
 }

@@ -189,7 +189,7 @@ failures keep their existing structured payload on stderr. Automate on
 `error.code` and the exit code rather than human message prose.
 
 Local invocation errors and direct API commands return the specific exit codes
-below. Commands whose work runs in a daemon-proxied subprocess still stream
+below. Commands whose work runs in the daemon or in a process it starts stream
 their error output to stderr, and exit `1` on runtime failure (while local
 flag/argument validation still exits `2` or `3`, paused syncs report `75` or a
 paused outcome, and signals exit `130`).
@@ -197,7 +197,7 @@ paused outcome, and signals exit `130`).
 | Exit | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Internal, unclassified, or daemon-proxied subprocess failure |
+| 1 | Internal or unclassified failure, or a failure while the daemon ran the command |
 | 2 | Usage error (unknown command/flag, wrong argument count, missing required flag) |
 | 3 | Invalid value |
 | 4 | Missing resource |
