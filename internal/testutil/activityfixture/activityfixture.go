@@ -211,3 +211,61 @@ func Exec(ctx context.Context, st *store.Store, query string, args ...any) (sql.
 func QueryRow(ctx context.Context, st *store.Store, query string, args ...any) *sql.Row {
 	return st.DB().QueryRowContext(ctx, st.Rebind(query), args...)
 }
+
+// StoredContact is a person's saved contact summary. Coordinates are nil when
+// the summary has none.
+type StoredContact struct {
+	InteractionCount int64
+	FirstAt          *time.Time
+	FirstMessageID   *int64
+	LastAt           *time.Time
+	LastMessageID    *int64
+	LastChannel      *activityrecord.Channel
+	LastSourceID     *int64
+	LastOwner        *string
+	InboundAt        *time.Time
+	InboundID        *int64
+	OutboundAt       *time.Time
+	OutboundID       *int64
+}
+
+// ReadStoredContact reads the saved row itself. Store.ContactStateContext
+// recalculates a stale summary from events, so it can hide a wrong saved one.
+func ReadStoredContact(t *testing.T, st *store.Store, personID int64) StoredContact {
+	t.Helper()
+	var contact StoredContact
+	require.NoError(t, QueryRow(t.Context(), st, `
+		SELECT interaction_count,
+		       first_contact_at, first_contact_message_id,
+		       last_contact_at, last_contact_message_id,
+		       last_contact_channel, last_contact_source_id, last_contact_owner,
+		       last_inbound_at, last_inbound_message_id,
+		       last_outbound_at, last_outbound_message_id
+		FROM person_contact_state WHERE person_id = ?
+	`, personID).Scan(
+		&contact.InteractionCount,
+		&contact.FirstAt, &contact.FirstMessageID,
+		&contact.LastAt, &contact.LastMessageID,
+		&contact.LastChannel, &contact.LastSourceID, &contact.LastOwner,
+		&contact.InboundAt, &contact.InboundID,
+		&contact.OutboundAt, &contact.OutboundID,
+	), "read the saved contact summary of person %d", personID)
+	for _, at := range []*time.Time{contact.FirstAt, contact.LastAt, contact.InboundAt, contact.OutboundAt} {
+		if at != nil {
+			*at = at.UTC()
+		}
+	}
+	return contact
+}
+
+// OneInboundContact is the summary of a person whose only direct contact is one
+// received message.
+func OneInboundContact(event *activityrecord.Event) StoredContact {
+	return StoredContact{
+		InteractionCount: 1,
+		FirstAt:          &event.OccurredAt, FirstMessageID: &event.MessageID,
+		LastAt: &event.OccurredAt, LastMessageID: &event.MessageID,
+		LastChannel: &event.Channel, LastSourceID: event.OwnerSourceID, LastOwner: &event.OwnerAddress,
+		InboundAt: &event.OccurredAt, InboundID: &event.MessageID,
+	}
+}

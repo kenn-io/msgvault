@@ -173,6 +173,8 @@ func TestProjectActivityBatchRetractsAndMovesDirectEvidenceAuthoritatively(t *te
 	_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(
 		t.Context(), []activityrepo.Projection{initial})
 	require.NoError(err)
+	assert.Equal(activityfixture.OneInboundContact(initial.Event),
+		activityfixture.ReadStoredContact(t, f.Store, oldPersonID))
 
 	_, err = activityfixture.Exec(t.Context(), f.Store,
 		`UPDATE messages SET metadata = ? WHERE id = ?`, activityfixture.Touch("move"), messageID)
@@ -181,6 +183,10 @@ func TestProjectActivityBatchRetractsAndMovesDirectEvidenceAuthoritatively(t *te
 	_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(
 		t.Context(), []activityrepo.Projection{moved})
 	require.NoError(err)
+	assert.Equal(activityfixture.StoredContact{},
+		activityfixture.ReadStoredContact(t, f.Store, oldPersonID))
+	assert.Equal(activityfixture.OneInboundContact(moved.Event),
+		activityfixture.ReadStoredContact(t, f.Store, newPerson.ID))
 
 	oldState, err := f.Store.ContactStateContext(t.Context(), oldPersonID, occurredAt)
 	require.NoError(err)
@@ -218,6 +224,8 @@ func TestProjectActivityBatchRetractsAndMovesDirectEvidenceAuthoritatively(t *te
 	_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(
 		t.Context(), []activityrepo.Projection{retraction})
 	require.NoError(err)
+	assert.Equal(activityfixture.StoredContact{},
+		activityfixture.ReadStoredContact(t, f.Store, newPerson.ID))
 	newState, err = f.Store.ContactStateContext(t.Context(), newPerson.ID, occurredAt)
 	require.NoError(err)
 	assert.Zero(newState.InteractionCount)
@@ -731,7 +739,9 @@ func TestProjectActivityBatchRecomputesEveryContactRelevantChange(t *testing.T) 
 			projection *activityrepo.Projection,
 			personID int64,
 		)
-		check func(
+		// stored is the summary the second batch must save.
+		stored func(event *activityrecord.Event) activityfixture.StoredContact
+		check  func(
 			t *testing.T,
 			state store.ContactState,
 			original time.Time,
@@ -746,6 +756,9 @@ func TestProjectActivityBatchRecomputesEveryContactRelevantChange(t *testing.T) 
 				_ int64,
 			) {
 				projection.Event.Persons[0].Evidence = activityrecord.EvidenceCoPresence
+			},
+			stored: func(*activityrecord.Event) activityfixture.StoredContact {
+				return activityfixture.StoredContact{}
 			},
 			check: func(t *testing.T, state store.ContactState, _ time.Time) {
 				t.Helper()
@@ -765,6 +778,7 @@ func TestProjectActivityBatchRecomputesEveryContactRelevantChange(t *testing.T) 
 				projection.Event.OccurredAt = redated
 				projection.Event.LocalDate = redated.Format(time.DateOnly)
 			},
+			stored: activityfixture.OneInboundContact,
 			check: func(t *testing.T, state store.ContactState, original time.Time) {
 				t.Helper()
 				require.NotNil(t, state.LastContactAt)
@@ -780,6 +794,12 @@ func TestProjectActivityBatchRecomputesEveryContactRelevantChange(t *testing.T) 
 				_ int64,
 			) {
 				projection.Event.Direction = activityrecord.DirectionOutbound
+			},
+			stored: func(event *activityrecord.Event) activityfixture.StoredContact {
+				contact := activityfixture.OneInboundContact(event)
+				contact.OutboundAt, contact.OutboundID = contact.InboundAt, contact.InboundID
+				contact.InboundAt, contact.InboundID = nil, nil
+				return contact
 			},
 			check: func(t *testing.T, state store.ContactState, original time.Time) {
 				t.Helper()
@@ -817,6 +837,7 @@ func TestProjectActivityBatchRecomputesEveryContactRelevantChange(t *testing.T) 
 				*projection = updated
 				projection.Event.OwnerAddress = "other-owner@example.com"
 			},
+			stored: activityfixture.OneInboundContact,
 			check: func(t *testing.T, state store.ContactState, _ time.Time) {
 				t.Helper()
 				assert.Equal(t, activityrecord.ChannelChat, state.LastContactChannel)
@@ -840,6 +861,8 @@ func TestProjectActivityBatchRecomputesEveryContactRelevantChange(t *testing.T) 
 			_, err := activityrepo.New(f.Store).ProjectActivityBatchContext(
 				t.Context(), []activityrepo.Projection{initial})
 			require.NoError(err)
+			require.Equal(activityfixture.OneInboundContact(initial.Event),
+				activityfixture.ReadStoredContact(t, f.Store, personID))
 
 			_, err = activityfixture.Exec(t.Context(), f.Store,
 				`UPDATE messages SET metadata = ? WHERE id = ?`, activityfixture.Touch(test.name), messageID)
@@ -850,6 +873,8 @@ func TestProjectActivityBatchRecomputesEveryContactRelevantChange(t *testing.T) 
 			_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(
 				t.Context(), []activityrepo.Projection{replacement})
 			require.NoError(err)
+			assert.Equal(t, test.stored(replacement.Event),
+				activityfixture.ReadStoredContact(t, f.Store, personID))
 			state, err := f.Store.ContactStateContext(
 				t.Context(), personID, occurredAt)
 			require.NoError(err)

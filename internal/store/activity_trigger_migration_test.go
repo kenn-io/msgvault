@@ -86,11 +86,14 @@ func TestActivityUpgradeRetractsUnsentContact(t *testing.T) {
 	newerAt := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
 	olderID := f.NewMessage().WithSentAt(olderAt).Create(t, f.Store)
 	messageID := f.NewMessage().WithSentAt(newerAt).Create(t, f.Store)
-	_, err := activityrepo.New(f.Store).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{
-		activityfixture.ForMessage(t, f, olderID, personID, olderAt),
-		activityfixture.ForMessage(t, f, messageID, personID, newerAt),
-	})
+	older := activityfixture.ForMessage(t, f, olderID, personID, olderAt)
+	newer := activityfixture.ForMessage(t, f, messageID, personID, newerAt)
+	_, err := activityrepo.New(f.Store).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{older, newer})
 	require.NoError(err)
+	both := activityfixture.OneInboundContact(newer.Event)
+	both.InteractionCount = 2
+	both.FirstAt, both.FirstMessageID = &olderAt, &olderID
+	assert.Equal(both, activityfixture.ReadStoredContact(t, f.Store, personID))
 	labels := f.EnsureLabels(map[string]string{"DRAFT": "Drafts"}, "system")
 	// Reproduce an older projector's event without running attribution hooks.
 	_, err = activityfixture.Exec(t.Context(), f.Store, `INSERT INTO message_labels(message_id, label_id) VALUES (?, ?)`, messageID, labels["DRAFT"])
@@ -110,6 +113,8 @@ func TestActivityUpgradeRetractsUnsentContact(t *testing.T) {
 	projection.Event = nil
 	_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{projection})
 	require.NoError(err)
+	assert.Equal(activityfixture.OneInboundContact(older.Event),
+		activityfixture.ReadStoredContact(t, f.Store, personID))
 	state, err := f.Store.ContactStateContext(t.Context(), personID, newerAt)
 	require.NoError(err)
 	require.NotNil(state.LastContactAt)
