@@ -94,13 +94,11 @@ func TestCacheRefreshMatrixAttachmentSizeUpdatesMessageFacts(t *testing.T) {
 	req.NoError(err)
 	ref := store.AttachmentRef{SourceAttachmentID: "matrix:mxc://example.org/file", StoragePath: "aa/" + strings.Repeat("a", 64), ContentHash: strings.Repeat("a", 64), Size: 1}
 	req.NoError(s.ReplaceMessageMatrixAttachments(t.Context(), messageID, []store.AttachmentRef{ref}))
-	_, err = Build(t.Context(), dbPath, analyticsDir, true)
-	req.NoError(err)
-	check.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	ref.Size = 42
 	req.NoError(s.ReplaceMessageMatrixAttachments(t.Context(), messageID, []store.AttachmentRef{ref}))
 	check.True(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
+	_, err = Build(t.Context(), dbPath, analyticsDir, true)
 	req.NoError(err)
 	db, err := sql.Open("duckdb", smallDuckDB)
 	req.NoError(err)

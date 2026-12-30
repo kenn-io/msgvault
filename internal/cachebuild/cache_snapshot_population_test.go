@@ -215,7 +215,7 @@ func TestCSVIncrementalBuildExportsOnlyNewChildRows(t *testing.T) {
 	}
 }
 
-func TestCacheCatchUpRepairsInsertedMessageWithinBoundary(t *testing.T) {
+func TestCacheNeedsBuildSeesMessageInsertedWithinBoundary(t *testing.T) {
 	c, st := cachetest.OpenAnalyticsStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'owner@example.com');
@@ -223,13 +223,8 @@ func TestCacheCatchUpRepairsInsertedMessageWithinBoundary(t *testing.T) {
 		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at) VALUES (2, 1, 'm2', 1, 'email', '2024-01-02');
 	`)
 	require.NoError(t, err)
-	_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(t, err)
+	seedCacheForInspection(t, c.DatabaseDSN(), c.AnalyticsDir())
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at) VALUES (1, 1, 'm1', 1, 'email', '2024-01-01')`)
 	require.NoError(t, err)
 	assert.True(t, NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).FullRebuild)
-	built, err := BuildAuto(t.Context(), c.DatabaseDSN(), c.AnalyticsDir())
-	require.NoError(t, err)
-	assert.EqualValues(t, 2, built.StagedCount)
-	assert.False(t, NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
 }

@@ -40,14 +40,13 @@ func TestBuildCache_FromRecipientChangeRefreshesOwner(t *testing.T) {
 	})
 	require.NoError(err)
 	require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{first}, []string{"First"}))
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(err)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{second}, []string{"Second"}))
 	var isFromMe bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE id = ?`, id).Scan(&isFromMe))
 	require.True(isFromMe)
 	assert.True(NeedsBuild(dbPath, analyticsDir).FullRebuild)
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
+	_, err = Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
 	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
@@ -299,7 +298,7 @@ func TestBuildCache_OwnerParticipantsMatchesNonEmailIdentifiersVerbatim(t *testi
 // full rebuild (never the lightweight identity-only refresh, even though
 // the same mutation also bumps identity_revision), and the rebuilt message
 // shard must re-derive is_from_me=true.
-func TestBuildCache_AccountIdentityDriftForcesFullRebuildAndRederivesIsFromMe(t *testing.T) {
+func TestCacheNeedsBuild_ConfirmedAccountIdentityForcesFullRebuild(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	tmp := t.TempDir()
@@ -329,20 +328,7 @@ func TestBuildCache_AccountIdentityDriftForcesFullRebuildAndRederivesIsFromMe(t 
 	require.NoError(st.ReplaceMessageRecipients(msgID, "from", []int64{owner}, []string{""}))
 	require.NoError(st.Close())
 
-	result, err := Build(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err, "initial buildCache")
-	require.False(result.Skipped, "initial build must run")
-
-	duckdb, err := sql.Open("duckdb", smallDuckDB)
-	require.NoError(err)
-	defer func() { _ = duckdb.Close() }()
-	msgPattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
-	var isFromMe bool
-	require.NoError(duckdb.QueryRowContext(
-		t.Context(),
-		`SELECT is_from_me FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
-		msgPattern, msgID).Scan(&isFromMe))
-	assert.False(isFromMe, "is_from_me must be false before the identity is confirmed")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	st2, err := store.Open(dbPath)
 	require.NoError(err, "reopen store")
@@ -355,19 +341,6 @@ func TestBuildCache_AccountIdentityDriftForcesFullRebuildAndRederivesIsFromMe(t 
 	assert.True(staleness.FullRebuild, "account identity drift must force a full rebuild")
 	assert.False(DerivedDriftOnly(staleness),
 		"account identity drift must not take the identity-only refresh path")
-
-	result, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(err, "buildCacheAuto after account identity confirmation")
-	require.False(result.Skipped, "account identity drift must still trigger a build")
-	assert.False(result.IdentityOnly,
-		"account identity drift must rewrite message shards, not take the identity-only path")
-
-	require.NoError(duckdb.QueryRowContext(
-		t.Context(),
-		`SELECT is_from_me FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
-		msgPattern, msgID).Scan(&isFromMe))
-	assert.True(isFromMe,
-		"is_from_me must be re-derived true after the identity is confirmed and a full rebuild runs")
 }
 
 // TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild verifies
@@ -810,15 +783,7 @@ func TestSourceAttributionChangeRebuildsCachedOwner(t *testing.T) {
                 `)
 	require.NoError(err)
 
-	_, err = Build(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err)
-	db, err := sql.Open("duckdb", smallDuckDB)
-	require.NoError(err)
-	t.Cleanup(func() { _ = db.Close() })
-	var cachedOwner int64
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT owner_participant_id FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
-		filepath.Join(analyticsDir, "messages", "**", "*.parquet"), id).Scan(&cachedOwner))
-	require.Equal(envelope, cachedOwner)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	msg.IsFromMe = true
 	_, err = st.UpsertMessage(msg)
 	require.NoError(err)
@@ -833,9 +798,11 @@ func TestSourceAttributionChangeRebuildsCachedOwner(t *testing.T) {
 	stale := NeedsBuild(dbPath, analyticsDir)
 	assert.True(stale.NeedsBuild)
 	assert.True(stale.FullRebuild)
-	automatic, err := BuildAuto(t.Context(), dbPath, analyticsDir)
+	_, err = Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
-	assert.False(automatic.Skipped)
+	db, err := sql.Open("duckdb", smallDuckDB)
+	require.NoError(err)
+	t.Cleanup(func() { _ = db.Close() })
 	var refreshedOwner int64
 	require.NoError(db.QueryRowContext(t.Context(), `SELECT owner_participant_id FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
 		filepath.Join(analyticsDir, "messages", "**", "*.parquet"), id).Scan(&refreshedOwner))

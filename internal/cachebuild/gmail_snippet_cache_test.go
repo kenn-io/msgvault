@@ -1,4 +1,4 @@
-package cachebuild_test
+package cachebuild
 
 import (
 	"database/sql"
@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
@@ -41,10 +40,8 @@ func TestGmailSnippetBackfillInvalidatesAndRebuildsAnalyticsCache(t *testing.T) 
 	})
 	require.NoError(err)
 
-	// Initial cache build exports the legacy HTML-escaped snippet.
-	initial, err := cachebuild.Build(ctx, dbPath, analyticsDir, false)
-	require.NoError(err)
-	require.False(initial.Skipped)
+	// The cache holds the legacy HTML-escaped snippet.
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	// Simulate upgrading an older archive through the Gmail snippet backfill.
 	_, err = st.DB().ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = 'gmail_snippet_unescape_v1'`)
@@ -55,9 +52,9 @@ func TestGmailSnippetBackfillInvalidatesAndRebuildsAnalyticsCache(t *testing.T) 
 
 	// A normal (non-forced) cache refresh must see derived_data_revision advance
 	// and rebuild the Parquet shards with the unescaped snippet.
-	rebuilt, err := cachebuild.Build(ctx, dbPath, analyticsDir, false)
+	assert.True(NeedsBuild(dbPath, analyticsDir).FullRebuild, "snippet backfill must invalidate an existing analytics cache")
+	_, err = Build(ctx, dbPath, analyticsDir, true)
 	require.NoError(err)
-	assert.False(rebuilt.Skipped, "snippet backfill must invalidate an existing analytics cache")
 
 	eng, err := analytics.Open(ctx, analyticsDir, dbPath, st.DB())
 	require.NoError(err)

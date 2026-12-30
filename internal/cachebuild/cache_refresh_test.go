@@ -893,9 +893,7 @@ func TestScheduledCacheBuildDelay(t *testing.T) {
 
 func TestDaemonDuckDBEnginesUseIsolatedSpillDirectories(t *testing.T) {
 	requirements := require.New(t)
-	c, s := cachetest.OpenAnalyticsStore(t)
-	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
+	c, s := publishedPolicyFixture(t)
 
 	longLived, err := OpenDaemonDuckDBEngine(t.Context(), c, s)
 	requirements.NoError(err)

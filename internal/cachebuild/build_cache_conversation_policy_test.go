@@ -669,23 +669,6 @@ func TestBuildCachePolicyFenceHeldThroughPublication(t *testing.T) {
 	require.NoError(t, s.SetConversationPolicyOverride(ctx, 1, "full-room", conversationpolicy.Cold))
 }
 
-func TestBuildCachePolicyCSVProjection(t *testing.T) {
-	requirements := require.New(t)
-
-	previous := cacheSnapshotGOOS
-	cacheSnapshotGOOS = "windows"
-	t.Cleanup(func() { cacheSnapshotGOOS = previous })
-	c, s := cachetest.PolicyFixture(t)
-	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-	e, err := OpenDaemonDuckDBEngine(t.Context(), c, s)
-	requirements.NoError(err)
-	t.Cleanup(func() { require.NoError(t, e.Close()) })
-	result, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
-	requirements.NoError(err)
-	assert.EqualValues(t, 1, result.Rows[0][0])
-}
-
 func TestIdentityRefreshPolicyKeepsColdChildStatisticsExcluded(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

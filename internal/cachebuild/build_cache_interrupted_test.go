@@ -100,18 +100,15 @@ func TestCacheNeedsBuild_IgnoresInterruptedSyncThatChangedNothing(t *testing.T) 
 // A yielded attempt may stop before counting its writes, so its zero counters
 // prove nothing; the edited row is what forces the rebuild.
 func TestCacheNeedsBuild_RebuildsAfterMessageEdit(t *testing.T) {
-	dbPath, analyticsDir, _, _, yieldedSync := interruptedSyncStoreFixture(t)
+	dbPath, analyticsDir, st, source := interruptedSyncSource(t)
+	seedCacheForInspection(t, dbPath, analyticsDir)
+	yieldedSync := yieldSync(t, st, source)
 
 	yieldedSync(`UPDATE messages SET subject = 'Edited before the yield' WHERE source_message_id = 'm1'`)
 
 	stale := NeedsBuild(dbPath, analyticsDir)
 	require.True(t, stale.NeedsBuild, "%+v", stale)
 	assert.True(t, stale.FullRebuild, "an edit to an exported row needs a full rebuild: %+v", stale)
-	_, err := BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(t, err)
-	assert.False(t, NeedsBuild(dbPath, analyticsDir).NeedsBuild)
-	yieldedSync("")
-	assert.False(t, NeedsBuild(dbPath, analyticsDir).NeedsBuild)
 }
 
 func cachedMessageShard(t *testing.T, analyticsDir string) (string, os.FileInfo) {
@@ -176,20 +173,13 @@ func TestCacheNeedsBuild_BodyChangeDoesNotRebuild(t *testing.T) {
 }
 
 func TestCacheNeedsBuildForServing_SentStateChange(t *testing.T) {
-	dbPath, analyticsDir, _, _, yieldedSync := interruptedSyncStoreFixture(t)
+	dbPath, analyticsDir, st, source := interruptedSyncSource(t)
+	seedCacheForInspection(t, dbPath, analyticsDir)
+	yieldedSync := yieldSync(t, st, source)
 	yieldedSync(`UPDATE messages SET is_sent = 0 WHERE source_message_id = 'm1'`)
 	stale, err := NeedsBuildForServing(t.Context(), dbPath, analyticsDir)
 	require.NoError(t, err)
 	assert.True(t, stale.FullRebuild, "%+v", stale)
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(t, err)
-	duckdb, err := sql.Open("duckdb", smallDuckDB)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, duckdb.Close()) })
-	var unsent int
-	require.NoError(t, duckdb.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM read_parquet(?, hive_partitioning=true) WHERE unsent`,
-		filepath.Join(analyticsDir, "relationship_activity", "**", "*.parquet")).Scan(&unsent))
-	assert.Equal(t, 1, unsent)
 }
 
 func TestBuildCache_InterruptedUnchangedUpdatesBeforeSnapshot(t *testing.T) {

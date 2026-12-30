@@ -104,22 +104,30 @@ func TestScheduledCalendarRefreshReusesUnchangedPartitions(t *testing.T) {
 	cancelled.Status = gcal.StatusCancelled
 	added := event("added", 2029)
 	refresh(e, organizer, moved, attendees, crossYear, cancelled, added)
-	checkCacheAgainstFull(t, dbPath, dir)
 	for _, path := range shards {
 		info, err := os.Stat(path)
 		require.NoError(err)
 		assert.True(os.SameFile(appended["messages/year=2021/"+filepath.Base(path)], info))
 	}
+	// An explicit rebuild at the same cutoff must recreate every file with
+	// the same contents.
+	refreshed := copyPublishedCacheFixture(t, root)
+	state, err := cachepub.ReadCacheSyncState(dir)
+	require.NoError(err)
+	now := CacheExportNow
+	CacheExportNow = func() time.Time { return state.LastSyncAt }
+	_, err = Build(t.Context(), dbPath, dir, true)
+	CacheExportNow = now
+	require.NoError(err)
+	assertSameCacheDatasets(t, filepath.Join(refreshed, "analytics"), dir)
+	path := "messages/year=2021/data_0.parquet"
+	assert.False(os.SameFile(original[path], cacheParquetFiles(t, dir)[path]), "explicit rebuild must recreate files")
 	// A write-through edit has no completed sync to invalidate the cache.
 	cancelled.Status = gcal.StatusConfirmed
 	cancelled.Description = "Updated details"
 	_, err = syncer.PersistEvent(t.Context(), api.Calendars[0], cancelled)
 	require.NoError(err)
-	require.True(NeedsBuild(dbPath, dir).NeedsBuild)
-	_, err = Build(t.Context(), dbPath, dir, true)
-	require.NoError(err)
-	path := "messages/year=2021/data_0.parquet"
-	assert.False(os.SameFile(original[path], cacheParquetFiles(t, dir)[path]), "explicit rebuild must recreate files")
+	assert.True(NeedsBuild(dbPath, dir).NeedsBuild)
 }
 
 func cacheParquetFiles(tb testing.TB, dir string) map[string]os.FileInfo {
@@ -226,74 +234,66 @@ func TestCacheReuseInterruptionAndRetry(t *testing.T) {
 }
 
 func TestCacheReuseChecksEnvelopeAndRecoversMissingShard(t *testing.T) {
-	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			cachetest.SetPairedCacheSnapshotMode(t, tc.csv != "")
-			root := cachetest.SetupSQLite(t)
-			path, dir := filepath.Join(root, "test.db"), filepath.Join(root, "cache")
-			db, err := sql.Open("sqlite3", path)
-			require.NoError(err)
-			defer func() { require.NoError(db.Close()) }()
-			_, err = db.ExecContext(t.Context(), `
-				CREATE TABLE sync_runs(id INTEGER PRIMARY KEY, source_id INTEGER, started_at DATETIME, completed_at DATETIME,
-					status TEXT, sync_type TEXT, messages_added INTEGER, messages_updated INTEGER);
-				INSERT INTO sync_runs VALUES (1,1,datetime('now'),datetime('now'),'completed','incremental',5,0);
-				UPDATE messages SET sender_id = 1 WHERE id IN (2,3);
-				INSERT INTO account_identities(source_id, address) VALUES (1,'alice@example.com');`)
-			require.NoError(err)
-			_, err = Build(t.Context(), path, dir, true)
-			require.NoError(err)
-			original := cacheParquetFiles(t, dir)
-			// A confirmed envelope alias must match independently of the current
-			// sender. Invalid but present addresses must still block fallback.
-			_, err = db.ExecContext(t.Context(), `
-				INSERT INTO account_identities(source_id, address) VALUES (1,'ALICE-ENVELOPE@example.com');
-				UPDATE message_recipients SET email_address=CAST(x'ff' AS TEXT) WHERE message_id=2 AND recipient_type='from';
-				UPDATE sync_runs SET messages_updated=2;`)
-			require.NoError(err)
-			_, err = BuildAuto(t.Context(), path, dir)
-			require.NoError(err)
-			labels := "labels/data.parquet"
-			current := cacheParquetFiles(t, dir)
-			require.Contains(current, labels)
-			assert.True(os.SameFile(original[labels], current[labels]))
-			fresh := checkCacheAgainstFull(t, path, dir)
-			if tc.csv != "" {
-				return // The retry below does not depend on the reader.
-			}
+	require := require.New(t)
+	assert := assert.New(t)
+	root := cachetest.SetupSQLite(t)
+	path, dir := filepath.Join(root, "test.db"), filepath.Join(root, "cache")
+	db, err := sql.Open("sqlite3", path)
+	require.NoError(err)
+	defer func() { require.NoError(db.Close()) }()
+	_, err = db.ExecContext(t.Context(), `
+		CREATE TABLE sync_runs(id INTEGER PRIMARY KEY, source_id INTEGER, started_at DATETIME, completed_at DATETIME,
+			status TEXT, sync_type TEXT, messages_added INTEGER, messages_updated INTEGER);
+		INSERT INTO sync_runs VALUES (1,1,datetime('now'),datetime('now'),'completed','incremental',5,0);
+		UPDATE messages SET sender_id = 1 WHERE id IN (2,3);
+		INSERT INTO account_identities(source_id, address) VALUES (1,'alice@example.com');`)
+	require.NoError(err)
+	_, err = Build(t.Context(), path, dir, true)
+	require.NoError(err)
+	original := cacheParquetFiles(t, dir)
+	// A confirmed envelope alias must match independently of the current
+	// sender. Invalid but present addresses must still block fallback.
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO account_identities(source_id, address) VALUES (1,'ALICE-ENVELOPE@example.com');
+		UPDATE message_recipients SET email_address=CAST(x'ff' AS TEXT) WHERE message_id=2 AND recipient_type='from';
+		UPDATE sync_runs SET messages_updated=2;`)
+	require.NoError(err)
+	_, err = BuildAuto(t.Context(), path, dir)
+	require.NoError(err)
+	labels := "labels/data.parquet"
+	current := cacheParquetFiles(t, dir)
+	require.Contains(current, labels)
+	assert.True(os.SameFile(original[labels], current[labels]))
+	fresh := checkCacheAgainstFull(t, path, dir)
 
-			// Only the sync counter changes below. Keep the same scoring
-			// cutoff so the full export also checks the recovered generation.
-			state, err := cachepub.ReadCacheSyncState(fresh)
-			require.NoError(err)
-			now := CacheExportNow
-			CacheExportNow = func() time.Time { return state.LastSyncAt }
-			t.Cleanup(func() { CacheExportNow = now })
+	// Only the sync counter changes below. Keep the same scoring
+	// cutoff so the full export also checks the recovered generation.
+	state, err := cachepub.ReadCacheSyncState(fresh)
+	require.NoError(err)
+	now := CacheExportNow
+	CacheExportNow = func() time.Time { return state.LastSyncAt }
+	t.Cleanup(func() { CacheExportNow = now })
 
-			// Lose a shard after readiness validation. A fresh source-only retry
-			// must replace the entire generation, including earlier staged links.
-			_, err = db.ExecContext(t.Context(), "UPDATE sync_runs SET messages_updated=3")
-			require.NoError(err)
-			attempts := 0
-			BuildCacheBeforeMessagesExportHook = func() error {
-				attempts++
-				if attempts == 1 {
-					return os.Rename(filepath.Join(dir, "messages", "year=2024", "data_0.parquet"), filepath.Join(root, "lost.parquet"))
-				}
-				return nil
-			}
-			t.Cleanup(func() { BuildCacheBeforeMessagesExportHook = nil })
-			_, err = BuildAuto(t.Context(), path, dir)
-			BuildCacheBeforeMessagesExportHook = nil
-			require.NoError(err)
-			require.Equal(2, attempts)
-			assert.False(os.SameFile(current[labels], cacheParquetFiles(t, dir)[labels]))
-			assert.Empty(cacheStagingPaths(t, dir))
-			assertSameCacheDatasets(t, dir, fresh)
-		})
+	// Lose a shard after readiness validation. A fresh source-only retry
+	// must replace the entire generation, including earlier staged links.
+	_, err = db.ExecContext(t.Context(), "UPDATE sync_runs SET messages_updated=3")
+	require.NoError(err)
+	attempts := 0
+	BuildCacheBeforeMessagesExportHook = func() error {
+		attempts++
+		if attempts == 1 {
+			return os.Rename(filepath.Join(dir, "messages", "year=2024", "data_0.parquet"), filepath.Join(root, "lost.parquet"))
+		}
+		return nil
 	}
+	t.Cleanup(func() { BuildCacheBeforeMessagesExportHook = nil })
+	_, err = BuildAuto(t.Context(), path, dir)
+	BuildCacheBeforeMessagesExportHook = nil
+	require.NoError(err)
+	require.Equal(2, attempts)
+	assert.False(os.SameFile(current[labels], cacheParquetFiles(t, dir)[labels]))
+	assert.Empty(cacheStagingPaths(t, dir))
+	assertSameCacheDatasets(t, dir, fresh)
 }
 
 func TestCacheReusePolicyReconciliationLeavesPublishedFilesIntact(t *testing.T) {

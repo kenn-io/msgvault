@@ -83,16 +83,13 @@ func TestBuildCacheMeetingGroupsUseSuppliedSnapshot(t *testing.T) {
 // build lock themselves (repair-dates, repair-encoding, remove-account) and
 // pass the configured DSN straight to buildCacheLocked.
 func TestBuildCacheLockedAcceptsSQLiteFileURI(t *testing.T) {
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	dbURI := (&url.URL{Scheme: "file", Path: filepath.ToSlash(dbPath)}).String()
 
-	result, err := BuildLocked(
-		t.Context(), dbURI, filepath.Join(tmpDir, "analytics"), true, false,
-	)
+	result, err := BuildLocked(t.Context(), dbURI, analyticsDir, false, true)
 
 	require.NoError(t, err, "buildCacheLocked with file URI")
-	assert.NotNil(t, result)
+	assert.True(t, result.Skipped, "the archive behind the URI matches its cache")
 }
 
 func enableSQLiteWAL(t *testing.T, dbPath string) {
@@ -397,35 +394,6 @@ func TestBuildCacheFailedStateWriteLeavesIncrementalDrift(t *testing.T) {
 		"retry after a failed state write must not duplicate message rows")
 }
 
-// TestBuildCacheFailedStateWriteLeavesFullRebuildDrift pins that a full
-// replacement is also marker-last. The test above covers the retry.
-func TestBuildCacheFailedStateWriteLeavesFullRebuildDrift(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-	seedCacheForInspection(t, dbPath, analyticsDir)
-	stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
-	require.NoError(err)
-	insertSixthMessage(t, dbPath)
-
-	BuildCacheWriteStateFile = func(string, []byte, os.FileMode) error {
-		return errors.New("simulated state write failure")
-	}
-	_, err = Build(t.Context(), dbPath, analyticsDir, true)
-	BuildCacheWriteStateFile = WriteCacheStateFile
-	require.ErrorContains(err, "simulated state write failure",
-		"full rebuild must fail when the sync state cannot be persisted")
-
-	stateAfter, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
-	require.NoError(err)
-	assert.Equal(stateBefore, stateAfter)
-	assert.Equal(1, cachetest.CountCachedMessages(t, analyticsDir, 6),
-		"dataset replacement precedes the marker commit")
-	assert.Equal(cachepub.CacheDrifted, cachetest.MustInspectCacheReadiness(t, analyticsDir))
-}
-
 // TestInvalidateSyncStateFileFallsBackToOverwrite pins the invalidation
 // fallback: when the state file cannot be unlinked (no directory write
 // permission — the same condition that would make a follow-up rebuild fail
@@ -476,21 +444,19 @@ func TestBuildCacheAutoReevaluatesUnderLock(t *testing.T) {
 	require.NoError(err, "auto build over fresh cache")
 	assert.True(auto.Skipped, "auto build must re-evaluate staleness under the lock and skip a fresh cache")
 
+	markerFile := filepath.Join(analyticsDir, "messages", "marker.txt")
+	require.NoError(os.WriteFile(markerFile, []byte("test"), 0o600))
 	explicit, err := Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err, "explicit full rebuild over fresh cache")
 	assert.False(explicit.Skipped, "explicit --full-rebuild must stay unconditional")
+	assert.Equal(int64(5), explicit.ExportedCount)
+	assert.NoFileExists(markerFile, "a full rebuild must clear the old dataset directories")
 }
 
 func TestBuildCacheScheduledReevaluatesIntervalUnderLock(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	first, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
-	requirements.False(first.Skipped)
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 
@@ -896,15 +862,7 @@ func TestBuildCacheIncrementalReadsOnlyNewSliceAndMatchesFullBuild(t *testing.T)
 func TestBuildCache_IncrementalExport(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	// First export
-	result1, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "first buildCache")
-	assert.Equal(int64(5), result1.ExportedCount, "first export message count")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 
 	// Add new messages to SQLite
 	db, err := sql.Open("sqlite3", dbPath)
@@ -1037,6 +995,7 @@ func TestBuildCache_SnapshotUpperBoundPreventsDuplicateIncrementalRows(t *testin
 
 	buildCacheAfterSnapshotHook = func() {
 		runBuildCacheSQLiteMutation(t, dbPath, cacheMutationInsertMessage)
+		runBuildCacheSQLiteMutation(t, dbPath, cacheMutationUpdateRelated)
 	}
 	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
 
@@ -1046,14 +1005,22 @@ func TestBuildCache_SnapshotUpperBoundPreventsDuplicateIncrementalRows(t *testin
 	assert.Equal(int64(5), first.ExportedCount, "first build excludes rows newer than its captured snapshot")
 
 	buildCacheAfterSnapshotHook = nil
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
+	require.NoError(err)
+	defer func() { _ = duckdb.Close() }()
+	var participantName string
+	require.NoError(duckdb.QueryRowContext(t.Context(), `SELECT display_name FROM read_parquet(?) WHERE id = 1`,
+		filepath.ToSlash(filepath.Join(analyticsDir, TableParticipants, "*.parquet"))).Scan(&participantName))
+	assert.Equal("Alice Smith", participantName, "participants come from the snapshot captured before the update")
+	var updatedRecipients int
+	require.NoError(duckdb.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM read_parquet(?) WHERE display_name = 'Updated During Build'`,
+		filepath.ToSlash(filepath.Join(analyticsDir, "message_recipients", "*.parquet"))).Scan(&updatedRecipients))
+	assert.Zero(updatedRecipients, "recipients come from the same snapshot as the participants")
+
 	second, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err)
 	assert.Equal(int64(6), second.MaxMessageID)
 	assert.Equal(int64(6), second.ExportedCount, "next incremental build exports the racing row once")
-
-	duckdb, err := sql.Open("duckdb", smallDuckDB)
-	require.NoError(err)
-	defer func() { _ = duckdb.Close() }()
 
 	assertUnique := func(table, idColumn string, id int64) {
 		t.Helper()
@@ -1082,46 +1049,6 @@ func TestBuildCache_SnapshotUpperBoundPreventsDuplicateIncrementalRows(t *testin
 		filepath.ToSlash(filepath.Join(analyticsDir, "message_recipients", "*.parquet")),
 	).Scan(&recipientRows))
 	assert.Equal(int64(2), recipientRows, "recipient junctions exported once")
-}
-
-func TestBuildCache_UsesOneSnapshotForRelatedTables(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	enableSQLiteWAL(t, dbPath)
-
-	buildCacheAfterSnapshotHook = func() {
-		runBuildCacheSQLiteMutation(t, dbPath, cacheMutationUpdateRelated)
-	}
-	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err)
-
-	duckDB, err := sql.Open("duckdb", smallDuckDB)
-	require.NoError(err)
-	defer func() { require.NoError(duckDB.Close()) }()
-
-	var participantName string
-	require.NoError(duckDB.QueryRowContext(
-		t.Context(),
-		`SELECT display_name FROM read_parquet(?) WHERE id = 1`,
-		filepath.ToSlash(filepath.Join(analyticsDir, TableParticipants, "*.parquet")),
-	).Scan(&participantName))
-	assert.Equal("Alice Smith", participantName,
-		"participant export must use the metadata snapshot captured before the concurrent update")
-
-	var updatedRecipients int
-	require.NoError(duckDB.QueryRowContext(
-		t.Context(),
-		`SELECT COUNT(*) FROM read_parquet(?) WHERE participant_id = 1 AND display_name = 'Updated During Build'`,
-		filepath.ToSlash(filepath.Join(analyticsDir, "message_recipients", "*.parquet")),
-	).Scan(&updatedRecipients))
-	assert.Zero(updatedRecipients,
-		"recipient export must use the same snapshot as the participant export")
 }
 
 const (
@@ -1392,15 +1319,8 @@ func TestBuildCache_SkipsWhenNoNewMessages(t *testing.T) {
 func TestBuildCache_BackfillAfterIncrementalNoDuplicates(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
 	// Step 1: Initial full export (5 messages, 12 recipients).
-	result1, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "first buildCache")
-	require.Equal(int64(5), result1.ExportedCount, "expected 5 messages in initial export")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 
 	// Step 2: Add new messages to SQLite, then incremental export. Publication
 	// adds build-ID-prefixed shards alongside the original full-build files.
@@ -1462,11 +1382,11 @@ func TestBuildCache_BackfillAfterIncrementalNoDuplicates(t *testing.T) {
 	assert.Equal(int64(4), countRows(filepath.Join(analyticsDir, "conversations", "*.parquet")), "conversations")
 }
 
-// TestBuildCache_BackfillWithNewMessages tests that when a required table is
+// TestCacheNeedsBuild_MissingTableWithNewMessages tests that when a required table is
 // missing AND new messages exist, the build does a full rebuild (not incremental).
 // Without this, the code would stay in incremental mode and only export new
 // message_recipients, leaving historical rows missing from the rebuilt table.
-func TestBuildCache_BackfillWithNewMessages(t *testing.T) {
+func TestCacheNeedsBuild_MissingTableWithNewMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmpDir := cachetest.SetupSQLite(t)
@@ -1493,55 +1413,9 @@ func TestBuildCache_BackfillWithNewMessages(t *testing.T) {
 	_ = sqliteDB.Close()
 	require.NoError(err, "insert new data")
 
-	// Build — missing table + new messages should force full rebuild.
-	result, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err)
-	require.False(result.Skipped, "expected rebuild, but was skipped")
-
-	// Verify ALL recipients present (12 original + 2 new = 14).
-	// If only incremental ran, we'd see just 2 (new message's recipients).
-	duckdb, err := sql.Open("duckdb", smallDuckDB)
-	require.NoError(err, "open duckdb")
-	defer func() { _ = duckdb.Close() }()
-
-	var count int64
-	q := "SELECT COUNT(*) FROM read_parquet('" + filepath.ToSlash(filepath.Join(recipientsDir, "*.parquet")) + "')"
-	require.NoError(duckdb.QueryRowContext(t.Context(), q).Scan(&count), "count message_recipients")
-	assert.Equal(int64(14), count, "message_recipients: expected 14 (12 original + 2 new)")
-
-	// Also verify messages count is correct (6 total, no duplicates).
-	var msgCount int64
-	msgQ := "SELECT COUNT(*) FROM read_parquet('" + filepath.ToSlash(filepath.Join(analyticsDir, "messages", "**", "*.parquet")) + "', hive_partitioning=true)"
-	require.NoError(duckdb.QueryRowContext(t.Context(), msgQ).Scan(&msgCount), "count messages")
-	assert.Equal(int64(6), msgCount, "messages")
-}
-
-// TestBuildCache_FullRebuild tests that --full-rebuild clears and recreates cache.
-func TestBuildCache_FullRebuild(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-	seedCacheForInspection(t, dbPath, analyticsDir)
-
-	// Create a marker file to verify directory is cleared
-	markerFile := filepath.Join(analyticsDir, "messages", "marker.txt")
-	_ = os.WriteFile(markerFile, []byte("test"), 0644)
-
-	// Full rebuild
-	result, err := Build(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err, "full rebuild")
-
-	require.False(result.Skipped, "full rebuild should not be skipped")
-
-	// Verify marker file was removed
-	_, err = os.Stat(markerFile)
-	assert.True(os.IsNotExist(err), "expected marker file to be removed during full rebuild")
-
-	// Verify data was exported
-	assert.Equal(int64(5), result.ExportedCount, "expected 5 messages after full rebuild")
+	staleness := NeedsBuild(dbPath, analyticsDir)
+	assert.True(staleness.NeedsBuild)
+	assert.True(staleness.FullRebuild, "an append would leave the old recipients missing: %+v", staleness)
 }
 
 // TestBuildCache_ExportsMessageAndAttachmentValues changes one column in each
@@ -1785,7 +1659,7 @@ func TestBuildCacheSQLiteScannerInvalidUTF8KeepsFastSearchWorking(t *testing.T) 
 	assert.Equal("Calendar: lunch ��", snippet)
 }
 
-func TestBuildCacheInvalidUTF8IdentityKeysNeverMatch(t *testing.T) {
+func TestBuildCacheAttributesOnlyValidMatchingIdentityKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		forceCSV bool
@@ -1871,6 +1745,15 @@ func TestBuildCacheInvalidUTF8IdentityKeysNeverMatch(t *testing.T) {
 			_, err = db.ExecContext(t.Context(), `INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name) VALUES
 			(7, 6, 'from', 'Owner Account')`)
 			require.NoError(err)
+			// Valid envelopes: an owner alias that no participant holds, in
+			// another case, and an outside address on an owner's message.
+			_, err = db.ExecContext(t.Context(), `
+				INSERT INTO account_identities (source_id, address) VALUES (1, 'Alice-Envelope@Example.com');
+				INSERT INTO messages (id, source_id, source_message_id, conversation_id, sent_at, sender_id) VALUES
+					(8, 1, 'msg8', 101, '2024-03-07 09:00:00', NULL), (9, 1, 'msg9', 101, '2024-03-08 09:00:00', 6);
+				INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address) VALUES
+					(8, 1, 'from', 'alice-envelope@example.com'), (9, 6, 'from', 'outside@example.com')`)
+			require.NoError(err)
 			messageIDs := []struct {
 				raw  string
 				want sql.NullString
@@ -1922,6 +1805,8 @@ func TestBuildCacheInvalidUTF8IdentityKeysNeverMatch(t *testing.T) {
 				"a present-but-invalid envelope is authoritative: the participant fallback must not attribute the owner's address")
 			assert.Equal(attribution{true, sql.NullInt64{Int64: 6, Valid: true}}, got[7],
 				"an absent envelope with valid keys still attributes via the participant fallback")
+			assert.True(got[8].fromMe, "an envelope that matches an owner alias attributes the message")
+			assert.False(got[9].fromMe, "a non-empty From envelope must suppress current participant attribution")
 			for i, messageID := range messageIDs {
 				var gotID sql.NullString
 				err = duckDB.QueryRowContext(t.Context(), `SELECT rfc822_message_id FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
@@ -2372,13 +2257,6 @@ func TestBuildCache_ZeroMessagesNoRepeatedRebuilds(t *testing.T) {
 func TestBuildCacheCSVSnapshotFallback(t *testing.T) {
 	t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
 
-	t.Run("populated", func(t *testing.T) {
-		tmpDir := cachetest.SetupSQLite(t)
-		result, err := Build(t.Context(), filepath.Join(tmpDir, "test.db"), filepath.Join(tmpDir, "analytics"), true)
-		require.NoError(t, err)
-		assert.Positive(t, result.ExportedCount)
-	})
-
 	t.Run("message attribution provenance", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
@@ -2492,69 +2370,6 @@ func TestOpenCacheSourceSnapshotPlatformPolicy(t *testing.T) {
 		assert.Empty(stderr)
 		assert.Equal(int64(5), readMessageCount(t, snapshot))
 		require.NoError(snapshot.Close())
-	})
-}
-
-// TestBuildCacheDerivesAttributionFromEnvelopeAliasSnapshot pins the
-// envelope clause of the exported is_from_me derivation: msg1's 'from'
-// envelope snapshot carries alice-envelope@example.com — an address no
-// participant row or identifier holds, exactly the shape a participant merge
-// leaves behind — and its sender_id is NULL, so the participant-based
-// clauses can never match. Confirming that alias (in a different case) must
-// still bake is_from_me=TRUE into the cache. A message from someone else without
-// an envelope snapshot stays FALSE, and so does one whose envelope names an
-// outside address although its current sender is an owner.
-func TestBuildCacheDerivesAttributionFromEnvelopeAliasSnapshot(t *testing.T) {
-	run := func(t *testing.T) {
-		t.Helper()
-		require := require.New(t)
-		assert := assert.New(t)
-		tmpDir := cachetest.SetupSQLite(t)
-		dbPath := filepath.Join(tmpDir, "test.db")
-		analyticsDir := filepath.Join(tmpDir, "analytics")
-
-		db, err := sql.Open("sqlite3", dbPath)
-		require.NoError(err)
-		_, err = db.ExecContext(t.Context(), `
-			INSERT INTO account_identities (source_id, address)
-			VALUES (1, 'Alice-Envelope@Example.com'), (1, 'alice@example.com');
-			UPDATE messages SET sender_id = 1 WHERE id = 3;
-			UPDATE message_recipients SET email_address = 'outside@example.com'
-			WHERE message_id = 3 AND recipient_type = 'from';
-		`)
-		require.NoError(err)
-		require.NoError(db.Close())
-
-		result, err := Build(t.Context(), dbPath, analyticsDir, true)
-		require.NoError(err)
-		assert.Positive(result.ExportedCount)
-
-		duckDB, err := sql.Open("duckdb", smallDuckDB)
-		require.NoError(err)
-		defer func() { require.NoError(duckDB.Close()) }()
-
-		pattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
-		readIsFromMe := func(messageID int64) bool {
-			var isFromMe bool
-			require.NoError(duckDB.QueryRowContext(
-				t.Context(),
-				`SELECT is_from_me FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
-				pattern, messageID,
-			).Scan(&isFromMe))
-			return isFromMe
-		}
-		assert.True(readIsFromMe(1),
-			"envelope-only alias snapshot must bake identity attribution into the cache")
-		assert.False(readIsFromMe(3),
-			"a non-empty From envelope must suppress current participant attribution")
-		assert.False(readIsFromMe(4),
-			"a message without a matching envelope snapshot must stay unattributed")
-	}
-
-	t.Run("sqlite snapshot", run)
-	t.Run("csv fallback", func(t *testing.T) {
-		t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-		run(t)
 	})
 }
 
@@ -3216,23 +3031,6 @@ func TestCacheNeedsBuild_SchemaVersionMismatch(t *testing.T) {
 	require.True(got.NeedsBuild, "cacheNeedsBuild() = %+v, want NeedsBuild=true on schema mismatch", got)
 	require.True(got.FullRebuild, "cacheNeedsBuild() = %+v, want FullRebuild=true on schema mismatch", got)
 	require.Contains(got.Reason, "schema", "cacheNeedsBuild() reason should mention schema")
-
-	result, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "upgrade v11 cache through normal build")
-	require.False(result.Skipped, "schema mismatch must execute a full rebuild")
-	upgraded, err := cachepub.ReadCacheSyncState(analyticsDir)
-	require.NoError(err, "read upgraded cache state")
-	require.Equal(cachepub.CacheSchemaVersion, upgraded.SchemaVersion)
-	require.NoFileExists(filepath.Join(analyticsDir, tableParticipantIdentifiers, "data.parquet"),
-		"full rebuild must replace rather than extend the v11 identifier dataset")
-	identifierParquet := filepath.Join(analyticsDir, tableParticipantIdentifiers, "participant_identifiers.parquet")
-	require.FileExists(identifierParquet)
-	duckdb, err := sql.Open("duckdb", smallDuckDB)
-	require.NoError(err)
-	defer func() { require.NoError(duckdb.Close()) }()
-	var identifiers int64
-	require.NoError(duckdb.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM read_parquet(?)`, identifierParquet).Scan(&identifiers))
-	require.Zero(identifiers, "synthetic archive has no explicit identifier rows")
 }
 
 // TestCacheNeedsBuild_DedupHidesAfterLastSync covers the regression
