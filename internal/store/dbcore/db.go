@@ -13,21 +13,22 @@ import (
 
 // Executor runs statements through the archive's logged, rebinding connection or transaction.
 type Executor interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-	QueryContext(context.Context, string, ...any) (*sqltrace.Rows, error)
-	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 type Dialect interface {
-	Rebind(string) string
+	Rebind(query string) string
 	Now() string
-	TimestampParam(time.Time) any
+	TimestampParam(t time.Time) any
 }
 
 // Tx borrows an existing transaction. Only its owner can commit or roll it back.
 type Tx struct {
 	Executor
 	Dialect
+
 	Postgres bool
 }
 
@@ -35,6 +36,7 @@ type Tx struct {
 type DB struct {
 	Executor
 	Dialect
+
 	Postgres  bool
 	WithTx    func(context.Context, func(Tx) error) error
 	RetryBusy func(context.Context, string, func() error) error
