@@ -30,6 +30,7 @@ type stubIdentityRebuildStore struct {
 	Store        *store.Store
 	refreshCalls int
 	buildCh      chan bool // receives each build's fullRebuild argument
+	stopped      chan error
 }
 
 func newStubIdentityRebuildStore(st *store.Store, buildCh chan bool) *stubIdentityRebuildStore {
@@ -46,9 +47,14 @@ func (s *stubIdentityRebuildStore) RefreshIdentityDatasets(_ context.Context) (i
 }
 
 func (s *stubIdentityRebuildStore) BuildCLICache(
-	_ context.Context, fullRebuild bool, _ func(CLICacheBuildEvent) error,
+	ctx context.Context, fullRebuild bool, _ func(CLICacheBuildEvent) error,
 ) error {
 	s.buildCh <- fullRebuild
+	if s.stopped != nil {
+		<-ctx.Done()
+		s.stopped <- ctx.Err()
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -99,6 +105,23 @@ func assertNoPendingCacheBuild(t *testing.T, wrapped *stubIdentityRebuildStore) 
 		t.Fatalf("unexpected background cache build (fullRebuild=%v)", fullRebuild)
 	default:
 	}
+}
+
+func TestShutdownCancelsIdentityCacheRebuild(t *testing.T) {
+	t.Parallel()
+	srv, wrapped, _ := newIdentityRebuildTestServer(t)
+	wrapped.stopped = make(chan error, 1)
+
+	w := doCLIIdentityRequest(t, srv, http.MethodPost, `{
+		"account": "alice@example.com",
+		"identifier": "extra@example.com",
+		"signal": "manual"
+	}`)
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	requireCacheBuild(t, wrapped)
+
+	require.NoError(t, srv.Shutdown(t.Context()))
+	assert.ErrorIs(t, receive(t, wrapped.stopped, "cache rebuild cancellation"), context.Canceled)
 }
 
 func TestAddCLIIdentity_NewIdentifierSchedulesCacheRebuild(t *testing.T) {
