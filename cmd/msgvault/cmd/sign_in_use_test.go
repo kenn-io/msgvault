@@ -171,6 +171,28 @@ func TestGoogleSignInUsedBySettings(t *testing.T) {
 		{name: "mail schedule", setup: func(f *signInFixture) {
 			f.cfg.Accounts = []config.AccountSchedule{{Email: signInTestEmail, Enabled: true, Schedule: "0 2 * * *"}}
 		}, calendar: "[[accounts]] entry " + signInTestEmail},
+		{name: "mail schedule beside a mail import", setup: func(f *signInFixture) {
+			f.source(sourceTypeMbox, signInTestEmail)
+			f.cfg.Accounts = []config.AccountSchedule{{Email: signInTestEmail, Enabled: true, Schedule: "0 2 * * *"}}
+		}, calendar: "[[accounts]] entry " + signInTestEmail},
+		{name: "mail schedule of a Teams account", setup: func(f *signInFixture) {
+			f.source(sourceTypeTeams, signInTestEmail)
+			f.cfg.Accounts = []config.AccountSchedule{{Email: signInTestEmail, Enabled: true, Schedule: "0 2 * * *"}}
+		}},
+		{name: "Google calendars chosen beside Microsoft", setup: func(f *signInFixture) {
+			f.calendar(mscalendar.SourceType, signInTestEmail, "a")
+			f.cfg.GCal = []config.GCalSource{{Name: "work", Email: signInTestEmail, Calendars: []string{"primary"}}}
+		}, gmail: "[[gcal]] entry work"},
+		{name: "Microsoft calendar settings", setup: func(f *signInFixture) {
+			f.calendar(mscalendar.SourceType, signInTestEmail, "a")
+			f.cfg.GCal = []config.GCalSource{{Name: "work", Email: signInTestEmail}}
+		}},
+		{name: "calendar settings override a service account", setup: func(f *signInFixture) {
+			f.cfg.OAuth.Apps = map[string]config.OAuthApp{"robot": {ServiceAccountKey: "synthetic.json"}, "user": {}}
+			source := f.calendar(sourceTypeCalendar, signInTestEmail, "robot")
+			require.NoError(f.t, f.store.UpdateSourceOAuthApp(f.t.Context(), source.ID, sql.NullString{String: "robot", Valid: true}))
+			f.cfg.GCal = []config.GCalSource{{Name: "work", Email: signInTestEmail, OAuthApp: "user"}}
+		}, gmail: "[[gcal]] entry work"},
 		{name: "Drive backup", setup: func(f *signInFixture) {
 			f.cfg.SynctechSMS.Sources = []config.SynctechSMSSource{{Name: "phone", Backend: "drive", GoogleAccount: signInTestEmail}}
 		}, gmail: "SMS backup from Google Drive phone", calendar: "SMS backup from Google Drive phone"},
@@ -277,6 +299,28 @@ func TestGoogleSignInOfEquivalentAddresses(t *testing.T) {
 		}
 	}
 
+	// Settings of another spelling keep the shared grant, also when they are of
+	// the removed kind.
+	for _, kind := range []string{sourceTypeGmail, sourceTypeCalendar} {
+		t.Run("settings of the other spelling/"+kind, func(t *testing.T) {
+			f := newSignInFixture(t)
+			f.cfg.Accounts = []config.AccountSchedule{{Email: signInTestAlias, Enabled: true, Schedule: "0 2 * * *"}}
+			f.cfg.GCal = []config.GCalSource{{Name: "work", Email: signInTestAlias}}
+			f.saveToken(f.tokens(), signInTestEmail, signInTestClient)
+			f.saveToken(f.tokens(), signInTestAlias, signInTestClient)
+			source := f.source(sourceTypeGmail, signInTestEmail)
+			if kind == sourceTypeCalendar {
+				_, _, err := f.store.RemoveSourceSerialized(t.Context(), source.ID)
+				require.NoError(t, err)
+				source = f.calendar(sourceTypeCalendar, signInTestEmail, "primary")
+			}
+			output := f.remove(source)
+			assert.Contains(t, output, "[[accounts]] entry "+signInTestAlias+", [[gcal]] entry work")
+			assert.Zero(t, f.revoked)
+			assert.NoFileExists(t, f.tokens().TokenPath(signInTestEmail))
+			assert.FileExists(t, f.tokens().TokenPath(signInTestAlias))
+		})
+	}
 	t.Run("linked token files", func(t *testing.T) {
 		f := newSignInFixture(t)
 		first := f.source(sourceTypeGmail, signInTestAlias)
@@ -311,16 +355,22 @@ func TestGoogleSignInOfEquivalentAddresses(t *testing.T) {
 }
 
 func TestKeptGmailSignInWarnsAboutLeftoverSchedule(t *testing.T) {
-	for _, scheduled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("scheduled=%t", scheduled), func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		accounts []config.AccountSchedule
+		warns    bool
+	}{
+		"none":        {},
+		"scheduled":   {[]config.AccountSchedule{{Email: signInTestEmail, Enabled: true, Schedule: "0 2 * * *"}}, true},
+		"disabled":    {[]config.AccountSchedule{{Email: signInTestEmail, Schedule: "0 2 * * *"}}, false},
+		"no schedule": {[]config.AccountSchedule{{Email: signInTestEmail, Enabled: true}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
 			f := newSignInFixture(t)
-			if scheduled {
-				f.cfg.Accounts = []config.AccountSchedule{{Email: signInTestEmail, Enabled: true, Schedule: "0 2 * * *"}}
-			}
+			f.cfg.Accounts = tc.accounts
 			f.calendar(sourceTypeCalendar, signInTestEmail, "primary")
 			f.saveToken(f.tokens(), signInTestEmail, signInTestClient)
 			output := f.remove(f.source(sourceTypeGmail, signInTestEmail))
-			assert.Equal(t, scheduled, strings.Contains(output, "config.toml still schedules "+signInTestEmail))
+			assert.Equal(t, tc.warns, strings.Contains(output, "config.toml still schedules "+signInTestEmail))
 		})
 	}
 }

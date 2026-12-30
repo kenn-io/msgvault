@@ -538,7 +538,7 @@ func removeDiscordCredentialAfterCascade(
 			"Warning: Discord credential was preserved because the removed source had an active sync")
 		return
 	}
-	users, use, err := signInUsers(cmd.Context(), s, cfg, sourceTypeDiscord, func(user signInUser) (signInUse, error) {
+	users, use, err := signInUsers(cmd.Context(), s, cfg, sourceTypeDiscord, "", func(user signInUser) (signInUse, error) {
 		if user.kind != sourceTypeDiscord {
 			return signInUnused, nil
 		}
@@ -732,7 +732,7 @@ func microsoftMailSignInUsers(ctx context.Context, s *store.Store, cfg *config.C
 	if graph {
 		typ = sourceTypeMSMail
 	}
-	return signInUsers(ctx, s, cfg, typ, func(user signInUser) (signInUse, error) {
+	return signInUsers(ctx, s, cfg, typ, email, func(user signInUser) (signInUse, error) {
 		if user.kind != typ {
 			return signInUnused, nil
 		}
@@ -749,7 +749,7 @@ func removeMicrosoftCalendarSignIn(cmd *cobra.Command, s *store.Store, state *in
 	if _, err := os.Stat(manager.TokenPath(email)); errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	users, use, err := signInUsers(cmd.Context(), s, state.cfg, mscalendar.SourceType, func(user signInUser) (signInUse, error) {
+	users, use, err := signInUsers(cmd.Context(), s, state.cfg, mscalendar.SourceType, email, func(user signInUser) (signInUse, error) {
 		if user.kind == mscalendar.SourceType && strings.EqualFold(user.account, email) {
 			return signInTokenUsed, nil
 		}
@@ -766,7 +766,7 @@ func removeMicrosoftCalendarSignIn(cmd *cobra.Command, s *store.Store, state *in
 
 // removeBeeperSignIn deletes the token that every Beeper account shares.
 func removeBeeperSignIn(cmd *cobra.Command, s *store.Store, cfg *config.Config) {
-	users, use, err := signInUsers(cmd.Context(), s, cfg, sourceTypeBeeper, func(user signInUser) (signInUse, error) {
+	users, use, err := signInUsers(cmd.Context(), s, cfg, sourceTypeBeeper, "", func(user signInUser) (signInUse, error) {
 		if user.kind == sourceTypeBeeper {
 			return signInTokenUsed, nil
 		}

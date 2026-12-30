@@ -45,15 +45,15 @@ const (
 	signInTokenUsed
 )
 
-// signInUsers names everything that still uses a sign-in after a source of
-// removedType is gone. uses decides for one candidate. When any answer is
+// signInUsers names everything that still uses a sign-in after a source of kind
+// and account is gone. uses decides for one candidate. When any answer is
 // unknown, the error comes with signInTokenUsed: a sign-in that is left behind
 // does less harm than lost access.
 func signInUsers(
-	ctx context.Context, s *store.Store, cfg *config.Config, removedType string,
+	ctx context.Context, s *store.Store, cfg *config.Config, kind, account string,
 	uses func(signInUser) (signInUse, error),
 ) ([]string, signInUse, error) {
-	candidates, err := signInCandidates(ctx, s, cfg, removedType)
+	candidates, err := signInCandidates(ctx, s, cfg, kind, account)
 	if err != nil {
 		return nil, signInTokenUsed, err
 	}
@@ -75,9 +75,9 @@ func signInUsers(
 	return names, result, nil
 }
 
-// signInCandidates lists live sources and the settings that need no source.
-// Settings of the removed type don't count: they outlive every removal.
-func signInCandidates(ctx context.Context, s *store.Store, cfg *config.Config, removedType string) ([]signInUser, error) {
+// signInCandidates lists live sources and the settings that need no source. The
+// removed account's own settings don't count, because removal leaves them behind.
+func signInCandidates(ctx context.Context, s *store.Store, cfg *config.Config, kind, account string) ([]signInUser, error) {
 	sources, err := s.ListSourcesContext(ctx, "")
 	if err != nil {
 		return nil, fmt.Errorf("list remaining accounts: %w", err)
@@ -110,28 +110,36 @@ func signInCandidates(ctx context.Context, s *store.Store, cfg *config.Config, r
 		}
 		users = append(users, user)
 	}
-	live := users
-	if removedType != sourceTypeGmail {
-		for _, entry := range cfg.Accounts {
-			// A schedule without a source signs in to Gmail with its email.
-			if !slices.ContainsFunc(sources, func(source *store.Source) bool {
-				return strings.EqualFold(source.Identifier, entry.Email) || strings.EqualFold(source.DisplayName.String, entry.Email)
-			}) {
-				users = append(users, signInUser{kind: signInKindSchedule, account: entry.Email,
-					name: "[[accounts]] entry " + entry.Email})
-			}
+	calendarsOf := func(kind, account string) bool {
+		return slices.ContainsFunc(users, func(user signInUser) bool { return user.kind == kind && user.account == account })
+	}
+	var settings []signInUser
+	for _, entry := range cfg.Accounts {
+		if kind == sourceTypeGmail && entry.Email == account {
+			continue
+		}
+		direct, err := schedulesGmailDirectly(ctx, s, entry.Email)
+		if err != nil {
+			return nil, err
+		}
+		if direct {
+			settings = append(settings, signInUser{kind: signInKindSchedule, account: entry.Email,
+				name: "[[accounts]] entry " + entry.Email})
 		}
 	}
-	if removedType != sourceTypeCalendar {
-		for _, entry := range cfg.GCal {
-			if !slices.ContainsFunc(live, func(user signInUser) bool {
-				return (user.kind == sourceTypeCalendar || user.kind == mscalendar.SourceType) && strings.EqualFold(user.account, entry.Email)
-			}) {
-				users = append(users, signInUser{kind: sourceTypeCalendar, account: normalizeCalendarAccountEmail(entry.Email),
-					app: entry.OAuthApp, name: "[[gcal]] entry " + entry.Name})
-			}
+	for _, entry := range cfg.GCal {
+		email := normalizeCalendarAccountEmail(entry.Email)
+		if kind == sourceTypeCalendar && email == account {
+			continue
 		}
+		// As in the scheduled sync, an entry can stand for a Microsoft account only.
+		if calendarsOf(mscalendar.SourceType, email) && !calendarsOf(sourceTypeCalendar, email) && len(entry.Calendars) == 0 {
+			continue
+		}
+		settings = append(settings, signInUser{kind: sourceTypeCalendar, account: email,
+			app: entry.OAuthApp, name: "[[gcal]] entry " + entry.Name})
 	}
+	users = append(users, settings...)
 	for _, entry := range cfg.SynctechSMS.Sources {
 		if entry.Backend == "drive" {
 			users = append(users, signInUser{kind: signInKindDriveBackup, account: entry.GoogleAccount,
@@ -150,6 +158,16 @@ func signInCandidates(ctx context.Context, s *store.Store, cfg *config.Config, r
 		}
 	}
 	return users, nil
+}
+
+// schedulesGmailDirectly reports whether a scheduled sync of email finds no
+// source and so signs in to Gmail with email itself.
+func schedulesGmailDirectly(ctx context.Context, s *store.Store, email string) (bool, error) {
+	sources, retired, err := findScheduledSyncSources(ctx, s, email)
+	if err != nil {
+		return false, fmt.Errorf("find scheduled account %s: %w", email, err)
+	}
+	return len(sources) == 0 && !retired, nil
 }
 
 // calendarSourceAccount returns the address that signs in for a calendar.
@@ -185,7 +203,7 @@ func removeGoogleSignIn(cmd *cobra.Command, s *store.Store, cfg *config.Config, 
 	if info, err := manager.InspectToken(ctx, email); err == nil && !info.Exists {
 		return
 	}
-	users, use, err := signInUsers(ctx, s, cfg, removedType, func(user signInUser) (signInUse, error) {
+	users, use, err := signInUsers(ctx, s, cfg, removedType, email, func(user signInUser) (signInUse, error) {
 		return googleSignInUse(ctx, cfg, manager, email, user)
 	})
 	if use != signInUnused {
@@ -258,16 +276,17 @@ func googleSignInUse(ctx context.Context, cfg *config.Config, manager *oauth.Man
 // warnLeftoverGmailSchedule covers a removed account that is still scheduled.
 // Its sign-in still works, so the next run would add the account again.
 func warnLeftoverGmailSchedule(cmd *cobra.Command, s *store.Store, cfg *config.Config, email string) {
-	users, err := signInCandidates(cmd.Context(), s, cfg, "")
-	if err != nil {
-		return
-	}
-	for _, user := range users {
-		if user.kind == signInKindSchedule && oauth.SameGoogleAccount(user.account, email) {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-				"Warning: config.toml still schedules %s. Delete its [[accounts]] entry and restart the daemon, or the next scheduled sync adds the account again without its mail.\n",
-				user.account)
+	for _, entry := range cfg.ScheduledAccounts() {
+		if entry.Email != email {
+			continue
 		}
+		if direct, err := schedulesGmailDirectly(cmd.Context(), s, email); err != nil || !direct {
+			return
+		}
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+			"Warning: config.toml still schedules %s. Delete its [[accounts]] entry and restart the daemon, or the next scheduled sync adds the account again without its mail.\n",
+			email)
+		return
 	}
 }
 
