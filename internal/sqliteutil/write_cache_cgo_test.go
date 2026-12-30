@@ -59,6 +59,10 @@ func TestRepeatedWritesCompileOnce(t *testing.T) {
 	assert.Equal(t, 1, *compiles, "a write that returns rows is reused too")
 }
 
+func TestWithSelectIsNotAWrite(t *testing.T) {
+	assert.False(t, singleWrite("WITH attribution AS (SELECT ? AS parent_id) SELECT parent_id FROM attribution"))
+}
+
 func TestRepeatedWithWriteCompilesOnce(t *testing.T) {
 	const upsert = `
 		WITH attribution AS (SELECT ? AS parent_id)
