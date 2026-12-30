@@ -145,10 +145,19 @@ func Import[L any](ctx context.Context, st *store.Store, spec Spec, now time.Tim
 		return &store.Checkpoint{MessagesProcessed: sum.MeetingsProcessed, MessagesAdded: sum.MeetingsAdded, MessagesUpdated: sum.MeetingsUpdated, ErrorsCount: sum.Errors}
 	}
 	defer func() {
+		// A provider panic must release the daemon's source lock just like
+		// an ordinary failure. Never expose provider data from the panic.
+		if recover() != nil {
+			retErr = errors.New("unexpected internal failure")
+		}
 		slices.Sort(sum.Diagnostics)
 		sum.Diagnostics = slices.Compact(sum.Diagnostics)
 		if retErr != nil {
-			retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(runID, spec.Label+" sync incomplete", checkpoint()))
+			// Finish the run even after cancellation, retaining its SQL diagnostics.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			retErr = errors.Join(retErr, scoped.FailSyncWithCheckpointContext(
+				cleanup, runID, spec.Label+" sync incomplete", checkpoint()))
 		}
 	}()
 	current, err := scoped.GetSourceByIDContext(ctx, source.ID)

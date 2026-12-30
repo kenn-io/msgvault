@@ -2482,7 +2482,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if command, args := a.maintenanceCommand(req); command != nil {
 		return a.runMaintenance(ctx, command, args, emitSubprocess)
 	}
-	runSubprocess := func(ctx context.Context) error {
+	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
 		}
@@ -2490,6 +2490,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			return a.runSourceCommand(ctx, command, req, emit)
 		}
 		args := req.Args
+		if len(args) > 0 && (args[0] == "sync-bland" || args[0] == "sync-twilio") {
+			return a.runCallSync(ctx, args, emitSubprocess)
+		}
 		if req.GrantDecided {
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
 		}
@@ -2517,7 +2520,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	}
 	if !attachmentProducingCommand(req.Args) {
 		if len(req.Args) == 0 || req.Args[0] != removeAccountCommandName {
-			return runSubprocess(ctx)
+			return runCommand(ctx)
 		}
 		emitWarning := func(message string) error {
 			if emit == nil {
@@ -2526,10 +2529,10 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			return emit(api.CLIRunEvent{Type: cliStreamStderr, Data: message})
 		}
 		return attachmentjobs.Remove(
-			ctx, a.attachmentMaintenance, runSubprocess, emitWarning,
+			ctx, a.attachmentMaintenance, runCommand, emitWarning,
 		)
 	}
-	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, runSubprocess)
+	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, runCommand)
 }
 
 // Lease each media write so downloads can proceed while packing runs.
