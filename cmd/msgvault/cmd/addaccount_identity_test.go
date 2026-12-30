@@ -22,7 +22,6 @@ import (
 )
 
 func TestAddAccountRejectsInvalidAddress(t *testing.T) {
-
 	for _, email := range []string{"not-an-email", "", "User <user@example.com>", "user@example.com,other@example.com", " user@example.com", "user@example.com\n"} {
 		t.Run(email, func(t *testing.T) {
 			cmd := newAddAccountCmd()
@@ -34,7 +33,6 @@ func TestAddAccountRejectsInvalidAddress(t *testing.T) {
 }
 
 func TestAddAccountAcceptsEmailAddress(t *testing.T) {
-
 	for _, email := range []string{"user@example.com", "User.Name+archive@gmail.com", "user@googlemail.com"} {
 		t.Run(email, func(t *testing.T) {
 			cmd := newAddAccountCmd()
@@ -121,7 +119,7 @@ func TestAddAccountCachedTokenIdentity(t *testing.T) {
 					registerAddAccountFlags(cmd)
 					cmd.SetContext(ctx)
 					cmd.SetArgs([]string{"user@example.com", "--display-name", "Updated", "--no-default-identity"})
-					err = cmd.ExecuteContext(testSourceContext(t, ctx))
+					err = cmd.ExecuteContext(testSourceContext(ctx, t))
 					if profile == "user@example.com" {
 						require.NoError(err)
 						source, err := findGmailSource(t.Context(), s, "user@example.com")

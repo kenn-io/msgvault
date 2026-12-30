@@ -560,7 +560,6 @@ func headlessNativeArgLists(t *testing.T, shell, fixture string, lines ...string
 }
 
 func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
-
 	resetSyncFullFlagsForTest(t)
 	fixture := testutil.SecretCommand(t, "argv")[0]
 	type nativeCase struct {

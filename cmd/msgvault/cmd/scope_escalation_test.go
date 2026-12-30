@@ -363,7 +363,7 @@ func TestAddCalendarHeadless_PrintsInstructionsAndPreservesToken(t *testing.T) {
 	addCmd.SetArgs([]string{"--headless", scopeEscalationAccount})
 
 	getOutput := captureStdout(t)
-	execErr := addCmd.ExecuteContext(testSourceContext(t, testCtx))
+	execErr := addCmd.ExecuteContext(testSourceContext(testCtx, t))
 	out := getOutput()
 
 	require.NoError(execErr, "headless add-calendar must not error or hang")

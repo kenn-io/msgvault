@@ -124,7 +124,7 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 	var output bytes.Buffer
 	add := newAddInstagramCommentsCmd()
 	add.SetOut(&output)
-	add.SetContext(testSourceContext(t, testInvocationContext(t.Context(), cfg, invocationOptions{})))
+	add.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	require.NoError(add.RunE(add, []string{"EXAMPLE-ACCOUNT"}))
 	assert.Contains(output.String(), "Registered Instagram professional account 200")
 	for _, action := range []string{"add", "sync"} {

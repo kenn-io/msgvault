@@ -105,7 +105,7 @@ func TestAddMatrixBackupSetup(t *testing.T) {
 			root := newTestRootCmd()
 			root.AddCommand(newAddMatrixCmd())
 			root.SetArgs(args)
-			root.SetContext(testSourceContext(t, testInvocationContext(t.Context(), cfg, invocationOptions{})))
+			root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 			root.SetOut(io.Discard)
 			root.SetErr(io.Discard)
 			err := root.Execute()

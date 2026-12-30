@@ -210,7 +210,6 @@ func TestAddCalendarHeadlessNormalizesAccountEmail(t *testing.T) {
 
 	defer func() {
 		cfg, logger = savedCfg, savedLogger
-
 	}()
 	cfg = &config.Config{
 		HomeDir: tmpDir,
@@ -226,7 +225,7 @@ func TestAddCalendarHeadlessNormalizesAccountEmail(t *testing.T) {
 	addCmd.SetArgs([]string{"--headless", "Alice.Example@Example.COM"})
 
 	getOutput := captureStdout(t)
-	err := addCmd.ExecuteContext(testSourceContext(t, testCtx))
+	err := addCmd.ExecuteContext(testSourceContext(testCtx, t))
 	out := getOutput()
 
 	require.NoError(err)

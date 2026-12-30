@@ -106,7 +106,7 @@ func runAddAccountForTestContext(ctx context.Context, t *testing.T, grantDecided
 		}
 	}
 
-	ctx = testSourceContext(t, ctx)
+	ctx = testSourceContext(ctx, t)
 	sourceRequestIn(ctx).grantDecided = grantDecided
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -479,7 +479,6 @@ func TestAddAccount_ReadonlyRefusesMalformedStoredToken(t *testing.T) {
 }
 
 func TestAddAccount_ReadonlyRemediationPreservesNamedOAuthApp(t *testing.T) {
-
 	_, restore := seedTokenEnv(t, gmailOnlyTokenJSON)
 	defer restore()
 	home := os.Getenv("MSGVAULT_HOME")
@@ -541,7 +540,6 @@ func TestAddAccount_ReadonlyForceIsStillRefused(t *testing.T) {
 // against gmail.modify alone would silently downgrade nothing here and report
 // success.
 func TestAddAccount_ReadonlyRefusesFullAccessAccount(t *testing.T) {
-
 	_, restore := seedTokenEnv(t, gmailFullOnlyTokenJSON)
 	defer restore()
 
@@ -625,7 +623,6 @@ func TestAddAccount_AuthenticatedPreflightRegistersWiderGrant(t *testing.T) {
 }
 
 func TestAddAccount_AuthenticatedPreflightRejectsCalendarOnlyToken(t *testing.T) {
-
 	calendarOnlyToken := strings.Replace(
 		gmailReadonlyTokenJSON,
 		oauth.ScopeGmailReadonly,
@@ -906,7 +903,6 @@ func TestReadonlyGrantWarning(t *testing.T) {
 // TestAddAccount_NoWarningForBrandNewAccount is the negative half of
 // requirement 7: the most common case must stay quiet.
 func TestAddAccount_NoWarningForBrandNewAccount(t *testing.T) {
-
 	_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 	defer restore()
 

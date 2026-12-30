@@ -69,7 +69,6 @@ func TestAddO365MailWriteRequiresGraph(t *testing.T) {
 }
 
 func TestAddO365RejectsOutlookPasswordSourceBeforeConsent(t *testing.T) {
-
 	dir := t.TempDir()
 	cfg := lifecycleTestConfig(dir)
 	cfg.Microsoft.ClientID = "client"
@@ -85,7 +84,7 @@ func TestAddO365RejectsOutlookPasswordSourceBeforeConsent(t *testing.T) {
 		return nil, errors.New("unexpected authorization")
 	})})
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(testSourceContext(t, ctx))
+	cmd.SetContext(testSourceContext(ctx, t))
 	require.NoError(t, cmd.Flags().Set("headless", "true"))
 	_, err = preflightAddO365Authorize(cmd, "user@example.com")
 	require.ErrorContains(t, err, "already uses password authentication")
@@ -96,7 +95,6 @@ func TestAddO365RejectsOutlookPasswordSourceBeforeConsent(t *testing.T) {
 }
 
 func TestAddO365IgnoresMergedSourceBeforeConsent(t *testing.T) {
-
 	dir := t.TempDir()
 	cfg := lifecycleTestConfig(dir)
 	cfg.Microsoft.ClientID = "client"
@@ -114,7 +112,7 @@ func TestAddO365IgnoresMergedSourceBeforeConsent(t *testing.T) {
 	consentErr := errors.New("consent reached")
 	ctx := context.WithValue(withStoreResolverConfig(t, cfg), oauth2.HTTPClient, &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) { return nil, consentErr })})
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(testSourceContext(t, ctx))
+	cmd.SetContext(testSourceContext(ctx, t))
 	require.NoError(t, cmd.Flags().Set("headless", "true"))
 	_, err = preflightAddO365Authorize(cmd, "user@example.com")
 	require.ErrorIs(t, err, consentErr)
@@ -162,7 +160,7 @@ func TestAddO365ConsentUsesStoredAndExplicitApp(t *testing.T) {
 				return nil, requestErr
 			})})
 			cmd := newAddO365LocalCmd()
-			cmd.SetContext(testSourceContext(t, ctx))
+			cmd.SetContext(testSourceContext(ctx, t))
 			require.NoError(t, cmd.Flags().Set("headless", "true"))
 			if graph {
 				require.NoError(t, cmd.Flags().Set("graph", "true"))
@@ -179,7 +177,6 @@ func TestAddO365ConsentUsesStoredAndExplicitApp(t *testing.T) {
 	}
 }
 func TestAddO365PreflightUndeterminedIMAPBinding(t *testing.T) {
-
 	dir := t.TempDir()
 	cfg := lifecycleTestConfig(dir)
 	cfg.Microsoft.ClientID = "default"
@@ -196,7 +193,7 @@ func TestAddO365PreflightUndeterminedIMAPBinding(t *testing.T) {
 		return nil, requestErr
 	})})
 	cmd := newAddO365LocalCmd()
-	cmd.SetContext(testSourceContext(t, ctx))
+	cmd.SetContext(testSourceContext(ctx, t))
 	require.NoError(t, cmd.Flags().Set("headless", "true"))
 	_, err = preflightAddO365Authorize(cmd, "owner@example.test")
 	require.ErrorContains(t, err, "does not report the IMAP authentication method")
@@ -243,7 +240,7 @@ func TestAddO365RejectsAmbiguousSourcesBeforeConsent(t *testing.T) {
 				return nil, errors.New("unexpected authorization")
 			})})
 			cmd := newAddO365LocalCmd()
-			cmd.SetContext(testSourceContext(t, ctx))
+			cmd.SetContext(testSourceContext(ctx, t))
 			require.NoError(t, cmd.Flags().Set("headless", "true"))
 			if graph {
 				require.NoError(t, cmd.Flags().Set("graph", "true"))
@@ -292,7 +289,7 @@ func TestAddO365ReauthorizesSelectedSource(t *testing.T) {
 				return nil, consentErr
 			})})
 			cmd := newAddO365LocalCmd()
-			cmd.SetContext(testSourceContext(t, ctx))
+			cmd.SetContext(testSourceContext(ctx, t))
 			require.NoError(t, cmd.Flags().Set("headless", "true"))
 			if graph {
 				require.NoError(t, cmd.Flags().Set("graph", "true"))

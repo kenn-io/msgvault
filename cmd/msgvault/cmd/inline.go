@@ -67,7 +67,7 @@ Examples:
 			var client inline.Client
 			payload := []byte(sourceRequestFrom(cmd).credential(clirun.EnvInlineOAuth))
 			if transport == "cli" {
-				client = inline.NewCLIClient(cliPath)
+				client = inline.NewCLIClient(chatsync.InlineCLIPath(sourceRequestFrom(cmd).cwd, cliPath))
 			} else {
 				if len(payload) == 0 {
 					return errors.New("missing Inline OAuth handoff; run add-inline from the CLI")

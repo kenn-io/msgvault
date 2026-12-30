@@ -182,7 +182,6 @@ func TestReauthAliasMismatchUnchangedForWriteGrant(t *testing.T) {
 // rendering, which repeats the current run's grant mode rather than the
 // account's recorded one — no token exists yet at that point.
 func TestAddAccountGrantFlagSuffix(t *testing.T) {
-
 	opts := addAccountOptions{}
 
 	opts.readonlyGrant = false

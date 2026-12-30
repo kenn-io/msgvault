@@ -68,7 +68,7 @@ func runAddTelegramWithPayload(t *testing.T, cfg *config.Config, deps addTelegra
 	root := newTestRootCmd()
 	root.AddCommand(newAddTelegramCmdWithDeps(deps))
 	root.SetArgs(append([]string{"add-telegram"}, args...))
-	root.SetContext(testSourceContext(t, testInvocationContext(t.Context(), cfg, invocationOptions{})))
+	root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	root.SetOut(io.Discard)
 	if stderr == nil {
 		stderr = io.Discard

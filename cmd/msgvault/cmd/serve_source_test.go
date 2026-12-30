@@ -524,7 +524,7 @@ func TestCalDAVSyncReportsEachAccountFailure(t *testing.T) {
 
 // testSourceContext lends a prepared, synthetic archive to a command whose
 // provider or credential store is supplied by the test.
-func testSourceContext(t *testing.T, ctx context.Context) context.Context {
+func testSourceContext(ctx context.Context, t *testing.T) context.Context {
 	t.Helper()
 	state := invocationFromContext(ctx)
 	require.NotNil(t, state)

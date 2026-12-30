@@ -114,8 +114,8 @@ func TestPlaudOwnerMismatchStopsBeforeAuthorization(t *testing.T) {
 	}}
 	cmd := newAddPlaudCmd()
 	cmd.SetArgs([]string{"work"})
-	err := cmd.ExecuteContext(testSourceContext(t, withInvocation(t.Context(), state)))
-	assert.ErrorContains(err, "plaud source owner differs or is unconfirmed")
+	err := cmd.ExecuteContext(testSourceContext(withInvocation(t.Context(), state), t))
+	require.ErrorContains(err, "plaud source owner differs or is unconfirmed")
 	assert.Zero(requests.Load())
 }
 func TestPlaudOwnerPreflightAllowsUnboundSource(t *testing.T) {
@@ -133,7 +133,7 @@ func TestPlaudOwnerPreflightAllowsUnboundSource(t *testing.T) {
 		require.NoError(err)
 	}()
 
-	require.NoError(validatePlaudOwnerBeforeAuthorization(testSourceContext(t, withInvocation(t.Context(), state)), "work", "owner@example.com"))
+	require.NoError(validatePlaudOwnerBeforeAuthorization(testSourceContext(withInvocation(t.Context(), state), t), "work", "owner@example.com"))
 }
 
 func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
@@ -174,8 +174,10 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 			if err := json.MarshalWrite(w, e); err != nil {
 				return err
 			}
-			_, err := fmt.Fprintln(w)
-			return err
+			if _, err := fmt.Fprintln(w); err != nil {
+				return fmt.Errorf("end CLI event: %w", err)
+			}
+			return nil
 		})
 		event := api.CLIRunEvent{Type: "complete"}
 		if runErr != nil {
