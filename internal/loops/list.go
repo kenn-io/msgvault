@@ -192,14 +192,18 @@ func find(ctx context.Context, st Store, q store.LoopQuery, cache *Cache, found 
 			return result.unparsed, result.unchecked, err
 		}
 		result.unparsed += detection.Unparsed
-		result.loops = append(result.loops, detection.Loops...)
+		// A read-only request may classify a chat without saving it.
+		// Let the next request discover that it needs a background fill.
+		if reader.left != listEvidenceBudget {
+			result.version, result.loops = "", nil
+		} else if result.version != "" {
+			result.loops = append(result.loops, detection.Loops...)
+		}
 		for _, loop := range detection.Loops {
 			found(loop)
 		}
 	}
-	// A read-only request may have classified a chat without saving it.
-	// The next request must still discover that it needs a background fill.
-	if result.version != "" && reader.left == listEvidenceBudget {
+	if result.version != "" {
 		cache.entry.Store(&result)
 	}
 	return result.unparsed, result.unchecked, nil

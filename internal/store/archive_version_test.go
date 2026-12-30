@@ -30,9 +30,7 @@ func TestArchiveVersion(t *testing.T) {
 		cancel()
 		_, err := st.ArchiveVersionContext(canceled)
 		require.ErrorIs(t, err, context.Canceled)
-		reopened := version()
-		assert.NotEqual(t, before, reopened)
-		before = reopened
+		assert.Equal(t, before, version(), "canceling one read must not invalidate other readers")
 	}
 	_, err = st.GetOrCreateSource("gmail", "owner@example.test")
 	require.NoError(t, err)

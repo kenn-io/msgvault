@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -61,10 +62,20 @@ func (s *Store) ArchiveVersionContext(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	var version int64
-	if err := v.conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version); err != nil {
-		v.reset()
+	version, err := SQLiteDataVersion(ctx, v.conn)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			v.reset()
+		}
 		return "", err
 	}
 	return fmt.Sprintf("%d:%d", v.generation, version), nil
+}
+
+// SQLiteDataVersion reports commits by other connections. Compare values only
+// from the same pinned connection or transactions on that connection.
+func SQLiteDataVersion(ctx context.Context, reader SQLReader) (int64, error) {
+	var version int64
+	err := reader.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version)
+	return version, err
 }
