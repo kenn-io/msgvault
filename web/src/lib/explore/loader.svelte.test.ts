@@ -497,11 +497,11 @@ describe('ExploreLoader', () => {
   describe('while the archive can hold mail the open list lacks', () => {
     async function open(
       url: Record<string, unknown> = {}, scope?: { kind: 'person'; id: number },
-      initial: { saved?: boolean; revision?: string; pending?: boolean } = {}
+      initial: { saved?: boolean; revision?: string; not_in_cache?: boolean } = {}
     ) {
       vi.useFakeTimers();
       window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', ...url }))}`);
-      const archive = { saved: false, failing: false, revision: 'cache-1', pending: false };
+      const archive = { saved: false, failing: false, revision: 'cache-1', not_in_cache: false };
       Object.assign(archive, initial);
       const limits: Array<number | undefined> = [];
       const filters: unknown[] = [];
@@ -511,8 +511,8 @@ describe('ExploreLoader', () => {
         filters.push(body.filters);
         if (archive.failing) return Response.json({ error: 'archive unavailable' }, { status: 500 });
         return Response.json(exploreResponse({
-          cache_revision: archive.revision, ...(archive.saved ? { rows: [entry(1)], total_count: 1 } : {})
-        }), archive.pending ? { headers: { 'X-Msgvault-Analytics-Refresh': 'pending' } } : undefined);
+          cache_revision: archive.revision, ...(archive.saved ? { rows: [{ ...entry(1), not_in_cache: archive.not_in_cache }], total_count: 1 } : {})
+        }));
       });
       const state = new ExploreState(window);
       let loader!: ExploreLoader;
@@ -574,18 +574,23 @@ describe('ExploreLoader', () => {
       ['unfiltered', {}, []],
       ['filtered', { filters: source }, source]
     ])('reloads an %s archive list once the cache has published', async (_name, url, sent) => {
-      const { loader, archive, limits, filters } = await open(url, undefined, { saved: true, revision: 'live-1', pending: true });
+      const { loader, archive, limits, filters } = await open(url, undefined, { saved: true, revision: 'live-1', not_in_cache: true });
       archive.revision = 'live-2';
       await vi.advanceTimersByTimeAsync(2 * PROBE);
       expect(limits).toEqual([500, 1, 1]);
       archive.revision = 'cache-2';
-      archive.pending = false;
       await vi.advanceTimersByTimeAsync(PROBE);
       flushSync();
       await vi.advanceTimersByTimeAsync(3 * PROBE);
       expect(limits).toEqual([500, 1, 1, 1, 500]);
       expect(filters.at(-1)).toEqual(sent);
       expect(loader.result?.cacheRevision).toBe('cache-2');
+    });
+
+    it('sends no probes for a live list when no empty cache is waiting to fill', async () => {
+      const { limits } = await open({}, undefined, { saved: true, revision: 'live-1' });
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
     });
 
     it('waits for a hidden tab to become visible', async () => {

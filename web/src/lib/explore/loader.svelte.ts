@@ -51,7 +51,7 @@ export const END_PAUSE_NOTICE =
 const CACHE_BUILD_RETRY_DELAY_MS = 1_000;
 export const ARCHIVE_PROBE_MS = 5_000;
 
-/** Whether the list came straight from the archive because the analytics cache has no messages yet. */
+/** Whether the list came straight from the archive, not the analytics cache. */
 export const servedFromArchive = (cacheRevision: string): boolean => cacheRevision.startsWith('live-');
 
 function samePageAuthority(
@@ -253,7 +253,6 @@ export class ExploreLoader {
           }
           return;
         }
-        let publishWatched = false;
         if (this.pageKind === 'entries') {
           const entryResult = loaded.result as ExploreResult;
           this.result = entryResult;
@@ -262,10 +261,9 @@ export class ExploreLoader {
           this.resultFingerprint = fingerprint;
           this.pageAuthority = entryResult;
           const empty = entryResult.rows.length === 0;
-          const archive = servedFromArchive(entryResult.cacheRevision);
+          const archive = entryResult.rows[0]?.not_in_cache && servedFromArchive(entryResult.cacheRevision);
           if (!this.scoped && !predicate.query && (empty || archive)) {
             this.watchArchive(generation, controller, predicate, empty);
-            publishWatched = archive;
           }
         } else {
           const groupResult = loaded.result as ExploreGroupResult;
@@ -286,7 +284,7 @@ export class ExploreLoader {
           this.pageAuthority = groupResult;
         }
         this.nextCursor = loaded.result.nextCursor;
-        if (loaded.refreshPending && !publishWatched) this.watchCacheRefresh(generation, controller, loaded.servedEngine);
+        if (loaded.refreshPending) this.watchCacheRefresh(generation, controller, loaded.servedEngine);
       })
       .catch((cause: unknown) => {
         if (generation !== this.requestGeneration) return;

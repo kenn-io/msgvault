@@ -3755,9 +3755,7 @@ a later page. Email that sorts beyond the first page also waits.
 
 While the published SQLite cache has no messages, such as during a first sync,
 `POST /api/v1/explore` reads saved items directly from the archive. Every row is
-marked `not_in_cache: true`, but `total_count` includes them. Person filters,
-date filters with a `timezone` other than `UTC`, and semantic and hybrid search
-still use the cache. Cursors expire as described below for live cursors.
+marked `not_in_cache: true`, but `total_count` includes them.
 
 In auto mode on SQLite without a usable cache, `POST /api/v1/explore` serves
 live archive rows while the cache rebuilds and after a failed build. Date, source, account,
