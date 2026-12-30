@@ -38,7 +38,7 @@ func newSourceCommand(args []string) *cobra.Command {
 		return newSyncTwentyCmd()
 	case "sync-synctech-sms":
 		return newSyncSynctechSMSCmd()
-	case "source":
+	case sourceCommandName:
 		if len(args) < 2 {
 			return nil
 		}
@@ -55,7 +55,7 @@ func newSourceCommand(args []string) *cobra.Command {
 		default:
 			return nil
 		}
-		source := &cobra.Command{Use: "source"}
+		source := &cobra.Command{Use: sourceCommandName}
 		source.AddCommand(provider)
 		return source
 	default:

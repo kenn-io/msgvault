@@ -120,10 +120,10 @@ func TestAgentReadAuthorization(t *testing.T) {
 		if len(members) == 0 {
 			members = []int64{src.ID}
 		}
-		_, err := st.CreateCollection(coll.name, "", members)
+		_, err := st.CreateCollectionContext(t.Context(), coll.name, "", members)
 		requirements.NoError(err)
 		if len(coll.ids) == 0 {
-			requirements.NoError(st.RemoveSourcesFromCollection(coll.name, members))
+			requirements.NoError(st.RemoveSourcesFromCollectionContext(t.Context(), coll.name, members))
 		}
 	}
 	requirements.NoError(os.MkdirAll(cfg.AttachmentsDir(), 0700))
@@ -281,10 +281,10 @@ func TestAgentReadSourceFilterPrecedence(t *testing.T) {
 		name string
 		ids  []int64
 	}{{"allowed", []int64{sources[0].ID, sources[1].ID}}, {"one", []int64{sources[0].ID}}, {"mixed", []int64{sources[1].ID, sources[2].ID}}, {"empty", []int64{sources[0].ID}}} {
-		_, err := st.CreateCollection(coll.name, "", coll.ids)
+		_, err := st.CreateCollectionContext(t.Context(), coll.name, "", coll.ids)
 		requirements.NoError(err)
 	}
-	requirements.NoError(st.RemoveSourcesFromCollection("empty", []int64{sources[0].ID}))
+	requirements.NoError(st.RemoveSourcesFromCollectionContext(t.Context(), "empty", []int64{sources[0].ID}))
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
@@ -392,10 +392,10 @@ func TestAgentCollections(t *testing.T) {
 		if len(members) == 0 {
 			members = []int64{src.ID}
 		}
-		_, err := st.CreateCollection(coll.name, "", members)
+		_, err := st.CreateCollectionContext(t.Context(), coll.name, "", members)
 		requirements.NoError(err)
 		if len(coll.ids) == 0 {
-			requirements.NoError(st.RemoveSourcesFromCollection(coll.name, members))
+			requirements.NoError(st.RemoveSourcesFromCollectionContext(t.Context(), coll.name, members))
 		}
 	}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
@@ -433,7 +433,7 @@ func TestAgentCollections(t *testing.T) {
 			}
 		}
 	}
-	requirements.NoError(st.AddSourcesToCollection("allowed", []int64{other.ID}))
+	requirements.NoError(st.AddSourcesToCollectionContext(t.Context(), "allowed", []int64{other.ID}))
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/stats/total?collection=allowed", nil)
 	r.Header.Set(apiprotocol.AgentTokenHeader, secret)
 	w := httptest.NewRecorder()
@@ -967,7 +967,7 @@ func TestAgentIncomingSenderScopesReads(t *testing.T) {
 			requirementsForTest.NoError(err)
 		}
 	}
-	_, err = st.CreateCollection("sender-scoped", "", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "sender-scoped", "", []int64{src.ID})
 	requirementsForTest.NoError(err)
 	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner-key", AgentAccess: true}}
 	hash, content := strings.Repeat("b", 64), "synthetic private attachment"

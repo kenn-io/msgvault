@@ -71,7 +71,7 @@ func TestBeeperMergedRepairUsesDaemonRunner(t *testing.T) {
 		assert.Equal(t, []string{"sync-beeper", "repair-merged", "--yes"}, req.Args)
 	}, `{"type":"stdout","data":"done\n"}`, `{"type":"complete"}`)
 	root := &cobra.Command{Use: "msgvault"}
-	root.AddCommand(newSyncBeeperCmd())
+	root.AddCommand(newSyncBeeperCmd(nil))
 	root.SetContext(configureRemoteDaemonForTest(t, server.URL))
 	var out bytes.Buffer
 	root.SetOut(&out)

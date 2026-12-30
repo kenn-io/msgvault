@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
@@ -38,6 +39,8 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
@@ -73,7 +76,8 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	key := strings.Repeat("d", 32)
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 	require.NoError(err)
-	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	repo := enrichment.New(f.Store)
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE participants SET display_name = NULL WHERE id = ?`), participantID)
@@ -94,10 +98,10 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	person, err = f.Store.GetPersonContext(t.Context(), person.ID)
 	require.NoError(err)
 	now := time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)
-	run, _, err := f.Store.StartManualPersonEnrichmentRunContext(
+	run, _, err := repo.StartManualPersonEnrichmentRunContext(
 		t.Context(), person.ID, profile.Fingerprint, "disabled-deletion-history", now)
 	require.NoError(err)
-	lease, err := f.Store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	lease, err := repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: run.ID, Owner: "disabled-deletion-worker", ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
 		Now: now, LeaseDuration: time.Minute,
 	})
@@ -107,7 +111,7 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	require.NoError(err)
 	oldDigest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "old-delete@example.test")
-	_, _, err = f.Store.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
+	_, _, err = repo.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
 		RunID: run.ID, PersonID: person.ID, ProfileFingerprint: profile.Fingerprint,
 		PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64),
 		PersonRevision: person.Revision, Trigger: lease.Trigger,
@@ -126,17 +130,17 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	}
 
 	requestPersonDeletion(t, adapter, person.ID, person.Revision+1, http.StatusConflict, "person_revision_conflict")
-	found, err := f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
+	found, err := repo.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
 	require.NoError(err)
 	assert.False(t, found)
 
 	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusNoContent, "")
-	found, err = f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
+	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
 	require.NoError(err)
 	assert.True(t, found)
 	digest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "delete.person@example.test")
-	found, err = f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
+	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
 	require.NoError(err)
 	assert.True(t, found)
 	nameCompany, err := personenrichment.NormalizeSuppressionIdentifier(
@@ -144,7 +148,7 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	require.NoError(err)
 	digest = hasher.Digest(profile.ProviderNamespace, nameCompany.Class,
 		nameCompany.NormalizationVersion, nameCompany.Value)
-	found, err = f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
+	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
 	require.NoError(err)
 	assert.True(t, found)
 }
@@ -188,11 +192,11 @@ func TestStoreAPIAdapterDeletePersonFailsClosedWithoutMatchingSuppressionKey(t *
 				require.NoError(t, err)
 				digest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
 					personenrichment.EmailNormalizationV1, "other@example.test")
-				require.NoError(t, f.Store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
-					[]store.PersonEnrichmentSuppressionInput{{
+				require.NoError(t, enrichment.New(f.Store).InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
+					[]ledger.SuppressionInput{{
 						ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 						NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
-						Digest: digest.Digest, Reason: store.PersonEnrichmentSuppressionOptOut, Actor: "test",
+						Digest: digest.Digest, Reason: ledger.SuppressionOptOut, Actor: "test",
 					}}))
 			},
 			key: func(string) (string, bool) { return strings.Repeat("n", 32), true },
@@ -256,7 +260,8 @@ func TestStoreAPIAdapterDeletePersonRollsBackSuppressionsWhileReferenced(t *test
 	})
 	require.NoError(t, err)
 	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusConflict, "person_referenced")
-	found, err := f.Store.HasPersonEnrichmentSuppressionContext(ctx, digest)
+	repo := enrichment.New(f.Store)
+	found, err := repo.HasPersonEnrichmentSuppressionContext(ctx, digest)
 	require.NoError(t, err)
 	assert.False(t, found)
 
@@ -265,7 +270,7 @@ func TestStoreAPIAdapterDeletePersonRollsBackSuppressionsWhileReferenced(t *test
 	})
 	require.NoError(t, err)
 	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusNoContent, "")
-	found, err = f.Store.HasPersonEnrichmentSuppressionContext(ctx, digest)
+	found, err = repo.HasPersonEnrichmentSuppressionContext(ctx, digest)
 	require.NoError(t, err)
 	assert.True(t, found)
 }
@@ -280,12 +285,13 @@ func TestStoreAPIAdapterDeletePersonRejectsRecordedAttemptKeyMismatch(t *testing
 	require.NoError(err)
 	_, profile, _ := enrichmenttest.WorkerProfile(t, f, "attempt-key-provider", "TEST_ATTEMPT_PROVIDER_KEY")
 	now := time.Date(2026, 8, 23, 22, 0, 0, 0, time.UTC)
-	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	repo := enrichment.New(f.Store)
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
-	run, _, err := f.Store.StartManualPersonEnrichmentRunContext(
+	run, _, err := repo.StartManualPersonEnrichmentRunContext(
 		t.Context(), person.ID, profile.Fingerprint, "attempt-key-run", now)
 	require.NoError(err)
-	lease, err := f.Store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	lease, err := repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: run.ID, Owner: "attempt-key-worker", ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
 		Now: now, LeaseDuration: time.Minute,
 	})
@@ -295,7 +301,7 @@ func TestStoreAPIAdapterDeletePersonRejectsRecordedAttemptKeyMismatch(t *testing
 	require.NoError(err)
 	oldDigest := oldHasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "attempt-key@example.test")
-	_, _, err = f.Store.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
+	_, _, err = repo.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
 		RunID: run.ID, PersonID: person.ID, ProfileFingerprint: profile.Fingerprint,
 		PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64),
 		PersonRevision: person.Revision, Trigger: lease.Trigger,
@@ -313,8 +319,8 @@ func TestStoreAPIAdapterDeletePersonRejectsRecordedAttemptKeyMismatch(t *testing
 	require.ErrorIs(err, personenrichment.ErrSuppressionKeyMismatch)
 	_, err = f.Store.GetPersonContext(t.Context(), person.ID)
 	require.NoError(err)
-	attempts, err := f.Store.ListPersonEnrichmentAttemptsContext(t.Context(),
-		store.PersonEnrichmentAttemptFilter{PersonID: person.ID, Limit: 10})
+	attempts, err := repo.ListPersonEnrichmentAttemptsContext(t.Context(),
+		enrichment.PersonEnrichmentAttemptFilter{PersonID: person.ID, Limit: 10})
 	require.NoError(err)
 	assert.NotEmpty(t, attempts)
 }
@@ -1040,26 +1046,22 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		interval    time.Duration
 		shutdown    bool
 		disableAuto bool
-		childError  error
 		wantQueued  bool
 		wantMode    daemonanalytics.RefreshMode
 	}{
-		{name: "default inside interval", args: []string{"sync-slack"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline default inside interval", args: []string{"sync-inline"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline media backfill", args: []string{"backfill-inline-media"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "inline media partial failure", args: []string{"backfill-inline-media"}, childError: errors.New("partial backfill"), wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline force with auto disabled", args: []string{"sync-inline", "--build-cache"}, disableAuto: true, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "inline media force with auto disabled", args: []string{"backfill-inline-media", "--build-cache"}, disableAuto: true, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "inline skip", args: []string{"sync-inline", "--no-build-cache"}},
 		{name: "inline media skip", args: []string{"backfill-inline-media", "--no-build-cache"}},
-		{name: "inline partial failure", args: []string{"sync-inline"}, childError: errors.New("partial sync"), wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline probe", args: []string{"sync-inline", "--probe"}},
 		{name: "inline explicit probe", args: []string{"sync-inline", "--probe=true"}},
 		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "forced inside interval", args: []string{"sync-teams", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
-		{name: "default when due", args: []string{"sync-granola"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "skip when due", args: []string{"sync-slack", "--no-build-cache"}},
-		{name: "shutdown skips forced refresh", args: []string{"sync-teams", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
+		{name: "forced inside interval", args: []string{"sync-inline", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
+		{name: "default when due", args: []string{"sync-inline"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "archiving remote images skips refresh", args: []string{"archive-remote-images"}},
+		{name: "shutdown skips forced refresh", args: []string{"sync-inline", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
@@ -1081,19 +1083,30 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 				require.True(jobs.WaitContext(cleanupCtx), "cache worker stopped")
 			})
 			adapter := &storeAPIAdapter{store: s, config: c, cacheJobs: jobs}
-			runnerCalled := false
-			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: test.args}, nil,
-				func(_ context.Context, args []string, _ map[string]string, _ string, _ func(string, string) error) error {
-					runnerCalled = true
-					assert.Equal(test.args, args)
-					assert.False(jobs.Active(), "cache work starts after the sync child returns")
+			// A sync runs in the daemon. It fails here without an account, and a
+			// failed sync still refreshes the cache for what it stored.
+			child := test.args[0] == "archive-remote-images"
+			reported, childRan := false, false
+			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: test.args},
+				func(api.CLIRunEvent) error {
+					reported = true
+					assert.False(jobs.Active(), "cache work starts after the sync returns")
 					if test.shutdown {
 						cancel()
 					}
-					return test.childError
+					return nil
+				},
+				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
+					childRan = true
+					return nil
 				})
-			require.ErrorIs(err, test.childError)
-			assert.True(runnerCalled)
+			if child {
+				require.NoError(err)
+			} else {
+				require.ErrorContains(err, "no Inline accounts configured")
+			}
+			assert.Equal(!child, reported)
+			assert.Equal(child, childRan)
 			assert.Equal(test.wantQueued, jobs.Active())
 			if test.wantQueued {
 				select {
@@ -1196,7 +1209,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 	}{
 		{
 			name:        "allowlisted success",
-			args:        []string{"backfill-slack-media"},
+			args:        []string{"archive-remote-images"},
 			wantPending: true,
 		},
 		{
@@ -1205,7 +1218,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 		},
 		{
 			name:           "allowlisted failure",
-			args:           []string{"sync-teams", "alice@example.com"},
+			args:           []string{"archive-remote-images"},
 			predecessorErr: errors.New("command subprocess failed"),
 			wantPending:    true,
 		},
@@ -2082,30 +2095,6 @@ func TestScheduledSyncSkipsRetiredLegacyGmailSourceWithoutFallback(t *testing.T)
 	assert.Same(scheduler.ErrDeferUntilNextTrigger, err, "retired legacy source defers without entering the Gmail fallback")
 }
 
-func TestScheduledTeamsImportOptionsApplyMediaPolicy(t *testing.T) {
-	cfg := testConfigValue()
-
-	oldConfig := cfg
-	t.Cleanup(func() { cfg = oldConfig })
-	enabled := true
-	cfg = &config.Config{
-		Data: config.DataConfig{DataDir: t.TempDir()},
-		Teams: config.TeamsConfig{
-			MediaScope: "direct",
-			AccountsConfig: map[string]config.MediaAccountConfig{
-				"user@example.com": {Media: &enabled, MaxMediaMB: 7},
-			},
-		},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-
-	opts := scheduledTeamsImportOptions("user@example.com", cfg)
-	assert.Equal(t, cfg.Teams.MediaPolicy("user@example.com"), opts.MediaPolicy)
-	assert.Equal(t, cfg.AttachmentsDir(), opts.AttachmentsDir)
-	assert.True(t, opts.IncludeChannels)
-}
-
 func TestRunScheduledSyncUsesSharedDiscordImporterAndRebuildsOnce(t *testing.T) {
 	importErr := errors.New("synthetic Discord import failure")
 	cacheErr := errors.New("synthetic cache failure")
@@ -2139,14 +2128,10 @@ func TestRunScheduledSyncUsesSharedDiscordImporterAndRebuildsOnce(t *testing.T) 
 
 			var imported []int64
 			importDiscordSourceForScheduledRun = func(
-				_ context.Context, gotStore *store.Store, gotSource *store.Source,
-				deps discordCommandDeps, full bool, after time.Time, progress func(string),
+				runner chatsync.Runner, _ context.Context, gotSource *store.Source, opts chatsync.DiscordOptions,
 			) (*discord.ImportSummary, error) {
-				assert.Same(st.Store, gotStore)
-				assert.False(full)
-				assert.True(after.IsZero())
-				assert.Nil(progress)
-				assert.NotNil(deps.tokenManager)
+				assert.Same(st.Store, runner.Store)
+				assert.Equal(chatsync.DiscordOptions{}, opts)
 				imported = append(imported, gotSource.ID)
 				return &discord.ImportSummary{}, tc.importErr
 			}
@@ -2189,9 +2174,7 @@ func TestRunScheduledSyncStopsAfterYield(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	cancel(scheduler.ErrYieldedToWaiter)
 	imports, rebuilds := 0, 0
-	importDiscordSourceForScheduledRun = func(ctx context.Context, _ *store.Store, _ *store.Source,
-		_ discordCommandDeps, _ bool, _ time.Time, _ func(string),
-	) (*discord.ImportSummary, error) {
+	importDiscordSourceForScheduledRun = func(_ chatsync.Runner, ctx context.Context, _ *store.Source, _ chatsync.DiscordOptions) (*discord.ImportSummary, error) {
 		imports++
 		return nil, ctx.Err()
 	}
@@ -2241,8 +2224,7 @@ func TestRunScheduledSyncCooperativePreemptionPreservesSourceResult(t *testing.T
 				rebuildCacheAfterScheduledSourceRun = originalRebuild
 			})
 			importDiscordSourceForScheduledRun = func(
-				context.Context, *store.Store, *store.Source,
-				discordCommandDeps, bool, time.Time, func(string),
+				chatsync.Runner, context.Context, *store.Source, chatsync.DiscordOptions,
 			) (*discord.ImportSummary, error) {
 				return &discord.ImportSummary{}, tt.sourceErr
 			}
@@ -2294,8 +2276,7 @@ func TestRunScheduledSyncLogsDiscordImportIssues(t *testing.T) {
 		inv.logger = originalLogger
 	})
 	importDiscordSourceForScheduledRun = func(
-		context.Context, *store.Store, *store.Source,
-		discordCommandDeps, bool, time.Time, func(string),
+		chatsync.Runner, context.Context, *store.Source, chatsync.DiscordOptions,
 	) (*discord.ImportSummary, error) {
 		return &discord.ImportSummary{
 			CatalogIssues: []discord.CatalogIssue{{
@@ -2374,8 +2355,7 @@ func TestScheduledDiscordGuildFailureDoesNotBlockLaterGuild(t *testing.T) {
 	})
 	var imported []int64
 	importDiscordSourceForScheduledRun = func(
-		_ context.Context, _ *store.Store, source *store.Source,
-		_ discordCommandDeps, _ bool, _ time.Time, _ func(string),
+		_ chatsync.Runner, _ context.Context, source *store.Source, _ chatsync.DiscordOptions,
 	) (*discord.ImportSummary, error) {
 		imported = append(imported, source.ID)
 		if source.ID == first.ID {

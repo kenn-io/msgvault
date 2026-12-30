@@ -22,10 +22,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -692,7 +694,12 @@ max_requests_per_run = 5
 max_requests_per_day = 50
 `)
 
-	srv.store = storetest.New(t).Store
+	st := storetest.New(t).Store
+	srv.store = struct {
+		MessageStore
+		directory.PersonFactStore
+		*enrichment.Store
+	}{st, st, enrichment.New(st)}
 	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 	requirements.Equal(http.StatusOK, get.Code, get.Body.String())
 	body := []byte(`{

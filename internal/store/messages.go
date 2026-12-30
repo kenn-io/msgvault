@@ -5762,8 +5762,8 @@ func (s *Store) RecomputeConversationPreviewIfMatches(ctx context.Context, conve
 // ForEachTeamsHostedContentBody invokes fn with (messageID, bodyHTML) for every
 // message of the given source whose HTML body contains a hostedContents URL, so
 // callers can re-fetch inline media.
-func (s *Store) ForEachTeamsHostedContentBody(sourceID int64, fn func(messageID int64, bodyHTML string) error) error {
-	return s.forEachHostedContentBody(`
+func (s *Store) ForEachTeamsHostedContentBody(ctx context.Context, sourceID int64, fn func(messageID int64, bodyHTML string) error) error {
+	return s.forEachHostedContentBody(ctx, `
 		SELECT mb.message_id, mb.body_html
 		FROM message_bodies mb
 		JOIN messages m ON m.id = mb.message_id
@@ -5913,18 +5913,22 @@ func countDistinctHostedContentRefs(bodyHTML string) int {
 // read cursor open across those writes pins a second pooled connection and
 // contends for SQLite's single writer ("database is locked"). Returning an
 // error from fn stops iteration and is returned.
-func (s *Store) forEachHostedContentBody(query string, sourceID int64, fn func(messageID int64, bodyHTML string) error) error {
+func (s *Store) forEachHostedContentBody(ctx context.Context, query string, sourceID int64, fn func(messageID int64, bodyHTML string) error) error {
 	type bodyRow struct {
 		id   int64
 		body string
 	}
 	var buf []bodyRow
 
-	rows, err := s.db.Query(query, sourceID)
+	rows, err := s.db.QueryContext(ctx, query, sourceID)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
 		var messageID int64
 		var bodyHTML sql.NullString
 		if err := rows.Scan(&messageID, &bodyHTML); err != nil {

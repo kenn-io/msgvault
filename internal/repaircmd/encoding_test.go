@@ -128,6 +128,13 @@ func TestRepairMessageFields_ReembedNeededIDsAndHiddenTextFlag(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	db := st.DB()
 
+	// Force multiple pages on a single connection. Neither the raw lookup
+	// nor the write can borrow a second connection while the scan is open.
+	db.SetMaxOpenConns(1)
+	oldBatchSize := repairEncodingBatchSize
+	repairEncodingBatchSize = 2
+	t.Cleanup(func() { repairEncodingBatchSize = oldBatchSize })
+
 	// Insert a source and conversation so FKs are satisfied.
 	_, err := db.ExecContext(
 		t.Context(),
@@ -191,6 +198,53 @@ func TestRepairMessageFields_ReembedNeededIDsAndHiddenTextFlag(t *testing.T) {
 	}
 	assert.False(gotSet[40], "msg 40 (snippet-only repair) must NOT be in reembedNeededIDs, got: %v", ids)
 	assert.False(gotSet[50], "msg 50 (no repair) must NOT be in reembedNeededIDs, got: %v", ids)
+}
+
+func TestRepairMessageFieldsByteLimit(t *testing.T) {
+	oldLimit := repairEncodingMaxBatchBytes
+	repairEncodingMaxBatchBytes = 10
+	t.Cleanup(func() { repairEncodingMaxBatchBytes = oldLimit })
+
+	for _, tc := range []struct {
+		name              string
+		damaged, original []string
+	}{
+		// The last two fields exceed the budget together only on the
+		// indicated side of MIME recovery. The first message is oversized.
+		{"scan", []string{"longer than limit\xff", "damaged\xff", "bad\xff"}, []string{"A", "B", "C"}},
+		{"write", []string{"\xff", "\xff", "\xff"}, []string{"Longer than the limit", "Recovered", "Last"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewSQLiteTestStore(t)
+			src, err := st.GetOrCreateSourceContext(ctx, "gmail", "repair@example.com")
+			require.NoError(t, err)
+			convID, err := st.EnsureConversation(ctx, src.ID, "thread", "Thread")
+			require.NoError(t, err)
+
+			for i, subject := range tc.original {
+				id := i + 1
+				_, err := st.DB().ExecContext(ctx, `INSERT INTO messages
+					(id, conversation_id, source_id, source_message_id, message_type, subject)
+					VALUES (?, ?, ?, ?, 'email', ?)`, id, convID, src.ID, strconv.Itoa(id), tc.damaged[i])
+				require.NoError(t, err)
+				raw := []byte("Subject: " + subject + "\r\n\r\nBody")
+				require.NoError(t, st.UpsertMessageRawWithFormatContext(ctx, int64(id), raw, "mime"))
+			}
+			_, err = st.DB().ExecContext(ctx, `CREATE TRIGGER fail_last BEFORE UPDATE OF subject ON messages
+				WHEN OLD.id = 3 BEGIN SELECT RAISE(ABORT, 'last write failed'); END`)
+			require.NoError(t, err)
+
+			ids, err := repairMessageFields(ctx, st, &repairStats{}, slog.New(slog.DiscardHandler))
+			require.ErrorContains(t, err, "last write failed")
+			assert.Equal(t, []int64{1, 2}, ids)
+			for i, want := range []string{tc.original[0], tc.original[1], tc.damaged[2]} {
+				var subject string
+				require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT subject FROM messages WHERE id = ?", i+1).Scan(&subject))
+				assert.Equal(t, want, subject)
+			}
+		})
+	}
 }
 
 // TestRepairOtherStrings_FixesNewColumns verifies that repairOtherStrings

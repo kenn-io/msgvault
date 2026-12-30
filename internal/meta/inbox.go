@@ -6,11 +6,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/url"
 	"slices"
 
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -282,7 +282,7 @@ func (imp *InboxImporter) Import(ctx context.Context, b Inbox, opts ImportOption
 				// Skip it rather than fail the page, so the cursor still
 				// moves past it on this and every later run.
 				sum.ConversationsSkipped++
-				slog.WarnContext(ctx, "skipped inbox conversation that is not one-to-one",
+				logging.FromContext(ctx).WarnContext(ctx, "skipped inbox conversation that is not one-to-one",
 					"source_type", b.SourceType(), "conversation", conversation.ID, "participants", len(conversation.Participants))
 				continue
 			}

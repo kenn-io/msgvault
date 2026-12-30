@@ -216,7 +216,7 @@ func TestHandleCLIStatsCollectionScope(t *testing.T) {
 
 	src, err := st.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(err, "GetOrCreateSource")
-	_, err = st.CreateCollection("Important", "important mail", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Important", "important mail", []int64{src.ID})
 	require.NoError(err, "CreateCollection")
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/stats?collection=Important", nil)
@@ -471,7 +471,7 @@ func TestHandleCLIIdentities(t *testing.T) {
 	oldMbox, err := st.GetOrCreateSource("mbox", "old-mbox")
 	require.NoError(err, "GetOrCreateSource old mbox")
 	require.NoError(st.AddAccountIdentity(alice.ID, "alice@example.com", "manual"), "AddAccountIdentity")
-	_, err = st.CreateCollection("IdentityScope", "identity test", []int64{alice.ID, oldMbox.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "IdentityScope", "identity test", []int64{alice.ID, oldMbox.ID})
 	require.NoError(err, "CreateCollection")
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/identities?collection=IdentityScope", nil)
@@ -626,7 +626,7 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	assert.Equal("Team", createOut.Name, "create name")
 	assert.Equal(1, createOut.SourceCount, "create source count")
 
-	coll, err := st.GetCollectionByName("Team")
+	coll, err := st.GetCollectionByNameContext(t.Context(), "Team")
 	require.NoError(err, "GetCollectionByName after create")
 	assert.Equal([]int64{alice.ID}, coll.SourceIDs, "created sources")
 
@@ -645,7 +645,7 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	assert.Equal("Team", addOut.Name, "add name")
 	assert.Equal(1, addOut.SourceCount, "add source count")
 
-	coll, err = st.GetCollectionByName("Team")
+	coll, err = st.GetCollectionByNameContext(t.Context(), "Team")
 	require.NoError(err, "GetCollectionByName after add")
 	assert.Equal([]int64{alice.ID, bob.ID}, coll.SourceIDs, "sources after add")
 
@@ -664,7 +664,7 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	assert.Equal("Team", removeOut.Name, "remove name")
 	assert.Equal(1, removeOut.SourceCount, "remove source count")
 
-	coll, err = st.GetCollectionByName("Team")
+	coll, err = st.GetCollectionByNameContext(t.Context(), "Team")
 	require.NoError(err, "GetCollectionByName after remove")
 	assert.Equal([]int64{bob.ID}, coll.SourceIDs, "sources after remove")
 
@@ -679,17 +679,17 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 		}
 	}
 	rename(`{"name":"Team","new_name":"Archive","dry_run":true}`, http.StatusUnprocessableEntity)
-	unchanged, err := st.GetCollectionByName("Team")
+	unchanged, err := st.GetCollectionByNameContext(t.Context(), "Team")
 	require.NoError(err)
 	assert.Equal(coll, unchanged)
 
 	rename(`{"name":"Team","new_name":" Archive "}`, http.StatusOK)
-	renamed, err := st.GetCollectionByName("Archive")
+	renamed, err := st.GetCollectionByNameContext(t.Context(), "Archive")
 	require.NoError(err)
 	assert.Equal(coll.ID, renamed.ID)
 	assert.Equal(coll.SourceIDs, renamed.SourceIDs)
 
-	_, err = st.CreateCollection("Work", "", []int64{alice.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Work", "", []int64{alice.ID})
 	require.NoError(err)
 	rename(`{"name":"Archive","new_name":"Work"}`, http.StatusBadRequest)
 	rename(`{"name":"Team","new_name":"Team"}`, http.StatusNotFound)
@@ -706,7 +706,7 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	require.NoError(json.NewDecoder(deleteResp.Body).Decode(&deleteOut), "decode delete response")
 	assert.Equal("Archive", deleteOut.Name, "delete name")
 
-	_, err = st.GetCollectionByName("Archive")
+	_, err = st.GetCollectionByNameContext(t.Context(), "Archive")
 	require.ErrorIs(err, store.ErrCollectionNotFound, "collection deleted")
 }
 
@@ -2272,7 +2272,7 @@ func TestHandleCLISearchCollectionScope(t *testing.T) {
 
 	src, err := st.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(err, "GetOrCreateSource")
-	_, err = st.CreateCollection("Important", "important mail", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Important", "important mail", []int64{src.ID})
 	require.NoError(err, "CreateCollection")
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search?collection=Important&limit=10", nil)
@@ -7469,9 +7469,9 @@ type searchCollectionLookupStore struct {
 	fullLookups int
 }
 
-func (s *searchCollectionLookupStore) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
+func (s *searchCollectionLookupStore) GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error) {
 	s.fullLookups++
-	return s.mockStore.GetCollectionByName(name)
+	return s.mockStore.GetCollectionByNameContext(ctx, name)
 }
 
 func TestHandleSearch_VectorCollectionParamReachesFilter(t *testing.T) {
@@ -9705,7 +9705,7 @@ func TestCLICollectionMembers(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("imap", "members@example.test")
 	require.NoError(err)
-	_, err = st.CreateCollection("work", "", []int64{source.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "work", "", []int64{source.ID})
 	require.NoError(err)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 	for _, tc := range []struct {
@@ -9736,9 +9736,9 @@ func TestSemanticEmptyCollectionReadinessAndFilter(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("imap", "empty@example.test")
 	require.NoError(err)
-	_, err = st.CreateCollection("empty", "", []int64{source.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "empty", "", []int64{source.ID})
 	require.NoError(err)
-	require.NoError(st.RemoveSourcesFromCollection("empty", []int64{source.ID}))
+	require.NoError(st.RemoveSourcesFromCollectionContext(t.Context(), "empty", []int64{source.ID}))
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 	rec := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=fixture&mode=hybrid&collection=empty", nil))

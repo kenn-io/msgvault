@@ -3,13 +3,13 @@ package beeper
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strconv"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -212,7 +212,7 @@ func (r *participantResolver) mergeInto(ctx context.Context, loser, winner int64
 	case errors.Is(err, store.ErrIdentifierAddressConflict):
 		return loser, nil
 	case errors.Is(err, store.ErrPersonBindingConflict):
-		slog.Warn("skipping Beeper participant merge across durable persons",
+		logging.FromContext(ctx).Warn("skipping Beeper participant merge across durable persons",
 			"loser_participant_id", loser, "winner_participant_id", winner, "error", err)
 		return winner, nil
 	}

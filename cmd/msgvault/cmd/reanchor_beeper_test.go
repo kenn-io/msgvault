@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"testing"
 	"time"
 
@@ -38,7 +36,7 @@ func TestSyncBeeperReanchorCommandUsesDaemonRunner(t *testing.T) {
 
 	var stdout bytes.Buffer
 	root := &cobra.Command{Use: "msgvault"}
-	root.AddCommand(newSyncBeeperCmd())
+	root.AddCommand(newSyncBeeperCmd(nil))
 	root.SetContext(testCtx)
 	root.SetOut(&stdout)
 	root.SetErr(&stdout)
@@ -138,7 +136,6 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 	src, err := st.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeBeeper, "signal")
 	require.NoError(err)
 	require.NoError(st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID), "reassigned"))
-	require.NoError(st.Close())
 
 	liveMsgs = []map[string]any{{
 		"id": "live-1", "chatID": "!chat:beeper.local", "accountID": "signal",
@@ -146,16 +143,9 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 		"timestamp": ts.Format(time.RFC3339), "sortKey": "100", "type": "TEXT", "text": "hello",
 	}}
 
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	runReanchor := func(args ...string) (string, error) {
-		var out bytes.Buffer
-		cmd := newSyncBeeperCmd()
-		cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
-		cmd.SetOut(&out)
-		cmd.SetErr(&out)
-		cmd.SetArgs(append([]string{"reanchor"}, args...))
-		err := cmd.Execute()
-		return out.String(), err
+		stdout, stderr, err := runDaemonCommand(t, st, cfg, append([]string{"sync-beeper", "reanchor"}, args...)...)
+		return stdout + stderr, err
 	}
 
 	// Configure a pending lower retention override so activating a policy
@@ -177,12 +167,9 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 
 	// Preview must stay read-only and must not activate conversation policy
 	// writers or rewrite effective_tier when settings changed.
-	verifySt, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
-	require.NoError(err)
 	var tierAfterPreview string
-	require.NoError(verifySt.DB().QueryRowContext(t.Context(), `SELECT effective_tier FROM conversation_policy`).Scan(&tierAfterPreview))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT effective_tier FROM conversation_policy`).Scan(&tierAfterPreview))
 	assert.Equal("full", tierAfterPreview, "re-anchor preview must not activate conversation policy mutations")
-	require.NoError(verifySt.Close())
 
 	applyOut, err := runReanchor("--account", "signal", "--yes")
 	require.NoError(err)
@@ -192,12 +179,9 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 	// Applying recovery opens the writable ingest store and activates the
 	// pending lower retention override, proving the preview check above was
 	// not vacuous.
-	verifyAfterApply, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
-	require.NoError(err)
 	var tierAfterApply string
-	require.NoError(verifyAfterApply.DB().QueryRowContext(t.Context(), `SELECT effective_tier FROM conversation_policy`).Scan(&tierAfterApply))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT effective_tier FROM conversation_policy`).Scan(&tierAfterApply))
 	assert.Equal("cold", tierAfterApply, "applying recovery must activate the pending cold retention override")
-	require.NoError(verifyAfterApply.Close())
 }
 
 func TestWriteBeeperReanchorReportPreservesAnchorFlagsAndShowsTradeoffs(t *testing.T) {
@@ -230,7 +214,7 @@ func TestSyncBeeperReanchorHelpAndPreviewWarnOnExplicitAnchorGaps(t *testing.T) 
 	assert := assert.New(t)
 	require := require.New(t)
 
-	cmd := newSyncBeeperReanchorCmd()
+	cmd := newSyncBeeperReanchorCmd(nil)
 	assert.Contains(cmd.Long, "Older unarchived\n      messages before it stay missing; use backfill instead to import those gaps.")
 	assert.Contains(cmd.Long, "skips\n      existing unarchived live messages in normal syncs.")
 	anchorFlag := cmd.Flags().Lookup("anchor")

@@ -31,7 +31,7 @@ func TestDiscordCommandsRouteThroughDaemonCLIRunner(t *testing.T) {
 		{
 			name:     "sync Discord",
 			wantArgs: []string{"sync-discord", "--after=2026-01-01", "--full", "113456789012345678"},
-			command:  newSyncDiscordCmd,
+			command:  func(discordCommandDeps) *cobra.Command { return newSyncDiscordCmd(nil) },
 			args:     []string{"113456789012345678", "--full", "--after", "2026-01-01"},
 		},
 		{
@@ -52,7 +52,7 @@ func TestDiscordCommandsRouteThroughDaemonCLIRunner(t *testing.T) {
 		{
 			name:     "backfill Discord media",
 			wantArgs: []string{"backfill-discord-media", "--only-incomplete", "113456789012345678"},
-			command:  newBackfillDiscordMediaCmd,
+			command:  func(discordCommandDeps) *cobra.Command { return newBackfillDiscordMediaCmd(nil) },
 			args:     []string{"113456789012345678", "--only-incomplete"},
 		},
 	}

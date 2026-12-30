@@ -30,7 +30,7 @@ type WorkerOptions struct {
 
 type Worker struct {
 	work          WorkStore
-	sink          ClaimSink
+	archive       Archive
 	gate          EgressGate
 	providers     map[string]ProviderFactory
 	providerNames []string
@@ -108,13 +108,13 @@ func (s *leaseTokenState) Begin(
 
 func NewWorker(
 	work WorkStore,
-	sink ClaimSink,
+	archive Archive,
 	gate EgressGate,
 	providers map[string]ProviderFactory,
 	options WorkerOptions,
 ) (*Worker, error) {
 	options.Owner = strings.TrimSpace(options.Owner)
-	if work == nil || sink == nil {
+	if work == nil || archive == nil {
 		return nil, errors.New("person enrichment worker requires work store and claim sink")
 	}
 	if err := gate.validate(); err != nil {
@@ -148,7 +148,7 @@ func NewWorker(
 	options.ProviderConfigs = configCopy
 	options.ProviderFingerprints = maps.Clone(options.ProviderFingerprints)
 	return &Worker{
-		work: work, sink: sink, gate: gate, providers: factoryCopy,
+		work: work, archive: archive, gate: gate, providers: factoryCopy,
 		providerNames: names, options: options,
 	}, nil
 }
@@ -256,7 +256,7 @@ func (w *Worker) processLease(
 	if profile.Name != lease.ProviderName || profile.Fingerprint != lease.ProfileFingerprint {
 		return w.releaseRetry(ctx, lease, nil, safeFailure(FailurePolicy, 0, "", "profile binding changed"))
 	}
-	input, err := w.work.LoadRequestInput(ctx, lease)
+	input, err := w.archive.LoadRequestInput(ctx, lease)
 	if err != nil {
 		return w.releaseRetry(ctx, lease, nil, safeFailure(FailureTransient, 0, "", "request state unavailable"))
 	}
@@ -702,7 +702,7 @@ func (w *Worker) completeAttempt(
 		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, result.RequestID, "invalid provider output"))
 	}
-	_, err = w.sink.CommitEnrichmentClaims(ctx, commit)
+	_, err = w.archive.CommitEnrichmentClaims(ctx, commit)
 	return err
 }
 

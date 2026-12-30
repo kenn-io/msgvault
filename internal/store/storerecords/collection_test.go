@@ -20,12 +20,12 @@ func TestCollection_CRUD(t *testing.T) {
 	require.NoError(err, "GetOrCreateSource")
 
 	// Create
-	coll, err := st.CreateCollection("work", "Work emails", []int64{f.Source.ID, src2.ID})
+	coll, err := st.CreateCollectionContext(t.Context(), "work", "Work emails", []int64{f.Source.ID, src2.ID})
 	require.NoError(err, "CreateCollection")
 	require.Equal("work", coll.Name)
 
 	// List — includes the auto-created "All" collection plus "work"
-	list, err := st.ListCollections()
+	list, err := st.ListCollectionsContext(t.Context())
 	require.NoError(err, "ListCollections")
 	require.Len(list, 2)
 	// Find "work" in the list and verify its sources.
@@ -40,36 +40,36 @@ func TestCollection_CRUD(t *testing.T) {
 	require.Len(workColl.SourceIDs, 2)
 
 	// Get by name
-	got, err := st.GetCollectionByName("work")
+	got, err := st.GetCollectionByNameContext(t.Context(), "work")
 	require.NoError(err, "GetCollectionByName")
 	require.Equal("work", got.Name)
 
 	// Not found
-	_, err = st.GetCollectionByName("nonexistent")
+	_, err = st.GetCollectionByNameContext(t.Context(), "nonexistent")
 	require.ErrorIs(err, store.ErrCollectionNotFound)
 
 	// Duplicate name rejected
-	_, err = st.CreateCollection("work", "", []int64{f.Source.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "work", "", []int64{f.Source.ID})
 	require.ErrorIs(err, store.ErrCollectionExists, "expected error for duplicate name")
 
 	// Remove source
-	err = st.RemoveSourcesFromCollection("work", []int64{src2.ID})
+	err = st.RemoveSourcesFromCollectionContext(t.Context(), "work", []int64{src2.ID})
 	require.NoError(err, "RemoveSourcesFromCollection")
-	got, err = st.GetCollectionByName("work")
+	got, err = st.GetCollectionByNameContext(t.Context(), "work")
 	require.NoError(err, "GetCollectionByName after remove")
 	require.Len(got.SourceIDs, 1)
 
 	// Add source back
-	err = st.AddSourcesToCollection("work", []int64{src2.ID})
+	err = st.AddSourcesToCollectionContext(t.Context(), "work", []int64{src2.ID})
 	require.NoError(err, "AddSourcesToCollection")
-	got, err = st.GetCollectionByName("work")
+	got, err = st.GetCollectionByNameContext(t.Context(), "work")
 	require.NoError(err, "GetCollectionByName after add")
 	require.Len(got.SourceIDs, 2)
 
 	// Delete
-	err = st.DeleteCollection("work")
+	err = st.DeleteCollectionContext(t.Context(), "work")
 	require.NoError(err, "DeleteCollection")
-	_, err = st.GetCollectionByName("work")
+	_, err = st.GetCollectionByNameContext(t.Context(), "work")
 	require.ErrorIs(err, store.ErrCollectionNotFound)
 }
 
@@ -78,17 +78,17 @@ func TestCollection_DefaultAll(t *testing.T) {
 	f := storetest.New(t)
 	st := f.Store
 
-	err := st.EnsureDefaultCollection()
+	err := st.EnsureDefaultCollectionContext(t.Context())
 	require.NoError(err, "EnsureDefaultCollection")
 
-	coll, err := st.GetCollectionByName("All")
+	coll, err := st.GetCollectionByNameContext(t.Context(), "All")
 	require.NoError(err, "GetCollectionByName All")
 	require.Equal("All", coll.Name)
 	// Should include the fixture's source
 	require.NotEmpty(coll.SourceIDs, "All collection should have at least 1 source")
 
 	// Idempotent
-	err = st.EnsureDefaultCollection()
+	err = st.EnsureDefaultCollectionContext(t.Context())
 	require.NoError(err, "EnsureDefaultCollection (2nd call)")
 }
 
@@ -97,22 +97,22 @@ func TestCollection_Validation(t *testing.T) {
 	st := f.Store
 
 	t.Run("empty name rejected", func(t *testing.T) {
-		_, err := st.CreateCollection("", "", []int64{f.Source.ID})
+		_, err := st.CreateCollectionContext(t.Context(), "", "", []int64{f.Source.ID})
 		require.Error(t, err, "expected error for empty name")
 	})
 
 	t.Run("zero sources rejected", func(t *testing.T) {
-		_, err := st.CreateCollection("empty", "", nil)
+		_, err := st.CreateCollectionContext(t.Context(), "empty", "", nil)
 		require.Error(t, err, "expected error for zero sources")
 	})
 
 	t.Run("nonexistent source rejected", func(t *testing.T) {
-		_, err := st.CreateCollection("bad", "", []int64{99999})
+		_, err := st.CreateCollectionContext(t.Context(), "bad", "", []int64{99999})
 		require.Error(t, err, "expected error for nonexistent source")
 	})
 
 	t.Run("delete nonexistent returns error", func(t *testing.T) {
-		err := st.DeleteCollection("nonexistent")
+		err := st.DeleteCollectionContext(t.Context(), "nonexistent")
 		require.ErrorIs(t, err, store.ErrCollectionNotFound)
 	})
 }
@@ -121,13 +121,13 @@ func TestCollection_Idempotent(t *testing.T) {
 	f := storetest.New(t)
 	st := f.Store
 
-	_, err := st.CreateCollection("idem", "", []int64{f.Source.ID})
+	_, err := st.CreateCollectionContext(t.Context(), "idem", "", []int64{f.Source.ID})
 	require.NoError(t, err, "CreateCollection")
 
 	t.Run("add same source twice is no-op", func(t *testing.T) {
-		err := st.AddSourcesToCollection("idem", []int64{f.Source.ID})
+		err := st.AddSourcesToCollectionContext(t.Context(), "idem", []int64{f.Source.ID})
 		require.NoError(t, err, "AddSourcesToCollection (dupe)")
-		coll, err := st.GetCollectionByName("idem")
+		coll, err := st.GetCollectionByNameContext(t.Context(), "idem")
 		require.NoError(t, err, "GetCollectionByName")
 		require.Len(t, coll.SourceIDs, 1)
 	})
@@ -135,7 +135,7 @@ func TestCollection_Idempotent(t *testing.T) {
 	t.Run("remove absent source is no-op", func(t *testing.T) {
 		src2, err := st.GetOrCreateSource("mbox", "other@example.com")
 		require.NoError(t, err, "GetOrCreateSource")
-		err = st.RemoveSourcesFromCollection("idem", []int64{src2.ID})
+		err = st.RemoveSourcesFromCollectionContext(t.Context(), "idem", []int64{src2.ID})
 		require.NoError(t, err, "RemoveSourcesFromCollection (absent)")
 	})
 }
@@ -153,13 +153,13 @@ func TestCollection_DefaultAllIsImmutable(t *testing.T) {
 	f := storetest.New(t)
 	st := f.Store
 	require.NoError(
-		st.EnsureDefaultCollection(), "EnsureDefaultCollection")
+		st.EnsureDefaultCollectionContext(t.Context()), "EnsureDefaultCollection")
 
-	require.ErrorIs(st.AddSourcesToCollection("All", []int64{f.Source.ID}), store.ErrCollectionImmutable,
+	require.ErrorIs(st.AddSourcesToCollectionContext(t.Context(), "All", []int64{f.Source.ID}), store.ErrCollectionImmutable,
 		"AddSourcesToCollection(All)")
-	require.ErrorIs(st.RemoveSourcesFromCollection("All", []int64{f.Source.ID}), store.ErrCollectionImmutable,
+	require.ErrorIs(st.RemoveSourcesFromCollectionContext(t.Context(), "All", []int64{f.Source.ID}), store.ErrCollectionImmutable,
 		"RemoveSourcesFromCollection(All)")
-	assert.ErrorIs(st.DeleteCollection("All"), store.ErrCollectionImmutable,
+	assert.ErrorIs(st.DeleteCollectionContext(t.Context(), "All"), store.ErrCollectionImmutable,
 		"DeleteCollection(All)")
 }
 
@@ -168,16 +168,16 @@ func TestCollection_DefaultAllIncremental(t *testing.T) {
 	f := storetest.New(t)
 	st := f.Store
 
-	require.NoError(st.EnsureDefaultCollection(), "EnsureDefaultCollection 1")
-	coll, err := st.GetCollectionByName("All")
+	require.NoError(st.EnsureDefaultCollectionContext(t.Context()), "EnsureDefaultCollection 1")
+	coll, err := st.GetCollectionByNameContext(t.Context(), "All")
 	require.NoError(err, "GetCollectionByName")
 	initialCount := len(coll.SourceIDs)
 
 	_, err = st.GetOrCreateSource("mbox", "new@example.com")
 	require.NoError(err, "GetOrCreateSource")
 
-	require.NoError(st.EnsureDefaultCollection(), "EnsureDefaultCollection 2")
-	coll, err = st.GetCollectionByName("All")
+	require.NoError(st.EnsureDefaultCollectionContext(t.Context()), "EnsureDefaultCollection 2")
+	coll, err = st.GetCollectionByNameContext(t.Context(), "All")
 	require.NoError(err, "GetCollectionByName after add")
 	assert.Len(t, coll.SourceIDs, initialCount+1)
 }
@@ -188,16 +188,16 @@ func TestCollectionSourceIDs(t *testing.T) {
 	st := f.Store
 	other, err := st.GetOrCreateSource("imap", "other@example.test")
 	require.NoError(err)
-	_, err = st.CreateCollection("work", "", []int64{f.Source.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "work", "", []int64{f.Source.ID})
 	require.NoError(err)
 	ids, err := st.GetCollectionSourceIDsContext(t.Context(), "work")
 	require.NoError(err)
 	require.Equal([]int64{f.Source.ID}, ids)
-	require.NoError(st.AddSourcesToCollection("work", []int64{other.ID}))
+	require.NoError(st.AddSourcesToCollectionContext(t.Context(), "work", []int64{other.ID}))
 	ids, err = st.GetCollectionSourceIDsContext(sourcescope.WithSourceIDs(t.Context(), []int64{other.ID}), "work")
 	require.NoError(err)
 	require.Equal([]int64{other.ID}, ids)
-	require.NoError(st.RemoveSourcesFromCollection("work", []int64{f.Source.ID, other.ID}))
+	require.NoError(st.RemoveSourcesFromCollectionContext(t.Context(), "work", []int64{f.Source.ID, other.ID}))
 	ids, err = st.GetCollectionSourceIDsContext(t.Context(), "work")
 	require.NoError(err)
 	require.NotNil(ids)
@@ -213,14 +213,14 @@ func TestCollection_Rename(t *testing.T) {
 	st := f.Store
 	other, err := st.GetOrCreateSource("mbox", "other@example.test")
 	require.NoError(t, err)
-	team, err := st.CreateCollection("..", "Team mail", []int64{f.Source.ID, other.ID})
+	team, err := st.CreateCollectionContext(t.Context(), "..", "Team mail", []int64{f.Source.ID, other.ID})
 	require.NoError(t, err)
-	_, err = st.CreateCollection("Work", "Work mail", []int64{other.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Work", "Work mail", []int64{other.ID})
 	require.NoError(t, err)
 	created := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE collections SET created_at = ? WHERE id = ?`), created, team.ID)
 	require.NoError(t, err)
-	want, err := st.ListCollections()
+	want, err := st.ListCollectionsContext(t.Context())
 	require.NoError(t, err)
 	for _, c := range want {
 		if c.ID == team.ID {
@@ -230,10 +230,10 @@ func TestCollection_Rename(t *testing.T) {
 	}
 
 	require.NoError(t, st.RenameCollectionContext(t.Context(), "..", " Team "))
-	before, err := st.ListCollections()
+	before, err := st.ListCollectionsContext(t.Context())
 	require.NoError(t, err)
 	require.ElementsMatch(t, want, before)
-	_, err = st.GetCollectionByName("..")
+	_, err = st.GetCollectionByNameContext(t.Context(), "..")
 	require.ErrorIs(t, err, store.ErrCollectionNotFound)
 
 	for _, tc := range []struct {
@@ -251,7 +251,7 @@ func TestCollection_Rename(t *testing.T) {
 		err := st.RenameCollectionContext(t.Context(), tc.name, tc.newName)
 		require.ErrorIs(t, err, tc.want, "%q to %q", tc.name, tc.newName)
 	}
-	after, err := st.ListCollections()
+	after, err := st.ListCollectionsContext(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
 }

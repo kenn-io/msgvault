@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/opserr"
@@ -32,7 +33,7 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	profile := config.InstagramCommentsSource{Identifier: "example-account", AppID: "9", PageID: "100", InstagramAccountID: "200", TokenEnv: "EXAMPLE_INSTAGRAM_PAGE_TOKEN", Enabled: true, Schedule: "*/30 * * * *"}
 	t.Setenv(profile.TokenEnv, "")
-	_, err := configuredInstagramCommentsClient(profile)
+	_, err := chatsync.InstagramCommentsClient(profile)
 	require.ErrorContains(err, "daemon environment")
 	t.Setenv(profile.TokenEnv, "synthetic-page-token")
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
@@ -89,7 +90,7 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 	ads := profile
 	ads.Identifier, ads.AppID, ads.AdAccountID, ads.AdTokenEnv = "ads", "999", "700", "EXAMPLE_META_AD_TOKEN"
 	cfg.InstagramComments = []config.InstagramCommentsSource{profile, second, ads}
-	_, err = resolveInstagramCommentsProfiles([]string{"missing"}, cfg)
+	_, err = chatsync.InstagramCommentsProfiles([]string{"missing"}, cfg)
 	require.Error(err)
 	st, err := store.Open(cfg.DatabaseDSN())
 	require.NoError(err)
@@ -100,22 +101,18 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 		require.NoError(err)
 	}
 	t.Setenv(ads.AdTokenEnv, "")
-	require.EqualError(runConfiguredInstagramCommentsSync(t.Context(), st, ads), "instagram profile ads: needs EXAMPLE_META_AD_TOKEN in the daemon environment")
+	require.EqualError(runConfiguredInstagramCommentsSync(testInvocationContext(t.Context(), cfg, invocationOptions{}), st, ads), "instagram profile ads: needs EXAMPLE_META_AD_TOKEN in the daemon environment")
 	t.Setenv(ads.AdTokenEnv, "synthetic-broken\nad-token")
-	_, err = importInstagramCommentsProfile(t.Context(), st, ads, meta.ImportOptions{})
+	_, err = testChatRunner(t, st).ImportInstagramComments(t.Context(), ads, meta.ImportOptions{})
 	require.EqualError(err, "has an invalid token in EXAMPLE_META_AD_TOKEN")
 	t.Setenv(ads.AdTokenEnv, "synthetic-ad-token")
-	cmd := newSyncInstagramCommentsCmd()
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	err = cmd.RunE(cmd, nil)
+	stdout, stderr, err := runDaemonCommand(t, st, cfg, "source", "instagram-comments", "sync")
 	require.Error(err)
-	assert.Contains(err.Error(), "instagram profile example-account")
-	assert.Contains(err.Error(), "instagram profile second")
-	assert.Contains(err.Error(), "instagram profile ads")
-	assert.Contains(output.String(), "Some comments weren't synced")
-	assert.Equal(1, strings.Count(output.String(), ", 1 ad media skipped"), "only the ads profile skips another account's media")
+	assert.Contains(stderr, "instagram profile example-account")
+	assert.Contains(stderr, "instagram profile second")
+	assert.Contains(stderr, "instagram profile ads")
+	assert.Contains(stdout, "Some comments weren't synced")
+	assert.Equal(1, strings.Count(stdout, ", 1 ad media skipped"), "only the ads profile skips another account's media")
 	for _, source := range cfg.InstagramComments {
 		row, err := st.GetSourceByTypeAndIdentifier(t.Context(), meta.InstagramSourceType, meta.InstagramSourceIdentifier(source.AppID, source.PageID, source.InstagramAccountID))
 		require.NoError(err)
@@ -126,6 +123,7 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 		require.NoError(err)
 		assert.Equal(store.SyncStatusFailed, run.Status)
 	}
+	var output bytes.Buffer
 	add := newAddInstagramCommentsCmd()
 	add.SetOut(&output)
 	add.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
@@ -136,7 +134,7 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 		require.NoError(err)
 		assert.False(agentDelegatedCapable(leaf))
 	}
-	cmd = newSyncInstagramCommentsCmd()
+	cmd := newSyncInstagramCommentsCmd(nil)
 	cmd.SetArgs([]string{"--max-requests", "0"})
 	require.ErrorContains(cmd.Execute(), "positive")
 	fixture := packfixture.New(t, attachmentjobs.New, true)
@@ -214,7 +212,7 @@ func TestInstagramSourceErrorShapes(t *testing.T) {
 		assert, require := assert.New(t), require.New(t)
 		cfg := config.NewDefaultConfig()
 		cfg.Data.DataDir = t.TempDir()
-		_, err := resolveInstagramCommentsProfiles(nil, cfg)
+		_, err := chatsync.InstagramCommentsProfiles(nil, cfg)
 		require.Error(err)
 		var classified interface {
 			error
@@ -228,7 +226,7 @@ func TestInstagramSourceErrorShapes(t *testing.T) {
 	t.Run("missing profile", func(t *testing.T) {
 		cfg := config.NewDefaultConfig()
 		cfg.Data.DataDir = t.TempDir()
-		_, err := resolveInstagramCommentsProfiles([]string{"missing"}, cfg)
+		_, err := chatsync.InstagramCommentsProfiles([]string{"missing"}, cfg)
 		require.Error(t, err)
 		assert.Equal(t, opserr.KindNotFound, opserr.KindOf(err))
 	})
@@ -236,7 +234,7 @@ func TestInstagramSourceErrorShapes(t *testing.T) {
 		assert, require := assert.New(t), require.New(t)
 		profile := config.InstagramCommentsSource{Identifier: "example-account", AppID: "9", PageID: "100", InstagramAccountID: "200", TokenEnv: "EXAMPLE_INSTAGRAM_PAGE_TOKEN"}
 		t.Setenv(profile.TokenEnv, "")
-		_, err := configuredInstagramCommentsClient(profile)
+		_, err := chatsync.InstagramCommentsClient(profile)
 		require.Error(err)
 		var classified interface {
 			error
@@ -248,7 +246,7 @@ func TestInstagramSourceErrorShapes(t *testing.T) {
 		assert.NotEmpty(classified.Hint())
 	})
 	t.Run("invalid budget", func(t *testing.T) {
-		cmd := newSyncInstagramCommentsCmd()
+		cmd := newSyncInstagramCommentsCmd(nil)
 		cmd.SetArgs([]string{"--max-requests", "0"})
 		err := cmd.Execute()
 		require.Error(t, err)

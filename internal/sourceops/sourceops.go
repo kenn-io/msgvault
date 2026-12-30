@@ -197,7 +197,7 @@ func resolveSelectorContext(ctx context.Context, st Store, selector Selector) (s
 }
 
 func lookupTokenContext(ctx context.Context, st Store, input, sourceType string) ([]*store.Source, error) {
-	sources, err := getSourcesByIdentifierOrDisplayName(ctx, st, input)
+	sources, err := GetSourcesByIdentifierOrDisplayName(ctx, st, input)
 	if err != nil {
 		return nil, opserr.Internal(fmt.Errorf("resolve source token: %w", err))
 	}
@@ -220,7 +220,8 @@ func getSourceByID(ctx context.Context, st Store, sourceID int64) (*store.Source
 	return st.GetSourceByID(sourceID)
 }
 
-func getSourcesByIdentifierOrDisplayName(ctx context.Context, st Store, identifier string) ([]*store.Source, error) {
+// GetSourcesByIdentifierOrDisplayName looks up sources with ctx when st supports it.
+func GetSourcesByIdentifierOrDisplayName(ctx context.Context, st Store, identifier string) ([]*store.Source, error) {
 	if contextStore, ok := st.(ContextStore); ok {
 		return contextStore.GetSourcesByIdentifierOrDisplayNameContext(ctx, identifier)
 	}
@@ -257,4 +258,18 @@ func ambiguous(input string, sources []*store.Source) error {
 
 func sourceNotFound(input string) error {
 	return opserr.NotFound(fmt.Errorf("no account found for %q", input))
+}
+
+// StateError explains to a provider command why its source cannot sync.
+func StateError(err error, provider string) error {
+	switch {
+	case errors.Is(err, store.ErrSourceNotFound):
+		return opserr.WithExit(opserr.NotFound(err), 4, fmt.Sprintf("register the profile with 'msgvault source %s add <identifier>'", provider))
+	case errors.Is(err, store.ErrSyncAlreadyActive):
+		return opserr.WithExit(err, 6, "wait for the active sync to finish, then retry")
+	case errors.Is(err, store.ErrSourceRetired):
+		return opserr.WithExit(err, 6, "select the active source profile; a retired source cannot sync")
+	default:
+		return err
+	}
 }
