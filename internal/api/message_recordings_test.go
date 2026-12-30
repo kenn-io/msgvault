@@ -510,7 +510,7 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 	rf.docbank.set(blocked.contentVersionID, func(http.ResponseWriter) { <-release })
 	deadlineServer := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIKey: recordingsTestAPIKey}},
-		Store:  rf.f.Store, Logger: testLogger(), RequestTimeout: 2 * time.Second,
+		Store:  rf.f.Store, Logger: testLogger(), RequestTimeout: time.Second,
 		MessageRecordings: &mediasearch.MessageRecordingReader{
 			Store: rf.f.Store, Client: rf.client, Destination: recordingsTestDestination, UploadConsent: true,
 		},
@@ -520,7 +520,7 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 		budget time.Duration
 		server *Server
 	}{
-		{"Docbank budget", time.Second, rf.server(true)},
+		{"Docbank budget", 50 * time.Millisecond, rf.server(true)},
 		{"request deadline", 0, deadlineServer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -147,7 +147,7 @@ func TestHandleCLIMessageOriginalByteLimit(t *testing.T) {
 
 func TestHandleCLIMessageOriginalUnsupportedBackend(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	engine, err := analytics.Open(t.Context(), "", "", nil)
+	engine, err := analytics.Open(t.Context(), "", "", nil, fixtureEngineOptions)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
 	srv := NewServerWithOptions(ServerOptions{

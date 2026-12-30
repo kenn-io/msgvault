@@ -438,10 +438,8 @@ func TestLiveExploreSearchSharesSnapshot(t *testing.T) {
 		ctx := t.Context()
 
 		dbPath := filepath.Join(t.TempDir(), "live-explore-fts-readiness.db")
-		seed, err := store.OpenForTest(ctx, dbPath)
-		require.NoError(err)
-		require.NoError(seed.InitSchemaContext(ctx))
-		_, err = seed.DB().ExecContext(ctx, `
+		seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
+		_, err := seed.DB().ExecContext(ctx, `
 			INSERT INTO sources(id,source_type,identifier) VALUES(1,'gmail','explore-fts@example.test');
 			INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(1,1,'thread-fts','email_thread');
 			INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,subject,snippet,sent_at)
