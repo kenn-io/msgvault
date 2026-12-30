@@ -2371,35 +2371,6 @@ func cliSyncSubprocessArgs(req api.CLISyncRequest) []string {
 	return args
 }
 
-func (a *storeAPIAdapter) RunCLIVerify(
-	ctx context.Context,
-	req api.CLIVerifyRequest,
-	emit func(api.CLIVerifyEvent) error,
-) error {
-	ctx = a.invocationContext(ctx)
-	return a.runChild(ctx, cliVerifySubprocessArgs(req), nil, "", func(stream, data string) error {
-		if emit == nil {
-			return nil
-		}
-		return emit(api.CLIVerifyEvent{Type: stream, Data: data})
-	})
-}
-
-func cliVerifySubprocessArgs(req api.CLIVerifyRequest) []string {
-	args := []string{"verify"}
-	if req.SampleSize != 100 {
-		args = append(args, "--sample", strconv.Itoa(req.SampleSize))
-	}
-	if req.SkipDBCheck {
-		args = append(args, "--skip-db-check")
-	}
-	if req.JSON {
-		args = append(args, "--json")
-	}
-	// The address is user data and must not be read as a flag.
-	return append(args, "--", req.Email)
-}
-
 func (a *storeAPIAdapter) RunCLIRepairEncoding(
 	ctx context.Context,
 	emit func(api.CLIRepairEncodingEvent) error,
@@ -2411,57 +2382,6 @@ func (a *storeAPIAdapter) RunCLIRepairEncoding(
 		}
 		return emit(api.CLIRepairEncodingEvent{Type: stream, Data: data})
 	})
-}
-
-func (a *storeAPIAdapter) RunCLIRepairMessage(
-	ctx context.Context,
-	req api.CLIRepairMessageRequest,
-	emit func(api.CLIRepairMessageEvent) error,
-) error {
-	ctx = a.invocationContext(ctx)
-	return a.runCLIRepairMessageWithRunner(ctx, req, emit, func(ctx context.Context, args []string, emit func(string, string) error) error {
-		return a.runChild(ctx, args, nil, "", emit)
-	})
-}
-
-func (a *storeAPIAdapter) runCLIRepairMessageWithRunner(
-	ctx context.Context,
-	req api.CLIRepairMessageRequest,
-	emit func(api.CLIRepairMessageEvent) error,
-	run cliSyncSubprocessRunner,
-) error {
-	emitSubprocess := func(stream, data string) error {
-		if emit == nil {
-			return nil
-		}
-		return emit(api.CLIRepairMessageEvent{Type: stream, Data: data})
-	}
-	runRepair := func(ctx context.Context) error {
-		return run(ctx, cliRepairMessageSubprocessArgs(req), emitSubprocess)
-	}
-	if req.Audit {
-		return runRepair(ctx)
-	}
-	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, runRepair)
-}
-
-func cliRepairMessageSubprocessArgs(req api.CLIRepairMessageRequest) []string {
-	args := []string{"repair-message", "--local"}
-	if req.Audit {
-		args = append(args, "--audit")
-	}
-	if req.SourceID > 0 {
-		args = append(args, "--source-id", strconv.FormatInt(req.SourceID, 10))
-	}
-	if req.JSON {
-		args = append(args, "--json")
-	}
-	if req.Reference != "" {
-		// The reference is user data. Terminate flag parsing so a value such
-		// as "--audit" reaches the subprocess as a positional argument.
-		args = append(args, "--", req.Reference)
-	}
-	return args
 }
 
 func (a *storeAPIAdapter) RunCLICommand(

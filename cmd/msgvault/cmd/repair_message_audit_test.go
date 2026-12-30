@@ -3,13 +3,12 @@ package cmd
 import (
 	"bytes"
 	"database/sql"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/store"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -44,24 +43,12 @@ func TestRepairMessageCommandAuditOptionalFields(t *testing.T) {
 					require.NoError(fixture.Store.UpsertMessageBody(id,
 						sql.NullString{String: parsed.GetBodyText(), Valid: true}, sql.NullString{}))
 				}
-				command := newRepairMessageCmd(repairMessageCommandDeps{
-					openWritableStore: func() (*store.Store, func(), error) {
-						return nil, func() {}, errors.New("audit must not open writable store")
-					},
-					openReadOnlyStore: func() (*store.Store, func(), error) {
-						return fixture.Store, func() {}, nil
-					},
-				})
 				var output bytes.Buffer
-				command.SetOut(&output)
-				command.SetErr(&bytes.Buffer{})
-				args := []string{"--audit"}
-				if jsonOut {
-					args = append(args, "--json")
-				}
-				command.SetArgs(args)
-
-				require.NoError(command.Execute())
+				adapter := &storeAPIAdapter{store: fixture.Store}
+				require.NoError(adapter.RunCLIRepairMessage(t.Context(), api.CLIRepairMessageRequest{Audit: true, JSON: jsonOut}, func(event api.CLIRepairMessageEvent) error {
+					output.WriteString(event.Data)
+					return nil
+				}))
 				if !missing {
 					assert.Empty(output.String())
 				} else if jsonOut {

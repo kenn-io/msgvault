@@ -216,7 +216,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 				assertions.EqualValues(2, polled.Added)
 			}
 			if !fail {
-				ids, err := st.store.GetRandomMessageIDs(source.ID, 3)
+				ids, err := st.store.GetRandomMessageIDs(t.Context(), source.ID, 3)
 				requirements.NoError(err)
 				requirements.Len(ids, 2)
 				for _, id := range ids {
