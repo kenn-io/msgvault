@@ -65,17 +65,14 @@ func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner) error
 		}
 	}
 	state.mu.Unlock()
-	ctx = context.WithoutCancel(ctx) // a canceled request must still end its runs
 	var err error
 	for _, runID := range open {
-		var status string
-		statusErr := base.db.QueryRowContext(ctx, `SELECT status FROM sync_runs WHERE id = ?`, runID).Scan(&status)
-		if statusErr == nil && status != SyncStatusRunning {
-			// The outcome is recorded and only the release failed earlier.
-			err = errors.Join(err, base.finalizeSyncExecution(runID, nil))
-			continue
-		}
-		err = errors.Join(err, base.FailSyncContext(ctx, runID, ErrSyncPanicked.Error()))
+		// A canceled request must still end its runs. A run that already has an
+		// outcome keeps it and only gives up the source.
+		_, runErr := base.db.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`
+			UPDATE sync_runs SET status = 'failed', completed_at = %s, error_message = ?
+			WHERE id = ? AND status = 'running'`, base.dialect.Now()), ErrSyncPanicked.Error(), runID)
+		err = errors.Join(err, base.finalizeSyncExecution(runID, runErr))
 	}
 	return err
 }
