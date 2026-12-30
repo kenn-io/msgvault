@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/importcmd"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -86,7 +88,9 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 	run := func(cmd *cobra.Command, _ []string, operation func(context.Context, importcmd.Archive) error) error {
 		return a.runImport(cmd, dir, operation)
 	}
-	return runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
+	var tree *cobra.Command
+	err = runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
+		tree = root
 		group := &cobra.Command{Use: "import", RunE: func(*cobra.Command, []string) error {
 			return errors.New("choose an import format")
 		}}
@@ -98,6 +102,21 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 			newImportSlackdumpCmd(run), newImportSynctechSMSCmd(run), newImportTelegramCmd(run),
 			newImportTikTokCmd(run), newImportWhatsAppCmd(run), newImportXCmd(run))
 	})
+	if err == nil || emit == nil || ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
+		return err
+	}
+	// Only this side has the typed error that decides the code and hint, so the
+	// error is printed here, and the client must not print another.
+	command, _, findErr := tree.Find(req.Args)
+	if findErr != nil {
+		command = tree
+	}
+	var diagnostic strings.Builder
+	renderCLIError(&diagnostic, classifyCLIError(command, err), cliJSONRequested(command, req.Args))
+	if err := emit(api.CLIRunEvent{Type: cliStreamStderr, Data: diagnostic.String()}); err != nil {
+		return err
+	}
+	return errors.New(cliSubprocessExitSentinel)
 }
 
 func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation func(context.Context, importcmd.Archive) error) error {
