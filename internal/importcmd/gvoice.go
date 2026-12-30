@@ -13,8 +13,9 @@ import (
 // GvoiceOptions selects a Takeout Voice folder. DateRange bounds the messages,
 // and a zero Limit imports everything.
 type GvoiceOptions struct {
-	Dir string
 	DateRange
+
+	Dir               string
 	Limit             int
 	NoDefaultIdentity bool
 }

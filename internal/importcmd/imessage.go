@@ -23,8 +23,9 @@ import (
 // saved [imessage] setting. A zero Limit imports everything, and a zero
 // MaxMediaMB uses the configured limit.
 type IMessageOptions struct {
-	DBPath, Me string
 	DateRange
+
+	DBPath, Me    string
 	Limit         int
 	Contacts      string
 	MessagesRoot  string
@@ -123,7 +124,7 @@ func (a Archive) IMessage(ctx context.Context, opts IMessageOptions) error {
 
 	startTime := time.Now()
 	totalEstimate := client.CountFilteredMessages(ctx)
-	a.printf("Importing iMessages from %s\n", chatDBPath)
+	a.printf("Importing iMessages from %s\n", cmp.Or(opts.DBPath, a.Config.IMessage.DBPath, chatDBPath))
 	if totalEstimate > 0 {
 		a.printf("Messages to import: ~%d\n", totalEstimate)
 	}

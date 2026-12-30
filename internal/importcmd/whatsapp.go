@@ -17,11 +17,12 @@ import (
 
 // WhatsAppOptions selects an Android or Apple WhatsApp database.
 type WhatsAppOptions struct {
+	DateRange
+
 	Path, Phone, DisplayName string
 	MediaDir, Contacts       string
 	// KeyFile holds the key of an encrypted backup. Nil means a plain database.
-	KeyFile *string
-	DateRange
+	KeyFile           *string
 	Limit             int
 	Full              bool
 	NoDefaultIdentity bool

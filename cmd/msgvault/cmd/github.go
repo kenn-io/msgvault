@@ -47,7 +47,7 @@ func runConfiguredGitHubSync(ctx context.Context, st *store.Store) error {
 		}
 		err = errors.Join(err, listErr)
 	}
-	err = errors.Join(err, runExportPostImportMigrations(ctx, io.Discard, st, summary.SourceID, true, state))
+	err = errors.Join(err, runExportPostImportMigrations(ctx, io.Discard, st, summary.SourceID, state))
 	// Refresh the cache after a cancelled sync to expose any messages already saved.
 	return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), githubsync.SourceType))
 }
@@ -72,7 +72,7 @@ func newSyncGitHubCmd() *cobra.Command {
 		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving GitHub progress...")
 		defer stop()
 		summary, err := configuredGitHubSync(ctx, state.cfg, st)
-		err = errors.Join(err, runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, true, state))
+		err = errors.Join(err, runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, state))
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Archived %d new GitHub messages. Failed: %d; Skipped: %d.\n", summary.Added, summary.Failed, summary.Skipped)
 		return errors.Join(err, rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))
 	}}
