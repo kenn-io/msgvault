@@ -44,9 +44,9 @@ func newChatRunner(state *invocation, s *store.Store, out io.Writer) chatsync.Ru
 
 // newDaemonChatSyncCmd returns the chat command that args select, bound to the
 // daemon's open archive, or nil for any other command. Each request gets a new
-// command, so requests never share flag values.
-func (a *storeAPIAdapter) newDaemonChatSyncCmd(args []string) *cobra.Command {
-	path, command := a.chatCommand(args)
+// command, so requests never share flag values. cwd is the caller's directory.
+func (a *storeAPIAdapter) newDaemonChatSyncCmd(args []string, cwd string) *cobra.Command {
+	path, command := a.chatCommand(args, cwd)
 	if command == nil {
 		return nil
 	}
@@ -66,7 +66,7 @@ func (a *storeAPIAdapter) newDaemonChatSyncCmd(args []string) *cobra.Command {
 }
 
 // chatCommand binds the command that args name and returns its path.
-func (a *storeAPIAdapter) chatCommand(args []string) ([]string, *cobra.Command) {
+func (a *storeAPIAdapter) chatCommand(args []string, cwd string) ([]string, *cobra.Command) {
 	if len(args) == 0 {
 		return nil, nil
 	}
@@ -89,7 +89,7 @@ func (a *storeAPIAdapter) chatCommand(args []string) ([]string, *cobra.Command) 
 			return report, err
 		})
 	}
-	return args[:1], a.accountSyncCommand(args)
+	return args[:1], a.accountSyncCommand(args, cwd)
 }
 
 const (
@@ -125,7 +125,7 @@ func (a *storeAPIAdapter) metaSyncCommand(source string) *cobra.Command {
 	}
 }
 
-func (a *storeAPIAdapter) accountSyncCommand(args []string) *cobra.Command {
+func (a *storeAPIAdapter) accountSyncCommand(args []string, cwd string) *cobra.Command {
 	switch args[0] {
 	case "sync-beeper":
 		if !attachmentProducingCommand(args) {
@@ -194,11 +194,17 @@ func (a *storeAPIAdapter) accountSyncCommand(args []string) *cobra.Command {
 			if opts.Probe {
 				run = a.runChatRequest // a probe writes nothing to the archive
 			}
-			return run(cmd, chatNoteInline, func(ctx context.Context, r chatsync.Runner) error { return r.SyncInline(ctx, opts) })
+			return run(cmd, chatNoteInline, func(ctx context.Context, r chatsync.Runner) error {
+				r.WorkDir = cwd
+				return r.SyncInline(ctx, opts)
+			})
 		})
 	case "backfill-inline-media":
 		return newInlineReadCommand(true, func(cmd *cobra.Command, opts chatsync.InlineOptions) error {
-			return a.runChatCommand(cmd, chatNoteInline, func(ctx context.Context, r chatsync.Runner) error { return r.BackfillInlineMedia(ctx, opts) })
+			return a.runChatCommand(cmd, chatNoteInline, func(ctx context.Context, r chatsync.Runner) error {
+				r.WorkDir = cwd
+				return r.BackfillInlineMedia(ctx, opts)
+			})
 		})
 	default:
 		return nil

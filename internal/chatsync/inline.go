@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -138,10 +139,18 @@ func inlineImportOptions(cfg *config.Config, account config.InlineAccount) (inli
 	return inline.ImportOptions{Account: inline.Account{UserID: id, Origin: inline.ProductionOrigin}, ChatIDs: ids, AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: cfg.Inline.MediaPolicy(account.Identifier)}, nil
 }
 
+// inlineCLIPath leaves absolute paths and names found through PATH unchanged.
+func (r Runner) inlineCLIPath(path string) string {
+	if r.WorkDir == "" || filepath.IsAbs(path) || filepath.Base(path) == path {
+		return path
+	}
+	return filepath.Join(r.WorkDir, path)
+}
+
 func (r Runner) connectInline(ctx context.Context, account config.InlineAccount) (inline.Client, error) {
 	switch account.EffectiveTransport() {
 	case "cli":
-		return inline.NewCLIClient(account.CLIPath), nil
+		return inline.NewCLIClient(r.inlineCLIPath(account.CLIPath)), nil
 	case "mcp":
 		mgr := inline.NewOAuthManager(account.EffectiveEndpoint(), r.Config.TokensDir(), r.Logger)
 		httpClient, err := mgr.HTTPClient(ctx, account.Identifier)

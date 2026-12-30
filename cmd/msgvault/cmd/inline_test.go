@@ -10,16 +10,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func TestAddInlineContinuesWhenDisplayNameConflictsWithSelector(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX executable fixture")
-	}
-	// Only the external CLI read contract is synthetic. Registration, config,
-	// identity setup, and retry all use their production paths.
+// writeFakeInlineCLI returns an executable for an account without chats.
+func writeFakeInlineCLI(t *testing.T) string {
+	t.Helper()
 	executable := filepath.Join(t.TempDir(), "inline")
 	require.NoError(t, os.WriteFile(executable, []byte(`#!/bin/sh
 case "$*" in
@@ -30,6 +29,35 @@ case "$*" in
   *) exit 9 ;;
 esac
 `), 0700))
+	return executable
+}
+
+func TestInlineCommandsResolveExecutableFromCallerDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable fixture")
+	}
+	executable := writeFakeInlineCLI(t)
+	dir, name := filepath.Split(executable)
+	cfg, st := newAddTelegramTestConfig(t)
+	account := inline.Account{UserID: 42, Origin: inline.ProductionOrigin}.Identifier()
+	cfg.Inline.Accounts = []config.InlineAccount{{Identifier: account, Transport: "cli", CLIPath: "./" + name}}
+	_, err := st.GetOrCreateSource(sourceTypeInline, account)
+	require.NoError(t, err)
+	adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
+	for _, args := range [][]string{{"sync-inline", "--probe"}, {"sync-inline"}, {"backfill-inline-media"}} {
+		var events chatSyncEvents
+		require.NoError(t, adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args, Cwd: dir}, events.emit), events.stderr.String())
+		require.Error(t, adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args, Cwd: t.TempDir()}, nil), "another directory has no such file")
+	}
+}
+
+func TestAddInlineContinuesWhenDisplayNameConflictsWithSelector(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable fixture")
+	}
+	// Only the external CLI read contract is synthetic. Registration, config,
+	// identity setup, and retry all use their production paths.
+	executable := writeFakeInlineCLI(t)
 	for _, selectorKind := range []string{"identifier", "alias"} {
 		t.Run(selectorKind, func(t *testing.T) {
 			assertions := assert.New(t)

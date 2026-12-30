@@ -2485,7 +2485,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if api.IsCLIRunDraftLifecycle(req.Args) {
 		return a.runCLIDraftLifecycle(ctx, req, emit)
 	}
-	if command := a.newDaemonChatSyncCmd(req.Args); command != nil {
+	if command := a.newDaemonChatSyncCmd(req.Args, req.Cwd); command != nil {
 		return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
 	}
 	runSubprocess := func(ctx context.Context) error {

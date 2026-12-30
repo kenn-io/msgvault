@@ -23,6 +23,10 @@ type Runner struct {
 	Logger *slog.Logger
 	// Out receives progress and summaries. Write failures do not stop a sync.
 	Out io.Writer
+	// WorkDir is the directory the command was run from. A relative Inline
+	// executable path starts there, as it did when the account was added.
+	// Scheduled syncs leave it empty and use the daemon's own directory.
+	WorkDir string
 	// NewBeeperClient connects to Beeper Desktop with a saved token.
 	NewBeeperClient func(token string) *desktop.Client
 	// SyncTelegramAccount downloads one Telegram account.
