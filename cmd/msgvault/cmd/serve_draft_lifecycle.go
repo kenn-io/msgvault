@@ -461,11 +461,8 @@ func (a *storeAPIAdapter) runDraftLifecycle(
 	if err != nil {
 		return draftReplyError("draft_not_found", err)
 	}
-	// Sync can replace the archived sender without advancing the draft revision.
-	if grant != nil {
-		if _, err := a.authorizeDelegatedDraftLifecycle(ctx, intent, grant, draft.SourceID, draft.CurrentMessageID); err != nil {
-			return err
-		}
+	if err := a.authorizeLockedDraft(ctx, intent, grant, draft.SourceID, draft.CurrentMessageID); err != nil {
+		return err
 	}
 	if draft.Revision != intent.Revision {
 		return draftReplyError("revision_mismatch", errors.New("draft changed while acquiring source ownership"))
@@ -854,6 +851,22 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftLifecycle(
 		return false, draftReplyNotPermitted(fmt.Errorf("load managed draft sender: %w", err))
 	}
 	return a.authorizeDelegatedDraftContent(ctx, intent, grant, sourceID, raw)
+}
+
+// authorizeLockedDraft checks a delegated edit or delete again once the command
+// owns the source. Until then the archived sender can change without advancing
+// the draft revision.
+func (a *storeAPIAdapter) authorizeLockedDraft(
+	ctx context.Context,
+	intent draftLifecycleIntent,
+	grant *agentgrant.Grant,
+	sourceID, currentMessageID int64,
+) error {
+	if grant == nil {
+		return nil
+	}
+	_, err := a.authorizeDelegatedDraftLifecycle(ctx, intent, grant, sourceID, currentMessageID)
+	return err
 }
 
 // authorizeDelegatedDraftOutput checks the snapshots actually returned. Sync

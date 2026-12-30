@@ -880,6 +880,7 @@ func (a *storeAPIAdapter) retryConfirmedGmailDraftDelete(
 	ctx context.Context,
 	intent draftLifecycleIntent,
 	draft store.GmailDraft,
+	grant *agentgrant.Grant,
 	emit func(api.CLIRunEvent) error,
 ) error {
 	logger := a.logger
@@ -918,6 +919,9 @@ func (a *storeAPIAdapter) retryConfirmedGmailDraftDelete(
 		evidenceCtx, cancelEvidence := localDraftEvidenceContext(ctx)
 		defer cancelEvidence()
 		a.refreshDraftCache(evidenceCtx, source)
+	}
+	if err := a.authorizeLockedDraft(evidenceCtx, intent, grant, draft.SourceID, draft.CurrentMessageID); err != nil {
+		return err
 	}
 	finished, err := a.store.FinishGmailDraftDeleteContext(evidenceCtx, intent.DraftID, intent.Revision)
 	if err != nil {
@@ -1007,7 +1011,7 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 			return draftReplyError("pending_operation", store.ErrGmailDraftPending)
 		}
 		if gmailDraftDeleteOutcomeIsConfirmed(draft.Pending.Code) {
-			return a.retryConfirmedGmailDraftDelete(ctx, intent, draft, emit)
+			return a.retryConfirmedGmailDraftDelete(ctx, intent, draft, grant, emit)
 		}
 	}
 	source, err := a.loadManagedGmailDraftSource(ctx, draft)
@@ -1085,6 +1089,9 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 	draft, err = a.store.GetGmailDraftContext(ctx, intent.DraftID)
 	if err != nil {
 		return draftReplyError("draft_not_found", err)
+	}
+	if err := a.authorizeLockedDraft(ctx, intent, grant, draft.SourceID, draft.CurrentMessageID); err != nil {
+		return err
 	}
 	if draft.Revision != intent.Revision {
 		return draftReplyError("revision_mismatch", errors.New("draft changed while acquiring source ownership"))
