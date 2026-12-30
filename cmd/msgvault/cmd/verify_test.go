@@ -35,6 +35,7 @@ func TestDaemonVerifyRawSamples(t *testing.T) {
 	})
 
 	malformed := []byte("Content-Type: multipart/mixed\r\n\r\nmissing boundary")
+	st := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name           string
 		raw            []byte
@@ -67,7 +68,8 @@ func TestDaemonVerifyRawSamples(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			_, invocation := setupCommandOAuth(t)
 			putCommandToken(t, invocation, "verify@example.test", oauth.Scopes)
-			st := testutil.NewTestStore(t)
+			_, err := st.DB().ExecContext(t.Context(), `DELETE FROM sources`)
+			require.NoError(err, "each case samples only its own messages")
 			adapter := &storeAPIAdapter{store: st, config: invocation.cfg, logger: invocation.logger}
 			source, err := st.GetOrCreateSource("gmail", "verify@example.test")
 			require.NoError(err)

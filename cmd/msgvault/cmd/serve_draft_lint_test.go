@@ -283,10 +283,10 @@ func TestValidateOnlyEditWritesNothing(t *testing.T) {
 // New messages and forwards check both saved permission sets before a
 // preview, as replies do, so a preview fails the way the save would.
 func TestGmailNewDraftValidateOnlyChecksScopes(t *testing.T) {
+	f := newGmailDraftTestFixture(t)
 	for _, command := range []string{"draft-compose", "draft-forward"} {
 		for _, scope := range []string{oauth.ScopeGmailReadonly, oauth.ScopeGmailCompose} {
 			t.Run(command+"/"+scope, func(t *testing.T) {
-				f := newGmailDraftTestFixture(t)
 				_, state := setupCommandOAuth(t)
 				putCommandToken(t, state, f.source.Identifier, []string{scope})
 				f.adapter.config = state.cfg

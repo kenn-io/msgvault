@@ -847,6 +847,7 @@ esac
 		return nil, errors.New("unexpected download")
 	})
 
+	f := newBuiltinVisualFixture(t)
 	for _, tc := range []struct {
 		name, textExit, photoExit string
 		explicitCache             bool
@@ -868,7 +869,6 @@ esac
 			t.Setenv("PROBES", log)
 			t.Setenv("TEXT_EXIT", tc.textExit)
 			t.Setenv("PHOTO_EXIT", tc.photoExit)
-			f := newBuiltinVisualFixture(t)
 			f.cfg.Vector.Multimodal.Schedule.Cron = "0 0 1 1 *"
 			vf, err := newVisualRuntime(t.Context(), f.cfg.Vector, f.st, f.backend, f.opener, visualRuntimeCredential{HTTPClient: f.server.Client()})
 			require.NoError(t, err)
