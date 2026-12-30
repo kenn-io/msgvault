@@ -1587,6 +1587,7 @@ func TestRemoveAccountCmd_DiscordPreservesTokenWhenRemainingBindingCannotResolve
 
 type cancelDiscordLockWait struct {
 	context.Context
+
 	cancel context.CancelFunc
 }
 
