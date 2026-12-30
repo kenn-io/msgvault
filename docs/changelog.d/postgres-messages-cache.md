@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- On PostgreSQL, Messages, Files, and People now explain that they require a SQLite archive instead of suggesting a cache rebuild that can't run.
+- On PostgreSQL, the web app now explains that Messages, Files, and relationship rankings in People require a SQLite archive.
