@@ -24,6 +24,7 @@ func messageTier(t *testing.T, st *store.Store, message int64) string {
 }
 
 func TestMergeSourcesKeepsExcludedConversations(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	const shared, only = "!shared:example.test", "!only:example.test"
 	cold, full := conversationpolicy.Cold, conversationpolicy.Full
 	for _, tc := range []struct {
@@ -45,7 +46,7 @@ func TestMergeSourcesKeepsExcludedConversations(t *testing.T) {
 		{"neither", true, shared, "", "", "full"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
+			store.EmptyArchiveForTest(t, st)
 			from, err := st.GetOrCreateSource("beeper", "history@example.test")
 			require.NoError(t, err)
 			into, err := st.GetOrCreateSource("beeper", "current@example.test")
@@ -116,6 +117,7 @@ func TestPstThreadReconciliationKeepsExcludedConversations(t *testing.T) {
 }
 
 func TestMoveMessageKeepsExcludedConversation(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	cold, full, skip := conversationpolicy.Cold, conversationpolicy.Full, conversationpolicy.Skip
 	type moveFunc func(t *testing.T, st *store.Store, srcID, destConv int64, msgType string)
 	movers := map[string]moveFunc{
@@ -187,7 +189,7 @@ func TestMoveMessageKeepsExcludedConversation(t *testing.T) {
 				{"cold saved to explicit full room keeps full", "slack", true, cold, full, "full", false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					st := testutil.NewTestStore(t)
+					store.EmptyArchiveForTest(t, st)
 					src, err := st.GetOrCreateSource(tc.sourceType, "+12025550123")
 					require.NoError(t, err)
 					fromConv, err := st.EnsureConversation(t.Context(), src.ID, "old-room", "Old")

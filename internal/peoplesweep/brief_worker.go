@@ -109,8 +109,7 @@ type BriefEligibility struct {
 	Boundary *BriefBoundary
 }
 
-// BriefStore is the durable brief state the worker reads, plus the work
-// publication a forced single-person run needs. It is deliberately narrow: the
+// BriefStore is the durable brief state the worker reads. The
 // worker never sees enrollment writes or stored brief text.
 type BriefStore interface {
 	// PersonSweepBriefEligibility reports nothing when the person is not both
@@ -127,10 +126,6 @@ type BriefStore interface {
 	LatestPersonSweepChangeSequence(ctx context.Context) (int64, error)
 	CheckPersonSweepBriefEmails(ctx context.Context, personID int64, version int) (BriefEmailCheck, error)
 	ApplyPersonSweepBriefWithdrawal(ctx context.Context, lease Lease, version int, at time.Time, changes []personfacts.EvidenceStatusChange) error
-	// EnsurePersonSweepWork publishes work even when extraction is caught up.
-	// forceAvailable clears retry backoff for an explicit generation request;
-	// automatic scheduling preserves it. Untracked people return false.
-	EnsurePersonSweepWork(ctx context.Context, personID int64, forceAvailable bool) (bool, error)
 }
 
 // BriefResult is one generated brief, ready to be stored in the same

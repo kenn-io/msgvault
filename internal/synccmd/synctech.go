@@ -33,6 +33,7 @@ func (e SourceEnv) synctech(ctx context.Context, src config.SynctechSMSSource, o
 		IncludeMMS:         src.IncludeMMS,
 		IncludeCalls:       src.IncludeCalls,
 		IncludeAttachments: src.IncludeAttachments,
+		Logger:             e.Logger,
 	})
 	switch src.Backend {
 	case "", "local":

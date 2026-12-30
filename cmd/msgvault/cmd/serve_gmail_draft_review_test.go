@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -123,22 +125,26 @@ type gmailDraftTestFixture struct {
 
 func newGmailDraftTestFixture(t *testing.T) gmailDraftTestFixture {
 	t.Helper()
-	return newGmailDraftTestFixtureWithStore(t, testutil.NewTestStore)
+	return newGmailDraftTestFixtureOn(t, store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")))
 }
 
 func newSQLiteGmailDraftTestFixture(t *testing.T) gmailDraftTestFixture {
 	t.Helper()
-	return newGmailDraftTestFixtureWithStore(t, testutil.NewSQLiteTestStore)
+	return newGmailDraftTestFixtureOn(t, false)
 }
 
-func newGmailDraftTestFixtureWithStore(t *testing.T, newStore func(*testing.T) *store.Store) gmailDraftTestFixture {
-	t.Helper()
-	cfg := &config.Config{
-		Data:  config.DataConfig{DataDir: t.TempDir()},
-		OAuth: config.OAuthConfig{ServiceAccountKey: "synthetic-service-account"},
-	}
+type gmailDraftRows struct{ sourceID, conversationID, parentID int64 }
 
-	st := newStore(t)
+// gmailDraftArchiveRows holds the IDs in gmailDraftArchive. Copies keep them.
+var gmailDraftArchiveRows gmailDraftRows
+
+var gmailDraftArchive = seededArchive{seed: func(t *testing.T, st *store.Store) {
+	t.Helper()
+	gmailDraftArchiveRows = seedGmailDraftRows(t, st)
+}}
+
+func seedGmailDraftRows(t *testing.T, st *store.Store) gmailDraftRows {
+	t.Helper()
 	source, err := st.GetOrCreateSource("gmail", "owner@example.test")
 	require.NoError(t, err)
 	require.NoError(t, st.AddAccountIdentity(source.ID, source.Identifier, "manual"))
@@ -171,6 +177,27 @@ func newGmailDraftTestFixtureWithStore(t *testing.T, newStore func(*testing.T) *
 		},
 	})
 	require.NoError(t, err)
+	return gmailDraftRows{sourceID: source.ID, conversationID: conversationID, parentID: parentID}
+}
+
+func newGmailDraftTestFixtureOn(t *testing.T, postgres bool) gmailDraftTestFixture {
+	t.Helper()
+	cfg := &config.Config{
+		Data:  config.DataConfig{DataDir: t.TempDir()},
+		OAuth: config.OAuthConfig{ServiceAccountKey: "synthetic-service-account"},
+	}
+
+	var st *store.Store
+	var rows gmailDraftRows
+	if postgres {
+		st = testutil.NewTestStore(t)
+		rows = seedGmailDraftRows(t, st)
+	} else {
+		st = gmailDraftArchive.open(t, filepath.Join(t.TempDir(), "msgvault.db"))
+		rows = gmailDraftArchiveRows
+	}
+	source, err := st.GetSourceByID(rows.sourceID)
+	require.NoError(t, err)
 
 	client := &scriptedGmailDraftClient{
 		sendAs: []gmail.SendAs{
@@ -188,8 +215,8 @@ func newGmailDraftTestFixtureWithStore(t *testing.T, newStore func(*testing.T) *
 		},
 	}
 	return gmailDraftTestFixture{
-		store: st, source: source, conversationID: conversationID,
-		parentID: parentID, client: client, adapter: adapter,
+		store: st, source: source, conversationID: rows.conversationID,
+		parentID: rows.parentID, client: client, adapter: adapter,
 	}
 }
 
@@ -549,6 +576,17 @@ func TestGmailDraftLifecycleDelegatedGrantManagesDraft(t *testing.T) {
 }
 
 func TestGmailDraftLifecycleDelegatedSenderScopeFailsClosed(t *testing.T) {
+	// Every request is refused, so the cases share one draft.
+	fixture := newGmailDraftTestFixture(t)
+	draft := fixture.seedDraft(t)
+	original, err := fixture.store.GetMessageRaw(draft.CurrentMessageID)
+	require.NoError(t, err)
+	factoryCalls := 0
+	factory := fixture.adapter.gmailDraftClientFactory
+	fixture.adapter.gmailDraftClientFactory = func(ctx context.Context, source *store.Source) (gmail.DraftAPI, error) {
+		factoryCalls++
+		return factory(ctx, source)
+	}
 	for _, access := range []struct {
 		operation  string
 		permission agentgrant.Permission
@@ -572,17 +610,11 @@ func TestGmailDraftLifecycleDelegatedSenderScopeFailsClosed(t *testing.T) {
 			t.Run(access.operation+"/"+string(access.permission)+"/"+tc.name, func(t *testing.T) {
 				require := require.New(t)
 				assert := assert.New(t)
-				fixture := newGmailDraftTestFixture(t)
-				draft := fixture.seedDraft(t)
-				if tc.raw != nil {
-					require.NoError(fixture.store.UpsertMessageRaw(draft.CurrentMessageID, tc.raw))
+				raw := tc.raw
+				if raw == nil {
+					raw = original
 				}
-				factoryCalls := 0
-				factory := fixture.adapter.gmailDraftClientFactory
-				fixture.adapter.gmailDraftClientFactory = func(ctx context.Context, source *store.Source) (gmail.DraftAPI, error) {
-					factoryCalls++
-					return factory(ctx, source)
-				}
+				require.NoError(fixture.store.UpsertMessageRaw(draft.CurrentMessageID, raw))
 				grant := delegatedGmailDraftGrant(fixture, []agentgrant.Permission{access.permission}, fixture.source.SourceType, fixture.source.Identifier, tc.senderKeys)
 				args := []string{access.operation, draft.DraftID, "--json"}
 				if access.operation != api.DraftGet {
@@ -610,6 +642,16 @@ func TestGmailDraftLifecycleDelegatedSenderScopeFailsClosed(t *testing.T) {
 }
 
 func TestGmailDraftLifecycleDelegatedDenialPrecedesProviderWork(t *testing.T) {
+	// Every request is refused, so the cases share one draft.
+	fixture := newGmailDraftTestFixture(t)
+	draft := fixture.seedDraft(t)
+	factoryCalls := 0
+	factory := fixture.adapter.gmailDraftClientFactory
+	fixture.adapter.gmailDraftClientFactory = func(ctx context.Context, source *store.Source) (gmail.DraftAPI, error) {
+		factoryCalls++
+		return factory(ctx, source)
+	}
+	policy := fixture.adapter.gmailDraftPolicy
 	for _, tc := range []struct {
 		name          string
 		operation     string
@@ -632,14 +674,7 @@ func TestGmailDraftLifecycleDelegatedDenialPrecedesProviderWork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			fixture := newGmailDraftTestFixture(t)
-			draft := fixture.seedDraft(t)
-			factoryCalls := 0
-			factory := fixture.adapter.gmailDraftClientFactory
-			fixture.adapter.gmailDraftClientFactory = func(ctx context.Context, source *store.Source) (gmail.DraftAPI, error) {
-				factoryCalls++
-				return factory(ctx, source)
-			}
+			fixture.adapter.gmailDraftPolicy = policy
 			if tc.emptyPolicy {
 				fixture.adapter.gmailDraftPolicy = nil
 			}

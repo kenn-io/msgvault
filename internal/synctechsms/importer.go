@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -27,7 +28,6 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
-	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/syncerr"
 	"go.kenn.io/msgvault/internal/textimport"
 )
@@ -58,14 +58,14 @@ func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, 
 	if strings.TrimSpace(i.opts.OwnerPhone) == "" {
 		return ImportSummary{}, errors.New("owner phone is required for synctech-sms imports")
 	}
-	src, err := i.store.GetOrCreateSourceContext(context.WithoutCancel(ctx), SourceType, i.opts.OwnerPhone)
+	src, err := i.store.GetOrCreateSourceContext(ctx, SourceType, i.opts.OwnerPhone)
 	if err != nil {
 		return ImportSummary{}, fmt.Errorf("get source: %w", err)
 	}
 	if phone, err := textimport.NormalizePhone(i.opts.OwnerPhone); err == nil && !i.opts.NoDefaultIdentity {
-		identityops.ConfirmDefaultIdentity(ctx, io.Discard, i.store, src.ID, phone, phone, "phone-e164", sqltrace.FromContext(ctx).Logger)
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, i.store, src.ID, phone, phone, "phone-e164", i.logger())
 	}
-	syncID, err := i.store.StartSyncContext(context.WithoutCancel(ctx), src.ID, AdapterName)
+	syncID, err := i.store.StartSyncContext(ctx, src.ID, AdapterName)
 	if err != nil {
 		return ImportSummary{}, fmt.Errorf("start sync: %w", err)
 	}
@@ -317,7 +317,7 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS, bat
 	if smsOutgoingStage(input.Type) > 0 {
 		expected.IsSent.Bool = expected.IsSent.Bool || (preloaded != nil && preloaded.IsSent.Valid && preloaded.IsSent.Bool)
 	}
-	data, err := textSnapshot(ctx, expected, recipients, sms)
+	data, err := i.textSnapshot(expected, recipients, sms)
 	if err != nil {
 		return nil, false, err
 	}
@@ -380,7 +380,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
 	expected := textMessage(sourceID, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
-	data, err := textSnapshot(ctx, expected, recipients, mms)
+	data, err := i.textSnapshot(expected, recipients, mms)
 	if err != nil {
 		return nil, false, err
 	}
@@ -500,7 +500,7 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call, ba
 		connected = call.DurationSeconds
 	}
 	expected := textMessage(sourceID, msgID, store.MessageTypeSynctechCall, senderID, fromMe, true, call.Timestamp, body, body, 0)
-	data, err := textSnapshot(ctx, expected, recipients, call)
+	data, err := i.textSnapshot(expected, recipients, call)
 	if err != nil {
 		return nil, false, err
 	}
@@ -554,7 +554,11 @@ func (i *Importer) recordNativeContactName(ctx context.Context, sourceID, conver
 	return nil
 }
 
-func textSnapshot(ctx context.Context, msg *store.Message, recipients []store.RecipientSet, raw any) (*store.MessagePersistData, error) {
+func (i *Importer) logger() *slog.Logger {
+	return cmp.Or(i.opts.Logger, slog.Default())
+}
+
+func (i *Importer) textSnapshot(msg *store.Message, recipients []store.RecipientSet, raw any) (*store.MessagePersistData, error) {
 	rawJSON, err := json.Marshal(raw, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("marshal raw record: %w", err)
@@ -564,7 +568,7 @@ func textSnapshot(ctx context.Context, msg *store.Message, recipients []store.Re
 		Recipients: recipients, PreserveLabels: true,
 		IndexStoredFTS: true,
 		OnFTSError: func(err error) error {
-			sqltrace.FromContext(ctx).Logger.Warn("failed to update Synctech message FTS index", "source_message_id", msg.SourceMessageID, "message_type", msg.MessageType, "error", err)
+			i.logger().Warn("failed to update Synctech message FTS index", "source_message_id", msg.SourceMessageID, "message_type", msg.MessageType, "error", err)
 			return nil
 		},
 	}, nil

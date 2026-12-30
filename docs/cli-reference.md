@@ -77,20 +77,25 @@ msgvault loops list
 msgvault loops list --limit 10 --json
 msgvault loops list --person 42
 msgvault loops done 4521
+msgvault loops done c12
 msgvault loops done 4521 --questions 4521,4530
 msgvault loops snooze 4521 --until 48h
+msgvault loops snooze c12 --until 48h
 msgvault loops reopen 4521
+msgvault loops reopen c12
 ```
 
 | Command | What it does |
 |---|---|
-| `list` | Lists loops. `--limit` from 1 to 200 (default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
-| `done <message-id>` | Marks the loop done. `--questions <ids>` marks only those questions: the item's `question_message_ids` from `list --json`. |
-| `snooze <message-id> --until <when>` | Hides the loop until a duration such as `48h`, a date (`YYYY-MM-DD`, the start of the local date), or an RFC3339 time. Dates that never occurred in the local time zone are rejected. Takes `--questions` like `done`. |
-| `reopen <message-id>` | Clears the done or snooze decision on one question. |
+| `list` | Lists reply loops and promises. `--limit` from 1 to 200 for each (default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
+| `done <message-id\|commitment-id>` | Marks a reply loop (a message ID) or a message's promises (an ID such as `c12`) done. `--questions <ids>` marks only those reply-loop questions: the item's `question_message_ids` from `list --json`. |
+| `snooze <message-id\|commitment-id> --until <when>` | Hides a reply loop or a message's promises until a duration such as `48h`, a date (`YYYY-MM-DD`, the start of the local date), or an RFC3339 time. Dates that never occurred in the local time zone are rejected. `--questions` applies to reply loops only. |
+| `reopen <message-id\|commitment-id>` | Clears the done or snooze decision on one question or one message's promises. |
 
 `list` prints **Waiting on you** and **Waiting on them** sections, oldest first,
-showing the age, person, subject, and message ID for each loop. It adds a note
+showing the age, person, subject, and message ID for each loop. When you
+[turn on promises](usage/open-loops.md#promises), it also prints **Promises you
+made** and **Promises to you**, overdue first. It adds a note
 when `--limit` cuts the list, when it cannot read stored messages, when more
 history remains, when
 [accounts are behind](usage/open-loops.md#accounts-that-are-behind), or when it
@@ -184,7 +189,7 @@ failures keep their existing structured payload on stderr. Automate on
 `error.code` and the exit code rather than human message prose.
 
 Local invocation errors and direct API commands return the specific exit codes
-below. Commands whose work runs in a daemon-proxied subprocess still stream
+below. Commands whose work runs in the daemon or in a process it starts stream
 their error output to stderr, and exit `1` on runtime failure (while local
 flag/argument validation still exits `2` or `3`, paused syncs report `75` or a
 paused outcome, and signals exit `130`).
@@ -192,7 +197,7 @@ paused outcome, and signals exit `130`).
 | Exit | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Internal, unclassified, or daemon-proxied subprocess failure |
+| 1 | Internal or unclassified failure, or a failure while the daemon ran the command |
 | 2 | Usage error (unknown command/flag, wrong argument count, missing required flag) |
 | 3 | Invalid value |
 | 4 | Missing resource |
@@ -5029,6 +5034,24 @@ search. See
 [filename suggestion limits](architecture/search-ranking.md#filename-suggestions)
 and the [API contract](api-server.md#filename-suggestions).
 
+### person who-knows
+
+On unreleased `main`, find the people who wrote about a topic. Search operators in the topic are refused. Matched declared topics print as `declared: ...`.
+
+```bash
+msgvault person who-knows <topic words...> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--limit` | `10` | Saved people, 1–50 |
+| `--evidence` | `3` | Citations per person, 1–10 |
+| `--after`, `--before` | none | RFC3339 or YYYY-MM-DD; after is inclusive, before is exclusive. Narrows messages only; declared topics have no date |
+| `--json` | false | Return the API JSON |
+
+See [topic search](usage/people.md#find-who-knows-about-a-topic) for scoring
+and exclusions.
+
 ### person track, tiers, provider, sweep, and facts
 
 Tracking chooses which profiles automatic maintenance can process; it does not
@@ -6814,14 +6837,17 @@ command prints the restart command. If an incompatible daemon is running and
 cannot be auto-restarted, the CLI reports it and asks you to stop or upgrade it
 first.
 
+`status` exits 0 even when no daemon is running. For a health check, add
+`--check`, which exits 1 unless the daemon answers its health endpoint.
+
 When no daemon is running, `status` also shows the path to the background
 daemon's log, `serve.log`, if that file exists. If you run `msgvault serve`
 yourself, in a terminal or as a service, its errors go to that terminal or the
 service's output instead, even after a restart from the Web UI, and any
 `serve.log` is from an earlier background run.
 
-These lifecycle commands take no command-specific flags; they read `config.toml`
-and any [runtime environment overrides](configuration.md#environment-variables).
+These lifecycle commands read `config.toml` and any
+[runtime environment overrides](configuration.md#environment-variables).
 See [Web UI & API Server](/docs/api-server/) for endpoints, or inspect the
 generated OpenAPI contract with `msgvault openapi` or `/openapi.json` on a
 running server. See [Configuration](/docs/configuration/#server) for server

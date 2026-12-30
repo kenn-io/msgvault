@@ -84,6 +84,12 @@ var environmentKeyBindings = []environmentKeyBinding{
 		currentEndpoint: func(c *Config) string { return c.Vector.Multimodal.Endpoint },
 		currentVariable: func(c *Config) string { return c.Vector.Multimodal.APIKeyEnv },
 	},
+	{
+		endpointKey:     "vector.rerank.endpoint",
+		variableKey:     "vector.rerank.api_key_env",
+		currentEndpoint: func(c *Config) string { return c.Vector.Rerank.Endpoint },
+		currentVariable: func(c *Config) string { return c.Vector.Rerank.APIKeyEnv },
+	},
 }
 
 // CredentialSeveranceEdits returns the extra edits that clear credentials

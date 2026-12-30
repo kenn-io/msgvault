@@ -34,6 +34,12 @@ type Request struct {
 	Admit func(context.Context) error
 }
 
+// Reranker scores the supplied candidates without changing their identity or
+// order. Implementations own transport and provider accounting.
+type Reranker interface {
+	Rerank(ctx context.Context, request Request) (Result, error)
+}
+
 // Order returns stable descending score indices. It rejects a score that
 // cannot represent a probability and leaves scores untouched.
 func Order(scores []float64) ([]int, error) {

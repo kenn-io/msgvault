@@ -194,9 +194,9 @@ The container logs `/data is not owned by current user` or `permission denied` w
    enabled = true
    ```
 
-2. Verify that the token exists:
+2. Verify that the token exists, from the directory that holds `docker-compose.yml`:
    ```bash
-   docker exec msgvault ls -la /data/tokens/
+   ls -la tokens/
    ```
 
 3. Check scheduler status:

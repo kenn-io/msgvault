@@ -134,15 +134,6 @@ func newListFeedsCmd() *cobra.Command {
 	return cmd
 }
 
-// forwardCLICommandWithLocalFiles runs a command whose arguments name files on
-// this machine in the daemon's child process, unless this process is that child.
-func forwardCLICommandWithLocalFiles(cmd *cobra.Command, args []string) (bool, error) {
-	if isDaemonCLISubprocess() {
-		return false, nil
-	}
-	return true, runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-}
-
 type feedJSON struct {
 	URL       string     `json:"url"`
 	Title     string     `json:"title,omitempty"`

@@ -81,6 +81,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
@@ -1570,7 +1571,7 @@ func recoverNativeOperationRunsAtStartup(ctx context.Context, st *store.Store, l
 	if err := st.RecoverOperationInvocations(ctx, recoveredAt); err != nil {
 		return fmt.Errorf("recover operation invocations at daemon startup: %w", err)
 	}
-	sweepRuns, err := st.RecoverPersonSweepRunsContext(ctx)
+	sweepRuns, err := sweep.New(st).RecoverPersonSweepRunsContext(ctx)
 	if err != nil {
 		return fmt.Errorf("recover person sweep runs at daemon startup: %w", err)
 	}
@@ -1807,6 +1808,26 @@ func (a *storeAPIAdapter) DirectoryPeopleForParticipantsAtContext(
 ) (map[int64]store.DirectoryPersonSummary, error) {
 	return a.store.DirectoryPeopleForParticipantsAtContext(ctx, participantIDs, evaluatedAt)
 }
+
+func (a *storeAPIAdapter) SearchTopicMessageIDsContext(ctx context.Context, terms []string, after, before *time.Time, limit int) ([]int64, int64, bool, error) {
+	return a.store.SearchTopicMessageIDsContext(ctx, terms, after, before, limit)
+}
+
+func (a *storeAPIAdapter) OwnerFamilyContext(ctx context.Context) ([]int64, error) {
+	return a.store.OwnerFamilyContext(ctx)
+}
+
+func (a *storeAPIAdapter) TopicAuthorsContext(ctx context.Context, messageIDs, owner []int64) (map[int64]store.TopicAuthor, error) {
+	return a.store.TopicAuthorsContext(ctx, messageIDs, owner)
+}
+
+func (a *storeAPIAdapter) AskMeAboutValuesContext(
+	ctx context.Context, owner []int64, match func(store.PersonAskMeAbout) bool,
+) ([]store.PersonAskMeAbout, bool, error) {
+	return a.store.AskMeAboutValuesContext(ctx, owner, match)
+}
+
+var _ api.WhoKnowsStore = (*storeAPIAdapter)(nil)
 
 func (a *storeAPIAdapter) ProfilePeersContext(
 	ctx context.Context, participantIDs []int64,
@@ -2301,7 +2322,11 @@ func (a *storeAPIAdapter) BuildCLICache(
 	emit func(api.CLICacheBuildEvent) error,
 ) error {
 	ctx = a.invocationContext(ctx)
-	if err := buildCacheSubprocessStream(ctx, fullRebuild, false, emit); err != nil {
+	mode := buildCacheModeDefault
+	if fullRebuild {
+		mode = buildCacheModeFull
+	}
+	if err := buildCacheSubprocessStream(ctx, mode, emit); err != nil {
 		return err
 	}
 	if a.activateAnalyticsCache != nil {
@@ -2455,8 +2480,11 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runCLIMessageSend(ctx, req, emit)
 	}
 	runSubprocess := func(ctx context.Context) error {
-		if command := newDaemonSourceCommand(req.Args); command != nil {
-			return a.runSourceCommand(ctx, command, req, emitSubprocess)
+		if importCommand(req.Args) {
+			return a.runCLIImport(ctx, req, emit)
+		}
+		if command := newSourceCommand(req.Args); command != nil {
+			return a.runSourceCommand(ctx, command, req, emit)
 		}
 		args := req.Args
 		if req.GrantDecided {

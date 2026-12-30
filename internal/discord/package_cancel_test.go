@@ -9,6 +9,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -25,7 +26,7 @@ func TestPackageCancellationAfterCommittedMessage(t *testing.T) {
 	conn, err := st.DB().Conn(t.Context())
 	requirements.NoError(err)
 	requirements.NoError(conn.Raw(func(raw any) error {
-		driver, ok := raw.(*sqlite3.SQLiteConn)
+		driver, ok := sqliteutil.SQLiteConnection(raw)
 		requirements.True(ok)
 		inserts := 0
 		driver.RegisterUpdateHook(func(operation int, _ string, table string, _ int64) {
@@ -46,7 +47,7 @@ func TestPackageCancellationAfterCommittedMessage(t *testing.T) {
 		requirements.NoError(err)
 		defer func() { requirements.NoError(conn.Close()) }()
 		requirements.NoError(conn.Raw(func(raw any) error {
-			driver, ok := raw.(*sqlite3.SQLiteConn)
+			driver, ok := sqliteutil.SQLiteConnection(raw)
 			requirements.True(ok)
 			driver.RegisterUpdateHook(nil)
 			return nil

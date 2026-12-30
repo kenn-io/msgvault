@@ -40,6 +40,8 @@ type SearchRequest struct {
 	Limit    int
 	Terms    []string // parsed words and quoted phrases
 	Explain  bool     // reserved for future use; no-op in this task
+	// Rerank asks the engine to rescore top retrieval hits via Config.Rerank.
+	Rerank bool
 }
 
 // ResultMeta returns engine-level metadata alongside the hit list.
@@ -59,6 +61,7 @@ type ResultMeta struct {
 	QueryEmbeddingDuration time.Duration
 	RetrievalDuration      time.Duration
 	FailedPhase            string
+	Rerank                 RerankMeta
 }
 
 // EmbeddingClient embeds free-text queries. The engine uses it once per
@@ -99,6 +102,8 @@ type Config struct {
 	// (or SQLiteDialect.Rebind, which is identity) on SQLite.
 	Rebind     func(string) string
 	BuildScope vector.BuildScope
+	// Rerank is the optional stage requests opt into with SearchRequest.Rerank.
+	Rerank *RerankStage
 }
 
 // Engine orchestrates the generation check, query embedding, and fusion
@@ -192,6 +197,40 @@ func (e *Engine) BuildFilter(
 //
 // mode=fts is rejected with a clear error (legacy path handles it).
 func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedHit, ResultMeta, error) {
+	return e.SearchWithRerankContext(ctx, ctx, req)
+}
+
+// SearchWithRerankContext runs retrieval under ctx and optional reranking under
+// rerankCtx so callers with a shortened retrieval budget (such as mode=auto)
+// do not prematurely cancel reranking after retrieval succeeds.
+func (e *Engine) SearchWithRerankContext(ctx, rerankCtx context.Context, req SearchRequest) ([]vector.FusedHit, ResultMeta, error) {
+	if !req.Rerank {
+		return e.retrieve(ctx, req)
+	}
+	if e.cfg.Rerank == nil {
+		return nil, ResultMeta{}, ErrRerankNotConfigured
+	}
+	limit := req.Limit
+	if req.Mode == ModeVector {
+		// Keep the vector candidate budget fixed across pages so approximate
+		// search does not widen its pool and reshuffle the reranked prefix.
+		if budget := max(e.cfg.KPerSignal, e.cfg.Rerank.window()); budget > 0 {
+			req.Limit = budget
+		}
+	} else {
+		req.Limit = max(req.Limit, e.cfg.Rerank.window())
+	}
+	hits, meta, err := e.retrieve(ctx, req)
+	if err != nil {
+		return nil, ResultMeta{}, err
+	}
+	if rerankCtx == nil {
+		rerankCtx = ctx
+	}
+	return e.applyRerank(rerankCtx, req.FreeText, hits, limit, meta)
+}
+
+func (e *Engine) retrieve(ctx context.Context, req SearchRequest) ([]vector.FusedHit, ResultMeta, error) {
 	if req.Mode == ModeFTS {
 		return nil, ResultMeta{}, errors.New("mode=fts should be handled by the legacy engine")
 	}
@@ -262,11 +301,17 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 		return nil, ResultMeta{}, errors.New("hybrid mode requires a FusingBackend; non-fusing fallback not wired in MVP")
 	}
 	terms, subjectTerms := ftsTerms(req.Terms)
+	kPerSignal := e.cfg.KPerSignal
+	if req.Rerank && e.cfg.Rerank != nil && kPerSignal > 0 {
+		// Keep retrieval depth fixed across pages so pagination past the rerank
+		// window never expands KPerSignal and reshuffles fused rankings.
+		kPerSignal = max(kPerSignal, e.cfg.Rerank.window())
+	}
 	fReq := vector.FusedRequest{
 		FTSTerms:     terms,
 		QueryVec:     queryVec,
 		Generation:   active.ID,
-		KPerSignal:   e.cfg.KPerSignal,
+		KPerSignal:   kPerSignal,
 		Limit:        req.Limit,
 		RRFK:         e.cfg.RRFK,
 		SubjectBoost: e.cfg.SubjectBoost,

@@ -395,7 +395,7 @@ describe('TimelineWorkspace', () => {
         : Response.json({ error: 'activity_rebuild_required' }, { status: 503 });
     });
     await screen.findByText(state === 'uninitialized'
-      ? 'Conversations will appear when activity has been indexed.'
+      ? 'Activity, history, and contact details may be incomplete until indexing finishes.'
       : 'Activity needs to be rebuilt. Try again shortly.');
     ready = true;
     await vi.advanceTimersByTimeAsync(60_000);

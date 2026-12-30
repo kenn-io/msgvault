@@ -6,8 +6,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -60,7 +60,7 @@ func TestLoopEvidenceWriteDurability(t *testing.T) {
 	conn, err := db.Conn(ctx)
 	require.NoError(t, err)
 	require.NoError(t, conn.Raw(func(raw any) error {
-		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
 		require.True(t, ok, "unexpected SQLite connection type %T", raw)
 		return sqliteConn.RegisterFunc("cancel_write", func() int {
 			cancel()

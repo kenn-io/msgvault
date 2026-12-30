@@ -1,4 +1,4 @@
-package cachebuild_test
+package cachebuild
 
 import (
 	"database/sql"
@@ -8,11 +8,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestGmailSnippetBackfillInvalidatesAndRebuildsAnalyticsCache(t *testing.T) {
@@ -24,11 +24,7 @@ func TestGmailSnippetBackfillInvalidatesAndRebuildsAnalyticsCache(t *testing.T) 
 	dbPath := filepath.Join(tmpDir, "archive.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
 
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchemaContext(ctx))
-
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	src, err := st.GetOrCreateSource("gmail", "cache-snippet@example.com")
 	require.NoError(err)
 	convID, err := st.EnsureConversation(ctx, src.ID, "thread-cache-1", "Cache Thread")
@@ -44,10 +40,8 @@ func TestGmailSnippetBackfillInvalidatesAndRebuildsAnalyticsCache(t *testing.T) 
 	})
 	require.NoError(err)
 
-	// Initial cache build exports the legacy HTML-escaped snippet.
-	initial, err := cachebuild.Build(ctx, dbPath, analyticsDir, false)
-	require.NoError(err)
-	require.False(initial.Skipped)
+	// The cache holds the legacy HTML-escaped snippet.
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	// Simulate upgrading an older archive through the Gmail snippet backfill.
 	_, err = st.DB().ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = 'gmail_snippet_unescape_v1'`)
@@ -58,9 +52,9 @@ func TestGmailSnippetBackfillInvalidatesAndRebuildsAnalyticsCache(t *testing.T) 
 
 	// A normal (non-forced) cache refresh must see derived_data_revision advance
 	// and rebuild the Parquet shards with the unescaped snippet.
-	rebuilt, err := cachebuild.Build(ctx, dbPath, analyticsDir, false)
+	assert.True(NeedsBuild(dbPath, analyticsDir).FullRebuild, "snippet backfill must invalidate an existing analytics cache")
+	_, err = Build(ctx, dbPath, analyticsDir, true)
 	require.NoError(err)
-	assert.False(rebuilt.Skipped, "snippet backfill must invalidate an existing analytics cache")
 
 	eng, err := analytics.Open(ctx, analyticsDir, dbPath, st.DB())
 	require.NoError(err)

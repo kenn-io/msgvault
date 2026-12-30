@@ -159,7 +159,7 @@ func TestSourceRequestKeepsRunningVectorIndex(t *testing.T) {
 	saved.Vector.DBPath = filepath.Join(t.TempDir(), "vectors.db")
 	require.NoError(t, saved.Save())
 	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
-	cmd := newDaemonSourceCommand([]string{"source", "feeds", "list"})
+	cmd := newSourceCommand([]string{"source", "feeds", "list"})
 	cmd.SetContext(t.Context())
 	require.NoError(t, adapter.prepareSourceRequest(cmd, ""))
 	assert.Equal(t, cfg.Vector.DBPath, sourceRequestFrom(cmd).cfg.Vector.DBPath)

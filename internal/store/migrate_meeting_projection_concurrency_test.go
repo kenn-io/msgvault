@@ -133,10 +133,18 @@ func TestMeetingProjectionUpgradeCancellationResumesCommittedPages(t *testing.T)
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	base := newRFC822IDBackfillBackendStore(t)
-	for i := range 103 {
-		projectionFixture(t, base, fmt.Sprintf("resume-%03d", i), "meeting_json", meetingProjectionRaw)
-	}
+	_, first := projectionFixture(t, base, "resume", "meeting_json", meetingProjectionRaw)
 	removeMeetingProjectionSchema(t, base)
+	for _, statement := range []string{
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 102)
+			INSERT INTO messages (source_id, conversation_id, source_message_id, message_type)
+			SELECT m.source_id, m.conversation_id, 'resume-' || n.i, m.message_type FROM messages m, n WHERE m.id = ?`,
+		`INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
+			SELECT m.id, r.raw_data, r.raw_format, r.compression FROM messages m, message_raw r WHERE r.message_id = ? AND m.id <> r.message_id`,
+	} {
+		_, err := base.db.Exec(statement, first)
+		requirements.NoError(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	committed := 0

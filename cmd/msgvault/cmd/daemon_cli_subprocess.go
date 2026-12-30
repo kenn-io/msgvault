@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"go.kenn.io/kit/consolewindow"
@@ -22,7 +21,6 @@ import (
 )
 
 const daemonCLISubprocessEnv = "MSGVAULT_DAEMON_CLI_PARENT_PID"
-const daemonCLIImportCancelEnv = "MSGVAULT_DAEMON_CLI_CANCEL_STDIN"
 
 // ErrSyncPaused signals a sync that paused until a later run.
 var ErrSyncPaused = errors.New("sync paused")
@@ -56,23 +54,6 @@ func runDaemonCLISubprocessStreamWithEnv(
 	cmd, err := newDaemonCLISubprocessCommand(ctx, args, env, cwd)
 	if err != nil {
 		return err
-	}
-	if isMailImportCommand(args) || (len(args) > 0 && args[0] == "import-whatsapp") {
-		input, err := cmd.StdinPipe()
-		if err != nil {
-			return fmt.Errorf("open import cancellation pipe: %w", err)
-		}
-		defer func() { _ = input.Close() }()
-		cmd.Env = append(cmd.Env, daemonCLIImportCancelEnv+"=1")
-		cmd.Cancel = func() error {
-			if _, err := input.Write([]byte{'\n'}); err != nil {
-				if errors.Is(err, os.ErrClosed) || errors.Is(err, syscall.EPIPE) {
-					return os.ErrProcessDone
-				}
-				return fmt.Errorf("signal import cancellation: %w", err)
-			}
-			return os.ErrProcessDone // Let the child's exit status decide whether cancellation came too late.
-		}
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -116,13 +97,6 @@ func runDaemonCLISubprocessStreamWithEnv(
 	return classifyDaemonCLIWaitErr(waitErr, args, emitLocked)
 }
 
-func waitForDaemonImportCancellation(input io.Reader, cancel context.CancelFunc) {
-	var request [1]byte
-	if n, _ := input.Read(request[:]); n == 1 && request[0] == '\n' {
-		cancel()
-	}
-}
-
 // cliSubprocessExitSentinel marks a daemon CLI subprocess that ran and exited
 // non-zero. It crosses the daemon→client boundary as a plain string (via the
 // NDJSON error event), so both the subprocess runner and the proxy client
@@ -132,26 +106,17 @@ const cliSubprocessExitSentinel = "msgvault: cli subprocess exited non-zero"
 var errCLIInterrupted = errors.New(cliSubprocessExitSentinel)
 
 // classifyDaemonCLIWaitErr maps a subprocess Wait() error to what the proxy
-// should report. A paused exit emits its outcome and succeeds; an interrupted
-// mail import emits its outcome and fails. Other non-zero exits become the
-// sentinel: their real error was already streamed to the caller's stderr, so the
-// client must not print a second, redundant "CLI subprocess ...: exit status
-// 1" wrapper. Any other failure (couldn't start, signal, etc.) is wrapped with
-// context because nothing else surfaced it.
+// should report. A paused exit emits its outcome and succeeds. Other non-zero
+// exits become the sentinel: their real error was already streamed to the
+// caller's stderr, so the client must not print a second, redundant "CLI
+// subprocess ...: exit status 1" wrapper. Any other failure (couldn't start,
+// signal, etc.) is wrapped with context because nothing else surfaced it.
 func classifyDaemonCLIWaitErr(waitErr error, args []string, emit func(string, string) error) error {
 	if waitErr == nil {
 		return nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(waitErr, &exitErr) && exitErr.Exited() {
-		if exitErr.ExitCode() == ExitCodeInterrupted && isMailImportCommand(args) {
-			if emit != nil {
-				if err := emit("outcome", "interrupted"); err != nil {
-					return err
-				}
-			}
-			return errCLIInterrupted
-		}
 		if exitErr.ExitCode() == ExitCodeSyncPaused {
 			if emit != nil {
 				return emit("outcome", "paused")
@@ -192,9 +157,6 @@ func newDaemonCLISubprocessCommand(ctx context.Context, commandArgs []string, en
 		return signalDaemonProcess(cmd.Process)
 	}
 	cmd.WaitDelay = 30 * time.Second
-	if isMailImportCommand(commandArgs) {
-		cmd.WaitDelay = 5 * time.Minute
-	}
 	consolewindow.Hide(cmd)
 	return cmd, nil
 }

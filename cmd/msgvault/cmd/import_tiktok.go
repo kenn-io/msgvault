@@ -2,16 +2,15 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/clioutput"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/tiktokexport"
 )
 
-func newImportTikTokCmd() *cobra.Command {
+func newImportTikTokCmd(run importRunner) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "import-tiktok <identifier> <archive>",
 		Short: "Import TikTok DMs and your own comments from a data export",
@@ -27,42 +26,10 @@ Examples:
   msgvault import-tiktok tiktok ./tiktok-export --json`,
 		Args: cobra.ExactArgs(2),
 	}
-	clioutput.BindResult(command, func(cmd *cobra.Command, args []string) (*tiktokexport.Summary, error) {
-		return runImportTikTok(cmd, args[0], args[1])
-	}, clioutput.WriteIndentedJSON, writeImportTikTok)
-	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
-	clioutput.RunFirst(command, forwardCLICommandWithLocalFiles)
+	bindImportResult(command, run, func(ctx context.Context, archive importcmd.Archive, args []string) (*tiktokexport.Summary, error) {
+		return archive.TikTok(ctx, args[0], args[1])
+	}, writeImportTikTok)
 	return command
-}
-
-func runImportTikTok(cmd *cobra.Command, identifier, archive string) (*tiktokexport.Summary, error) {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return nil, errors.New("configuration is unavailable")
-	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return nil, err
-	}
-	defer cleanup()
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Re-run to continue.")
-	defer stop()
-	summary, importErr := tiktokexport.Import(ctx, st, identifier, archive)
-	if summary == nil || summary.SourceID == 0 {
-		return nil, importErr
-	}
-	// The importer confirms the profile identity from the export itself.
-	migrationErr := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(ctx), st, state)
-	// Through the daemon, the daemon refreshes the cache once the import
-	// returns (see manualSyncCLICommand); a --local run refreshes it here.
-	cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
-	if err := errors.Join(importErr, migrationErr, cacheErr); err != nil {
-		return nil, err
-	}
-	if summary.UnknownSections > 0 {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: skipped %d unknown export sections or files.\n", summary.UnknownSections)
-	}
-	return summary, nil
 }
 
 func writeImportTikTok(w io.Writer, summary *tiktokexport.Summary) error {
@@ -74,4 +41,4 @@ func writeImportTikTok(w io.Writer, summary *tiktokexport.Summary) error {
 	return nil
 }
 
-func init() { rootCmd.AddCommand(newImportTikTokCmd()) }
+func init() { rootCmd.AddCommand(newImportTikTokCmd(forwardImport)) }

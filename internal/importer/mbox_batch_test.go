@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
@@ -44,7 +45,7 @@ func countMailCommits(t *testing.T, st *store.Store) func() (int, int) {
 	require.NoError(t, err)
 	var commits, messageCommits int
 	require.NoError(t, conn.Raw(func(raw any) error {
-		c, ok := raw.(*sqlite3.SQLiteConn)
+		c, ok := sqliteutil.SQLiteConnection(raw)
 		if !ok {
 			return fmt.Errorf("expected SQLite connection, got %T", raw)
 		}
@@ -290,7 +291,7 @@ func cancelMailWrite(t *testing.T, st *store.Store, afterCommit bool) context.Co
 	conn, err := st.DB().Conn(ctx)
 	require.NoError(t, err)
 	require.NoError(t, conn.Raw(func(raw any) error {
-		c, ok := raw.(*sqlite3.SQLiteConn)
+		c, ok := sqliteutil.SQLiteConnection(raw)
 		if !ok {
 			return fmt.Errorf("expected SQLite connection, got %T", raw)
 		}

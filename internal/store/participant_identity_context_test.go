@@ -253,10 +253,11 @@ func TestChatProfileChangesDoNotMergeExistingContacts(t *testing.T) {
 }
 
 func TestChatProfileNewEmail(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export", "CardDAV", "own card", "other card", "other observation", "Matrix card", "Matrix observation", "linked observation"} {
 		t.Run(name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
-			f := storetest.New(t)
+			f := emptiedFixture(t, shared)
 			st := f.Store
 			ctx := t.Context()
 			source, err := st.GetOrCreateSource("slack", "T1:UME")

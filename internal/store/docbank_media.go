@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/personscope"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // beeperMediaLocalGapCodes are source gaps that a daemon restart cannot fix.
@@ -1231,7 +1231,7 @@ func validateBeeperMediaMapping(mapping mediadelivery.Mapping) error {
 	if strings.TrimSpace(mapping.SourceType) == "" {
 		return errors.New("beeper media source type is invalid")
 	}
-	if mapping.ByteLength < 1 || !validLowerSHA256(mapping.SourceSHA256) {
+	if mapping.ByteLength < 1 || !dbcore.ValidLowerSHA256(mapping.SourceSHA256) {
 		return errors.New("beeper media source identity is invalid")
 	}
 	if err := validateBeeperMediaJSON(mapping.OccurrenceJSON); err != nil {

@@ -1,49 +1,44 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"net/http"
 	"path/filepath"
-	"runtime/debug"
-	"sync"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/synccmd"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
-// newDaemonSourceCommand returns a command tree for a source command that the
-// daemon runs on its open archive, or nil for any other command. Every request
-// gets its own tree, so parsed flags are never shared.
-func newDaemonSourceCommand(args []string) *cobra.Command {
+// newSourceCommand returns a source command that the daemon runs on its open
+// archive, or nil for any other command. Every request gets its own copy, so
+// parsed flags are never shared.
+func newSourceCommand(args []string) *cobra.Command {
 	if len(args) == 0 {
 		return nil
 	}
-	root := &cobra.Command{Use: daemonService, SilenceErrors: true, SilenceUsage: true}
 	switch args[0] {
 	case "sync-calendar":
-		root.AddCommand(newSyncCalendarCmd())
+		return newSyncCalendarCmd()
 	case "add-chatwoot":
-		root.AddCommand(newAddChatwootCmd())
+		return newAddChatwootCmd()
 	case "sync-chatwoot":
-		root.AddCommand(newSyncChatwootCmd())
+		return newSyncChatwootCmd()
 	case "add-twenty":
-		root.AddCommand(newAddTwentyCmd())
+		return newAddTwentyCmd()
 	case "sync-twenty":
-		root.AddCommand(newSyncTwentyCmd())
+		return newSyncTwentyCmd()
 	case "sync-synctech-sms":
-		root.AddCommand(newSyncSynctechSMSCmd())
+		return newSyncSynctechSMSCmd()
 	case "source":
 		if len(args) < 2 {
 			return nil
@@ -63,13 +58,10 @@ func newDaemonSourceCommand(args []string) *cobra.Command {
 		}
 		source := &cobra.Command{Use: "source"}
 		source.AddCommand(provider)
-		root.AddCommand(source)
+		return source
 	default:
 		return nil
 	}
-	clirun.AddLoggingFlags(root.PersistentFlags())
-	silenceUsageInRunE(root)
-	return root
 }
 
 // sourceRequest is one source command running in the daemon.
@@ -138,66 +130,41 @@ func sourceEnv(ctx context.Context, st *store.Store) (synccmd.SourceEnv, error) 
 }
 
 // runSourceCommand runs a source command on the open archive. It holds the
-// attachment lease its caller took and streams output as the command writes it.
-func (a *storeAPIAdapter) runSourceCommand(ctx context.Context, root *cobra.Command, req api.CLIRunRequest, emit func(stream, data string) error) (err error) {
+// attachment lease its caller took.
+func (a *storeAPIAdapter) runSourceCommand(ctx context.Context, command *cobra.Command, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	defer a.store.ReloadSQLitePlannerStatistics(ctx)
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	// Provider workers can write while the command does.
-	var mu sync.Mutex
-	var streamErr error
-	stream := func(name string) archiveOutput {
-		return func(data string) error {
-			mu.Lock()
-			defer mu.Unlock()
-			if streamErr == nil {
-				if streamErr = emit(name, data); streamErr != nil {
-					cancel()
+	var root *cobra.Command
+	err := func() (err error) {
+		defer func() { syncerr.Recovered(recover(), &err) }()
+		return runManagedCLI(ctx, req, emit, func(tree *cobra.Command) {
+			root = tree
+			root.AddCommand(command)
+			root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+				if err := cmd.ValidateFlagGroups(); err != nil {
+					return usageErr(cmd, err)
 				}
+				return a.prepareSourceRequest(cmd, req.Cwd)
 			}
-			return streamErr
-		}
-	}
-	stderr := stream(cliStreamStderr)
-	root.SetArgs(req.Args)
-	root.SetIn(http.NoBody)
-	root.SetOut(stream(cliStreamStdout))
-	root.SetErr(stderr)
-	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		if err := cmd.ValidateFlagGroups(); err != nil {
-			return usageErr(cmd, err)
-		}
-		return a.prepareSourceRequest(cmd, req.Cwd)
-	}
-	command := root
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				repairLogger(a.logger).Error("source command panicked", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
-				err = errors.New("unexpected internal failure")
-			}
-		}()
-		command, err = root.ExecuteContextC(runCtx)
+			silenceUsageInRunE(root)
+		})
 	}()
-	mu.Lock()
-	failed := streamErr
-	mu.Unlock()
-	if failed != nil {
-		return failed
+	if err == nil || emit == nil {
+		return err
 	}
-	if err == nil {
-		return nil
+	if found, _, findErr := root.Find(req.Args); findErr == nil {
+		command = found
 	}
 	diagnostic := classifyCommandError(command, err, true)
 	if ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
 		diagnostic.Message, diagnostic.Hint = "Interrupted", ""
 	}
-	renderCLIError(stderr, diagnostic, cliJSONRequested(command, req.Args))
-	if streamErr != nil {
-		return streamErr
+	var message strings.Builder
+	renderCLIError(&message, diagnostic, cliJSONRequested(command, req.Args))
+	if err := emit(api.CLIRunEvent{Type: cliStreamStderr, Data: message.String()}); err != nil {
+		return err
 	}
 	// The caller already has the error, so the client must not print another.
 	return errors.New(cliSubprocessExitSentinel)
@@ -209,75 +176,43 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, cwd string) e
 	if a.config == nil {
 		return errors.New("configuration is unavailable")
 	}
-	// Listener settings are the running daemon's, so a saved change to them
-	// cannot fail a sync.
-	bind := cmp.Or(a.config.Server.BindAddr, defaultDaemonBindAddr)
-	cfg, err := config.LoadClientWithOverrides(a.options.cfgFile, a.config.HomeDir, config.RuntimeOverrides{
-		BindAddr: &bind, APIPort: &a.config.Server.APIPort,
-	})
+	saved, err := savedRequestConfig(a.config)
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
-	// Tokens, attachments and the vector index stay with the archive the
-	// daemon has open.
-	cfg.Data = a.config.Data
-	cfg.Vector = a.publishedConfig(cmd.Context()).Vector
-
-	state := newInvocationWithLogger(a.logger)
-	state.cfg, state.options = cfg, a.options
-	flags := cmd.Flags()
-	level := state.options.logLevel
-	if flags.Changed("log-level") {
-		level = invocationStringFlag(flags, "log-level")
-	}
-	explicit := level != ""
-	if !explicit {
-		level = cfg.Log.Level
-	}
-	if err := logging.ValidateLevel(level); err != nil {
-		if explicit {
-			return withHint(validationErr(cmd, err), "choose one of: debug, info, warn, error")
-		}
 		return err
 	}
-	verbose := state.options.verbose
+	// The vector index belongs to the archive the daemon has open.
+	cfg := *saved
+	cfg.Vector = a.publishedConfig(cmd.Context()).Vector
+	state := newInvocationWithLogger(a.logger)
+	state.cfg, state.options = &cfg, a.options
+	// The caller's logging flags replace the daemon's.
+	flags := cmd.Flags()
+	if flags.Changed("log-level") {
+		state.options.logLevel = invocationStringFlag(flags, "log-level")
+		if err := logging.ValidateLevel(state.options.logLevel); err != nil {
+			return withHint(validationErr(cmd, err), "choose one of: debug, info, warn, error")
+		}
+	}
 	if flags.Changed("verbose") {
-		verbose = invocationBoolFlag(flags, "verbose")
+		state.options.verbose = invocationBoolFlag(flags, "verbose")
 	}
-	trace := state.options.logSQL
 	if flags.Changed("log-sql") {
-		trace = invocationBoolFlag(flags, "log-sql")
+		state.options.logSQL = invocationBoolFlag(flags, "log-sql")
 	}
-	trace = trace || cfg.Log.SQLTrace
-	slow := state.options.logSQLSlow
 	if flags.Changed("log-sql-slow-ms") {
-		slow = invocationInt64Flag(flags, "log-sql-slow-ms")
+		state.options.logSQLSlow = invocationInt64Flag(flags, "log-sql-slow-ms")
 	}
-	if slow == 0 {
-		slow = cfg.Log.SQLSlowMs
-	}
-	var override *slog.Level
-	human := false
-	if verbose {
-		override = new(slog.LevelDebug)
-	} else if !trace {
-		override = logging.ResolveConsoleLevel(level, false, true, false, true)
-		human = override != nil
-	}
-	logs, err := logging.BuildHandler(logging.Options{
-		FileDisabled: true, LevelString: level, LevelOverride: override, HumanConsole: human, Stderr: cmd.ErrOrStderr(),
-	})
+	// The request log only writes to the caller, so there is no file to close.
+	logger, trace, _, err := requestLogger(state, cmd.ErrOrStderr())
 	if err != nil {
-		return fmt.Errorf("build logger: %w", err)
+		return err
 	}
-	state.logger = slog.New(logs.Handler)
-
-	ctx := withInvocation(cmd.Context(), state)
-	ctx = sqltrace.WithLogger(ctx, state.logger, sqltrace.Options{FullTrace: trace, SlowMs: slow})
+	state.logger = logger
+	ctx := sqltrace.WithLogger(withInvocation(cmd.Context(), state), logger, trace)
 	env, err := sourceEnv(ctx, a.store)
 	if err != nil {
 		return err
 	}
-	cmd.SetContext(context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: cfg, cwd: cwd, env: env}))
+	cmd.SetContext(context.WithValue(ctx, sourceRequestKey{}, &sourceRequest{cfg: &cfg, cwd: cwd, env: env}))
 	return nil
 }

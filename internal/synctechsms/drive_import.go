@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/syncerr"
 )
 
@@ -29,7 +28,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		if !completed && retErr != nil {
 			total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
 			if failErr := st.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.RecordsProcessed), MessagesAdded: total}); failErr != nil {
-				sqltrace.FromContext(ctx).Logger.Error("failed to mark synctech-sms Drive sync failed",
+				i.logger().Error("failed to mark synctech-sms Drive sync failed",
 					"source_id", sourceID,
 					"sync_id", syncID,
 					"error", failErr,

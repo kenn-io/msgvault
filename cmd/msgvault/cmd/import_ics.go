@@ -1,53 +1,30 @@
 package cmd
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/importer"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/importcmd"
 )
 
-func newImportICSCommand() *cobra.Command {
-	var identifier string
+func newImportICSCommand(run importRunner) *cobra.Command {
+	var opts importcmd.ICSOptions
 	cmd := &cobra.Command{
 		Use:   "import-ics <file>",
 		Short: "Import local ICS events",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(identifier) == "" {
+			if strings.TrimSpace(opts.Identifier) == "" {
 				return usageErr(cmd, errors.New("--identifier is required"))
 			}
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-			}
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
-			defer stop()
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			summary, importErr := importer.ImportICS(ctx, st, args[0], identifier)
-			if importErr != nil {
-				return errors.Join(importErr, rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state))
-			}
-			printICSImportSummary(cmd, summary)
-			return rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
+			opts.Path = args[0]
+			return run(cmd, args, func(ctx context.Context, archive importcmd.Archive) error { return archive.ICS(ctx, opts) })
 		},
 	}
-	cmd.Flags().StringVar(&identifier, "identifier", "", "Stable name for this calendar export (required)")
+	cmd.Flags().StringVar(&opts.Identifier, "identifier", "", "Stable name for this calendar export (required)")
 	return cmd
 }
 
-func init() { rootCmd.AddCommand(newImportICSCommand()) }
-
-func printICSImportSummary(cmd *cobra.Command, summary *store.ICalendarImportSummary) {
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Events: %d updated, %d not updated\n", summary.Changed, summary.Unchanged)
-}
+func init() { rootCmd.AddCommand(newImportICSCommand(forwardImport)) }

@@ -26,6 +26,9 @@ func (extractionConsent) HasSuccessfulPersonInferenceCheck(context.Context, stri
 func (extractionConsent) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
 	return true, nil
 }
+func (extractionConsent) RevokePersonCommitmentConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
 func (extractionConsent) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
 	return true, nil
 }

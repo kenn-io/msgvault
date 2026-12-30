@@ -1062,9 +1062,7 @@ func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
 	ctx := t.Context()
 
 	dbPath := filepath.Join(t.TempDir(), "agent-fts-readiness.db")
-	seed, err := store.OpenForTest(ctx, dbPath)
-	requirements.NoError(err)
-	requirements.NoError(seed.InitSchemaContext(ctx))
+	seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	src, msgID, err := testutil.CreateIndexedSourceMessage(ctx, seed, "agent-fts@example.test", "msg-agent-fts", "AgentFallbackSubject", "AgentBodyOnlyNeedle")
 	requirements.NoError(err)
 	require.NoError(t, testutil.CheckMessageCodes(t.Context(), seed))

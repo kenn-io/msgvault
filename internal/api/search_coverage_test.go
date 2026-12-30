@@ -918,6 +918,7 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 			wantAction: []SearchCoverageAction{SearchCoverageActionRetry},
 		},
 	}
+	engine := newExploreDuckDBFixture(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -925,7 +926,7 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 			// Local setup publishes enabled settings while startup settings stay pending.
 			cfg.Vector.Enabled = false
 			srv := NewServerWithOptions(ServerOptions{
-				Config: cfg, Store: &mockStore{stats: &StoreStats{}}, Engine: newExploreDuckDBFixture(t),
+				Config: cfg, Store: &mockStore{stats: &StoreStats{}}, Engine: engine,
 				Backend: tt.backend, VectorCfg: vectorCfg, VectorStatus: tt.status, Logger: testLogger(),
 			})
 			srv.localSetup.Running = tt.local
@@ -973,10 +974,12 @@ func TestSearchCoverageStaleRestartAdvice(t *testing.T) {
 	}
 
 	t.Run("timeout", func(t *testing.T) {
+		// In the bubble, waiting for another test's query would end this one's time limit.
+		engine, _ := newExploreDuckDBFixtureWithDir(t)
 		backend := &filteredCoverageBackend{active: vector.Generation{ID: 2, Fingerprint: "model-b"}}
 		srv := NewServerWithOptions(ServerOptions{
 			Config: &config.Config{Vector: cfg}, Store: &mockStore{stats: &StoreStats{}},
-			Engine: newExploreDuckDBFixture(t), Backend: backend, VectorCfg: cfg, Logger: testLogger(),
+			Engine: engine, Backend: backend, VectorCfg: cfg, Logger: testLogger(),
 		})
 		srv.SetVectorRestartFingerprint(func(ctx context.Context) (string, error) {
 			<-ctx.Done()

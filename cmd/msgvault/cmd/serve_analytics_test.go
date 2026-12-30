@@ -32,7 +32,7 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 	for _, mode := range []string{config.AnalyticsEngineAuto, config.AnalyticsEngineSQL} {
 		t.Run(mode, func(t *testing.T) {
 			require := require.New(t)
-			c, s := openTestDaemonAnalyticsStore(t)
+			c, s, publishCache := singleMessageArchive.openUncached(t)
 			c.Analytics.Engine = mode
 			c.Analytics.AutoBuildCache = false
 			initial := query.NewEngine(s.DB(), false)
@@ -64,8 +64,7 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 			response := request(http.MethodPost, "/api/v1/identity/cache-refresh", "")
 			require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
 			require.Contains(response.Body.String(), "identity_cache_build_required")
-			_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-			require.NoError(err)
+			publishCache()
 			response = request(http.MethodPost, "/api/v1/identity/cache-refresh", "")
 			require.Equal(http.StatusOK, response.Code, response.Body.String())
 			require.Contains(response.Body.String(), `"cache_state":"ready"`)
