@@ -37,12 +37,28 @@ func (a *storeAPIAdapter) runCallSync(ctx context.Context, args []string, emit f
 	} else {
 		cmd = newSyncTwilioCmd(&flags)
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	clirun.AddLoggingFlags(cmd.Flags())
+	// A diagnostic can be emitted while the store holds a source lock or
+	// transaction. Turn callback panics into write failures at that boundary
+	// so the store can finish its normal cancellation and cleanup.
+	send := func(stream, data string) (err error) {
+		defer func() {
+			if recover() != nil {
+				err = errors.New("unexpected internal failure")
+			}
+		}()
+		return emit(stream, data)
+	}
 	var writeErr error
 	writer := func(stream string) archiveOutput {
 		return func(data string) error {
 			if writeErr == nil {
-				writeErr = emit(stream, data)
+				writeErr = send(stream, data)
+				if writeErr != nil {
+					cancel()
+				}
 			}
 			return writeErr
 		}
@@ -68,7 +84,7 @@ func (a *storeAPIAdapter) runCallSync(ctx context.Context, args []string, emit f
 	// The proxy suppresses its own error line after a streamed diagnostic.
 	var message strings.Builder
 	renderCLIError(&message, classifyCommandError(cmd, err, true), false)
-	if err := emit(cliStreamStderr, message.String()); err != nil {
+	if err := send(cliStreamStderr, message.String()); err != nil {
 		return err
 	}
 	return errors.New(cliSubprocessExitSentinel)
