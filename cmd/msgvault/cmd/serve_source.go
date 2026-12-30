@@ -305,13 +305,17 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, req api.CLIRu
 	if err != nil {
 		return err
 	}
-	// The index belongs to the open archive. Consent and status describe
-	// the provider and policy in the saved file, including any recent edits.
 	cfg := *saved
 	running := a.publishedConfig(cmd.Context()).Vector
-	cfg.Vector.DBPath = running.DBPath
-	cfg.Vector.Backend = running.Backend
-	cfg.Vector.SkipExtensionCreate = running.SkipExtensionCreate
+	if parent := cmd.Parent(); parent != nil && parent.Name() == personProviderCommandName {
+		// Consent and status describe the saved policy on the open archive.
+		cfg.Vector.DBPath = running.DBPath
+		cfg.Vector.Backend = running.Backend
+		cfg.Vector.SkipExtensionCreate = running.SkipExtensionCreate
+	} else {
+		// Activation must use the same recipe as PlanCLIEmbeddings.
+		cfg.Vector = running
+	}
 	state := newInvocationWithLogger(a.logger)
 	state.cfg, state.options, state.command = &cfg, a.options, cmd
 	state.archive = a.store
