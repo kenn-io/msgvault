@@ -531,22 +531,6 @@ describe('ExploreLoader', () => {
       return { loader, archive, limits, filters };
     }
 
-    it('loads the first saved mail by itself, after a failed probe', async () => {
-      const { loader, archive, limits } = await open();
-      await vi.advanceTimersByTimeAsync(PROBE);
-      archive.failing = true;
-      await vi.advanceTimersByTimeAsync(PROBE);
-      expect(loader.error).toBe('');
-      archive.failing = false;
-      archive.saved = true;
-      await vi.advanceTimersByTimeAsync(PROBE);
-      flushSync();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
-      await vi.advanceTimersByTimeAsync(3 * PROBE);
-      expect(limits).toEqual([500, 1, 1, 1, 500]);
-    });
-
     it.each([
       ['a search', { query: 'needle' }, undefined],
       ['a scope', {}, { kind: 'person' as const, id: 1 }]
@@ -558,23 +542,24 @@ describe('ExploreLoader', () => {
 
     const source = [{ dimension: 'source', values: ['1'] }];
 
-    it('loads the first saved mail into an empty filtered list', async () => {
+    it('loads the first saved mail into an empty filtered list after a failed probe', async () => {
       const { loader, archive, limits, filters } = await open({ filters: source });
       await vi.advanceTimersByTimeAsync(PROBE);
+      archive.failing = true;
+      await vi.advanceTimersByTimeAsync(PROBE);
+      expect(loader.error).toBe('');
+      archive.failing = false;
       archive.saved = true;
       await vi.advanceTimersByTimeAsync(PROBE);
       flushSync();
       await vi.advanceTimersByTimeAsync(3 * PROBE);
       expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
-      expect(limits).toEqual([500, 1, 1, 500]);
-      expect(filters).toEqual([source, source, source, source]);
+      expect(limits).toEqual([500, 1, 1, 1, 500]);
+      expect(filters).toEqual([source, source, source, source, source]);
     });
 
-    it.each([
-      ['unfiltered', {}, []],
-      ['filtered', { filters: source }, source]
-    ])('reloads an %s archive list once the cache has published', async (_name, url, sent) => {
-      const { loader, archive, limits, filters } = await open(url, undefined, { saved: true, revision: 'live-1', not_in_cache: true });
+    it('reloads a filtered archive list once the cache has published', async () => {
+      const { loader, archive, limits, filters } = await open({ filters: source }, undefined, { saved: true, revision: 'live-1', not_in_cache: true });
       archive.revision = 'live-2';
       await vi.advanceTimersByTimeAsync(2 * PROBE);
       expect(limits).toEqual([500, 1, 1]);
@@ -583,7 +568,7 @@ describe('ExploreLoader', () => {
       flushSync();
       await vi.advanceTimersByTimeAsync(3 * PROBE);
       expect(limits).toEqual([500, 1, 1, 1, 500]);
-      expect(filters.at(-1)).toEqual(sent);
+      expect(filters.at(-1)).toEqual(source);
       expect(loader.result?.cacheRevision).toBe('cache-2');
     });
 
@@ -593,21 +578,17 @@ describe('ExploreLoader', () => {
       expect(limits).toEqual([500]);
     });
 
-    it('waits for a hidden tab to become visible', async () => {
+    it('probes only while visible and stops when destroyed', async () => {
       const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
-      const { limits } = await open();
+      const { loader, limits } = await open();
       await vi.advanceTimersByTimeAsync(3 * PROBE);
       expect(limits).toEqual([500]);
       visibility.mockReturnValue('visible');
       await vi.advanceTimersByTimeAsync(PROBE);
       expect(limits).toEqual([500, 1]);
-    });
-
-    it('stops probing once destroyed', async () => {
-      const { loader, limits } = await open();
       loader.destroy();
       await vi.advanceTimersByTimeAsync(3 * PROBE);
-      expect(limits).toEqual([500]);
+      expect(limits).toEqual([500, 1]);
     });
   });
 

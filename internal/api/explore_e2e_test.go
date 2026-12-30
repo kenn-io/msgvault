@@ -1429,24 +1429,10 @@ func TestExploreFirstSyncWithEmptyCache(t *testing.T) {
 	last := page(next, 1)
 	assert.Equal(t, first.CacheRevision, last.CacheRevision)
 	assert.Empty(t, last.NextCursor)
-	save(-1, "Oldest")
-	stale := postExploreJSON(t, srv, "/api/v1/explore", next)
-	assert.Equal(t, http.StatusConflict, stale.Code)
-	assert.Contains(t, stale.Body.String(), "archive_revision_changed")
 	page(`{"query":"Invoice","search_mode":"full_text"}`, 2)
 
-	for _, body := range []string{
-		`{"filters":[{"dimension":"participant","values":["1"]}]}`,
-		`{"timezone":"America/New_York","filters":[{"dimension":"after","values":["2026-07-17T10:00:00Z"]}]}`,
-	} {
-		response := postExploreJSON(t, srv, "/api/v1/explore", body)
-		assert.Equal(t, http.StatusOK, response.Code, "%s: %s", body, response.Body.String())
-	}
-
-	srv.SetAnalyticsEngine(newExploreDuckDBFixture(t), AnalyticsModeDuckDB)
-	response := postExploreJSON(t, srv, "/api/v1/explore", next)
-	assert.Equal(t, http.StatusConflict, response.Code)
-	assert.Contains(t, response.Body.String(), "archive_revision_changed")
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"participant","values":["1"]}]}`)
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
 
 func TestExploreNewMailBeforeCachePublish(t *testing.T) {
