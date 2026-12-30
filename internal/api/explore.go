@@ -2190,7 +2190,7 @@ func (s *Server) writeExploreUnavailable(
 	w http.ResponseWriter,
 	readiness cachepub.CacheReadiness,
 ) {
-	if s.analyticsModeForContext(ctx) == AnalyticsModePostgres {
+	if backend, ok := s.store.(interface{ IsPostgreSQL() bool }); ok && backend.IsPostgreSQL() {
 		apiwire.WriteError(w, http.StatusServiceUnavailable, "analytical_cache_unsupported", "This feature requires a SQLite archive; this archive uses PostgreSQL")
 		return
 	}

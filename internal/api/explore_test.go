@@ -139,11 +139,15 @@ func TestExploreHybridUnavailable(t *testing.T) {
 	assert.Equal(t, "vector_initializing", body.Error)
 }
 
+type postgresExploreStore struct{ *mockStore }
+
+func (postgresExploreStore) IsPostgreSQL() bool { return true }
+
 func TestExplorePostgreSQLReportsUnsupported(t *testing.T) {
 	t.Parallel()
 	opts := testServerOptions(t, nil)
+	opts.Store = postgresExploreStore{&mockStore{}}
 	opts.Engine = query.NewPostgreSQLEngine(nil)
-	opts.AnalyticsMode = AnalyticsModePostgres
 	response := postExploreJSON(t, NewServerWithOptions(opts), "/api/v1/explore", `{}`)
 	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
 	assert.JSONEq(t, `{

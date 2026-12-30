@@ -414,16 +414,20 @@ func TestMCPCacheBuildStatusKeepsUnknownJobRefusal(t *testing.T) {
 	assertions.Contains(string(encoded), "cache_build_not_found")
 }
 
+type postgresParticipantStore struct{ api.MessageStore }
+
+func (postgresParticipantStore) IsPostgreSQL() bool { return true }
+
 func TestMCPParticipantIdentityPreservesCacheUnavailableCode(t *testing.T) {
 	for _, tc := range []struct {
-		mode string
-		code string
+		store api.MessageStore
+		code  string
 	}{
-		{"", "analytical_cache_unavailable"},
-		{api.AnalyticsModePostgres, "analytical_cache_unsupported"},
+		{nil, "analytical_cache_unavailable"},
+		{postgresParticipantStore{}, "analytical_cache_unsupported"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
-			backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, AnalyticsMode: tc.mode, Logger: slog.New(slog.DiscardHandler)}))
+			backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: tc.store, Logger: slog.New(slog.DiscardHandler)}))
 			result, err := backend.ExecuteOperation(t.Context(), "get_participant_identity", map[string]any{"participant_id": int64(1)})
 			require.NoError(t, err)
 			require.NotNil(t, result)
