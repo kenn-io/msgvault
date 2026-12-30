@@ -300,7 +300,7 @@ func TestOwnSyncRunsEndsRunsLeftOpen(t *testing.T) {
 						assert.Equal(t, "synthetic failure", recovered)
 					}
 				}()
-				err := st.OwnSyncRuns(ctx, func(ctx context.Context) error {
+				err := st.OwnImport(ctx, func(ctx context.Context) error {
 					var err error
 					if runID, err = st.StartSyncContext(ctx, source.ID, "full"); err != nil {
 						return err
@@ -351,12 +351,19 @@ func TestOwnSyncRunsKeepsEarlierCompletedRun(t *testing.T) {
 			}
 			require.Panics(func() {
 				_ = st.OwnSyncRuns(t.Context(), func(ctx context.Context) error {
-					network(ctx, "first", false)
+					own := func(name string, fail bool) error {
+						return st.OwnImport(ctx, func(ctx context.Context) error {
+							network(ctx, name, fail)
+							return nil
+						})
+					}
+					if err := own("first", false); err != nil {
+						return err
+					}
 					if stage == "before the next run starts" {
 						panic("synthetic failure")
 					}
-					network(ctx, "second", true)
-					return nil
+					return own("second", true)
 				})
 			})
 			want := []string{SyncStatusCompleted, SyncStatusFailed}

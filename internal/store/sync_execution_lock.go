@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,21 +44,33 @@ type syncRunOwnerKey struct{}
 // there, so these runs are recorded as those of an exited worker, and the next
 // import resumes from the last checkpoint. Call it inside the function that
 // recovers the panic.
-func (s *Store) OwnSyncRuns(ctx context.Context, fn func(context.Context) error) (err error) {
+func (s *Store) OwnSyncRuns(ctx context.Context, fn func(context.Context) error) error {
+	return s.ownSyncRuns(ctx, false, fn)
+}
+
+// OwnImport is OwnSyncRuns for one importer call, which starts one run. If fn
+// does not return, the import did not finish, so its run is recorded as failed
+// even if it says completed: an importer that ends its run in a deferred
+// function sees no error while it panics.
+func (s *Store) OwnImport(ctx context.Context, fn func(context.Context) error) error {
+	return s.ownSyncRuns(ctx, true, fn)
+}
+
+func (s *Store) ownSyncRuns(ctx context.Context, oneImport bool, fn func(context.Context) error) (err error) {
 	owner := &syncRunOwner{}
-	panicked := true
+	returned := false
 	defer func() {
 		// Callers compare some errors directly, so join only a real failure.
-		if endErr := s.endOwnedSyncRuns(ctx, owner, panicked); endErr != nil {
+		if endErr := s.endOwnedSyncRuns(ctx, owner, returned, oneImport); endErr != nil {
 			err = errors.Join(err, endErr)
 		}
 	}()
 	err = fn(context.WithValue(ctx, syncRunOwnerKey{}, owner))
-	panicked = false
+	returned = true
 	return err
 }
 
-func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, panicked bool) error {
+func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, returned, oneImport bool) error {
 	base := s.withoutSyncScope()
 	state := base.syncExecutionLocks
 	if state == nil {
@@ -69,7 +80,7 @@ func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, panic
 	state.mu.Lock()
 	for _, runID := range owner.runs {
 		run, held := state.byRun[runID]
-		if panicked || held && run.releaseWhenDone {
+		if !returned || held && run.releaseWhenDone {
 			unfinished = append(unfinished, runID)
 		}
 	}
@@ -77,42 +88,23 @@ func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, panic
 	var err error
 	for _, runID := range unfinished {
 		// A canceled request must still end its runs.
-		runErr := base.recordExitedSyncRun(context.WithoutCancel(ctx), runID)
+		runErr := base.recordExitedSyncRun(context.WithoutCancel(ctx), runID, oneImport && !returned)
 		err = errors.Join(err, base.finalizeSyncExecution(runID, runErr))
 	}
 	return err
 }
 
-// recordExitedSyncRun fails a run that has no outcome yet.
-func (s *Store) recordExitedSyncRun(ctx context.Context, runID int64) error {
+// recordExitedSyncRun fails a run that has no outcome yet, or, with completed,
+// one that was completed too early.
+func (s *Store) recordExitedSyncRun(ctx context.Context, runID int64, completed bool) error {
+	statuses := `'running'`
+	if completed {
+		statuses = `'running', 'completed'`
+	}
 	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
 		UPDATE sync_runs SET status = 'failed', completed_at = %s, error_message = ?
-		WHERE id = ? AND status = 'running'`, s.dialect.Now()), syncWorkerExitedMessage, runID)
+		WHERE id = ? AND status IN (%s)`, s.dialect.Now(), statuses), syncWorkerExitedMessage, runID)
 	return err
-}
-
-// failUnwindingSync replaces a completion that a panic is unwinding through. An
-// importer that finishes its run in a deferred function sees no error there,
-// but the import did not complete.
-func (s *Store) failUnwindingSync(ctx context.Context, runID int64) error {
-	err := s.withoutSyncScope().recordExitedSyncRun(context.WithoutCancel(ctx), runID)
-	return s.finalizeSyncExecution(runID, errors.Join(ErrSyncPanicked, err))
-}
-
-// unwindingPanic reports whether a deferred function called it while a panic
-// unwinds the stack. recover would tell too, but it also stops the panic.
-func unwindingPanic() bool {
-	pcs := make([]uintptr, 256)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		frame, more := frames.Next()
-		if frame.Function == "runtime.gopanic" {
-			return true
-		}
-		if !more {
-			return false
-		}
-	}
 }
 
 type syncExecutionLockState struct {

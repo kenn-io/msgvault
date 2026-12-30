@@ -103,7 +103,10 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (*ImportSu
 		return summary, fmt.Errorf("weechat: no irc.<network>.<buffer>.weechatlog files in %s", opts.LogDir)
 	}
 	for _, network := range networks {
-		if err := importNetwork(ctx, st, network, logs[network], me, strings.TrimLeft(strings.TrimSpace(opts.Me[0]), nickModes), opts, summary); err != nil {
+		err := st.OwnImport(ctx, func(ctx context.Context) error {
+			return importNetwork(ctx, st, network, logs[network], me, strings.TrimLeft(strings.TrimSpace(opts.Me[0]), nickModes), opts, summary)
+		})
+		if err != nil {
 			return summary, err
 		}
 	}
