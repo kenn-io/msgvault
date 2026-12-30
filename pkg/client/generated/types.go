@@ -8257,6 +8257,9 @@ type LoopListResponse struct {
 	CoverageIncomplete bool       `json:"coverage_incomplete"`
 	Items              []LoopItem `json:"items" validate:"required"`
 
+	// NextCursor Pass as cursor to continue after the last loop.
+	NextCursor *string `json:"next_cursor,omitzero"`
+
 	// SkippedUnparseable Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop
 	SkippedUnparseable int64 `json:"skipped_unparseable"`
 

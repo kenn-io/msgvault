@@ -12,72 +12,98 @@
   // refreshKey changes when the person's identities change, so the list reloads.
   interface Props { client: APIClient; personID: number; refreshKey?: string }
   let { client, personID, refreshKey }: Props = $props();
-  const limit = 5;
+  const limit = 200;
+  let showAll = $state(false);
   let items = $state<LoopItem[]>([]);
   let loading = $state(true);
-  let checkingMore = $state(false);
-  let checkMoreFailed = $state(false);
+  type Action = 'check' | 'page';
+  let pending = $state<Action>();
+  let retry = $state<Action>();
+  let nextCursor = $state<string>();
   let failed = $state(false);
   let truncated = $state(false);
   let coverageIncomplete = $state(false);
   let unreadable = $state(0);
   let behind = $state<LoopBehindSource[]>([]);
   let behindUnknown = $state(false);
-  let checkMore = $state<() => void>(() => {});
+  let loadMore = $state<(action: Action) => void>(() => {});
 
   $effect(() => {
     const selectedID = personID;
     const selectedClient = client;
     void refreshKey;
     const controller = new AbortController();
-    checkMoreFailed = false;
-    checkingMore = false;
-    async function load(more = false) {
-      if (more) {
-        checkingMore = true;
-        checkMoreFailed = false;
-      } else {
-        loading = true;
-        items = [];
-        truncated = false;
-        coverageIncomplete = false;
-        unreadable = 0;
-        behind = [];
-        behindUnknown = false;
-        failed = false;
-      }
+    loading = true;
+    items = [];
+    showAll = false;
+    truncated = false;
+    coverageIncomplete = false;
+    unreadable = 0;
+    behind = [];
+    behindUnknown = false;
+    failed = false;
+
+    async function load(action?: Action) {
+      pending = action;
+      retry = undefined;
+      // New evidence can move a previously shown question onto a later page.
+      // Refresh through the last visible anchor before replacing any rows.
+      const last = action === 'check' && showAll ? items.at(-1) : undefined;
+      const rows = action === 'page' ? [...items] : [];
+      let incomplete = action === 'page' && coverageIncomplete;
+      let cursor = action === 'page' ? nextCursor : undefined;
       try {
-        const result = await listLoops(
-          { person_id: selectedID, limit },
-          { ...selectedClient, signal: controller.signal },
-        );
-        if (controller.signal.aborted) return;
-        if (!result.data) throw new Error('Open loops are unavailable.');
-        items = result.data.items ?? [];
-        truncated = Boolean(result.data.truncated);
-        coverageIncomplete = Boolean(result.data.coverage_incomplete);
-        unreadable = result.data.skipped_unparseable ?? 0;
-        behind = result.data.behind_sources ?? [];
-        behindUnknown = Boolean(result.data.behind_sources_unknown);
+        for (;;) {
+          const { data } = await listLoops(
+            { person_id: selectedID, limit, cursor },
+            { ...selectedClient, signal: controller.signal },
+          );
+          if (controller.signal.aborted) return;
+          if (!data) throw new Error('Open loops are unavailable.');
+          const page = data.items ?? [];
+          if (action === 'page' && data.coverage_incomplete && page.length === 0) {
+            coverageIncomplete = true;
+            retry = action;
+            return;
+          }
+          rows.push(...page);
+          incomplete ||= Boolean(data.coverage_incomplete);
+          const end = page.at(-1);
+          if (last && data.next_cursor && end &&
+              Date.parse(end.owed_since_at) <= Date.parse(last.owed_since_at) &&
+              !page.some((item) => item.anchor_message_id === last.anchor_message_id)) {
+            cursor = data.next_cursor;
+            continue;
+          }
+          items = rows;
+          nextCursor = data.next_cursor;
+          truncated = Boolean(data.truncated);
+          coverageIncomplete = incomplete;
+          unreadable = data.skipped_unparseable ?? 0;
+          behind = data.behind_sources ?? [];
+          behindUnknown = Boolean(data.behind_sources_unknown);
+          break;
+        }
       } catch {
         if (controller.signal.aborted) return;
-        if (more) checkMoreFailed = true;
+        if (action) retry = action;
         else failed = true;
       } finally {
         if (!controller.signal.aborted) {
-          if (more) checkingMore = false;
-          else loading = false;
+          pending = undefined;
+          loading = false;
         }
       }
     }
-    checkMore = () => void load(true);
+    loadMore = load;
     void load();
     return () => controller.abort();
   });
 
+  const shown = $derived(showAll ? items : items.slice(0, 5));
   const groups = $derived([
-    { kind: 'reply_owed', label: 'Waiting on you', items: items.filter((loop) => loop.kind === 'reply_owed') },
-    { kind: 'awaiting_reply', label: 'Waiting on them', items: items.filter((loop) => loop.kind !== 'reply_owed') },
+    { kind: 'reply_owed', label: 'Waiting on you', items: shown.filter((loop) => loop.kind === 'reply_owed') },
+    { kind: 'awaiting_reply', label: 'Waiting on them', items: shown.filter((loop) => loop.kind !== 'reply_owed') },
   ]);
 
   function ageLabel(since: string): string {
@@ -118,6 +144,14 @@
         </div>
       {/if}
     {/each}
+    {#if retry === 'page'}<p role="alert">Couldn't load more open loops.</p>{/if}
+    {#if shown.length < items.length || nextCursor}
+      <div><Button size="sm" label={pending === 'page' ? 'Loading…' : 'Show more'} disabled={!!pending}
+        onclick={() => {
+          if (shown.length < items.length) showAll = true;
+          else loadMore('page');
+        }} /></div>
+    {/if}
   {/if}
   {#if !loading && !failed && unreadable > 0}
     <p class="muted">
@@ -138,8 +172,8 @@
     </div>
   {/if}
   {#if !loading && !failed && coverageIncomplete}
-    {#if checkMoreFailed}<p role="alert">Couldn't check more archive history.</p>{/if}
-    <div><Button size="sm" label={checkingMore ? 'Checking…' : 'Check more'} disabled={checkingMore} onclick={checkMore} /></div>
+    {#if retry === 'check'}<p role="alert">Couldn't check more archive history.</p>{/if}
+    <div><Button size="sm" label={pending === 'check' ? 'Checking…' : 'Check more'} disabled={!!pending} onclick={() => loadMore('check')} /></div>
   {/if}
 </div>
 </DetailSection>

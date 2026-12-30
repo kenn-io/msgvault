@@ -19,6 +19,19 @@ import (
 type Options struct {
 	PersonID int64
 	Limit    int
+	After    *Position
+}
+
+// Position identifies the last loop returned, including ties in wait time.
+type Position struct {
+	OwedSince time.Time
+	AnchorID  int64
+}
+
+func position(l Loop) Position { return Position{l.OwedSince, l.Anchor.ID} }
+
+func (p Position) compare(other Position) int {
+	return cmp.Or(p.OwedSince.Compare(other.OwedSince), cmp.Compare(p.AnchorID, other.AnchorID))
 }
 
 // Result is the oldest-first slice of open loops. Truncated is set when more
@@ -212,8 +225,12 @@ func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, e
 			if opts.PersonID != 0 && l.Counterparty.PersonID != opts.PersonID {
 				return nil
 			}
-			at, _ := slices.BinarySearchFunc(kept, l, func(a, b Loop) int {
-				return cmp.Or(a.OwedSince.Compare(b.OwedSince), cmp.Compare(a.Anchor.ID, b.Anchor.ID))
+			key := position(l)
+			if opts.After != nil && key.compare(*opts.After) <= 0 {
+				return nil
+			}
+			at, _ := slices.BinarySearchFunc(kept, key, func(a Loop, b Position) int {
+				return position(a).compare(b)
 			})
 			kept = slices.Insert(kept, at, l)
 			kept = kept[:min(len(kept), opts.Limit+1)]

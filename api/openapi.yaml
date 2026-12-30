@@ -8577,6 +8577,9 @@ components:
           items:
             $ref: "#/components/schemas/LoopItem"
           type: array
+        next_cursor:
+          description: Pass as cursor to continue after the last loop.
+          type: string
         skipped_unparseable:
           description: Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop
           format: int64
@@ -28156,6 +28159,11 @@ paths:
           schema:
             format: int64
             type: integer
+        - description: Continue from the next_cursor on the previous page
+          in: query
+          name: cursor
+          schema:
+            type: string
         - description: Maximum loops to return
           in: query
           name: limit
