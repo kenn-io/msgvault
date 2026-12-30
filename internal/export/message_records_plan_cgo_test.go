@@ -29,17 +29,14 @@ type messageLineWriter struct {
 }
 
 func (w *messageLineWriter) Write(p []byte) (int, error) {
-	n, err := w.Buffer.Write(p)
-	if err != nil {
-		return n, err
-	}
+	w.Buffer.Write(p)
 	for range bytes.Count(p, []byte(`"record_type":"message"`)) {
 		w.messages++
 		if err := w.onMessage(w.messages); err != nil {
-			return n, err
+			return len(p), err
 		}
 	}
-	return n, nil
+	return len(p), nil
 }
 
 func TestExportMessagesReadsWindowOnce(t *testing.T) {
