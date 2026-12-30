@@ -110,9 +110,15 @@ func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 				assert.Fail(t, "serve did not stop")
 			}
 		})
-		runtime, ready, err := waitForDaemonRuntime(ctx, dataDir, 45*time.Second, daemonRuntimeReady, done)
-		require.NoError(t, err)
-		require.True(t, ready)
+		// waitForDaemonRuntime looks four times a second, and this test starts
+		// seven daemons.
+		var runtime *DaemonRuntime
+		require.Eventually(t, func() bool {
+			found, err := findCompatibleDaemonRuntimeContext(ctx, dataDir)
+			runtime = found
+			return err == nil && found != nil || len(done) > 0
+		}, 45*time.Second, 10*time.Millisecond)
+		require.NotNil(t, runtime, "serve ended before it was ready")
 		address := "http://" + net.JoinHostPort(runtime.Host, strconv.Itoa(runtime.Port))
 		if cycle == 0 {
 			oldPort = runtime.Port
