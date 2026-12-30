@@ -291,6 +291,11 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 // oauth.ScopesDeletion (or another set) for workflows that need elevated
 // access.
 func buildAPIClient(ctx context.Context, src *store.Source, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), saScopes []string, imapOpts ...imaplib.Option) (gmail.API, error) {
+	interactive := isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
+	return buildMailClient(ctx, src, getOAuthMgr, saScopes, interactive, imapOpts...)
+}
+
+func buildMailClient(ctx context.Context, src *store.Source, getOAuthMgr func(context.Context, string) (*oauth.Manager, error), saScopes []string, interactive bool, imapOpts ...imaplib.Option) (gmail.API, error) {
 	state := invocationFromContext(ctx)
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return nil, errors.New("configuration is unavailable")
@@ -321,8 +326,6 @@ func buildAPIClient(ctx context.Context, src *store.Source, getOAuthMgr func(ctx
 			if err != nil {
 				return nil, err
 			}
-			interactive := isatty.IsTerminal(os.Stdin.Fd()) ||
-				isatty.IsCygwinTerminal(os.Stdin.Fd())
 			tokenSource, err = getTokenSourceWithReauth(ctx, oauthMgr, src.Identifier, interactive, gmailReauthHint)
 			if err != nil {
 				return nil, err

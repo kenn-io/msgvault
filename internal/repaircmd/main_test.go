@@ -38,6 +38,7 @@ func localCommands(t *testing.T, cfg *config.Config) Commands {
 }
 
 func withoutCacheBuild(t *testing.T, cfg *config.Config) Commands {
+	t.Helper()
 	c := localCommands(t, cfg)
 	rt, err := c.Local(nil)
 	require.NoError(t, err)

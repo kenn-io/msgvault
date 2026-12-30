@@ -182,7 +182,7 @@ func (r Runtime) Show() *cobra.Command {
 				return fmt.Errorf("get manifest: %w", err)
 			}
 
-			fmt.Fprint(cmd.OutOrStdout(), manifest.FormatSummary())
+			_, _ = fmt.Fprint(cmd.OutOrStdout(), manifest.FormatSummary())
 			return nil
 		},
 	}
@@ -238,33 +238,33 @@ func (r Runtime) cancelBatches(cmd *cobra.Command, manager *deletion.Manager, ar
 			}
 			for _, m := range manifests {
 				if err := manager.CancelManifest(m.ID); err != nil {
-					fmt.Fprintf(cmd.OutOrStdout(), "  Failed to cancel %s: %v\n", m.ID, err)
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Failed to cancel %s: %v\n", m.ID, err)
 				} else {
-					fmt.Fprintf(cmd.OutOrStdout(), "  Cancelled: %s\n", m.ID)
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Cancelled: %s\n", m.ID)
 					count++
 				}
 			}
 		}
 		if len(listErrors) > 0 {
 			for _, e := range listErrors {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to list batches: %v\n", e)
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to list batches: %v\n", e)
 			}
 		}
 		if count == 0 {
 			if len(listErrors) > 0 {
 				return errors.New("could not list batches to cancel")
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "No pending, in-progress, or failed batches to cancel.")
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No pending, in-progress, or failed batches to cancel.")
 		} else {
-			fmt.Fprintf(cmd.OutOrStdout(), "Cancelled %d batch(es).\n", count)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Cancelled %d batch(es).\n", count)
 		}
 		return nil
 	}
 
 	if len(args) == 0 {
 		// List available batches to help the user
-		fmt.Fprintln(cmd.OutOrStdout(), "No batch ID specified. Available batches:")
-		fmt.Fprintln(cmd.OutOrStdout())
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No batch ID specified. Available batches:")
+		_, _ = fmt.Fprintln(cmd.OutOrStdout())
 		found := false
 		for _, item := range []struct {
 			label  string
@@ -279,14 +279,14 @@ func (r Runtime) cancelBatches(cmd *cobra.Command, manager *deletion.Manager, ar
 				continue
 			}
 			for _, m := range manifests {
-				fmt.Fprintf(cmd.OutOrStdout(), "  [%s] %s (%d messages)\n", item.label, m.ID, len(m.GmailIDs))
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  [%s] %s (%d messages)\n", item.label, m.ID, len(m.GmailIDs))
 				found = true
 			}
 		}
 		if !found {
-			fmt.Fprintln(cmd.OutOrStdout(), "  (none)")
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  (none)")
 		}
-		fmt.Fprintln(cmd.OutOrStdout())
+		_, _ = fmt.Fprintln(cmd.OutOrStdout())
 		return r.UsageError(cmd, errors.New("provide a batch ID or use --all"))
 	}
 
@@ -295,7 +295,7 @@ func (r Runtime) cancelBatches(cmd *cobra.Command, manager *deletion.Manager, ar
 		return fmt.Errorf("cancel manifest: %w", err)
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "Cancelled deletion batch: %s\n", batchID)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Cancelled deletion batch: %s\n", batchID)
 	return nil
 }
 

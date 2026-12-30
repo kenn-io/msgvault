@@ -296,8 +296,8 @@ func (m *Manager) deviceFlow(ctx context.Context, scopes []string) (*oauth2.Toke
 		if out == nil {
 			out = os.Stdout
 		}
-		fmt.Fprintf(out, "To sign in, open %s on any device and enter the code %s\n", da.VerificationURI, da.UserCode)
-		fmt.Fprintf(out, "Waiting for authorization...\n\n")
+		_, _ = fmt.Fprintf(out, "To sign in, open %s on any device and enter the code %s\n", da.VerificationURI, da.UserCode)
+		_, _ = fmt.Fprintf(out, "Waiting for authorization...\n\n")
 	}
 	token, err := cfg.DeviceAccessToken(ctx, da)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
@@ -519,7 +519,7 @@ func (m *Manager) browserFlow(ctx context.Context, email string, scopes []string
 		if stderr == nil {
 			stderr = os.Stderr
 		}
-		fmt.Fprintln(stderr, "\nThis is a self-signed certificate for localhost.\n\n    Your browser will show a certificate warning on https://localhost\n    — click \"Advanced\" → \"Accept the risk and continue\" to proceed.")
+		_, _ = fmt.Fprintln(stderr, "\nThis is a self-signed certificate for localhost.\n\n    Your browser will show a certificate warning on https://localhost\n    — click \"Advanced\" → \"Accept the risk and continue\" to proceed.")
 		tlsCfg := &tls.Config{Certificates: []tls.Certificate{certCert}, MinVersion: tls.VersionTLS12}
 		ln = tls.NewListener(ln, tlsCfg)
 	}
@@ -628,8 +628,8 @@ func (m *Manager) browserFlow(ctx context.Context, email string, scopes []string
 		if out == nil {
 			out = os.Stdout
 		}
-		fmt.Fprintf(out, "Opening browser for Microsoft authorization...\n")
-		fmt.Fprintf(out, "If browser doesn't open, visit:\n%s\n\n", redactAuthURL(authURL))
+		_, _ = fmt.Fprintf(out, "Opening browser for Microsoft authorization...\n")
+		_, _ = fmt.Fprintf(out, "If browser doesn't open, visit:\n%s\n\n", redactAuthURL(authURL))
 		// Note: browser will show a self-signed cert warning on https://localhost —
 		// the user must click "Advanced" → "Accept the risk and continue".
 		if err := openBrowser(ctx, authURL); err != nil {

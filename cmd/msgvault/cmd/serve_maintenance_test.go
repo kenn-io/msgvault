@@ -61,6 +61,13 @@ func TestMaintenanceRemovalRepack(t *testing.T) {
 	}
 }
 
+func TestMaintenanceMarkHelp(t *testing.T) {
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: lifecycleTestConfig(t.TempDir())}
+	out, err := maintenanceOutput(t.Context(), a, "deletion", "mark", "--ids=abc")
+	require.Error(t, err)
+	assert.Contains(t, out, "msgvault deletion mark --help")
+}
+
 func TestMaintenanceConcurrentRequests(t *testing.T) {
 	f := storetest.New(t)
 	id := f.CreateMessage("mark")

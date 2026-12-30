@@ -32,7 +32,7 @@ func TestBeeperMergedRepairCommand(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		return maintenanceOutput(t.Context(), adapter, append([]string{"sync-beeper", "repair-merged"}, args...)...)
 	}
-	out, err := run()
+	out, err := maintenanceOutput(t.Context(), adapter, "sync-beeper", "--verbose", "--log-level", "error", "repair-merged")
 	require.NoError(t, err)
 	assert.Contains(t, out, "other: 1 hide, 0 keep")
 	var live int

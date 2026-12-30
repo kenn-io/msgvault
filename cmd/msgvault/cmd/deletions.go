@@ -43,6 +43,7 @@ var deletionRuntime = deletioncmd.Runtime{
 
 type stagedOptions struct {
 	deletioncmd.PlanOptions
+
 	headless bool
 }
 
@@ -183,7 +184,7 @@ func newDeleteStagedScopeEscalation(
 }
 
 func newDeleteStagedCommand(a *storeAPIAdapter, enabled bool) *cobra.Command {
-	opts := stagedOptions{PlanOptions: deletioncmd.PlanOptions{RemoteDeleteEnabled: enabled}}
+	opts := stagedOptions{PlanOptions: {RemoteDeleteEnabled: enabled}}
 	cmd := &cobra.Command{
 		Use:     "delete-staged [batch-id]",
 		PreRunE: refuseBlankSelector("batch ID", "account"),
@@ -414,7 +415,7 @@ func (a *storeAPIAdapter) executeStaged(cmd *cobra.Command, args []string, opts 
 		}
 		client = msmail.NewClient(msmail.GraphBaseURL, tokenFn, msmailQPS)
 	} else {
-		apiClient, err := buildAPIClient(ctx, src, getOAuthMgr, saScopes)
+		apiClient, err := buildMailClient(ctx, src, getOAuthMgr, saScopes, false)
 		if err != nil {
 			return err
 		}

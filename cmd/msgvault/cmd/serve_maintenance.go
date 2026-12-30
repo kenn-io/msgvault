@@ -53,14 +53,9 @@ func (a *storeAPIAdapter) maintenanceCommand(req api.CLIRunRequest) (*cobra.Comm
 		}
 		return cmd, args
 	case "deletion":
-		if len(args) != 0 {
-			switch args[0] {
-			case "mark":
-				return newDeletionMarkCommand(a.store), args[1:]
-			case "mark-missing":
-				return newMarkMissingCmd(a.store, req.Cwd), args[1:]
-			}
-		}
+		parent := &cobra.Command{Use: "deletion"}
+		parent.AddCommand(newDeletionMarkCommand(a.store), newMarkMissingCmd(a.store, req.Cwd))
+		return parent, args
 	case "delete-staged":
 		return newDeleteStagedCommand(a, req.Env[deletioncmd.RemoteDeleteEnvVar] == "1"), args
 	case "list-deletions":
@@ -100,8 +95,12 @@ func (a *storeAPIAdapter) maintenanceCommand(req api.CLIRunRequest) (*cobra.Comm
 	case "repair-identity":
 		return newRepairIdentityCmd(a.store), args
 	case "sync-beeper":
-		if len(args) > 0 && args[0] == "repair-merged" {
-			return newSyncBeeperRepairMergedCmd(a.store), args[1:]
+		flags := clirun.NewFlagSet()
+		flags.SetInterspersed(false)
+		if err := flags.Parse(args); err == nil && flags.Arg(0) == "repair-merged" {
+			parent := &cobra.Command{Use: "sync-beeper"}
+			parent.AddCommand(newSyncBeeperRepairMergedCmd(a.store))
+			return parent, args
 		}
 	}
 	return nil, nil

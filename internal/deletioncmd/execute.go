@@ -62,9 +62,9 @@ func (opts ExecutionOptions) Execute(ctx context.Context, s *store.Store, plan P
 				return fmt.Errorf("claim batch %s: %w", plannedManifest.ID, claimErr)
 			}
 			if i > 0 {
-				fmt.Fprintln(out)
+				_, _ = fmt.Fprintln(out)
 			}
-			fmt.Fprintf(out, "  [%d/%d] %s (%d messages)\n", i+1, len(manifests), m.Description, MessageCount(plannedManifest))
+			_, _ = fmt.Fprintf(out, "  [%d/%d] %s (%d messages)\n", i+1, len(manifests), m.Description, MessageCount(plannedManifest))
 
 			before := progress.failed
 			var execErr error
@@ -92,7 +92,7 @@ func (opts ExecutionOptions) Execute(ctx context.Context, s *store.Store, plan P
 			}
 			if execErr != nil {
 				if ctx.Err() != nil {
-					fmt.Fprintln(out, "\nInterrupted. Run again to resume.")
+					_, _ = fmt.Fprintln(out, "\nInterrupted. Run again to resume.")
 					return ctx.Err()
 				}
 
@@ -100,7 +100,7 @@ func (opts ExecutionOptions) Execute(ctx context.Context, s *store.Store, plan P
 				// batch out of in_progress. Report it plainly and move on to the
 				// next batch rather than surfacing it as a failure.
 				if errors.Is(execErr, deletion.ErrManifestCancelled) {
-					fmt.Fprintf(out, "  Cancelled: %s\n", m.ID)
+					_, _ = fmt.Fprintf(out, "  Cancelled: %s\n", m.ID)
 					continue
 				}
 
@@ -128,7 +128,7 @@ func (opts ExecutionOptions) Execute(ctx context.Context, s *store.Store, plan P
 						}
 						return err
 					}
-					fmt.Fprintln(out, "Run delete-staged again to continue.")
+					_, _ = fmt.Fprintln(out, "Run delete-staged again to continue.")
 					return nil
 				}
 
@@ -138,7 +138,7 @@ func (opts ExecutionOptions) Execute(ctx context.Context, s *store.Store, plan P
 		}
 
 		if progress.failed == 0 {
-			fmt.Fprintln(out, "\nDeletion complete!")
+			_, _ = fmt.Fprintln(out, "\nDeletion complete!")
 		}
 		return nil
 	}, func() error {
@@ -216,7 +216,7 @@ func (p *deletionProgress) OnProgress(processed, succeeded, failed int) {
 		status += fmt.Sprintf("  (%d failed)", failed)
 	}
 	status += "  " + eta
-	fmt.Fprintln(p.out, status)
+	_, _ = fmt.Fprintln(p.out, status)
 }
 
 func (p *deletionProgress) progressBar(pct float64, width int) string {
@@ -229,10 +229,10 @@ func (p *deletionProgress) OnComplete(succeeded, failed int) {
 	p.failed += failed
 	elapsed := time.Since(p.startTime)
 	if failed == 0 {
-		fmt.Fprintf(p.out, "  Done: %d deleted in %s\n",
+		_, _ = fmt.Fprintf(p.out, "  Done: %d deleted in %s\n",
 			succeeded, cliprogress.FormatDuration(elapsed, cliprogress.DurationCompactMinutes))
 	} else {
-		fmt.Fprintf(p.out, "  Done: %d deleted, %d failed in %s\n",
+		_, _ = fmt.Fprintf(p.out, "  Done: %d deleted, %d failed in %s\n",
 			succeeded, failed, cliprogress.FormatDuration(elapsed, cliprogress.DurationCompactMinutes))
 	}
 }

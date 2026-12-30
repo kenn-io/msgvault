@@ -821,16 +821,16 @@ func (m *Manager) browserFlow(
 			return nil, err
 		}
 	} else if launchBrowser {
-		fmt.Fprintf(out, "Opening browser for authorization...\n")
-		fmt.Fprintf(out, "If browser doesn't open, visit:\n%s\n\n", authURL)
+		_, _ = fmt.Fprintf(out, "Opening browser for authorization...\n")
+		_, _ = fmt.Fprintf(out, "If browser doesn't open, visit:\n%s\n\n", authURL)
 		if err := openBrowser(ctx, authURL); err != nil {
 			m.logger.Warn("failed to open browser", "error", err)
 		}
 	} else {
-		fmt.Fprintf(out, "\n=== Re-authorization required for %s ===\n\n", email)
-		fmt.Fprintf(out, "Open this URL in your browser and select the account %s:\n\n", email)
-		fmt.Fprintf(out, "  %s\n\n", authURL)
-		fmt.Fprintf(out, "Waiting for authorization...\n")
+		_, _ = fmt.Fprintf(out, "\n=== Re-authorization required for %s ===\n\n", email)
+		_, _ = fmt.Fprintf(out, "Open this URL in your browser and select the account %s:\n\n", email)
+		_, _ = fmt.Fprintf(out, "  %s\n\n", authURL)
+		_, _ = fmt.Fprintf(out, "Waiting for authorization...\n")
 	}
 
 	// Wait for callback

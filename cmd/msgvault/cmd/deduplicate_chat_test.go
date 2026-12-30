@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -102,7 +103,6 @@ func chatCLIArchiveFixture(t *testing.T, rooms []string) (*config.Config, *store
 }
 
 func TestDeduplicateChatCLIWithSyntheticArchive(t *testing.T) {
-
 	cfg, src, ids := chatCLIArchiveFixture(t, []string{"archive", "live"})
 	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
@@ -123,6 +123,19 @@ func TestDeduplicateChatCLIWithSyntheticArchive(t *testing.T) {
 	var hidden bool
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_at IS NOT NULL FROM messages WHERE id=?`), ids[0]).Scan(&hidden))
 	assert.False(t, hidden)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err = adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"deduplicate", "--account", src.Identifier, "--across-conversations", "--yes", "--pair", token}}, func(event api.CLIRunEvent) error {
+		if strings.Contains(event.Data, "Backing up database") {
+			cancel()
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	backups, err := filepath.Glob(cfg.DatabaseDSN() + ".dedup-backup-*")
+	require.NoError(t, err)
+	assert.Empty(t, backups)
+
 	run("--account", src.Identifier, "--across-conversations", "--yes", "--no-backup", "--pair", token)
 	var batch string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(delete_batch_id,'') FROM messages WHERE id=?`), ids[0]).Scan(&batch))
@@ -132,7 +145,6 @@ func TestDeduplicateChatCLIWithSyntheticArchive(t *testing.T) {
 }
 
 func TestDeduplicateChatAmbiguousPreviewHasNoToken(t *testing.T) {
-
 	cfg, src, _ := chatCLIArchiveFixture(t, []string{"archive", "live", "competing"})
 	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
@@ -144,7 +156,6 @@ func TestDeduplicateChatAmbiguousPreviewHasNoToken(t *testing.T) {
 }
 
 func TestDeduplicateChatRejectsOtherProviderBeforeBackup(t *testing.T) {
-
 	dir := t.TempDir()
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir, cfg.Data.DatabaseURL = dir, dir, ""
@@ -163,7 +174,6 @@ func TestDeduplicateChatRejectsOtherProviderBeforeBackup(t *testing.T) {
 }
 
 func TestDeduplicateChatResolvesBeeperAccountOverlappingNonBeeper(t *testing.T) {
-
 	cfg, src, _ := chatCLIArchiveFixture(t, []string{"archive", "live"})
 	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
