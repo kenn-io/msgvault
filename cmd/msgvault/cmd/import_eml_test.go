@@ -44,7 +44,7 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 	testutil.WriteFile(t, dir, "Inbox.mailbox/message.eml", []byte(syntheticEML))
 	_, _, err = f.run(t.Context(), "import-eml", "--identifier=archive@example.com", dir)
 	require.ErrorContains(err, "forced legacy identity migration failure")
-	require.ErrorIs(err, cacheSentinel, "cache refresh must still run after post-import migrations fail")
+	require.ErrorContains(err, cacheSentinel.Error(), "cache refresh must still run after post-import migrations fail")
 }
 
 // Migrated legacy identities must not suppress the source's own identifier, and

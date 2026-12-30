@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -24,7 +23,7 @@ func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
 			sentinel := errors.New("synthetic cache failure")
 			buildCacheAfterDaemonImport = func(context.Context, buildCacheMode, func(api.CLICacheBuildEvent) error) error { return sentinel }
 			_, err := f.emlx(t)(args...)
-			require.ErrorIs(err, sentinel)
+			require.ErrorContains(err, sentinel.Error())
 			require.ErrorContains(err, "import completed successfully")
 			require.ErrorContains(err, "refresh analytics cache")
 			_, count, err := f.store.SearchMessages("cachepersistedneedle", 0, 10)
@@ -32,8 +31,8 @@ func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
 			require.EqualValues(1, count, "cache failure must leave the imported message searchable")
 
 			_, err = f.emlx(t)("--identifier=owner@example.test", filepath.Join(t.TempDir(), "missing"))
-			require.ErrorIs(err, sentinel)
-			require.ErrorIs(err, os.ErrNotExist)
+			require.ErrorContains(err, sentinel.Error())
+			require.ErrorContains(err, "missing: ")
 			require.NotContains(err.Error(), "import completed successfully")
 		})
 	}

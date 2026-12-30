@@ -269,10 +269,3 @@ func TestStreamDaemonCLIPipeDrainsAfterEmitFailure(t *testing.T) {
 	assert.Zero(t, r2.Len())
 	assert.Zero(t, r3.Len())
 }
-
-func useTestCLIExecutable(t *testing.T) {
-	t.Helper()
-	previous := daemonCLIExecutableResolver
-	daemonCLIExecutableResolver = os.Executable
-	t.Cleanup(func() { daemonCLIExecutableResolver = previous })
-}

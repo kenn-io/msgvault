@@ -153,15 +153,6 @@ func forwardCLICommand(cmd *cobra.Command, args []string) (bool, error) {
 	return true, runDaemonCLICommandHTTPFromCobra(cmd, args)
 }
 
-// forwardCLICommandWithLocalFiles is forwardCLICommand for commands whose
-// arguments name files on this machine.
-func forwardCLICommandWithLocalFiles(cmd *cobra.Command, args []string) (bool, error) {
-	if isDaemonCLISubprocess() {
-		return false, nil
-	}
-	return true, runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-}
-
 type feedJSON struct {
 	URL       string     `json:"url"`
 	Title     string     `json:"title,omitempty"`

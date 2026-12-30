@@ -76,7 +76,9 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 	run := func(cmd *cobra.Command, _ []string, operation func(context.Context, importcmd.Archive) error) error {
 		return a.runImport(cmd, dir, operation)
 	}
+	var tree *cobra.Command
 	err = runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
+		tree = root
 		group := &cobra.Command{Use: "import", RunE: func(*cobra.Command, []string) error {
 			return errors.New("choose an import format")
 		}}
@@ -90,12 +92,23 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 			newImportSlackdumpCmd(run), newImportSynctechSMSCmd(run), newImportTelegramCmd(run),
 			newImportTikTokCmd(run), newImportWhatsAppCmd(run), newImportXCmd(run))
 	})
-	if errors.Is(err, context.Canceled) && !importer.OnlyErrorsOf(err, context.Canceled) {
-		// The API reports a canceled mail import as interrupted. One that also
-		// failed must stay a failure.
-		return errors.New(err.Error())
+	if err == nil || emit == nil || ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
+		return err
 	}
-	return err
+	// Only this side has the typed error that decides the code and hint, so the
+	// error is printed here, and the client must not print another.
+	// A canceled mail import that also failed is reported as this failure, not as
+	// interrupted.
+	command, _, findErr := tree.Find(req.Args)
+	if findErr != nil {
+		command = tree
+	}
+	var diagnostic strings.Builder
+	renderCLIError(&diagnostic, classifyCLIError(command, err), cliJSONRequested(command, req.Args))
+	if err := emit(api.CLIRunEvent{Type: cliStreamStderr, Data: diagnostic.String()}); err != nil {
+		return err
+	}
+	return errors.New(cliSubprocessExitSentinel)
 }
 
 func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation func(context.Context, importcmd.Archive) error) error {

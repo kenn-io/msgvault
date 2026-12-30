@@ -164,7 +164,7 @@ func TestImportImessageCLIRefusesDifferentChatDB(t *testing.T) {
 	_, stderr, err := f.run(t.Context(), "import-imessage", "--no-attachments", "--db-path="+pathA)
 	require.NoError(err, stderr)
 	_, _, err = f.run(t.Context(), "import-imessage", "--no-attachments", "--db-path="+pathB)
-	require.ErrorIs(err, imessage.ErrSourceIdentityMismatch)
+	require.ErrorContains(err, imessage.ErrSourceIdentityMismatch.Error())
 	assert.Contains(err.Error(), "ROWID 1")
 	assert.Contains(err.Error(), "guid-a")
 	assert.Contains(err.Error(), "guid-b")
