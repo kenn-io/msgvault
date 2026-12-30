@@ -1063,6 +1063,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			apiwire.QueryBooleanParam("explain", "Include score explanation when hybrid or vector search runs"),
 			apiwire.QueryBooleanParam("include_matches", "Include scored semantic chunk excerpts when hybrid or vector search runs"),
 			apiwire.QueryNumberParam("min_score", "Minimum chunk score for included excerpts; does not filter ranked messages"),
+			apiwire.QueryBooleanParam("rerank", "Rescore top vector or hybrid hits with [vector.rerank]. Omitted follows [vector.rerank].default; true returns 503 rerank_unavailable when reranking is not configured"),
 			apiwire.QueryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
 		}, scopeParams(), semanticMessageFilterParams())
 	case "getAggregates":

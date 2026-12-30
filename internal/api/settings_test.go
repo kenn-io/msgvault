@@ -105,6 +105,55 @@ func TestSettingsSharedSearchRejectsStaleUpdates(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 }
 
+func TestSettingsRerankWithSharedAndDisabledSearch(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []string{"server", "builtin"} {
+		t.Run("shared "+provider+" allows enabling rerank", func(t *testing.T) {
+			srv, path := newSettingsTestServer(t, "")
+			srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{Endpoint: "https://shared.example.test/v1", Model: "shared-model"}})
+			srv.SetLocalEmbeddings(sharedProviderController{provider: provider})
+
+			resp := patchSettings(t, srv, `{"updates":[{"key":"vector.rerank.enabled","value":{"boolean":true}}]}`)
+			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+
+			loaded, err := config.Load(path, "")
+			require.NoError(t, err)
+			assert.False(t, loaded.Vector.Enabled, "shared provider must keep saved vector.enabled unset")
+			assert.True(t, loaded.Vector.Rerank.Enabled)
+		})
+	}
+
+	for _, tc := range []struct{ name, cfg, provider string }{
+		{"disabled without shared provider", "", ""},
+		{"disabled own provider with builtin controller", "[vector.embeddings]\nendpoint = 'https://example.test/v1'\nmodel = 'embed'\n", "builtin"},
+		{"explicitly disabled vector.enabled", "[vector]\nenabled = false\n", ""},
+	} {
+		t.Run("rejects rerank when "+tc.name, func(t *testing.T) {
+			srv, path := newSettingsTestServer(t, tc.cfg)
+			if tc.provider != "" {
+				srv.SetLocalEmbeddings(sharedProviderController{provider: tc.provider})
+			}
+			resp := patchSettings(t, srv, `{"updates":[{"key":"vector.rerank.enabled","value":{"boolean":true}}]}`)
+			assert.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+			assert.Contains(t, resp.Body.String(), "Search reranking requires Semantic search to be enabled.")
+
+			loaded, err := config.Load(path, "")
+			require.NoError(t, err)
+			assert.False(t, loaded.Vector.Rerank.Enabled)
+		})
+	}
+
+	t.Run("rejects disabling semantic search while rerank stays on", func(t *testing.T) {
+		srv, _ := newSettingsTestServer(t, "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'https://example.test/v1'\nmodel = 'embed'\ndimension = 4\n[vector.rerank]\nenabled = true\n")
+		resp := patchSettings(t, srv, `{"updates":[{"key":"vector.enabled","value":{"boolean":false}}]}`)
+		assert.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+		assert.Contains(t, resp.Body.String(), "Search reranking requires Semantic search to be enabled.")
+
+		bothOff := patchSettings(t, srv, `{"updates":[{"key":"vector.enabled","value":{"boolean":false}},{"key":"vector.rerank.enabled","value":{"boolean":false}}]}`)
+		assert.Equal(t, http.StatusOK, bothOff.Code, bothOff.Body.String())
+	})
+}
+
 func TestSettingsMissingEmbeddingFields(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, config, updates, message string }{
@@ -181,6 +230,7 @@ func TestGetSettingsUsesAllowlistETagAndSecretStates(t *testing.T) {
 			setting.Key == "vector.embeddings.api_key_env" ||
 			setting.Key == "vector.multimodal.api_key_env" ||
 			setting.Key == "vector.multimodal.capabilities_file" ||
+			setting.Key == "vector.rerank.api_key_env" ||
 			strings.HasPrefix(setting.Key, "carddav.")
 		assertions.Equal(wantReadOnly, setting.ReadOnly, setting.Key)
 	}
@@ -238,7 +288,8 @@ func TestGetSettingsIsSelfDescribingAndIncludesSafeCatalog(t *testing.T) {
 		"vector.search.max_page_size_hybrid", "vector.search.sqlite_accelerator",
 		"vector.search.ann_nprobe", "vector.search.ann_oversample", "vector.search.ann_threads",
 		"vector.embed.backstop_interval",
-		"vector.embeddings.api_key", "vector.multimodal.api_key",
+		"vector.embeddings.api_key", "vector.multimodal.api_key", "vector.rerank.api_key",
+		"vector.rerank.enabled", "vector.rerank.endpoint", "vector.rerank.model", "vector.rerank.default",
 		"people.enrichment.enabled", "people.enrichment.schedule", "people.enrichment.batch_size",
 		"people.enrichment.lease_duration",
 	} {
@@ -1525,29 +1576,34 @@ func TestPatchSettingsClearsEmbeddingsAPIKeyEnvWhenEndpointOriginChanges(t *test
 	assertions.Empty(*byKey["vector.embeddings.api_key_env"].Value.String)
 }
 
-func TestPatchSettingsClearsMultimodalAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
+func TestPatchSettingsClearsProviderAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
 	t.Parallel()
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	srv, path := newSettingsTestServer(t,
-		"[vector.multimodal]\nendpoint = \"https://api.voyageai.com/v1\"\n"+
-			"api_key_env = \"SYNTHETIC_VOYAGE_KEY\"\n")
+	for _, table := range []string{"vector.multimodal", "vector.rerank"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			srv, path := newSettingsTestServer(t,
+				"["+table+"]\nendpoint = \"https://api.voyageai.com/v1\"\n"+
+					"api_key_env = \"SYNTHETIC_PROVIDER_KEY\"\n")
 
-	resp := patchSettings(t, srv,
-		`{"updates":[{"key":"vector.multimodal.endpoint","value":{"string":"https://voyage.example.test/v1"}}]}`)
-	requirements.Equal(http.StatusOK, resp.Code, resp.Body.String())
+			resp := patchSettings(t, srv,
+				`{"updates":[{"key":"`+table+`.endpoint","value":{"string":"https://provider.example.test/v1"}}]}`)
+			requirements.Equal(http.StatusOK, resp.Code, resp.Body.String())
 
-	got, err := os.ReadFile(path)
-	requirements.NoError(err)
-	assertions.Contains(string(got), `endpoint = "https://voyage.example.test/v1"`)
-	assertions.NotContains(string(got), "SYNTHETIC_VOYAGE_KEY")
+			got, err := os.ReadFile(path)
+			requirements.NoError(err)
+			assertions.Contains(string(got), `endpoint = "https://provider.example.test/v1"`)
+			assertions.NotContains(string(got), "SYNTHETIC_PROVIDER_KEY")
 
-	var body SettingsResponse
-	requirements.NoError(json.Unmarshal(resp.Body.Bytes(), &body))
-	keySetting := settingsByKey(body.Settings)["vector.multimodal.api_key_env"]
-	requirements.NotNil(keySetting.Value)
-	requirements.NotNil(keySetting.Value.String)
-	assertions.Empty(*keySetting.Value.String)
+			var body SettingsResponse
+			requirements.NoError(json.Unmarshal(resp.Body.Bytes(), &body))
+			keySetting := settingsByKey(body.Settings)[table+".api_key_env"]
+			requirements.NotNil(keySetting.Value)
+			requirements.NotNil(keySetting.Value.String)
+			assertions.Empty(*keySetting.Value.String)
+		})
+	}
 }
 
 func TestPatchSettingsKeepsAPIKeyEnvOnTheSameServer(t *testing.T) {

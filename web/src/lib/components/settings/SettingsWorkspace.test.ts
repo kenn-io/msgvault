@@ -2054,6 +2054,30 @@ it('drops a Telegram chat selection when a reload changes the chat lists', async
   expect(screen.getByRole('radio', { name: 'Only selected chats' })).toHaveProperty('checked', true);
 });
 
+it('shows the reranking upload disclosure beside the toggle before enabling', async () => {
+  const disclosure = "Sends each reranked query and its top candidates' text to the configured provider. Semantic search must also be on.";
+  const doc = settingsDoc();
+  const searchGroup = doc.groups.find(group => group.id === 'search')!;
+  searchGroup.sections = [...(searchGroup.sections ?? []), { id: 'rerank', label: 'Search reranking', description: disclosure }];
+  doc.settings.push(
+    setting('vector.rerank.enabled', 'search', 'boolean', false, { label: 'Search reranking', section: 'rerank' }),
+    setting('vector.rerank.endpoint', 'search', 'string', '', { label: 'Reranker endpoint', section: 'rerank' }),
+    setting('vector.rerank.model', 'search', 'string', '', { label: 'Reranker model', section: 'rerank' }),
+    setting('vector.rerank.api_key', 'search', 'secret', undefined, {
+      label: 'Reranker API key', section: 'rerank', credential_id: 'vector.rerank',
+      secret: { configured: false, source: 'none' },
+    }),
+    setting('vector.rerank.default', 'search', 'boolean', false, { label: 'Rerank by default', section: 'rerank' }),
+  );
+  const { client, operationsController, onStatusChange } = fixture(doc);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+  const toggle = await screen.findByRole('switch', { name: 'Search reranking' });
+  expect((toggle as HTMLInputElement).checked).toBe(false);
+  const hint = screen.getByText(disclosure);
+  expect(hint.id).toBeTruthy();
+  expect(toggle.getAttribute('aria-describedby')).toBe(hint.id);
+});
+
 it('shows duplicate-provider notices on both cards', async () => {
   const provider = { ...primaryProvider, notice: 'Duplicate provider name' };
   const { client, operationsController, onStatusChange } = fixture(settingsDoc({ person_enrichment_providers: [provider, { ...provider }] }));

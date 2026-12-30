@@ -7453,6 +7453,23 @@ components:
         - fingerprint
         - state
       type: object
+    HybridRerankSummary:
+      additionalProperties: true
+      properties:
+        applied:
+          type: boolean
+        candidates:
+          format: int64
+          type: integer
+        fallback:
+          type: string
+        model:
+          type: string
+      required:
+        - applied
+        - model
+        - candidates
+      type: object
     HybridSearchItem:
       additionalProperties: true
       properties:
@@ -7588,6 +7605,8 @@ components:
         ranking_limit_reached:
           format: int64
           type: integer
+        rerank:
+          $ref: "#/components/schemas/HybridRerankSummary"
         results:
           items:
             $ref: "#/components/schemas/HybridSearchItem"
@@ -7623,6 +7642,9 @@ components:
           format: int64
           type: integer
         query_embedding_ms:
+          format: int64
+          type: integer
+        rerank_ms:
           format: int64
           type: integer
         retrieval_ms:
@@ -17522,6 +17544,9 @@ components:
       additionalProperties: true
       properties:
         bm25:
+          format: double
+          type: number
+        rerank:
           format: double
           type: number
         rrf:
@@ -36953,6 +36978,11 @@ paths:
           name: min_score
           schema:
             type: number
+        - description: Rescore top vector or hybrid hits with [vector.rerank]. Omitted follows [vector.rerank].default; true returns 503 rerank_unavailable when reranking is not configured
+          in: query
+          name: rerank
+          schema:
+            type: boolean
         - description: Message type filter; repeat or comma-separate for multiple values
           in: query
           name: message_type
