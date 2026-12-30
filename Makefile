@@ -138,6 +138,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/calsync \
 	./internal/carddav \
 	./internal/chatresume \
+	./internal/chatsync \
 	./internal/chatwoot \
 	./internal/circleback \
 	./internal/cliauth \
