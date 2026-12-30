@@ -3244,10 +3244,9 @@ func (a *storeAPIAdapter) UpdatePersonDisplayNameContext(
 
 func (a *storeAPIAdapter) DeletePersonContext(ctx context.Context, id, expectedRevision int64) error {
 	if !a.personEnrichmentConfig.Enabled {
-		var hasHistory bool
-		if err := a.store.DB().QueryRowContext(ctx, a.store.Rebind(`SELECT EXISTS (
-			SELECT 1 FROM person_enrichment_attempts WHERE person_id = ?)`), id).Scan(&hasHistory); err != nil {
-			return fmt.Errorf("check person enrichment history for deletion: %w", err)
+		hasHistory, err := a.store.HasPersonEnrichmentAttemptsContext(ctx, id)
+		if err != nil {
+			return err
 		}
 		if !hasHistory {
 			return a.store.DeletePersonContext(ctx, id, expectedRevision)
@@ -3257,29 +3256,13 @@ func (a *storeAPIAdapter) DeletePersonContext(ctx context.Context, id, expectedR
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	key, ok := lookup(a.personEnrichmentConfig.SuppressionKeyEnv)
-	if !ok || key == "" {
-		return fmt.Errorf("person enrichment suppression key environment %q is not set",
-			a.personEnrichmentConfig.SuppressionKeyEnv)
-	}
-	keyBytes := []byte(key)
-	hasher, err := personenrichment.NewSuppressionHasher(keyBytes)
-	clear(keyBytes)
+	hasher, err := enrichmentjob.LoadSuppressionHasher(ctx, a.store, a.personEnrichmentConfig, lookup)
 	if err != nil {
-		return fmt.Errorf("load person enrichment suppression key for deletion: %w", err)
+		return err
 	}
 	configuredKeyID, err := hasher.KeyID()
 	if err != nil {
 		return fmt.Errorf("load person enrichment suppression key ID for deletion: %w", err)
-	}
-	keyIDs, err := a.store.ListPersonEnrichmentSuppressionKeyIDsContext(ctx)
-	if err != nil {
-		return fmt.Errorf("load person enrichment suppression key state for deletion: %w", err)
-	}
-	for _, keyID := range keyIDs {
-		if keyID != configuredKeyID {
-			return personenrichment.ErrSuppressionKeyMismatch
-		}
 	}
 	current, _, err := enrichmentjob.DeletionDigests(ctx, a.store, id, hasher)
 	if err != nil {
