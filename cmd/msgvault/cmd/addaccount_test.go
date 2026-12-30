@@ -203,6 +203,7 @@ func TestAddAccount_CalendarOnlyTokenRequiresGmailReauth(t *testing.T) {
 
 	require := require.New(t)
 	tmpDir := t.TempDir()
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 	tokensDir := filepath.Join(tmpDir, "tokens")
 	require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -248,10 +249,6 @@ func TestAddAccount_CalendarOnlyTokenRequiresGmailReauth(t *testing.T) {
 	err = root.ExecuteContext(ctx)
 	require.Error(err, "calendar-only token must trigger Gmail reauthorization")
 
-	s, err := store.Open(filepath.Join(tmpDir, "msgvault.db"))
-	require.NoError(err, "open store")
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema(), "init schema")
 	src, err := findGmailSource(s, "user@example.com")
 	require.ErrorIs(err, errGmailSourceNotFound)
 	require.Nil(src)
@@ -263,7 +260,7 @@ func TestAddAccount_FullGmailScopeTokenCanBeReused(t *testing.T) {
 
 	require := require.New(t)
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "msgvault.db")
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 	tokensDir := filepath.Join(tmpDir, "tokens")
 	require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -318,10 +315,6 @@ func TestAddAccount_FullGmailScopeTokenCanBeReused(t *testing.T) {
 
 	require.NoError(root.ExecuteContext(ctx))
 
-	s, err := store.Open(dbPath)
-	require.NoError(err, "open store")
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema(), "init schema")
 	src, err := findGmailSource(s, "user@example.com")
 	require.NoError(err, "find gmail source")
 	require.NotNil(src, "expected Gmail source to be registered")
@@ -599,7 +592,7 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 
 		assert, require := assert.New(t), require.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -649,10 +642,6 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 
 		require.NoError(root.ExecuteContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{})))
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
 		src, err := findGmailSource(s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
@@ -690,7 +679,7 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -743,10 +732,6 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 		root.SetContext(execCtx)
 		require.NoError(root.ExecuteContext(execCtx))
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
 		src, err := findGmailSource(s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
@@ -774,7 +759,7 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -840,10 +825,6 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 			"deferred notice fired in same invocation that applied the migration; logs:\n%s", logs)
 		assert.Contains(logs, "legacy identity migrated", "expected applied notice in logs")
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
 		src, err := findGmailSource(s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
@@ -870,7 +851,7 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 
 		require := require.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -927,10 +908,6 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 		root.SetArgs([]string{"add-account", "user@example.com"})
 
 		require.NoError(root.ExecuteContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{})))
-
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
 
 		src, err := findGmailSource(s, "user@example.com")
 		require.NoError(err, "find source")

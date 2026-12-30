@@ -1185,6 +1185,7 @@ func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
 	t.Setenv(servePersistentChildEnv, "false")
 	t.Setenv(daemonIdleTimeoutEnv, "1ms")
 	c := lifecycleTestConfig(t.TempDir())
+	emptyArchive.place(t, c.DatabaseDSN())
 	c.Server.APIPort = 0
 	c.Vector.Enabled = false
 	c.Analytics.Engine = config.AnalyticsEngineSQL

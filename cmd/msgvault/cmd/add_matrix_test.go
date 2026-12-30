@@ -82,7 +82,9 @@ func TestAddMatrixBackupSetup(t *testing.T) {
 
 			var s *store.Store
 			var source *store.Source
-			if mode == "skip" || mode == "secret storage" {
+			if mode != "skip" && mode != "secret storage" {
+				emptyArchive.place(t, cfg.DatabaseDSN())
+			} else {
 				s = testutil.NewTestStore(t)
 				setTestDatabaseURL(t, s, cfg)
 				var err error

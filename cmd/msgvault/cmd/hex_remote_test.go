@@ -185,13 +185,11 @@ func TestSyncHexContinuesAfterMissingFolder(t *testing.T) {
 				cmd.SetContext(configureRemoteDaemonForTest(t, server.URL, cfg))
 			} else {
 				t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-				st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), invocationFromCommand(cmd))
-				require.NoError(t, err)
+				st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 				for _, source := range cfg.Hex {
-					_, err = st.GetOrCreateSource(hex.SourceType, source.Identifier)
+					_, err := st.GetOrCreateSource(hex.SourceType, source.Identifier)
 					require.NoError(t, err)
 				}
-				cleanup()
 			}
 			var out strings.Builder
 			cmd.SetOut(&out)

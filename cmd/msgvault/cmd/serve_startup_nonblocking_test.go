@@ -57,10 +57,7 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "msgvault.db")
-	st, err := store.OpenForTest(t.Context(), dbPath)
-	requirements.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	requirements.NoError(st.InitSchemaContext(t.Context()))
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	src, err := st.GetOrCreateSource("gmail", "upgrade-serve@example.com")
 	requirements.NoError(err)
@@ -182,10 +179,7 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "msgvault.db")
-	st, err := store.OpenForTest(t.Context(), dbPath)
-	requirements.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	requirements.NoError(st.InitSchemaContext(t.Context()))
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	secrets := filepath.Join(dir, "client.json")
 	requirements.NoError(os.WriteFile(secrets, []byte(`{"web":{"client_id":"synthetic-client","client_secret":"synthetic-secret","redirect_uris":["https://archive.example/"]}}`), 0600))

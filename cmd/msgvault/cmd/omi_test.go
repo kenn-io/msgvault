@@ -265,6 +265,7 @@ func TestManualOmiUsesInvocationConfiguration(t *testing.T) {
 	t.Cleanup(func() { rebuildOmiCacheAfterWrite = savedRefresh })
 	for _, identifier := range []string{"work", "personal"} {
 		cfg := lifecycleTestConfig(t.TempDir())
+		emptyArchive.place(t, cfg.DatabaseDSN())
 		cfg.Omi = []config.OmiSource{{Identifier: identifier, AccountEmail: "owner@example.com", APIKey: "omi_dev_synthetic", BaseURL: server.URL}}
 		ctx := withStoreResolverConfig(t, cfg)
 		refreshes := 0

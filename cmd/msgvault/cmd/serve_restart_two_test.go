@@ -72,6 +72,7 @@ func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 	}
 	config := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '%s'\n%sapi_key = 'test-restart-api-key'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", home, configBindAddr, configPortLine)
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
+	emptyArchive.place(t, filepath.Join(home, "msgvault.db"))
 	originalArgs, originalReexec := os.Args, reexecServe
 	t.Cleanup(func() { os.Args, reexecServe = originalArgs, originalReexec })
 	replaced := make(chan restartInvocation, 1)
@@ -140,6 +141,7 @@ func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 		if cycle == 1 {
 			testServeRestartRejectsInvalidConfig(t, configPath, config, address, replaced)
 			dataDir = filepath.Join(home, "new-data")
+			emptyArchive.place(t, filepath.Join(dataDir, "msgvault.db"))
 			config = strings.Replace(config, fmt.Sprintf("data_dir = %q", home), fmt.Sprintf("data_dir = %q", dataDir), 1)
 			config = strings.Replace(config, "[analytics]", invalidEnrichment+"\n[analytics]", 1)
 			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
