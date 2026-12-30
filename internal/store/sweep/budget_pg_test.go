@@ -20,6 +20,7 @@ func TestCommitmentSettlementDuringLeaseTakeover(t *testing.T) {
 }
 
 func testCommitmentTakeover(t *testing.T, multiple bool) {
+	t.Helper()
 	f := brieftest.NewSweepBudget(t, "commitment-takeover")
 	if !f.Store.IsPostgreSQL() {
 		t.Skip("PostgreSQL row locks")
