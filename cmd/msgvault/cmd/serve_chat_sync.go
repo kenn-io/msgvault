@@ -10,6 +10,7 @@ import (
 	"net"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
@@ -156,11 +157,17 @@ func (a *storeAPIAdapter) runChatCommand(cmd *cobra.Command, note string, sync f
 	if err != nil {
 		return err
 	}
-	_, finishPolicy, err := activateConversationPolicyWriter(ctx, state, a.store, func() {})
-	if err != nil {
+	if err := initializeConversationPolicy(ctx, a.store, cfg, time.Now()); err != nil {
 		return err
 	}
-	defer finishPolicy()
+	defer func() {
+		// Finish derived cleanup even after an interrupted sync.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if err := cleanupConversationPolicyRuntime(cleanupCtx, a.store); err != nil {
+			state.logger.Warn("conversation policy derived cleanup pending", "error", err)
+		}
+	}()
 	noted := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(noted)
