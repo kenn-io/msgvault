@@ -184,7 +184,8 @@ func newDeleteStagedScopeEscalation(
 }
 
 func newDeleteStagedCommand(a *storeAPIAdapter, enabled bool) *cobra.Command {
-	opts := stagedOptions{PlanOptions: {RemoteDeleteEnabled: enabled}}
+	var opts stagedOptions
+	opts.RemoteDeleteEnabled = enabled
 	cmd := &cobra.Command{
 		Use:     "delete-staged [batch-id]",
 		PreRunE: refuseBlankSelector("batch ID", "account"),

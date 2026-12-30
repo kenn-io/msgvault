@@ -91,7 +91,9 @@ func TestDeleteStagedFailsFastWhenArchiveOwned(t *testing.T) {
 	cmd := &cobra.Command{Use: "delete-staged"}
 	cmd.SetContext(testCtx)
 	cmd.SetContext(testCtx)
-	err = (stagedOptions{PlanOptions: {Yes: true}}).runDeleteStagedHTTP(cmd, nil)
+	var opts stagedOptions
+	opts.Yes = true
+	err = opts.runDeleteStagedHTTP(cmd, nil)
 	require.Error(err, "delete-staged should fail while the archive is owned")
 	assert.Contains(err.Error(), "write operation is in progress")
 	assert.Contains(err.Error(), "cannot start")
