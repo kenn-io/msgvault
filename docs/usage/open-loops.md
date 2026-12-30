@@ -27,9 +27,10 @@ run `msgvault show-message <id>`.
 
 In the Web UI, open a saved person in **People** and select **Details**. The
 **Open loops** section counts that person's loops and starts with the five
-longest-waiting. **Show more** lists the rest, up to 200 in total. Selecting a
-loop opens its message. If **Check more** appears, some history hasn't been
-checked yet, so the count can rise and older loops can appear.
+longest-waiting. **Show more** expands the list to 200 loops. Select it again
+to load the next 200. Selecting a loop opens its message. If **Check more**
+appears, some history hasn't been checked yet, so the count can rise and
+older loops can appear.
 
 If a list says more history remains, the daemon keeps filling the cache in the
 background and later requests reuse completed work. If the daemon stops or the

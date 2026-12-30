@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -85,9 +86,29 @@ func TestListLoopsFilters(t *testing.T) {
 	assert.True(truncated.Truncated)
 }
 
+func TestListLoopsContinuesAcrossEqualWaitTimes(t *testing.T) {
+	l := newLoopFixture(t)
+	at := time.Now().UTC().Add(-48 * time.Hour)
+	for _, thread := range []string{"first", "second"} {
+		l.f.PersistEmail(storetest.EmailSpec{Thread: thread, From: "lee@example.test", To: []string{storetest.OwnerAddress}, Body: "Can you send the draft?", SentAt: at})
+	}
+	person, _, err := l.f.Store.CreatePersonFromParticipant(l.f.EnsureParticipant("lee@example.test", "", "example.test"))
+	require.NoError(t, err)
+	query := fmt.Sprintf("?person_id=%d&limit=1", person.ID)
+	first := l.list(t, query)
+	require.Len(t, first.Items, 1)
+	require.NotEmpty(t, first.NextCursor)
+	second := l.list(t, query+"&cursor="+url.QueryEscape(first.NextCursor))
+	require.Len(t, second.Items, 1)
+	assert.Equal(t, first.Items[0].OwedSinceAt, second.Items[0].OwedSinceAt)
+	assert.Less(t, first.Items[0].AnchorMessageID, second.Items[0].AnchorMessageID)
+	assert.False(t, second.Truncated)
+	assert.Empty(t, second.NextCursor)
+}
+
 func TestListLoopsRejectsBadQuery(t *testing.T) {
 	l := newLoopFixture(t)
-	for _, query := range []string{"?limit=0", "?limit=201", "?person_id=0", "?person_id=x", "?limit=1&limit=2", "?person_id=%ZZ", "?limit=%ZZ"} {
+	for _, query := range []string{"?limit=0", "?limit=201", "?person_id=0", "?person_id=x", "?limit=1&limit=2", "?person_id=%ZZ", "?limit=%ZZ", "?cursor=bad", "?cursor=2026-01-01T00:00:00Z,0", "?cursor=2026-01-01T00:00:00Z,1&cursor=x"} {
 		t.Run(query, func(t *testing.T) {
 			assert := assert.New(t)
 			assert.Equal(http.StatusBadRequest, l.do(t, http.MethodGet, "/api/v1/loops"+query, "").Code)

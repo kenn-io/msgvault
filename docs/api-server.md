@@ -2512,12 +2512,15 @@ People Details, and the MCP loop tools. See [Open loops](usage/open-loops.md)
 for what counts as a loop.
 
 `GET /api/v1/loops` lists loops, oldest first. Optional query parameters are
-`person_id` and `limit` (1 to 200, default 50). The response has these fields:
+`person_id`, `limit` (1 to 200, default 50), and `cursor`. For the next page, pass
+`next_cursor` as `cursor` with the same person filter. Ties in wait time sort by
+anchor message ID. The response has these fields:
 
 | Field | Meaning |
 |---|---|
 | `items` | The loops. Each has `kind` (`reply_owed` or `awaiting_reply`), `anchor_message_id` (the message that started the wait), `question_message_ids` (the questions it covers, oldest first), `conversation_id`, `source_id`, `channel` (`email` or `chat`), `counterparty` (`participant_id`, optional `person_id`, `display_name`, `address`), `summary`, `owed_since_at`, and `last_activity_at`. |
-| `truncated` | More loops are open than `limit` returned. |
+| `truncated` | More loops follow this page. |
+| `next_cursor` | Where to continue when `truncated` is true. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
 | `behind_sources` | [Accounts that are behind](usage/open-loops.md#accounts-that-are-behind), or `[]`. `person_id` doesn't narrow it. Each has `source_type`, `identifier`, `hint` (what to run or where to look, or why the first sync failed), and, when known, `source_id`, `display_name`, and `last_synced_at`. `source_id` is omitted for a scheduled account that isn't in the archive yet; `identifier` is then the account or the name of its sync job. `last_synced_at` is when a message sync last completed, even a partial one or a manual `import-synctech-sms` of calls only, and is omitted if none has. |

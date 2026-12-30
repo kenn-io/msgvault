@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -44,6 +45,7 @@ type LoopListResponse struct {
 	BehindSources        []freshness.LoopBehindSource `json:"behind_sources" doc:"Email and chat accounts with an enabled sync schedule that never synced or last synced over 36 hours ago, so newer messages may be missing. person_id does not narrow this list."`
 	BehindSourcesUnknown bool                         `json:"behind_sources_unknown" doc:"True when sync times or schedules could not be read. behind_sources is then empty, but accounts may still be behind."`
 	Items                []LoopItem                   `json:"items"`
+	NextCursor           string                       `json:"next_cursor,omitempty" doc:"Pass as cursor to continue after the last loop."`
 	Truncated            bool                         `json:"truncated" doc:"True when more loops are open than limit returned"`
 	CoverageIncomplete   bool                         `json:"coverage_incomplete" doc:"True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue"`
 	// SkippedUnparseable counts stored originals the list could not parse. A reply in one of them may have settled a loop that still lists.
@@ -109,6 +111,7 @@ func loopListParameters() []*huma.Param {
 	}
 	return []*huma.Param{
 		apiwire.QueryIntegerParam("person_id", "Only loops with this person"),
+		apiwire.QueryStringParam("cursor", "Continue from the next_cursor on the previous page", false),
 		bounded("limit", "Maximum loops to return", loops.DefaultLimit, loops.MaxLimit),
 	}
 }
@@ -137,19 +140,29 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	opts := loops.Options{}
 	// r.URL.Query drops a parameter it cannot decode, which would silently
 	// widen the result instead of refusing the filter.
-	_, err := url.ParseQuery(r.URL.RawQuery)
+	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err == nil {
 		opts.Limit, err = directory.BoundedActivityQuery(r, "limit", loops.DefaultLimit, 1, loops.MaxLimit)
 	}
 	if err == nil {
-		if values, supplied := r.URL.Query()["person_id"]; supplied {
+		if values, supplied := query["person_id"]; supplied {
 			if opts.PersonID, err = strconv.ParseInt(values[0], 10, 64); err != nil || len(values) != 1 || opts.PersonID < 1 {
 				err = store.ErrInvalidActivityRequest
 			}
 		}
 	}
+	if values, supplied := query["cursor"]; err == nil && supplied {
+		since, anchor, _ := strings.Cut(values[0], ",")
+		at, timeErr := time.Parse(time.RFC3339Nano, since)
+		id, idErr := strconv.ParseInt(anchor, 10, 64)
+		if len(values) != 1 || timeErr != nil || idErr != nil || id < 1 {
+			err = store.ErrInvalidActivityRequest
+		} else {
+			opts.After = &loops.Position{OwedSince: at, AnchorID: id}
+		}
+	}
 	if err != nil {
-		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "person_id and limit must be valid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "person_id, limit, and cursor must be valid")
 		return
 	}
 	now := s.clockNow().UTC()
@@ -165,6 +178,10 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := loopListResponse(result)
+	if result.Truncated {
+		last := result.Loops[len(result.Loops)-1]
+		response.NextCursor = last.OwedSince.UTC().Format(time.RFC3339Nano) + "," + strconv.FormatInt(last.Anchor.ID, 10)
+	}
 	response.BehindSources, response.BehindSourcesUnknown = behind, behindErr != nil
 	for _, l := range result.Loops {
 		item := LoopItem{

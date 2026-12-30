@@ -12,6 +12,8 @@ export interface LoopListResponse {
   /** True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue */
   coverage_incomplete: boolean;
   items: LoopItem[];
+  /** Pass as cursor to continue after the last loop. */
+  next_cursor?: string;
   /** Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop */
   skipped_unparseable: number;
   /** True when more loops are open than limit returned */

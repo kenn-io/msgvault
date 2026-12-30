@@ -102,6 +102,35 @@ describe("PersonOpenLoops", () => {
     expect(screen.getAllByRole("link")).toHaveLength(5);
   });
 
+  it("keeps 200 loops visible while retrying the next page", async () => {
+    const items = Array.from({ length: 200 }, (_, i) => loop(i + 1));
+    const cursor = "2026-01-01T00:00:00Z,200";
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ items, truncated: true, next_cursor: cursor }))
+      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockResolvedValueOnce(Response.json({ items: [loop(201, "reply_owed", "Can you call me?")] }));
+    render(PersonOpenLoops, { client: createAPIClient(fetcher), personID: 7 });
+
+    const more = await screen.findByRole("button", { name: "Show more" });
+    more.click();
+    await tick();
+    expect(screen.getByText("200+ open")).toBeDefined();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    more.click();
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't load more");
+    expect(screen.getAllByRole("link")).toHaveLength(200);
+    more.click();
+    expect(await screen.findByText("201 open")).toBeDefined();
+    expect(screen.getByText("Can you call me?")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    for (const [request] of fetcher.mock.calls.slice(1)) {
+      const url = new URL(request instanceof Request ? request.url : String(request), "http://localhost");
+      expect(url.searchParams.get("person_id")).toBe("7");
+      expect(url.searchParams.get("cursor")).toBe(cursor);
+    }
+  });
+
   it("shows a plus when more loops are open than the card lists", async () => {
     const { client } = clientFor(
       [loop(1), loop(2), loop(3), loop(4), loop(5)],
@@ -260,7 +289,7 @@ describe("PersonOpenLoops", () => {
     );
   });
 
-  it("ignores a late response after selection changes", async () => {
+  it.each(["initial", "next"])("ignores a late %s page after selection changes", async (page) => {
     let resolveOld!: (response: Response | PromiseLike<Response>) => void;
     const old = new Promise<Response>((resolve) => {
       resolveOld = resolve;
@@ -268,17 +297,31 @@ describe("PersonOpenLoops", () => {
     const client = createAPIClient(
       vi.fn<typeof fetch>(async (input) => {
         const request = input instanceof Request ? input : new Request(input);
-        return new URL(request.url).searchParams.get("person_id") === "7"
-          ? old
-          : Response.json({
-              items: [],
-              truncated: false,
-              skipped_unparseable: 0,
-              coverage_incomplete: false,
-            });
+        const params = new URL(request.url).searchParams;
+        if (params.get("person_id") === "7") {
+          if (page === "initial" || params.has("cursor")) return old;
+          return Response.json({
+            items: Array.from({ length: 6 }, (_, i) => loop(i + 1)),
+            truncated: true,
+            next_cursor: "next",
+          });
+        }
+        return Response.json({
+          items: [],
+          truncated: false,
+          skipped_unparseable: 0,
+          coverage_incomplete: false,
+        });
       }),
     );
     const view = render(PersonOpenLoops, { client, personID: 7 });
+    if (page === "next") {
+      const more = await screen.findByRole("button", { name: "Show more" });
+      more.click();
+      await tick();
+      more.click();
+      await screen.findByRole("button", { name: "Loading…" });
+    }
     await view.rerender({ client, personID: 8 });
     expect(
       await screen.findByText("Nothing open with this person."),
