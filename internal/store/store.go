@@ -945,10 +945,26 @@ func (s *Store) withTxOptionsContext(
 	return s.withTxLockedContext(ctx, opts, nil, fn)
 }
 
+type sqliteWriterKey struct{}
+
+// withSQLiteWriter reserves the WAL writer at BEGIN for operations that
+// validate a plan before writing. Upgrading an existing read snapshot can
+// return SQLITE_BUSY immediately while an automatic cache build commits.
+func withSQLiteWriter(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sqliteWriterKey{}, true)
+}
+
 type pgManualTxKey struct{}
 
 func withPGManualTxContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, pgManualTxKey{}, true)
+}
+
+func (s *Store) beginTx(ctx context.Context, opts *sql.TxOptions) (*loggedTx, error) {
+	if opts == nil && ctx.Value(sqliteWriterKey{}) == true && !s.IsPostgreSQL() {
+		return s.db.BeginManualTx(ctx, s.dialect.BeginWriteSQL())
+	}
+	return s.db.BeginTx(ctx, opts)
 }
 
 // withTxLockedContext runs preFence after BEGIN and before the sync-generation
@@ -966,11 +982,15 @@ func (s *Store) withTxLockedContext(
 	if !joined {
 		evidenceErasePending := s.evidenceErasurePendingContext(ctx)
 		if opts == nil && ctx.Value(pgManualTxKey{}) == true && s.dialect != nil && s.IsPostgreSQL() {
-			tx, err = s.db.BeginManualTx(ctx)
+			tx, err = s.db.BeginManualTx(ctx, s.dialect.BeginWriteSQL())
 		} else {
-			tx, err = s.db.BeginTx(ctx, opts)
+			tx, err = s.beginTx(ctx, opts)
 		}
 		if err == nil {
+			if tx.ownsManualConn {
+				// A panic must release the connection even if the daemon recovers.
+				defer func() { _ = tx.Rollback() }()
+			}
 			tx.evidenceErasePending = evidenceErasePending
 		}
 	}
@@ -1075,7 +1095,7 @@ func (s *Store) runMaintenance(ctx context.Context, fn func(ctx context.Context,
 	joined := tx != nil
 	var err error
 	if !joined {
-		tx, err = s.db.BeginTx(ctx, nil)
+		tx, err = s.beginTx(ctx, nil)
 	}
 	if err != nil {
 		return fmt.Errorf("begin maintenance tx: %w", err)

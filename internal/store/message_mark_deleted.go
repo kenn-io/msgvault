@@ -19,15 +19,7 @@ func (s *Store) SetMessagesDeletedFromSourceByID(ctx context.Context, messageIDs
 	uniqueIDs := slices.Clone(messageIDs)
 	slices.Sort(uniqueIDs)
 	uniqueIDs = slices.Compact(uniqueIDs)
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		// Reserve SQLite's writer before validation. If the cache builder is
-		// committing, upgrading a read snapshot would fail immediately instead
-		// of waiting for the busy timeout. No rows or triggers are touched.
-		if !s.IsPostgreSQL() {
-			if _, err := tx.ExecContext(ctx, "UPDATE messages SET id=id WHERE 1=0"); err != nil {
-				return fmt.Errorf("reserve writer for deletion marks: %w", err)
-			}
-		}
+	return s.withTxContext(withSQLiteWriter(ctx), func(tx *loggedTx) error {
 		found := 0
 		err := queryInChunksContext(ctx, tx, uniqueIDs, nil,
 			`SELECT id FROM messages WHERE id IN (%s)`,

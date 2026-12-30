@@ -79,8 +79,8 @@ func TestMaintenanceMarkHelp(t *testing.T) {
 	assert.Contains(t, out, "msgvault deletion mark --help")
 }
 
-func TestMaintenanceMarkReservesSQLiteWriter(t *testing.T) {
-	_, id, _, cfg := clitest.SeedGCCommandArchive(t)
+func TestMaintenanceReservesSQLiteWriter(t *testing.T) {
+	deletedID, id, _, cfg := clitest.SeedGCCommandArchive(t)
 	ctx := t.Context()
 	st, err := store.OpenContext(ctx, cfg.DatabaseDSN())
 	require.NoError(t, err)
@@ -94,16 +94,14 @@ func TestMaintenanceMarkReservesSQLiteWriter(t *testing.T) {
 		return err
 	}
 
-	args := []string{"deletion", "mark", "--ids", strconv.FormatInt(id, 10), "--log-sql"}
-	for _, undo := range []bool{false, true} {
-		if undo {
-			args = append(args, "--undo")
-		}
-		// The trace fires as the ID scan finishes. Try the cache builder's
-		// journal prune on a second connection before the mark can write.
+	// As the scan finishes, try the cache builder's journal prune before
+	// the command can write. The other connection must wait until commit.
+	run := func(scan string, args ...string) {
+		t.Helper()
 		var pruneErr error
-		err := a.RunCLICommand(ctx, api.CLIRunRequest{Args: args}, func(ev api.CLIRunEvent) error {
-			if strings.Contains(ev.Data, "SELECT id FROM messages WHERE id IN") {
+		req := api.CLIRunRequest{Args: append(args, "--log-sql")}
+		err := a.RunCLICommand(ctx, req, func(ev api.CLIRunEvent) error {
+			if strings.Contains(ev.Data, scan) {
 				pruneErr = prune()
 			}
 			return nil
@@ -111,10 +109,14 @@ func TestMaintenanceMarkReservesSQLiteWriter(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, st.IsBusyError(pruneErr), "concurrent prune during validation returned %v", pruneErr)
 		require.NoError(t, prune())
-		var deleted bool
-		require.NoError(t, other.QueryRowContext(ctx, "SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?", id).Scan(&deleted))
-		assert.Equal(t, !undo, deleted)
 	}
+	mark := []string{"deletion", "mark", "--ids", strconv.FormatInt(id, 10)}
+	const validation = "SELECT id FROM messages WHERE id IN"
+	run(validation, mark...)
+	run(validation, append(mark, "--undo")...)
+	run("SELECT DISTINCT conversation_id FROM messages", "gc", "--yes", "--no-backup")
+	assert.False(t, clitest.GCMessageExists(t, cfg.DatabaseDSN(), deletedID))
+	assert.True(t, clitest.GCMessageExists(t, cfg.DatabaseDSN(), id))
 }
 
 func TestMaintenanceConcurrentRequests(t *testing.T) {
