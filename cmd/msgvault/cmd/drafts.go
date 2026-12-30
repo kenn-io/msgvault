@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -67,7 +66,7 @@ func runDraftCommand(operation string) func(*cobra.Command, []string) error {
 		defer func() { _ = client.Close() }()
 		req := draftRequest(cmd, operation, args)
 		if cmd.ArgsLenAtDash() >= 0 || cmd.Flags().Changed("json") && !req.JSON || cmd.Flags().Changed("all") && !req.All {
-			return errors.New("invalid_args")
+			return &cliError{Kind: "usage", Code: "invalid_args", Message: "invalid_args", ExitCode: 2}
 		}
 		reported := false
 		err = client.RunDraft(cmd.Context(), req, func(stream, data string) error {
