@@ -352,7 +352,7 @@
       if (response.status !== 202 || !data) {
         // Text shared with writeOperationGateBusyWithUpgradeFailed in internal/api/operation_gate.go.
         if (messageFor(responseError, '').startsWith('archive upgrade has been running for ')) {
-          triggerError = { message: 'MsgVault is still upgrading your archive. Try syncing again when it finishes.', tone: 'info' };
+          triggerError = { message: 'msgvault is still upgrading your archive. Try syncing again when it finishes.', tone: 'info' };
           return;
         }
         throw new Error(messageFor(responseError, `Unable to start sync for ${source.identifier}.`));
