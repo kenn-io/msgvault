@@ -99,6 +99,7 @@ func TestPlaudOwnerMismatchStopsBeforeAuthorization(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	state := testInvocationWithConfig(cfg)
 	func() {
 		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(t.Context(), state)
@@ -128,6 +129,7 @@ func TestPlaudOwnerPreflightAllowsUnboundSource(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	state := testInvocationWithConfig(cfg)
 	func() {
 		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(t.Context(), state)

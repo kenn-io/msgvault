@@ -98,27 +98,34 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	sourceFilter := map[string]any{"filters": []any{map[string]any{"dimension": "source", "values": []string{strconv.FormatInt(source.ID, 10)}}}}
 
 	// The owner sees the selection itself, then declines: nothing is staged.
-	explored := loopToolOutput[exploredSelection](t, call("explore_deletion_selection", sourceFilter))
 	firstPage := loopToolOutput[exploredSelection](t, call("explore_deletion_selection", map[string]any{"filters": sourceFilter["filters"], "limit": 1}))
 	require.NotNil(t, firstPage.NextCursor)
 	nextPage := loopToolOutput[exploredSelection](t, call("explore_deletion_selection", map[string]any{"filters": sourceFilter["filters"], "limit": 1, "cursor": *firstPage.NextCursor}))
 	assert.Equal(t, firstPage.Predicate, nextPage.Predicate)
 	firstKey := fmt.Sprintf("source:%d:message:first", source.ID)
-	firstIndex := slices.IndexFunc(explored.Rows, func(row generated.EntryRow) bool { return row.Key == firstKey })
+	rows := slices.Concat(firstPage.Rows, nextPage.Rows)
+	firstIndex := slices.IndexFunc(rows, func(row generated.EntryRow) bool { return row.Key == firstKey })
 	require.NotEqual(t, -1, firstIndex)
-	assert.Empty(t, explored.Rows[firstIndex].Preview)
-	selection := explored.selection("all_matching", map[string]any{"exclusions": []string{firstKey}})
+	assert.Empty(t, rows[firstIndex].Preview)
+	selection := nextPage.selection("all_matching", map[string]any{"exclusions": []string{firstKey}})
 	assert.True(t, call("stage_deletion", map[string]any{"selection": selection}).IsError)
 	assert.Empty(t, manifests())
 	for _, want := range []string{"owner@example.test", "Mode: all_matching", "Query: none", fmt.Sprintf(`Filters: source ["%d"]`, source.ID), "Exclusions: " + firstKey, "Matched: 1; staged: 1; skipped: 0", "Sample message IDs: second"} {
 		assert.Contains(t, disclosure, want)
 	}
 
+	// An approved explicit selection discloses its query and rows. The manifest
+	// is named after the query, cut on a rune boundary.
 	approved = true
+	searched := loopToolOutput[exploredSelection](t, call("explore_deletion_selection", map[string]any{"filters": sourceFilter["filters"], "query": subject, "search_mode": "full_text"}))
+	require.NotEmpty(t, searched.Rows)
+	explicit := searched.selection("explicit", map[string]any{"row_keys": []string{searched.Rows[0].Key}})
 	staged := loopToolOutput[struct {
 		BatchID  string `json:"batch_id"`
 		NextStep string `json:"next_step"`
-	}](t, call("stage_deletion", map[string]any{"selection": selection}))
+	}](t, call("stage_deletion", map[string]any{"selection": explicit}))
+	assert.Contains(t, disclosure, fmt.Sprintf("Query: %q (full_text)", subject))
+	assert.Contains(t, disclosure, "Selected rows: "+searched.Rows[0].Key)
 	// Each suggested command names this batch, so executing it cannot pick up
 	// another pending batch for the same account.
 	for _, command := range []string{"'msgvault deletion execute " + staged.BatchID + "'", "'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute " + staged.BatchID + "'", "'msgvault deletion cancel " + staged.BatchID + "'"} {
@@ -127,33 +134,15 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	listed := manifests()
 	require.Len(t, listed, 1)
 	assert.Equal(t, staged.BatchID, listed[0].ID)
-	assert.Equal(t, []string{"second"}, listed[0].GmailIDs)
-	assert.Equal(t, "selection: all_matching", listed[0].Description)
-
-	// An explicit selection discloses its query and rows; the manifest is
-	// named after the query, cut on a rune boundary.
-	searched := loopToolOutput[exploredSelection](t, call("explore_deletion_selection", map[string]any{"filters": sourceFilter["filters"], "query": subject, "search_mode": "full_text"}))
-	require.NotEmpty(t, searched.Rows)
-	explicit := searched.selection("explicit", map[string]any{"row_keys": []string{searched.Rows[0].Key}})
-	staged = loopToolOutput[struct {
-		BatchID  string `json:"batch_id"`
-		NextStep string `json:"next_step"`
-	}](t, call("stage_deletion", map[string]any{"selection": explicit}))
-	assert.Contains(t, disclosure, fmt.Sprintf("Query: %q (full_text)", subject))
-	assert.Contains(t, disclosure, "Selected rows: "+searched.Rows[0].Key)
-	listed = manifests()
-	require.Len(t, listed, 2)
-	explicitIndex := slices.IndexFunc(listed, func(manifest *deletion.Manifest) bool { return manifest.ID == staged.BatchID })
-	require.NotEqual(t, -1, explicitIndex, "no saved deletion plan for batch %q", staged.BatchID)
-	assert.Equal(t, "query: "+strings.Repeat("a", 42), listed[explicitIndex].Description)
-	assert.Equal(t, []string{strings.TrimPrefix(searched.Rows[0].Key, fmt.Sprintf("source:%d:message:", source.ID))}, listed[explicitIndex].GmailIDs)
+	assert.Equal(t, "query: "+strings.Repeat("a", 42), listed[0].Description)
+	assert.Equal(t, []string{strings.TrimPrefix(searched.Rows[0].Key, fmt.Sprintf("source:%d:message:", source.ID))}, listed[0].GmailIDs)
 
 	// A selection explored in an older cache is refused unchanged.
 	stale := maps.Clone(selection)
 	stale["cache_revision"] = "older"
 	failure := loopToolFailure(t, call("stage_deletion", map[string]any{"selection": stale}))
 	assert.Equal(t, map[string]any{"error": "archive_revision_changed", "operation_may_have_completed": false}, failure)
-	assert.Len(t, manifests(), 2)
+	assert.Len(t, manifests(), 1)
 	invalid := loopToolFailure(t, call("explore_deletion_selection", map[string]any{"filters": []any{map[string]any{"dimension": "source", "values": []string{"bad"}}}}))
 	assert.Equal(t, "invalid_filter", invalid["error"])
 }

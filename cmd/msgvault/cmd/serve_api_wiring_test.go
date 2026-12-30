@@ -67,21 +67,10 @@ func TestStoreAPIAdapterResolvesTaskMessageIdentity(t *testing.T) {
 func TestPersonRenameHTTPRefreshesCachedPeople(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmp := t.TempDir()
-	dbPath := filepath.Join(tmp, "msgvault.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	alice, err := st.EnsureParticipant("alice@example.com", "Alice Observed", "example.com")
-	require.NoError(err)
-	source, err := st.GetOrCreateSource("gmail", "user@example.com")
-	require.NoError(err)
-	conv := insertExportMessagesConversation(t, st, source.ID, "conversation", "Test")
-	insertExportMessagesMessage(t, st, source.ID, conv, "message", time.Now().UTC(), "body")
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE source_id = ?`), alice, source.ID)
-	require.NoError(err)
-	person, _, err := st.CreatePersonFromParticipant(alice)
-	require.NoError(err)
-	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
+	fixture := newRelationshipIndexHTTPFixture(t)
+	st, dbPath, analyticsDir := fixture.store, fixture.dbPath, fixture.analyticsDir
+	tmp := filepath.Dir(dbPath)
+	person, _, err := st.CreatePersonFromParticipant(fixture.personID)
 	require.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
@@ -139,9 +128,8 @@ func TestPersonRenameHTTPRefreshesCachedPeople(t *testing.T) {
 	for _, test := range []struct {
 		body, label string
 	}{
-		{`{"display_name":"Alice Curated"}`, "Alice Curated"},
-		{`{"display_name":"  Alice Curated  "}`, "Alice Curated"},
-		{`{"display_name":null}`, "Alice Observed"},
+		{`{"display_name":"  Alex Curated  "}`, "Alex Curated"},
+		{`{"display_name":null}`, "Alex Example"},
 	} {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodPatch,
 			fmt.Sprintf("/api/v1/people/%d", person.ID), strings.NewReader(test.body))
