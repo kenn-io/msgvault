@@ -1485,7 +1485,7 @@ func TestWriteOperationGateBusyReportsFailedArchiveUpgrade(t *testing.T) {
 	var healthyErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(wHealthy.Body.Bytes(), &healthyErr))
 	assert.Equal("operation_in_progress", healthyErr.Error)
-	assert.Contains(healthyErr.Message, "archive upgrade has been running for")
+	assert.True(strings.HasPrefix(healthyErr.Message, "archive upgrade has been running for "), healthyErr.Message)
 
 	// Failed upgrade hold surfaces retry and daemon-log guidance to owner callers.
 	wFailed := httptest.NewRecorder()
