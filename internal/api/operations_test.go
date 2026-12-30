@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
@@ -37,19 +38,19 @@ type operationArchiveStore struct {
 type operationArchiveRealStoreBackend interface {
 	MessageStore
 	ArchiveIdentifier
-	operationhistory.Keyring
 	operationSourceLister
 	SourceStatusStore
 }
 
 type operationArchiveRealStore struct {
 	operationArchiveRealStoreBackend
+	operationhistory.Keyring
 
 	uid string
 }
 
 func newOperationArchiveRealStore(st *store.Store, uid string) *operationArchiveRealStore {
-	return &operationArchiveRealStore{operationArchiveRealStoreBackend: st, uid: uid}
+	return &operationArchiveRealStore{operationArchiveRealStoreBackend: st, Keyring: operationlog.New(st), uid: uid}
 }
 
 func (s *operationArchiveRealStore) ArchiveUIDContext(context.Context) (string, error) {
@@ -334,7 +335,7 @@ func TestOperationStatusProjectsRealStoreRunsAndDegradesOnlyOneLane(t *testing.T
 	require.NoError(err)
 
 	srv := NewServerWithOptions(ServerOptions{
-		Config: config.NewDefaultConfig(), Store: st, OperationHistoryReader: st, Logger: testLogger(),
+		Config: config.NewDefaultConfig(), Store: st, OperationHistoryReader: operationlog.New(st), Logger: testLogger(),
 	})
 	w := doGet(t.Context(), srv, "/api/v1/operations/status")
 	require.Equalf(http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -376,7 +377,7 @@ func TestOperationStatusAdvertisesOnlySafeTypedActions(t *testing.T) {
 	controller, err := NewCardDAVController(cfg, st, slog.New(slog.DiscardHandler))
 	require.NoError(err)
 	srv := NewServerWithOptions(ServerOptions{
-		Config: cfg, Store: st, CardDAV: controller, OperationHistoryReader: st, Logger: testLogger(),
+		Config: cfg, Store: st, CardDAV: controller, OperationHistoryReader: operationlog.New(st), Logger: testLogger(),
 	})
 	srv.SetVisualOperations(func(context.Context, operations.PassScope) error { return nil }, func(context.Context, operations.PassScope) error { return nil },
 		nil, func(context.Context, bool) (visual.Status, error) {
@@ -586,8 +587,8 @@ func TestOperationRunsPaginatesSQLiteEnrichmentAtNanosecondPrecision(t *testing.
 		ids = append(ids, run.ID)
 	}
 	archive := newOperationArchiveRealStore(st, apitest.OperationArchiveUID)
-	srv := newOperationTestServer(st, archive)
-	codec := operationhistory.NewCodec(st)
+	srv := newOperationTestServer(operationlog.New(st), archive)
+	codec := operationhistory.NewCodec(operationlog.New(st))
 	cursor := ""
 	// Timestamp order wins over ID order; equal timestamps use descending IDs.
 	for index, wantID := range []int64{ids[1], ids[2], ids[0]} {
@@ -793,7 +794,7 @@ func TestOperationRunDetailUsesOpaqueIdentityAndExactErrors(t *testing.T) {
 	assert.Equal(http.StatusBadRequest, w.Code)
 	assert.Equal("invalid_operation_run_id", apitest.DecodeErrorEnvelope(t, w).Error)
 
-	reader.getErr = store.ErrOperationRunNotFound
+	reader.getErr = operationlog.ErrOperationRunNotFound
 	w = doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
 	assert.Equal(http.StatusNotFound, w.Code)
 	assert.Equal("operation_run_not_found", apitest.DecodeErrorEnvelope(t, w).Error)
@@ -834,7 +835,7 @@ func TestOperationRunDetailAddsOnlyRegistryStatusAndEligibleActions(t *testing.T
 		})
 		archiveUID, err := st.ArchiveUIDContext(t.Context())
 		require.NoError(err)
-		ref, err := operationhistory.NewCodec(st).EncodeRunReference(t.Context(), run.ID, archiveUID)
+		ref, err := operationhistory.NewCodec(operationlog.New(st)).EncodeRunReference(t.Context(), run.ID, archiveUID)
 		require.NoError(err)
 
 		response := doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
@@ -878,7 +879,7 @@ func TestOperationRunDetailAddsOnlyRegistryStatusAndEligibleActions(t *testing.T
 		)
 		archiveUID, err := st.ArchiveUIDContext(t.Context())
 		require.NoError(err)
-		ref, err := operationhistory.NewCodec(st).EncodeRunReference(t.Context(), run.ID, archiveUID)
+		ref, err := operationhistory.NewCodec(operationlog.New(st)).EncodeRunReference(t.Context(), run.ID, archiveUID)
 		require.NoError(err)
 
 		response := doGet(t.Context(), srv, "/api/v1/operations/runs/"+ref)
@@ -908,12 +909,12 @@ func TestVisualActionsUnavailableDuringActiveRun(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
-			begun, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+			begun, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 				Kind: operations.KindVisualEmbedding, Key: "active-visual-pass",
 				Trigger: operations.TriggerManual, StartedAt: time.Now().UTC(),
 			})
 			require.NoError(err)
-			srv := newOperationTestServer(st, newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
+			srv := newOperationTestServer(operationlog.New(st), newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
 			calls := 0
 			run := func(context.Context, operations.PassScope) error { calls++; return nil }
 			srv.SetVisualOperations(run, run, nil, func(context.Context, bool) (visual.Status, error) {
@@ -921,11 +922,11 @@ func TestVisualActionsUnavailableDuringActiveRun(t *testing.T) {
 					State: store.VisualGenerationBuilding, Consented: action.consented,
 				}}, nil
 			}, nil)
-			ref, err := operationhistory.NewCodec(st).EncodeRunReference(t.Context(), begun.ID, apitest.OperationArchiveUID)
+			ref, err := operationhistory.NewCodec(operationlog.New(st)).EncodeRunReference(t.Context(), begun.ID, apitest.OperationArchiveUID)
 			require.NoError(err)
 			for _, active := range []bool{true, false} {
 				if !active {
-					require.NoError(st.FinishOperationInvocation(t.Context(), begun.ID,
+					require.NoError(operationlog.New(st).Finish(t.Context(), begun.ID,
 						operations.InvocationCounters{}, operations.StateSucceeded, nil))
 				}
 				response := doGet(t.Context(), srv, "/api/v1/operations/status")
@@ -1205,7 +1206,7 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 
 	archiveStore := newOperationArchiveRealStore(st, sentinels.ArchiveUID)
 	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{}, Store: archiveStore, OperationHistoryReader: st, Logger: testLogger(),
+		Config: &config.Config{}, Store: archiveStore, OperationHistoryReader: operationlog.New(st), Logger: testLogger(),
 	})
 	privateMarkers := append(sentinels.values(),
 		"private-source-item-kind", "private-source-item-error", "private-person-catalog",
@@ -1286,7 +1287,7 @@ func TestOperationHistoryAPIRealStoreSameSecondWalkAndPrivacy(t *testing.T) {
 	crossArchive := NewServerWithOptions(ServerOptions{
 		Config:                 &config.Config{},
 		Store:                  newOperationArchiveRealStore(st, "abcdef1234567890abcdef1234567890"),
-		OperationHistoryReader: st,
+		OperationHistoryReader: operationlog.New(st),
 		Logger:                 testLogger(),
 	})
 	w = doGet(t.Context(), crossArchive, "/api/v1/operations/runs?limit=1&cursor="+firstCursor)

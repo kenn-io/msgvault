@@ -1,4 +1,4 @@
-package store_test
+package operationlog_test
 
 import (
 	"fmt"
@@ -9,12 +9,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestOperationInvocationConcurrentIdenticalFinishIsIdempotent(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	created, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+	created, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 		Kind: operations.KindMessageEmbedding, Key: "manual:concurrent-finish",
 		Trigger: operations.TriggerManual, StartedAt: time.Now().UTC(),
 	})
@@ -31,7 +32,7 @@ func TestOperationInvocationConcurrentIdenticalFinishIsIdempotent(t *testing.T) 
 		wg.Go(func() {
 			ready <- struct{}{}
 			<-start
-			errs <- st.FinishOperationInvocation(t.Context(), created.ID, counters, operations.StateFailed, publicError)
+			errs <- operationlog.New(st).Finish(t.Context(), created.ID, counters, operations.StateFailed, publicError)
 		})
 	}
 	for range writers {
@@ -88,38 +89,38 @@ func TestOperationInvocationLifecycleForEveryLedger(t *testing.T) {
 				Kind: ledger.kind, Key: fmt.Sprintf("manual:%d", index),
 				Trigger: operations.TriggerManual, StartedAt: started.Add(time.Duration(index) * time.Second),
 			}
-			created, err := st.BeginOperationInvocation(t.Context(), spec)
+			created, err := operationlog.New(st).Begin(t.Context(), spec)
 			require.NoError(err)
 			assert.Equal(operations.BeginCreated, created.Disposition)
 			assert.Nil(created.Terminal)
 
-			active, err := st.BeginOperationInvocation(t.Context(), spec)
+			active, err := operationlog.New(st).Begin(t.Context(), spec)
 			require.NoError(err)
 			assert.Equal(operations.BeginActive, active.Disposition)
 			assert.Equal(created.ID, active.ID)
 
 			checkpoint := finalInvocationCounters(ledger.kind)
-			require.NoError(st.CheckpointOperationInvocation(t.Context(), created.ID, checkpoint))
+			require.NoError(operationlog.New(st).Checkpoint(t.Context(), created.ID, checkpoint))
 			decreased := checkpoint
 			decreased.Attempted--
-			require.Error(st.CheckpointOperationInvocation(t.Context(), created.ID, decreased))
+			require.Error(operationlog.New(st).Checkpoint(t.Context(), created.ID, decreased))
 
 			publicError := operations.FixedPublicError(operations.PublicErrorInvocationUpstreamFailed)
-			require.Error(st.FinishOperationInvocation(
+			require.Error(operationlog.New(st).Finish(
 				t.Context(), created.ID, checkpoint, operations.StatePartial,
 				operations.FixedPublicError(operations.PublicErrorInvocationCancelled),
 			), "explicit cancellation must win over useful outcomes")
-			require.NoError(st.FinishOperationInvocation(
+			require.NoError(operationlog.New(st).Finish(
 				t.Context(), created.ID, checkpoint, operations.StatePartial, publicError,
 			))
-			require.NoError(st.FinishOperationInvocation(
+			require.NoError(operationlog.New(st).Finish(
 				t.Context(), created.ID, checkpoint, operations.StatePartial, publicError,
 			), "an identical finish retry must be idempotent")
-			require.Error(st.FinishOperationInvocation(
+			require.Error(operationlog.New(st).Finish(
 				t.Context(), created.ID, checkpoint, operations.StateFailed, publicError,
 			), "a terminal result cannot be rewritten")
 
-			terminal, err := st.BeginOperationInvocation(t.Context(), spec)
+			terminal, err := operationlog.New(st).Begin(t.Context(), spec)
 			require.NoError(err)
 			assert.Equal(operations.BeginTerminal, terminal.Disposition)
 			require.NotNil(terminal.Terminal)
@@ -132,7 +133,7 @@ func TestOperationInvocationLifecycleForEveryLedger(t *testing.T) {
 
 			next := spec
 			next.Key += ":retry"
-			different, err := st.BeginOperationInvocation(t.Context(), next)
+			different, err := operationlog.New(st).Begin(t.Context(), next)
 			require.NoError(err)
 			assert.NotEqual(created.ID, different.ID)
 		})
@@ -151,24 +152,24 @@ func TestOperationInvocationRecoveryUsesDurableOutcomes(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	started := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
-	useful, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+	useful, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 		Kind: operations.KindMessageEmbedding, Key: "scheduler:useful",
 		Trigger: operations.TriggerScheduled, StartedAt: started,
 	})
 	require.NoError(err)
-	require.NoError(st.CheckpointOperationInvocation(t.Context(), useful.ID,
+	require.NoError(operationlog.New(st).Checkpoint(t.Context(), useful.ID,
 		operations.InvocationCounters{Attempted: 1, Succeeded: 1}))
-	empty, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+	empty, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 		Kind: operations.KindMessageEmbedding, Key: "scheduler:empty",
 		Trigger: operations.TriggerScheduled, StartedAt: started.Add(time.Second),
 	})
 	require.NoError(err)
 
 	recoveredAt := started.Add(time.Minute)
-	require.NoError(st.RecoverOperationInvocations(t.Context(), recoveredAt))
-	require.NoError(st.RecoverOperationInvocations(t.Context(), recoveredAt), "recovery must be idempotent")
+	require.NoError(operationlog.New(st).RecoverOperationInvocations(t.Context(), recoveredAt))
+	require.NoError(operationlog.New(st).RecoverOperationInvocations(t.Context(), recoveredAt), "recovery must be idempotent")
 
-	usefulReplay, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+	usefulReplay, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 		Kind: operations.KindMessageEmbedding, Key: "scheduler:useful",
 		Trigger: operations.TriggerScheduled, StartedAt: started,
 	})
@@ -176,7 +177,7 @@ func TestOperationInvocationRecoveryUsesDurableOutcomes(t *testing.T) {
 	require.NotNil(usefulReplay.Terminal)
 	assert.Equal(operations.StatePartial, usefulReplay.Terminal.State)
 	assert.Equal(operations.PublicErrorInvocationDaemonRestarted, usefulReplay.Terminal.Error.Code)
-	emptyReplay, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+	emptyReplay, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 		Kind: operations.KindMessageEmbedding, Key: "scheduler:empty",
 		Trigger: operations.TriggerScheduled, StartedAt: started.Add(time.Second),
 	})

@@ -62,6 +62,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -9332,7 +9333,7 @@ func TestHandleSourceStatusPaused(t *testing.T) {
 	assert.Zero(got.LatestSync.ErrorsCount)
 	require.NotNil(got.LastSuccessfulSync)
 	assert.Equal(complete, got.LastSuccessfulSync.ID)
-	operationServer := newOperationTestServer(st, newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
+	operationServer := newOperationTestServer(operationlog.New(st), newOperationArchiveRealStore(st, apitest.OperationArchiveUID))
 	history := doGet(t.Context(), operationServer, "/api/v1/operations/runs?state=paused&limit=25")
 	require.Equalf(http.StatusOK, history.Code, "%s", history.Body.String())
 	var runs operationhistory.OperationRunsResponse

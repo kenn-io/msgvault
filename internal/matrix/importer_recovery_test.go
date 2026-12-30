@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"maunium.net/go/mautrix/crypto/olm"
 	"maunium.net/go/mautrix/event"
@@ -341,7 +342,7 @@ func (f *recoveryFixture) operation(t *testing.T) operations.Run {
 	req.NoError(err)
 	id, err := operations.NewInt64ID(operations.KindSourceSync, last.ID)
 	req.NoError(err)
-	run, err := f.store.GetRun(t.Context(), id)
+	run, err := operationlog.New(f.store).GetRun(t.Context(), id)
 	req.NoError(err)
 	return run
 }

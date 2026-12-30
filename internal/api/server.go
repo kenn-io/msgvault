@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/api/mediasearch"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
@@ -345,6 +346,7 @@ type Server struct {
 	archiveUpgradePendingFunc func() bool
 	archiveUpgradeFailedFunc  func() bool
 	operationHistoryReader    operations.HistoryReader
+	operationKeyring          operationhistory.Keyring
 	accountRepairs            map[int64]*accountAttributionRepairJob
 	importContext             context.Context
 	cancelImports             context.CancelFunc
@@ -755,6 +757,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		archiveUpgradePendingFunc: opts.ArchiveUpgradePending,
 		archiveUpgradeFailedFunc:  opts.ArchiveUpgradeFailed,
 		operationHistoryReader:    opts.OperationHistoryReader,
+		operationKeyring:          operationKeyring(opts.Store),
 		importContext:             importContext,
 		cancelImports:             cancelImports,
 		statsSnapshots:            readgate.SnapshotCache[*StoreStats]{Logger: opts.Logger},

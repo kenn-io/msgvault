@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -126,4 +127,46 @@ func TestLibraryHandlerCallerPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An embedded server gets the archive itself, so the keys that sign history
+// page tokens must come from it without further configuration.
+func TestEmbeddedServerPagesOperationHistory(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("mbox", "history@example.test")
+	require.NoError(err)
+	for range 2 {
+		run, err := st.StartSync(source.ID, "import-mbox")
+		require.NoError(err)
+		require.NoError(st.CompleteSync(run, ""))
+	}
+	srv := archive.NewServer(archive.ServerOptions{Store: st, OperationHistoryReader: archive.OperationHistory(st)})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	handler := srv.Handler(func(http.ResponseWriter, *http.Request, archive.Operation) bool { return true })
+
+	seen := map[string]bool{}
+	cursor := ""
+	for range 2 {
+		target := "https://archive.example/api/v1/operations/runs?limit=1&cursor=" + url.QueryEscape(cursor)
+		if cursor == "" {
+			target = "https://archive.example/api/v1/operations/runs?limit=1"
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil))
+		require.Equal(http.StatusOK, w.Code, w.Body.String())
+		var page struct {
+			Runs []struct {
+				ID string `json:"id"`
+			} `json:"runs"`
+			NextCursor string `json:"next_cursor"`
+		}
+		require.NoError(json.Unmarshal(w.Body.Bytes(), &page))
+		require.Len(page.Runs, 1)
+		seen[page.Runs[0].ID] = true
+		cursor = page.NextCursor
+	}
+	require.Len(seen, 2)
+	require.Empty(cursor)
 }

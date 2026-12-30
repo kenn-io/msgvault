@@ -1,4 +1,4 @@
-package store
+package operationlog
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 var ErrOperationHistoryConsistencyConflict = errors.New("operation history consistency conflict")
@@ -20,7 +21,7 @@ const personEnrichmentOperationRunColumns = `id, kind, state, started_at, comple
 	requested_count, started_count, succeeded_count, failed_count,
 	suppressed_count, identity_rejected_count, COALESCE(failure_class, '')`
 
-func (s *Store) listOperationHistorySnapshot(
+func (l *Log) listOperationHistorySnapshot(
 	ctx context.Context, query operations.Query,
 ) (operations.HistorySnapshot, error) {
 	if err := query.Validate(); err != nil {
@@ -36,7 +37,7 @@ func (s *Store) listOperationHistorySnapshot(
 		AvailableKinds:   make([]operations.Kind, 0, len(selected)),
 		UnavailableKinds: make([]operations.Kind, 0),
 	}
-	err = s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+	err = l.db.ReadSnapshot(ctx, func(tx dbcore.Querier) error {
 		initialRevision, revisionErr := operationMembershipRevisionTx(ctx, tx)
 		if revisionErr != nil {
 			return fmt.Errorf("read operation membership revision: %w", revisionErr)
@@ -48,7 +49,7 @@ func (s *Store) listOperationHistorySnapshot(
 			if _, savepointErr := tx.ExecContext(ctx, `SAVEPOINT `+savepoint); savepointErr != nil {
 				return fmt.Errorf("create operation adapter savepoint: %w", savepointErr)
 			}
-			runs, listErr := s.listOperationRunsForKindFrom(ctx, tx, kind, query, fetchLimit)
+			runs, listErr := l.listOperationRunsForKindFrom(ctx, tx, kind, query, fetchLimit)
 			if listErr != nil {
 				if ctx.Err() != nil || errors.Is(listErr, driver.ErrBadConn) {
 					return fmt.Errorf("list operation runs for %q: %w", kind, listErr)
@@ -67,8 +68,8 @@ func (s *Store) listOperationHistorySnapshot(
 			}
 			snapshot.AvailableKinds = append(snapshot.AvailableKinds, kind)
 			snapshot.Runs = append(snapshot.Runs, runs...)
-			if s.operationHistoryAfterAdapterReadHook != nil {
-				s.operationHistoryAfterAdapterReadHook(string(kind))
+			if l.afterAdapterReadHook != nil {
+				l.afterAdapterReadHook(string(kind))
 			}
 		}
 
@@ -96,7 +97,7 @@ func (s *Store) listOperationHistorySnapshot(
 	return snapshot, nil
 }
 
-func operationMembershipRevisionTx(ctx context.Context, tx *loggedTx) (int64, error) {
+func operationMembershipRevisionTx(ctx context.Context, tx dbcore.Querier) (int64, error) {
 	var revision int64
 	if err := tx.QueryRowContext(ctx, `SELECT membership_revision
 		FROM operation_history_state WHERE singleton = 1`).Scan(&revision); err != nil {
@@ -108,33 +109,33 @@ func operationMembershipRevisionTx(ctx context.Context, tx *loggedTx) (int64, er
 	return revision, nil
 }
 
-func (s *Store) listOperationRunsForKindFrom(
+func (l *Log) listOperationRunsForKindFrom(
 	ctx context.Context,
-	queryer contextRowsQuerier,
+	queryer dbcore.Querier,
 	kind operations.Kind,
 	query operations.Query,
 	fetchLimit int,
 ) ([]operations.Run, error) {
 	switch kind {
 	case operations.KindCardDAVSync:
-		return s.listCardDAVOperationRunsFrom(ctx, queryer, query, fetchLimit)
+		return l.listCardDAVOperationRunsFrom(ctx, queryer, query, fetchLimit)
 	case operations.KindMessageEmbedding, operations.KindPersonEmbedding,
 		operations.KindVisualEmbedding:
-		return s.listInvocationOperationRunsFrom(ctx, queryer, kind, query, fetchLimit)
+		return l.listInvocationOperationRunsFrom(ctx, queryer, kind, query, fetchLimit)
 	case operations.KindPersonEnrichment:
-		return s.listPersonEnrichmentOperationRunsFrom(ctx, queryer, query, fetchLimit)
+		return l.listPersonEnrichmentOperationRunsFrom(ctx, queryer, query, fetchLimit)
 	case operations.KindPersonSweep:
-		return s.listPersonSweepOperationRunsFrom(ctx, queryer, query, fetchLimit)
+		return l.listPersonSweepOperationRunsFrom(ctx, queryer, query, fetchLimit)
 	case operations.KindSourceSync:
-		return s.listSourceOperationRunsFrom(ctx, queryer, query, fetchLimit)
+		return l.listSourceOperationRunsFrom(ctx, queryer, query, fetchLimit)
 	default:
 		return nil, fmt.Errorf("operation kind %q: %w", kind, ErrOperationHistoryUnavailable)
 	}
 }
 
-func (s *Store) listInvocationOperationRunsFrom(
+func (l *Log) listInvocationOperationRunsFrom(
 	ctx context.Context,
-	queryer contextRowsQuerier,
+	queryer dbcore.Querier,
 	kind operations.Kind,
 	query operations.Query,
 	fetchLimit int,
@@ -159,14 +160,14 @@ func (s *Store) listInvocationOperationRunsFrom(
 	}
 	if query.StartedFrom != nil {
 		conditions = append(conditions, `started_at >= ?`)
-		args = append(args, s.millisecondOperationDateBound(*query.StartedFrom))
+		args = append(args, l.millisecondOperationDateBound(*query.StartedFrom))
 	}
 	if query.StartedBefore != nil {
 		conditions = append(conditions, `started_at < ?`)
-		args = append(args, s.millisecondOperationDateBound(*query.StartedBefore))
+		args = append(args, l.millisecondOperationDateBound(*query.StartedBefore))
 	}
 	if query.Position != nil {
-		condition, positionArgs, err := s.numericOperationPositionCondition(
+		condition, positionArgs, err := l.numericOperationPositionCondition(
 			kind, *query.Position, time.Millisecond)
 		if err != nil {
 			return nil, fmt.Errorf("list operation runs: %w", err)
@@ -203,18 +204,18 @@ func (s *Store) listInvocationOperationRunsFrom(
 // Invocation and person-sweep timestamps use milliseconds on SQLite.
 // Both >= and < retain their meaning when a fractional bound rounds up,
 // rather than truncates.
-func (s *Store) millisecondOperationDateBound(value time.Time) any {
-	if !s.IsPostgreSQL() {
+func (l *Log) millisecondOperationDateBound(value time.Time) any {
+	if !l.db.IsPostgreSQL() {
 		if truncated := value.Truncate(time.Millisecond); truncated.Before(value) {
 			value = truncated.Add(time.Millisecond)
 		}
 	}
-	return s.dialect.TimestampParam(value)
+	return l.owner.TimestampParam(value)
 }
 
-func (s *Store) listPersonEnrichmentOperationRunsFrom(
+func (l *Log) listPersonEnrichmentOperationRunsFrom(
 	ctx context.Context,
-	queryer contextRowsQuerier,
+	queryer dbcore.Querier,
 	query operations.Query,
 	fetchLimit int,
 ) ([]operations.Run, error) {
@@ -242,7 +243,7 @@ func (s *Store) listPersonEnrichmentOperationRunsFrom(
 	if query.Position != nil {
 		// These timestamps are bound as time.Time, retaining nanoseconds on
 		// SQLite. Keep the ID tie-breaker even for sub-millisecond cursors.
-		condition, positionArgs, err := s.numericOperationPositionConditionWithTimestamp(
+		condition, positionArgs, err := l.numericOperationPositionConditionWithTimestamp(
 			operations.KindPersonEnrichment, *query.Position, time.Nanosecond,
 			query.Position.StartedAt.UTC())
 		if err != nil {
@@ -290,17 +291,17 @@ func directOperationStateCondition(states []operations.State, queued bool) (stri
 	return `state IN (` + strings.Join(placeholders, `, `) + `)`, args
 }
 
-func (s *Store) numericOperationPositionCondition(
+func (l *Log) numericOperationPositionCondition(
 	kind operations.Kind, position operations.Position, sqlitePrecision time.Duration,
 ) (string, []any, error) {
-	return s.numericOperationPositionConditionWithTimestamp(
-		kind, position, sqlitePrecision, s.dialect.TimestampParam(position.StartedAt))
+	return l.numericOperationPositionConditionWithTimestamp(
+		kind, position, sqlitePrecision, l.owner.TimestampParam(position.StartedAt))
 }
 
-func (s *Store) numericOperationPositionConditionWithTimestamp(
+func (l *Log) numericOperationPositionConditionWithTimestamp(
 	kind operations.Kind, position operations.Position, sqlitePrecision time.Duration, timestamp any,
 ) (string, []any, error) {
-	if s.sqliteOperationPositionFinerThan(position.StartedAt, sqlitePrecision) {
+	if l.sqliteOperationPositionFinerThan(position.StartedAt, sqlitePrecision) {
 		return `started_at <= ?`, []any{timestamp}, nil
 	}
 	switch strings.Compare(string(kind), string(position.ID.Kind())) {
@@ -318,14 +319,14 @@ func (s *Store) numericOperationPositionConditionWithTimestamp(
 	}
 }
 
-func (s *Store) getInvocationOperationRun(
+func (l *Log) getInvocationOperationRun(
 	ctx context.Context, id operations.StableID,
 ) (operations.Run, error) {
 	ledger, err := operationInvocationLedgerForID(id)
 	if err != nil {
 		return operations.Run{}, fmt.Errorf("get operation run: %w", err)
 	}
-	run, err := scanOperationInvocation(id.Kind(), s.db.QueryRowContext(ctx,
+	run, err := scanOperationInvocation(id.Kind(), l.db.QueryRowContext(ctx,
 		operationInvocationSelect(ledger)+` WHERE id = ?`, mustOperationInt64ID(id)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return operations.Run{}, fmt.Errorf("get operation run: %w", ErrOperationRunNotFound)
@@ -336,7 +337,7 @@ func (s *Store) getInvocationOperationRun(
 	return run, nil
 }
 
-func (s *Store) getPersonEnrichmentOperationRun(
+func (l *Log) getPersonEnrichmentOperationRun(
 	ctx context.Context, id operations.StableID,
 ) (operations.Run, error) {
 	if err := id.Validate(); err != nil {
@@ -349,7 +350,7 @@ func (s *Store) getPersonEnrichmentOperationRun(
 	if !ok {
 		return operations.Run{}, fmt.Errorf("get operation run: %w", ErrOperationRunNotFound)
 	}
-	run, err := scanPersonEnrichmentOperationRun(s.db.QueryRowContext(ctx,
+	run, err := scanPersonEnrichmentOperationRun(l.db.QueryRowContext(ctx,
 		`SELECT `+personEnrichmentOperationRunColumns+`
 		 FROM person_enrichment_runs WHERE id = ? AND started_at IS NOT NULL`, runID))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -361,7 +362,7 @@ func (s *Store) getPersonEnrichmentOperationRun(
 	return run, nil
 }
 
-func scanPersonEnrichmentOperationRun(sc scanner) (operations.Run, error) {
+func scanPersonEnrichmentOperationRun(sc dbcore.Scanner) (operations.Run, error) {
 	var (
 		runID                                      int64
 		durableTrigger, durableState, failureClass string
@@ -422,7 +423,7 @@ func projectPersonEnrichmentOperationFailure(class string) *operations.PublicErr
 	return operations.FixedPublicError(code)
 }
 
-func (s *Store) genericOperationLaneStatus(
+func (l *Log) genericOperationLaneStatus(
 	ctx context.Context, kind operations.Kind,
 ) (operations.LaneHistoryStatus, error) {
 	if !slices.Contains(durableOperationKinds, kind) {
@@ -432,24 +433,24 @@ func (s *Store) genericOperationLaneStatus(
 	status := operations.LaneHistoryStatus{
 		Kind: kind, Lane: operationHistoryLane(kind), HistoryAvailability: operations.HistoryAvailable,
 	}
-	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+	err := l.db.ReadSnapshot(ctx, func(tx dbcore.Querier) error {
 		activeStates := []operations.State{operations.StateRunning}
 		if kind == operations.KindPersonEnrichment {
 			activeStates = []operations.State{operations.StateQueued, operations.StateRunning}
 		}
 		var err error
-		status.Active, err = s.firstOperationStatusRun(ctx, tx, kind, activeStates)
+		status.Active, err = l.firstOperationStatusRun(ctx, tx, kind, activeStates)
 		if err != nil {
 			return fmt.Errorf("read active %s operation run: %w", kind, err)
 		}
-		if s.operationHistoryStatusAfterActiveHook != nil {
-			s.operationHistoryStatusAfterActiveHook(string(kind))
+		if l.afterActiveReadHook != nil {
+			l.afterActiveReadHook(string(kind))
 		}
-		status.Latest, err = s.firstOperationStatusRun(ctx, tx, kind, nil)
+		status.Latest, err = l.firstOperationStatusRun(ctx, tx, kind, nil)
 		if err != nil {
 			return fmt.Errorf("read latest %s operation run: %w", kind, err)
 		}
-		status.LatestSuccessful, err = s.firstOperationStatusRun(
+		status.LatestSuccessful, err = l.firstOperationStatusRun(
 			ctx, tx, kind, []operations.State{operations.StateSucceeded})
 		if err != nil {
 			return fmt.Errorf("read latest successful %s operation run: %w", kind, err)
@@ -465,10 +466,10 @@ func (s *Store) genericOperationLaneStatus(
 	return status, nil
 }
 
-func (s *Store) firstOperationStatusRun(
-	ctx context.Context, tx *loggedTx, kind operations.Kind, states []operations.State,
+func (l *Log) firstOperationStatusRun(
+	ctx context.Context, tx dbcore.Querier, kind operations.Kind, states []operations.State,
 ) (*operations.Run, error) {
-	runs, err := s.listOperationRunsForKindFrom(ctx, tx, kind, operations.Query{
+	runs, err := l.listOperationRunsForKindFrom(ctx, tx, kind, operations.Query{
 		Kinds: []operations.Kind{kind}, States: states, Limit: 1,
 	}, 1)
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -69,7 +70,7 @@ func newEmbeddingProjectionFixture(t *testing.T) *embeddingProjectionFixture {
 	require.NoError(err)
 	t.Cleanup(func() { _ = backend.Close() })
 	provider := &statusProvider{}
-	worker := embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st, Client: provider, BatchSize: 2, MaxConsecutiveFailures: 1, Recorder: st, Diagnostics: st})
+	worker := embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st, Client: provider, BatchSize: 2, MaxConsecutiveFailures: 1, Recorder: operationlog.New(st), Diagnostics: st})
 	return &embeddingProjectionFixture{
 		cfg: cfg, source: New(t.Context(), st, backend, cfg.Vector),
 		provider: provider, worker: worker, messageID: id, sourceID: source.ID,
