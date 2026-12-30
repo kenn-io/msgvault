@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { expectKitTheme, selectKitOption, selectWorkspace, setKitTheme, setDensity, stubOperationStatus } from '../kit-ui';
+import { expectKitTheme, selectKitOption, selectWorkspace, setKitTheme, setTemporaryDensity, stubOperationStatus } from '../kit-ui';
 import { assertCardDAVForbiddenMarkersAbsent, installCardDAV } from './fixtures/carddav';
 import { installDirectoryReviewArchive, installMixedArchive } from './fixtures/mixed-archive';
 import { installOperations } from './fixtures/operations';
@@ -201,7 +201,7 @@ for (const theme of ['light', 'dark'] as const) {
       });
       await page.goto('/');
       await setKitTheme(page, theme);
-      await setDensity(page, density === 'compact' ? 'Compact' : 'Comfortable');
+      await setTemporaryDensity(page, density === 'compact' ? 'Compact' : 'Comfortable');
 
       await selectWorkspace(page, 'People');
       // Walk each pane so every layout gets its own axe pass.
