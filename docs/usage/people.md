@@ -645,9 +645,10 @@ A matching user- or address-book-declared `ask_me_about` value adds 0.25 and
 prints as `declared: ...`. For someone who wrote about the topic, a value
 matches when one side's words all appear in the other; a saved person with no
 matching messages is listed as `declared, no messages` only when a value holds
-every word of the topic. Only human authors count: you (across linked
-addresses), automated senders (`noreply@`, bots, webhooks), meeting
-transcripts, and calendar entries are excluded. A citation's
+every word of the topic. Only email and chat messages count, so GitHub threads,
+feeds, deliveries, calls, meeting transcripts, and calendar entries do not. You
+(across linked addresses) and automated senders (`noreply@`, bots, webhooks) are
+excluded. A citation's
 `sender_authenticated` is true only when the source sets the sender; email
 citations print `unverified sender`.
 

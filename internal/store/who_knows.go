@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/search"
@@ -23,9 +24,9 @@ import (
 type TopicAuthor struct {
 	MessageID      int64
 	ConversationID int64
-	// Counts is false for a message the owner sent, one with no sender, one
-	// an automated sender wrote, a meeting transcript, a calendar event, or a
-	// Discord system message. Contact is set only when Counts is true.
+	// Counts is false for a message the owner sent, one with no sender, one an
+	// automated sender wrote, a system message, or anything but email and chat.
+	// Contact is set only when Counts is true.
 	Counts              bool
 	ListMail            bool
 	MessageType         string
@@ -59,10 +60,16 @@ var defaultAutomatedAddressPatterns = persontiers.DefaultConfig().ExcludeAddress
 
 var discordAuthoredMessageTypes = []int{0, 19, 20, 23}
 
-// SearchTopicMessageIDsContext searches active authored messages for plain
-// topic terms using the Store's full-text index (falling back to subject and
-// snippet when FTS is unavailable). It excludes messages marked from me,
-// meeting transcripts, and calendar events so they do not crowd out authors.
+// topicMessageTypes are email and chat, where the sender wrote the message.
+// Other kinds, such as calls, transcripts, issue updates, and deliveries, can
+// be generated, so a kind counts only once it is listed here.
+var topicMessageTypes = slices.Concat(
+	[]string{MessageTypeEmail}, identityindex.ChatFallbackMessageTypes, identityindex.TextMessageTypes)
+
+// SearchTopicMessageIDsContext searches active email and chat messages for
+// plain topic terms using the Store's full-text index (falling back to subject
+// and snippet when FTS is unavailable). It excludes messages marked from me, so
+// they do not crowd out authors.
 func (s *Store) SearchTopicMessageIDsContext(
 	ctx context.Context, terms []string, after, before *time.Time, limit int,
 ) (ids []int64, total int64, usedFTS bool, err error) {
@@ -79,7 +86,7 @@ func (s *Store) searchTopicMessageIDs(
 	ctx context.Context, q *search.Query, limit int, ftsAvailable bool,
 ) ([]int64, int64, bool, error) {
 	plan := s.buildTopicSearchSQL(ctx, q, ftsAvailable)
-	authoredFilter := ` AND NOT COALESCE(m.is_from_me, FALSE) AND COALESCE(m.message_type, '') NOT IN ('meeting_transcript', 'calendar_event', '` + MessageTypeSynctechCall + `', '` + MessageTypeGoogleVoiceCall + `') AND NOT ` + s.chatwootNonAuthoredMetadataSQL("m")
+	authoredFilter := ` AND NOT COALESCE(m.is_from_me, FALSE) AND COALESCE(m.message_type, '') IN ('` + strings.Join(topicMessageTypes, "', '") + `') AND NOT ` + s.chatwootNonAuthoredMetadataSQL("m")
 	from := " FROM messages m " + plan.join + " WHERE " + plan.where + authoredFilter
 
 	var total int64
@@ -186,6 +193,7 @@ func automatedParticipantSQL(p string) string {
 		WHERE bi.participant_id = ` + p + `.id AND (
 			bi.identifier_type IN ('discord_webhook_id', 'discord_application_id', 'discord_automated_id')
 			OR (bi.identifier_type = 'slack' AND bi.identifier_value LIKE '%:bot:%')
+			OR (bi.identifier_type = 'github' AND bi.identifier_value LIKE '%[bot]')
 			OR (bi.identifier_type = 'chatwoot' AND (
 				bi.identifier_value LIKE '%/agent\_bot/%' ESCAPE '\'
 				OR bi.identifier_value LIKE '%/captain\_assistant/%' ESCAPE '\'))))`
@@ -343,11 +351,7 @@ func (s *Store) TopicAuthorsContext(ctx context.Context, messageIDs, owner []int
 			a.SentAt = &sentAt.Time
 		}
 		a.SenderAuthenticated = personSweepSourceAuthenticatesSender(sourceType)
-		nonAuthoredType := a.MessageType == "meeting_transcript" ||
-			a.MessageType == messageTypeCalendarEvent ||
-			a.MessageType == MessageTypeSynctechCall ||
-			a.MessageType == MessageTypeGoogleVoiceCall
-		a.Counts = !fromMe && !nonAuthoredType && sender.Valid && !automated && !system &&
+		a.Counts = !fromMe && slices.Contains(topicMessageTypes, a.MessageType) && sender.Valid && !automated && !system &&
 			!slices.Contains(owner, sender.Int64) && !automatedAddress(email)
 		out[a.MessageID] = a
 		if a.Counts {

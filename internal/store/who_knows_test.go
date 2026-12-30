@@ -52,6 +52,8 @@ func TestSearchTopicMessageIDsExcludesFromMeMeetingsAndAppliesDates(t *testing.T
 	addMsg("m-cal", "calendar_event", "kubernetes invite", "kubernetes networking invite", aliceID, false, t2)
 	synctechCallID := addMsg("m-synctech-call", MessageTypeSynctechCall, "Call incoming", "kubernetes networking 30 seconds", aliceID, false, t2)
 	gvCallID := addMsg("m-gv-call", MessageTypeGoogleVoiceCall, "Call incoming", "kubernetes networking 45 seconds", aliceID, false, t2)
+	threadID := addMsg("m-github", "github_thread", "kubernetes networking", "kubernetes networking issue closed", aliceID, false, t2)
+	parcelID := addMsg("m-parcel", "parcel_event", "kubernetes networking", "kubernetes networking book delivered", aliceID, false, t2)
 	smsID := addMsg("m-sms", "sms", "", "kubernetes networking text", aliceID, false, t2)
 	// Envelope-only hit: sender/recipient addresses mention the topic, subject and body do not.
 	addMsgWithEnvelope("m-envelope-only", "email", "Lunch plans", "See you at noon",
@@ -65,10 +67,12 @@ func TestSearchTopicMessageIDsExcludesFromMeMeetingsAndAppliesDates(t *testing.T
 	assert.ElementsMatch([]int64{oldID, newID, smsID}, ids)
 
 	// TopicAuthorsContext also excludes call logs while keeping authored SMS.
-	authors, err := st.TopicAuthorsContext(ctx, []int64{synctechCallID, gvCallID, smsID}, nil)
+	authors, err := st.TopicAuthorsContext(ctx, []int64{synctechCallID, gvCallID, threadID, parcelID, smsID}, nil)
 	require.NoError(err)
 	assert.False(authors[synctechCallID].Counts)
 	assert.False(authors[gvCallID].Counts)
+	assert.False(authors[threadID].Counts)
+	assert.False(authors[parcelID].Counts)
 	assert.True(authors[smsID].Counts)
 
 	// Pool truncation check with limit=1.
@@ -214,6 +218,11 @@ func TestTopicAuthorsResolvesPeopleClustersOwnerAutomationAndOneWay(t *testing.T
 	require.NoError(err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO participant_identifiers(participant_id, identifier_type, identifier_value, display_value, is_primary) VALUES (?, 'slack', 'T1:bot:B1', 'Deploy Bot', TRUE)`), slackBotID)
 	require.NoError(err)
+	// GitHub notification mail names its real sender, not GitHub's address.
+	githubBotID, err := st.EnsureParticipantByIdentifier("github", "build[bot]", "build[bot]")
+	require.NoError(err)
+	githubHumanID, err := st.EnsureParticipantByIdentifier("github", "erin", "erin")
+	require.NoError(err)
 	slackHumanID, err := st.EnsureParticipant("carol@example.test", "Carol Chat", "example.test")
 	require.NoError(err)
 	slackUserBotID, err := st.EnsureParticipant("ci-user-bot@example.test", "CI Bot User", "example.test")
@@ -253,6 +262,8 @@ func TestTopicAuthorsResolvesPeopleClustersOwnerAutomationAndOneWay(t *testing.T
 	bobMsg := msg(mailSrc.ID, convMail, "bob-1", "email", bobID, false, "dev.lists.example.test")
 	ownerAliasMsg := msg(mailSrc.ID, convMail, "owner-alt-1", "email", ownerAliasID, false, "")
 	noreplyMsg := msg(mailSrc.ID, convMail, "bot-1", "email", botID, false, "")
+	githubBotMsg := msg(mailSrc.ID, convMail, "gh-bot-1", "email", githubBotID, false, "")
+	githubHumanMsg := msg(mailSrc.ID, convMail, "gh-erin-1", "email", githubHumanID, false, "")
 	slackBotMsg := msg(slackSrc.ID, convSlack, "sbot-1", "slack", slackBotID, false, "")
 	slackHumanMsg := msg(slackSrc.ID, convSlack, "carol-1", "slack", slackHumanID, false, "")
 	require.NoError(st.UpsertMessageRawWithFormatContext(ctx, slackHumanMsg, []byte(`{"type":"message","user":"U_CAROL","text":"hello"}`), "slack_json"))
@@ -275,6 +286,7 @@ func TestTopicAuthorsResolvesPeopleClustersOwnerAutomationAndOneWay(t *testing.T
 	authors, err := st.TopicAuthorsContext(ctx, []int64{
 		aliceMsg, bobMsg, ownerAliasMsg, noreplyMsg, slackBotMsg, slackHumanMsg,
 		slackUserBotMsg, slackJoinMsg, teamsAppMsg, teamsSysMsg, teamsHumanMsg,
+		githubBotMsg, githubHumanMsg,
 	}, owner)
 	require.NoError(err)
 
@@ -292,6 +304,8 @@ func TestTopicAuthorsResolvesPeopleClustersOwnerAutomationAndOneWay(t *testing.T
 
 	assert.False(authors[ownerAliasMsg].Counts)
 	assert.False(authors[noreplyMsg].Counts)
+	assert.False(authors[githubBotMsg].Counts)
+	assert.True(authors[githubHumanMsg].Counts)
 	assert.False(authors[slackBotMsg].Counts)
 	assert.False(authors[slackUserBotMsg].Counts)
 	assert.False(authors[slackJoinMsg].Counts)
