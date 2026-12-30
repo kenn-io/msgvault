@@ -57,13 +57,18 @@ type SyncExecution struct {
 // recovers rows left running by a worker that no longer owns the lock.
 func (s *Store) AcquireSyncExecutionContext(
 	ctx context.Context, sourceID int64,
-) (*SyncExecution, error) {
+) (execution *SyncExecution, retErr error) {
 	lock, err := s.acquireSyncExecutionLock(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if execution == nil {
+			retErr = errors.Join(retErr, s.abandonSyncExecutionLock(sourceID, lock))
+		}
+	}()
 	if err := s.recoverAbandonedSyncSource(ctx, sourceID); err != nil {
-		return nil, errors.Join(err, s.abandonSyncExecutionLock(sourceID, lock))
+		return nil, err
 	}
 	return &SyncExecution{store: s.withoutSyncScope(), sourceID: sourceID, lock: lock}, nil
 }
@@ -124,7 +129,7 @@ func (s *Store) acquireSyncExecutionLock(
 // lifecycle checks and the caller's transaction even with a two-connection pool.
 func (s *Store) acquireSyncExecutionLocks(
 	ctx context.Context, sourceIDs []int64,
-) (syncExecutionLock, error) {
+) (acquired syncExecutionLock, retErr error) {
 	base := s.withoutSyncScope()
 	state := base.syncExecutionLocks
 	if state == nil {
@@ -143,24 +148,37 @@ func (s *Store) acquireSyncExecutionLocks(
 	}
 	state.mu.Unlock()
 
-	lock, err := base.acquireBackendSyncExecutionLocks(ctx, sourceIDs)
-	state.mu.Lock()
-	for _, sourceID := range sourceIDs {
+	// Clear the reservations even if backend acquisition panics. An
+	// unreleased lock returned with an error must remain owned for Close.
+	var lock syncExecutionLock
+	defer func() {
 		if lock == nil {
-			delete(state.bySource, sourceID)
-		} else {
-			// Failed acquisition can leave cleanup pending. Keep its owner so
-			// store cleanup can retry without admitting another execution.
+			state.mu.Lock()
+			defer state.mu.Unlock()
+			for _, sourceID := range sourceIDs {
+				delete(state.bySource, sourceID)
+			}
+		}
+	}()
+	lock, err := base.acquireBackendSyncExecutionLocks(ctx, sourceIDs)
+	if lock != nil {
+		state.mu.Lock()
+		for _, sourceID := range sourceIDs {
 			state.bySource[sourceID] = lock
 		}
+		state.mu.Unlock()
 	}
-	state.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if acquired == nil {
+			retErr = errors.Join(retErr, base.abandonSyncExecutionLocks(sourceIDs, lock))
+		}
+	}()
 	for _, sourceID := range sourceIDs {
 		if err := requireSourceWritableWith(boundQuerier{ctx: ctx, q: base.db}, sourceID); err != nil {
-			return nil, errors.Join(err, base.abandonSyncExecutionLocks(sourceIDs, lock))
+			return nil, err
 		}
 	}
 	return lock, nil

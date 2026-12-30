@@ -245,14 +245,19 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdenti
 // It must remain held through RemoveSourceSerialized, which rechecks eligibility
 // transactionally. Unlike sync execution acquisition, it leaves running rows
 // untouched so forced removal still observes them when deciding file cleanup.
-func (s *Store) AcquireSourceRemovalLockContext(ctx context.Context, sourceID int64) (func() error, error) {
+func (s *Store) AcquireSourceRemovalLockContext(ctx context.Context, sourceID int64) (release func() error, retErr error) {
 	lock, err := s.acquireSyncExecutionLock(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	execution := &SyncExecution{store: s.withoutSyncScope(), sourceID: sourceID, lock: lock}
+	defer func() {
+		if release == nil {
+			retErr = errors.Join(retErr, execution.Release())
+		}
+	}()
 	if err := s.requireSourceRemovalAllowed(ctx, s.db, sourceID); err != nil {
-		return nil, errors.Join(err, execution.Release())
+		return nil, err
 	}
 	return execution.Release, nil
 }
