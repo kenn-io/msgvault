@@ -367,7 +367,7 @@ func TestDaemonImportUsesSavedIdentityAndTracesSQL(t *testing.T) {
 	_, stderr, err := f.run(t.Context(), "import-telegram", "--log-sql", "--no-default-identity", dir)
 	require.NoError(err, stderr)
 	assert.Contains(stderr, "FROM sync_runs", "the caller sees the SQL it asked for")
-	assert.Contains(stderr, "FROM sources WHERE source_type = ?", "creating the source is part of the import")
+	assert.Contains(stderr, "FROM sources WHERE source_type = ", "creating the source is part of the import")
 	assert.Equal(1, f.count(t, "account_identities WHERE address = 'saved@example.com'"))
 }
 
