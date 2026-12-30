@@ -330,7 +330,7 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (finish func(
 // setSQLiteSynchronous holds each open connection until it has set them all.
 // Connections opened later use the archive's configured level.
 func (s *Store) setSQLiteSynchronous(ctx context.Context, level string) error {
-	for held := 0; held < s.db.Stats().OpenConnections; held++ {
+	for range s.db.Stats().OpenConnections {
 		conn, err := s.db.Conn(ctx)
 		if err != nil {
 			return err
