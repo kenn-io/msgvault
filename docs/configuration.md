@@ -1589,7 +1589,7 @@ cache updates.
 
 During a first sync, before the cache has any messages, **Messages** shows the
 mail saved so far, including with most filters and full-text search. Except in
-text searches and views filtered by date or person, an empty list fills in when
+text searches and views filtered by person or by date outside UTC, an empty list fills in when
 the first matching mail is saved, and the list reloads when the cache is ready.
 Reload to see other new mail sooner.
 Until the cache is ready, you can't select rows for bulk actions, and person
