@@ -34,7 +34,6 @@ func (a Archive) SignalExport(ctx context.Context, opts SignalExportOptions) err
 			normalized := signalandroid.NormalizePhone(opts.Phone)
 			identityops.ConfirmDefaultIdentity(post, a.Out, a.Store, summary.SourceID, normalized, normalized, "phone-e164", a.Logger)
 		}
-		err = errors.Join(err, a.Migrate(post))
 	}
 	a.printf(
 		"Messages: %d added, %d existing, %d changed existing (first snapshot retained)\n"+

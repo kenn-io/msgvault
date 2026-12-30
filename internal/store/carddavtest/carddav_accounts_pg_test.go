@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
@@ -58,12 +60,12 @@ func TestPostgreSQLCardDAVDiscoveryReplacementsSerializeCompleteSnapshots(t *tes
 	require.NoError(<-errs)
 	require.NoError(<-errs)
 
-	account, err := st.GetCardDAVAccountByIDContext(ctx, store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(ctx, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(account)
 	assert.Equal(int64(2), account.ConnectionGeneration)
 	assert.Equal(int64(2), account.DiscoveryRevision)
-	books, err := st.ListCardDAVAddressBooksContext(ctx, store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(ctx, carddavrecord.AllAccounts)
 	require.NoError(err)
 	got := make([]string, 0, len(books))
 	for _, book := range books {

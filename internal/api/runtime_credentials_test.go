@@ -34,7 +34,7 @@ func TestSettingsUsesMintedServerKeyWithoutSeedingConfig(t *testing.T) { //nolin
 	_, err = os.Stat(cfg.ConfigFilePath())
 	require.ErrorIs(err, os.ErrNotExist)
 	patch := performSettingsRequest(t, srv, http.MethodPatch, settingsPath,
-		[]byte(`{"updates":[{"key":"web.theme","value":{"string":"dark"}}]}`), get.Header().Get("ETag"), key)
+		[]byte(`{"updates":[{"key":"web.default_search_mode","value":{"string":"hybrid"}}]}`), get.Header().Get("ETag"), key)
 	require.Equal(http.StatusOK, patch.Code, patch.Body.String())
 	saved, err := os.ReadFile(cfg.ConfigFilePath())
 	require.NoError(err)
@@ -89,11 +89,11 @@ func TestSettingsEditsAfterServerCredentialFileDisappears(t *testing.T) {
 	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", key)
 	require.Equal(http.StatusOK, get.Code, get.Body.String())
 	patch := performSettingsRequest(t, srv, http.MethodPatch, settingsPath,
-		[]byte(`{"updates":[{"key":"web.theme","value":{"string":"dark"}}]}`), get.Header().Get("ETag"), key)
+		[]byte(`{"updates":[{"key":"web.default_search_mode","value":{"string":"hybrid"}}]}`), get.Header().Get("ETag"), key)
 	require.Equal(http.StatusOK, patch.Code, patch.Body.String())
 	var body SettingsResponse
 	require.NoError(json.Unmarshal(patch.Body.Bytes(), &body))
-	assert.Equal("dark", *settingsByKey(body.Settings)["web.theme"].Value.String)
+	assert.Equal("hybrid", *settingsByKey(body.Settings)["web.default_search_mode"].Value.String)
 	assert.True(settingsByKey(body.Settings)["server.api_key"].Secret.Configured)
 	assert.NotContains(patch.Body.String(), key)
 }
@@ -114,7 +114,7 @@ func TestSettingsPreservesServeFlagsOverInvalidEnvironment(t *testing.T) { //nol
 	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 	require.Equal(http.StatusOK, get.Code, get.Body.String())
 	patch := performSettingsRequest(t, srv, http.MethodPatch, settingsPath,
-		[]byte(`{"updates":[{"key":"web.theme","value":{"string":"dark"}}]}`), get.Header().Get("ETag"), "")
+		[]byte(`{"updates":[{"key":"web.default_search_mode","value":{"string":"hybrid"}}]}`), get.Header().Get("ETag"), "")
 	require.Equal(http.StatusOK, patch.Code, patch.Body.String())
 	for _, response := range []*httptest.ResponseRecorder{get, patch} {
 		var body SettingsResponse
@@ -127,7 +127,7 @@ func TestSettingsPreservesServeFlagsOverInvalidEnvironment(t *testing.T) { //nol
 	require.NoError(err)
 	saved, err := config.LoadConfigFile(snapshot, home)
 	require.NoError(err)
-	assert.Equal("dark", saved.Web.Theme)
+	assert.Equal("hybrid", saved.Web.DefaultSearchMode)
 	assert.Equal("127.0.0.1", saved.Server.BindAddr)
 	assert.Equal(8080, saved.Server.APIPort)
 }

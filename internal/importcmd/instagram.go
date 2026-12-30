@@ -26,7 +26,7 @@ func (a Archive) Instagram(ctx context.Context, opts InstagramOptions) error {
 	a.noteInterrupt(ctx, "Re-run the export to continue.")
 	var err error
 	if summary.SourceID != 0 {
-		err = errors.Join(a.Migrate(context.WithoutCancel(ctx)), a.RefreshCache(ctx))
+		err = a.RefreshCache(ctx)
 	}
 
 	a.printf("Instagram: %d threads processed (%d skipped); %d records supported, %d skipped; %d new messages; %d sent records.\n",

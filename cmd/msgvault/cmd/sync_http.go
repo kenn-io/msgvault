@@ -308,7 +308,7 @@ func buildSyncPreflight(st *daemonclient.Client, info HTTPStoreInfo, state *invo
 }
 
 // preflightReauth re-authorizes expired Gmail tokens on the local filesystem
-// before the sync request is proxied to the daemon's non-TTY CLI subprocess,
+// before the sync request is sent to the daemon,
 // which cannot open a browser itself. It is strictly best-effort: it only
 // re-authorizes tokens that already exist and have expired/been revoked, and
 // it never enrolls a new account (that is add-account's job).

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -14,7 +15,7 @@ import (
 const boundRemoteUID = "urn:uuid:77822e26-3cd5-40d0-a0fd-6f0ff63b204b"
 
 // discoverTwoCardDAVBooks registers one connection with two address books.
-func discoverTwoCardDAVBooks(t *testing.T, st *store.Store) []store.CardDAVAddressBook {
+func discoverTwoCardDAVBooks(t *testing.T, st *store.Store) []carddavrecord.AddressBook {
 	t.Helper()
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 		ConnectionName: "personal", BaseURL: "https://contacts.example.test/dav", Username: "example",
@@ -32,7 +33,7 @@ func discoverTwoCardDAVBooks(t *testing.T, st *store.Store) []store.CardDAVAddre
 
 // bindCardDAVResource maps a remote card carrying remoteUID to personID.
 func bindCardDAVResource(
-	t *testing.T, st *store.Store, book store.CardDAVAddressBook, personID int64, remoteUID string,
+	t *testing.T, st *store.Store, book carddavrecord.AddressBook, personID int64, remoteUID string,
 ) string {
 	t.Helper()
 	href := book.CanonicalURL + fmt.Sprintf("person-%d.vcf", personID)
@@ -85,7 +86,7 @@ func TestGetPersonByUIDResolvesBoundRemoteUIDWithBindings(t *testing.T) {
 	assert.Equal(personID, person.ID)
 	assert.Equal([]store.CardDAVBinding{{
 		Connection: "personal", Book: "One", Href: href,
-		RemoteUID: boundRemoteUID, MappingStatus: store.CardDAVMappingMapped,
+		RemoteUID: boundRemoteUID, MappingStatus: carddavrecord.MappingMapped,
 	}}, person.CardDAVBindings)
 
 	_, err = st.GetPersonByUIDContext(t.Context(), "missing-uid")

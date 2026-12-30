@@ -10,10 +10,7 @@ test.beforeEach(async ({ page }) => {
     json: { auth_mode: 'loopback', https: false, plain_http_warning: false }
   }));
   await page.route('**/api/v1/settings', (route) => route.fulfill({ json: {
-    settings: [
-      { key: 'web.theme', value: { string: 'light' } },
-      { key: 'web.density', value: { string: 'compact' } }
-    ], pending_restart: false
+    settings: [], pending_restart: false
   } }));
 });
 
@@ -114,7 +111,7 @@ test.describe('phone width', () => {
     for (const workspace of ['everything', 'files', 'groups'] as const) {
       test(`${workspace} fits phone rows at ${density} density`, async ({ page }) => {
         await page.addInitScript((density) => {
-          sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ density }));
+          localStorage.setItem('msgvault.appearance.density', density);
         }, density);
         await page.route('**/api/v1/explore', route => route.fulfill({ json: {
           rows: [{ ...entry(1), preview: 'A long excerpt '.repeat(30), has_attachments: true, attachment_count: 1, attachment_size: 2048 }],

@@ -1103,6 +1103,10 @@ export class ExploreSelectionState {
     return this.mode === 'explicit' ? this.explicitKeys.size : 0;
   }
 
+  get active(): boolean {
+    return this.mode === 'all_matching' || this.count > 0;
+  }
+
   isSelected(key: string): boolean {
     return this.mode === 'explicit' ? this.explicitKeys.has(key) : !this.exclusions.has(key);
   }

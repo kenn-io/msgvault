@@ -28,7 +28,7 @@ func (a Archive) Reddit(ctx context.Context, opts RedditOptions) error {
 		a.printf("Total: %d added, %d already archived; %d malformed, %d missing IDs\n", summary.Added, summary.Unchanged, summary.Malformed, summary.MissingIDs)
 	}
 	if summary.SourceID != 0 {
-		err = errors.Join(err, a.finishSource(ctx, summary.SourceID, opts.NoDefaultIdentity), a.RefreshCache(ctx))
+		err = errors.Join(err, a.confirmSource(ctx, summary.SourceID, opts.NoDefaultIdentity), a.RefreshCache(ctx))
 	}
 	return err
 }

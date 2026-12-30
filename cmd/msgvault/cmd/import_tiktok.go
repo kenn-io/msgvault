@@ -2,13 +2,15 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/importcmd"
+	"go.kenn.io/msgvault/internal/tiktokexport"
 )
 
 func newImportTikTokCmd(run importRunner) *cobra.Command {
-	var opts importcmd.TikTokOptions
 	command := &cobra.Command{
 		Use:   "import-tiktok <identifier> <archive>",
 		Short: "Import TikTok DMs and your own comments from a data export",
@@ -23,13 +25,20 @@ Examples:
   msgvault import-tiktok tiktok ./tiktok-export.zip
   msgvault import-tiktok tiktok ./tiktok-export --json`,
 		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			opts.Identifier, opts.Path = args[0], args[1]
-			return run(cmd, args, func(ctx context.Context, archive importcmd.Archive) error { return archive.TikTok(ctx, opts) })
-		},
 	}
-	command.Flags().BoolVar(&opts.JSON, flagJSON, false, "Output structured JSON")
+	bindImportResult(command, run, func(ctx context.Context, archive importcmd.Archive, args []string) (*tiktokexport.Summary, error) {
+		return archive.TikTok(ctx, args[0], args[1])
+	}, writeImportTikTok)
 	return command
+}
+
+func writeImportTikTok(w io.Writer, summary *tiktokexport.Summary) error {
+	_, err := fmt.Fprintf(w, "Messages: %d added, %d processed\nConversations: %d\nFrom you: %d\n",
+		summary.MessagesAdded, summary.MessagesProcessed, summary.Conversations, summary.FromMe)
+	if err != nil {
+		return fmt.Errorf("write TikTok import summary: %w", err)
+	}
+	return nil
 }
 
 func init() { rootCmd.AddCommand(newImportTikTokCmd(forwardImport)) }

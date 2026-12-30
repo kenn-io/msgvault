@@ -22,7 +22,6 @@ var (
 	aggLimit  int
 	aggAfter  string
 	aggBefore string
-	aggJSON   bool
 )
 
 // parseCommonFlags converts string flags to AggregateOptions.
@@ -66,16 +65,13 @@ func addCommonAggregateFlags(cmd *cobra.Command) {
 		&aggBefore, "before", "",
 		"Filter to messages before date (YYYY-MM-DD)",
 	)
-	cmd.Flags().BoolVar(
-		&aggJSON, flagJSON, false, "Output as JSON",
-	)
 }
 
 // outputAggregateTable prints aggregate results as a table.
 func outputAggregateTable(
-	rows []query.AggregateRow, keyHeader string,
+	out io.Writer, rows []query.AggregateRow, keyHeader string,
 ) {
-	w := newTableWriter(os.Stdout)
+	w := newTableWriter(out)
 	_, _ = fmt.Fprintf(
 		w, "%s\tCOUNT\tSIZE\tATT SIZE\n",
 		strings.ToUpper(keyHeader),
@@ -95,7 +91,7 @@ func outputAggregateTable(
 		)
 	}
 	_ = w.Flush()
-	fmt.Printf("\n%s\n", formatShowingResults(len(rows)))
+	_, _ = fmt.Fprintf(out, "\n%s\n", formatShowingResults(len(rows)))
 }
 
 // formatShowingResults renders the results footer with singular/plural
@@ -108,7 +104,7 @@ func formatShowingResults(n int) string {
 }
 
 // outputAggregateJSON prints aggregate results as JSON.
-func outputAggregateJSON(rows []query.AggregateRow) error {
+func outputAggregateJSON(w io.Writer, rows []query.AggregateRow) error {
 	output := make([]map[string]any, len(rows))
 	for i, row := range rows {
 		output[i] = map[string]any{
@@ -118,7 +114,7 @@ func outputAggregateJSON(rows []query.AggregateRow) error {
 			"attachment_size": row.AttachmentSize,
 		}
 	}
-	return printJSON(output)
+	return clioutput.WriteIndentedJSON(w, output)
 }
 
 // formatCount formats a number with thousand separators.
@@ -140,9 +136,5 @@ func formatCount(n int64) string {
 }
 
 func printJSON(v any) error {
-	return printJSONTo(os.Stdout, v)
-}
-
-func printJSONTo(w io.Writer, value any) error {
-	return clioutput.WriteIndentedJSON(w, value)
+	return clioutput.WriteIndentedJSON(os.Stdout, v)
 }

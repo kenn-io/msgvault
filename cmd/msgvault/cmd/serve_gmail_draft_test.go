@@ -37,17 +37,6 @@ func TestValidateGmailSendAsRequiresPrimaryOrAccepted(t *testing.T) {
 	requirements.ErrorContains(err, "invalid_from")
 }
 
-func TestParseDraftSendAsArgs(t *testing.T) {
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	account, jsonOutput, err := parseDraftSendAsArgs([]string{"draft-send-as", "alice@example.com", "--json"})
-	requirements.NoError(err)
-	assertions.Equal("alice@example.com", account)
-	assertions.True(jsonOutput)
-	_, _, err = parseDraftSendAsArgs([]string{"draft-send-as"})
-	requirements.ErrorContains(err, "invalid_args")
-}
-
 func TestGmailReadErrorCodeUsesProviderMessages(t *testing.T) {
 	tests := []struct {
 		name string

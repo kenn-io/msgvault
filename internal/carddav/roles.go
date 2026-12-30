@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 type BookRoles struct {
@@ -31,12 +32,12 @@ type PublicationView struct {
 	PersonID                int64
 	State                   PublicationState
 	Desired                 bool
-	PendingOperation        store.CardDAVMutationOperation
+	PendingOperation        carddavrecord.MutationOperation
 	AddressBook             *AddressBookIdentity
 	ConflictID              *int64
 }
 
-func (s *Service) ListBooks(ctx context.Context) ([]store.CardDAVAddressBook, error) {
+func (s *Service) ListBooks(ctx context.Context) ([]carddavrecord.AddressBook, error) {
 	if s == nil || s.store == nil {
 		return nil, errors.New("CardDAV service is not configured")
 	}
@@ -108,9 +109,9 @@ func publicationViewFromSource(source *store.CardDAVPublicationStateSource) *Pub
 	return view
 }
 
-func (s *Service) Publication(ctx context.Context, personID int64) (*store.CardDAVPublication, error) {
+func (s *Service) Publication(ctx context.Context, personID int64) (*carddavrecord.Publication, error) {
 	if s == nil || s.store == nil || personID <= 0 {
 		return nil, errors.New("CardDAV service is not configured")
 	}
-	return s.store.GetCardDAVPublicationContext(ctx, personID)
+	return s.repo.GetPublication(ctx, personID)
 }

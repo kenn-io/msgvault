@@ -802,6 +802,29 @@ func (d DocbankAttachmentStatusState) Validate() error {
 	}
 }
 
+type DraftRequestOperation string
+
+const (
+	DraftCompose DraftRequestOperation = "draft-compose"
+	DraftDelete  DraftRequestOperation = "draft-delete"
+	DraftEdit    DraftRequestOperation = "draft-edit"
+	DraftForward DraftRequestOperation = "draft-forward"
+	DraftGet     DraftRequestOperation = "draft-get"
+	DraftRecover DraftRequestOperation = "draft-recover"
+	DraftReply   DraftRequestOperation = "draft-reply"
+	DraftSendAs  DraftRequestOperation = "draft-send-as"
+)
+
+// Validate checks if the DraftRequestOperation value is valid
+func (d DraftRequestOperation) Validate() error {
+	switch d {
+	case DraftCompose, DraftDelete, DraftEdit, DraftForward, DraftGet, DraftRecover, DraftReply, DraftSendAs:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DraftRequestOperation value, got: %v", d))
+	}
+}
+
 type EmploymentBodySource string
 
 const (

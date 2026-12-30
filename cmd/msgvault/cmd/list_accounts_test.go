@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 
@@ -27,11 +29,9 @@ func TestListAccountsUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 
 	savedCfg := cfg
 	savedUseLocal := useLocal
-	savedJSON := listAccountsJSON
 	defer func() {
 		cfg = savedCfg
 		useLocal = savedUseLocal
-		listAccountsJSON = savedJSON
 	}()
 
 	cfg = &config.Config{
@@ -42,7 +42,6 @@ func TestListAccountsUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 	_ = testCtx
 	useLocal = true
 	invocationFromContext(testCtx).options.useLocal = true
-	listAccountsJSON = false
 
 	done := captureStdout(t)
 	cmd := &cobra.Command{Use: "list-accounts", RunE: listAccountsCmd.RunE}
@@ -136,7 +135,7 @@ func TestListAccountsOnlyRetired(t *testing.T) {
 
 func TestListAccountsRetiredFallsBackToSuccessorEmail(t *testing.T) {
 	done := captureStdout(t)
-	outputAccountsTable([]accountStats{
+	outputAccountsTable(os.Stdout, []accountStats{
 		{ID: 6, Email: "old@example.com", Retired: true, MergedIntoSourceID: 7},
 		{ID: 7, Email: "current@example.com", DisplayName: "\x1b[0m"},
 	})
@@ -206,13 +205,12 @@ func TestListAccountsCounts(t *testing.T) {
 	assert := assert.New(t)
 	account := daemonclient.CLIAccount{ID: 7, Email: "counts@example.test", Type: "gmail", MessageCount: 1234, SourceDeletedCount: 2}
 	stats := daemonAccountsToStats([]daemonclient.CLIAccount{account})
-	done := captureStdout(t)
-	outputAccountsTable(stats)
-	assert.Contains(done(), "1,234 (+2 deleted from source)")
-	done = captureStdout(t)
-	require.NoError(outputAccountsJSON(stats))
+	var table, encoded bytes.Buffer
+	outputAccountsTable(&table, stats)
+	assert.Contains(table.String(), "1,234 (+2 deleted from source)")
+	require.NoError(writeAccountsJSON(&encoded, accountListing{stats: stats}))
 	var rows []map[string]any
-	require.NoError(json.Unmarshal([]byte(done()), &rows))
+	require.NoError(json.Unmarshal(encoded.Bytes(), &rows))
 	require.Len(rows, 1)
 	assert.InDelta(1234, rows[0]["message_count"], 0)
 	assert.InDelta(2, rows[0]["source_deleted_count"], 0)

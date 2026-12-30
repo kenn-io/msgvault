@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -25,7 +28,52 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/tui"
+	"go.uber.org/fx"
 )
+
+func openTestTUIBackend(ctx context.Context, t *testing.T) *tuiBackend {
+	t.Helper()
+	ctx, err := tuiClientContext(ctx, forceLocalTUI)
+	require.NoError(t, err)
+	var backend *tuiBackend
+	app, err := startCommandGraph(ctx, fx.Provide(openCommandClient, newTUIBackend), fx.Populate(&backend))
+	require.NoError(t, err)
+	// Release the backend even after the test context has ended.
+	t.Cleanup(func() { require.NoError(t, app.Stop(context.WithoutCancel(ctx))) })
+	return backend
+}
+
+func TestTUIExitJoinsInFlightNoticeRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		state := testInvocationWithConfig(lifecycleTestConfig(t.TempDir()))
+		var running, finished atomic.Bool
+		refreshing := make(chan struct{})
+		transport := testTransport(func(r *http.Request) (*http.Response, error) {
+			if running.Load() && r.URL.Path == "/health" {
+				close(refreshing)
+				<-r.Context().Done()
+				finished.Store(true)
+				return nil, r.Context().Err()
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"status":"ok","analytics_engine":"sql-fallback"}`)),
+			}, nil
+		})
+		client, err := daemonclient.New(daemonclient.Config{URL: "https://daemon.example", HTTPClient: &http.Client{Transport: transport}})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, client.Close()) })
+		failure := errors.New("terminal unavailable")
+		err = runClientCommand(t.Context(), func(context.Context, tuiSession) error {
+			running.Store(true)
+			<-refreshing
+			return failure
+		}, fx.Supply(state, client, HTTPStoreInfo{}), fx.Provide(newTUIBackend, newTUIGate, newTUIProgram))
+		require.ErrorIs(t, err, failure)
+		assert.True(t, finished.Load(), "the health request must finish before the session returns")
+	})
+}
 
 func TestOpenTUIEngineUsesConfiguredRemoteHTTP(t *testing.T) {
 	cfg := lifecycleTestConfig(t.TempDir())
@@ -40,11 +88,7 @@ func TestOpenTUIEngineUsesConfiguredRemoteHTTP(t *testing.T) {
 	cfg.Remote.URL = srv.URL
 	cfg.Remote.AllowInsecure = true
 
-	backend, err := openTUIBackend(ctx)
-	require.NoError(
-		err, "openTUIBackend")
-
-	t.Cleanup(backend.cleanup)
+	backend := openTestTUIBackend(ctx, t)
 
 	accounts, err := backend.engine.ListAccounts(t.Context())
 	require.NoError(
@@ -105,11 +149,7 @@ func TestOpenTUIEngineLocalFlagUsesLocalDaemonHTTP(t *testing.T) {
 	require.NoError(
 		err, "write runtime")
 
-	backend, err := openTUIBackend(ctx)
-	require.NoError(
-		err, "openTUIBackend")
-
-	t.Cleanup(backend.cleanup)
+	backend := openTestTUIBackend(ctx, t)
 
 	accounts, err := backend.engine.ListAccounts(t.Context())
 	require.NoError(

@@ -116,6 +116,8 @@ test.describe('compact toolbar', () => {
     const filename = `${'a'.repeat(56)}.png`;
     await dialog.getByLabel('Query image').setInputFiles({ name: filename, mimeType: 'image/png', buffer: Buffer.from('image') });
     await expect(dialog.getByText(filename, { exact: true })).toBeVisible();
+    // The panel's own cap, not the shared 80% of the window.
+    await expect(dialog).toHaveCSS('max-height', '520px');
     const dialogSize = await dialog.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
     expect(dialogSize.scroll).toBeLessThanOrEqual(dialogSize.client);
     const queryAfterImage = await query.boundingBox();

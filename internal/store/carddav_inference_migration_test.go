@@ -9,11 +9,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
-func inferenceMigrationBook(t *testing.T, st *Store) CardDAVAddressBook {
+func inferenceMigrationBook(t *testing.T, st *Store) carddavrecord.AddressBook {
 	t.Helper()
 	allowed := true
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), CardDAVDiscoveryInput{
@@ -25,7 +27,7 @@ func inferenceMigrationBook(t *testing.T, st *Store) CardDAVAddressBook {
 	return books[0]
 }
 
-func inferenceMigrationPublication(t *testing.T, st *Store, id int64, book CardDAVAddressBook, pending bool) {
+func inferenceMigrationPublication(t *testing.T, st *Store, id int64, book carddavrecord.AddressBook, pending bool) {
 	t.Helper()
 	if pending {
 		snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), id)
@@ -160,7 +162,7 @@ func TestCardDAVInferenceMigrationPreservesNewerState(t *testing.T) {
 		require.NoError(st.withReadSnapshotContext(t.Context(), func(tx *loggedTx) error {
 			state, err := st.getCardDAVInferenceExportStateTx(t.Context(), tx, id)
 			require.NoError(err)
-			assert.Equal(t, CardDAVInferenceExportState{PersonID: id, InferenceRevision: 9, ApprovedRevision: 8, ApprovedConnectionGeneration: new(int64(1)), ApprovedAddressBookID: &book.ID}, state)
+			assert.Equal(t, carddavrecord.InferenceExportState{PersonID: id, InferenceRevision: 9, ApprovedRevision: 8, ApprovedConnectionGeneration: new(int64(1)), ApprovedAddressBookID: &book.ID}, state)
 			return nil
 		}))
 	}
@@ -267,7 +269,7 @@ func TestCardDAVInferenceMigrationV2FindsPendingUpdateMappingsForRetiredInferred
             connection_generation=(SELECT connection_generation FROM carddav_accounts WHERE id=1),
             book_sync_revision=?, mapping_revision=1, mutation_revision=1,
             outgoing_envelope_metadata=?, pending_started_at=CURRENT_TIMESTAMP
-        WHERE person_id=?`, CardDAVMutationUpdate, envelope.StoredBody, "legacy-update", snapshot.Fingerprint,
+        WHERE person_id=?`, carddavrecord.MutationUpdate, envelope.StoredBody, "legacy-update", snapshot.Fingerprint,
 		book.SyncRevision, metadata, personID)
 	require.NoError(err)
 	require.NoError(st.SupersedePersonContactPointContext(t.Context(), personID, contact.Envelope.ID, nil))
@@ -280,9 +282,9 @@ func TestCardDAVInferenceMigrationV2FindsPendingUpdateMappingsForRetiredInferred
 
 	require.NoError(st.InitSchema())
 	assert.Equal(int64(1), inferenceRevision(t, st, personID))
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
-	assert.Equal(CardDAVMutationUpdate, publication.PendingOperation)
+	assert.Equal(carddavrecord.MutationUpdate, publication.PendingOperation)
 	assert.Equal(metadata, publication.OutgoingEnvelopeMetadata)
 	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personID)
 	require.NoError(err)
@@ -501,7 +503,7 @@ func TestCardDAVInferenceMigrationV3BoundRetiredContact(t *testing.T) {
 			require := require.New(t)
 			st, personID, _ := newPersonFactProjectionStore(t)
 			book := inferenceMigrationBook(t, st)
-			account, err := st.GetCardDAVAccountForBookContext(t.Context(), book.ID)
+			account, err := carddavrepo.New(st.Core()).GetAccountForBook(t.Context(), book.ID)
 			require.NoError(err)
 			generation := account.ConnectionGeneration
 			seed := func(personID int64) {
@@ -542,16 +544,16 @@ func TestCardDAVInferenceMigrationV3BoundRetiredContact(t *testing.T) {
 					require.NoError(st.db.QueryRow(st.Rebind(`INSERT INTO persons(vcard_uid, display_name) VALUES ('other', 'Other') RETURNING id`)).Scan(&other))
 					resourcePerson = other
 				}
-				governance, status := CardDAVGovernanceLocal, CardDAVMappingMapped
+				governance, status := carddavrecord.GovernanceLocal, carddavrecord.MappingMapped
 				if tc.remote {
-					governance = CardDAVGovernanceRemote
+					governance = carddavrecord.GovernanceRemote
 				}
 				_, err = st.db.Exec(st.Rebind(`INSERT INTO carddav_resources(address_book_id, href, remote_etag, remote_body, remote_semantic_hash, local_hash, mapping_status, governance, person_id) VALUES (?, ?, ?, ?, ?, 'local', ?, ?, ?)`), book.ID, envelope.SourceResourceUID, `"etag"`, envelope.StoredBody, "hash", status, governance, resourcePerson)
 				require.NoError(err)
 				if tc.otherPerson || tc.remote {
 					var otherBookID int64
 					require.NoError(st.db.QueryRow(st.Rebind(`INSERT INTO carddav_address_books(account_id, canonical_url, display_name, discovery_index, last_seen_revision) VALUES (?, ?, 'Other', 1, 1) RETURNING id`), book.AccountID, "https://contacts.example.test/books/other/").Scan(&otherBookID))
-					_, err = st.db.Exec(st.Rebind(`INSERT INTO carddav_resources(address_book_id, href, remote_etag, remote_body, remote_semantic_hash, local_hash, mapping_status, governance, person_id) VALUES (?, ?, ?, ?, ?, 'local', ?, ?, ?)`), otherBookID, "https://contacts.example.test/books/other/person.vcf", `"etag"`, envelope.StoredBody, "hash", CardDAVMappingMapped, CardDAVGovernanceLocal, personID)
+					_, err = st.db.Exec(st.Rebind(`INSERT INTO carddav_resources(address_book_id, href, remote_etag, remote_body, remote_semantic_hash, local_hash, mapping_status, governance, person_id) VALUES (?, ?, ?, ?, ?, 'local', ?, ?, ?)`), otherBookID, "https://contacts.example.test/books/other/person.vcf", `"etag"`, envelope.StoredBody, "hash", carddavrecord.MappingMapped, carddavrecord.GovernanceLocal, personID)
 					require.NoError(err)
 				}
 			}
@@ -606,7 +608,7 @@ func TestCardDAVInferenceMigrationV3BoundRetiredContact(t *testing.T) {
 				return
 			}
 			require.NoError(st.InitSchema())
-			var after CardDAVInferenceExportState
+			var after carddavrecord.InferenceExportState
 			require.NoError(st.withReadSnapshotContext(t.Context(), func(tx *loggedTx) error {
 				var err error
 				after, err = st.getCardDAVInferenceExportStateTx(t.Context(), tx, personID)

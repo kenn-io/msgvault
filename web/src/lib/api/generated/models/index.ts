@@ -286,6 +286,8 @@ export * from "./documentReference";
 export * from "./domainContextSummaryHTTPResponse";
 export * from "./domainSearchHTTPResponse";
 export * from "./domainSummary";
+export * from "./draftRequest";
+export * from "./draftRequestOperation";
 export * from "./duplicateCostRisk";
 export * from "./durationTotals";
 export * from "./emailFamily";
