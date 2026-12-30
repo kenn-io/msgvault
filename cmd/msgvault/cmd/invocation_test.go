@@ -360,15 +360,10 @@ func TestInvocationMCPStatusOptions(t *testing.T) {
 	cleanupConfigB := publish(filepath.Dir(configB), "127.0.0.1:9104")
 	defer func() { require.NoError(cleanupConfigB()) }()
 
-	root := rootCmd
-	root.SetErr(io.Discard)
-	root.SetOut(io.Discard)
 	status := func(args ...string) mcpdiscovery.Endpoint {
 		var output bytes.Buffer
-		root.SetOut(&output)
-		root.SetArgs(args)
-		require.NoError(executeRootContext(t.Context(), root))
-		assert.Nil(invocationFromContext(root.Context()).cfg)
+		require.NoError(executeRootForTest(t.Context(), nil, &output, io.Discard, args...))
+		assert.Nil(invocationFromContext(rootCmd.Context()).cfg)
 		var endpoints []mcpdiscovery.Endpoint
 		require.NoError(json.Unmarshal(output.Bytes(), &endpoints))
 		require.Len(endpoints, 1)

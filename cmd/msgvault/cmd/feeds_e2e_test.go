@@ -80,7 +80,8 @@ func replaceEnvironment(environment []string) error {
 }
 
 // executeRootForTest runs one command line on the shared root command and
-// restores the root afterward.
+// restores the root afterward. Flag values outlive an execution, so it also
+// clears what an earlier test left on the command.
 func executeRootForTest(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
 	command, _, err := rootCmd.Find(args)
 	if err != nil {
@@ -88,8 +89,7 @@ func executeRootForTest(ctx context.Context, stdin io.Reader, stdout, stderr io.
 	}
 	homeFlag := rootCmd.PersistentFlags().Lookup("home")
 	previousHome, previousHomeChanged := homeFlag.Value.String(), homeFlag.Changed
-	prevIn, prevOut, prevErr := rootCmd.InOrStdin(), rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
-	defer func() {
+	resetFlags := func() {
 		command.Flags().VisitAll(func(flag *pflag.Flag) {
 			// A slice flag's DefValue is the text "[]"; setting it would
 			// store that text as an element.
@@ -102,6 +102,11 @@ func executeRootForTest(ctx context.Context, stdin io.Reader, stdout, stderr io.
 		})
 		_ = homeFlag.Value.Set(previousHome)
 		homeFlag.Changed = previousHomeChanged
+	}
+	resetFlags()
+	prevIn, prevOut, prevErr := rootCmd.InOrStdin(), rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+	defer func() {
+		resetFlags()
 		rootCmd.SetIn(prevIn)
 		rootCmd.SetOut(prevOut)
 		rootCmd.SetErr(prevErr)
