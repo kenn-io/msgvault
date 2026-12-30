@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -570,6 +571,7 @@ func TestPersonPromoteReportsGateHolderWhileWaiting(t *testing.T) {
 	participantID, err := st.EnsureParticipant("queued-promotion@example.com", "Queued Person", "example.com")
 	require.NoError(err)
 	t.Cleanup(api.SetOperationGateWaitLimitForTest(50 * time.Millisecond))
+	t.Cleanup(daemonclient.SetOperationBusyRetryDelayForTest(time.Millisecond))
 	gate := api.NewSerialOperationGate()
 	release, ok := gate.BeginLabeledWorkContext(t.Context(), "person merge")
 	require.True(ok)

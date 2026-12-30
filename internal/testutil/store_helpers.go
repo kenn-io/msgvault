@@ -154,28 +154,31 @@ func NewSQLiteTestStore(t *testing.T) *store.Store {
 	return NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "test.db"))
 }
 
-// NewSQLiteTestStoreAt clones an empty SQLite store at dbPath and closes it on cleanup.
-func NewSQLiteTestStoreAt(t *testing.T, dbPath string) *store.Store {
+// WriteSQLiteTestArchive writes an initialized, empty SQLite archive to dbPath
+// without opening it, for tests whose command opens the archive itself. Every
+// archive it writes has the same archive UID.
+func WriteSQLiteTestArchive(t *testing.T, dbPath string) {
 	t.Helper()
 
 	template, err := sqliteTemplateBytes(t.Context())
 	require.NoError(t, err, "build sqlite template")
 
-	require.NotContains(t, dbPath, "://", "NewSQLiteTestStoreAt takes a file path, not a database URL")
-	require.NoFileExists(t, dbPath, "NewSQLiteTestStoreAt clones onto a new path; reopen an existing archive with store.Open")
+	require.NotContains(t, dbPath, "://", "a SQLite test archive takes a file path, not a database URL")
+	require.NoFileExists(t, dbPath, "a SQLite test archive needs a new path; reopen an existing archive with store.Open")
 	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o700), "create sqlite fixture directory")
 	require.NoError(t, os.WriteFile(dbPath, template, 0o600), "clone sqlite template")
+}
 
+// NewSQLiteTestStoreAt clones an empty SQLite store at dbPath and closes it on cleanup.
+func NewSQLiteTestStoreAt(t *testing.T, dbPath string) *store.Store {
+	t.Helper()
+
+	WriteSQLiteTestArchive(t, dbPath)
 	st, err := store.OpenForTest(t.Context(), dbPath)
 	require.NoError(t, err, "open store")
 
-	// Cleanup runs after t.Context() is canceled.
-	t.Cleanup(func() {
-		// A test may close the store early to run a command against the file.
-		if st.DB().PingContext(context.WithoutCancel(t.Context())) == nil {
-			_ = st.Close()
-		}
-	})
+	// A test may already have closed the store to run a command against the file.
+	t.Cleanup(func() { _ = st.CloseForTest() })
 	assignFreshArchiveUID(t, st)
 
 	return st
