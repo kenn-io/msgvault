@@ -55,14 +55,18 @@ type CLIStore interface {
 	GetStatsForScope(sourceIDs []int64) (*store.Stats, error)
 	GetSourcesByIdentifierOrDisplayName(query string) ([]*store.Source, error)
 	GetSourcesByTypeAndAccount(sourceType, accountEmail string) ([]*store.Source, error)
-	GetCollectionByName(name string) (*store.CollectionWithSources, error)
-	GetCollectionSourceIDs(name string) ([]int64, error)
-	ListCollections() ([]*store.CollectionWithSources, error)
-	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
-	AddSourcesToCollection(name string, sourceIDs []int64) error
-	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
+	GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error)
+	GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error)
+	ListCollectionsContext(ctx context.Context) ([]*store.CollectionWithSources, error)
+	CreateCollectionContext(
+		ctx context.Context,
+		name, description string,
+		sourceIDs []int64,
+	) (*store.Collection, error)
+	AddSourcesToCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
+	RemoveSourcesFromCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
 	RenameCollectionContext(ctx context.Context, name, newName string) error
-	DeleteCollection(name string) error
+	DeleteCollectionContext(ctx context.Context, name string) error
 	UpdateSourceDisplayName(sourceID int64, displayName string) error
 	ListSources(sourceType string) ([]*store.Source, error)
 	GetSourceByID(id int64) (*store.Source, error)
@@ -91,17 +95,6 @@ type ContextCLIStore interface {
 	GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) (*store.Stats, error)
 	GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, query string) ([]*store.Source, error)
 	GetSourcesByTypeAndAccountContext(ctx context.Context, sourceType, accountEmail string) ([]*store.Source, error)
-	GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error)
-	GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error)
-	ListCollectionsContext(ctx context.Context) ([]*store.CollectionWithSources, error)
-	CreateCollectionContext(
-		ctx context.Context,
-		name, description string,
-		sourceIDs []int64,
-	) (*store.Collection, error)
-	AddSourcesToCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
-	RemoveSourcesFromCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
-	DeleteCollectionContext(ctx context.Context, name string) error
 	UpdateSourceDisplayNameContext(ctx context.Context, sourceID int64, displayName string) error
 	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
 	GetSourceByIDContext(ctx context.Context, id int64) (*store.Source, error)
@@ -172,37 +165,6 @@ func (s *requestCLIStore) GetSourcesByTypeAndAccount(
 	sourceType, accountEmail string,
 ) ([]*store.Source, error) {
 	return s.contextStore.GetSourcesByTypeAndAccountContext(s.ctx, sourceType, accountEmail)
-}
-
-func (s *requestCLIStore) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
-	return s.contextStore.GetCollectionByNameContext(s.ctx, name)
-}
-
-func (s *requestCLIStore) GetCollectionSourceIDs(name string) ([]int64, error) {
-	return s.contextStore.GetCollectionSourceIDsContext(s.ctx, name)
-}
-
-func (s *requestCLIStore) ListCollections() ([]*store.CollectionWithSources, error) {
-	return s.contextStore.ListCollectionsContext(s.ctx)
-}
-
-func (s *requestCLIStore) CreateCollection(
-	name, description string,
-	sourceIDs []int64,
-) (*store.Collection, error) {
-	return s.contextStore.CreateCollectionContext(s.ctx, name, description, sourceIDs)
-}
-
-func (s *requestCLIStore) AddSourcesToCollection(name string, sourceIDs []int64) error {
-	return s.contextStore.AddSourcesToCollectionContext(s.ctx, name, sourceIDs)
-}
-
-func (s *requestCLIStore) RemoveSourcesFromCollection(name string, sourceIDs []int64) error {
-	return s.contextStore.RemoveSourcesFromCollectionContext(s.ctx, name, sourceIDs)
-}
-
-func (s *requestCLIStore) DeleteCollection(name string) error {
-	return s.contextStore.DeleteCollectionContext(s.ctx, name)
 }
 
 func (s *requestCLIStore) UpdateSourceDisplayName(sourceID int64, displayName string) error {
@@ -3092,7 +3054,7 @@ func (s *Server) handleCLICollections(w http.ResponseWriter, r *http.Request) {
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
-	collections, err := cliStore.ListCollections()
+	collections, err := cliStore.ListCollectionsContext(r.Context())
 	if err != nil {
 		s.logger.Error("failed to list CLI collections", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to list collections")
@@ -3129,7 +3091,7 @@ func (s *Server) handleCLICollection(w http.ResponseWriter, r *http.Request) {
 		apiwire.WriteError(w, http.StatusBadRequest, "missing_name", "Collection name is required")
 		return
 	}
-	coll, err := cliStore.GetCollectionByName(name)
+	coll, err := cliStore.GetCollectionByNameContext(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, store.ErrCollectionNotFound) {
 			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Collection not found")
@@ -3164,7 +3126,7 @@ func (s *Server) handleCLICollectionMembers(w http.ResponseWriter, r *http.Reque
 		apiwire.WriteError(w, http.StatusBadRequest, "missing_name", "Collection name is required")
 		return
 	}
-	ids, err := bindCLIStoreContext(r.Context(), cliStore).GetCollectionSourceIDs(name)
+	ids, err := cliStore.GetCollectionSourceIDsContext(r.Context(), name)
 	if errors.Is(err, store.ErrCollectionNotFound) {
 		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Collection not found")
 		return
@@ -3267,7 +3229,7 @@ func (s *Server) deleteCLICollection(
 		return collectionops.MutationResult{}, apiErr
 	}
 	cliStore = bindCLIStoreContext(ctx, cliStore)
-	result, err := collectionops.Delete(cliStore, name)
+	result, err := collectionops.Delete(ctx, cliStore, name)
 	if err != nil {
 		return collectionops.MutationResult{}, s.operationError(
 			err,
@@ -4168,7 +4130,7 @@ func resolveCLIStatsScope(ctx context.Context, st CLIStore, account, collection 
 	case account != "":
 		return resolveCLIAccountScope(ctx, st, account)
 	case collection != "":
-		return resolveCLICollectionScope(st, collection)
+		return resolveCLICollectionScope(ctx, st, collection)
 	default:
 		return cliScope{}, nil
 	}
@@ -4190,19 +4152,19 @@ func resolveCLIAccountScope(ctx context.Context, st CLIStore, input string) (cli
 	return cliScope{Account: scope}, err
 }
 
-func resolveCLICollectionScope(st CLIStore, input string) (cliScope, error) {
-	ids, err := st.GetCollectionSourceIDs(input)
+func resolveCLICollectionScope(ctx context.Context, st CLIStore, input string) (cliScope, error) {
+	ids, err := st.GetCollectionSourceIDsContext(ctx, input)
 	if err != nil {
-		return resolveMissingCLICollectionScope(st, input, err)
+		return resolveMissingCLICollectionScope(ctx, st, input, err)
 	}
 	return cliScope{Account: collectionops.Scope{Input: input}, Collection: &store.CollectionWithSources{Name: input, SourceIDs: ids}}, nil
 }
 
-func resolveMissingCLICollectionScope(st CLIStore, input string, lookupErr error) (cliScope, error) {
+func resolveMissingCLICollectionScope(ctx context.Context, st CLIStore, input string, lookupErr error) (cliScope, error) {
 	if !errors.Is(lookupErr, store.ErrCollectionNotFound) {
 		return cliScope{}, opserr.Internal(fmt.Errorf("look up collection %q: %w", input, lookupErr))
 	}
-	collScope, err := collectionops.ResolveCollection(st, input)
+	collScope, err := collectionops.ResolveCollection(ctx, st, input)
 	return cliScope{Account: collectionops.Scope{Input: collScope.Input}, Collection: collScope.Collection}, err
 }
 

@@ -81,7 +81,7 @@ For finer control, drill into any group, press `Space` to select individual rows
 
 ## Stage with MCP
 
-You can stage deletions through the [MCP server](/docs/usage/chat/) by asking an AI assistant such as Claude to find and stage messages for you. For example:
+You can stage deletions by asking an [AI assistant](ai-assistant.md) such as Claude to find and stage messages for you. For example:
 
 - *"Stage all messages from noreply@linkedin.com for deletion"*
 - *"Stage all promotional emails older than 2024-01-01"*

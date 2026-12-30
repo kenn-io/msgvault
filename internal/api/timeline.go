@@ -149,6 +149,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	if src.Store != nil {
 		evidence = &gatedLoopEvidence{Store: src.Store, readOnly: true}
 		src.Loops = evidence
+		src.LoopCache = &s.loopCache
 	}
 	if s.withholdsVerification(r) {
 		src.MaskMessages = s.classifyVerification

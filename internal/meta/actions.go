@@ -136,19 +136,24 @@ func ModerateComment(ctx context.Context, st *store.Store, client *Client, targe
 	return nil
 }
 
-// lockActiveSource takes the source's sync lock so a running sync cannot
-// overwrite the archived result, and refuses a retired source.
-func lockActiveSource(ctx context.Context, st *store.Store, sourceID int64) (*store.SyncExecution, *store.Source, error) {
+// lockActiveSource checks for retirement under the sync lock. The caller
+// takes ownership only after the check succeeds.
+func lockActiveSource(ctx context.Context, st *store.Store, sourceID int64) (acquired *store.SyncExecution, _ *store.Source, retErr error) {
 	execution, err := st.AcquireSyncExecutionContext(ctx, sourceID)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer func() {
+		if acquired == nil {
+			retErr = errors.Join(retErr, execution.Release())
+		}
+	}()
 	source, err := st.GetSourceByIDContext(ctx, sourceID)
-	if err == nil && (source.HistoryOnly || source.MergedIntoSourceID != 0) {
-		err = store.ErrSourceRetired
-	}
 	if err != nil {
-		return nil, nil, errors.Join(err, execution.Release())
+		return nil, nil, err
+	}
+	if source.HistoryOnly || source.MergedIntoSourceID != 0 {
+		return nil, nil, store.ErrSourceRetired
 	}
 	return execution, source, nil
 }

@@ -1,4 +1,4 @@
-package store_test
+package enrichment_test
 
 import (
 	"testing"
@@ -30,9 +30,9 @@ func TestConversationPolicyTierChangeCommitsDuringEnrichmentDispatch(t *testing.
 	run := f.startRun(t, "tier-change")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "tier-change-worker")
-	attempt, _, err := f.store.BeginAttempt(ctx, lease.Token, testAttemptStart(&f, run.ID, "e"))
+	attempt, _, err := f.repo.BeginAttempt(ctx, lease.Token, testAttemptStart(&f, run.ID, "e"))
 	requirements.NoError(err)
-	requirements.NoError(f.store.AuthorizeAttemptDispatch(ctx, attempt.Token))
+	requirements.NoError(f.repo.AuthorizeAttemptDispatch(ctx, attempt.Token))
 	before, err := f.store.GetPersonContext(ctx, f.person.ID)
 	requirements.NoError(err)
 

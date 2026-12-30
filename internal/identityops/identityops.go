@@ -211,7 +211,7 @@ func ResolveSource(ctx context.Context, st Store, selector SourceSelector) (*sto
 	}
 
 	account := strings.TrimSpace(selector.Account)
-	_, collectionErr := st.GetCollectionByName(account)
+	_, collectionErr := st.GetCollectionByNameContext(ctx, account)
 	switch {
 	case collectionErr == nil:
 		return nil, opserr.Invalid(fmt.Errorf("%q is a collection, not an account", account))

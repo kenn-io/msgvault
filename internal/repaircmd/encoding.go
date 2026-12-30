@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -433,6 +434,7 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 		if err != nil {
 			return fmt.Errorf("begin transaction: %w", err)
 		}
+		defer dbcore.RollbackUnlessDone(tx)
 
 		// Only committed repairs need re-embedding, so this batch's IDs join
 		// reembedNeededIDs after the commit succeeds.
@@ -632,6 +634,7 @@ func applyStringRepairs(ctx context.Context, s *store.Store, updateStmt, tableNa
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
+	defer dbcore.RollbackUnlessDone(tx)
 
 	stmt, err := tx.PrepareContext(ctx, s.Rebind(updateStmt))
 	if err != nil {

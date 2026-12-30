@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/personenrichment"
+	enrichmentledger "go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
@@ -91,25 +92,25 @@ func (s *Store) SetPersonTrackingContext(
 func (s *Store) setPersonTrackingTx(
 	ctx context.Context, tx *loggedTx, personID int64, tracked bool,
 ) (*PersonTracking, error) {
-	if s.personEnrichmentTxBarrier != nil {
-		s.personEnrichmentTxBarrier("tracking_before_authority_lock")
+	if s.enrichmentHooks.Tx != nil {
+		s.enrichmentHooks.Tx("tracking_before_authority_lock")
 	}
-	if err := s.lockPersonEnrichmentAuthorityMutationTx(ctx, tx); err != nil {
+	if err := enrichmentledger.LockAuthority(ctx, s.coreTx(tx)); err != nil {
 		return nil, err
 	}
 	if err := s.lockProfileIdentityKeyTxContext(
 		ctx, tx, "person-fact-generation", personID); err != nil {
 		return nil, err
 	}
-	_, err := lockPersonEnrichmentPersonTx(ctx, tx, s.dialect, personID)
+	_, err := enrichmentledger.LockPerson(ctx, s.coreTx(tx), personID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("track person %d: %w", personID, ErrPersonNotFound)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if s.personEnrichmentTxBarrier != nil {
-		s.personEnrichmentTxBarrier("tracking_person_locked")
+	if s.enrichmentHooks.Tx != nil {
+		s.enrichmentHooks.Tx("tracking_person_locked")
 	}
 
 	trackingAdded := false
@@ -168,10 +169,10 @@ func (s *Store) setPersonTrackingTx(
 			}
 		}
 	} else {
-		if s.personEnrichmentTxBarrier != nil {
-			s.personEnrichmentTxBarrier("untrack_authority_removed")
+		if s.enrichmentHooks.Tx != nil {
+			s.enrichmentHooks.Tx("untrack_authority_removed")
 		}
-		if err := s.forceInvalidatePersonEnrichmentTx(ctx, tx, personID); err != nil {
+		if err := enrichmentledger.ForceInvalidate(ctx, s.coreTx(tx), s.personEnrichmentTime, personID); err != nil {
 			return nil, err
 		}
 	}

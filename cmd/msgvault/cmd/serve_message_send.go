@@ -194,11 +194,11 @@ func (a *storeAPIAdapter) runCLIMessageSend(ctx context.Context, req api.CLIRunR
 	if err != nil {
 		return err
 	}
-	execution, err := a.lockBeeperSource(ctx, source.ID)
+	write, err := a.ownSource(ctx, source)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = execution.Release() }()
+	defer write.release()
 	states, err := a.store.WithChatDeliveryAdmissionContext(ctx, source.ID, intent.To, func(ctx context.Context) error {
 		return sendBeeperMessage(ctx, client, source, intent, replyTo, file, &output)
 	})

@@ -57,9 +57,9 @@ func newSourceScopeFixture(t *testing.T) (*store.Store, archive.QueryEngine, htt
 		requirements.NoError(st.UpsertAttachment(t.Context(), fixtures[i].messages[0], identifier+".txt", "text/plain", "", "", 12))
 		requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT id FROM attachments WHERE message_id=?"), fixtures[i].messages[0]).Scan(&fixtures[i].attachment))
 	}
-	_, err := st.CreateCollection("both", "", []int64{fixtures[0].source.ID, fixtures[1].source.ID})
+	_, err := st.CreateCollectionContext(t.Context(), "both", "", []int64{fixtures[0].source.ID, fixtures[1].source.ID})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("other", "", []int64{fixtures[1].source.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "other", "", []int64{fixtures[1].source.ID})
 	requirements.NoError(err)
 	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
 	srv := archive.NewServer(archive.ServerOptions{Store: st, Engine: engine})

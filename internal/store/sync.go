@@ -630,7 +630,7 @@ func (s *Store) startSyncOnce(
 			return 0, fmt.Errorf("acquire source %d sync execution lock: %w", sourceID, err)
 		}
 		defer func() {
-			if retErr != nil {
+			if retID == 0 {
 				retErr = errors.Join(retErr, s.abandonSyncExecutionLock(sourceID, executionLock))
 			}
 		}()
@@ -645,16 +645,7 @@ func (s *Store) startSyncOnce(
 		return 0, fmt.Errorf("begin write tx: %w", err)
 	}
 	committed := false
-	defer func() {
-		if !committed {
-			rollbackCtx, rollbackCancel := context.WithTimeout(
-				context.WithoutCancel(ctx),
-				manualTransactionCleanupTimeout,
-			)
-			defer rollbackCancel()
-			_, _ = conn.ExecContext(rollbackCtx, "ROLLBACK")
-		}
-	}()
+	defer rollbackManualUnlessDone(ctx, conn, &committed)
 
 	rebind := s.dialect.Rebind
 	now := s.dialect.Now()
@@ -732,7 +723,7 @@ func (s *Store) startSyncOnce(
 		return 0, fmt.Errorf("commit: %w", err)
 	}
 	committed = true
-	s.registerSyncExecutionLock(sourceID, syncRunID, executionLock, releaseWhenDone)
+	s.registerSyncExecutionLock(ctx, sourceID, syncRunID, executionLock, releaseWhenDone)
 	return syncRunID, nil
 }
 
@@ -1489,7 +1480,7 @@ func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, 
 		return nil
 	})
 	if err == nil {
-		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
+		completionStore.clearCompletedSyncCursors(ctx, syncID)
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
@@ -1598,7 +1589,7 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 		return nil
 	})
 	if err == nil {
-		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
+		completionStore.clearCompletedSyncCursors(ctx, syncID)
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
@@ -1607,6 +1598,25 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 		completionStore.AttachSavedContacts(ctx)
 	}
 	return result
+}
+
+// clearCompletedSyncCursors drops the checkpoints that a completed run replaces.
+// OwnImport does it once its importer has returned, because a run completed
+// while the importer panics replaces nothing.
+func (s *Store) clearCompletedSyncCursors(ctx context.Context, syncID int64) {
+	if state := s.syncExecutionLocks; state != nil {
+		state.mu.Lock()
+		owner := state.byRun[syncID].owner
+		wait := owner != nil && owner.oneImport
+		if wait {
+			owner.completed = append(owner.completed, syncID)
+		}
+		state.mu.Unlock()
+		if wait {
+			return
+		}
+	}
+	s.clearSupersededSyncCursors(ctx, syncID, false)
 }
 
 // clearSupersededSyncCursors performs best-effort maintenance after the terminal record is durable.
@@ -2304,18 +2314,12 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 	// This runs as a separate Exec rather than inside a transaction
 	// with the source insert. If this Exec fails, the source row is
 	// committed but the All membership is missing — and the next
-	// EnsureDefaultCollection call during writer or daemon startup
+	// EnsureDefaultCollectionContext call during writer or daemon startup
 	// re-adds every source not yet linked. Self-heals
 	// on next CLI invocation; until then collection-scoped reads of
 	// All would miss this source. Acceptable for a single-user tool;
 	// a future refactor can fold this into a withTx.
-	if _, err := s.db.ExecContext(ctx,
-		s.dialect.InsertOrIgnore(
-			`INSERT OR IGNORE INTO collection_sources (collection_id, source_id)
-			 SELECT id, ? FROM collections WHERE name = ?`,
-		),
-		source.ID, DefaultCollectionName,
-	); err != nil {
+	if err := s.addToDefaultCollection(ctx, s.db, source.ID); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

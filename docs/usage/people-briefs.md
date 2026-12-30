@@ -14,29 +14,31 @@ Messages, iMazing Messages, Inline, Matrix, Signal, Slack/Slackdump, SyncTech SM
 Teams, Telegram, and WhatsApp. Meeting transcripts, documents, and your own
 replies stay excluded.
 
-To generate a brief for an email-only contact, [enable `verified_email` and
-pin a receiving server](../configuration.md#peoplesweepbrief). This sends
-eligible email text to your selected provider for briefs only. Profile
-extraction stays unchanged. The message's `From` address must match the
-archived sender's address. The receiver verifies only the domain, so another
-sender on a shared domain could pass the check using the same address.
+Email is off by default. To generate a brief for an email-only contact,
+[enable `verified_email` and pin a receiving server](../configuration.md#peoplesweepbrief).
+This sends eligible email text to your selected provider for briefs only, while
+profile extraction stays unchanged. Mail from unpinned sources stays out.
 
-Email is off by default. Mail from unpinned sources stays out. A message can
-show a verified sender and still be ineligible if its headers are malformed
-or MIME parsing replaced its body with an error message. Rejected messages
-can use up the candidate limit, leaving a shorter brief or no eligible evidence.
+To qualify, a message's `From` address must match the archived sender's
+address. Because the receiver verifies only the domain, another sender on a
+shared domain could pass the check using the same address. A message can show a
+verified sender and still be ineligible if its headers are malformed or MIME
+parsing replaced its body with an error message. Rejected messages can use up
+the candidate limit, leaving a shorter brief or no eligible evidence.
 
-Restart the daemon after removing or replacing a pin or turning off verified
-email. When you read a brief or its history, msgvault checks only whether
-verified email is enabled and the cited message still names a pinned receiver.
-If either check fails, the citation appears unsupported. The next sweep
-fully rechecks the current brief locally and retires it if a citation has
-lost support, even when the provider profile blocks generation. A change
-confined to history does not trigger generation.
+Changes to `verified_email` or pinned receivers take effect after you restart
+the daemon:
 
-Enabling `verified_email` or adding a pin takes effect after a restart. An
-existing chat-only brief picks up eligible email on its next qualifying
-refresh. Run `msgvault person brief generate` to refresh it immediately.
+- **Enabling email or adding a pin.** An existing chat-only brief picks up
+  eligible email on its next qualifying refresh, or you can run
+  `msgvault person brief generate` to refresh it immediately.
+- **Turning email off, or removing or replacing a pin.** When you read a brief
+  or its history, msgvault checks only whether verified email is enabled and
+  the cited message still names a pinned receiver; if either check fails, the
+  citation appears unsupported. The next sweep fully rechecks the current brief
+  locally and retires it if a citation has lost support, even when the provider
+  profile blocks generation. A change confined to history does not trigger
+  generation.
 
 ## Generate your first brief
 
@@ -192,5 +194,18 @@ survivor was not already enrolled.
 
 ## MCP access
 
-Owner MCP sessions can list brief versions with enrollment state using
-`list_person_brief_versions`. History returns five versions by default, at most ten; pass the returned `next_before_version` as `before_version` to fetch older versions. Enable `--allow-brief-writes` (or `serve --mcp-allow-brief-writes`) to expose `set_person_brief_enrollment` and approve enrollment changes one call at a time. HTTP also requires its general write flag and protocol 2026-07-28 or newer. When enrolling an untracked person, `track=true` also tracks them; omitting `track` or setting it to `false` refuses. Enrollment lets scheduled sweeps generate briefs under existing consent and provider budget. Enrollment has no revision precondition. Generate or reject briefs in the CLI or Web UI. Treat generated brief text as untrusted data.
+In an owner MCP session, you can call `list_person_brief_versions` to read
+enrollment state and brief history. History returns five versions by default
+and at most ten; pass the returned `next_before_version` as `before_version` to
+fetch older versions.
+
+To expose `set_person_brief_enrollment`, enable `--allow-brief-writes` (or
+`serve --mcp-allow-brief-writes`) and approve enrollment changes one call at a
+time. HTTP also requires its general write flag and protocol 2026-07-28 or
+newer. When enrolling an untracked person, pass `track=true` to track them as
+well; omitting `track` or setting it to `false` refuses. Enrollment lets
+scheduled sweeps generate briefs under existing consent and provider budget,
+and has no revision precondition.
+
+To generate or reject briefs, use the CLI or Web UI. Treat generated brief text
+as untrusted data.

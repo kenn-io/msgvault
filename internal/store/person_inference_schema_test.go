@@ -105,7 +105,7 @@ func newUninitializedPersonInferenceMigrationStore(t *testing.T) *store.Store {
 func TestPersonInferenceConsentSchemaEnforcesAuditState(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 

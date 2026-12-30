@@ -82,6 +82,8 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/sync"
@@ -1575,7 +1577,7 @@ func recoverNativeOperationRunsAtStartup(ctx context.Context, st *store.Store, l
 	if err != nil {
 		return fmt.Errorf("recover person sweep runs at daemon startup: %w", err)
 	}
-	enrichmentRuns, err := st.RecoverPersonEnrichmentRunsContext(ctx, recoveredAt)
+	enrichmentRuns, err := enrichment.New(st).RecoverPersonEnrichmentRunsContext(ctx, recoveredAt)
 	if err != nil {
 		return fmt.Errorf("recover person enrichment runs at daemon startup: %w", err)
 	}
@@ -2483,19 +2485,25 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runMaintenance(ctx, command, args, emitSubprocess)
 	}
 	if command := a.newDaemonChatSyncCmd(req.Args, req.Cwd); command != nil {
-		return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
+		return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+			return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
+		})
 	}
 	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
 		}
 		if command := newSourceCommand(req.Args); command != nil {
-			return a.runSourceCommand(ctx, command, req, emit)
+			return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+				return a.runSourceCommand(ctx, command, req, emit)
+			})
 		}
 		args := req.Args
 		if len(args) > 0 {
 			if command := a.meetingCommand(args[0], req.Env); command != nil {
-				return a.runMeetingCommand(ctx, command, args[1:], emitSubprocess)
+				return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+					return a.runMeetingCommand(ctx, command, args[1:], emitSubprocess)
+				})
 			}
 		}
 		if req.GrantDecided {
@@ -2840,10 +2848,6 @@ func (a *storeAPIAdapter) GetSourcesByTypeAndAccountContext(
 	return a.store.GetSourcesByTypeAndAccountContext(ctx, sourceType, accountEmail)
 }
 
-func (a *storeAPIAdapter) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
-	return a.store.GetCollectionByName(name)
-}
-
 func (a *storeAPIAdapter) GetCollectionByNameContext(
 	ctx context.Context,
 	name string,
@@ -2851,29 +2855,14 @@ func (a *storeAPIAdapter) GetCollectionByNameContext(
 	return a.store.GetCollectionByNameContext(ctx, name)
 }
 
-func (a *storeAPIAdapter) GetCollectionSourceIDs(name string) ([]int64, error) {
-	return a.store.GetCollectionSourceIDs(name)
-}
-
 func (a *storeAPIAdapter) GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error) {
 	return a.store.GetCollectionSourceIDsContext(ctx, name)
-}
-
-func (a *storeAPIAdapter) ListCollections() ([]*store.CollectionWithSources, error) {
-	return a.store.ListCollections()
 }
 
 func (a *storeAPIAdapter) ListCollectionsContext(
 	ctx context.Context,
 ) ([]*store.CollectionWithSources, error) {
 	return a.store.ListCollectionsContext(ctx)
-}
-
-func (a *storeAPIAdapter) CreateCollection(
-	name, description string,
-	sourceIDs []int64,
-) (*store.Collection, error) {
-	return a.store.CreateCollection(name, description, sourceIDs)
 }
 
 func (a *storeAPIAdapter) CreateCollectionContext(
@@ -2884,20 +2873,12 @@ func (a *storeAPIAdapter) CreateCollectionContext(
 	return a.store.CreateCollectionContext(ctx, name, description, sourceIDs)
 }
 
-func (a *storeAPIAdapter) AddSourcesToCollection(name string, sourceIDs []int64) error {
-	return a.store.AddSourcesToCollection(name, sourceIDs)
-}
-
 func (a *storeAPIAdapter) AddSourcesToCollectionContext(
 	ctx context.Context,
 	name string,
 	sourceIDs []int64,
 ) error {
 	return a.store.AddSourcesToCollectionContext(ctx, name, sourceIDs)
-}
-
-func (a *storeAPIAdapter) RemoveSourcesFromCollection(name string, sourceIDs []int64) error {
-	return a.store.RemoveSourcesFromCollection(name, sourceIDs)
 }
 
 func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
@@ -2910,10 +2891,6 @@ func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
 
 func (a *storeAPIAdapter) RenameCollectionContext(ctx context.Context, name, newName string) error {
 	return a.store.RenameCollectionContext(ctx, name, newName)
-}
-
-func (a *storeAPIAdapter) DeleteCollection(name string) error {
-	return a.store.DeleteCollection(name)
 }
 
 func (a *storeAPIAdapter) DeleteCollectionContext(ctx context.Context, name string) error {
@@ -3183,7 +3160,7 @@ func (a *storeAPIAdapter) SetPersonBriefEnrollmentContext(
 }
 
 func (a *storeAPIAdapter) ResolveEnabledEnrichmentProfiles(ctx context.Context, providers []personenrichment.ProviderConfig, catalog personfacts.Catalog, updated *personenrichment.ProviderConfig) (map[string]personenrichment.ProviderProfile, error) {
-	return a.store.ResolveEnabledEnrichmentProfiles(ctx, providers, catalog, updated)
+	return enrichment.New(a.store).ResolveEnabledEnrichmentProfiles(ctx, providers, catalog, updated)
 }
 
 func (a *storeAPIAdapter) BuildPersonFactCatalogContext(
@@ -3255,7 +3232,7 @@ func (a *storeAPIAdapter) UpdatePersonDisplayNameContext(
 
 func (a *storeAPIAdapter) DeletePersonContext(ctx context.Context, id, expectedRevision int64) error {
 	if !a.personEnrichmentConfig.Enabled {
-		hasHistory, err := a.store.HasPersonEnrichmentAttemptsContext(ctx, id)
+		hasHistory, err := enrichment.New(a.store).HasPersonEnrichmentAttemptsContext(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -3267,7 +3244,7 @@ func (a *storeAPIAdapter) DeletePersonContext(ctx context.Context, id, expectedR
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	hasher, err := enrichmentjob.LoadSuppressionHasher(ctx, a.store, a.personEnrichmentConfig, lookup)
+	hasher, err := enrichmentjob.LoadSuppressionHasher(ctx, enrichment.New(a.store), a.personEnrichmentConfig, lookup)
 	if err != nil {
 		return err
 	}
@@ -3282,7 +3259,7 @@ func (a *storeAPIAdapter) DeletePersonContext(ctx context.Context, id, expectedR
 	return a.store.DeletePersonWithEnrichmentSuppressionsContext(ctx,
 		store.DeletePersonEnrichmentInput{
 			PersonID: id, ExpectedRevision: expectedRevision, Actor: "api",
-			Reason: store.PersonEnrichmentSuppressionDeletion, ConfiguredKeyID: configuredKeyID,
+			Reason: ledger.SuppressionDeletion, ConfiguredKeyID: configuredKeyID,
 			CurrentIdentifiers: current,
 		})
 }
@@ -3720,7 +3697,7 @@ func (a *storeAPIAdapter) HasMailImportsContext(ctx context.Context, sourceID in
 	return a.store.HasMailImportsContext(ctx, sourceID)
 }
 
-func (a *storeAPIAdapter) PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error) {
+func (a *storeAPIAdapter) PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]enrichment.PersonEnrichmentProviderState, error) {
 	states, _, err := enrichmentjob.States(ctx, a.store, cfg, a.lookupEnv, a.lookupProvider)
 	return states, err
 }

@@ -288,3 +288,32 @@ func (s *Store) SettleCommitmentBudget(ctx context.Context, utcDate string, rese
 		return ledger.AdjustDailyUsage(ctx, s.coreTx(tx), utcDate, reserved.Negate(), actual)
 	})
 }
+
+// SettleCommitmentRunBudget settles the daily budget before reporting usage
+// on the run. Takeover can update both rows in either order across attempts.
+// A failure after settlement can leave history short by this call, but the
+// budget is correct. Even a run finished by takeover owns its calls.
+func (s *Store) SettleCommitmentRunBudget(ctx context.Context, r peoplesweep.CommitmentReservation, actual peoplesweep.Usage) error {
+	if err := s.SettleCommitmentBudget(ctx, r.UTCDate, r.Estimate, actual); err != nil {
+		return err
+	}
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE person_sweep_runs SET
+			actual_requests = actual_requests + ?,
+			actual_input_tokens = actual_input_tokens + ?,
+			actual_output_tokens = actual_output_tokens + ?,
+			actual_cost_micro_usd = actual_cost_micro_usd + ?
+			WHERE id = ?`, actual.Requests, actual.InputTokens, actual.OutputTokens, actual.EstimatedCostMicroUSD, r.RunID)
+		if err != nil {
+			return fmt.Errorf("record commitment run usage: %w", err)
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count updated commitment runs: %w", err)
+		}
+		if changed != 1 {
+			return errors.New("record commitment run usage: sweep run is missing")
+		}
+		return nil
+	})
+}
