@@ -536,7 +536,7 @@ func ActivityUsableTime(value *time.Time) bool {
 const activityCandidateIDChunk = 512
 
 // activityCounterpartIDChunk bounds the ID list of one counterpart query.
-// The query repeats the list six times and SQLite caps bound variables at
+// The query repeats the list four times and SQLite caps bound variables at
 // 32,766, so the projector's maximum batch (10,000 candidates) must attach
 // in chunks.
 const activityCounterpartIDChunk = 512
@@ -574,24 +574,24 @@ func (s *Store) attachActivityCounterpartsQueryerContext(
 	return candidates, nil
 }
 
-func (s *Store) attachActivityCounterpartChunkContext(
-	ctx context.Context,
-	queryer contextRowsQuerier,
-	byMessageID map[int64]*ActivityCandidate,
-	messageIDs []any,
-) error {
+func (s *Store) activityCounterpartQuery(messageIDs []any) (string, []any) {
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
 
-	// Repeat the batch filter inside both NOT IN checks so PostgreSQL can
-	// use the message ID index instead of scanning all message_recipients.
+	// Keep the two absence checks uncorrelated so SQLite can build each
+	// list once. PostgreSQL can reuse the batch of recipients in direct.
 	query := `
-		WITH from_envelopes AS (
+		WITH direct AS (
+			SELECT mr.message_id, mr.participant_id, mr.recipient_type,
+			       mr.email_address AS envelope_address
+			FROM message_recipients mr
+			WHERE mr.message_id IN (` + placeholders + `)
+		),
+		from_envelopes AS (
 			SELECT message_id
-			FROM message_recipients
-			WHERE message_id IN (` + placeholders + `)
-			  AND recipient_type = 'from'
-			  AND email_address IS NOT NULL
-			  AND TRIM(email_address) <> ''
+			FROM direct
+			WHERE recipient_type = 'from'
+			  AND envelope_address IS NOT NULL
+			  AND TRIM(envelope_address) <> ''
 			GROUP BY message_id
 		),
 		sender_counterparts AS (
@@ -609,10 +609,9 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			JOIN participants p ON p.id = m.sender_id
 			WHERE m.id IN (` + placeholders + `)
 			  AND m.id NOT IN (
-				SELECT message_id
-				FROM message_recipients
-				WHERE message_id IN (` + placeholders + `)
-				  AND recipient_type = 'from'
+				SELECT d.message_id
+				FROM direct d
+				WHERE d.recipient_type = 'from'
 			  )
 		),
 		raw_counterparts AS (
@@ -649,10 +648,8 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			JOIN participants p ON p.id = cp.participant_id
 			WHERE m.id IN (` + placeholders + `)
 			  AND m.id NOT IN (
-				SELECT message_id
-				FROM message_recipients
-				WHERE message_id IN (` + placeholders + `)
-				  AND recipient_type IN ('to', 'cc', 'bcc')
+				SELECT d.message_id FROM direct d
+				WHERE d.recipient_type IN ('to', 'cc', 'bcc')
 			  )
 			UNION ALL
 			SELECT
@@ -735,8 +732,22 @@ func (s *Store) attachActivityCounterpartChunkContext(
 		LEFT JOIN person_participants pp ON pp.participant_id = cp.participant_id
 		ORDER BY cp.message_id, cp.participant_id, cp.recipient_type`
 
-	args := slices.Repeat(messageIDs, 6)
-	rows, err := queryer.QueryContext(ctx, s.dialect.Rebind(query), args...)
+	args := make([]any, 0, len(messageIDs)*4)
+	args = append(args, messageIDs...)
+	args = append(args, messageIDs...)
+	args = append(args, messageIDs...)
+	args = append(args, messageIDs...)
+	return s.dialect.Rebind(query), args
+}
+
+func (s *Store) attachActivityCounterpartChunkContext(
+	ctx context.Context,
+	queryer contextRowsQuerier,
+	byMessageID map[int64]*ActivityCandidate,
+	messageIDs []any,
+) error {
+	query, args := s.activityCounterpartQuery(messageIDs)
+	rows, err := queryer.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("load activity counterparts: %w", err)
 	}
