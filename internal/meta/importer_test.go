@@ -1,11 +1,13 @@
 package meta
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -18,8 +20,41 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+type panicSourceLookupWriter struct{}
+
+func (panicSourceLookupWriter) Write(p []byte) (int, error) {
+	// Target the full source lookup after the store hands off the lock.
+	if bytes.Contains(p, []byte("display_name")) && bytes.Contains(p, []byte("FROM sources WHERE id =")) {
+		panic("source lookup log failed")
+	}
+	return len(p), nil
+}
+
+func panicOnSourceLookup(ctx context.Context) context.Context {
+	logger := slog.New(slog.NewTextHandler(panicSourceLookupWriter{}, nil))
+	return sqltrace.WithLogger(ctx, logger, sqltrace.Options{FullTrace: true})
+}
+
+func TestImportRetryAfterSourceLookupPanic(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f, client := newGraphFixture(t)
+	imp := NewImporter(st, client)
+	_, err := imp.Register(t.Context(), "9", "100")
+	require.NoError(t, err)
+	calls := f.calls
+	require.PanicsWithValue(t, "source lookup log failed", func() {
+		_, _ = imp.Import(panicOnSourceLookup(t.Context()), "9", "100", ImportOptions{})
+	})
+	assert.Equal(t, calls, f.calls)
+	assert.Zero(t, st.DB().Stats().InUse)
+	sum, err := imp.Import(t.Context(), "9", "100", ImportOptions{})
+	require.NoError(t, err)
+	assert.Positive(t, sum.MessagesAdded)
+}
 
 // HTTP fixture exercises the actual wire decoder, importer and archive. All
 // identities and messages are synthetic; no native provider configuration.
