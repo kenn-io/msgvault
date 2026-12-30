@@ -4166,18 +4166,9 @@ func runScheduledTeamsSync(ctx context.Context, src *store.Source, s *store.Stor
 	logger := state.logger
 	email := src.Identifier
 
-	// Seed the default identity and converge legacy migrations before
-	// syncing, for parity with the Gmail/IMAP daemon paths. add-teams
-	// already does both, so this is a no-op in the normal flow, but it
-	// ensures a Teams source created by another path still gets its
-	// "me" identity. Auto-default-identity must run BEFORE the legacy
-	// migration retry (see account_identity.go); serve is a daemon, so
-	// the confirmation message has no terminal and is discarded.
+	// add-teams already confirms the account's own identity. This covers a
+	// Teams source created another way, and changes nothing otherwise.
 	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, src.ID, email, email, "account-identifier", logger)
-	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
-
 	if err := refreshConversationPolicyForSync(ctx, s, currentConversationPolicySettingsSource(state), time.Now()); err != nil {
 		return err
 	}

@@ -194,7 +194,7 @@ func (a *storeAPIAdapter) savedConfig() (*config.Config, error) {
 	if !snapshot.Exists {
 		return a.config, nil
 	}
-	cfg, err := config.LoadClientConfigFile(snapshot, a.config.HomeDir)
+	cfg, err := a.config.ReloadClientConfigFile(snapshot)
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
