@@ -69,11 +69,15 @@ func activityState(ctx context.Context, st *store.Store, loc *time.Location) (un
 	if err != nil {
 		return false, false, err
 	}
-	if transition.Active {
+	// Only the first generation has no rows dated in a previous timezone.
+	if transition.Active && transition.Generation > 1 {
 		return false, false, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
 	}
 	if transition.Target != "" && transition.Target != loc.String() {
 		return false, false, fmt.Errorf("%w: activity index timezone is %q, configured timezone is %q", ErrActivityRebuildRequired, transition.Target, loc.String())
+	}
+	if transition.Active {
+		return true, true, nil
 	}
 	pending, err = st.ActivityProjectionPendingContext(ctx)
 	return transition.Target == "", pending, err
@@ -229,7 +233,7 @@ func buildLatestDay(ctx context.Context, src Sources, req Request, loc *time.Loc
 	if err := buildDay(ctx, src, req, loc, now, out); err != nil {
 		return err
 	}
-	if req.Date != "" || req.From != "" || req.To != "" || req.Days != 0 {
+	if out.ActivityUninitialized || req.Date != "" || req.From != "" || req.To != "" || req.Days != 0 {
 		return nil
 	}
 	for _, day := range out.Days {

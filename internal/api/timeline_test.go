@@ -536,6 +536,37 @@ func TestTimelineReadQueuesProjection(t *testing.T) {
 	}
 }
 
+func TestTimelineDuringFirstIndex(t *testing.T) {
+	f := storetest.New(t)
+	day := time.Date(2024, 2, 1, 12, 0, 0, 0, time.UTC)
+	for _, date := range []time.Time{day, day.AddDate(0, 0, 1)} {
+		f.PersistEmail(storetest.EmailSpec{From: "sender@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: date})
+	}
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC", BatchSize: 1, MaxBatches: 1})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.ErrorIs(t, err, activity.ErrWorkRemaining)
+
+	sched := newMockScheduler()
+	srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: sched, Logger: testLogger()})
+	t.Cleanup(func() { shutdownLoopServer(t, srv) })
+	for _, query := range []string{"?date=2024-02-01", ""} {
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline"+query, nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var tl timeline.Timeline
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+		assert.True(t, tl.ActivityUninitialized)
+		assert.True(t, tl.ActivityPending)
+		assert.Empty(t, tl.History)
+		if query != "" {
+			require.Len(t, tl.Days, 1)
+			assert.NotEmpty(t, tl.Days[0].Bursts)
+		}
+	}
+	assert.Contains(t, sched.startedJobs, ActivityProjectionJob)
+}
+
 func TestFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
 	for _, endpoint := range []string{"loops", "timeline"} {
 		t.Run(endpoint, func(t *testing.T) {

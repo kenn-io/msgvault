@@ -127,6 +127,20 @@ func seedTimelineArchive(t *testing.T) (*storetest.Fixture, timeline.Sources, in
 	return f, src, alicePerson.ID, msg1, msg2, "evt:" + strconv.FormatInt(evtID, 10)
 }
 
+func TestTimelineDuringTimezoneRebuild(t *testing.T) {
+	f, src, _, _, _, _ := seedTimelineArchive(t)
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: ny.String(), BatchSize: 1, MaxBatches: 1})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.ErrorIs(t, err, activity.ErrWorkRemaining)
+
+	src.Location = ny
+	_, err = timeline.Build(t.Context(), src, timeline.Request{Scope: timeline.Scope{Owner: true}})
+	require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
+}
+
 func TestTimelinePartialPersonHandle(t *testing.T) {
 	f := storetest.New(t)
 	id := f.EnsureParticipant("alice@example.test", "@alice", "example.test")
