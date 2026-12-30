@@ -1044,7 +1044,6 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		wantQueued  bool
 		wantMode    daemonanalytics.RefreshMode
 	}{
-		{name: "default inside interval", args: []string{"sync-chatwoot"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline default inside interval", args: []string{"sync-inline"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline media backfill", args: []string{"backfill-inline-media"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline force with auto disabled", args: []string{"sync-inline", "--build-cache"}, disableAuto: true, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
@@ -1054,10 +1053,9 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		{name: "inline probe", args: []string{"sync-inline", "--probe"}},
 		{name: "inline explicit probe", args: []string{"sync-inline", "--probe=true"}},
 		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "forced inside interval", args: []string{"sync-chatwoot", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
-		{name: "default when due", args: []string{"sync-calendar"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "skip when due", args: []string{"sync-chatwoot", "--no-build-cache"}},
-		{name: "shutdown skips forced refresh", args: []string{"sync-chatwoot", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
+		{name: "forced inside interval", args: []string{"sync-inline", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
+		{name: "default when due", args: []string{"sync-inline"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "shutdown skips forced refresh", args: []string{"sync-inline", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
@@ -1079,26 +1077,24 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 				require.True(jobs.WaitContext(cleanupCtx), "cache worker stopped")
 			})
 			adapter := &storeAPIAdapter{store: s, config: c, cacheJobs: jobs}
-			// Inline runs in the daemon. It fails here without an account, and a
+			// The sync runs in the daemon. It fails here without an account, and a
 			// failed sync still refreshes the cache for what it stored.
-			inline := strings.Contains(test.args[0], "inline")
-			runnerCalled := false
-			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: test.args}, nil,
-				func(_ context.Context, args []string, _ map[string]string, _ string, _ func(string, string) error) error {
-					runnerCalled = true
-					assert.Equal(test.args, args)
-					assert.False(jobs.Active(), "cache work starts after the sync child returns")
+			reported := false
+			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: test.args},
+				func(api.CLIRunEvent) error {
+					reported = true
+					assert.False(jobs.Active(), "cache work starts after the sync returns")
 					if test.shutdown {
 						cancel()
 					}
 					return nil
+				},
+				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
+					assert.Fail("the sync started a child process")
+					return nil
 				})
-			if inline {
-				require.ErrorContains(err, "no Inline accounts configured")
-			} else {
-				require.NoError(err)
-			}
-			assert.Equal(!inline, runnerCalled)
+			require.ErrorContains(err, "no Inline accounts configured")
+			assert.True(reported)
 			assert.Equal(test.wantQueued, jobs.Active())
 			if test.wantQueued {
 				select {

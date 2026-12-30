@@ -2489,6 +2489,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
 		}
+		if command := newSourceCommand(req.Args); command != nil {
+			return a.runSourceCommand(ctx, command, req, emit)
+		}
 		args := req.Args
 		if req.GrantDecided {
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
