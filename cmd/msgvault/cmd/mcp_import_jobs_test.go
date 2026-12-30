@@ -3,6 +3,9 @@ package cmd
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/jobctx"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -218,38 +222,66 @@ func TestMCPImportRealWorker(t *testing.T) {
 	}
 }
 
+// Serial because the synthetic Gmail transport replaces http.DefaultTransport.
 func TestImportFailureWhileWriteWaits(t *testing.T) {
+	_, restore := seedTokenEnv(t, gmailOnlyTokenJSON)
+	defer restore()
+	cfg, err := config.Load("", os.Getenv("MSGVAULT_HOME"))
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	// Discovery records this error before it starts the ready Gmail account.
+	bad, err := st.GetOrCreateSource("imap", "bad@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), bad.ID, `{"host":42}`))
+	source, err := st.GetOrCreateSource("gmail", scopeEscalationAccount)
+	require.NoError(t, err)
+	_, err = st.CreateSyncOperation(source.ID, "failure")
+	require.NoError(t, err)
+
 	gate := api.NewSerialOperationGate()
 	logger := slog.New(slog.DiscardHandler)
 	sched, media := daemonjobs.New(nil, logger, daemonjobs.Combine(), gate, nil)
 	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
-	a := &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), embeddingsScheduler: sched, logger: logger}
-	source, err := a.store.GetOrCreateSource("gmail", "archive@example.com")
-	require.NoError(t, err)
-	_, err = a.store.CreateSyncOperation(source.ID, "failure")
-	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	a := &storeAPIAdapter{store: st, config: cfg, embeddingsScheduler: sched, logger: logger}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	release, ok := gate.BeginLabeledWorkContext(ctx, "import")
 	require.True(t, ok)
 	defer release()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if unlock, acquired := gate.BeginRequestWorkContext(ctx, "save view"); acquired {
+
+	// Queue the writer only once Gmail is in flight. The import owns the gate,
+	// so the request stays blocked until the scheduler cancels the attempt.
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	var cause error
+	http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, "gmail.googleapis.com", r.URL.Host)
+		if unlock, acquired := gate.BeginRequestWorkContext(r.Context(), "save view"); acquired {
 			unlock()
+			assert.Fail(t, "writer acquired the gate during import")
 		}
-	}()
-	require.Eventually(t, gate.HasRequestWaiters, time.Second, time.Millisecond)
-	a.config = lifecycleTestConfig(t.TempDir())
-	req := api.CLISyncRequest{OperationID: "failure", Full: true, SourceID: source.ID, SourceIDSet: true, YieldGate: func() bool { assert.Fail(t, "a provider failure must not retry"); return false }}
+		cause = context.Cause(r.Context())
+		return nil, r.Context().Err()
+	})
+	req := api.CLISyncRequest{OperationID: "failure", Full: true, YieldGate: func() bool {
+		assert.Fail(t, "a provider failure must not retry")
+		return false
+	}}
+	var stderr strings.Builder
 	err = a.RunCLISync(ctx, req, func(event api.CLISyncEvent) error {
+		assert.NotEqual(t, "outcome", event.Type)
 		if event.Type == "stderr" {
-			assert.True(t, gate.HasRequestWaiters())
+			stderr.WriteString(event.Data)
 		}
 		return nil
 	})
-	cancel()
-	<-done
+	require.ErrorIs(t, cause, jobctx.ErrYieldedToWaiter)
+	require.NoError(t, ctx.Err())
 	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.NotErrorIs(t, err, errCLIInterrupted)
+	assert.Contains(t, stderr.String(), "bad@example.test: malformed sync_config")
+	op, err := st.GetSyncOperation("failure")
+	require.NoError(t, err)
+	assert.Equal(t, "failed", op.Status)
+	assert.True(t, op.FinishedAt.Valid)
 }
