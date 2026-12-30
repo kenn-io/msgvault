@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synccmd"
@@ -117,9 +118,7 @@ func newSyncSynctechSMSCmd() *cobra.Command {
 			if src == nil {
 				return fmt.Errorf("synctech-sms source %q not found", args[0])
 			}
-			if src.Path != "" {
-				src.Path = request.path(src.Path)
-			}
+			src.Path = importcmd.CallerPath(request.cwd, src.Path)
 			env, cleanup, err := request.open(cmd.Context())
 			if err != nil {
 				return err

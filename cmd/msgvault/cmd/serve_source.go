@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -77,14 +76,6 @@ type sourceRequestKey struct{}
 func sourceRequestFrom(cmd *cobra.Command) *sourceRequest {
 	request, _ := cmd.Context().Value(sourceRequestKey{}).(*sourceRequest)
 	return request
-}
-
-// path resolves a relative file name against the caller's directory.
-func (r *sourceRequest) path(name string) string {
-	if r.cwd == "" || filepath.IsAbs(name) {
-		return name
-	}
-	return filepath.Join(r.cwd, name)
 }
 
 // open prepares the archive for new messages. The returned function finishes

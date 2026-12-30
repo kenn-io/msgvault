@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/feeds"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -56,7 +57,7 @@ removed feed again resumes it.`,
 			}
 			defer cleanup()
 			if opml != "" {
-				return followOPML(cmd.Context(), env.Store, request.path(opml), cmd.OutOrStdout())
+				return followOPML(cmd.Context(), env.Store, importcmd.CallerPath(request.cwd, opml), cmd.OutOrStdout())
 			}
 			defer request.noteInterrupt(cmd, "\nInterrupted. Saving feed progress...")()
 			summary, err := feeds.NewSyncer(env.Store, newFeedFetcher(), env.Logger).Follow(cmd.Context(), args)

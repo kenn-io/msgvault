@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -181,6 +182,27 @@ func TestSourceCommandsNeedNoConfigFile(t *testing.T) {
 		assert.Equal(t, want, out.String())
 	}
 	assert.NoFileExists(t, cfg.ConfigFilePath())
+}
+
+func TestFeedsAddOpensPathAsItsCallerWould(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows resolves link/.. before following the link")
+	}
+	caller, other := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(other, "nested"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(other, "nested"), filepath.Join(caller, "link")))
+	require.NoError(t, os.WriteFile(filepath.Join(other, "feeds.opml"), []byte(`<opml version="2.0"><body><outline type="rss" text="One" xmlUrl="https://one.example.com/feed.xml"/></body></opml>`), 0o600))
+	// Following the link first, as the caller's shell does, never reaches this file.
+	require.NoError(t, os.WriteFile(filepath.Join(caller, "feeds.opml"), []byte("not OPML"), 0o600))
+	cfg := sourceTestConfig(t)
+	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	var out strings.Builder
+	err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", "feeds", "add", "--opml", "link/../feeds.opml"}, Cwd: caller}, func(event api.CLIRunEvent) error {
+		out.WriteString(event.Data)
+		return nil
+	})
+	require.NoError(t, err, out.String())
+	assert.Contains(t, out.String(), "Following 1 new feeds")
 }
 
 func TestSynctechSyncResolvesPathForItsCaller(t *testing.T) {
