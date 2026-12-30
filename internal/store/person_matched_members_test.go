@@ -8,11 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	type fixture struct {
 		st                *store.Store
 		saved, other      int64
@@ -83,7 +85,7 @@ func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
 		}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fixture{st: storetest.New(t).Store}
+			f := &fixture{st: emptiedFixture(t, shared).Store}
 			source, err := f.st.GetOrCreateSource("gmail", "me@example.com")
 			require.NoError(t, err)
 			f.source = source.ID
@@ -121,6 +123,7 @@ func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
 }
 
 func TestMergedContactTakesOverTheMembershipOfTheOther(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name string
 		// absorbed is merged into survivor, before the match is rejected.
@@ -141,7 +144,7 @@ func TestMergedContactTakesOverTheMembershipOfTheOther(t *testing.T) {
 			func(saved, _, outside int64) []int64 { return []int64{saved, outside + 1} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := storetest.New(t).Store
+			st := emptiedFixture(t, shared).Store
 			ids := make([]int64, 3)
 			for i, name := range []string{"@saved", "@matched", "@outside"} {
 				var err error

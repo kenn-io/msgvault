@@ -331,6 +331,10 @@ func advanceMatchesCursor(advance CursorAdvance, cursor GenerationCursor) bool {
 }
 
 type WorkStore interface {
+	// EnsurePersonSweepWork publishes work even when extraction is caught up.
+	// forceAvailable clears retry backoff for an explicit generation request;
+	// automatic scheduling preserves it. Untracked people return false.
+	EnsurePersonSweepWork(ctx context.Context, personID int64, forceAvailable bool) (bool, error)
 	StartPersonSweepRun(ctx context.Context, input StartRun) (Run, error)
 	FinishPersonSweepRun(ctx context.Context, runID string, status RunStatus, completedAt time.Time) error
 	StartPersonSweepAttempt(ctx context.Context, input StartAttempt) error
@@ -409,9 +413,11 @@ type Worker struct {
 	Brief          BriefStore
 	Archive        BriefArchive
 	SenderAuthPins map[int64][]string
-	Clock          func() time.Time
-	NewID          func() string
-	WorkerID       string
+	// Commitments reads promises after the people in a run. Nil turns it off.
+	Commitments CommitmentStore
+	Clock       func() time.Time
+	NewID       func() string
+	WorkerID    string
 }
 
 func personSweepAttemptEnvelopeHash(cursors []GenerationCursor) (string, error) {
@@ -478,7 +484,7 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	// would otherwise be claimable and the manual request would silently do
 	// nothing. Enrollment was already required above.
 	if w.forcedSinglePersonBrief(request) {
-		if _, err := w.Brief.EnsurePersonSweepWork(ctx, request.PersonID, true); err != nil {
+		if _, err := w.Store.EnsurePersonSweepWork(ctx, request.PersonID, true); err != nil {
 			cleanupCtx, cancel := personSweepCleanupContext(ctx)
 			defer cancel()
 			finishErr := w.Store.FinishPersonSweepRun(cleanupCtx, runID, RunFailed, w.now())
@@ -550,10 +556,21 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 			break
 		}
 	}
+	// A request for one person's brief asks for nothing else. Losing a lease or
+	// one person's failure says nothing about messages still to be read.
+	unusable := false
+	if ctx.Err() == nil && !w.forcedSinglePersonBrief(request) {
+		var usage Usage
+		usage, unusable, err = w.readCommitments(ctx, runID, request.PersonID, profile, now)
+		firstErr = errors.Join(firstErr, err)
+		if result.Usage, err = result.Usage.Add(usage); err != nil {
+			firstErr = errors.Join(firstErr, err)
+		}
+	}
 	status := RunSucceeded
 	if firstErr != nil && result.PeopleSucceeded == 0 {
 		status = RunFailed
-	} else if firstErr != nil || (deferred > 0 && result.PeopleSucceeded > 0) ||
+	} else if firstErr != nil || unusable || (deferred > 0 && result.PeopleSucceeded > 0) ||
 		result.PeopleSucceeded+deferred != result.PeopleAttempted {
 		status = RunPartial
 	}
@@ -1358,7 +1375,7 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 					// Other window failures belong to this person's attempt. The
 					// normal brief call records them without blocking extraction
 					// for everyone else in the run.
-					if _, err := w.Brief.EnsurePersonSweepWork(ctx, personID, false); err != nil {
+					if _, err := w.Store.EnsurePersonSweepWork(ctx, personID, false); err != nil {
 						return fmt.Errorf("publish person %d brief work: %w", personID, err)
 					}
 				}

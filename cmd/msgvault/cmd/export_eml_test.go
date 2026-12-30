@@ -456,9 +456,17 @@ func TestExportEMLThreadKeepsInitialMembershipDuringInsert(t *testing.T) {
 		}, RawMIME: []byte(name)})
 		return err
 	}
-	for i := 1; i <= 501; i++ {
-		require.NoError(persist(fmt.Sprintf("original-%03d", i), base.Add(time.Duration(i)*time.Minute)))
-	}
+	at := func(position int) time.Time { return base.Add(time.Duration(position) * time.Minute) }
+	require.NoError(persist("original-001", at(1)))
+	require.NoError(persist("original-002", at(2)))
+	// Pass the 500 messages that one internal batch holds. The filler has no
+	// original MIME, so the export lists it without downloading it.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+		WITH RECURSIVE filler(i) AS (SELECT 3 UNION ALL SELECT i + 1 FROM filler WHERE i < 500)
+		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at)
+		SELECT ?, ?, 'filler-' || i, 'email', ? FROM filler`), src.ID, conv, at(3))
+	require.NoError(err)
+	require.NoError(persist("original-501", at(501)))
 	var inserted sync.Once
 	cmd, out, dataDir := emlArchiveCommand(t, st, func(r *http.Request) {
 		if r.URL.Path == "/api/v1/cli/message/original" ||
@@ -470,11 +478,12 @@ func TestExportEMLThreadKeepsInitialMembershipDuringInsert(t *testing.T) {
 	require.NoError(runExportEMLThread(cmd, "original-001", "", outDir))
 	entries, err := os.ReadDir(outDir)
 	require.NoError(err)
-	require.Len(entries, 501)
-	for i, entry := range entries {
-		assert.Equal(fmt.Sprintf("%03d-original-%03d.eml", i+1, i+1), entry.Name())
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
 	}
-	assert.Contains(out.String(), "Exported 501 of 501 messages")
+	assert.Equal([]string{"001-original-001.eml", "002-original-002.eml", "501-original-501.eml"}, names)
+	assert.Contains(out.String(), "Exported 3 of 501 messages")
 }
 
 // Some providers number their messages, so a hidden archive ID can equal

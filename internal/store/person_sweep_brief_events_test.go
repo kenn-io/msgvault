@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
@@ -283,9 +284,9 @@ func TestPersonSweepEventRetirementRequiresLeaseAndExactVersion(t *testing.T) {
 	f, now, _ := newStoreEventFixture(t, "fence")
 	st, person := f.Journal.Store, f.Journal.AlicePersonID
 	brieftest.RunEvent(t, f, peoplesweep.BriefModeForce)
-	_, err := st.EnsurePersonSweepWork(t.Context(), person, true)
+	_, err := sweep.New(st).EnsurePersonSweepWork(t.Context(), person, true)
 	require.NoError(err)
-	lease, err := st.ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err := sweep.New(st).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		PersonID: person, WorkerID: "event-retirement-test", LeaseDuration: time.Minute,
 	})
 	require.NoError(err)

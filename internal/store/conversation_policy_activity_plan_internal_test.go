@@ -50,73 +50,78 @@ func TestConversationPolicyActivityQueryPlansStayRoomBounded(t *testing.T) {
 	requirements.NoError(err)
 	defer func() { _ = tx.Rollback() }()
 
-	otherPIDs := make([]int64, 200)
-	for i := range otherPIDs {
-		var pid int64
-		err = tx.QueryRowContext(ctx, st.Rebind(
-			`INSERT INTO participants(email_address, display_name, domain) VALUES(?, ?, 'example.test') RETURNING id`,
-		), fmt.Sprintf("peer-%03d@example.test", i), fmt.Sprintf("Peer %03d", i)).Scan(&pid)
-		requirements.NoError(err)
-		otherPIDs[i] = pid
-	}
-
-	// Unrelated email threads with non-empty 'from' envelopes (50% owner).
-	for i := range 20 {
-		var convID int64
-		err = tx.QueryRowContext(ctx, st.Rebind(
-			`INSERT INTO conversations(source_id, source_conversation_id, conversation_type, title) VALUES(?, ?, 'email_thread', ?) RETURNING id`,
-		), emailSrc.ID, fmt.Sprintf("email-conv-%02d", i), fmt.Sprintf("Email %02d", i)).Scan(&convID)
-		requirements.NoError(err)
-		for j := range 50 {
-			sender := otherPIDs[(i*50+j)%len(otherPIDs)]
-			addr := fmt.Sprintf("peer-%03d@example.test", (i*50+j)%len(otherPIDs))
-			fromMe := j%2 == 0
-			if fromMe {
-				sender = ownerPID
-				addr = "owner@example.test"
+	// Many rows per statement: each execution pays for the message triggers.
+	insert := func(into string, rows [][]any) {
+		t.Helper()
+		for chunk := range slices.Chunk(rows, 250) {
+			var args []any
+			for _, row := range chunk {
+				args = append(args, row...)
 			}
-			var msgID int64
-			err = tx.QueryRowContext(ctx, st.Rebind(
-				`INSERT INTO messages(source_id, source_message_id, conversation_id, sender_id, message_type, sent_at, source_is_from_me) VALUES(?, ?, ?, ?, 'email', ?, ?) RETURNING id`,
-			), emailSrc.ID, fmt.Sprintf("em-%02d-%02d", i, j), convID, sender, now.Add(-time.Duration(i*50+j+1)*time.Minute), fromMe).Scan(&msgID)
-			requirements.NoError(err)
-			_, err = tx.ExecContext(ctx, st.Rebind(
-				`INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address) VALUES(?, ?, 'from', ?)`,
-			), msgID, sender, addr)
+			group := "(?" + strings.Repeat(", ?", len(chunk[0])-1) + ")"
+			_, err := tx.ExecContext(ctx, st.Rebind(`INSERT INTO `+into+` VALUES `+group+strings.Repeat(", "+group, len(chunk)-1)), args...)
 			requirements.NoError(err)
 		}
 	}
+	conversation := func(sourceID int64, key, kind string) (id int64) {
+		t.Helper()
+		requirements.NoError(tx.QueryRowContext(ctx, st.Rebind(
+			`INSERT INTO conversations(source_id, source_conversation_id, conversation_type, title) VALUES(?, ?, ?, ?) RETURNING id`,
+		), sourceID, key, kind, key).Scan(&id))
+		return id
+	}
 
-	// Unrelated Slack channels where the owner dominates 'from' and 'mention' rows.
-	for i := range 10 {
-		var convID int64
-		err = tx.QueryRowContext(ctx, st.Rebind(
-			`INSERT INTO conversations(source_id, source_conversation_id, conversation_type, title) VALUES(?, ?, 'channel', ?) RETURNING id`,
-		), slackSrc.ID, fmt.Sprintf("C_BULK_%02d", i), fmt.Sprintf("bulk-%02d", i)).Scan(&convID)
-		requirements.NoError(err)
-		for j := range 150 {
-			sender := otherPIDs[(i*150+j)%len(otherPIDs)]
-			fromMe := j%2 == 0
-			if fromMe {
-				sender = ownerPID
-			}
-			var msgID int64
-			err = tx.QueryRowContext(ctx, st.Rebind(
-				`INSERT INTO messages(source_id, source_message_id, conversation_id, sender_id, message_type, sent_at, source_is_from_me) VALUES(?, ?, ?, ?, 'slack', ?, ?) RETURNING id`,
-			), slackSrc.ID, fmt.Sprintf("sl-%02d-%03d", i, j), convID, sender, now.Add(-time.Duration(i*150+j+1)*time.Minute), fromMe).Scan(&msgID)
-			requirements.NoError(err)
-			_, err = tx.ExecContext(ctx, st.Rebind(
-				`INSERT INTO message_recipients(message_id, participant_id, recipient_type) VALUES(?, ?, 'from')`,
-			), msgID, sender)
-			requirements.NoError(err)
-			if !fromMe && j%5 == 0 {
-				_, err = tx.ExecContext(ctx, st.Rebind(
-					`INSERT INTO message_recipients(message_id, participant_id, recipient_type) VALUES(?, ?, 'mention')`,
-				), msgID, ownerPID)
-				requirements.NoError(err)
+	var peers [][]any
+	for i := range 200 {
+		peers = append(peers, []any{fmt.Sprintf("peer-%03d@example.test", i), fmt.Sprintf("Peer %03d", i), "example.test"})
+	}
+	insert(`participants(email_address, display_name, domain)`, peers)
+	var otherPIDs []int64
+	peerRows, err := tx.QueryContext(ctx, `SELECT id FROM participants WHERE email_address LIKE 'peer-%' ORDER BY email_address`)
+	requirements.NoError(err)
+	for peerRows.Next() {
+		var id int64
+		requirements.NoError(peerRows.Scan(&id))
+		otherPIDs = append(otherPIDs, id)
+	}
+	requirements.NoError(peerRows.Err())
+	requirements.NoError(peerRows.Close())
+	requirements.Len(otherPIDs, len(peers))
+
+	// Unrelated email threads with non-empty 'from' envelopes (50% owner), and
+	// unrelated Slack channels where the owner dominates 'from' and 'mention' rows.
+	var messages [][]any
+	for _, bulk := range []struct {
+		sourceID                     int64
+		conversations, perRoom       int
+		key, conversationType, mtype string
+	}{
+		{emailSrc.ID, 20, 50, "em", "email_thread", "email"},
+		{slackSrc.ID, 10, 150, "sl", "channel", "slack"},
+	} {
+		for i := range bulk.conversations {
+			convID := conversation(bulk.sourceID, fmt.Sprintf("%s-conv-%02d", bulk.key, i), bulk.conversationType)
+			for j := range bulk.perRoom {
+				n := i*bulk.perRoom + j
+				sender, fromMe := otherPIDs[n%len(otherPIDs)], j%2 == 0
+				if fromMe {
+					sender = ownerPID
+				}
+				messages = append(messages, []any{
+					bulk.sourceID, fmt.Sprintf("%s-%02d-%03d", bulk.key, i, j), convID, sender, bulk.mtype,
+					now.Add(-time.Duration(n+1) * time.Minute), fromMe,
+				})
 			}
 		}
 	}
+	insert(`messages(source_id, source_message_id, conversation_id, sender_id, message_type, sent_at, source_is_from_me)`, messages)
+	_, err = tx.ExecContext(ctx, `INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address)
+		SELECT m.id, m.sender_id, 'from', CASE WHEN m.message_type = 'email' THEN p.email_address END
+		FROM messages m JOIN participants p ON p.id = m.sender_id`)
+	requirements.NoError(err)
+	_, err = tx.ExecContext(ctx, st.Rebind(`INSERT INTO message_recipients(message_id, participant_id, recipient_type)
+		SELECT id, CAST(? AS BIGINT), 'mention' FROM messages WHERE message_type = 'slack' AND NOT source_is_from_me AND source_message_id LIKE '%5'`), ownerPID)
+	requirements.NoError(err)
 
 	// Target small Slack room with 20 messages, 1 owner message, 1 reply, and 1 owner mention.
 	var targetRoom, secondTargetRoom int64

@@ -15,6 +15,7 @@ import (
 )
 
 func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, uid, fraction string
 		nanoseconds         int
@@ -24,7 +25,7 @@ func TestMeetingRecordFractionalExceptionImportAndListing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			calendarFixture(t, st, "master", `{"id":"series","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "owner@example.com")
 			wire := fmt.Sprintf(`{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00.%sZ"},"start":{"dateTime":"2027-03-14T12:00:00Z"},"end":{"dateTime":"2027-03-14T13:00:00Z"}%s}`, tc.fraction, tc.uid)
 			imported, err := gcalmodel.DecodeEvent([]byte(wire))

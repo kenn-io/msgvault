@@ -1,26 +1,15 @@
 package cmd
 
 import (
+	"context"
 	"errors"
-	"fmt"
-	"os"
-	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/telegram"
+	"go.kenn.io/msgvault/internal/importcmd"
 )
 
-// telegramCLIOptions holds import-telegram's flags for the closure-built
-// command, mirroring the Slackdump command's shape.
-type telegramCLIOptions struct {
-	Me                string
-	Limit             int
-	NoResume          bool
-	NoDefaultIdentity bool
-}
-
-func newImportTelegramCmd() *cobra.Command {
-	var opts telegramCLIOptions
+func newImportTelegramCmd(run importRunner) *cobra.Command {
+	var opts importcmd.TelegramOptions
 	cmd := &cobra.Command{
 		Use:   "import-telegram <export-dir>",
 		Short: "Import a Telegram export",
@@ -49,10 +38,8 @@ Examples:
 			if opts.Limit < 0 {
 				return errors.New("--limit must be non-negative")
 			}
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-			}
-			return runImportTelegram(cmd, args[0], opts)
+			opts.Dir = args[0]
+			return run(cmd, args, func(ctx context.Context, archive importcmd.Archive) error { return archive.Telegram(ctx, opts) })
 		},
 	}
 	cmd.Flags().StringVar(&opts.Me, "me", "", "your numeric Telegram user ID (overrides the export's owner)")
@@ -62,76 +49,6 @@ Examples:
 	return cmd
 }
 
-func runImportTelegram(cmd *cobra.Command, exportDir string, opts telegramCLIOptions) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	if info, err := os.Stat(exportDir); err != nil {
-		return fmt.Errorf("source directory not found: %w", err)
-	} else if !info.IsDir() {
-		return fmt.Errorf("source path is not a directory: %s", exportDir)
-	}
-
-	dbPath := cfg.DatabaseDSN()
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
-	defer stop()
-
-	owner := opts.Me
-	if owner == "" {
-		owner = "from export"
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Telegram export from %s\n", exportDir)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n\n", owner)
-
-	summary, err := telegram.Import(ctx, s, telegram.ImportOptions{
-		Me:             opts.Me,
-		RootDir:        exportDir,
-		AttachmentsDir: cfg.AttachmentsDir(),
-		Limit:          opts.Limit,
-		NoResume:       opts.NoResume,
-		Logger:         state.logger,
-	})
-	err = errors.Join(err, runExportPostImportMigrations(ctx, cmd.OutOrStdout(), s, summary.SourceID, opts.NoDefaultIdentity, state))
-	if err != nil {
-		var cacheErr error
-		if summary.SourceID != 0 {
-			cacheErr = rebuildCacheAfterWrite(ctx, dbPath, state)
-		}
-		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run to continue.")
-		}
-		return errors.Join(fmt.Errorf("import failed: %w", err), cacheErr)
-	}
-
-	_, _ = fmt.Fprintln(cmd.OutOrStdout())
-	if summary.WasResumed {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Resumed from checkpoint.")
-	}
-	if summary.LimitReached {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import paused at --limit. More messages remain; re-run to continue.")
-	} else {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import complete!")
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:         %s\n", summary.Duration.Round(time.Millisecond))
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Chats:            %d processed, %d skipped\n", summary.ChatsProcessed, summary.ChatsSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:         %d added, %d updated, %d skipped\n", summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Service skipped:  %d\n", summary.ServiceMessagesSkipped)
-	if summary.UnsupportedEntriesSkipped > 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unsupported skipped: %d\n", summary.UnsupportedEntriesSkipped)
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Participants:     %d\n", summary.ParticipantsResolved)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:      %d stored, %d missing\n", summary.AttachmentsStored, summary.AttachmentsMissing)
-	return rebuildCacheAfterWrite(ctx, dbPath, state)
-}
-
 func init() {
-	rootCmd.AddCommand(newImportTelegramCmd())
+	rootCmd.AddCommand(newImportTelegramCmd(forwardImport))
 }

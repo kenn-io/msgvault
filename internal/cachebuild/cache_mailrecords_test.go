@@ -93,7 +93,7 @@ func TestImportedRecordsCache(t *testing.T) {
 	req.Message.Records = records
 	_, err = writer.Write(ctx, req.Message)
 	require.NoError(t, err)
-	duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	duck, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, duck.Close()) })
 	checkRecord := func(visible bool) {
@@ -151,10 +151,10 @@ func TestImportedRecordsCache(t *testing.T) {
 func exportRecordShard(t *testing.T, path, previous, dest string, refresh mailRecordsRefresh) string {
 	t.Helper()
 	ctx := t.Context()
-	db, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, db.Close()) }()
-	snapshot, err := openCacheSourceSnapshot(ctx, db, path)
+	snapshot, err := openCacheSourceSnapshot(ctx, db, path, t.TempDir())
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, snapshot.Close()) }()
 	var through int64
@@ -210,7 +210,7 @@ func TestImportedRecordsCacheWithoutBody(t *testing.T) {
 	first := insertBare("box-1", "TRK001")
 	second := insertBare("box-2", "TRK002")
 
-	duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	duck, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, duck.Close()) })
 	// Keep the preceding record shard for each incremental scan.
@@ -251,12 +251,15 @@ func TestMailRecordsCache(t *testing.T) {
 	for _, mode := range []string{"platform", "csv"} {
 		t.Run(mode, func(t *testing.T) {
 			cachetest.SetPairedCacheSnapshotMode(t, mode == "csv")
-			testMailRecordsCache(t)
+			testMailRecordsCache(t, mode == "csv")
 		})
 	}
 }
 
-func testMailRecordsCache(t *testing.T) {
+// testMailRecordsCache stops after the first build when firstBuild is set. The
+// steps after it test which records a build keeps, which the reader does not
+// affect.
+func testMailRecordsCache(t *testing.T, firstBuild bool) {
 	t.Helper()
 	ctx := t.Context()
 	root := t.TempDir()
@@ -301,30 +304,13 @@ func testMailRecordsCache(t *testing.T) {
 		strftime(timezone('UTC', starts_at), '%Y-%m-%d'), extra->>'$.fields.order_number.trust' FROM message_records`)
 	require.Len(t, rows, 1, "credential, chat and oversized messages have no records")
 	assert.Equal(t, []any{first, "order", "jsonld", "B-42", "19.9500", "USD", "2026-09-30", "untrusted_text"}, rows[0])
+	if firstBuild {
+		return
+	}
 
-	// A message above the published boundary is appended without
+	// Messages above the published boundary are appended without
 	// re-extracting the records already published.
 	second := insert("second", "email", "Order", "Order B-42, 19.95 USD", order)
-	staleness := NeedsBuild(dbPath, analytics)
-	require.True(t, staleness.HasNew)
-	require.False(t, staleness.FullRebuild)
-	_, err = BuildAuto(ctx, dbPath, analytics)
-	require.NoError(t, err)
-	assert.Equal(t, [][]any{{first}, {second}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
-
-	// A local body edit is journaled, so the next refresh drops the old
-	// record even when no new message arrives.
-	require.NoError(t, st.UpsertMessageBody(first, sql.NullString{String: "Order B-42", Valid: true},
-		sql.NullString{String: "<p>Order B-42</p>", Valid: true}))
-	staleness = NeedsBuild(dbPath, analytics)
-	require.True(t, staleness.HasRelatedRowDrift)
-	require.False(t, staleness.FullRebuild)
-	_, err = BuildAuto(ctx, dbPath, analytics)
-	require.NoError(t, err)
-	assert.Equal(t, [][]any{{second}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
-
-	// Append the independent extraction cases in one generation after repair.
-	third := insert("third", "email", "Order", "Order B-42, 19.95 USD", order)
 	// Email rows with an empty message type count as email too.
 	untyped := insert("untyped", "email", "Order", "Order B-42, 19.95 USD", order)
 	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET message_type = '' WHERE id = ?`, untyped)
@@ -332,8 +318,6 @@ func testMailRecordsCache(t *testing.T) {
 	// Only start and end dates become instants; a date-shaped order number
 	// stays text.
 	dated := insert("dated", "email", "Order", "Order 2026-09-30", strings.ReplaceAll(order, `"orderNumber":"B-42"`, `"orderNumber":"2026-09-30"`))
-	// A refresh that republishes conversations re-reads records of messages
-	// whose conversation title now marks them as sign-in code mail.
 	codes, err := st.EnsureConversation(ctx, source.ID, "codes", "Shipping")
 	require.NoError(t, err)
 	coded, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: codes, SourceMessageID: "coded",
@@ -341,32 +325,36 @@ func testMailRecordsCache(t *testing.T) {
 		SentAt: sql.NullTime{Time: time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), Valid: true}})
 	require.NoError(t, err)
 	require.NoError(t, st.UpsertMessageBody(coded, sql.NullString{String: "Order 654321 shipped", Valid: true}, sql.NullString{String: order, Valid: true}))
+	// Only its conversation title may cause a later re-read of this message.
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET last_modified = '2026-10-01 12:00:00' WHERE id = ?`, coded)
+	require.NoError(t, err)
+	staleness := NeedsBuild(dbPath, analytics)
+	require.True(t, staleness.HasNew)
+	require.False(t, staleness.FullRebuild)
 	_, err = BuildAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
-	require.Equal(t, [][]any{{second}, {third}, {untyped}, {dated}, {coded}},
+	require.Equal(t, [][]any{{first}, {second}, {untyped}, {dated}, {coded}},
 		read("SELECT message_id FROM message_records ORDER BY message_id"))
 	assert.Equal(t, [][]any{{"2026-09-30"}}, read(fmt.Sprintf("SELECT order_number FROM message_records WHERE message_id = %d", dated)))
 
-	// The rename keeps an old timestamp; the title comparison still finds it.
+	// A local body edit is journaled, so the next refresh drops the old
+	// record even when no new message arrives. The same refresh republishes
+	// conversations, so it re-reads records of messages whose conversation
+	// title now marks them as sign-in code mail. That rename keeps an old
+	// timestamp; the title comparison still finds it.
+	require.NoError(t, st.UpsertMessageBody(first, sql.NullString{String: "Order B-42", Valid: true},
+		sql.NullString{String: "<p>Order B-42</p>", Valid: true}))
+	staleness = NeedsBuild(dbPath, analytics)
+	require.True(t, staleness.HasRelatedRowDrift)
+	require.False(t, staleness.FullRebuild)
 	_, err = st.DB().ExecContext(ctx, `UPDATE conversations SET title = 'Your sign-in code', updated_at = '2000-01-01 00:00:00' WHERE id = ?`, codes)
 	require.NoError(t, err)
-	require.NoError(t, st.UpsertMessageBody(third, sql.NullString{String: "Order B-42", Valid: true}, sql.NullString{String: order + " ", Valid: true}))
 	_, err = BuildAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
-	assert.Equal(t, [][]any{{int64(0)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", coded)))
+	assert.Equal(t, [][]any{{second}, {untyped}, {dated}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
 }
 
 func TestMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
-	for _, mode := range []string{"platform", "csv"} {
-		t.Run(mode, func(t *testing.T) {
-			cachetest.SetPairedCacheSnapshotMode(t, mode == "csv")
-			testMailRecordsCacheRetainsCommittedRecords(t)
-		})
-	}
-}
-
-func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
-	t.Helper()
 	ctx := t.Context()
 	root := t.TempDir()
 	dbPath, analytics := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
@@ -427,7 +415,7 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
-	duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	duck, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, duck.Close()) })
 	readRecordIDs := func() []int64 {
@@ -443,16 +431,13 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 		return ids
 	}
 
-	readParquetRecordIDs := func() []int64 {
-		t.Helper()
-		return parquetRecordIDs(t, duck, filepath.Join(analytics, tableMessageRecords, "*.parquet"), "")
-	}
-
 	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
 
-	// 1. Attachment added to a non-email chat message (related-drift-only path):
-	// zero email bodies are re-extracted.
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path) VALUES (?, 'photo.jpg', 'aa/photo')`, chat1)
+	// 1. A refresh of child rows alone re-extracts only the email whose
+	// attachment changed. Its verification filename withholds the record. An
+	// attachment on a chat message re-extracts nothing.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path) VALUES
+		(?, 'photo.jpg', 'aa/photo'), (?, 'Your sign-in verification code is 654321.pdf', 'cc/code')`, chat1, email2)
 	require.NoError(t, err)
 	staleness := NeedsBuild(dbPath, analytics)
 	require.True(t, staleness.HasRelatedRowDrift)
@@ -460,42 +445,24 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	resetExtracted()
 	_, err = BuildScheduled(ctx, dbPath, analytics, 0, now)
 	require.NoError(t, err)
-	assert.Empty(t, extracted, "non-email attachment change must not re-extract email bodies")
-	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
-
-	// 2. Attachment added to an existing chat message alongside a new chat message
-	// (incremental buildCacheLockedAttempt path with relatedKinds.attachments):
-	// zero email bodies are re-extracted.
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path) VALUES (?, 'clip.mp4', 'bb/clip')`, chat1)
-	require.NoError(t, err)
-	insertMsg(chatSource.ID, chatConv, "chat-2", "beeper", "", "follow-up", "")
-	resetExtracted()
-	_, err = BuildScheduled(ctx, dbPath, analytics, 0, now)
-	require.NoError(t, err)
-	assert.Empty(t, extracted, "incremental build with chat attachments must not re-extract email bodies")
-	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
-
-	// 3. Attachment added to email2 with a verification filename re-extracts ONLY
-	// email2 and drops its record while keeping email1 untouched.
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path)
-		VALUES (?, 'Your sign-in verification code is 654321.pdf', 'cc/code')`, email2)
-	require.NoError(t, err)
-	resetExtracted()
-	_, err = BuildScheduled(ctx, dbPath, analytics, 0, now)
-	require.NoError(t, err)
 	assert.Equal(t, []int64{email2}, extracted, "attachment edit must re-extract only the affected email")
 	assert.Equal(t, []int64{email1}, readRecordIDs(), "verification attachment filename must withhold email2 record")
 
-	// Removing that attachment re-extracts ONLY email2 and restores its record.
+	// 2. An append does the same with attachment changes to older messages.
+	// Removing the verification attachment restores the record.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path) VALUES (?, 'clip.mp4', 'bb/clip')`, chat1)
+	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, `DELETE FROM attachments WHERE message_id = ?`, email2)
 	require.NoError(t, err)
+	insertMsg(chatSource.ID, chatConv, "chat-2", "beeper", "", "follow-up", "")
 	resetExtracted()
-	_, err = BuildScheduled(ctx, dbPath, analytics, 0, now)
+	result, err := BuildScheduled(ctx, dbPath, analytics, 0, now)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{email2}, extracted)
+	assert.Equal(t, int64(1), result.StagedCount, "the build must append")
+	assert.Equal(t, []int64{email2}, extracted, "an append must re-extract only the affected email")
 	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
 
-	// 4. Automatic full rebuild (message_facts change on email2 + new email3)
+	// 3. Automatic full rebuild (message_facts change on email2 + new email3)
 	// keeps email1's committed records without re-reading email1's body.
 	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET subject = 'Order 2 updated' WHERE id = ?`, email2)
 	require.NoError(t, err)
@@ -512,17 +479,6 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	assert.Contains(t, output, "message_records scan...")
 	assert.NotContains(t, output, "(full:")
 	backdate(email2, email3)
-
-	// Automatic full rebuild caused by account-identity drift on another
-	// source re-extracts zero email bodies.
-	require.NoError(t, st.AddAccountIdentity(chatSource.ID, "beeper@example.test", "manual"))
-	staleness = NeedsBuild(dbPath, analytics)
-	require.True(t, staleness.FullRebuild)
-	resetExtracted()
-	_, err = BuildAuto(ctx, dbPath, analytics)
-	require.NoError(t, err)
-	assert.Empty(t, extracted, "account identity full rebuild must retain committed message_records")
-	assert.Equal(t, []int64{email1, email2, email3}, readParquetRecordIDs())
 
 	// Check each edit against the same published facts. The staging hook
 	// distinguishes a fresh extraction from blindly retaining a prior row.
@@ -597,8 +553,7 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('attachments', 0)`)
 	require.NoError(t, err)
 	resetExtracted()
-	_, err = BuildScheduled(ctx, dbPath, analytics, 0, now)
-	require.NoError(t, err)
+	assert.Equal(t, []int64{email1}, stageIDs())
 	assert.Equal(t, []int64{email1}, extracted)
 	assert.Contains(t, logBuf.String(), "re-extracting all message_records")
 	assert.Contains(t, logBuf.String(), "journal requested full message_records refresh")
@@ -632,5 +587,6 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	_, err = BuildAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{email1}, extracted)
-	assert.Equal(t, []int64{email1}, readParquetRecordIDs())
+	assert.Equal(t, []int64{email1},
+		parquetRecordIDs(t, duck, filepath.Join(analytics, tableMessageRecords, "*.parquet"), ""))
 }

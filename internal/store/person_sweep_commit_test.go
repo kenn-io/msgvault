@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/sweep"
 )
 
 type personSweepApplyFixture struct {
@@ -62,7 +63,7 @@ func newPersonSweepApplyFixtureWithBudget(
 	require.NoError(t, err)
 	key := peoplesweep.CursorKey{PersonID: personID, SourceLane: peoplesweep.SourceConversationText,
 		ProgramFingerprint: program, CatalogFingerprint: catalog.Fingerprint}
-	cursors, err := st.EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
+	cursors, err := sweep.New(st).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
 	require.NoError(t, err)
 	require.Len(t, cursors, 1)
 	envelope := []peoplesweep.GenerationCursor{{Key: key,
@@ -73,12 +74,12 @@ func newPersonSweepApplyFixtureWithBudget(
 	require.NoError(t, err)
 	digest := sha256.Sum256(encoded)
 	runID, attemptID := "run-"+suffix, "attempt-"+suffix
-	_, err = st.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: runID,
+	_, err = sweep.New(st).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: runID,
 		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 		ProgramFingerprint: program, CatalogFingerprint: catalog.Fingerprint,
 		ProviderFingerprint: profile, StartedAt: personFactLedgerNow})
 	require.NoError(t, err)
-	require.NoError(t, st.StartPersonSweepAttempt(t.Context(), peoplesweep.StartAttempt{
+	require.NoError(t, sweep.New(st).StartPersonSweepAttempt(t.Context(), peoplesweep.StartAttempt{
 		ID: attemptID, RunID: runID, PersonID: personID, LeaseFence: 1,
 		Mode: peoplesweep.RunIncremental, CursorEnvelope: envelope,
 		EnvelopeHash: hex.EncodeToString(digest[:]), StartedAt: personFactLedgerNow,
@@ -130,14 +131,14 @@ func newPersonSweepApplyFixtureWithBudget(
 	reservedCost, err := peoplesweep.EstimateCostMicroUSD(
 		peoplesweep.TokenUsage{InputTokens: 3, OutputTokens: 2}, budget)
 	require.NoError(t, err)
-	reservation, err := st.ReservePersonSweepBudget(t.Context(), peoplesweep.BudgetReservationRequest{
+	reservation, err := sweep.New(st).ReservePersonSweepBudget(t.Context(), peoplesweep.BudgetReservationRequest{
 		RunID: runID, AttemptID: attemptID, BatchOrdinal: 0, CallOrdinal: 0,
 		Purpose: peoplesweep.ProviderCallPurposePrimary, PersonID: personID,
 		ProviderFingerprint: profile, UTCDate: "2026-08-23", InputHash: strings.Repeat("c", 64),
 		ItemCount: 1, EstimatedRequests: 1, EstimatedInputTokens: 3,
 		EstimatedOutputTokens: 2, EstimatedCostMicroUSD: reservedCost, Budget: budget})
 	require.NoError(t, err)
-	require.NoError(t, st.MarkPersonSweepBudgetStarted(t.Context(), reservation, lease))
+	require.NoError(t, sweep.New(st).MarkPersonSweepBudgetStarted(t.Context(), reservation, lease))
 	request.Batches = []peoplesweep.CompletedBatch{{Ordinal: 0, CallOrdinal: 0,
 		Purpose: peoplesweep.ProviderCallPurposePrimary, ReservationID: reservation.ID,
 		InputHash: reservation.Request.InputHash, ProviderRequestID: "request-1",
@@ -207,9 +208,9 @@ func TestApplyPersonSweepCommitsPrimaryAndRepairCallHistory(t *testing.T) {
 	repairRequest.EstimatedInputTokens = 4
 	repairRequest.EstimatedOutputTokens = 2
 	repairRequest.EstimatedCostMicroUSD = 6
-	repair, err := f.store.ReservePersonSweepBudget(t.Context(), repairRequest)
+	repair, err := sweep.New(f.store).ReservePersonSweepBudget(t.Context(), repairRequest)
 	require.NoError(err)
-	require.NoError(f.store.MarkPersonSweepBudgetStarted(t.Context(), repair, f.lease))
+	require.NoError(sweep.New(f.store).MarkPersonSweepBudgetStarted(t.Context(), repair, f.lease))
 	f.request.Batches = append(f.request.Batches, peoplesweep.CompletedBatch{
 		Ordinal: 0, CallOrdinal: 1, Purpose: peoplesweep.ProviderCallPurposeRepair,
 		ReservationID: repair.ID, InputHash: repair.Request.InputHash,
@@ -383,7 +384,7 @@ func TestApplyPersonSweepRevokedConsentChargesUsageOnly(t *testing.T) {
 	_, err = f.store.ApplyPersonSweep(t.Context(), f.request)
 	requirements.ErrorIs(err, peoplesweep.ErrPersonSweepConsentRevoked)
 	checks.Zero(personFactProjectionRowCount(t, f.store, "person_fact_generations"))
-	requirements.NoError(f.store.FinalizePersonSweepFailure(t.Context(), peoplesweep.FailureFinalization{
+	requirements.NoError(sweep.New(f.store).FinalizePersonSweepFailure(t.Context(), peoplesweep.FailureFinalization{
 		Lease: f.lease, AttemptID: f.attemptID, Class: peoplesweep.FailurePolicy,
 		RetryAt: personFactLedgerNow.Add(time.Hour), Reservations: []peoplesweep.BudgetReservation{f.reservation},
 		Completed: []peoplesweep.CompletedUsage{{BatchOrdinal: 0, CallOrdinal: 0,
@@ -721,20 +722,6 @@ func TestApplyPersonSweepGenerationCollisionRollsBack(t *testing.T) {
 		FROM person_sweep_attempts WHERE id = ?`, f.attemptID).Scan(&generationID, &generationKey))
 	checks.False(generationID.Valid)
 	checks.Empty(generationKey)
-}
-
-func TestPersonSweepApplyLockPlanOrdersDailyUsageBeforeWork(t *testing.T) {
-	assert.Equal(t, []personSweepLockCoordinate{
-		{kind: personSweepLockDailyUsage, value: "2026-08-22"},
-		{kind: personSweepLockDailyUsage, value: "2026-08-23"},
-		{kind: personSweepLockBatch, value: "2026-08-23", ordinal: 1},
-		{kind: personSweepLockBatch, value: "2026-08-22", ordinal: 2},
-		{kind: personSweepLockBatch, value: "2026-08-23", ordinal: 3},
-		{kind: personSweepLockWork, personID: 7},
-	}, personSweepUsageWorkLockPlan([]personSweepBatchCoordinate{
-		{ordinal: 3, day: "2026-08-23"}, {ordinal: 2, day: "2026-08-22"},
-		{ordinal: 1, day: "2026-08-23"},
-	}, 7))
 }
 
 type blockingSweepAligner struct {

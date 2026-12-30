@@ -1995,6 +1995,26 @@ type ListLoopsErrorResponseJSON503 = ErrorResponse
 
 type ListLoopsErrorResponseJSONDefault = ErrorResponse
 
+type SetCommitmentDecisionResponse = CommitmentDecisionResponse
+
+type SetCommitmentDecisionErrorResponse = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON403 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON404 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON413 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON415 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON500 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSON503 = ErrorResponse
+
+type SetCommitmentDecisionErrorResponseJSONDefault = ErrorResponse
+
 type MarkLoopDoneResponse = LoopDecisionResponse
 
 type MarkLoopDoneErrorResponse = ErrorResponse
@@ -2984,6 +3004,14 @@ type PreviewPersonTiersErrorResponse = ErrorResponse
 type PreviewPersonTiersErrorResponseJSON = ErrorResponse
 
 type PreviewPersonTiersErrorResponseJSONDefault = ErrorResponse
+
+type FindPeopleWhoKnowResponse = WhoKnowsResponse
+
+type FindPeopleWhoKnowErrorResponse = ErrorResponse
+
+type FindPeopleWhoKnowErrorResponseJSON = ErrorResponse
+
+type FindPeopleWhoKnowErrorResponseJSONDefault = ErrorResponse
 
 type DeletePersonErrorResponse = ErrorResponse
 
@@ -6358,6 +6386,22 @@ type ListLoopsResp struct {
 	JSONDefault  *ListLoopsErrorResponseJSONDefault
 }
 
+type SetCommitmentDecisionResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *SetCommitmentDecisionResponse
+	JSON400      *SetCommitmentDecisionErrorResponse
+	JSON401      *SetCommitmentDecisionErrorResponseJSON
+	JSON403      *SetCommitmentDecisionErrorResponseJSON403
+	JSON404      *SetCommitmentDecisionErrorResponseJSON404
+	JSON413      *SetCommitmentDecisionErrorResponseJSON413
+	JSON415      *SetCommitmentDecisionErrorResponseJSON415
+	JSON500      *SetCommitmentDecisionErrorResponseJSON500
+	JSON503      *SetCommitmentDecisionErrorResponseJSON503
+	JSONDefault  *SetCommitmentDecisionErrorResponseJSONDefault
+}
+
 type MarkLoopDoneResp503Headers struct {
 	RetryAfter string `header:"Retry-After"`
 }
@@ -7233,6 +7277,16 @@ type PreviewPersonTiersResp struct {
 	JSON409      *PreviewPersonTiersErrorResponse
 	JSON503      *PreviewPersonTiersErrorResponseJSON
 	JSONDefault  *PreviewPersonTiersErrorResponseJSONDefault
+}
+
+type FindPeopleWhoKnowResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *FindPeopleWhoKnowResponse
+	JSON400      *FindPeopleWhoKnowErrorResponse
+	JSON503      *FindPeopleWhoKnowErrorResponseJSON
+	JSONDefault  *FindPeopleWhoKnowErrorResponseJSONDefault
 }
 
 type DeletePersonResp struct {

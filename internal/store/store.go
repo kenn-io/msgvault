@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -738,6 +739,20 @@ func (s *Store) optimizeAfterSync(ctx context.Context) {
 			s.syncOptimizeHook()
 		}
 		s.optimizeSQLiteBestEffort(ctx, "successful sync", true)
+	}
+}
+
+// WriteOnce runs a single transaction under the same sync fence as Core.Write,
+// without retrying the callback on contention.
+func (s *Store) WriteOnce(ctx context.Context, fn func(dbcore.BoundTx) error) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error { return fn(s.coreTx(tx)) })
+}
+
+func (s *Store) TimestampParam(t time.Time) any { return s.dialect.TimestampParam(t) }
+
+func (s *Store) coreTx(tx *loggedTx) dbcore.BoundTx {
+	return dbcore.BoundTx{
+		Tx: storeCoreTx{loggedTx: tx, store: s}, Dialect: s.dialect, Postgres: s.IsPostgreSQL(),
 	}
 }
 

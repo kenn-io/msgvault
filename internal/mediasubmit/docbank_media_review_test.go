@@ -15,6 +15,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/mediadelivery"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -422,7 +423,7 @@ func TestBeeperMediaOperationRawReadFailure(t *testing.T) {
 		conn, err := world.st.DB().Conn(t.Context())
 		require.NoError(err)
 		require.NoError(conn.Raw(func(driverConn any) error {
-			sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+			sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 			require.True(ok)
 			sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 				if action == sqlite3.SQLITE_READ && table == "message_raw" {
@@ -1473,7 +1474,7 @@ func sqliteAuthorizerRefresher(t *testing.T, st *store.Store, authorizer func(in
 		conn, err := st.DB().Conn(t.Context())
 		require.NoError(t, err)
 		require.NoError(t, conn.Raw(func(driverConn any) error {
-			sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+			sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 			if !ok {
 				return fmt.Errorf("expected SQLite connection, got %T", driverConn)
 			}

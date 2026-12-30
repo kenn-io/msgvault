@@ -30,7 +30,8 @@ import (
 func stubMaintenanceCache(t *testing.T, build func(context.Context, func(api.CLICacheBuildEvent) error) error) {
 	t.Helper()
 	old := streamMaintenanceCache
-	streamMaintenanceCache = func(ctx context.Context, _, _ bool, emit func(api.CLICacheBuildEvent) error) error {
+	streamMaintenanceCache = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
+		assert.Equal(t, buildCacheModeAuto, mode)
 		return build(ctx, emit)
 	}
 	t.Cleanup(func() { streamMaintenanceCache = old })

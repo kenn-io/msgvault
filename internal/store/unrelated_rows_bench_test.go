@@ -160,3 +160,30 @@ func BenchmarkVisualCleanupPageUnrelatedPublications(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkListDeferredAttachmentRepairs runs the lookup every Gmail sync starts with while the account and its recorded repairs grow.
+func BenchmarkListDeferredAttachmentRepairs(b *testing.B) {
+	for _, messages := range []int{100000, 400000} {
+		b.Run(fmt.Sprintf("messages=%d", messages), func(b *testing.B) {
+			st, source, _ := newUnrelatedRowsBenchStore(b, messages)
+			run, err := st.StartSyncContext(b.Context(), source.ID, "full")
+			require.NoError(b, err)
+			recorded := 0
+			for _, repairs := range []int{0, 300, 20000} {
+				execBenchSeed(b, st, `INSERT INTO sync_run_items (sync_run_id, source_message_id, phase, status, error_kind, error_message)
+					SELECT CAST(? AS BIGINT), source_message_id, 'attachment_repair', 'skipped', 'attachment_inconclusive', 'MIME decoder v1'
+					FROM messages ORDER BY id LIMIT ? OFFSET ?`, run, repairs-recorded, recorded)
+				recorded = repairs
+				analyzeBenchSeed(b, st)
+				b.Run(fmt.Sprintf("repairs=%d", repairs), func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						found, err := st.ListDeferredAttachmentRepairsContext(b.Context(), source.ID)
+						require.NoError(b, err)
+						require.Len(b, found, repairs)
+					}
+				})
+			}
+		})
+	}
+}

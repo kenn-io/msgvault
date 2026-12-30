@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/clitest"
 )
 
@@ -112,10 +113,7 @@ func TestDeletionPurgeEndToEndOverDaemonHTTP(t *testing.T) {
 	cfg.HomeDir = homeDir
 	cfg.Data.DataDir = homeDir
 
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 
 	// Seed an offline mbox source and a live synced gmail source.
 	mboxSrc, err := st.GetOrCreateSource("mbox", "old@example.com")

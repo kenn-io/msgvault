@@ -397,7 +397,7 @@ func TestCatalogSchemas(t *testing.T) {
 				semanticProperties := []string{"query"}
 				if shape.semantic {
 					searchMessagesProperties = append(searchMessagesProperties, "explain", "min_score", "mode")
-					semanticProperties = []string{"account", "explain", "limit", "min_score", "mode", "offset", "query", "source_id"}
+					semanticProperties = []string{"account", "explain", "limit", "min_score", "mode", "offset", "query", "rerank", "source_id"}
 				}
 				sort.Strings(searchMessagesProperties)
 				checks.Equal(searchMessagesProperties, toolPropertyNames(t, byName[messages.ToolSearchMessages]))

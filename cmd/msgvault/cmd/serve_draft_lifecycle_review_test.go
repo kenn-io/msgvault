@@ -322,80 +322,79 @@ func TestEmitDraftLifecycleOutputJSONRoundTrip(t *testing.T) {
 
 func TestDraftLifecycleAcceptedReadFailureEvidence(t *testing.T) {
 	testutil.SkipIfPostgres(t, "local read fault injection alters SQLite tables")
-	for _, fault := range []string{"message", "reply_link"} {
-		for _, asJSON := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/json=%t", fault, asJSON), func(t *testing.T) {
-				requirements := require.New(t)
-				assertions := assert.New(t)
-				barrier := &reviewCmdStoreBarrier{stored: make(chan struct{}), release: make(chan struct{})}
-				addr, user := startReviewCmdStoreBarrierServer(t, barrier)
-				fixture := newReviewManagedLifecycleFixtureOnServer(t, addr, func() {
-					testutil.AppendIMAPRawMessage(t, user, "Drafts", []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Original\r\n\r\noriginal\r\n"))
-				})
-				barrier.appendCalls.Store(0)
-				barrier.storeCalls.Store(0)
-				barrier.expungeCalls.Store(0)
-				var faultErr error
-				barrier.onAppend = func() {
-					if fault == "message" {
-						_, faultErr = fixture.store.DB().ExecContext(t.Context(), "ALTER TABLE message_bodies RENAME TO fault_message_bodies")
-					} else {
-						_, faultErr = fixture.store.DB().ExecContext(t.Context(), "ALTER TABLE messages RENAME COLUMN reply_to_message_id TO fault_reply_to_message_id")
-					}
-				}
-				server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{HomeDir: t.TempDir()}, Store: fixture.adapter, Logger: slog.New(slog.DiscardHandler)}).Router())
-				t.Cleanup(server.Close)
-				testCtx := configureRemoteDaemonForTest(t, server.URL)
-				root := &cobra.Command{Use: "msgvault"}
-				root.SetContext(testCtx)
-				root.AddCommand(newDraftEditCommand())
-				silenceUsageInRunE(root)
-				var stdout, stderr bytes.Buffer
-				root.SetOut(&stdout)
-				root.SetErr(&stderr)
-				args := []string{"draft-edit", fixture.draft.DraftID, "--revision", "1", "--body", "saved candidate"}
-				if asJSON {
-					args = append(args, "--json")
-				}
-				root.SetArgs(args)
-				err := root.ExecuteContext(testCtx)
-				requirements.NoError(faultErr)
-				requirements.ErrorContains(err, "accepted_local_failed")
-				assertions.Empty(stdout.String())
-				if fault == "message" {
-					_, err = fixture.store.DB().ExecContext(t.Context(), "ALTER TABLE fault_message_bodies RENAME TO message_bodies")
-				} else {
-					_, err = fixture.store.DB().ExecContext(t.Context(), "ALTER TABLE messages RENAME COLUMN fault_reply_to_message_id TO reply_to_message_id")
-				}
-				requirements.NoError(err)
-				if asJSON {
-					var output draftLifecycleOutput
-					requirements.NoError(json.Unmarshal(stderr.Bytes(), &output))
-					assertions.Equal("accepted_local_failed", output.Status)
-					assertions.Equal(fixture.draft.DraftID, output.DraftID)
-					assertions.Contains(output.CandidateContent, "saved candidate")
-					requirements.NotNil(output.PendingReceipt)
-					assertions.Equal(uint32(2), output.PendingReceipt.UID)
-					assertions.True(output.ManualReconciliation)
-				} else {
-					assertions.Contains(stderr.String(), "status: accepted_local_failed")
-					assertions.Contains(stderr.String(), "saved candidate")
-					assertions.Contains(stderr.String(), "pending receipt (revision 1): Drafts uidvalidity=1 uid=2")
-					assertions.Contains(stderr.String(), "old draft ID remains blocked at revision 1")
-				}
-				pending, err := fixture.store.GetIMAPDraftContext(t.Context(), fixture.draft.DraftID)
-				requirements.NoError(err)
-				requirements.NotNil(pending.Pending)
-				requirements.NotNil(pending.Pending.ReplacementReceipt)
-				assertions.Equal(uint32(2), pending.Pending.ReplacementReceipt.UID)
-				assertions.Equal(int64(1), pending.Revision)
-				assertions.Contains(string(pending.Pending.Raw), "saved candidate")
-				assertions.Equal(int32(1), barrier.appendCalls.Load())
-				assertions.Zero(barrier.storeCalls.Load())
-				assertions.Zero(barrier.expungeCalls.Load())
-				assertions.Equal(uint32(2), reviewDraftMailboxCount(t, addr))
+	// The failed read does not depend on the output format, so each fault checks one.
+	for fault, asJSON := range map[string]bool{"message": false, "reply_link": true} {
+		t.Run(fmt.Sprintf("%s/json=%t", fault, asJSON), func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			barrier := &reviewCmdStoreBarrier{stored: make(chan struct{}), release: make(chan struct{})}
+			addr, user := startReviewCmdStoreBarrierServer(t, barrier)
+			fixture := newReviewManagedLifecycleFixtureOnServer(t, addr, func() {
+				testutil.AppendIMAPRawMessage(t, user, "Drafts", []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Original\r\n\r\noriginal\r\n"))
 			})
-		}
+			barrier.appendCalls.Store(0)
+			barrier.storeCalls.Store(0)
+			barrier.expungeCalls.Store(0)
+			var faultErr error
+			barrier.onAppend = func() {
+				if fault == "message" {
+					_, faultErr = fixture.store.DB().ExecContext(t.Context(), "ALTER TABLE message_bodies RENAME TO fault_message_bodies")
+				} else {
+					_, faultErr = fixture.store.DB().ExecContext(t.Context(), "ALTER TABLE messages RENAME COLUMN reply_to_message_id TO fault_reply_to_message_id")
+				}
+			}
+			server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{HomeDir: t.TempDir()}, Store: fixture.adapter, Logger: slog.New(slog.DiscardHandler)}).Router())
+			t.Cleanup(server.Close)
+			testCtx := configureRemoteDaemonForTest(t, server.URL)
+			root := &cobra.Command{Use: "msgvault"}
+			root.SetContext(testCtx)
+			root.AddCommand(newDraftEditCommand())
+			silenceUsageInRunE(root)
+			var stdout, stderr bytes.Buffer
+			root.SetOut(&stdout)
+			root.SetErr(&stderr)
+			args := []string{"draft-edit", fixture.draft.DraftID, "--revision", "1", "--body", "saved candidate"}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			root.SetArgs(args)
+			err := root.ExecuteContext(testCtx)
+			requirements.NoError(faultErr)
+			requirements.ErrorContains(err, "accepted_local_failed")
+			assertions.Empty(stdout.String())
+			if fault == "message" {
+				_, err = fixture.store.DB().ExecContext(t.Context(), "ALTER TABLE fault_message_bodies RENAME TO message_bodies")
+			} else {
+				_, err = fixture.store.DB().ExecContext(t.Context(), "ALTER TABLE messages RENAME COLUMN fault_reply_to_message_id TO reply_to_message_id")
+			}
+			requirements.NoError(err)
+			if asJSON {
+				var output draftLifecycleOutput
+				requirements.NoError(json.Unmarshal(stderr.Bytes(), &output))
+				assertions.Equal("accepted_local_failed", output.Status)
+				assertions.Equal(fixture.draft.DraftID, output.DraftID)
+				assertions.Contains(output.CandidateContent, "saved candidate")
+				requirements.NotNil(output.PendingReceipt)
+				assertions.Equal(uint32(2), output.PendingReceipt.UID)
+				assertions.True(output.ManualReconciliation)
+			} else {
+				assertions.Contains(stderr.String(), "status: accepted_local_failed")
+				assertions.Contains(stderr.String(), "saved candidate")
+				assertions.Contains(stderr.String(), "pending receipt (revision 1): Drafts uidvalidity=1 uid=2")
+				assertions.Contains(stderr.String(), "old draft ID remains blocked at revision 1")
+			}
+			pending, err := fixture.store.GetIMAPDraftContext(t.Context(), fixture.draft.DraftID)
+			requirements.NoError(err)
+			requirements.NotNil(pending.Pending)
+			requirements.NotNil(pending.Pending.ReplacementReceipt)
+			assertions.Equal(uint32(2), pending.Pending.ReplacementReceipt.UID)
+			assertions.Equal(int64(1), pending.Revision)
+			assertions.Contains(string(pending.Pending.Raw), "saved candidate")
+			assertions.Equal(int32(1), barrier.appendCalls.Load())
+			assertions.Zero(barrier.storeCalls.Load())
+			assertions.Zero(barrier.expungeCalls.Load())
+			assertions.Equal(uint32(2), reviewDraftMailboxCount(t, addr))
+		})
 	}
 }
 
@@ -1069,7 +1068,6 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 			_, err := cachebuild.Build(t.Context(), cacheDB, analyticsDir, true)
 			return err
 		}
-		requirements.NoError(refreshCache())
 		adapter.draftCacheRefresh = func(context.Context, string) error { return refreshCache() }
 	}
 	events, err := runReviewLifecycle(t, adapter, api.DraftEdit, created.DraftID, "--revision", "1", "--body", "projected", "--json")

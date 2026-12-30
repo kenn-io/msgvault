@@ -25,7 +25,6 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -79,10 +78,7 @@ func testBuildBelowWatermark(t *testing.T, settings bool) {
 	}))
 	t.Cleanup(provider.Close)
 	cfg.Vector.Embeddings.Endpoint = provider.URL
-	st, err := store.OpenForTest(ctx, cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchemaContext(ctx))
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	_, messageID, err := testutil.CreateIndexedSourceMessage(ctx, st, "archive@example.test", "first", "First", "First message")
 	require.NoError(t, err)
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 4})
@@ -184,11 +180,8 @@ func TestManagedEmbeddingsBuildWithoutConfirmationAborts(t *testing.T) {
 	cfg.Vector.Embeddings.Endpoint = "https://example.com/v1"
 	cfg.Vector.Embeddings.Model = "test-model"
 	cfg.Vector.Embeddings.Dimension = 4
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
-	_, err = st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_sent_at`)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err := st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_sent_at`)
 	require.NoError(t, err)
 	input, writer, err := os.Pipe()
 	require.NoError(t, err)
@@ -277,10 +270,7 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	cfg.Vector.Embeddings.Endpoint = provider.URL
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	_, firstID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "One", "First message")
 	require.NoError(t, err)
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "second", "Two", "Second message")
@@ -417,10 +407,7 @@ func TestManagedEmbeddingsRejectsReplacedScopedSourceAfterYield(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	cfg.Vector.Embeddings.Endpoint = provider.URL
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "original@example.test", "first", "First", "First message")
 	require.NoError(t, err)
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "original@example.test", "second", "Second", "Second message")
@@ -494,11 +481,8 @@ func TestManagedEmbeddingsStreamsWorkerWarnings(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	cfg.Vector.Embeddings.Endpoint = provider.URL
-	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
-	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "First", "First message")
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "First", "First message")
 	require.NoError(t, err)
 	adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: api.NewSerialOperationGate()}
 	var stderr strings.Builder
@@ -561,11 +545,8 @@ func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
 			default:
 				require.NoError(t, saved.Save())
 			}
-			st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = st.Close() })
-			require.NoError(t, st.InitSchema())
-			_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "First", "First message\n> quoted text")
+			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+			_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "First", "First message\n> quoted text")
 			require.NoError(t, err)
 			adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: api.NewSerialOperationGate()}
 			published := cfg.Vector

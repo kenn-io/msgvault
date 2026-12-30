@@ -61,7 +61,7 @@ func TestCacheIdentityTextSQLValidOrNull(t *testing.T) {
 	require.NoError(err)
 	require.NoError(sqliteDB.Close())
 
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckDB.Close() }()
 	duckDB.SetMaxOpenConns(1)
@@ -131,7 +131,7 @@ func TestCacheIdentityPresenceSQLMatchesSQLiteTrimSemantics(t *testing.T) {
 	require.NoError(storeRows.Err())
 	require.NoError(sqliteDB.Close())
 
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckDB.Close() }()
 	duckDB.SetMaxOpenConns(1)
@@ -181,7 +181,7 @@ func TestCacheTextSQLRepairsSQLiteScannerValues(t *testing.T) {
 	require.NoError(err)
 	require.NoError(sqliteDB.Close())
 
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckDB.Close() }()
 	duckDB.SetMaxOpenConns(1)

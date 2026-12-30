@@ -6,14 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 )
-
-func personSweepBriefClaim(personID int64) peoplesweep.ClaimRequest {
-	return peoplesweep.ClaimRequest{WorkerID: "brief-worker", LeaseDuration: time.Minute,
-		AvailableAt: time.Now().UTC(), PersonID: personID}
-}
 
 func TestHasPersonSweepChangesAfterReportsNewActivity(t *testing.T) {
 	checks := assert.New(t)
@@ -41,61 +35,6 @@ func TestHasPersonSweepChangesAfterReportsNewActivity(t *testing.T) {
 
 	_, err = f.store.HasPersonSweepChangesAfter(t.Context(), 0, 0)
 	requirements.Error(err)
-}
-
-func TestEnsurePersonSweepWorkPublishesClaimableWorkForATrackedPerson(t *testing.T) {
-	checks := assert.New(t)
-	requirements := require.New(t)
-	f := newPersonSweepJournalFixture(t, true, false)
-	f.insertMessage(t, "brief-work-1", "chat", f.aliceID,
-		time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC))
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
-		`DELETE FROM person_sweep_work WHERE person_id = ?`), f.alicePersonID)
-	requirements.NoError(err)
-
-	published, err := f.store.EnsurePersonSweepWork(t.Context(), f.alicePersonID, true)
-	requirements.NoError(err)
-	checks.True(published)
-
-	lease, err := f.store.ClaimPersonSweep(t.Context(), personSweepBriefClaim(f.alicePersonID))
-	requirements.NoError(err)
-	requirements.NotNil(lease, "the published work must be claimable now")
-	checks.Equal(f.alicePersonID, lease.PersonID)
-
-	var dirtyThrough int64
-	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(
-		`SELECT dirty_through_sequence FROM person_sweep_work WHERE person_id = ?`),
-		f.alicePersonID).Scan(&dirtyThrough))
-	checks.Positive(dirtyThrough, "the published row carries the person's journal high water")
-
-	published, err = f.store.EnsurePersonSweepWork(t.Context(), f.bobPersonID, true)
-	requirements.NoError(err)
-	checks.False(published, "an untracked person never gets sweep work")
-
-	_, err = f.store.EnsurePersonSweepWork(t.Context(), 0, true)
-	requirements.Error(err)
-}
-
-func TestAutomaticBriefWorkPreservesRetryBackoff(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f := newPersonSweepJournalFixture(t, true, false)
-	lease, err := f.store.ClaimPersonSweep(t.Context(), personSweepBriefClaim(f.alicePersonID))
-	require.NoError(err)
-	require.NotNil(lease)
-	require.NoError(f.store.FailPersonSweepWork(t.Context(), peoplesweep.WorkFailure{
-		Lease: *lease, Class: peoplesweep.FailureProviderHTTP, RetryAt: time.Now().Add(time.Hour),
-	}))
-	_, err = f.store.EnsurePersonSweepWork(t.Context(), f.alicePersonID, false)
-	require.NoError(err)
-	deferred, err := f.store.ClaimPersonSweep(t.Context(), personSweepBriefClaim(f.alicePersonID))
-	require.NoError(err)
-	assert.Nil(deferred, "automatic brief work preserves the provider retry time")
-	_, err = f.store.EnsurePersonSweepWork(t.Context(), f.alicePersonID, true)
-	require.NoError(err)
-	forced, err := f.store.ClaimPersonSweep(t.Context(), personSweepBriefClaim(f.alicePersonID))
-	require.NoError(err)
-	assert.NotNil(forced, "an explicit generation request still runs immediately")
 }
 
 // The brief's pre-call window is evaluated against the cadence the contact
@@ -129,24 +68,4 @@ func TestPersonSweepCadenceDueAtReadsDerivedContactCadence(t *testing.T) {
 
 	_, _, err = f.Store.PersonSweepCadenceDueAt(t.Context(), 0, last)
 	requirements.Error(err)
-}
-
-// TestPersonSweepHistoryReportsBriefFailureClass pins the operator-visible half
-// of a brief failure: an attempt that succeeded with no brief still says why.
-func TestPersonSweepHistoryReportsBriefFailureClass(t *testing.T) {
-	checks := assert.New(t)
-	requirements := require.New(t)
-	f := newPersonSweepBudgetFixture(t, "brief-history")
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
-		UPDATE person_sweep_attempts SET status = 'succeeded', brief_failure_class = ?
-		WHERE id = ?`), string(peoplesweep.FailureBudget), f.attemptID)
-	requirements.NoError(err)
-
-	attempts, err := f.store.ListPersonSweepAttempts(t.Context(),
-		peoplesweep.AttemptFilter{PersonID: f.personID, Limit: 10})
-	requirements.NoError(err)
-	requirements.Len(attempts, 1)
-	checks.Equal(peoplesweep.AttemptSucceeded, attempts[0].Status)
-	checks.Empty(attempts[0].FailureClass)
-	checks.Equal(peoplesweep.FailureBudget, attempts[0].BriefFailureClass)
 }

@@ -25,7 +25,13 @@ type activityFixture struct {
 
 func newActivityFixture(t *testing.T) activityFixture {
 	t.Helper()
-	s := testutil.NewTestStore(t)
+	return newActivityFixtureOn(t, testutil.NewTestStore(t))
+}
+
+// newActivityFixtureOn empties s, so table cases can share one store.
+func newActivityFixtureOn(t *testing.T, s *store.Store) activityFixture {
+	t.Helper()
+	store.EmptyArchiveForTest(t, s)
 	s.DB().SetMaxOpenConns(1)
 	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
 	require.NoError(t, err)
@@ -94,6 +100,7 @@ func (f activityFixture) tier(t *testing.T) conversationpolicy.Tier {
 
 // Removing a valid signal branch must lose only its matching room's activity.
 func TestConversationPolicyActivitySignals(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	cutoff := activityNow.Add(-180 * 24 * time.Hour)
 	for _, tc := range []struct {
 		name   string
@@ -107,7 +114,7 @@ func TestConversationPolicyActivitySignals(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			f := newActivityFixture(t)
+			f := newActivityFixtureOn(t, shared)
 			id := f.message(t, "signal", cutoff, tc.signal == "own")
 			switch tc.signal {
 			case "sender":
@@ -158,13 +165,14 @@ func TestConversationPolicyActivityRecentReplyToOldOwnMessage(t *testing.T) {
 	assertions.Equal(conversationpolicy.Cold, f.tier(t))
 }
 func TestConversationPolicyActivityRejectsFutureAndCrossRoom(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	recent := activityNow.Add(-time.Hour)
 	for _, crossSource := range []bool{false, true} {
 		t.Run(strconv.FormatBool(crossSource), func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			g := newActivityFixture(t)
+			g := newActivityFixtureOn(t, shared)
 			source := g.source
 			if crossSource {
 				other, err := g.s.GetOrCreateSource("slack", "other:self")
@@ -188,6 +196,7 @@ func TestConversationPolicyActivityRejectsFutureAndCrossRoom(t *testing.T) {
 }
 
 func TestConversationPolicyRevisitsFutureActivityWhenEligible(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name string
 		own  bool
@@ -198,7 +207,7 @@ func TestConversationPolicyRevisitsFutureActivityWhenEligible(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			f := newActivityFixture(t)
+			f := newActivityFixtureOn(t, shared)
 			future := activityNow.Add(time.Minute)
 			id := f.message(t, "future-signal", future, tc.own)
 			if !tc.own {
@@ -459,12 +468,13 @@ func TestConversationPolicyActivityUnchangedConfigureDoesNotScanHistory(t *testi
 }
 
 func TestConversationPolicyActivityTimestampFallbackAndSourceSelf(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, field := range []string{"received", "internal", "unconfirmed source", "all resolved participants", "from snapshot"} {
 		t.Run(field, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			f := newActivityFixture(t)
+			f := newActivityFixtureOn(t, shared)
 			at := activityNow.Add(-time.Hour)
 			msg := &store.Message{SourceID: f.source, ConversationID: f.room, SourceMessageID: "signal", MessageType: "slack", IsFromMe: true}
 			switch field {
@@ -554,9 +564,10 @@ func TestConversationPolicySelfRevisionResolvesNewParticipantMapping(t *testing.
 }
 
 func TestConversationPolicySlackOwnerIdentifierReassignment(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, mode := range []string{"one room", "multiple rooms", "configure"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newActivityFixture(t)
+			f := newActivityFixtureOn(t, shared)
 			require.NoError(t, f.s.SetParticipantIdentifierContext(t.Context(), f.self, "slack", "team:self"))
 			_, err := f.s.RemoveAccountIdentity(f.source, "self@example.test")
 			require.NoError(t, err)
@@ -1534,6 +1545,7 @@ func TestRefreshConversationPolicyDeltaSinceIDIncrementalAndWithdrawal(t *testin
 // future-dated messages have crossed into the present, without waiting for
 // ExpireConversationPolicy.
 func TestRefreshConversationPolicyIfNeededRevisitsFutureActivity(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name    string
 		own     bool
@@ -1547,7 +1559,7 @@ func TestRefreshConversationPolicyIfNeededRevisitsFutureActivity(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			f := newActivityFixture(t)
+			f := newActivityFixtureOn(t, shared)
 			_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
 			requirements.NoError(err)
 

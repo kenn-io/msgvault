@@ -237,7 +237,7 @@ func refreshMaintenanceCache(ctx context.Context) error {
 	// Only the DuckDB build needs a separate process. Keep its progress
 	// on the request that performed the write.
 	cmd := invocationFromContext(ctx).command
-	err := streamMaintenanceCache(ctx, false, true, func(event api.CLICacheBuildEvent) error {
+	err := streamMaintenanceCache(ctx, buildCacheModeAuto, func(event api.CLICacheBuildEvent) error {
 		out := cmd.OutOrStdout()
 		if event.Type == cliStreamStderr {
 			out = cmd.ErrOrStderr()
