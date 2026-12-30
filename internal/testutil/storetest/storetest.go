@@ -32,7 +32,12 @@ type Fixture struct {
 // ("test@example.com") and one default conversation.
 func New(t *testing.T) *Fixture {
 	t.Helper()
-	st := testutil.NewTestStore(t)
+	return NewIn(t, testutil.NewTestStore(t))
+}
+
+// NewIn creates the same Fixture in an empty archive that the caller opened.
+func NewIn(t *testing.T, st *store.Store) *Fixture {
+	t.Helper()
 	source, err := st.GetOrCreateSource("gmail", OwnerAddress)
 	require.NoError(t, err, "setup: GetOrCreateSource")
 	convID, err := st.EnsureConversation(t.Context(), source.ID, "default-thread", "Default Thread")

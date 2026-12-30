@@ -99,7 +99,7 @@ func TestLocalEmbeddingsKeepsIncrementalMessageGeneration(t *testing.T) {
 
 func TestLocalEmbeddingStatusDiscoversWithoutInstallation(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	fixture := storetest.New(t)
+	fixture := storetest.NewIn(t, lendTestArchive(t))
 	ctx := withTestConfig(t, config.NewDefaultConfig())
 	cfg := invocationFromContext(ctx).cfg
 	cfg.Vector.Enabled = true
