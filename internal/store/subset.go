@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/subsetcopy"
 )
 
@@ -194,6 +195,7 @@ func CopySubsetWithOptions(
 		closeAndCleanup()
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
+	defer dbcore.RollbackUnlessDone(tx)
 
 	// Older sources can hold attachment rows the hash guard rejects. Copy
 	// them as they are; the post-copy upgrade below repairs them and

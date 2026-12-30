@@ -104,18 +104,8 @@ func acquireSource(ctx context.Context, st *store.Store, sourceType, identifier 
 	if err != nil {
 		return nil, nil, err
 	}
-	execution, err := st.AcquireSyncExecutionContext(ctx, source.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	source, err = st.GetSourceByIDContext(ctx, source.ID)
-	if err == nil && (source.HistoryOnly || source.MergedIntoSourceID != 0) {
-		err = store.ErrSourceRetired
-	}
-	if err != nil {
-		return nil, nil, errors.Join(err, execution.Release())
-	}
-	return source, execution, nil
+	execution, source, err := lockActiveSource(ctx, st, source.ID)
+	return source, execution, err
 }
 
 // pollPages runs a polling sync of one cursor-paged edge, as tag and inbox

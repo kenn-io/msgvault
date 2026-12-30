@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -192,6 +194,38 @@ func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // 
 	require.True(t, read(day).LoopsIncomplete)
 	fx.srv.importWG.Wait()
 	assert.False(t, read(day).LoopsIncomplete)
+}
+
+type timelineScanStore struct {
+	*store.Store
+
+	cfg   *config.Config
+	scans int
+}
+
+func (s *timelineScanStore) TimelineSources() (timeline.Sources, error) {
+	return timeline.NewStoreSources(s.Store, s.cfg)
+}
+
+func (s *timelineScanStore) LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error] {
+	s.scans++
+	return s.Store.LoopConversationsContext(ctx, q)
+}
+
+func TestTimelineSharesDetectionWithOpenLoops(t *testing.T) {
+	t.Parallel()
+	fx := newTimelineTestServer(t)
+	require.NoError(t, loops.Warm(t.Context(), fx.st, 0))
+	st := &timelineScanStore{Store: fx.st, cfg: fx.srv.cfg}
+	fx.srv.store = st
+	for _, path := range []string{"/api/v1/timeline?date=2026-10-22", "/api/v1/loops"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		req.Header.Set("X-Api-Key", "owner-key")
+		rec := httptest.NewRecorder()
+		fx.srv.Router().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	assert.Zero(t, st.scans, "Open Loops should reuse the day view's detection")
 }
 
 func TestTimelineHTTPEndpoint(t *testing.T) {
@@ -578,7 +612,8 @@ func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 	require.NoError(t, err)
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+	gate := NewSerialOperationGate()
+	srv := NewServerWithOptions(ServerOptions{OperationGate: gate, Config: cfg, Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
 	srv.clock = func() time.Time { return sentAt.Add(48 * time.Hour) }
 	t.Cleanup(func() { shutdownLoopServer(t, srv) })
 	requestTimeline := func() {
@@ -591,14 +626,24 @@ func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 		require.Len(t, tl.OpenLoops, 1)
 		assert.False(t, tl.LoopsIncomplete)
 	}
-	srv.importsClosed = true
+	release, ok := gate.BeginWorkContext(t.Context())
+	require.True(t, ok)
+	t.Cleanup(release)
 	requestTimeline()
+	srv.importMu.Lock()
+	running := srv.loopEvidenceRunning
+	srv.importMu.Unlock()
+	require.True(t, running)
+	requestTimeline()
+	srv.importMu.Lock()
+	pending := slices.Contains(srv.loopEvidencePending, int64(0))
+	srv.importMu.Unlock()
+	assert.True(t, pending)
 	var saved int
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&saved))
 	assert.Zero(t, saved)
 
-	srv.importsClosed = false
-	requestTimeline()
+	release()
 	srv.importWG.Wait()
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence WHERE facts IS NOT NULL`).Scan(&saved))
 	assert.Equal(t, 1, saved)
