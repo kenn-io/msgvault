@@ -36,6 +36,7 @@ func TestCLIGrammar(t *testing.T) {
 }
 
 func testCLIGrammarCanonicalAndLegacyCommands(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -72,6 +73,7 @@ func flagNames(fs *pflag.FlagSet) []string {
 }
 
 func testCLIGrammarSubcommandMovePreservesBeeperReanchor(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -99,6 +101,7 @@ func testCLIGrammarSubcommandMovePreservesBeeperReanchor(t *testing.T) {
 }
 
 func testCLIGrammarLegacyNoticeGoesToStderrNotStdout(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -122,6 +125,7 @@ func testCLIGrammarLegacyNoticeGoesToStderrNotStdout(t *testing.T) {
 }
 
 func testCLIGrammarDaemonForwardingSendsLegacyWireNames(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -150,6 +154,7 @@ func testCLIGrammarDaemonForwardingSendsLegacyWireNames(t *testing.T) {
 }
 
 func testCLIGrammarAgentDelegatedCanonicalParity(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -178,6 +183,7 @@ func testCLIGrammarAgentDelegatedCanonicalParity(t *testing.T) {
 }
 
 func testCLIGrammarImportGroupValidation(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -197,6 +203,7 @@ func testCLIGrammarImportGroupValidation(t *testing.T) {
 }
 
 func testCommandsRefuseUnusedArgs(t *testing.T) {
+	t.Helper()
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
 	home := t.TempDir()
@@ -266,6 +273,7 @@ func TestCanonicalHelpTextAvoidsDoublePrefixAndPreservesPaths(t *testing.T) {
 }
 
 func testAliasesForShowSearchAndAccount(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 

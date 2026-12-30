@@ -115,6 +115,7 @@ func TestTUITelemetry(t *testing.T) {
 }
 
 func testTUIScreenAndActionReportersUseSelectedDaemon(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		name   string
 		envOff bool
@@ -165,6 +166,7 @@ func reportAll(t *testing.T, gate *tuiTelemetryGate, client *daemonclient.Client
 }
 
 func testTUITelemetryGateKeepsReceiptsAcrossRestarts(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		receipt string
 		want    []string
@@ -192,6 +194,7 @@ func testTUITelemetryGateKeepsReceiptsAcrossRestarts(t *testing.T) {
 }
 
 func testTUITelemetryGateSharesFailureBackoff(t *testing.T) {
+	t.Helper()
 	assert, require := assert.New(t), require.New(t)
 	dataDir := t.TempDir()
 	daemon := newTUITelemetryDaemon(t, "")
@@ -221,6 +224,7 @@ func testTUITelemetryGateSharesFailureBackoff(t *testing.T) {
 }
 
 func testTUITelemetryGateSendsShownErrorsEachTime(t *testing.T) {
+	t.Helper()
 	daemon := newTUITelemetryDaemon(t, "queued")
 	client := daemon.client(t)
 	report := tuiActionReporter(newTUITelemetryGate(t.TempDir(), client.BaseURL()), client)
@@ -232,6 +236,7 @@ func testTUITelemetryGateSendsShownErrorsEachTime(t *testing.T) {
 }
 
 func testTUITelemetryGateAcceptedReportClearsFailures(t *testing.T) {
+	t.Helper()
 	assert, require := assert.New(t), require.New(t)
 	daemon := newTUITelemetryDaemon(t, "")
 	client := daemon.client(t)
@@ -256,6 +261,7 @@ func testTUITelemetryGateAcceptedReportClearsFailures(t *testing.T) {
 }
 
 func testTUITelemetryGateStaysStoppedAcrossMidnight(t *testing.T) {
+	t.Helper()
 	for _, code := range []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -291,6 +297,7 @@ func testTUITelemetryGateStaysStoppedAcrossMidnight(t *testing.T) {
 }
 
 func testTUITelemetryGateRollsOverAtUTCMidnight(t *testing.T) {
+	t.Helper()
 	daemon := newTUITelemetryDaemon(t, "disabled")
 	client := daemon.client(t)
 	dataDir := t.TempDir()
@@ -308,6 +315,7 @@ func testTUITelemetryGateRollsOverAtUTCMidnight(t *testing.T) {
 }
 
 func testTUITelemetryGateLateCompletionLeavesNextDayFileAlone(t *testing.T) {
+	t.Helper()
 	for _, saved := range []string{"", `{"day":"2026-10-21","disabled":true}`} {
 		t.Run(saved, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -349,6 +357,7 @@ func testTUITelemetryGateLateCompletionLeavesNextDayFileAlone(t *testing.T) {
 }
 
 func testTUITelemetryGateScopesReceiptsToEndpoint(t *testing.T) {
+	t.Helper()
 	dataDir := t.TempDir()
 	disabled, enabled := newTUITelemetryDaemon(t, "disabled"), newTUITelemetryDaemon(t, "queued")
 	first, second := disabled.client(t), enabled.client(t)
@@ -359,6 +368,7 @@ func testTUITelemetryGateScopesReceiptsToEndpoint(t *testing.T) {
 }
 
 func testTUITelemetryGateRetriesUnconfirmedReceipts(t *testing.T) {
+	t.Helper()
 	for _, receipt := range []string{"", "unknown"} {
 		t.Run(fmt.Sprintf("receipt=%q", receipt), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -382,6 +392,7 @@ func testTUITelemetryGateRetriesUnconfirmedReceipts(t *testing.T) {
 }
 
 func testTUITelemetryGateRecoversMalformedState(t *testing.T) {
+	t.Helper()
 	require := require.New(t)
 	dataDir := t.TempDir()
 	daemon := newTUITelemetryDaemon(t, "queued")
@@ -397,6 +408,7 @@ func testTUITelemetryGateRecoversMalformedState(t *testing.T) {
 }
 
 func testTUITelemetryGateSerializesReports(t *testing.T) {
+	t.Helper()
 	for _, receipt := range []string{"disabled", "queued"} {
 		t.Run(receipt, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

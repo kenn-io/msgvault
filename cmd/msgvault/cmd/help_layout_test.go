@@ -76,6 +76,7 @@ func TestHelpLayout(t *testing.T) {
 }
 
 func testHelpLayoutGroupsTopLevelCommands(t *testing.T) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
@@ -98,6 +99,7 @@ func testHelpLayoutGroupsTopLevelCommands(t *testing.T) {
 }
 
 func testGroupCommandRejectsUnknownSubcommand(t *testing.T) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
@@ -152,6 +154,7 @@ func testGroupCommandRejectsUnknownSubcommand(t *testing.T) {
 // Group help reads nothing, so agent-delegated mode prints it like owner mode
 // while still refusing the group's commands that agents may not run.
 func testAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
+	t.Helper()
 	requirements := require.New(t)
 
 	ensureHelpLayout(rootCmd)
@@ -188,6 +191,7 @@ func testAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
 }
 
 func testRootHelpGolden(t *testing.T) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
@@ -225,6 +229,7 @@ func testRootHelpGolden(t *testing.T) {
 }
 
 func testSubcommandHelpHasCompactGlobalFlags(t *testing.T) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
@@ -244,6 +249,7 @@ func testSubcommandHelpHasCompactGlobalFlags(t *testing.T) {
 // Root help documents only root flags, so flags a parent group defines, such
 // as calendar's required --account, must keep their descriptions.
 func testSubcommandHelpDescribesParentGroupFlags(t *testing.T) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
