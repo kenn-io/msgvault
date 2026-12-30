@@ -22,7 +22,7 @@ func defaultGmailInventoryDeps() gmailInventoryDeps {
 			return sourceRequestIn(ctx).env.Store, func() {}, nil
 		},
 		newClient: func(ctx context.Context, source *store.Source) (gmail.API, error) {
-			return buildAPIClient(ctx, source, oauthManagerCache(invocationFromContext(ctx)), nil)
+			return buildMailClient(ctx, source, oauthManagerCache(invocationFromContext(ctx)), nil, false)
 		},
 	}
 }
