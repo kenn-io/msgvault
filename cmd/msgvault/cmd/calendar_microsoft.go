@@ -138,8 +138,8 @@ func rejectMSCalendarSyncFlags(cmd *cobra.Command) error {
 	return nil
 }
 
-func hasMSCalendarSources(st *store.Store, email string) (bool, error) {
-	srcs, err := st.GetSourcesByTypeAndAccount(mscalendar.SourceType, email)
+func hasMSCalendarSources(ctx context.Context, st *store.Store, email string) (bool, error) {
+	srcs, err := st.GetSourcesByTypeAndAccountContext(ctx, mscalendar.SourceType, email)
 	if err != nil {
 		return false, fmt.Errorf("load Microsoft calendar sources for %s: %w", email, err)
 	}

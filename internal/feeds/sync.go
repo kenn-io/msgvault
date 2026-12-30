@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 const (
@@ -268,6 +269,7 @@ func (s *Syncer) run(
 			retErr = fmt.Errorf("complete feed sync: %w", err)
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &retErr) }()
 	body(ctx, run)
 	if outages && ctx.Err() == nil {
 		return run.summary, run.summary.SourceErr()

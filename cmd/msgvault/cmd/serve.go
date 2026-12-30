@@ -2486,6 +2486,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
 		}
+		if command := newSourceCommand(req.Args); command != nil {
+			return a.runSourceCommand(ctx, command, req, emit)
+		}
 		args := req.Args
 		if len(args) > 0 {
 			if command := a.meetingCommand(args[0], req.Env); command != nil {

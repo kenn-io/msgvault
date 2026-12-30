@@ -93,7 +93,10 @@ func TestScheduledSynctechSMSSkipsRetiredSource(t *testing.T) {
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	src := config.SynctechSMSSource{Name: "history", OwnerPhone: "+15550000001", Backend: localValue, Path: t.TempDir()}
 	require.NoError(runScheduledSynctechSMSSource(ctx, st, src))
-	require.ErrorIs(runConfiguredSynctechSMSSourceWithStore(ctx, st, src), store.ErrSourceRetired)
+	env, err := sourceEnv(ctx, st)
+	require.NoError(err)
+	_, err = env.Synctech(ctx, src, openSynctechDrive)
+	require.ErrorIs(err, store.ErrSourceRetired, "an explicit sync must report the retirement")
 }
 
 func TestChatwootSyncSkipsRetiredInboxes(t *testing.T) {
@@ -135,7 +138,9 @@ func TestChatwootSyncSkipsRetiredInboxes(t *testing.T) {
 			} else {
 				assert.Empty(paths, "a retired-only profile must skip provider discovery")
 			}
-			_, err := resolveChatwootSyncInboxes(t.Context(), st, src, []int64{7})
+			env, err := sourceEnv(ctx, st)
+			require.NoError(err)
+			_, err = env.ChatwootInboxes(ctx, src, []int64{7})
 			require.ErrorIs(err, store.ErrSourceRetired, "explicit inbox selections must report retirement")
 		})
 	}

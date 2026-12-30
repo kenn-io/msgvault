@@ -80,7 +80,7 @@ func TestSourceSetupFailuresAreRecorded(t *testing.T) {
 			return runConfiguredPlaudSync(ctx, st, config.PlaudSource{Identifier: "work", AccountEmail: "changed@example.com"})
 		}},
 		{"synctech_sms", "+12025550123", "path is required", func(ctx context.Context, st *store.Store) error {
-			return runConfiguredSynctechSMSSourceWithStore(ctx, st, config.SynctechSMSSource{Name: "work", OwnerPhone: "+12025550123"})
+			return runScheduledSynctechSMSSource(ctx, st, config.SynctechSMSSource{Name: "work", OwnerPhone: "+12025550123"})
 		}},
 	} {
 		t.Run(tt.sourceType, func(t *testing.T) {

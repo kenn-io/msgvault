@@ -43,24 +43,26 @@ type Archive struct {
 	SettlePolicy func(context.Context) error
 }
 
-// path resolves name as the caller's shell would. It does not clean the result,
+func (a Archive) path(name string) string { return CallerPath(a.Dir, name) }
+
+// CallerPath resolves name as a shell in dir would. It does not clean the result,
 // because "link/.." names a different directory after cleaning.
-func (a Archive) path(name string) string {
-	if name == "" || a.Dir == "" || filepath.IsAbs(name) {
+func CallerPath(dir, name string) string {
+	if name == "" || dir == "" || filepath.IsAbs(name) {
 		return name
 	}
 	if drive := filepath.VolumeName(name); drive != "" {
 		// "C:file" is relative to the caller's directory on that drive, which is
 		// known only for the drive the caller is on.
-		if !strings.EqualFold(drive, filepath.VolumeName(a.Dir)) {
+		if !strings.EqualFold(drive, filepath.VolumeName(dir)) {
 			return name
 		}
-		return a.Dir + string(filepath.Separator) + name[len(drive):]
+		return dir + string(filepath.Separator) + name[len(drive):]
 	}
 	if os.IsPathSeparator(name[0]) {
-		return filepath.VolumeName(a.Dir) + name // A rooted Windows path without a drive.
+		return filepath.VolumeName(dir) + name // A rooted Windows path without a drive.
 	}
-	return a.Dir + string(filepath.Separator) + name
+	return dir + string(filepath.Separator) + name
 }
 
 func (a Archive) printf(format string, args ...any) {
