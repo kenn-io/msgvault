@@ -1,9 +1,9 @@
 package repaircmd
 
 import (
-	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,7 +12,7 @@ import (
 
 func BenchmarkRepairMessageFieldsClean(b *testing.B) {
 	for _, count := range []int{16, 128} {
-		b.Run(fmt.Sprintf("%d", count), func(b *testing.B) {
+		b.Run(strconv.Itoa(count), func(b *testing.B) {
 			ctx := b.Context()
 			st, err := store.OpenForTest(ctx, filepath.Join(b.TempDir(), "archive.db"))
 			require.NoError(b, err)

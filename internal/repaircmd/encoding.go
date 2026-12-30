@@ -290,7 +290,7 @@ type messageRepair struct {
 	newSubject, newBody, newHTML, newSnippet sql.NullString
 }
 
-func (r messageRepair) size() int {
+func (r *messageRepair) size() int {
 	return len(r.newSubject.String) + len(r.newBody.String) + len(r.newHTML.String) + len(r.newSnippet.String)
 }
 
