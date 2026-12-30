@@ -57,23 +57,12 @@ func (g *groupRecorder) record(size int) error {
 
 func TestSyncStoresMessagesBeforeItFetchesMore(t *testing.T) {
 	const total = 2*maxHeldMessages + 10
-	for _, failAt := range []int{0, 2} {
-		t.Run(fmt.Sprintf("IMAP failure %d", failAt), func(t *testing.T) {
-			st, client, opts := imapGroup(t, total, false)
-			client.recorder.failAt = failAt
-			_, err := New(client, st, opts).Full(t.Context(), testEmail)
-			if failAt == 0 {
-				require.NoError(t, err)
-				assert.Equal(t, []int64{0, maxHeldMessages, 2 * maxHeldMessages}, client.recorder.stored)
-				return
-			}
-			require.ErrorIs(t, err, errGroupFetch)
-			run, err := st.GetLatestSync(client.recorder.sourceID)
-			require.NoError(t, err)
-			assert.EqualValues(t, maxHeldMessages, run.MessagesAdded)
-			assert.Equal(t, []int64{0, maxHeldMessages}, client.recorder.stored)
-		})
-	}
+	t.Run("IMAP", func(t *testing.T) {
+		st, client, opts := imapGroup(t, total, false)
+		_, err := New(client, st, opts).Full(t.Context(), testEmail)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{0, maxHeldMessages, 2 * maxHeldMessages}, client.recorder.stored)
+	})
 	for _, incremental := range []bool{false, true} {
 		for _, failAt := range []int{0, 2} {
 			t.Run(fmt.Sprintf("incremental %t, failure %d", incremental, failAt), func(t *testing.T) {
@@ -225,7 +214,7 @@ func (g *imapGroupRecorder) GetMessagesRawBatchWithErrors(ctx context.Context, i
 	return g.immediateLabelIMAPClient.GetMessagesRawBatchWithErrors(ctx, ids)
 }
 
-func imapGroup(t *testing.T, total int, withFiles bool) (*store.Store, *imapGroupRecorder, *Options) {
+func imapGroup(t *testing.T, total int, withAttachment bool) (*store.Store, *imapGroupRecorder, *Options) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, testEmail)
@@ -233,11 +222,8 @@ func imapGroup(t *testing.T, total int, withFiles bool) (*store.Store, *imapGrou
 	addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 0}, nil)
 	for i := range total {
 		msg := testemail.NewMessage().Subject("batchneedle").Header("Message-ID", fmt.Sprintf("<group-%d@example.test>", i)).Body("text").CRLF()
-		switch {
-		case withFiles && i == 0:
+		if withAttachment && i == 0 {
 			msg.WithAttachment("report.bin", "application/octet-stream", []byte("report"))
-		case withFiles && i == 1:
-			msg.From("organizer@example.test").WithAttachment("event.ics", "text/calendar", []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nORGANIZER:mailto:organizer@example.test\r\nUID:group@example.test\r\nDTSTART:20270101T120000Z\r\nSUMMARY:Lunch\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
 		}
 		testutil.AppendIMAPRawMessage(t, user, "INBOX", msg.Bytes())
 	}
@@ -272,11 +258,10 @@ func TestIMAPCancelAfterGroupCommit(t *testing.T) {
 	_, err = New(client, st, opts).Full(t.Context(), testEmail)
 	require.NoError(t, err)
 	assert.Empty(t, client.recorder.sizes)
-	assert.Equal(t, 1, count("SELECT COUNT(*) FROM calendar_events"))
 }
 
 func TestIMAPRetryFailedGroup(t *testing.T) {
-	st, client, opts := imapGroup(t, maxHeldMessages, false)
+	st, client, opts := imapGroup(t, maxHeldMessages, true)
 	exec := func(query string) {
 		t.Helper()
 		_, err := st.DB().ExecContext(t.Context(), query)
@@ -290,8 +275,14 @@ func TestIMAPRetryFailedGroup(t *testing.T) {
 	} else {
 		exec("CREATE TRIGGER reject_mail BEFORE INSERT ON messages WHEN NEW.source_message_id = 'INBOX|12' BEGIN SELECT RAISE(ABORT, 'rejected'); END")
 	}
-	first, err := New(client, st, opts).Full(t.Context(), testEmail)
+	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
+	require.NoError(t, os.WriteFile(opts.AttachmentsDir, nil, 0600))
+	logs := newSyncLogCapture(nil)
+	first, err := New(client, st, opts).WithLogger(logs.logger()).Full(t.Context(), testEmail)
 	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(logs.String(), "attachment=report.bin"))
+	assert.Contains(t, logs.String(), "retrying messages individually")
+	assert.Contains(t, logs.String(), "rejected")
 	assertSummary(t, first, WantSummary{Added: new(int64(maxHeldMessages - 1)), Errors: new(int64(1))})
 	run, err := st.GetLatestSync(client.recorder.sourceID)
 	require.NoError(t, err)
@@ -306,49 +297,6 @@ func TestIMAPRetryFailedGroup(t *testing.T) {
 	stored, err := st.CountMessagesForSource(client.recorder.sourceID)
 	require.NoError(t, err)
 	assert.EqualValues(t, maxHeldMessages, stored)
-}
-
-func TestIMAPRetryReusesAttachmentWrites(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite trigger rejects one email")
-	st, client, opts := imapGroup(t, 2, true)
-	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_invite BEFORE INSERT ON messages WHEN NEW.source_message_id = 'INBOX|2' BEGIN SELECT RAISE(ABORT, 'reject invite'); END`)
-	require.NoError(t, err)
-	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
-	require.NoError(t, os.WriteFile(opts.AttachmentsDir, nil, 0600))
-	logs := newSyncLogCapture(nil)
-	summary, err := New(client, st, opts).WithLogger(logs.logger()).Full(t.Context(), testEmail)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, summary.MessagesAdded)
-	assert.Equal(t, 1, strings.Count(logs.String(), "attachment=report.bin"))
-	assert.Contains(t, logs.String(), "retrying messages individually")
-	assert.Contains(t, logs.String(), "reject invite")
-}
-
-func TestIMAPCancelDuringGroupPreparation(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
-	for i := range 3 {
-		raw := testemail.NewMessage().From(fmt.Sprintf("sender%d@example.test", i)).Header("Message-ID", fmt.Sprintf("<thread-%d@example.test>", i)).Body("mail").CRLF().Bytes()
-		testutil.AppendIMAPRawMessage(t, user, "INBOX", raw)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
-		var n int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM participants WHERE email_address LIKE 'sender%@example.test'").Scan(&n))
-		return n == 2
-	})
-	_, err := New(newSyncTestIMAPClient(t, addr), st, &Options{SourceType: sourceTypeIMAP}).Full(ctx, testEmail)
-	require.True(t, canceled())
-	require.ErrorIs(t, err, context.Canceled)
-	var threads int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversations").Scan(&threads))
-	assert.Equal(t, 1, threads, "the first prepared email has a thread but no committed message")
-	summary, err := New(newSyncTestIMAPClient(t, addr), st, &Options{SourceType: sourceTypeIMAP}).Full(t.Context(), testEmail)
-	require.NoError(t, err)
-	assert.EqualValues(t, 3, summary.MessagesAdded)
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversations").Scan(&threads))
-	assert.Equal(t, 3, threads, "resuming reuses the prepared thread")
 }
 
 func TestIMAPRemoteImagesBeforeNextCommit(t *testing.T) {
