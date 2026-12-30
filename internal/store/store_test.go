@@ -1082,7 +1082,7 @@ func TestStore_CountMessagesWithRaw(t *testing.T) {
 	f := storetest.New(t)
 
 	// Initially zero
-	count, err := f.Store.CountMessagesWithRaw(f.Source.ID)
+	count, err := f.Store.CountMessagesWithRaw(t.Context(), f.Source.ID)
 	require.NoError(err, "CountMessagesWithRaw()")
 	assert.Equal(int64(0), count, "count")
 
@@ -1097,7 +1097,7 @@ func TestStore_CountMessagesWithRaw(t *testing.T) {
 		}
 	}
 
-	count, err = f.Store.CountMessagesWithRaw(f.Source.ID)
+	count, err = f.Store.CountMessagesWithRaw(t.Context(), f.Source.ID)
 	require.NoError(err, "CountMessagesWithRaw()")
 	assert.Equal(int64(2), count, "count")
 }
@@ -1108,14 +1108,14 @@ func TestStore_GetRandomMessageIDs(t *testing.T) {
 	f := storetest.New(t)
 
 	// Empty source
-	ids, err := f.Store.GetRandomMessageIDs(f.Source.ID, 5)
+	ids, err := f.Store.GetRandomMessageIDs(t.Context(), f.Source.ID, 5)
 	require.NoError(err, "GetRandomMessageIDs(empty)")
 	assert.Empty(ids, "len(ids) for empty source")
 
 	createdIDs := f.CreateMessages(5)
 
 	// Sample fewer than available
-	ids, err = f.Store.GetRandomMessageIDs(f.Source.ID, 2)
+	ids, err = f.Store.GetRandomMessageIDs(t.Context(), f.Source.ID, 2)
 	require.NoError(err, "GetRandomMessageIDs()")
 	assert.Len(ids, 2)
 
@@ -1132,7 +1132,7 @@ func TestStore_GetRandomMessageIDs(t *testing.T) {
 	require.NoError(err, "hide msg-2 from the archive")
 
 	// Sample more than available: return all live messages from this source.
-	ids, err = f.Store.GetRandomMessageIDs(f.Source.ID, 10)
+	ids, err = f.Store.GetRandomMessageIDs(t.Context(), f.Source.ID, 10)
 	require.NoError(err, "GetRandomMessageIDs()")
 	assert.ElementsMatch([]int64{createdIDs[1], createdIDs[3], createdIDs[4]}, ids)
 }

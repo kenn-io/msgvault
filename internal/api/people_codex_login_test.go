@@ -65,10 +65,10 @@ func TestPeopleCodexCheckRejectsOverlappingSignIn(t *testing.T) {
 			require := require.New(t)
 			srv, path := newSettingsTestServer(t, "")
 			st := testutil.NewTestStore(t)
-			srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, Logger: srv.logger, OperationGate: NewSerialOperationGate()})
+			srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, PeopleInferenceStore: st, Logger: srv.logger, OperationGate: NewSerialOperationGate()})
 			before, err := config.ReadConfigFile(path)
 			require.NoError(err)
-			created, err := personenrollment.NewService(path, st).CreateProfile(before.ETag, "subscription", peoplesweep.ProviderConfig{
+			created, err := personenrollment.NewService(srv.cfg, st, "web").CreateProfile(before.ETag, "subscription", peoplesweep.ProviderConfig{
 				Protocol: peoplesweep.ProtocolCodexAppServer, Model: "gpt-test", ReasoningEffort: "high",
 				Auth: peoplesweep.AuthNone, Credential: peoplesweep.CredentialNone,
 				OutputMode: peoplesweep.OutputModeNativeJSONSchema, Executable: "codex",
@@ -387,6 +387,7 @@ func TestPeopleCodexLoginRevokesPriorAccountAuthorityBeforeDeviceFlow(t *testing
 	srv, path := newSettingsTestServer(t, "")
 	st := testutil.NewTestStore(t)
 	srv.store = st
+	srv.peopleInferenceStore = st
 	before, err := config.ReadConfigFile(path)
 	require.NoError(err)
 	provider := peoplesweep.ProviderConfig{
@@ -398,7 +399,7 @@ func TestPeopleCodexLoginRevokesPriorAccountAuthorityBeforeDeviceFlow(t *testing
 		AllowedSources: []peoplesweep.SourceClass{peoplesweep.SourceConversationText},
 		SourceSince:    "2025-01-01", RequestTimeout: time.Minute,
 	}
-	created, err := personenrollment.NewService(path, st).CreateProfile(before.ETag, "subscription", provider)
+	created, err := personenrollment.NewService(srv.cfg, st, "web").CreateProfile(before.ETag, "subscription", provider)
 	require.NoError(err)
 	configured, err := config.Load(path, "")
 	require.NoError(err)
@@ -427,7 +428,7 @@ func TestPeopleCodexLoginRevokesPriorAccountAuthorityBeforeDeviceFlow(t *testing
 		require.NoError(err)
 		assert.True(consented)
 		// The remaining protocol test injects a client without launching Codex.
-		srv = NewServer(srv.cfg, st, nil, srv.logger)
+		srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, PeopleInferenceStore: st, Logger: srv.logger})
 	}
 	srv.peopleCodexLogins = newPeopleCodexLogins(completedCodexLoginClient{}, time.Now)
 	duplicate := performSettingsRequest(t, srv, http.MethodPost,

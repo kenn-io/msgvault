@@ -2958,6 +2958,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return err
 	}
 	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationChatMessageParticipants, 1, false, s.initChatMessageParticipantsContext); err != nil {
+			return fmt.Errorf("initialize chat message participants: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.runOnceMigration(ctx, migrationCalendarEventProjectionV1, calendarEventProjectionVersion, false, s.backfillCalendarEventProjectionsContext); err != nil {
 			return fmt.Errorf("initialize calendar event projections: %w", err)
 		}

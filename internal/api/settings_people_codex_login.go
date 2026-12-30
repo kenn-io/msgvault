@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -54,55 +53,6 @@ func (s *Server) codexLoginManager() (*peopleCodexLogins, error) {
 	return s.peopleCodexLogins, nil
 }
 
-// A new device login can replace the account behind an unchanged profile
-// fingerprint. Remove prior authority before the auth file can change.
-func (s *Server) revokePriorCodexEnrollmentAuthority(ctx context.Context) error {
-	_, configured, err := s.readPersistedSettings()
-	if err != nil {
-		return err
-	}
-	fingerprints := make(map[string]struct{})
-	for name, provider := range configured.People.Sweep.Providers {
-		if provider.Protocol != peoplesweep.ProtocolCodexAppServer {
-			continue
-		}
-		candidate := configured.People.Sweep
-		candidate.Enabled = true
-		candidate.Provider = peoplesweep.ProviderSelection{Name: name}
-		profile, err := candidate.Profile()
-		if err != nil {
-			return err
-		}
-		fingerprints[profile.Fingerprint] = struct{}{}
-	}
-	if s.cfg.People.Sweep.Enabled {
-		name := s.cfg.People.Sweep.Provider.Name
-		if s.cfg.People.Sweep.Providers[name].Protocol == peoplesweep.ProtocolCodexAppServer {
-			profile, err := s.cfg.People.Sweep.Profile()
-			if err != nil {
-				return err
-			}
-			fingerprints[profile.Fingerprint] = struct{}{}
-		}
-	}
-	if len(fingerprints) == 0 {
-		return nil
-	}
-	st, ok := s.store.(peopleInferenceCredentialAuthorityStore)
-	if !ok {
-		return errors.New("people inference authority store is unavailable")
-	}
-	for fingerprint := range fingerprints {
-		if _, err := st.RevokePersonInferenceConsent(ctx, fingerprint, "web"); err != nil {
-			return err
-		}
-		if _, err := st.InvalidatePersonInferenceCheck(ctx, fingerprint); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Server) peopleCodexLoginOwner(w http.ResponseWriter, r *http.Request) (string, bool) {
 	auth := s.requestAuthentication(r)
 	switch auth.Mode {
@@ -144,14 +94,7 @@ func (s *Server) handleStartPeopleCodexLogin(w http.ResponseWriter, r *http.Requ
 			}
 			defer done()
 		}
-		_, configured, err := s.readPersistedSettings()
-		if err != nil {
-			return err
-		}
-		if _, exists := configured.People.Sweep.Providers[request.Name]; exists {
-			return personenrollment.ErrProfileExists
-		}
-		return s.revokePriorCodexEnrollmentAuthority(r.Context())
+		return s.enrollment().PrepareCodexLogin(r.Context(), request.Name)
 	})
 	if err != nil {
 		switch {
@@ -312,7 +255,7 @@ func (s *Server) handlePutPeopleCodexProfile(w http.ResponseWriter, r *http.Requ
 	for _, source := range request.AllowedSources {
 		provider.AllowedSources = append(provider.AllowedSources, peoplesweep.SourceClass(source))
 	}
-	service := personenrollment.NewService(s.cfg.ConfigFilePath(), nil)
+	service := s.enrollment()
 	if _, err := service.CreateProfile(ifMatch, session.name, provider); err != nil {
 		switch {
 		case errors.Is(err, config.ErrConfigConflict):

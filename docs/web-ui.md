@@ -269,7 +269,7 @@ size. On windows 640 pixels wide or narrower, the reader fills the results
 area, and **Back to results** or Escape returns you to the list. Above 640
 pixels, the preview drops below the results whenever the results area is
 narrower than 960 pixels, then restores your right-side layout once there is
-room again. Escape closes the reader. Next/previous result shortcuts move
+room again. Escape clears any selected rows first, then closes the reader. Next/previous result shortcuts move
 between ordinary message previews and are inactive while a recording match is
 open.
 
@@ -878,7 +878,7 @@ Tab keeps its normal browser meaning. Outside inputs and content viewers:
 | `Home` / `End` | Move to the first or last row |
 | `PgUp` / `PgDn` | Move up or down one page |
 | `Enter` | Open or drill into the focused row |
-| `Esc` | Close the current layer or restore the prior context |
+| `Esc` | Clear the selection, then close the current layer or restore the prior context. A reader or person page that covers the list closes first |
 | `/` | Focus search |
 | `Space` | Toggle selection of the focused row |
 | `⇧ Space` | Extend the selection to the focused row |

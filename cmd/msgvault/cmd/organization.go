@@ -418,6 +418,9 @@ var organizationAttributeClearCmd = &cobra.Command{Use: "clear <id> <slug>", Sho
 	if err != nil {
 		return err
 	}
+	if organizationJSON {
+		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
+	}
 	return writeCLIOrganizationAttribute(cmd, resp.JSON200)
 }}
 

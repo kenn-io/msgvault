@@ -3628,6 +3628,13 @@ CREATE INDEX IF NOT EXISTS idx_activity_projection_queue_pending
     ON activity_projection_queue(message_id)
     WHERE revision > processed_revision;
 
+-- Participants who sent or received a message in a chat source, kept complete
+-- by triggers. Rows can outlive the messages behind them; see
+-- chat_message_participants.go.
+CREATE TABLE IF NOT EXISTS chat_message_participants (
+    participant_id BIGINT PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE
+);
+
 
 CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(source_type);
 

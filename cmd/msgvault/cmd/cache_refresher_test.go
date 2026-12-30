@@ -95,24 +95,6 @@ func TestRefresherShutdownStopsDelayedRequests(t *testing.T) {
 	})
 }
 
-func TestShutdownBackgroundCacheRefresherStopsDelayedRequests(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		assert := assert.New(t)
-		require := require.New(t)
-		var runs atomic.Int32
-		r := newBackgroundCacheRefresher(t.Context(), func(context.Context, string) error {
-			runs.Add(1)
-			return nil
-		}, nil)
-		r.RequestAfter(time.Hour, "startup")
-
-		require.NoError(shutdownBackgroundCacheRefresher(r))
-		time.Sleep(time.Hour)
-		synctest.Wait()
-		assert.Zero(runs.Load(), "early startup cleanup cancels the delayed rebuild")
-	})
-}
-
 func TestBuildCacheSubprocessWaitHonorsCancellation(t *testing.T) {
 	require := require.New(t)
 	cachebuild.BuildMu.Lock()
