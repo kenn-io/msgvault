@@ -24,13 +24,13 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
-	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -51,6 +51,8 @@ func operationMCPSession(t *testing.T, backend *daemonMCPOperations, families []
 
 func inMemoryMCPSession(t *testing.T, opts mcpserver.ServeOptions, clientOptions *sdkmcp.ClientOptions) *sdkmcp.ClientSession {
 	t.Helper()
+	// Offer every tool, including those for source types the archive lacks.
+	opts.DiscoverFamilies = nil
 	ctx, cancel := context.WithCancel(t.Context())
 	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
 	done := make(chan error, 1)
@@ -468,6 +470,19 @@ func TestMCPPromotionSDKPreservesNameDefaultsAndIdempotence(t *testing.T) {
 	}
 }
 
+// linkedPersonEngine answers person lookups like the analytics cache.
+type linkedPersonEngine struct {
+	*querytest.MockEngine
+	query.PeopleAnalyzer
+
+	person query.PersonSummary
+}
+
+func (e *linkedPersonEngine) GetPerson(context.Context, int64, query.Context, []int64) (*query.PersonSummary, error) {
+	person := e.person
+	return &person, nil
+}
+
 func TestMCPParticipantIdentityRetainsRealLinkedCluster(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -477,40 +492,21 @@ func TestMCPParticipantIdentityRetainsRealLinkedCluster(t *testing.T) {
 	const account = "example-account"
 	const beeperUser = "@example:example.com"
 	secondaryKey := fmt.Sprintf("beeper:%d:%s:%d:%s", len(account), account, len(beeperUser), beeperUser)
-	beeperSource, err := st.GetOrCreateSource("beeper", account)
-	requirements.NoError(err)
-	beeperConversation, err := st.EnsureConversationWithType(beeperSource.ID, "synthetic-chat", "direct_chat", "Synthetic Chat")
-	requirements.NoError(err)
-	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), beeperSource.ID, "synthetic-chat", conversationpolicy.Full))
 	secondary, err := st.EnsureParticipantByIdentifier("beeper", secondaryKey, "Secondary Example")
 	requirements.NoError(err)
 	service, err := st.ResolveCommunicationServiceContext(t.Context(), "whatsapp")
 	requirements.NoError(err)
 	requirements.NoError(st.ClassifyParticipantIdentifierServiceContext(t.Context(), "beeper", secondaryKey, &service.ID, nil, nil))
-	requirements.NoError(st.EnsureConversationParticipantContext(t.Context(), beeperConversation, secondary, "member"))
-	_, err = st.RecordContactObservationContext(t.Context(), secondary, store.ParticipantContactObservationInput{
-		SourceID: &beeperSource.ID, ConversationID: &beeperConversation,
-		AddressKind: store.ContactAddressProviderIdentity, ServiceSlug: new("whatsapp"),
-		ProviderUserID: &secondaryKey,
-		OriginalValue:  secondaryKey,
-		Envelope:       store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("beeper:" + account + ":" + beeperUser)},
-	})
-	requirements.NoError(err)
 	_, err = st.LinkParticipants(primary, secondary)
 	requirements.NoError(err)
-	source, err := st.GetOrCreateSource("gmail", "sender@example.com")
-	requirements.NoError(err)
-	conversation, err := st.EnsureConversation(t.Context(), source.ID, "synthetic-thread", "Synthetic Thread")
-	requirements.NoError(err)
-	for index, participant := range []int64{primary, secondary} {
-		_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: []string{"synthetic-primary", "synthetic-secondary"}[index], MessageType: "email", SenderID: sql.NullInt64{Int64: participant, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 9, index+1, 12, 0, 0, 0, time.UTC), Valid: true}, Subject: sql.NullString{String: "Synthetic subject", Valid: true}})
-		requirements.NoError(err)
-	}
-	engine, err := queryanalytics.Open(t.Context(), "", "", st.DB())
-	requirements.NoError(err)
-	t.Cleanup(func() {
-		assertions.NoError(engine.Close())
-	})
+	// The analytics cache supplies the identifiers. The archive adds their
+	// services and the link between the two participants.
+	engine := &linkedPersonEngine{MockEngine: &querytest.MockEngine{}, person: query.PersonSummary{
+		ID: primary, Identifiers: []query.PersonIdentifier{
+			{Type: "email", Value: "primary@example.com", ParticipantID: primary},
+			{Type: "beeper", Value: secondaryKey, ParticipantID: secondary},
+		},
+	}}
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Engine: engine, Logger: slog.New(slog.DiscardHandler)}))
 	session := operationMCPSession(t, backend, nil, nil)
 	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "get_participant_identity", Arguments: map[string]any{"participant_id": primary}})

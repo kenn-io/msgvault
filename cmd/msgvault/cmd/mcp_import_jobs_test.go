@@ -104,21 +104,11 @@ func TestMCPImportDateValidationBeforeApproval(t *testing.T) {
 	assertions.Equal("archive@example.com", input.Account)
 	requirements.NotNil(input.After)
 	assertions.Equal("2024-02-30", *input.After)
-	for _, args := range []map[string]any{
-		args,
-		{"account": "archive@example.com", "limit": float64(3), "after": "2024/01/01"},
-		{"account": "archive@example.com", "limit": float64(3), "before": "2024/01/01"},
-		{"account": "archive@example.com", "limit": float64(3), "before": "2024-02-30"},
-		{"account": "archive@example.com", "limit": float64(3), "after": "2024-02-01", "before": "2024-01-01"},
-		{"account": "archive@example.com"},
-		{"account": "archive@example.com", "limit": float64(0)},
-	} {
-		_, handled, err := importJobDisclosure("create_import_job", args)
-		assertions.True(handled)
-		var refusal *mcpserver.OperationRefusalError
-		requirements.ErrorAs(err, &refusal, "%v", args)
-		assertions.Equal("invalid_arguments", refusal.Code)
-	}
+	_, handled, err := importJobDisclosure("create_import_job", args)
+	assertions.True(handled)
+	var refusal *mcpserver.OperationRefusalError
+	requirements.ErrorAs(err, &refusal)
+	assertions.Equal("invalid_arguments", refusal.Code)
 }
 
 func TestMCPImportSDKDateValidation(t *testing.T) {
@@ -133,10 +123,13 @@ func TestMCPImportSDKDateValidation(t *testing.T) {
 		approvals++
 		return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
 	}})
-	// Each case fails either the published tool schema or the disclosure that
-	// precedes approval. One of each goes through the protocol.
 	for _, args := range []map[string]any{
 		{"account": "archive@example.com", "limit": 3, "after": "2024-02-30"},
+		{"account": "archive@example.com", "limit": 3, "after": "2024/01/01"},
+		{"account": "archive@example.com", "limit": 3, "before": "2024/01/01"},
+		{"account": "archive@example.com", "limit": 3, "before": "2024-02-30"},
+		{"account": "archive@example.com", "limit": 3, "after": "2024-02-01", "before": "2024-01-01"},
+		{"account": "archive@example.com"},
 		{"account": "archive@example.com", "limit": 0},
 	} {
 		result, callErr := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "create_import_job", Arguments: args})

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -334,12 +335,14 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			images := make([][]byte, 2)
 			for i, shade := range []uint8{50, 200} {
-				width, height := 2, 2
+				images[i] = mediatest.PNG(2, 2, color.RGBA{R: shade, A: 255})
 				if i == 0 && !tc.retryable {
 					// Voyage's limit is 16 million pixels. A Kit server has none.
-					width, height = 4001, 4000
+					// One bit per pixel keeps such an image small.
+					var large bytes.Buffer
+					require.NoError(t, png.Encode(&large, image.NewPaletted(image.Rect(0, 0, 4001, 4000), color.Palette{color.RGBA{R: shade, A: 255}, color.White})))
+					images[i] = large.Bytes()
 				}
-				images[i] = mediatest.PNG(width, height, color.RGBA{R: shade, A: 255})
 				require.LessOrEqual(t, len(images[i]), 20<<20)
 			}
 			documentRequests := 0

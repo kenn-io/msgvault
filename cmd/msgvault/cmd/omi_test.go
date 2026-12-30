@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,7 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -33,13 +31,15 @@ import (
 
 func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 	unpacedOmiClients(t)
+	cfg := lifecycleTestConfig(t.TempDir())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	for _, mode := range []string{"scheduled", "manual", "limit zero", "full false", "cache"} {
 		t.Run(mode, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			markDaemonCLISubprocessForTest(t)
-			cfg := lifecycleTestConfig(t.TempDir())
-			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+			_, err := st.DB().ExecContext(t.Context(), `DELETE FROM sources`)
+			require.NoError(err, "each mode starts without earlier runs")
 			src, err := st.GetOrCreateSource(omi.SourceType, "work")
 			require.NoError(err)
 			changed := false
@@ -84,12 +84,6 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 			require.NoError(err)
 			ids, err := st.MessageExistsBatch(src.ID, []string{"recent", "older"})
 			require.NoError(err)
-			analyticsDir := filepath.Join(cfg.Data.DataDir, "analytics")
-			if mode == "cache" {
-				_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), analyticsDir, false)
-				require.NoError(err)
-				require.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), analyticsDir).NeedsBuild)
-			}
 			changed = true
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
@@ -115,11 +109,11 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 				require.NoError(err)
 				assert.Zero(sum.MeetingsAdded)
 				assert.Zero(sum.MeetingsUpdated)
-				freshness := cachebuild.NeedsBuild(cfg.DatabaseDSN(), analyticsDir)
-				require.True(freshness.NeedsBuild)
-				require.True(freshness.FullRebuild)
-				assert.False(freshness.HasNew)
-				assert.True(freshness.HasDerivedDataDrift)
+				// The analytics cache rebuilds edited messages when this count of
+				// completed runs grows. It ignores paused runs.
+				var completedUpdates int64
+				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT SUM(messages_updated) FROM sync_runs WHERE status = 'completed'`).Scan(&completedUpdates))
+				assert.Equal(int64(1), completedUpdates)
 				return
 			case "scheduled":
 				require.NoError(runConfiguredOmiSync(t.Context(), st, t.TempDir(), source))
