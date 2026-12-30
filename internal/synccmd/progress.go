@@ -1,4 +1,4 @@
-// Package synccmd renders mail sync progress for terminals and pipes.
+// Package synccmd runs manual mail syncs and reports progress.
 package synccmd
 
 import (
@@ -36,6 +36,9 @@ type Progress struct {
 	printedList     bool      // a folder-listing line has been printed
 	lastListPrint   time.Time // throttle for intermediate listing updates
 }
+
+// NewProgress writes plain lines to a daemon stream, regardless of its terminal.
+func NewProgress(out io.Writer) *Progress { return &Progress{out: out, mode: cliprogress.Plain} }
 
 // PrintedAnything reports whether any progress output was emitted,
 // so callers can avoid stacking blank lines around silent syncs.

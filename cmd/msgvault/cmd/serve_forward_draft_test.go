@@ -50,13 +50,11 @@ func TestDraftForwardAuthorizationPrecedesContentIO(t *testing.T) {
 			SenderKeys: []string{testutil.IMAPTestUsername},
 		}},
 	}
-	err := adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{
-		Args: []string{
-			"draft-forward", strconv.FormatInt(fixture.parentID, 10),
-			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
-			"--from", testutil.IMAPTestUsername, "--to", "to@example.test",
-		}, Grant: grant,
-	}, nil)
+	err := adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
+		"draft-forward", strconv.FormatInt(fixture.parentID, 10),
+		"--source-id", strconv.FormatInt(fixture.source.ID, 10),
+		"--from", testutil.IMAPTestUsername, "--to", "to@example.test",
+	}), grant, nil)
 	requirements.Error(err)
 	requirements.Equal("not_permitted", err.Error())
 	_, ok := errors.AsType[*api.CLIRunCodedError](err)
@@ -89,10 +87,10 @@ func TestDraftForwardRejectsUnsupportedDestinationBeforeParentRead(t *testing.T)
 				sourceID = fixture.source.ID
 				adapter.draftPolicy = []config.IMAPDraftSource{{SourceID: sourceID, Enabled: scenario.policy, Mailbox: "Drafts"}}
 			}
-			err := adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+			err := adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 				"draft-forward", strconv.FormatInt(fixture.parentID, 10),
 				"--source-id", strconv.FormatInt(sourceID, 10), "--from", scenario.from, "--to", "recipient@example.test",
-			}}, nil)
+			}), nil, nil)
 			requirements.Error(err)
 			requirements.Equal(scenario.want, err.Error())
 		})
@@ -171,9 +169,9 @@ func TestDraftForwardHTTPPublishesManagedDraft(t *testing.T) {
 		"--cc", "copy@example.test", "--bcc", "hidden@example.test",
 		"--body", "forward note", "--json",
 	}
-	body, err := json.Marshal(map[string]any{"args": args})
+	body, err := json.Marshal(testDraftRequest(t, args))
 	requirements.NoError(err)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/draft", bytes.NewReader(body))
 	requirements.NoError(err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Api-Key", "owner-test-key")
@@ -229,9 +227,9 @@ func TestDraftForwardHTTPPublishesManagedDraft(t *testing.T) {
 	requirements.Len(fetched.Attachments, 1)
 	assertions.Equal(attachmentContent, fetched.Attachments[0].Content)
 
-	getBody, err := json.Marshal(map[string]any{"args": []string{"draft-get", result.DraftID, "--json"}})
+	getBody, err := json.Marshal(testDraftRequest(t, []string{"draft-get", result.DraftID, "--json"}))
 	requirements.NoError(err)
-	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(getBody))
+	getRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/draft", bytes.NewReader(getBody))
 	requirements.NoError(err)
 	getRequest.Header.Set("Content-Type", "application/json")
 	getRequest.Header.Set("X-Api-Key", "owner-test-key")
@@ -253,11 +251,11 @@ func TestDraftForwardHTTPPublishesManagedDraft(t *testing.T) {
 	assertions.Equal(result.DraftID, localGet.DraftID)
 	assertions.Equal(string(storedRaw), localGet.RawMIME)
 
-	editBody, err := json.Marshal(map[string]any{"args": []string{
-		api.CLIRunDraftEditCommand, result.DraftID, "--revision", "1", "--body", "edited forward note", "--json",
-	}})
+	editBody, err := json.Marshal(testDraftRequest(t, []string{
+		api.DraftEdit, result.DraftID, "--revision", "1", "--body", "edited forward note", "--json",
+	}))
 	requirements.NoError(err)
-	editRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(editBody))
+	editRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/draft", bytes.NewReader(editBody))
 	requirements.NoError(err)
 	editRequest.Header.Set("Content-Type", "application/json")
 	editRequest.Header.Set("X-Api-Key", "owner-test-key")
@@ -426,11 +424,11 @@ func TestDraftForwardRefusesCorruptStoredAttachmentBeforeAppend(t *testing.T) {
 	adapter := fixture.grantedAdapter()
 	adapter.attachmentMaintenance = maintenance
 	var events []api.CLIRunEvent
-	err = adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+	err = adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 		"draft-forward", strconv.FormatInt(fixture.parentID, 10),
 		"--source-id", strconv.FormatInt(fixture.source.ID, 10),
 		"--from", testutil.IMAPTestUsername, "--to", "to@example.test", "--json",
-	}}, func(event api.CLIRunEvent) error {
+	}), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})

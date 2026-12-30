@@ -301,28 +301,28 @@ func TestWindowsConfigSaveProducesEditableOwnerOnlyFile(t *testing.T) {
 			home := t.TempDir()
 			path := filepath.Join(home, "config.toml")
 			if existing {
-				require.NoError(os.WriteFile(path, []byte("[web]\ntheme = \"light\"\n"), 0o600))
+				require.NoError(os.WriteFile(path, []byte("[server]\napi_port = 8080\n"), 0o600))
 			}
 			cfg := NewDefaultConfig()
 			cfg.HomeDir = home
 			cfg.configPath = path
-			cfg.Web.Theme = "system"
+			cfg.Server.APIPort = 9090
 			require.NoError(cfg.Save())
 			require.NoError(verifyConfigOwnerOnly(path))
 			tombstones, globErr := filepath.Glob(filepath.Join(home, configRetiredPrefix+"*"))
 			require.NoError(globErr)
 			if existing {
 				require.Len(tombstones, 1)
-				assert.Equal([]byte("[web]\ntheme = \"light\"\n"), mustReadFile(t, tombstones[0]))
+				assert.Equal([]byte("[server]\napi_port = 8080\n"), mustReadFile(t, tombstones[0]))
 			} else {
 				assert.Empty(tombstones)
 			}
 
 			snapshot, err := ReadConfigFile(path)
 			require.NoError(err)
-			after, err := EditConfigFile(path, snapshot.ETag, []Edit{{Key: "web.theme", Value: "dark"}})
+			after, err := EditConfigFile(path, snapshot.ETag, []Edit{{Key: "server.api_port", Value: int64(9091)}})
 			require.NoError(err)
-			assert.Contains(string(after.Content), "theme = \"dark\"")
+			assert.Contains(string(after.Content), "api_port = 9091")
 			require.NoError(verifyConfigOwnerOnly(path))
 		})
 	}
@@ -333,11 +333,11 @@ func TestWindowsConfigSavePreservesPublishedCandidateWhenRetirementFails(t *test
 	require := require.New(t)
 	home := t.TempDir()
 	path := filepath.Join(home, "config.toml")
-	require.NoError(os.WriteFile(path, []byte("[web]\ntheme = \"light\"\n"), 0o600))
+	require.NoError(os.WriteFile(path, []byte("[server]\napi_port = 8080\n"), 0o600))
 	cfg := NewDefaultConfig()
 	cfg.HomeDir = home
 	cfg.configPath = path
-	cfg.Web.Theme = "system"
+	cfg.Server.APIPort = 9090
 	displacedSubstitute := []byte("displaced later writer")
 	candidateSubstitute := []byte("candidate later writer")
 	var candidatePath string
@@ -356,8 +356,8 @@ func TestWindowsConfigSavePreservesPublishedCandidateWhenRetirementFails(t *test
 		},
 	})
 	require.ErrorIs(err, ErrConfigChanged)
-	assert.Contains(string(mustReadFile(t, path)), "theme = \"system\"")
-	assert.Equal([]byte("[web]\ntheme = \"light\"\n"), mustReadFile(t, movedDisplacedPath))
+	assert.Contains(string(mustReadFile(t, path)), "api_port = 9090")
+	assert.Equal([]byte("[server]\napi_port = 8080\n"), mustReadFile(t, movedDisplacedPath))
 	assert.Equal(displacedSubstitute, mustReadFile(t, displacedPath))
 	assert.Equal(candidateSubstitute, mustReadFile(t, candidatePath))
 }

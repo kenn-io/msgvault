@@ -2,32 +2,17 @@ import {
   MEDIA,
   Setting,
   cleanupTheme,
+  getThemeMode,
   initTheme,
   setThemeMode,
   type ThemeMode
 } from '@kenn-io/kit-ui';
-import { untrack } from 'svelte';
+import { themeOptions } from './options';
 
-export type ThemePreference = 'system' | 'light' | 'dark';
+export type ThemePreference = ThemeMode;
 export type DensityPreference = 'compact' | 'comfortable';
 
-export interface AppearanceDefaults {
-  theme: ThemePreference;
-  density: DensityPreference;
-}
-
-export interface SavedAppearance {
-  theme?: string;
-  density?: string;
-  defaultSearchMode?: string;
-}
-
-export interface AppearanceSnapshot extends AppearanceDefaults {
-  overridden: boolean;
-}
-
-const STORAGE_KEY = 'msgvault.appearance.override';
-const KIT_THEME_STORAGE_KEY = 'msgvault.appearance.theme';
+const DENSITY_STORAGE_KEY = 'msgvault.appearance.density';
 const ROW_GEOMETRY_READINESS_FRAMES = 300;
 
 export class RowGeometry {
@@ -87,91 +72,36 @@ export class RowGeometry {
   }
 }
 
-let activeAppearance: AppearancePreferences | undefined;
+const savedDensity = new Setting<DensityPreference>(DENSITY_STORAGE_KEY, 'compact', {
+  parse: (text) => (text === 'compact' || text === 'comfortable' ? text : undefined)
+}, { onExternalChange: applyDensity });
 
-export class AppearancePreferences {
-  #defaults = $state<AppearanceDefaults>({ theme: 'system', density: 'compact' });
-  #override = $state<Partial<AppearanceDefaults>>({});
-  #savedOverride: Setting<Partial<AppearanceDefaults>>;
-
-  constructor(defaults: AppearanceDefaults) {
-    this.#defaults = validDefaults(defaults);
-    this.#savedOverride = readOverride();
-    this.#override = untrack(() => this.#savedOverride.value);
-    activeAppearance = this;
-    initTheme({ storageKey: KIT_THEME_STORAGE_KEY, storage: 'session' });
-    this.#apply();
+/** This browser's theme and density, which every control reads and sets. */
+export const appearance = {
+  get theme(): ThemePreference {
+    return getThemeMode();
+  },
+  get density(): DensityPreference {
+    return savedDensity.value;
+  },
+  setTheme(theme: ThemePreference): void {
+    setThemeMode(theme);
+  },
+  setDensity(density: DensityPreference): void {
+    savedDensity.set(density);
+    applyDensity();
   }
+};
 
-  get defaults(): AppearanceDefaults {
-    return { ...this.#defaults };
-  }
-
-  get current(): AppearanceSnapshot {
-    return {
-      theme: this.#override.theme ?? this.#defaults.theme,
-      density: this.#override.density ?? this.#defaults.density,
-      overridden: this.#override.theme !== undefined || this.#override.density !== undefined
-    };
-  }
-
-  get temporary(): Readonly<Partial<AppearanceDefaults>> {
-    return { ...this.#override };
-  }
-
-  setDefaults(defaults: AppearanceDefaults): void {
-    this.#defaults = validDefaults(defaults);
-    this.#apply();
-  }
-
-  setTemporary(override: Partial<AppearanceDefaults>): void {
-    this.#override = {
-      ...this.#override,
-      ...(override.theme && isTheme(override.theme) ? { theme: override.theme } : {}),
-      ...(override.density && isDensity(override.density) ? { density: override.density } : {})
-    };
-    this.#savedOverride.set(this.#override);
-    this.#apply();
-  }
-
-  clearTemporary(kind?: keyof AppearanceDefaults): void {
-    if (kind) {
-      const next = { ...this.#override };
-      delete next[kind];
-      this.#override = next;
-    } else this.#override = {};
-    if (Object.keys(this.#override).length > 0) this.#savedOverride.set(this.#override);
-    else this.#savedOverride.reset();
-    this.#apply();
-  }
-
-  destroy(): void {
-    // Only the instance that owns the active kit-ui theme subscription may
-    // tear it down; a handoff from the boot screen to AppShell constructs the
-    // replacement before the prior effect cleanup runs.
-    if (activeAppearance === this) {
-      activeAppearance = undefined;
-      cleanupTheme();
-    }
-  }
-
-  #apply(): void {
-    if (typeof document === 'undefined') return;
-    const current = this.current;
-    setThemeMode(current.theme as ThemeMode);
-    document.documentElement.dataset.density = current.density;
-  }
+/** Applies the saved appearance and returns a function that stops the theme subscription. */
+export function startAppearance(): () => void {
+  initTheme(themeOptions);
+  applyDensity();
+  return cleanupTheme;
 }
 
-export function createAppearancePreferences(defaults: AppearanceDefaults): AppearancePreferences {
-  return new AppearancePreferences(defaults);
-}
-
-export function mergeSavedAppearance(current: AppearanceDefaults, saved: SavedAppearance): AppearanceDefaults {
-  return {
-    theme: saved.theme !== undefined && isTheme(saved.theme) ? saved.theme : current.theme,
-    density: saved.density !== undefined && isDensity(saved.density) ? saved.density : current.density
-  };
+function applyDensity(): void {
+  document.documentElement.dataset.density = savedDensity.value;
 }
 
 export function scrollPositionAnchor(scrollTop: number, height: number, count: number): { index: number; offset: number } {
@@ -198,44 +128,4 @@ export function tableViewportHeight(
   const container = containerHeight > 0 ? containerHeight : 360;
   const windowCap = windowHeight > 0 ? windowHeight : 360;
   return Math.max(0, Math.min(container, windowCap) - Math.max(0, stickyHeaderHeight));
-}
-
-function validDefaults(defaults: AppearanceDefaults): AppearanceDefaults {
-  return {
-    theme: isTheme(defaults.theme) ? defaults.theme : 'system',
-    density: isDensity(defaults.density) ? defaults.density : 'compact'
-  };
-}
-
-function readOverride(): Setting<Partial<AppearanceDefaults>> {
-  let found = false;
-  const setting = new Setting<Partial<AppearanceDefaults>>(STORAGE_KEY, {}, {
-    parse(text) {
-      found = true;
-      try {
-        const parsed = JSON.parse(text) as Partial<AppearanceDefaults>;
-        return {
-          ...(parsed.theme && isTheme(parsed.theme) ? { theme: parsed.theme } : {}),
-          ...(parsed.density && isDensity(parsed.density) ? { density: parsed.density } : {})
-        };
-      } catch {
-        return undefined;
-      }
-    },
-    format: (value) => JSON.stringify(value)
-  }, { storage: 'session' });
-  if (found) {
-    const value = untrack(() => setting.value);
-    if (Object.keys(value).length) setting.set(value);
-    else setting.reset();
-  }
-  return setting;
-}
-
-function isTheme(value: string): value is ThemePreference {
-  return value === 'system' || value === 'light' || value === 'dark';
-}
-
-function isDensity(value: string): value is DensityPreference {
-  return value === 'compact' || value === 'comfortable';
 }

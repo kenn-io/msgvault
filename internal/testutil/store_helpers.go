@@ -21,6 +21,30 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
+// FailAttachmentCountUpdates rejects changes to a message's attachment count
+// until the caller removes the trigger and retries the import.
+func FailAttachmentCountUpdates(t *testing.T, st *store.Store) func() {
+	t.Helper()
+	create := `CREATE TRIGGER fail_attachment_count BEFORE UPDATE OF attachment_count ON messages
+		WHEN NEW.attachment_count <> OLD.attachment_count
+		BEGIN SELECT RAISE(ABORT, 'forced attachment count failure'); END`
+	drop := `DROP TRIGGER fail_attachment_count`
+	if st.IsPostgreSQL() {
+		create = `CREATE FUNCTION fail_attachment_count() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'forced attachment count failure'; END $$;
+			CREATE TRIGGER fail_attachment_count BEFORE UPDATE OF attachment_count ON messages
+			FOR EACH ROW WHEN (NEW.attachment_count <> OLD.attachment_count)
+			EXECUTE FUNCTION fail_attachment_count()`
+		drop = `DROP TRIGGER fail_attachment_count ON messages; DROP FUNCTION fail_attachment_count()`
+	}
+	_, err := st.DB().ExecContext(t.Context(), create)
+	require.NoError(t, err)
+	return func() {
+		_, err := st.DB().ExecContext(t.Context(), drop)
+		require.NoError(t, err)
+	}
+}
+
 // LatestImportErrors returns the total and the messages visible on Sources.
 func LatestImportErrors(t *testing.T, st *store.Store, sourceID int64) (int64, []string) {
 	t.Helper()

@@ -91,6 +91,23 @@ func TestAcquireDirectSQLiteWriteLock_HoldsThenReleases(t *testing.T) {
 		reacquired.Close(), "close reacquired lock")
 }
 
+func TestFailedMigrationReleasesDatabaseAndOwnership(t *testing.T) {
+	cfg := lifecycleTestConfig(t.TempDir())
+	failure := errors.New("migration failed")
+	var opened *store.Store
+	_, cleanup, err := openWritableStoreAndInitWithInvocation(t.Context(), testInvocationWithConfig(cfg), func(st *store.Store) error {
+		opened = st
+		return failure
+	})
+	require.ErrorIs(t, err, failure)
+	require.Nil(t, cleanup)
+	require.NotNil(t, opened)
+	require.Error(t, opened.DB().PingContext(t.Context()))
+	lock, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	require.NoError(t, err)
+	require.NoError(t, lock.Close())
+}
+
 func TestOpenWritableStoreAndInitOwnsArchiveUntilCleanup(t *testing.T) {
 	require := require.New(
 		t)

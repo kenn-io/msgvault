@@ -10,7 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func TestCardDAVNamedDiscoveryRetryHeaderIgnoresDefaultGate(t *testing.T) {
@@ -26,7 +27,7 @@ func TestCardDAVNamedDiscoveryRetryHeaderIgnoresDefaultGate(t *testing.T) {
 				BaseURL: baseURL, Username: "default", Password: "default-synthetic-secret", Enabled: new(true),
 			})
 			require.NoError(err)
-			require.NoError(controller.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(5*time.Minute), store.DefaultCardDAVAccountID))
+			require.NoError(carddavrepo.New(controller.store.Core()).SetRetryAfter(t.Context(), time.Now().Add(5*time.Minute), carddavrecord.DefaultAccountID))
 
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "PROPFIND", r.Method)

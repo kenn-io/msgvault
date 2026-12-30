@@ -1291,7 +1291,7 @@ const messageIDsByRFC822IDQuery = `SELECT id FROM messages
 
 // GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.
 func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) ([]int64, error) {
-	return s.queryIDs(ctx, nil, messageIDsByRFC822IDQuery, sourceID, rfc822ID)
+	return dbcore.QueryIDs(ctx, s.db, nil, messageIDsByRFC822IDQuery, sourceID, rfc822ID)
 }
 
 // RFC822MessageIDsContext returns the Message-IDs of current email copies.
@@ -5146,9 +5146,9 @@ func (s *Store) CountMessagesForSourceContext(ctx context.Context, sourceID int6
 }
 
 // CountMessagesWithRaw returns the count of messages that have raw MIME stored.
-func (s *Store) CountMessagesWithRaw(sourceID int64) (int64, error) {
+func (s *Store) CountMessagesWithRaw(ctx context.Context, sourceID int64) (int64, error) {
 	var count int64
-	err := s.db.QueryRow(fmt.Sprintf(`
+	err := s.db.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT COUNT(*) FROM messages m
 		JOIN message_raw mr ON m.id = mr.message_id
 		WHERE m.source_id = ? AND %s AND %s
@@ -5189,9 +5189,9 @@ func (s *Store) CountMessagesPerMailbox(sourceID int64) (map[string]int64, error
 }
 
 // GetRandomMessageIDs returns a random sample of message IDs for a source.
-func (s *Store) GetRandomMessageIDs(sourceID int64, limit int) ([]int64, error) {
+func (s *Store) GetRandomMessageIDs(ctx context.Context, sourceID int64, limit int) ([]int64, error) {
 	live := LiveMessagesWhere("", true) + " AND " + SourceNativeMessagesWhere("messages", "sources")
-	rows, err := s.db.Query(fmt.Sprintf(`
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT id FROM messages
 		WHERE source_id = ? AND %s
 		ORDER BY RANDOM()
@@ -8747,18 +8747,6 @@ type AttachmentRef struct {
 	SkipReason attachmentpolicy.SkipReason
 }
 
-// replaceMessageAttachmentsWhereContext atomically reconciles a message's attachment
-// rows matching deleteWhere with refs. Retained source-part keys keep their row
-// IDs so resync does not invalidate cached file listings. Refs with an empty
-// StoragePath are skipped.
-func (s *Store) replaceMessageAttachmentsWhereContext(ctx context.Context,
-	messageID int64, deleteWhere string, refs []AttachmentRef, deleteArgs ...any,
-) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		return s.replaceMessageAttachmentsWhereTxContext(ctx, tx, messageID, deleteWhere, refs, deleteArgs...)
-	})
-}
-
 func (s *Store) replaceMessageAttachmentsWhereTx(
 	tx *loggedTx, messageID int64, deleteWhere string,
 	refs []AttachmentRef, deleteArgs ...any,
@@ -8766,7 +8754,9 @@ func (s *Store) replaceMessageAttachmentsWhereTx(
 	return s.replaceMessageAttachmentsWhereTxContext(context.Background(), tx, messageID, deleteWhere, refs, deleteArgs...)
 }
 
-// replaceMessageAttachmentsWhereTxContext honors cancellation during replaceMessageAttachmentsWhereTx.
+// Reconcile matching rows with refs. Retained source-part keys keep their row
+// IDs so resync does not invalidate cached file listings. Refs with an empty
+// StoragePath are skipped.
 func (s *Store) replaceMessageAttachmentsWhereTxContext(ctx context.Context,
 	tx *loggedTx, messageID int64, deleteWhere string,
 	refs []AttachmentRef, deleteArgs ...any,
@@ -8891,25 +8881,16 @@ func (s *Store) MessageTeamsInlineAttachments(ctx context.Context, messageID int
 // pending-download markers whose storage_path holds the source asset URL, so
 // a later retry pass can find and repair them.
 func (s *Store) ReplaceMessageBeeperAttachments(messageID int64, refs []AttachmentRef) error {
-	return s.withTx(func(tx *loggedTx) error {
-		metadataChanged, err := s.beeperAttachmentMetadataChangedTx(tx, messageID, refs)
-		if err != nil {
-			return err
-		}
-		if err := s.replaceMessageAttachmentsWhereTx(tx, messageID, `source_attachment_id LIKE ?`, refs, "beeper:%"); err != nil {
-			return err
-		}
-		if metadataChanged {
-			if err := s.bumpDerivedDataRevision(tx); err != nil {
-				return fmt.Errorf("advance Beeper attachment cache revision: %w", err)
-			}
-		}
-		return nil
-	})
+	return s.ReplaceMessageBeeperAttachmentsContext(context.Background(), messageID, refs)
+}
+
+// ReplaceMessageBeeperAttachmentsContext honors cancellation during ReplaceMessageBeeperAttachments.
+func (s *Store) ReplaceMessageBeeperAttachmentsContext(ctx context.Context, messageID int64, refs []AttachmentRef) error {
+	return s.replaceMessageProviderAttachmentsContext(ctx, messageID, "beeper:", refs)
 }
 
 func (s *Store) beeperAttachmentMetadataChangedTx(
-	tx *loggedTx, messageID int64, refs []AttachmentRef,
+	ctx context.Context, tx *loggedTx, messageID int64, refs []AttachmentRef,
 ) (bool, error) {
 	incoming := make(map[string]string, len(refs))
 	for _, ref := range refs {
@@ -8918,10 +8899,11 @@ func (s *Store) beeperAttachmentMetadataChangedTx(
 		}
 		incoming[ref.SourceAttachmentID] = ref.Metadata
 	}
-	rows, err := tx.Query(`
+	rows, err := tx.QueryContext(ctx, `
 		SELECT source_attachment_id
 		FROM attachments
-		WHERE message_id = ? AND source_attachment_id LIKE 'beeper:%'`, messageID)
+		WHERE message_id = ? AND source_attachment_id LIKE 'beeper:%'
+		  AND NOT EXISTS (SELECT 1 FROM source_merge_preserved_attachments spa WHERE spa.attachment_id = attachments.id)`, messageID)
 	if err != nil {
 		return false, fmt.Errorf("list existing Beeper attachment metadata: %w", err)
 	}
@@ -8950,9 +8932,10 @@ func (s *Store) beeperAttachmentMetadataChangedTx(
 			return true, nil
 		}
 		var same int
-		if err := tx.QueryRow(fmt.Sprintf(`
+		if err := tx.QueryRowContext(ctx, fmt.Sprintf(`
 			SELECT COUNT(*) FROM attachments
 			WHERE message_id = ? AND source_attachment_id = ?
+			  AND NOT EXISTS (SELECT 1 FROM source_merge_preserved_attachments spa WHERE spa.attachment_id = attachments.id)
 			  AND NOT (%s)`, s.dialect.JSONIsDistinctExpr("attachment_metadata")),
 			messageID, sourceAttachmentID, nullIfEmpty(metadata)).Scan(&same); err != nil {
 			return false, fmt.Errorf("compare existing Beeper attachment metadata: %w", err)

@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
@@ -21,12 +23,12 @@ func TestCardDAVMultiAccountUpgrade(t *testing.T) {
 			account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 			require.NoError(err)
 			resource := carddavfixture.RemoteResource(books[0].CanonicalURL+"person.vcf", "synthetic-person", "Example Person", "person@example.com", `"one"`)
-			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration,
-				SyncRevision: books[0].SyncRevision, Upserts: []store.CardDAVRemoteResource{resource},
+				SyncRevision: books[0].SyncRevision, Upserts: []carddavrecord.RemoteResource{resource},
 			})
 			require.NoError(err)
-			before, err := st.GetCardDAVResourceContext(t.Context(), books[0].ID, resource.Href)
+			before, err := carddavrepo.New(st.Core()).GetResource(t.Context(), books[0].ID, resource.Href)
 			require.NoError(err)
 			require.NotNil(before.PersonID)
 			snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), *before.PersonID)
@@ -38,28 +40,28 @@ func TestCardDAVMultiAccountUpgrade(t *testing.T) {
 			require.NoError(err)
 			require.NotEmpty(pending.PendingOperation)
 			other := carddavfixture.RemoteResource(books[0].CanonicalURL+"other.vcf", "synthetic-other", "Other Example", "other@example.com", `"one"`)
-			currentBooks, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+			currentBooks, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 			require.NoError(err)
-			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration,
-				SyncRevision: currentBooks[0].SyncRevision, Upserts: []store.CardDAVRemoteResource{other},
+				SyncRevision: currentBooks[0].SyncRevision, Upserts: []carddavrecord.RemoteResource{other},
 			})
 			require.NoError(err)
-			otherMapping, err := st.GetCardDAVResourceContext(t.Context(), books[0].ID, other.Href)
+			otherMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), books[0].ID, other.Href)
 			require.NoError(err)
 			conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavfixture.ConflictCapture(otherMapping))
 			require.NoError(err)
 			approval := carddavfixture.ConflictApprovalPlan(t, st, conflict.ID)
 			require.NoError(st.ApproveCardDAVConflictLocalContext(t.Context(), approval))
-			conflictBefore, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			conflictBefore, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(err)
-			run, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+			run, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 			require.NoError(err)
-			_, err = st.FinishCardDAVSyncRunContext(t.Context(), run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunSucceeded})
+			_, err = carddavrepo.New(st.Core()).FinishSyncRun(t.Context(), run.ID, carddavrepo.SyncRunFinish{State: carddavrepo.SyncRunSucceeded})
 			require.NoError(err)
-			before, err = st.GetCardDAVResourceContext(t.Context(), books[0].ID, resource.Href)
+			before, err = carddavrepo.New(st.Core()).GetResource(t.Context(), books[0].ID, resource.Href)
 			require.NoError(err)
-			pending, err = st.GetCardDAVPublicationContext(t.Context(), pending.PersonID)
+			pending, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), pending.PersonID)
 			require.NoError(err)
 			carddavfixture.RecreateLegacyCardDAVAccount(t, st)
 			if st.IsPostgreSQL() {
@@ -160,18 +162,18 @@ func TestCardDAVMultiAccountUpgrade(t *testing.T) {
 					assertions.Zero(count, "account deletion must cascade through %s", check.table)
 				}
 			}
-			got, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+			got, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			require.NotNil(got)
 			assertions.Equal(account.HomeURLs, got.HomeURLs)
 			assertions.Equal(account.ConnectionGeneration, got.ConnectionGeneration)
-			after, err := st.GetCardDAVResourceContext(t.Context(), books[0].ID, resource.Href)
+			after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), books[0].ID, resource.Href)
 			require.NoError(err)
 			assertions.Equal(before, after, "account rebuild must preserve dependent mappings and profiles")
-			pendingAfter, err := st.GetCardDAVPublicationContext(t.Context(), pending.PersonID)
+			pendingAfter, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), pending.PersonID)
 			require.NoError(err)
 			assertions.Equal(pending, pendingAfter, "pending publication intent must survive upgrade")
-			conflictAfter, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			conflictAfter, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(err)
 			assertions.Equal(conflictBefore, conflictAfter, "conflict evidence and approvals must survive upgrade")
 			var runAccount int64

@@ -2155,7 +2155,7 @@ func TestGetCLIHybridSearchAttachmentMetadataAvailability(t *testing.T) {
 	}
 }
 
-func TestRunCLICommandPreservesRecognizedStreamErrorCodes(t *testing.T) {
+func TestRunDraftPreservesRecognizedStreamErrorCodes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -2171,11 +2171,11 @@ func TestRunCLICommandPreservesRecognizedStreamErrorCodes(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			s := newGeneratedClientAdapterStore(t, func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal("/api/v1/cli/run", r.URL.Path)
+				assert.Equal("/api/v1/cli/draft", r.URL.Path)
 				w.Header().Set("Content-Type", "application/x-ndjson")
 				_, _ = fmt.Fprintf(w, `{"type":"error","error":%q}`+"\n", tc.eventErr)
 			})
-			err := s.RunCLICommand(t.Context(), CLIRunRequest{Args: []string{"draft-get", "d1"}}, nil)
+			err := s.RunDraft(t.Context(), apiprotocol.DraftRequest{Operation: "draft-get", DraftID: "d1"}, nil)
 			require.Error(err)
 			cliErr, ok := errors.AsType[*CLIRunError](err)
 			require.True(ok)

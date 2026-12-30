@@ -1,4 +1,4 @@
-package carddavtest
+package carddavrepo_test
 
 import (
 	"errors"
@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -24,30 +26,30 @@ func TestCardDAVSyncRunLifecycle(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
 
-	started, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{
-		AccountID: store.DefaultCardDAVAccountID,
-		Trigger:   store.CardDAVSyncTriggerManual,
+	started, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{
+		AccountID: carddavrecord.DefaultAccountID,
+		Trigger:   carddavrepo.SyncTriggerManual,
 		Full:      true,
 	})
 	require.NoError(err)
-	assert.Equal(store.CardDAVSyncRunRunning, started.State)
-	assert.Equal(store.CardDAVSyncTriggerManual, started.Trigger)
+	assert.Equal(carddavrepo.SyncRunRunning, started.State)
+	assert.Equal(carddavrepo.SyncTriggerManual, started.Trigger)
 	assert.True(started.Full)
 	assert.Nil(started.FinishedAt)
 
-	_, err = st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{
-		AccountID: store.DefaultCardDAVAccountID,
-		Trigger:   store.CardDAVSyncTriggerScheduled,
+	_, err = carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{
+		AccountID: carddavrecord.DefaultAccountID,
+		Trigger:   carddavrepo.SyncTriggerScheduled,
 	})
-	require.ErrorIs(err, store.ErrCardDAVSyncActive)
+	require.ErrorIs(err, carddavrepo.ErrSyncActive)
 
-	status, err := st.CardDAVSyncStatusContext(ctx, store.AllCardDAVAccounts)
+	status, err := carddavrepo.New(st.Core()).SyncStatus(ctx, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.NotNil(status.Active)
 	assert.Equal(started.ID, status.Active.ID)
 
-	finished, err := st.FinishCardDAVSyncRunContext(ctx, started.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunSucceeded,
+	finished, err := carddavrepo.New(st.Core()).FinishSyncRun(ctx, started.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunSucceeded,
 		Books: 3, Created: 4, Updated: 5, Removed: 6,
 	})
 	require.NoError(err)
@@ -58,7 +60,7 @@ func TestCardDAVSyncRunLifecycle(t *testing.T) {
 	assert.NotNil(finished.FinishedAt)
 	assert.True(finished.FinishedAt.After(finished.StartedAt) || finished.FinishedAt.Equal(finished.StartedAt))
 
-	status, err = st.CardDAVSyncStatusContext(ctx, store.AllCardDAVAccounts)
+	status, err = carddavrepo.New(st.Core()).SyncStatus(ctx, carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.Nil(status.Active)
 	require.NotNil(status.Latest)
@@ -66,10 +68,10 @@ func TestCardDAVSyncRunLifecycle(t *testing.T) {
 	require.NotNil(status.LatestSuccessful)
 	assert.Equal(finished.ID, status.LatestSuccessful.ID)
 
-	_, err = st.FinishCardDAVSyncRunContext(ctx, started.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunSucceeded,
+	_, err = carddavrepo.New(st.Core()).FinishSyncRun(ctx, started.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunSucceeded,
 	})
-	require.ErrorIs(err, store.ErrCardDAVSyncRunTransition)
+	require.ErrorIs(err, carddavrepo.ErrSyncRunTransition)
 }
 
 func TestCardDAVSyncRunConcurrentActiveClaim(t *testing.T) {
@@ -83,7 +85,7 @@ func TestCardDAVSyncRunConcurrentActiveClaim(t *testing.T) {
 	for range 2 {
 		workers.Go(func() {
 			<-start
-			_, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+			_, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 			results <- err
 		})
 	}
@@ -96,7 +98,7 @@ func TestCardDAVSyncRunConcurrentActiveClaim(t *testing.T) {
 		switch {
 		case err == nil:
 			successes++
-		case errors.Is(err, store.ErrCardDAVSyncActive):
+		case errors.Is(err, carddavrepo.ErrSyncActive):
 			activeConflicts++
 		default:
 			require.NoError(err)
@@ -115,18 +117,18 @@ func TestCardDAVSyncRunTerminalStatesRetainCounters(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
-		state store.CardDAVSyncRunState
+		state carddavrepo.SyncRunState
 	}{
-		{name: "failed", state: store.CardDAVSyncRunFailed},
-		{name: "cancelled", state: store.CardDAVSyncRunCancelled},
-		{name: "partial", state: store.CardDAVSyncRunPartial},
+		{name: "failed", state: carddavrepo.SyncRunFailed},
+		{name: "cancelled", state: carddavrepo.SyncRunCancelled},
+		{name: "partial", state: carddavrepo.SyncRunPartial},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			run, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerScheduled})
+			run, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerScheduled})
 			require.NoError(err)
-			finished, err := st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{
+			finished, err := carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, carddavrepo.SyncRunFinish{
 				State: tc.state, Books: 7, Created: 8, Updated: 9, Removed: 10,
 				ErrorCode: "remote_failure", ErrorMessage: "Safe public failure",
 			})
@@ -146,26 +148,26 @@ func TestCardDAVSyncRunRejectsInvalidInputAndTransitions(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
 
-	_, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: "startup"})
-	require.ErrorIs(err, store.ErrCardDAVSyncRunInvalid)
-	run, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	_, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: "startup"})
+	require.ErrorIs(err, carddavrepo.ErrSyncRunInvalid)
+	run, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
 
-	invalid := []store.CardDAVSyncRunFinish{
-		{State: store.CardDAVSyncRunRunning},
-		{State: store.CardDAVSyncRunFailed, Books: -1, ErrorCode: "remote_failure"},
-		{State: store.CardDAVSyncRunFailed, ErrorCode: "Bad-Code"},
-		{State: store.CardDAVSyncRunFailed},
-		{State: store.CardDAVSyncRunSucceeded, ErrorCode: "remote_failure"},
+	invalid := []carddavrepo.SyncRunFinish{
+		{State: carddavrepo.SyncRunRunning},
+		{State: carddavrepo.SyncRunFailed, Books: -1, ErrorCode: "remote_failure"},
+		{State: carddavrepo.SyncRunFailed, ErrorCode: "Bad-Code"},
+		{State: carddavrepo.SyncRunFailed},
+		{State: carddavrepo.SyncRunSucceeded, ErrorCode: "remote_failure"},
 	}
 	for _, finish := range invalid {
-		_, finishErr := st.FinishCardDAVSyncRunContext(ctx, run.ID, finish)
-		require.ErrorIs(finishErr, store.ErrCardDAVSyncRunInvalid)
+		_, finishErr := carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, finish)
+		require.ErrorIs(finishErr, carddavrepo.ErrSyncRunInvalid)
 	}
-	_, err = st.FinishCardDAVSyncRunContext(ctx, run.ID+99, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunFailed, ErrorCode: "remote_failure",
+	_, err = carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID+99, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunFailed, ErrorCode: "remote_failure",
 	})
-	require.ErrorIs(err, store.ErrCardDAVSyncRunNotFound)
+	require.ErrorIs(err, carddavrepo.ErrSyncRunNotFound)
 
 	for _, input := range []struct {
 		limit  int
@@ -173,8 +175,8 @@ func TestCardDAVSyncRunRejectsInvalidInputAndTransitions(t *testing.T) {
 	}{
 		{limit: -1}, {limit: 101}, {limit: 1, before: new(int64(0))}, {limit: 1, before: new(int64(-1))},
 	} {
-		_, listErr := st.ListCardDAVSyncRunsContext(ctx, input.limit, input.before, store.AllCardDAVAccounts)
-		require.ErrorIs(listErr, store.ErrCardDAVSyncRunInvalid)
+		_, listErr := carddavrepo.New(st.Core()).ListSyncRuns(ctx, input.limit, input.before, carddavrecord.AllAccounts)
+		require.ErrorIs(listErr, carddavrepo.ErrSyncRunInvalid)
 	}
 }
 
@@ -187,13 +189,13 @@ func TestCardDAVSyncRunPaginationPreservesPublicHistory(t *testing.T) {
 	const completed = 6
 	ids := make([]int64, 0, completed)
 	for range completed {
-		run, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+		run, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 		require.NoError(err)
 		ids = append(ids, run.ID)
-		_, err = st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunSucceeded})
+		_, err = carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, carddavrepo.SyncRunFinish{State: carddavrepo.SyncRunSucceeded})
 		require.NoError(err)
 	}
-	active, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerScheduled})
+	active, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerScheduled})
 	require.NoError(err)
 
 	var terminalCount, activeCount int
@@ -202,12 +204,12 @@ func TestCardDAVSyncRunPaginationPreservesPublicHistory(t *testing.T) {
 	assert.Equal(completed, terminalCount)
 	assert.Equal(1, activeCount)
 
-	page1, err := st.ListCardDAVSyncRunsContext(ctx, 2, nil, store.AllCardDAVAccounts)
+	page1, err := carddavrepo.New(st.Core()).ListSyncRuns(ctx, 2, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(page1, 2)
 	assert.Equal(active.ID, page1[0].ID)
 	before := page1[1].ID
-	page2, err := st.ListCardDAVSyncRunsContext(ctx, 2, &before, store.AllCardDAVAccounts)
+	page2, err := carddavrepo.New(st.Core()).ListSyncRuns(ctx, 2, &before, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(page2, 2)
 	assert.Less(page2[0].ID, before)
@@ -221,7 +223,7 @@ func TestCardDAVSyncRunPaginationPreservesPublicHistory(t *testing.T) {
 	gotIDs := make([]int64, 0, len(wantIDs))
 	var cursor *int64
 	for {
-		page, pageErr := st.ListCardDAVSyncRunsContext(ctx, 2, cursor, store.AllCardDAVAccounts)
+		page, pageErr := carddavrepo.New(st.Core()).ListSyncRuns(ctx, 2, cursor, carddavrecord.AllAccounts)
 		require.NoError(pageErr)
 		if len(page) == 0 {
 			break
@@ -273,24 +275,24 @@ func TestCardDAVSyncRunTerminalTransitionsSurvivePruneFailure(t *testing.T) {
 	require.NoError(conn.Close())
 	require.NoError(err)
 
-	run, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
-	finished, err := st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunSucceeded})
+	finished, err := carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, carddavrepo.SyncRunFinish{State: carddavrepo.SyncRunSucceeded})
 	require.NoError(err)
-	assert.Equal(store.CardDAVSyncRunSucceeded, finished.State)
+	assert.Equal(carddavrepo.SyncRunSucceeded, finished.State)
 	require.True(updated.Swap(false), "must observe the finish update")
 
-	orphan, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerScheduled})
+	orphan, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerScheduled})
 	require.NoError(err, "the committed finish must release the active-run constraint")
-	recovered, err := st.RecoverCardDAVSyncRunsContext(ctx)
+	recovered, err := carddavrepo.New(st.Core()).RecoverSyncRuns(ctx)
 	require.NoError(err)
 	assert.Equal(int64(1), recovered)
 	require.True(updated.Load(), "must observe the recovery update")
 
-	var state store.CardDAVSyncRunState
+	var state carddavrepo.SyncRunState
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT state FROM carddav_sync_runs WHERE id = ?`, orphan.ID).Scan(&state))
-	assert.Equal(store.CardDAVSyncRunFailed, state)
-	_, err = st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	assert.Equal(carddavrepo.SyncRunFailed, state)
+	_, err = carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err, "the committed recovery must release the active-run constraint")
 	assert.False(pruned.Load(), "terminal transitions must never attempt to delete history")
 }
@@ -301,47 +303,47 @@ func TestCardDAVSyncRunRecoveryAndSafePublicErrors(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
 
-	orphan, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	orphan, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
-	recovered, err := st.RecoverCardDAVSyncRunsContext(ctx)
+	recovered, err := carddavrepo.New(st.Core()).RecoverSyncRuns(ctx)
 	require.NoError(err)
 	assert.Equal(int64(1), recovered)
-	runs, err := st.ListCardDAVSyncRunsContext(ctx, 0, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(st.Core()).ListSyncRuns(ctx, 0, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.NotEmpty(runs)
 	assert.Equal(orphan.ID, runs[0].ID)
-	assert.Equal(store.CardDAVSyncRunFailed, runs[0].State)
+	assert.Equal(carddavrepo.SyncRunFailed, runs[0].State)
 	assert.Equal("daemon_restarted", runs[0].ErrorCode)
 	assert.NotEmpty(runs[0].ErrorMessage)
-	_, err = st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerScheduled})
+	_, err = carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerScheduled})
 	require.NoError(err)
 
-	_, err = st.FinishCardDAVSyncRunContext(ctx, runs[0].ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunFailed, ErrorCode: "remote_failure",
+	_, err = carddavrepo.New(st.Core()).FinishSyncRun(ctx, runs[0].ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunFailed, ErrorCode: "remote_failure",
 	})
-	require.ErrorIs(err, store.ErrCardDAVSyncRunTransition)
+	require.ErrorIs(err, carddavrepo.ErrSyncRunTransition)
 }
 
 func TestCardDAVSyncRunRecoveryUsesDurableUsefulCounters(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	run, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{
-		AccountID: store.DefaultCardDAVAccountID,
-		Trigger:   store.CardDAVSyncTriggerScheduled,
+	run, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{
+		AccountID: carddavrecord.DefaultAccountID,
+		Trigger:   carddavrepo.SyncTriggerScheduled,
 	})
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
 		`UPDATE carddav_sync_runs SET books = 1, updated = 2 WHERE id = ?`), run.ID)
 	require.NoError(err)
 
-	recovered, err := st.RecoverCardDAVSyncRunsContext(t.Context())
+	recovered, err := carddavrepo.New(st.Core()).RecoverSyncRuns(t.Context())
 	require.NoError(err)
 	assert.Equal(int64(1), recovered)
-	got, err := st.ListCardDAVSyncRunsContext(t.Context(), 1, nil, store.AllCardDAVAccounts)
+	got, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 1, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(got, 1)
-	assert.Equal(store.CardDAVSyncRunPartial, got[0].State)
+	assert.Equal(carddavrepo.SyncRunPartial, got[0].State)
 	assert.Equal("daemon_restarted", got[0].ErrorCode)
 }
 
@@ -363,12 +365,12 @@ func TestCardDAVSyncRunSchemaIndexesAndSQLiteReopenRecovery(t *testing.T) {
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_sync_runs
 		(trigger, full_sync, state, finished_at, error_code, error_message)
 		VALUES (?, ?, 'failed', CURRENT_TIMESTAMP, 'remote_failure', ?)`),
-		store.CardDAVSyncTriggerManual, false, strings.Repeat("x", 2001))
+		carddavrepo.SyncTriggerManual, false, strings.Repeat("x", 2001))
 	require.Error(err, "schema must reject oversized public errors")
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_sync_runs
 		(trigger, full_sync, state, finished_at, error_code, error_message)
 		VALUES (?, ?, 'succeeded', CURRENT_TIMESTAMP, 'remote_failure', 'failure')`),
-		store.CardDAVSyncTriggerManual, false)
+		carddavrepo.SyncTriggerManual, false)
 	require.Error(err, "schema must reject errors on succeeded runs")
 
 	if st.IsPostgreSQL() {
@@ -378,7 +380,7 @@ func TestCardDAVSyncRunSchemaIndexesAndSQLiteReopenRecovery(t *testing.T) {
 	first, err := store.OpenForTest(t.Context(), path)
 	require.NoError(err)
 	require.NoError(first.InitSchema())
-	orphan, err := first.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	orphan, err := carddavrepo.New(first.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
 	require.NoError(first.Close())
 
@@ -386,15 +388,15 @@ func TestCardDAVSyncRunSchemaIndexesAndSQLiteReopenRecovery(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	require.NoError(reopened.InitSchema())
-	recovered, err := reopened.RecoverCardDAVSyncRunsContext(t.Context())
+	recovered, err := carddavrepo.New(reopened.Core()).RecoverSyncRuns(t.Context())
 	require.NoError(err)
 	assert.Equal(int64(1), recovered)
-	runs, err := reopened.ListCardDAVSyncRunsContext(t.Context(), 1, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(reopened.Core()).ListSyncRuns(t.Context(), 1, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(runs, 1)
 	assert.Equal(orphan.ID, runs[0].ID)
-	assert.Equal(store.CardDAVSyncRunFailed, runs[0].State)
-	_, err = reopened.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerScheduled})
+	assert.Equal(carddavrepo.SyncRunFailed, runs[0].State)
+	_, err = carddavrepo.New(reopened.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerScheduled})
 	require.NoError(err)
 }
 
@@ -406,12 +408,12 @@ func TestCardDAVSyncRunSchemaErrorCodeConstraintParity(t *testing.T) {
 		VALUES (?, ?, 'failed', CURRENT_TIMESTAMP, ?, 'Safe public failure')`)
 
 	for _, code := range []string{"1bad", "_bad"} {
-		_, err := st.DB().ExecContext(t.Context(), insert, store.CardDAVSyncTriggerManual, false, code)
+		_, err := st.DB().ExecContext(t.Context(), insert, carddavrepo.SyncTriggerManual, false, code)
 		require.Error(err, "schema must reject error code %q", code)
 	}
 
 	validBoundary := "a" + strings.Repeat("_", 63)
-	result, err := st.DB().ExecContext(t.Context(), insert, store.CardDAVSyncTriggerManual, false, validBoundary)
+	result, err := st.DB().ExecContext(t.Context(), insert, carddavrepo.SyncTriggerManual, false, validBoundary)
 	require.NoError(err)
 	rows, err := result.RowsAffected()
 	require.NoError(err)
@@ -424,21 +426,21 @@ func TestCardDAVSyncRunErrorProjectionIsUTF8BoundedAndRedacted(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
 
-	run, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
 	long := strings.Repeat("界", 1000)
-	finished, err := st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunFailed, ErrorCode: "remote_failure", ErrorMessage: long,
+	finished, err := carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunFailed, ErrorCode: "remote_failure", ErrorMessage: long,
 	})
 	require.NoError(err)
 	assert.LessOrEqual(len(finished.ErrorMessage), 2000)
 	assert.True(utf8.ValidString(finished.ErrorMessage))
 
-	run, err = st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err = carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
 	unsafe := "Authorization: Bearer private-token password=hunter2 BEGIN:VCARD https://contacts.example.test/book"
-	finished, err = st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunFailed, ErrorCode: "remote_failure", ErrorMessage: unsafe,
+	finished, err = carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunFailed, ErrorCode: "remote_failure", ErrorMessage: unsafe,
 	})
 	require.NoError(err)
 	assert.Equal("unsafe_error_redacted", finished.ErrorCode)
@@ -451,19 +453,19 @@ func TestCardDAVSyncRunErrorProjectionIsUTF8BoundedAndRedacted(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT error_message FROM carddav_sync_runs WHERE id = ?`), finished.ID).Scan(&stored))
 	assert.Equal(finished.ErrorMessage, stored)
 
-	run, err = st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err = carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
-	finished, err = st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunFailed, ErrorCode: "password", ErrorMessage: "Safe-looking text",
+	finished, err = carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunFailed, ErrorCode: "password", ErrorMessage: "Safe-looking text",
 	})
 	require.NoError(err)
 	assert.Equal("unsafe_error_redacted", finished.ErrorCode)
 	assert.NotContains(strings.ToLower(finished.ErrorMessage), "password")
 
-	run, err = st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err = carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
-	finished, err = st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunFailed, ErrorCode: "google_authorization_required", ErrorMessage: unsafe,
+	finished, err = carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunFailed, ErrorCode: "google_authorization_required", ErrorMessage: unsafe,
 	})
 	require.NoError(err)
 	assert.Equal("google_authorization_required", finished.ErrorCode)
@@ -471,10 +473,10 @@ func TestCardDAVSyncRunErrorProjectionIsUTF8BoundedAndRedacted(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT error_message FROM carddav_sync_runs WHERE id = ?`), finished.ID).Scan(&stored))
 	assert.Equal(finished.ErrorMessage, stored)
 
-	run, err = st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err = carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
-	finished, err = st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunFailed, ErrorCode: "remote_failure", ErrorMessage: string([]byte{'o', 'k', 0xff}),
+	finished, err = carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunFailed, ErrorCode: "remote_failure", ErrorMessage: string([]byte{'o', 'k', 0xff}),
 	})
 	require.NoError(err)
 	assert.True(utf8.ValidString(finished.ErrorMessage))
@@ -497,13 +499,13 @@ func TestCardDAVSyncRunRedactsStandaloneCredentialMarkers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			run, err := st.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{
-				AccountID: store.DefaultCardDAVAccountID,
-				Trigger:   store.CardDAVSyncTriggerManual,
+			run, err := carddavrepo.New(st.Core()).StartSyncRun(ctx, carddavrepo.SyncRunStart{
+				AccountID: carddavrecord.DefaultAccountID,
+				Trigger:   carddavrepo.SyncTriggerManual,
 			})
 			require.NoError(err)
-			finished, err := st.FinishCardDAVSyncRunContext(ctx, run.ID, store.CardDAVSyncRunFinish{
-				State: store.CardDAVSyncRunFailed, ErrorCode: "remote_failure", ErrorMessage: tc.message,
+			finished, err := carddavrepo.New(st.Core()).FinishSyncRun(ctx, run.ID, carddavrepo.SyncRunFinish{
+				State: carddavrepo.SyncRunFailed, ErrorCode: "remote_failure", ErrorMessage: tc.message,
 			})
 			require.NoError(err)
 			assert.Equal("unsafe_error_redacted", finished.ErrorCode)

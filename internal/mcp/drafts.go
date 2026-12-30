@@ -5,10 +5,10 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"strconv"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/sensitive"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
@@ -16,14 +16,7 @@ import (
 
 // DraftRunner runs managed draft commands with the caller's daemon credential.
 type DraftRunner interface {
-	RunDraftCommand(ctx context.Context, request DraftCommandRequest) (DraftCommandResult, error)
-}
-
-// DraftCommandRequest carries flags by their CLI names.
-type DraftCommandRequest struct {
-	Command    string
-	Positional string
-	Flags      map[string][]string
+	RunDraftCommand(ctx context.Context, request apiprotocol.DraftRequest) (DraftCommandResult, error)
 }
 
 // DraftCommandResult holds streamed command output.
@@ -86,38 +79,48 @@ var stableDraftDefinitions = func() map[string]toolDefinition {
 func draftToolHandler(command, positional string) catalogToolHandler {
 	return func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 		args := req.GetArguments()
-		request := DraftCommandRequest{Command: command, Flags: map[string][]string{}}
-		for key, value := range args {
-			var values []string
-			switch key {
-			case "message_id", "source_id", "conversation", "reply_to", "revision":
+		if strings.HasPrefix(contract.StringArgument(args, positional), "-") {
+			return contract.ErrorResult("invalid_args: positional value must not begin with \"-\""), nil
+		}
+		text := func(key string) *string {
+			value, ok := args[key].(string)
+			if !ok {
+				return nil
+			}
+			return &value
+		}
+		request := apiprotocol.DraftRequest{
+			Operation: command, JSON: true, DraftID: contract.StringArgument(args, "draft_id"),
+			Account: text("account"), From: text("from"), Subject: text("subject"), Body: text("body"),
+		}
+		for key, dst := range map[string]**int64{
+			"source_id": &request.SourceID, "conversation": &request.Conversation, "reply_to": &request.ReplyTo, "revision": &request.Revision,
+		} {
+			if _, ok := args[key]; ok {
 				id, err := contract.GetIDArg(args, key)
 				if err != nil {
 					return contract.ErrorResult(err.Error()), nil
 				}
-				values = []string{strconv.FormatInt(id, 10)}
-			case "all", "strict", "validate_only":
-				if enabled, _ := value.(bool); enabled {
-					values = []string{"true"}
-				}
-			case "to", "cc", "bcc":
-				var err error
-				values, err = contract.StringArrayArg(args, key)
-				if err != nil {
-					return contract.ErrorResult(err.Error()), nil
-				}
-			default:
-				values = []string{contract.StringArgument(args, key)}
-			}
-			if key == positional {
-				if strings.HasPrefix(values[0], "-") {
-					return contract.ErrorResult("invalid_args: positional value must not begin with \"-\""), nil
-				}
-				request.Positional = values[0]
-			} else if len(values) > 0 {
-				request.Flags[strings.ReplaceAll(key, "_", "-")] = values
+				*dst = &id
 			}
 		}
+		if _, ok := args["message_id"]; ok {
+			id, err := contract.GetIDArg(args, "message_id")
+			if err != nil {
+				return contract.ErrorResult(err.Error()), nil
+			}
+			request.MessageID = id
+		}
+		for key, dst := range map[string]*[]string{"to": &request.To, "cc": &request.Cc, "bcc": &request.Bcc} {
+			values, err := contract.StringArrayArg(args, key)
+			if err != nil {
+				return contract.ErrorResult(err.Error()), nil
+			}
+			*dst = values
+		}
+		request.All, _ = args["all"].(bool)
+		request.Strict, _ = args["strict"].(bool)
+		request.ValidateOnly, _ = args["validate_only"].(bool)
 		// Removal always asks; content confirmation is an operator opt-in because
 		// some clients cannot answer confirmation prompts.
 		if command == "draft-delete" || command == "draft-recover" {
@@ -131,10 +134,17 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 			}
 		}
 		findings := draftSensitiveFindings(args)
-		if validateOnly, _ := args["validate_only"].(bool); h.sensitiveConfirm && len(findings) > 0 && !validateOnly {
+		if h.sensitiveConfirm && len(findings) > 0 && !request.ValidateOnly {
 			if err := req.ConfirmUserAction(ctx, sensitiveDraftConfirmationMessage(req.ToolName, findings)); err != nil {
 				return contract.ConfirmationToolError(err)
 			}
+		}
+		if command == "draft-get" && request.DraftID == "" && request.Conversation == nil {
+			return contract.ErrorResult("requires a draft ID or --conversation"), nil
+		}
+		if positional == "draft_id" && request.DraftID == "" && request.Conversation == nil ||
+			positional == "account" && contract.StringArgument(args, positional) == "" {
+			return contract.ErrorResult("accepts 1 arg(s), received 0"), nil
 		}
 		result, err := h.drafts.RunDraftCommand(ctx, request)
 		if err != nil {

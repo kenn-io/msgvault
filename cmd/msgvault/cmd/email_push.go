@@ -60,7 +60,7 @@ func newEmailPushIMAPWatcher(ctx context.Context, src *store.Source, state *invo
 	return watcher, nil
 }
 
-func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sched *scheduler.Scheduler, state *invocation, maintenance *attachmentjobs.Maintenance, getOAuthMgr func(context.Context, string) (*oauth.Manager, error)) (*pushsync.Runtime, error) {
+func prepareEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sched *scheduler.Scheduler, state *invocation, maintenance *attachmentjobs.Maintenance, getOAuthMgr func(context.Context, string) (*oauth.Manager, error)) (func() *pushsync.Runtime, error) {
 	bindings, err := pushsync.Bind(ctx, cfg, st, sched, state.logger)
 	if err != nil {
 		return nil, err
@@ -90,5 +90,7 @@ func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sc
 			return newDaemonGmailClient(ctx, src.Identifier, src, getOAuthMgr, state, oauth.Scopes)
 		}
 	}
-	return bindings.Start(ctx, cfg.EmailPush.Gmail, st, sched, state.logger, clients, run), nil
+	return func() *pushsync.Runtime {
+		return bindings.Start(ctx, cfg.EmailPush.Gmail, st, sched, state.logger, clients, run)
+	}, nil
 }

@@ -141,12 +141,17 @@ func Shutdown(
 	var shutdownErr error
 	if apiServer != nil {
 		shutdownErr = withStopCause(shutdownCtx, apiServer.Shutdown(shutdownCtx))
+		if shutdownErr != nil {
+			shutdownErr = fmt.Errorf("API server shutdown: %w", shutdownErr)
+		}
 	}
 
 	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
 	if schedCtx != nil {
 		select {
 		case <-schedCtx.Done():
+		case <-ctx.Done():
+			return errors.Join(shutdownErr, fmt.Errorf("wait for schedulers: %w", ctx.Err()))
 		case <-time.After(SchedulerStopTimeout):
 			_, _ = fmt.Fprintln(out, "Shutdown timed out after 30 seconds.")
 		}
@@ -154,12 +159,14 @@ func Shutdown(
 
 	if gate != nil {
 		if err := gate.Wait(ctx); err != nil {
-			return fmt.Errorf("wait for active archive operations: %w", err)
+			return errors.Join(shutdownErr, fmt.Errorf("wait for active archive operations: %w", err))
 		}
 	}
-	_, _ = fmt.Fprintln(out, "Shutdown complete.")
-	if shutdownErr != nil {
-		return fmt.Errorf("API server shutdown: %w", shutdownErr)
+	// Media jobs can still use attachment readers outside the operation gate.
+	// Only release archive resources if both schedulers have finished.
+	if schedCtx != nil && schedCtx.Err() == nil {
+		return errors.Join(shutdownErr, fmt.Errorf("wait for schedulers: %w", context.DeadlineExceeded))
 	}
-	return nil
+	_, _ = fmt.Fprintln(out, "Shutdown complete.")
+	return shutdownErr
 }

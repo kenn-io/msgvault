@@ -4636,6 +4636,40 @@ func (d DomainSummary) Validate() error {
 	return errors
 }
 
+type DraftRequest struct {
+	Account      *string               `json:"account,omitzero"`
+	All          *bool                 `json:"all,omitempty"`
+	Bcc          []string              `json:"bcc,omitempty"`
+	Body         *string               `json:"body,omitzero"`
+	Cc           []string              `json:"cc,omitempty"`
+	Conversation *int64                `json:"conversation,omitempty"`
+	DraftID      *string               `json:"draft_id,omitzero"`
+	From         *string               `json:"from,omitzero"`
+	JSON         *bool                 `json:"json,omitempty"`
+	MessageID    *int64                `json:"message_id,omitempty"`
+	Operation    DraftRequestOperation `json:"operation" validate:"required"`
+	ReplyTo      *int64                `json:"reply_to,omitempty"`
+	Revision     *int64                `json:"revision,omitempty"`
+	SourceID     *int64                `json:"source_id,omitempty"`
+	Strict       *bool                 `json:"strict,omitempty"`
+	Subject      *string               `json:"subject,omitzero"`
+	To           []string              `json:"to,omitempty"`
+	ValidateOnly *bool                 `json:"validate_only,omitempty"`
+}
+
+func (d DraftRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(d.Operation).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Operation", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type DuplicateCostRisk struct {
 	AtLeastOnce        bool   `json:"at_least_once"`
 	Detail             string `json:"detail" validate:"required"`

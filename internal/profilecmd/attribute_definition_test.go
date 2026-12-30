@@ -103,6 +103,15 @@ func TestAttributeDefinitionCreateDryRunAllowsOmittedSlug(t *testing.T) {
 	assert.Contains(t, output, "Favorite color")
 }
 
+func TestAttributeDefinitionCreateDryRunHonorsJSON(t *testing.T) {
+	const document = `{"object_type":"person","slug":"favorite_tea","label":"Favorite tea",
+		"value_type":"text","field_type":"text","cardinality":"single"}`
+	output, err := runAttributeCommand(t, testRuntime("").AttributeDefinitions(), "create",
+		"--definition", document, "--dry-run", "--json")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"dry_run":true,"definition":`+document+`}`, output)
+}
+
 func TestAttributeDefinitionCreateDryRunAppliesServerValidationLocally(t *testing.T) {
 	tests := []struct {
 		name     string

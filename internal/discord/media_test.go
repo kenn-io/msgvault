@@ -92,6 +92,29 @@ func newTestArchiver(t *testing.T, f mediaFixture, api API, maxBytes int64, cdn 
 	return archiver
 }
 
+func TestMediaArchiverRetriesFailedAttachmentCount(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	f := newMediaFixture(t)
+	archiver, err := NewMediaArchiver(f.store, nil, f.dir, 0)
+	require.NoError(err)
+	_, err = archiver.PersistAttachments(t.Context(), f.messageID, []Attachment{testDiscordAttachment("", 42)}, 0)
+	require.NoError(err)
+
+	release := testutil.FailAttachmentCountUpdates(t, f.store)
+	_, err = archiver.PersistAttachments(t.Context(), f.messageID, nil, 0)
+	require.ErrorContains(err, "forced attachment count failure")
+	release()
+	requirePendingDiscordAttachment(t, f, "discord:pending:401")
+
+	_, err = archiver.PersistAttachments(t.Context(), f.messageID, nil, 0)
+	require.NoError(err)
+	msg, err := f.store.GetMessageContext(t.Context(), f.messageID)
+	require.NoError(err)
+	assert.Empty(t, msg.Attachments)
+	assert.False(t, msg.HasAttachments)
+}
+
 func TestMediaArchiverStoresAttachmentAfterDurableMarker(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

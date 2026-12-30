@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -286,19 +288,19 @@ func TestSyncContinuesAfterOneBookFailsAndReconcilesPublications(t *testing.T) {
 	require.Error(err)
 	assert.Equal(1, result.Books)
 	assert.Equal([]string{"/books/broken/", "/books/healthy/"}, requestedPaths)
-	_, publicationErr := st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(publicationErr, store.ErrCardDAVPublicationNotFound,
+	_, publicationErr := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(publicationErr, carddavrecord.ErrPublicationNotFound,
 		"publication reconciliation must still run after an independent book failure")
-	runs, listErr := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	runs, listErr := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(listErr)
 	require.Len(runs, 1)
-	assert.Equal(store.CardDAVSyncRunPartial, runs[0].State)
+	assert.Equal(carddavrepo.SyncRunPartial, runs[0].State)
 	assert.Equal(int64(result.Books), runs[0].Books)
 	assert.Equal("upstream_failed", runs[0].ErrorCode)
 	assert.Equal("CardDAV server request failed.", runs[0].ErrorMessage)
 }
 
-func newPullService(t *testing.T, server *httptest.Server, supportsSync bool) (*Service, *store.Store, store.CardDAVAddressBook) {
+func newPullService(t *testing.T, server *httptest.Server, supportsSync bool) (*Service, *store.Store, carddavrecord.AddressBook) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
 	allowed := true
@@ -417,12 +419,12 @@ func TestSyncRecordsOneSucceededManualRunWithExactCounters(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(SyncResult{Books: 1, Created: 1, BindingConflicts: new(0)}, result)
 
-	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(runs, 1)
-	assert.Equal(store.CardDAVSyncTriggerManual, runs[0].Trigger)
+	assert.Equal(carddavrepo.SyncTriggerManual, runs[0].Trigger)
 	assert.True(runs[0].Full)
-	assert.Equal(store.CardDAVSyncRunSucceeded, runs[0].State)
+	assert.Equal(carddavrepo.SyncRunSucceeded, runs[0].State)
 	assert.NotNil(runs[0].FinishedAt)
 	assert.Equal(int64(result.Books), runs[0].Books)
 	assert.Equal(int64(result.Created), runs[0].Created)
@@ -439,12 +441,12 @@ func TestSyncRecordsExplicitScheduledTrigger(t *testing.T) {
 	t.Cleanup(server.Close)
 	service, st, _ := newPullService(t, server, true)
 
-	_, err := service.Sync(t.Context(), SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled})
+	_, err := service.Sync(t.Context(), SyncOptions{Trigger: carddavrepo.SyncTriggerScheduled})
 	require.NoError(err)
-	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(runs, 1)
-	assert.Equal(t, store.CardDAVSyncTriggerScheduled, runs[0].Trigger)
+	assert.Equal(t, carddavrepo.SyncTriggerScheduled, runs[0].Trigger)
 }
 
 func TestSyncCancellationFinishesRunWithUncancelledCleanupContext(t *testing.T) {
@@ -476,10 +478,10 @@ func TestSyncCancellationFinishesRunWithUncancelledCleanupContext(t *testing.T) 
 	close(releaseRequest)
 	require.ErrorIs(completed.err, context.Canceled)
 	assert.Nil(completed.result.BindingConflicts)
-	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(runs, 1)
-	assert.Equal(store.CardDAVSyncRunCancelled, runs[0].State)
+	assert.Equal(carddavrepo.SyncRunCancelled, runs[0].State)
 	assert.Equal("cancelled", runs[0].ErrorCode)
 	assert.NotNil(runs[0].FinishedAt)
 }
@@ -492,13 +494,13 @@ func TestSyncActiveClaimPreventsNetworkAndSecondRun(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
 	t.Cleanup(server.Close)
 	service, st, _ := newPullService(t, server, true)
-	_, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	_, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
 
 	_, err = service.Sync(t.Context(), SyncOptions{})
-	require.ErrorIs(err, store.ErrCardDAVSyncActive)
+	require.ErrorIs(err, carddavrepo.ErrSyncActive)
 	assert.Zero(requests)
-	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.Len(runs, 1)
 }
@@ -517,10 +519,10 @@ func TestSyncTotalFailureRecordsSafeFailedTerminalState(t *testing.T) {
 	require.Error(err)
 	assert.Equal(SyncResult{BindingConflicts: new(0)}, result)
 	assert.Equal("CardDAV server request failed.", err.Error())
-	runs, listErr := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	runs, listErr := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(listErr)
 	require.Len(runs, 1)
-	assert.Equal(store.CardDAVSyncRunFailed, runs[0].State)
+	assert.Equal(carddavrepo.SyncRunFailed, runs[0].State)
 	assert.Equal("upstream_failed", runs[0].ErrorCode)
 	assert.Equal("CardDAV server request failed.", runs[0].ErrorMessage)
 }
@@ -606,7 +608,7 @@ func TestSyncEmptyTokenReturnsMembersAndAdvancesToken(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, result.Created)
 	assert.Len(requests, 2)
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
 	require.NoError(err)
 	assert.Equal(`"one"`, resource.RemoteETag)
 }
@@ -656,7 +658,7 @@ func TestSyncKeepsGoingPastAnUnusableContact(t *testing.T) {
 			_, err := service.Sync(t.Context(), SyncOptions{Full: true})
 			require.NoError(err)
 			name := func(href string) string {
-				resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+href)
+				resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+href)
 				require.NoError(err)
 				require.NotNil(resource.PersonID)
 				names, err := st.ListPersonNamesContext(t.Context(), *resource.PersonID, true)
@@ -676,7 +678,7 @@ func TestSyncKeepsGoingPastAnUnusableContact(t *testing.T) {
 				want = "Alice New"
 			}
 			assert.Equal(want, name(badHref))
-			books, err := st.ListCardDAVAddressBooksContext(t.Context(), book.AccountID)
+			books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), book.AccountID)
 			require.NoError(err)
 			assert.Equal("token-2", books[0].SyncToken)
 		})
@@ -722,31 +724,31 @@ func TestSyncSkipsGroupCards(t *testing.T) {
 	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(t, err)
 	assert.Equal(t, 1, result.Created)
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), book.AccountID)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), book.AccountID)
 	require.NoError(t, err)
 	require.Len(t, books, 1)
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), book.AccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), book.AccountID)
 	require.NoError(t, err)
 	seed := integrationRemoteResource(server.URL+apple, "team", `"old"`)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: books[0].SyncRevision, NextSyncToken: "initial", Upserts: []store.CardDAVRemoteResource{seed},
+		SyncRevision: books[0].SyncRevision, NextSyncToken: "initial", Upserts: []carddavrecord.RemoteResource{seed},
 	})
 	require.NoError(t, err)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, seed.Href)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, seed.Href)
 	require.NoError(t, err)
 	result, err = service.Sync(t.Context(), SyncOptions{})
 	require.NoError(t, err)
 	assert.Zero(t, result.Created+result.Updated)
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), book.AccountID)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), book.AccountID)
 	require.NoError(t, err)
 	require.Len(t, books, 1)
 	assert.Equal(t, "incremental", books[0].SyncToken)
 	for _, href := range []string{apple, standard, legacy} {
-		_, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+href)
-		require.ErrorIs(t, err, store.ErrCardDAVResourceNotFound)
+		_, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+href)
+		require.ErrorIs(t, err, carddavrecord.ErrResourceNotFound)
 	}
-	contact, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+person)
+	contact, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+person)
 	require.NoError(t, err)
 	assert.NotNil(t, contact.PersonID)
 }
@@ -775,10 +777,10 @@ func TestPublishDoesNotAdoptGroupAtCreateHref(t *testing.T) {
 		VALUES (?, ?) RETURNING id`), "person", "Alice Example").Scan(&personID)
 	require.NoError(t, err)
 	require.ErrorIs(t, service.PublishPerson(t.Context(), personID), ErrGroupCard)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
-	require.ErrorIs(t, err, store.ErrCardDAVResourceNotFound)
-	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
+	require.ErrorIs(t, err, carddavrecord.ErrResourceNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(t, err, carddavrecord.ErrPublicationNotFound)
 	require.NoError(t, service.UnpublishPerson(t.Context(), personID))
 }
 
@@ -819,9 +821,9 @@ func TestSyncRecoversPendingGroupBeforeImport(t *testing.T) {
 			err := st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?) RETURNING id`), "person", "Alice").Scan(&personID)
 			require.NoError(t, err)
 			require.Error(t, service.PublishPerson(t.Context(), personID))
-			pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			pending, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(t, err)
-			require.Equal(t, store.CardDAVMutationCreate, pending.PendingOperation)
+			require.Equal(t, carddavrecord.MutationCreate, pending.PendingOperation)
 			if rollbackFails {
 				query := `CREATE TRIGGER reject_group_rollback BEFORE DELETE ON carddav_publications BEGIN SELECT RAISE(FAIL, 'rollback rejected'); END`
 				if st.IsPostgreSQL() {
@@ -842,11 +844,11 @@ func TestSyncRecoversPendingGroupBeforeImport(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				assert.Equal(t, 1, result.Created)
-				resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+contact)
+				resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+contact)
 				require.NoError(t, err)
 				assert.NotNil(t, resource.PersonID)
-				_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-				require.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+				_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+				require.ErrorIs(t, err, carddavrecord.ErrPublicationNotFound)
 			}
 			assert.Equal(t, 1, puts)
 		})
@@ -996,7 +998,7 @@ func TestSyncContinuesTruncated507PageWithNextToken(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(2, result.Created)
 	assert.Equal(2, syncRequests)
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(books, 1)
 	assert.Equal("final", books[0].SyncToken)
@@ -1208,7 +1210,7 @@ func TestManualFullSyncMarksSnapshotAsCompleteReconciliation(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			service, st, book := newPullService(t, server, supportsSync)
-			account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+			account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			require.NotNil(account)
 
@@ -1320,7 +1322,7 @@ func TestSyncDecodesLegacyFullName(t *testing.T) {
 			_, err := service.Sync(t.Context(), SyncOptions{Full: true})
 			require.NoError(err)
 
-			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+href)
+			resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+href)
 			require.NoError(err)
 			require.NotNil(resource.PersonID)
 			person, err := st.GetPersonContext(t.Context(), *resource.PersonID)
@@ -1455,11 +1457,11 @@ func TestInitialSyncFallsBackToEnumeratedSnapshotWhenEmptyTokenIsRejected(t *tes
 		"PROPFIND 1",
 		"REPORT addressbook-multiget /books/personal/alice.vcf,/books/personal/bob.vcf",
 	}, state.requests)
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(books, 1)
 	assert.Equal("token-1", books[0].SyncToken, "the token read before the listing must be stored")
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/bob.vcf")
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+"/books/personal/bob.vcf")
 	require.NoError(err)
 	assert.Equal(`"b1"`, resource.RemoteETag)
 
@@ -1477,7 +1479,7 @@ func TestInitialSyncFallsBackToEnumeratedSnapshotWhenEmptyTokenIsRejected(t *tes
 		"REPORT sync-collection token-1",
 		"REPORT addressbook-multiget /books/personal/alice.vcf",
 	}, state.requests)
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.Equal("token-2", books[0].SyncToken)
 }
@@ -1500,14 +1502,14 @@ func TestGoogleInitialSyncSkipsEmptyTokenSyncCollection(t *testing.T) {
 		"PROPFIND 1",
 		"REPORT addressbook-multiget /books/personal/alice.vcf,/books/personal/bob.vcf",
 	}, state.requests, "Google never receives the empty-token sync-collection it rejects")
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(books, 1)
 	assert.Equal("token-1", books[0].SyncToken)
-	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(runs, 1)
-	assert.Equal(store.CardDAVSyncRunSucceeded, runs[0].State)
+	assert.Equal(carddavrepo.SyncRunSucceeded, runs[0].State)
 
 	state.mu.Lock()
 	state.requests = nil
@@ -1604,7 +1606,7 @@ func TestEnumeratedSnapshotRejectsEmptyMemberListing(t *testing.T) {
 	emptyListing.Store(true)
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.ErrorContains(err, "sync failed")
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
 	require.NoError(err, "a listing that omits even the collection must not tombstone the book")
 	assert.Equal(`"a1"`, resource.RemoteETag)
 }
@@ -1669,7 +1671,7 @@ func TestEnumeratedSnapshotWarnsWhenCollectionOmitsSyncToken(t *testing.T) {
 	assert.Equal(SyncResult{Books: 1, Created: 2, BindingConflicts: new(0)}, result)
 	assert.Contains(logged.String(), "level=WARN")
 	assert.Contains(logged.String(), "no sync token")
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(books, 1)
 	assert.Empty(books[0].SyncToken)
@@ -1706,7 +1708,7 @@ func TestEnumeratedSnapshotRejectsListingThatOmitsCollection(t *testing.T) {
 	state.mu.Unlock()
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.ErrorContains(err, "sync failed")
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/bob.vcf")
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+"/books/personal/bob.vcf")
 	require.NoError(err, "a listing without the collection's own response is incomplete and must not remove members")
 	assert.Equal(`"b1"`, resource.RemoteETag)
 }
@@ -1728,7 +1730,7 @@ func TestEnumeratedSnapshotRejectsMemberWithoutETag(t *testing.T) {
 	state.mu.Unlock()
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.ErrorContains(err, "sync failed")
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/bob.vcf")
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, server.URL+"/books/personal/bob.vcf")
 	require.NoError(err, "a member with no ETag and no resourcetype may still exist and must not be removed")
 	assert.Equal(`"b1"`, resource.RemoteETag)
 }
@@ -1760,12 +1762,12 @@ func TestCardDAVSyncPersistsBindingConflictCount(t *testing.T) {
 		remote.set(books[0].CanonicalURL+uid+".vcf", body)
 	}
 	service := NewRemoteService(st, remote)
-	result, err := service.Sync(t.Context(), SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled})
+	result, err := service.Sync(t.Context(), SyncOptions{Trigger: carddavrepo.SyncTriggerScheduled})
 	require.NoError(err)
 	require.NotNil(result.BindingConflicts)
 	assert.Equal(1, *result.BindingConflicts)
 
-	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(runs, 1)
 	assert.Equal(new(int64(1)), runs[0].BindingConflicts)

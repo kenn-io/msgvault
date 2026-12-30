@@ -310,7 +310,7 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		case "/api/v1/cli/message", "/api/v1/cli/attachment":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not_found","message":"not found"}`))
-		case "/api/v1/cli/run":
+		case "/api/v1/cli/draft":
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_, _ = w.Write([]byte(`{"type":"error","error":"revision_mismatch"}` + "\n"))
 		default:
@@ -445,6 +445,19 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		require.Error(err)
 		assert.Equal(6, ExitCode(err))
 		assert.Contains(stderr, "msgvault draft get <draft-id> --json")
+	})
+
+	t.Run("invalid draft flags exit 2 with the draft error code", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"draft", "get", "draft-1", "--json=false"},
+			{"draft", "reply", "42", "--body=test", "--all=false"},
+			{"draft", "delete", "--revision=1", "--", "draft-1"},
+		} {
+			_, err := run(args...)
+			require.Error(err)
+			assert.Equal(2, ExitCode(err))
+			assert.Equal("invalid_args", classifyCLIError(nil, err).Code)
+		}
 	})
 }
 

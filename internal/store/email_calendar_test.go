@@ -196,14 +196,14 @@ func TestEmailCalendarSourceCountsAndActivityCandidates(t *testing.T) {
 	})
 	requirements.NoError(err)
 	for _, sourceID := range []int64{mailSource, gcalData.Message.SourceID, icsSource} {
-		count, err := st.CountNativeMessagesForSource(sourceID)
+		count, err := st.CountNativeMessagesForSource(t.Context(), sourceID)
 		requirements.NoError(err)
 		assertions.Equal(int64(1), count)
-		rawCount, err := st.CountMessagesWithRaw(sourceID)
+		rawCount, err := st.CountMessagesWithRaw(t.Context(), sourceID)
 		requirements.NoError(err)
 		assertions.Equal(int64(1), rawCount)
 	}
-	count, err := st.CountNativeMessagesForSource(imported.ID)
+	count, err := st.CountNativeMessagesForSource(t.Context(), imported.ID)
 	requirements.NoError(err)
 	assertions.Equal(int64(1), count)
 	for _, source := range []struct {
@@ -215,7 +215,7 @@ func TestEmailCalendarSourceCountsAndActivityCandidates(t *testing.T) {
 		_, err = st.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: source.id, IntoSourceID: destination.ID})
 		requirements.NoError(err)
 		if source.typ == "message_import" {
-			count, err = st.CountNativeMessagesForSource(destination.ID)
+			count, err = st.CountNativeMessagesForSource(t.Context(), destination.ID)
 			requirements.NoError(err)
 			assertions.Equal(int64(1), count)
 		}

@@ -22,12 +22,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
-	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/discord"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -44,6 +44,24 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/packfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+func requestPersonDeletion(t *testing.T, adapter *storeAPIAdapter, id, revision int64, status int, code string) {
+	t.Helper()
+	srv := api.NewServer(&config.Config{}, adapter, nil, slog.New(slog.DiscardHandler))
+	t.Cleanup(func() {
+		assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context())))
+	})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, fmt.Sprintf("/api/v1/people/%d", id), nil)
+	req.Header.Set("If-Match", fmt.Sprintf(`"person-%d-r%d"`, id, revision))
+	resp := httptest.NewRecorder()
+	srv.Router().ServeHTTP(resp, req)
+	require.Equal(t, status, resp.Code, resp.Body.String())
+	if code != "" {
+		var failure apiwire.ErrorResponse
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &failure))
+		assert.Equal(t, code, failure.Error)
+	}
+}
 
 func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 	require := require.New(t)
@@ -107,10 +125,18 @@ func TestStoreAPIAdapterDeletePersonSuppressesCurrentIdentifiers(t *testing.T) {
 		},
 	}
 
-	require.NoError(adapter.DeletePersonContext(t.Context(), person.ID, person.Revision))
+	requestPersonDeletion(t, adapter, person.ID, person.Revision+1, http.StatusConflict, "person_revision_conflict")
+	found, err := f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
+	require.NoError(err)
+	assert.False(t, found)
+
+	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusNoContent, "")
+	found, err = f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), oldDigest)
+	require.NoError(err)
+	assert.True(t, found)
 	digest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
 		personenrichment.EmailNormalizationV1, "delete.person@example.test")
-	found, err := f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
+	found, err = f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
 	require.NoError(err)
 	assert.True(t, found)
 	nameCompany, err := personenrichment.NormalizeSuppressionIdentifier(
@@ -139,7 +165,7 @@ func TestStoreAPIAdapterDeletePersonWithoutEnrichmentHistoryNeedsNoSuppressionKe
 		},
 	}
 
-	require.NoError(t, adapter.DeletePersonContext(t.Context(), person.ID, person.Revision))
+	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusNoContent, "")
 	_, err = f.Store.GetPersonContext(t.Context(), person.ID)
 	require.ErrorIs(t, err, store.ErrPersonNotFound)
 }
@@ -189,12 +215,59 @@ func TestStoreAPIAdapterDeletePersonFailsClosedWithoutMatchingSuppressionKey(t *
 				},
 				lookupEnv: test.key,
 			}
-			err = adapter.DeletePersonContext(t.Context(), person.ID, person.Revision)
-			require.Error(t, err)
+			requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusInternalServerError, "person_profile_failed")
 			_, getErr := f.Store.GetPersonContext(t.Context(), person.ID)
 			require.NoError(t, getErr)
 		})
 	}
+}
+
+func TestStoreAPIAdapterDeletePersonRollsBackSuppressionsWhileReferenced(t *testing.T) {
+	ctx := t.Context()
+	f := storetest.New(t)
+	person := storetest.MustPromotedPerson(ctx, t, f.Store, "target@example.com", "Target")
+	source := storetest.MustPromotedPerson(ctx, t, f.Store, "source@example.com", "Source")
+	_, profile, _ := enrichmenttest.WorkerProfile(t, f, "rollback-provider", "TEST_ROLLBACK_PROVIDER_KEY")
+	key := strings.Repeat("r", 32)
+	t.Setenv("TEST_ROLLBACK_SUPPRESSION_KEY", key)
+	adapter := &storeAPIAdapter{
+		store: f.Store,
+		personEnrichmentConfig: personenrichment.Config{
+			Enabled: true, SuppressionKeyEnv: "TEST_ROLLBACK_SUPPRESSION_KEY",
+		},
+	}
+	hasher, err := personenrichment.NewSuppressionHasher([]byte(key))
+	require.NoError(t, err)
+	digest := hasher.Digest(profile.ProviderNamespace, personenrichment.SuppressionEmail,
+		personenrichment.EmailNormalizationV1, "target@example.com")
+
+	// The reference check runs after suppression writes in the deletion transaction.
+	def := storetest.PersonTextDefinition("related_person")
+	def.ValueType = store.AttributeValueRecordReference
+	def.FieldType = store.AttributeFieldPerson
+	def.RecordTarget = new("person")
+	_, err = f.Store.CreateAttributeDefinitionContext(ctx, def)
+	require.NoError(t, err)
+	write, err := f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: source.ID, DefinitionSlug: def.Slug, Source: store.ProvenanceUser,
+		Value: store.AttributeValue{
+			Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &person.ID,
+		},
+	})
+	require.NoError(t, err)
+	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusConflict, "person_referenced")
+	found, err := f.Store.HasPersonEnrichmentSuppressionContext(ctx, digest)
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	_, err = f.Store.SupersedePersonAttributeValueContext(ctx, store.PersonAttributeSupersedeInput{
+		PersonID: source.ID, DefinitionSlug: def.Slug, ExpectedValueID: &write.Value.ID,
+	})
+	require.NoError(t, err)
+	requestPersonDeletion(t, adapter, person.ID, person.Revision, http.StatusNoContent, "")
+	found, err = f.Store.HasPersonEnrichmentSuppressionContext(ctx, digest)
+	require.NoError(t, err)
+	assert.True(t, found)
 }
 
 func TestStoreAPIAdapterDeletePersonRejectsRecordedAttemptKeyMismatch(t *testing.T) {
@@ -347,6 +420,52 @@ func TestRunServeFailsPendingImportFromPreviousDaemon(t *testing.T) {
 		require.NoError(err, "runServe")
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("runServe did not stop after context cancellation")
+	}
+}
+
+func TestRunServeRollsBackStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(*config.Config)
+		want      string
+	}{
+		{"construct schedule", func(cfg *config.Config) {
+			cfg.EmailPush.IMAPSourceIDs = []int64{0}
+		}, "email_push.imap_source_ids"},
+		{"start webhooks after HTTP", func(cfg *config.Config) {
+			cfg.MetaWebhooks.ListenAddr = "invalid-address"
+		}, "listen for Meta webhooks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := lifecycleTestConfig(t.TempDir())
+			cfg.Server.APIPort = freeTCPPort(t)
+			cfg.Analytics.Engine = config.AnalyticsEngineSQL
+			tc.configure(cfg)
+			var db *sql.DB
+			prepare := prepareServeSchema
+			t.Cleanup(func() { prepareServeSchema = prepare })
+			prepareServeSchema = func(ctx context.Context, st *store.Store) (func(context.Context) error, error) {
+				db = st.DB()
+				return prepare(ctx, st)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
+			defer cancel()
+			cmd := &cobra.Command{Use: "serve"}
+			cmd.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
+			require.ErrorContains(t, runServe(cmd, nil), tc.want)
+			require.NotNil(t, db)
+			require.ErrorContains(t, db.PingContext(t.Context()), "database is closed")
+			assert.Nil(t, daemonCacheRefresher)
+			records, err := daemonRuntimeStore(cfg.Data.DataDir).List()
+			require.NoError(t, err)
+			assert.Empty(t, records)
+			owner, err := acquireServeLocks(t.Context(), cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, owner.Close()) })
+			ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(cfg.Server.BindAddr, strconv.Itoa(cfg.Server.APIPort)))
+			require.NoError(t, err)
+			assert.NoError(t, ln.Close())
+		})
 	}
 }
 
@@ -1068,199 +1187,6 @@ func TestStoreAPIAdapterServesSourceStatus(t *testing.T) {
 	assert.Equal(store.SyncStatusCompleted, got.LastSuccessfulSync.Status, "LastSuccessfulSync.Status")
 }
 
-func TestStoreAPIAdapterRunCLISyncDefersPacking(t *testing.T) {
-	tests := []struct {
-		name           string
-		predecessorErr error
-	}{
-		{name: "success"},
-		{name: "failure", predecessorErr: errors.New("sync subprocess failed")},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			f := packfixture.New(t, attachmentjobs.New, true)
-			hash := f.AddLoose([]byte("CLI sync attachment payload"))
-			adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
-			var events []api.CLISyncEvent
-			runnerCalls := 0
-
-			err := adapter.runCLISyncWithRunner(
-				t.Context(),
-				api.CLISyncRequest{Email: "alice@example.com"},
-				func(event api.CLISyncEvent) error {
-					events = append(events, event)
-					return nil
-				},
-				func(_ context.Context, args []string, _ func(string, string) error) error {
-					runnerCalls++
-					assert.Equal([]string{"sync", "--", "alice@example.com"}, args)
-					assert.Nil(f.PackedEntry(hash), "packing must follow subprocess success")
-					return tt.predecessorErr
-				},
-			)
-
-			if tt.predecessorErr != nil {
-				require.ErrorIs(err, tt.predecessorErr)
-			} else {
-				require.NoError(err)
-			}
-			assert.Equal(1, runnerCalls)
-			assert.Nil(f.PackedEntry(hash))
-			assert.NotContains(f.Logs.String(), "automatic attachment maintenance complete")
-			assert.Empty(events)
-			assert.True(f.Maintenance.PackPending())
-		})
-	}
-}
-
-func TestCLISyncSubprocessArgs(t *testing.T) {
-	assert.Equal(t, []string{"sync", "--recover-expired-history", "--source-id", "42"}, cliSyncSubprocessArgs(api.CLISyncRequest{RecoverExpiredHistory: true, SourceID: 42, SourceIDSet: true}))
-	assert := assert.New(t)
-	assert.Equal(
-		[]string{"sync", "--folder", "INBOX", "--folder", "Archive", "--skip-folder", "Trash", "--", "alice@example.com"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Email:       "alice@example.com",
-			Folders:     []string{"INBOX", "Archive"},
-			SkipFolders: []string{"Trash"},
-		}),
-	)
-	assert.Equal(
-		[]string{"sync", "--folder", "Folder,With,Comma", "--", "alice@example.com"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Email:   "alice@example.com",
-			Folders: []string{"Folder,With,Comma"},
-		}),
-	)
-	assert.Equal(
-		[]string{"sync", "--folder", "Path\\To\\File", "--skip-folder", "Fold,er", "--", "alice@example.com"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Email:       "alice@example.com",
-			Folders:     []string{"Path\\To\\File"},
-			SkipFolders: []string{"Fold,er"},
-		}),
-	)
-	assert.Equal([]string{"sync-full", "--", "-reader@example.org"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{Full: true, Email: "-reader@example.org"}))
-	assert.Equal(
-		[]string{"sync-full", "--query", "label:example", "--noresume", "--before", "2024-03-01", "--after", "2024-01-01", "--limit", "2"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Full: true, Query: "label:example", NoResume: true, Before: "2024-03-01", After: "2024-01-01", Limit: 2,
-		}),
-	)
-}
-
-func TestCLISyncSubprocessArgsIncludesExactSourceID(t *testing.T) {
-	assert.Equal(t,
-		[]string{"sync", "--source-id", "42"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{SourceID: 42, SourceIDSet: true}),
-	)
-	assert.Equal(t,
-		[]string{"sync-full", "--source-id", "42", "--sync-operation-id", "operation-1"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Full: true, SourceID: 42, SourceIDSet: true, OperationID: "operation-1",
-		}),
-	)
-}
-
-func TestStoreAPIAdapterCanceledSyncOperationIsFailed(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	_, err := f.Store.CreateSyncOperation(f.Source.ID, "operation-1")
-	require.NoError(err)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	adapter := &storeAPIAdapter{store: f.Store}
-
-	err = adapter.runCLISyncOperationWithRunner(
-		ctx,
-		api.CLISyncRequest{Full: true, OperationID: "operation-1"},
-		nil,
-		func(context.Context, []string, func(string, string) error) error { return nil },
-	)
-
-	require.ErrorIs(err, context.Canceled)
-	op, err := f.Store.GetSyncOperation("operation-1")
-	require.NoError(err)
-	assert.Equal("failed", op.Status)
-	assert.False(op.StartedAt.Valid)
-	assert.True(op.FinishedAt.Valid)
-	assert.Empty(op.Runs)
-}
-
-func TestStoreAPIAdapterInterruptedSyncOperationIsFailed(t *testing.T) {
-	f := storetest.New(t)
-	_, err := f.Store.CreateSyncOperation(f.Source.ID, "operation-1")
-	require.NoError(t, err)
-	adapter := &storeAPIAdapter{store: f.Store}
-	var events []api.CLISyncEvent
-	err = adapter.runCLISyncOperationWithRunner(t.Context(), api.CLISyncRequest{Full: true, OperationID: "operation-1"}, func(event api.CLISyncEvent) error {
-		events = append(events, event)
-		return nil
-	}, func(_ context.Context, _ []string, emit func(string, string) error) error {
-		require.NoError(t, emit("outcome", "interrupted"))
-		return errors.New(cliSubprocessExitSentinel)
-	})
-	require.EqualError(t, err, cliSubprocessExitSentinel)
-	assert.Equal(t, []api.CLISyncEvent{{Type: "outcome", Data: "interrupted"}}, events)
-	op, err := f.Store.GetSyncOperation("operation-1")
-	require.NoError(t, err)
-	assert.Equal(t, "failed", op.Status)
-}
-
-type interruptedSyncAdapter struct{ *storeAPIAdapter }
-
-func (a interruptedSyncAdapter) RunCLISync(ctx context.Context, req api.CLISyncRequest, emit func(api.CLISyncEvent) error) error {
-	return a.runCLISyncOperationWithRunner(ctx, req, emit, func(ctx context.Context, args []string, emit func(string, string) error) error {
-		return classifyDaemonCLIWaitErr(helperProcessCommand(ctx, "interrupted").Run(), args, emit)
-	})
-}
-
-func TestInterruptedSyncStreamFailsWithoutOutcomeHandling(t *testing.T) {
-	f := storetest.New(t)
-	adapter := interruptedSyncAdapter{&storeAPIAdapter{store: f.Store}}
-	srv := api.NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, adapter, nil, slog.New(slog.DiscardHandler))
-	httpServer := httptest.NewServer(srv.Router())
-	t.Cleanup(httpServer.Close)
-	client, err := daemonclient.New(daemonclient.Config{URL: httpServer.URL, AllowInsecure: true, RequestMode: daemonclient.RequestModeCLI})
-	require.NoError(t, err)
-	defer func() { _ = client.Close() }()
-	err = client.RunCLISync(t.Context(), daemonclient.CLISyncRequest{Full: true}, func(string, string) error { return nil })
-	require.ErrorContains(t, err, cliSubprocessExitSentinel)
-}
-
-func TestStoreAPIAdapterFinalizesSyncOperationAfterRunnerReturns(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	_, err := f.Store.CreateSyncOperation(f.Source.ID, "operation-1")
-	require.NoError(err)
-	adapter := &storeAPIAdapter{store: f.Store}
-
-	err = adapter.runCLISyncOperationWithRunner(
-		t.Context(),
-		api.CLISyncRequest{Full: true, OperationID: "operation-1"},
-		nil,
-		func(context.Context, []string, func(string, string) error) error {
-			runID, err := f.Store.StartSyncOperation(t.Context(), f.Source.ID, "operation-1")
-			require.NoError(err)
-			require.NoError(f.Store.CompleteSyncContext(t.Context(), runID, "cursor"))
-			op, err := f.Store.GetSyncOperation("operation-1")
-			require.NoError(err)
-			assert.Equal("running", op.Status)
-			return nil
-		},
-	)
-
-	require.NoError(err)
-	op, err := f.Store.GetSyncOperation("operation-1")
-	require.NoError(err)
-	assert.Equal("done", op.Status)
-}
-
 func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -1329,75 +1255,6 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 			assert.Equal(tt.wantPending, f.Maintenance.PackPending())
 		})
 	}
-}
-
-func TestStoreAPIAdapterRunCLIRepairMessageUsesDedicatedLocalArgv(t *testing.T) {
-	tests := []struct {
-		name string
-		req  api.CLIRepairMessageRequest
-		want []string
-	}{
-		{
-			name: "repair",
-			req:  api.CLIRepairMessageRequest{Reference: "gmail-42", SourceID: 7},
-			want: []string{"repair-message", "--local", "--source-id", "7", "--", "gmail-42"},
-		},
-		{
-			name: "hyphen-prefixed reference stays positional",
-			req:  api.CLIRepairMessageRequest{Reference: "--audit"},
-			want: []string{"repair-message", "--local", "--", "--audit"},
-		},
-		{
-			name: "whole archive audit json",
-			req:  api.CLIRepairMessageRequest{Audit: true, JSON: true},
-			want: []string{"repair-message", "--local", "--audit", "--json"},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			var gotArgs []string
-			var events []api.CLIRepairMessageEvent
-			adapter := &storeAPIAdapter{}
-			err := adapter.runCLIRepairMessageWithRunner(t.Context(), test.req, func(event api.CLIRepairMessageEvent) error {
-				events = append(events, event)
-				return nil
-			}, func(_ context.Context, args []string, emit func(string, string) error) error {
-				gotArgs = append([]string(nil), args...)
-				return emit("stdout", "line\n")
-			})
-
-			require.NoError(t, err)
-			assert.Equal(t, test.want, gotArgs)
-			assert.Equal(t, []api.CLIRepairMessageEvent{{Type: "stdout", Data: "line\n"}}, events)
-		})
-	}
-}
-
-func TestStoreAPIAdapterRunCLIRepairMessageDefersPacking(t *testing.T) {
-	for _, audit := range []bool{false, true} {
-		t.Run(fmt.Sprintf("audit=%v", audit), func(t *testing.T) {
-			f := packfixture.New(t, attachmentjobs.New, true)
-			hash := f.AddLoose([]byte("repair attachment"))
-			adapter := &storeAPIAdapter{attachmentMaintenance: f.Maintenance}
-			err := adapter.runCLIRepairMessageWithRunner(t.Context(), api.CLIRepairMessageRequest{Audit: audit}, nil,
-				func(context.Context, []string, func(string, string) error) error { return nil })
-			require.NoError(t, err)
-			assert.Nil(t, f.PackedEntry(hash))
-			assert.Equal(t, !audit, f.Maintenance.PackPending())
-		})
-	}
-}
-
-func TestStoreAPIAdapterRunCLIRepairMessagePropagatesCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	adapter := &storeAPIAdapter{}
-	err := adapter.runCLIRepairMessageWithRunner(ctx, api.CLIRepairMessageRequest{Audit: true}, nil,
-		func(ctx context.Context, _ []string, _ func(string, string) error) error {
-			cancel()
-			<-ctx.Done()
-			return ctx.Err()
-		})
-	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestStoreAPIAdapterAppendsServerOwnedGrantDecision(t *testing.T) {

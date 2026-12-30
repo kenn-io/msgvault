@@ -37,14 +37,19 @@ func runAgentTokenCommand(
 	var output bytes.Buffer
 	cmd := &cobra.Command{Use: template.Use, Args: template.Args, RunE: template.RunE}
 	cmd.Flags().AddFlagSet(template.Flags())
-	cmd.Flags().VisitAll(func(flag *pflag.Flag) {
-		if value, ok := flag.Value.(pflag.SliceValue); ok && flag.DefValue == "[]" {
-			require.NoError(t, value.Replace(nil))
-		} else {
-			require.NoError(t, flag.Value.Set(flag.DefValue))
-		}
-		flag.Changed = false
-	})
+	resetFlags := func() {
+		cmd.Flags().VisitAll(func(flag *pflag.Flag) {
+			if value, ok := flag.Value.(pflag.SliceValue); ok && flag.DefValue == "[]" {
+				require.NoError(t, value.Replace(nil))
+			} else {
+				require.NoError(t, flag.Value.Set(flag.DefValue))
+			}
+			flag.Changed = false
+		})
+	}
+	resetFlags()
+	// AddFlagSet shares the template's flag values, including package globals.
+	defer resetFlags()
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)
 	cmd.SetArgs(args)
@@ -162,9 +167,9 @@ func TestDelegatedDraftSourceScopeThroughHTTP(t *testing.T) {
 			"draft-reply", strconv.FormatInt(fixture.parentID, 10),
 			"--from", testutil.IMAPTestUsername, "--body", "reply body", "--json",
 		}
-		body, err := json.Marshal(map[string]any{"args": args})
+		body, err := json.Marshal(testDraftRequest(t, args))
 		require.NoError(err)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/draft", bytes.NewReader(body))
 		require.NoError(err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Msgvault-Agent-Token", secret)
@@ -246,9 +251,9 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 		return issued.Secret
 	}
 	run := func(secret string, args []string) (int, []api.CLIRunEvent) {
-		body, err := json.Marshal(map[string]any{"args": args})
+		body, err := json.Marshal(testDraftRequest(t, args))
 		require.NoError(err)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/draft", bytes.NewReader(body))
 		require.NoError(err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Msgvault-Agent-Token", secret)
@@ -269,7 +274,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	sourceID := strconv.FormatInt(fixture.source.ID, 10)
 	ownerSender := map[string][]string{sourceID: {"owner@example.test"}}
 	getCode, getEvents := run(issue([]string{"draft.create"}, fixture.source.ID, ownerSender), []string{
-		api.CLIRunDraftGetCommand, draft.DraftID, "--json",
+		api.DraftGet, draft.DraftID, "--json",
 	})
 	require.Equal(http.StatusOK, getCode)
 	require.Len(getEvents, 2)
@@ -300,7 +305,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	beforeIncomingProviderCalls := providerCalls
 	beforeIncomingClientCalls := fixture.client.getCalls + fixture.client.updateCalls + fixture.client.deleteCalls
 	incomingCode, incomingEvents := run(restrictedIssued.Secret, []string{
-		api.CLIRunDraftGetCommand, draft.DraftID, "--json",
+		api.DraftGet, draft.DraftID, "--json",
 	})
 	require.Equal(http.StatusOK, incomingCode)
 	require.Len(incomingEvents, 1)
@@ -317,7 +322,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	beforeSenderProviderCalls := providerCalls
 	beforeSenderClientCalls := fixture.client.getCalls + fixture.client.updateCalls + fixture.client.deleteCalls
 	restrictedCode, restrictedEvents := run(issue([]string{"draft.create"}, fixture.source.ID, ownerSender), []string{
-		api.CLIRunDraftGetCommand, draft.DraftID, "--json",
+		api.DraftGet, draft.DraftID, "--json",
 	})
 	require.Equal(http.StatusOK, restrictedCode)
 	require.Len(restrictedEvents, 1)
@@ -327,7 +332,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	assert.Equal(beforeSenderClientCalls, fixture.client.getCalls+fixture.client.updateCalls+fixture.client.deleteCalls)
 	emptySenders := map[string][]string{sourceID: {}}
 	emptyCode, emptyEvents := run(issue([]string{"draft.create"}, fixture.source.ID, emptySenders), []string{
-		api.CLIRunDraftGetCommand, draft.DraftID, "--json",
+		api.DraftGet, draft.DraftID, "--json",
 	})
 	require.Equal(http.StatusOK, emptyCode)
 	require.Len(emptyEvents, 1)
@@ -342,7 +347,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 		Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"},
 	}
 	editCode, editEvents := run(issue([]string{"draft.edit"}, fixture.source.ID), []string{
-		api.CLIRunDraftEditCommand, draft.DraftID, "--revision", "1", "--body", "edited", "--json",
+		api.DraftEdit, draft.DraftID, "--revision", "1", "--body", "edited", "--json",
 	})
 	require.Equal(http.StatusOK, editCode)
 	require.Len(editEvents, 2)
@@ -356,7 +361,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 		Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"},
 	}
 	getAfterEditCode, getAfterEditEvents := run(issue([]string{"draft.create"}, fixture.source.ID, ownerSender), []string{
-		api.CLIRunDraftGetCommand, draft.DraftID, "--json",
+		api.DraftGet, draft.DraftID, "--json",
 	})
 	require.Equal(http.StatusOK, getAfterEditCode)
 	require.Len(getAfterEditEvents, 2)
@@ -368,7 +373,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	beforeNonDraftProviderCalls := providerCalls
 	beforeNonDraftClientCalls := fixture.client.getCalls + fixture.client.updateCalls + fixture.client.deleteCalls
 	nonDraftCode, nonDraftEvents := run(issue([]string{"draft.edit"}, fixture.source.ID), []string{
-		api.CLIRunDraftGetCommand, strconv.FormatInt(fixture.parentID, 10), "--json",
+		api.DraftGet, strconv.FormatInt(fixture.parentID, 10), "--json",
 	})
 	require.Equal(http.StatusOK, nonDraftCode)
 	require.Len(nonDraftEvents, 1)
@@ -378,7 +383,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	assert.Equal(beforeNonDraftClientCalls, fixture.client.getCalls+fixture.client.updateCalls+fixture.client.deleteCalls)
 
 	deleteCode, deleteEvents := run(issue([]string{"draft.delete"}, fixture.source.ID), []string{
-		api.CLIRunDraftDeleteCommand, draft.DraftID, "--revision", "2", "--json",
+		api.DraftDelete, draft.DraftID, "--revision", "2", "--json",
 	})
 	require.Equal(http.StatusOK, deleteCode)
 	require.Len(deleteEvents, 2)
@@ -391,7 +396,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	beforeProviderCalls := providerCalls
 	beforeClientCalls := fixture.client.getCalls + fixture.client.updateCalls + fixture.client.deleteCalls
 	deleteCode, deleteEvents = run(issue([]string{"draft.delete"}, secondSource.ID), []string{
-		api.CLIRunDraftDeleteCommand, draft.DraftID, "--revision", "2", "--json",
+		api.DraftDelete, draft.DraftID, "--revision", "2", "--json",
 	})
 	require.Equal(http.StatusOK, deleteCode)
 	require.Len(deleteEvents, 1)
@@ -429,7 +434,7 @@ func TestDelegatedGmailDraftGetThroughAgentCLI(t *testing.T) {
 	root := newTestRootCmd()
 	root.SetContext(ctx)
 	root.AddCommand(newDraftGetCommand())
-	root.SetArgs([]string{api.CLIRunDraftGetCommand, draft.DraftID})
+	root.SetArgs([]string{api.DraftGet, draft.DraftID})
 	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
