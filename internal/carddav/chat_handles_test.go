@@ -11,6 +11,8 @@ import (
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/telegram"
 )
 
@@ -34,10 +36,10 @@ func linkTelegramHandle(t *testing.T, st *store.Store, personID int64) (int64, i
 	return pid, source.ID
 }
 
-func rediscoverChatBook(t *testing.T, st *store.Store, book store.CardDAVAddressBook, discovered store.CardDAVDiscoveredBook) {
+func rediscoverChatBook(t *testing.T, st *store.Store, book carddavrecord.AddressBook, discovered store.CardDAVDiscoveredBook) {
 	t.Helper()
 	ctx := t.Context()
-	account, err := st.GetCardDAVAccountByIDContext(ctx, book.AccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(ctx, book.AccountID)
 	require.NoError(t, err)
 	discovered.CanonicalURL, discovered.CanCreate = book.CanonicalURL, new(true)
 	_, _, err = st.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
@@ -93,7 +95,7 @@ func TestPublishChatHandles(t *testing.T) {
 		t.Helper()
 		_, err := service.Sync(ctx, SyncOptions{Full: true})
 		require.NoError(t, err)
-		conflicts, err := st.ListCardDAVConflictsContext(ctx, true, store.AllCardDAVAccounts)
+		conflicts, err := carddavrepo.New(st.Core()).ListConflicts(ctx, true, carddavrecord.AllAccounts)
 		require.NoError(t, err)
 		assert.Empty(t, conflicts)
 		points, err := st.ListPersonContactPointsContext(ctx, personID, false)
@@ -248,7 +250,7 @@ func TestChatHandlePendingCreateRetry(t *testing.T) {
 				WriteTarget: true, Subscribed: true, ChatHandles: new(true),
 			}))
 			require.Error(t, service.PublishPerson(ctx, personID))
-			pending, err := st.GetCardDAVPublicationContext(ctx, personID)
+			pending, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 			require.NoError(t, err)
 			require.Contains(t, string(pending.OutgoingBody), "type=signal;x-user=alice.01:x-apple:alice.01")
 			addProjectedEmail(t, st, personID)
@@ -269,7 +271,7 @@ func TestChatHandlePendingCreateRetry(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 1, result.Books)
 			assert.Equal(t, 1, fixture.puts)
-			current, err := st.GetCardDAVPublicationContext(ctx, personID)
+			current, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 			require.NoError(t, err)
 			assert.Empty(t, current.PendingOperation)
 			assert.Empty(t, current.OutgoingBody)
@@ -304,9 +306,9 @@ func TestChatHandlePublishedConflictCreateRetry(t *testing.T) {
 	require.Len(t, conflicts, 1)
 	fixture.putFailures = 1
 	require.Error(t, service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepLocal))
-	pending, err := st.GetCardDAVPublicationContext(ctx, personID)
+	pending, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 	require.NoError(t, err)
-	require.Equal(t, store.CardDAVMutationCreate, pending.PendingOperation)
+	require.Equal(t, carddavrecord.MutationCreate, pending.PendingOperation)
 	require.Contains(t, string(pending.OutgoingBody), "type=telegram;x-user=alice:x-apple:alice")
 
 	observations, err := st.ListFullParticipantObservationsContext(ctx, pid)
@@ -315,7 +317,7 @@ func TestChatHandlePublishedConflictCreateRetry(t *testing.T) {
 	require.NoError(t, st.SupersedeParticipantObservationContext(ctx, pid, observations[0].Envelope.ID, nil))
 	require.ErrorIs(t, service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepLocal), store.ErrCardDAVReviewStale)
 	assert.Equal(t, 2, fixture.puts)
-	current, err := st.GetCardDAVPublicationContext(ctx, personID)
+	current, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 	require.NoError(t, err)
 	assert.Empty(t, current.PendingOperation)
 	assert.True(t, current.Desired)
@@ -341,7 +343,7 @@ func TestChatHandleKeepRemoteAfterUnpublishAcceptsNextRemoteEdit(t *testing.T) {
 	var conflict *ConflictError
 	require.ErrorAs(t, service.UnpublishPerson(ctx, personID), &conflict)
 	require.NoError(t, service.ResolveConflict(ctx, conflict.ID, ResolutionKeepRemote))
-	pub, err := st.GetCardDAVPublicationContext(ctx, personID)
+	pub, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 	require.NoError(t, err)
 	require.True(t, pub.Desired)
 
@@ -355,7 +357,7 @@ func TestChatHandleKeepRemoteAfterUnpublishAcceptsNextRemoteEdit(t *testing.T) {
 	conflicts, err := service.ListConflicts(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, conflicts)
-	resource, err := st.GetCardDAVResourceContext(ctx, book.ID, pub.Href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, pub.Href)
 	require.NoError(t, err)
 	assert.Contains(t, string(resource.RemoteBody), "NOTE:second")
 	assert.Contains(t, string(resource.RemoteBody), "type=telegram;x-user=alice:x-apple:alice")
@@ -383,7 +385,7 @@ func TestChatHandlesRequirePublicationInTarget(t *testing.T) {
 	require.NoError(t, err)
 	_, err = service.Sync(ctx, SyncOptions{Full: true})
 	require.NoError(t, err)
-	mapping, err := st.GetCardDAVResourceContext(ctx, book.ID, book.CanonicalURL+"person.vcf")
+	mapping, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, book.CanonicalURL+"person.vcf")
 	require.NoError(t, err)
 	require.NotNil(t, mapping.PersonID)
 	personID := *mapping.PersonID
@@ -411,7 +413,7 @@ func TestChatHandlesRequirePublicationInTarget(t *testing.T) {
 		conflicts, err := service.ListConflicts(ctx)
 		require.NoError(t, err)
 		assert.Empty(t, conflicts)
-		renamed, err := st.GetCardDAVResourceContext(ctx, book.ID, mapping.Href)
+		renamed, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, mapping.Href)
 		require.NoError(t, err)
 		assert.Equal(t, mapping.LocalHash, renamed.LocalHash)
 		assert.Equal(t, fixture.body, renamed.RemoteBody)
@@ -439,8 +441,8 @@ func TestChatHandlesRequirePublicationInTarget(t *testing.T) {
 	require.NoError(t, service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepLocal))
 	assert.Contains(t, string(fixture.body), "alice.updated@example.test")
 	assert.NotContains(t, string(fixture.body), "SOCIALPROFILE")
-	_, err = st.GetCardDAVPublicationContext(ctx, personID)
-	require.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(ctx, personID)
+	require.ErrorIs(t, err, carddavrecord.ErrPublicationNotFound)
 
 	require.NoError(t, service.PublishPerson(ctx, personID))
 	require.Contains(t, string(fixture.body), "SERVICE-TYPE=telegram")
@@ -487,7 +489,7 @@ func TestChatHandleMoveWithRemoteEdit(t *testing.T) {
 	ctx := t.Context()
 	// The imported v4 card lives in a book that defaults to v3 for new cards.
 	fixture, service, st, personID := publishedImportFixture(t)
-	pub, err := st.GetCardDAVPublicationContext(ctx, personID)
+	pub, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 	require.NoError(t, err)
 	linkTelegramHandle(t, st, personID)
 	_, err = st.AddPersonContactPointContext(ctx, personID, store.PersonContactPointInput{
@@ -509,10 +511,10 @@ func TestChatHandleMoveWithRemoteEdit(t *testing.T) {
 	fixture.href = "/books/personal/moved.vcf"
 	_, err = service.Sync(ctx, SyncOptions{Full: true})
 	require.NoError(t, err)
-	moved, err := st.GetCardDAVPublicationContext(ctx, personID)
+	moved, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(moved.Href, "/moved.vcf"))
-	resource, err := st.GetCardDAVResourceContext(ctx, pub.AddressBookID, moved.Href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(ctx, pub.AddressBookID, moved.Href)
 	require.NoError(t, err)
 	assert.Contains(t, string(resource.RemoteBody), "updated@example.test")
 	conflicts, err := service.ListConflicts(ctx)
@@ -566,9 +568,9 @@ func TestChatHandleWriteConfirmation(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			pub, err := st.GetCardDAVPublicationContext(ctx, personID)
+			pub, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 			require.NoError(t, err)
-			resource, err := st.GetCardDAVResourceContext(ctx, book.ID, pub.Href)
+			resource, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, pub.Href)
 			require.NoError(t, err)
 			hash, err := SemanticHash(fixture.body)
 			require.NoError(t, err)
@@ -598,7 +600,7 @@ func TestChatHandleRetryOlderDuplicate(t *testing.T) {
 		WriteTarget: true, Subscribed: true, ChatHandles: new(true),
 	}))
 	require.Error(t, service.PublishPerson(ctx, personID))
-	pending, err := st.GetCardDAVPublicationContext(ctx, personID)
+	pending, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 	require.NoError(t, err)
 	require.Contains(t, string(pending.OutgoingBody), "type=telegram;x-user=alice")
 	require.Equal(t, older, linkChatParticipant(t, st, personID, "telegram", "user67890"))
@@ -660,7 +662,7 @@ func TestChatHandleKeepsRemoteProfile(t *testing.T) {
 			require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
 			require.NoError(t, service.ReconcilePublications(ctx))
 			check(1)
-			conflicts, err := st.ListCardDAVConflictsContext(ctx, true, store.AllCardDAVAccounts)
+			conflicts, err := carddavrepo.New(st.Core()).ListConflicts(ctx, true, carddavrecord.AllAccounts)
 			require.NoError(t, err)
 			assert.Empty(t, conflicts)
 		})

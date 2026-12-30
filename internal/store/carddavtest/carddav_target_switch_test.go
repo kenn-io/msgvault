@@ -3,6 +3,8 @@ package carddavtest
 import (
 	"testing"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
@@ -21,8 +23,8 @@ func TestCardDAVBookRolesRefuseChangedExpectation(t *testing.T) {
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, input)
 	require.NoError(err)
 	next, other := books[0], books[1]
-	roles := func(id int64) store.CardDAVAddressBook {
-		all, err := st.ListCardDAVAddressBooksContext(ctx, store.AllCardDAVAccounts)
+	roles := func(id int64) carddavrecord.AddressBook {
+		all, err := carddavrepo.New(st.Core()).ListAddressBooks(ctx, carddavrecord.AllAccounts)
 		require.NoError(err)
 		for _, b := range all {
 			if b.ID == id {
@@ -30,7 +32,7 @@ func TestCardDAVBookRolesRefuseChangedExpectation(t *testing.T) {
 			}
 		}
 		require.FailNow("book not found")
-		return store.CardDAVAddressBook{}
+		return carddavrecord.AddressBook{}
 	}
 	target := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}
 	approved := &store.CardDAVBookRoleExpectation{IsLookupSource: true, WriteTargetBookID: current.ID}

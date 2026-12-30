@@ -319,6 +319,10 @@ type ClientInterface interface {
 	PlanCLIDeletionPurge(ctx context.Context, options *PlanCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIDeletionPurgeResponse, error)
 	PlanCLIDeletionPurgeWithResponse(ctx context.Context, options *PlanCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIDeletionPurgeResp, error)
 
+	// RunDraft Run a managed draft operation
+	RunDraft(ctx context.Context, options *RunDraftRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RunDraftResponse, error)
+	RunDraftWithResponse(ctx context.Context, options *RunDraftRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RunDraftResp, error)
+
 	// PlanCLIEmbeddings Plan CLI embeddings management
 	PlanCLIEmbeddings(ctx context.Context, options *PlanCLIEmbeddingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIEmbeddingsResponse, error)
 	PlanCLIEmbeddingsWithResponse(ctx context.Context, options *PlanCLIEmbeddingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIEmbeddingsResp, error)
@@ -5847,6 +5851,56 @@ func (c *Client) PlanCLIDeletionPurge(ctx context.Context, options *PlanCLIDelet
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/cli/deletion-purge/plan")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// RunDraft Run a managed draft operation
+func (c *Client) RunDraft(ctx context.Context, options *RunDraftRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RunDraftResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/cli/draft",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*RunDraftResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(RunDraftErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "RunDraftErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		result := RunDraftResponse(bodyBytes)
+		return &result, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/cli/draft")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

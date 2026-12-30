@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 func TestCardDAVParticipantBindingInvalidatesPreparedEnrichmentOnBindAndUndo(t *testing.T) {
@@ -14,7 +15,7 @@ func TestCardDAVParticipantBindingInvalidatesPreparedEnrichmentOnBindAndUndo(t *
 	require.NoError(err)
 	require.Len(books, 1)
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + f.person.VCardUID + "\r\nFN:Automatic Example\r\nEMAIL:automatic@example.test\r\nEND:VCARD\r\n")
-	_, err = f.store.ApplyCardDAVSyncPlanContext(t.Context(), CardDAVSyncPlan{AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: books[0].SyncRevision, Upserts: []CardDAVRemoteResource{{Href: books[0].CanonicalURL + "automatic.vcf", RemoteUID: f.person.VCardUID, RemoteETag: "one", RemoteBody: body, SemanticHash: "automatic-card", DisplayName: "Automatic Example", Emails: []string{"automatic@example.test"}}}})
+	_, err = f.store.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: books[0].SyncRevision, Upserts: []carddavrecord.RemoteResource{{Href: books[0].CanonicalURL + "automatic.vcf", RemoteUID: f.person.VCardUID, RemoteETag: "one", RemoteBody: body, SemanticHash: "automatic-card", DisplayName: "Automatic Example", Emails: []string{"automatic@example.test"}}}})
 	require.NoError(err)
 	_, err = f.store.EnsureParticipant("automatic@example.test", "Automatic Example", "example.test")
 	require.NoError(err)

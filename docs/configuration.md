@@ -1311,13 +1311,13 @@ remote daemon.
 ### `[web]`
 
 Set defaults for the daemon-served browser application. You can also change
-these values in **Settings**, while `config.toml` stays authoritative.
+these values in **Settings**, while `config.toml` stays authoritative. Pick
+the theme and table density in the web app instead; each browser remembers its
+own.
 
 | Key | Default | Description |
 |---|---|---|
 | `default_search_mode` | `full_text` | Initial mode: `full_text`, `semantic`, or `hybrid` |
-| `theme` | `system` | Color theme: `system`, `light`, or `dark` |
-| `density` | `compact` | Table density: `compact` or `comfortable` |
 
 Settings edited in the browser are validated and written with optimistic
 concurrency. Click **Save changes** for general settings; provider API keys,

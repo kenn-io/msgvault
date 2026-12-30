@@ -18,6 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -254,16 +256,16 @@ func TestCardDAVStatusProjectsLatestFailureAndSuccessfulRun(t *testing.T) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	st := testutil.NewTestStore(t)
-	success, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual, Full: true})
+	success, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual, Full: true})
 	require.NoError(err)
-	_, err = st.FinishCardDAVSyncRunContext(t.Context(), success.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunSucceeded, Books: 2, Created: 3, Updated: 4, Removed: 5,
+	_, err = carddavrepo.New(st.Core()).FinishSyncRun(t.Context(), success.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunSucceeded, Books: 2, Created: 3, Updated: 4, Removed: 5,
 	})
 	require.NoError(err)
-	failed, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerScheduled})
+	failed, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerScheduled})
 	require.NoError(err)
-	_, err = st.FinishCardDAVSyncRunContext(t.Context(), failed.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunFailed, Books: 1, ErrorCode: "upstream_failed", ErrorMessage: "CardDAV server request failed.",
+	_, err = carddavrepo.New(st.Core()).FinishSyncRun(t.Context(), failed.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunFailed, Books: 1, ErrorCode: "upstream_failed", ErrorMessage: "CardDAV server request failed.",
 	})
 	require.NoError(err)
 	controller := &CardDAVController{cfg: cfg, store: st}
@@ -291,10 +293,10 @@ func TestCardDAVStatusAndRunsCollapseUnknownStoredFailureProjection(t *testing.T
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	st := testutil.NewTestStore(t)
-	run, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
-	_, err = st.FinishCardDAVSyncRunContext(t.Context(), run.ID, store.CardDAVSyncRunFinish{
-		State: store.CardDAVSyncRunFailed, ErrorCode: "future_provider_failure",
+	_, err = carddavrepo.New(st.Core()).FinishSyncRun(t.Context(), run.ID, carddavrepo.SyncRunFinish{
+		State: carddavrepo.SyncRunFailed, ErrorCode: "future_provider_failure",
 		ErrorMessage: "tenant-internal-marker must not cross the API",
 	})
 	require.NoError(err)
@@ -319,9 +321,9 @@ func TestCardDAVStatusProjectsActiveRunExactly(t *testing.T) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	st := testutil.NewTestStore(t)
-	active, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{
-		AccountID: store.DefaultCardDAVAccountID,
-		Trigger:   store.CardDAVSyncTriggerScheduled, Full: true,
+	active, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{
+		AccountID: carddavrecord.DefaultAccountID,
+		Trigger:   carddavrepo.SyncTriggerScheduled, Full: true,
 	})
 	require.NoError(err)
 	controller := &CardDAVController{cfg: cfg, store: st}
@@ -351,10 +353,10 @@ func TestCardDAVRunHistoryPagesNewestFirstWithoutRuntimeService(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	var ids []int64
 	for i := range 3 {
-		run, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual, Full: i == 0})
+		run, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual, Full: i == 0})
 		require.NoError(err)
 		ids = append(ids, run.ID)
-		_, err = st.FinishCardDAVSyncRunContext(t.Context(), run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunSucceeded, Books: int64(i + 1), BindingConflicts: new(int64(1))})
+		_, err = carddavrepo.New(st.Core()).FinishSyncRun(t.Context(), run.ID, carddavrepo.SyncRunFinish{State: carddavrepo.SyncRunSucceeded, Books: int64(i + 1), BindingConflicts: new(int64(1))})
 		require.NoError(err)
 	}
 	controller := &CardDAVController{cfg: cfg, store: st}

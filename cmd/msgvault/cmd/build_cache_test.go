@@ -34,13 +34,11 @@ func TestRunBuildCacheSubprocessCommandStreamsStderrOnSuccess(t *testing.T) {
 // account_identities before that ingest's ConfirmDefaultIdentity would
 // suppress the source's own address.
 func TestRunBuildCacheLocalSkipsDeferredIdentityMigration(t *testing.T) {
-	cfg := testConfigValue()
-
 	require := require.New(t)
 	assert := assert.New(t)
 	c, s := openTestDaemonAnalyticsStore(t)
+	c.Identity.Addresses = []string{"legacy@example.com"}
 	testCtx := withTUIConfig(t, c)
-	cfg.Identity.Addresses = []string{"legacy@example.com"}
 	_, err := s.DB().ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
 		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title)
