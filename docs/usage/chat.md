@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-24"
+last_edited: "2026-12-30"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -1347,7 +1347,8 @@ Check the list's warnings before acting:
 - **`coverage_incomplete`.** The daemon stopped before checking all history.
   Call `list_open_loops` again to continue.
 - **`truncated`.** More loops are open than `limit`. Narrow the call with
-  `person_id`; there is no cursor.
+  `person_id`. The tool returns `next_cursor`, but only the
+  [HTTP API](../api-server.md#open-loops) accepts it as `cursor`.
 - **`skipped_unparseable`.** Some stored emails could not be read, and a reply
   in one of them may have answered a listed loop.
 - **`behind_sources`.** These

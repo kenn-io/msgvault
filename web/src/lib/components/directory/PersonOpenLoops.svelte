@@ -47,24 +47,39 @@
     async function load(action?: Action) {
       pending = action;
       retry = undefined;
-      const cursor = action === 'page' ? nextCursor : undefined;
+      // New evidence can move a previously shown question onto a later page.
+      // Refresh through the last visible anchor before replacing any rows.
+      const last = action === 'check' && showAll ? items.at(-1) : undefined;
+      const rows = action === 'page' ? [...items] : [];
+      let incomplete = action === 'page' && coverageIncomplete;
+      let cursor = action === 'page' ? nextCursor : undefined;
       try {
-        const result = await listLoops(
-          { person_id: selectedID, limit, cursor },
-          { ...selectedClient, signal: controller.signal },
-        );
-        if (controller.signal.aborted) return;
-        if (!result.data) throw new Error('Open loops are unavailable.');
-        const page = result.data.items ?? [];
-        items = cursor ? [...items, ...page] : page;
-        nextCursor = result.data.next_cursor;
-        truncated = Boolean(result.data.truncated);
-        // A later scan can find older loops before the cursor. Keep Check more
-        // available until a scan from the start covers the whole history.
-        coverageIncomplete = Boolean(result.data.coverage_incomplete || (cursor && coverageIncomplete));
-        unreadable = result.data.skipped_unparseable ?? 0;
-        behind = result.data.behind_sources ?? [];
-        behindUnknown = Boolean(result.data.behind_sources_unknown);
+        for (;;) {
+          const { data } = await listLoops(
+            { person_id: selectedID, limit, cursor },
+            { ...selectedClient, signal: controller.signal },
+          );
+          if (controller.signal.aborted) return;
+          if (!data) throw new Error('Open loops are unavailable.');
+          const page = data.items ?? [];
+          rows.push(...page);
+          incomplete ||= Boolean(data.coverage_incomplete);
+          const end = page.at(-1);
+          if (last && data.next_cursor && end &&
+              Date.parse(end.owed_since_at) <= Date.parse(last.owed_since_at) &&
+              !page.some((item) => item.anchor_message_id === last.anchor_message_id)) {
+            cursor = data.next_cursor;
+            continue;
+          }
+          items = rows;
+          nextCursor = data.next_cursor;
+          truncated = Boolean(data.truncated);
+          coverageIncomplete = incomplete;
+          unreadable = data.skipped_unparseable ?? 0;
+          behind = data.behind_sources ?? [];
+          behindUnknown = Boolean(data.behind_sources_unknown);
+          break;
+        }
       } catch {
         if (controller.signal.aborted) return;
         if (action) retry = action;

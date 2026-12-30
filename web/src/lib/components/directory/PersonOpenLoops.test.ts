@@ -131,6 +131,37 @@ describe("PersonOpenLoops", () => {
     }
   });
 
+  it("keeps the expanded second page when checking more history", async () => {
+    const items = Array.from({ length: 200 }, (_, i) => loop(i + 1));
+    const last = loop(201, "reply_owed", "Can you call me?");
+    const first = { items, truncated: true, next_cursor: "page-two" };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ...first, coverage_incomplete: true }))
+      .mockResolvedValueOnce(Response.json({ items: [last] }))
+      .mockResolvedValueOnce(Response.json(first))
+      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockResolvedValueOnce(Response.json({ ...first, next_cursor: "refreshed" }))
+      .mockResolvedValueOnce(Response.json({ items: [last, loop(202)] }));
+    render(PersonOpenLoops, { client: createAPIClient(fetcher), personID: 7 });
+
+    const more = await screen.findByRole("button", { name: "Show more" });
+    more.click();
+    await tick();
+    more.click();
+    expect(await screen.findByText("201 open")).toBeDefined();
+    screen.getByRole("button", { name: "Check more" }).click();
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't check more");
+    expect(screen.getByText("201 open")).toBeDefined();
+    expect(screen.getByText("Can you call me?")).toBeDefined();
+    screen.getByRole("button", { name: "Check more" }).click();
+    await screen.findByText("202 open");
+    expect(screen.getByText("Can you call me?")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Check more" })).toBeNull();
+    const request = fetcher.mock.calls.at(-1)![0];
+    const url = new URL(request instanceof Request ? request.url : String(request), "http://localhost");
+    expect(url.searchParams.get("cursor")).toBe("refreshed");
+  });
+
   it("shows a plus when more loops are open than the card lists", async () => {
     const { client } = clientFor(
       [loop(1), loop(2), loop(3), loop(4), loop(5)],
