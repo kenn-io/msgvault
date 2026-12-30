@@ -1410,9 +1410,9 @@ func TestRemoveAccountKeepsSharedMicrosoftToken(t *testing.T) {
 			}
 			_, _, err = st.RemoveSourceSerialized(t.Context(), removedID)
 			require.NoError(t, err)
-			used, err := microsoftMailTokenInUse(t.Context(), st, cfg, "user@example.com", path, false)
+			_, used, err := microsoftMailSignInUsers(t.Context(), st, cfg, "user@example.com", path, false)
 			require.NoError(t, err)
-			assert.Equal(t, shared, used)
+			assert.Equal(t, shared, used == signInTokenUsed)
 		})
 	}
 }
@@ -1435,26 +1435,26 @@ func TestMicrosoftGraphTokenUseByRemainingSource(t *testing.T) {
 	src, err := st.GetOrCreateSource(sourceTypeMSMail, "USER@example.com")
 	require.NoError(t, err)
 	require.NoError(t, st.UpdateSourceOAuthApp(t.Context(), src.ID, sql.NullString{String: "second", Valid: true}))
-	used, err := microsoftMailTokenInUse(t.Context(), st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
+	_, used, err := microsoftMailSignInUsers(t.Context(), st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
 	require.NoError(t, err)
-	assert.True(t, used)
+	assert.Equal(t, signInTokenUsed, used)
 	if errors.Is(caseErr, os.ErrNotExist) {
-		used, err = microsoftMailTokenInUse(t.Context(), st, cfg, "user@example.com", mgr.TokenPath("user@example.com"), true)
+		_, used, err = microsoftMailSignInUsers(t.Context(), st, cfg, "user@example.com", mgr.TokenPath("user@example.com"), true)
 		require.NoError(t, err)
-		assert.False(t, used)
+		assert.Equal(t, signInUnused, used)
 	}
 	cfg.Microsoft.Apps["second"] = config.MicrosoftApp{ClientID: "client-b"}
-	used, err = microsoftMailTokenInUse(t.Context(), st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
+	_, used, err = microsoftMailSignInUsers(t.Context(), st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
 	require.NoError(t, err)
-	assert.False(t, used)
+	assert.Equal(t, signInUnused, used)
 	_, otherDir, err := microsoftMailApp(cfg, "second")
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(otherDir, 0o700))
 	otherPath := microsoft.NewGraphMailManager("", "", "", otherDir, nil).TokenPath("USER@example.com")
 	require.NoError(t, os.Link(mgr.TokenPath("USER@example.com"), otherPath))
-	used, err = microsoftMailTokenInUse(t.Context(), st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
+	_, used, err = microsoftMailSignInUsers(t.Context(), st, cfg, "USER@example.com", mgr.TokenPath("USER@example.com"), true)
 	require.NoError(t, err)
-	assert.True(t, used)
+	assert.Equal(t, signInTokenUsed, used)
 }
 
 func TestRemoveAccountCmd_MSCalendarRemovesTokenAfterLastCalendar(t *testing.T) {
@@ -2024,7 +2024,9 @@ func TestRemoveMicrosoftMailTokensPreservesRemainingSource(t *testing.T) {
 	_, _, err = st.RemoveSourceSerialized(t.Context(), removed.ID)
 	require.NoError(t, err)
 	removed.OAuthApp = sql.NullString{String: "work", Valid: true}
-	require.NoError(t, removeMicrosoftMailTokens(t.Context(), st, cfg, testDiscardLogger(), removed, "user@example.com", false))
+	cmd := newRemoveAccountLocalTestCmd()
+	cmd.SetContext(t.Context())
+	require.NoError(t, removeMicrosoftMailTokens(cmd, st, cfg, testDiscardLogger(), removed, "user@example.com", false))
 	_, err = os.Stat(defaultPath)
 	require.NoError(t, err)
 	_, err = os.Stat(namedPath)

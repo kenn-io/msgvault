@@ -59,13 +59,29 @@ func usageWorkLockPlan(
 	return plan
 }
 
-// LockUsageThenWork locks daily usage in date order, then each batch in
-// call order, then the work row. Apply and failure finalization share this order.
-func LockUsageThenWork(
+// LockLeasedAttempt takes the same work row as claim before locking the
+// attempt on PostgreSQL. Keep the lease decision separate from the lock:
+// failure replay can be valid after the original lease has ended.
+func LockLeasedAttempt(ctx context.Context, tx dbcore.BoundTx, attemptID string, lease peoplesweep.Lease) (Attempt, error) {
+	var current bool
+	if tx.Postgres {
+		var err error
+		current, err = LockWork(ctx, tx, lease)
+		if err != nil {
+			return Attempt{}, err
+		}
+	}
+	a, err := LockAttempt(ctx, tx, attemptID)
+	a.leaseCurrent = current
+	return a, err
+}
+
+// LockUsageAndCheckLease locks days in date order and batches in call order.
+// SQLite already holds the writer lock and checks the lease last as before.
+func (a Attempt) LockUsageAndCheckLease(
 	ctx context.Context, tx dbcore.BoundTx, attemptID string,
 	coordinates []Coordinate, lease peoplesweep.Lease,
 ) (bool, error) {
-	current := false
 	for _, coordinate := range usageWorkLockPlan(coordinates, lease.PersonID) {
 		switch coordinate.kind {
 		case lockDailyUsage:
@@ -81,14 +97,12 @@ func LockUsageThenWork(
 				return false, errors.New("person sweep lock plan batch is missing")
 			}
 		case lockWork:
-			var err error
-			current, err = LockWork(ctx, tx, lease)
-			if err != nil {
-				return false, err
+			if !tx.Postgres {
+				return LockWork(ctx, tx, lease)
 			}
 		}
 	}
-	return current, nil
+	return a.leaseCurrent, nil
 }
 
 func LockWork(

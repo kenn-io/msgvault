@@ -188,7 +188,7 @@ func TestEquivalentTokenEmails(t *testing.T) {
 	}
 }
 
-func TestEquivalentStoredGrantInUse(t *testing.T) {
+func TestStoredTokensShareGrant(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	mgr := setupTestManager(t, Scopes)
@@ -200,19 +200,19 @@ func TestEquivalentStoredGrantInUse(t *testing.T) {
 	require.NoError(mgr.saveToken("username+different@gmail.com", &testToken, Scopes))
 	writeLegacyTokenFile(t, mgr, "username+legacy@gmail.com", testToken)
 
-	shared, err := mgr.EquivalentGrantInUse(t.Context(), "username@gmail.com", []string{"user.name@gmail.com"})
+	shared, err := mgr.SharesGrant(t.Context(), "username@gmail.com", mgr, "user.name@gmail.com")
 	require.NoError(err)
 	assert.True(shared)
-	shared, err = mgr.EquivalentGrantInUse(t.Context(), "username@gmail.com", []string{"username+different@gmail.com"})
+	shared, err = mgr.SharesGrant(t.Context(), "username@gmail.com", mgr, "username+different@gmail.com")
 	require.NoError(err)
 	assert.False(shared)
-	shared, err = mgr.EquivalentGrantInUse(t.Context(), "username@gmail.com", []string{"username+legacy@gmail.com"})
+	shared, err = mgr.SharesGrant(t.Context(), "username@gmail.com", mgr, "username+legacy@gmail.com")
 	require.NoError(err)
 	assert.True(shared)
 
 	broken := setupTestManager(t, Scopes)
 	brokenEmail := "reader@example.com"
 	require.NoError(os.WriteFile(broken.TokenPath(brokenEmail), []byte("{"), 0600))
-	_, err = broken.EquivalentGrantInUse(t.Context(), brokenEmail, []string{brokenEmail})
+	_, err = broken.SharesGrant(t.Context(), brokenEmail, broken, brokenEmail)
 	assert.Error(err, "an unreadable token must abort cleanup and keep the grant")
 }

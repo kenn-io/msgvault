@@ -630,7 +630,7 @@ func (s *Store) startSyncOnce(
 			return 0, fmt.Errorf("acquire source %d sync execution lock: %w", sourceID, err)
 		}
 		defer func() {
-			if retErr != nil {
+			if retID == 0 {
 				retErr = errors.Join(retErr, s.abandonSyncExecutionLock(sourceID, executionLock))
 			}
 		}()
@@ -645,16 +645,7 @@ func (s *Store) startSyncOnce(
 		return 0, fmt.Errorf("begin write tx: %w", err)
 	}
 	committed := false
-	defer func() {
-		if !committed {
-			rollbackCtx, rollbackCancel := context.WithTimeout(
-				context.WithoutCancel(ctx),
-				manualTransactionCleanupTimeout,
-			)
-			defer rollbackCancel()
-			_, _ = conn.ExecContext(rollbackCtx, "ROLLBACK")
-		}
-	}()
+	defer rollbackManualUnlessDone(ctx, conn, &committed)
 
 	rebind := s.dialect.Rebind
 	now := s.dialect.Now()
@@ -2304,18 +2295,12 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 	// This runs as a separate Exec rather than inside a transaction
 	// with the source insert. If this Exec fails, the source row is
 	// committed but the All membership is missing — and the next
-	// EnsureDefaultCollection call during writer or daemon startup
+	// EnsureDefaultCollectionContext call during writer or daemon startup
 	// re-adds every source not yet linked. Self-heals
 	// on next CLI invocation; until then collection-scoped reads of
 	// All would miss this source. Acceptable for a single-user tool;
 	// a future refactor can fold this into a withTx.
-	if _, err := s.db.ExecContext(ctx,
-		s.dialect.InsertOrIgnore(
-			`INSERT OR IGNORE INTO collection_sources (collection_id, source_id)
-			 SELECT id, ? FROM collections WHERE name = ?`,
-		),
-		source.ID, DefaultCollectionName,
-	); err != nil {
+	if err := s.addToDefaultCollection(ctx, s.db, source.ID); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

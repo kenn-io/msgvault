@@ -36,6 +36,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -143,7 +144,7 @@ func (s *grantFailingPersonProviderStore) GrantPersonInferenceConsent(
 	context.Context,
 	string,
 	string,
-) (*store.ProviderConsent, bool, error) {
+) (*providerconsent.Record, bool, error) {
 	return nil, false, s.err
 }
 

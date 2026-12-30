@@ -582,6 +582,8 @@ func (s *Store) attachActivityCounterpartChunkContext(
 ) error {
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
 
+	// Keep the two absence checks uncorrelated so SQLite can build each
+	// list once. PostgreSQL can reuse the batch of recipients in direct.
 	query := `
 		WITH direct AS (
 			SELECT mr.message_id, mr.participant_id, mr.recipient_type,
@@ -611,11 +613,10 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			FROM messages m
 			JOIN participants p ON p.id = m.sender_id
 			WHERE m.id IN (` + placeholders + `)
-			  AND NOT EXISTS (
-				SELECT 1
+			  AND m.id NOT IN (
+				SELECT d.message_id
 				FROM direct d
-				WHERE d.message_id = m.id
-				  AND d.recipient_type = 'from'
+				WHERE d.recipient_type = 'from'
 			  )
 		),
 		raw_counterparts AS (
@@ -651,10 +652,9 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			  ON cp.conversation_id = m.conversation_id
 			JOIN participants p ON p.id = cp.participant_id
 			WHERE m.id IN (` + placeholders + `)
-			  AND NOT EXISTS (
-				SELECT 1 FROM direct d
-				WHERE d.message_id = m.id
-				  AND d.recipient_type IN ('to', 'cc', 'bcc')
+			  AND m.id NOT IN (
+				SELECT d.message_id FROM direct d
+				WHERE d.recipient_type IN ('to', 'cc', 'bcc')
 			  )
 			UNION ALL
 			SELECT
@@ -714,7 +714,7 @@ func (s *Store) attachActivityCounterpartChunkContext(
 					     AND sender_id IS NULL
 					     AND 1 = (
 						SELECT COUNT(DISTINCT d.participant_id)
-						FROM direct d
+						FROM message_recipients d
 						WHERE d.message_id = matched_counterparts.message_id
 						  AND d.recipient_type = 'from'
 					     )

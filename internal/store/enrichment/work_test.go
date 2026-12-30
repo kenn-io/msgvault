@@ -1,4 +1,4 @@
-package store_test
+package enrichment_test
 
 import (
 	"bytes"
@@ -15,10 +15,13 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 type enrichmentWorkFixture struct {
+	repo    *enrichment.Store
 	store   *store.Store
 	person  *store.Person
 	profile personenrichment.ProviderProfile
@@ -32,9 +35,10 @@ func newEnrichmentWorkFixture(t *testing.T) enrichmentWorkFixture {
 	person, _, err := fixture.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
 	require.NoError(t, err)
 	profile := enrichmentTestProfile(t)
-	_, err = fixture.Store.EnsurePersonEnrichmentProfile(t.Context(), profile)
+	repo := enrichment.New(fixture.Store)
+	_, err = repo.EnsurePersonEnrichmentProfile(t.Context(), profile)
 	require.NoError(t, err)
-	_, _, err = fixture.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(t, err)
 	now := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	store.SetPersonEnrichmentClockForTest(fixture.Store, func() time.Time { return now })
@@ -43,7 +47,7 @@ func newEnrichmentWorkFixture(t *testing.T) enrichmentWorkFixture {
 	_, err = fixture.Store.DB().ExecContext(t.Context(), fixture.Store.Rebind(
 		`DELETE FROM person_enrichment_work WHERE person_id = ?`), person.ID)
 	require.NoError(t, err)
-	return enrichmentWorkFixture{store: fixture.Store, person: person, profile: profile, now: now}
+	return enrichmentWorkFixture{store: fixture.Store, repo: repo, person: person, profile: profile, now: now}
 }
 
 func (f *enrichmentWorkFixture) setNow(t time.Time) {
@@ -53,7 +57,7 @@ func (f *enrichmentWorkFixture) setNow(t time.Time) {
 
 func (f *enrichmentWorkFixture) startRun(t *testing.T, key string) personenrichment.DurableRun {
 	t.Helper()
-	run, created, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
+	run, created, err := f.repo.StartRun(t.Context(), personenrichment.RunStart{
 		Kind: "scheduled", RequestedBy: key, RequestedAt: f.now,
 	})
 	require.NoError(t, err)
@@ -63,7 +67,7 @@ func (f *enrichmentWorkFixture) startRun(t *testing.T, key string) personenrichm
 
 func (f *enrichmentWorkFixture) enqueue(t *testing.T) {
 	t.Helper()
-	require.NoError(t, f.store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{
+	require.NoError(t, f.repo.PutPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkInput{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
 		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "revision:1"},
 		DueAt:   f.now,
@@ -72,7 +76,7 @@ func (f *enrichmentWorkFixture) enqueue(t *testing.T) {
 
 func (f *enrichmentWorkFixture) claim(t *testing.T, runID int64, owner string) *personenrichment.WorkLease {
 	t.Helper()
-	lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	lease, err := f.repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: runID, Owner: owner, ProviderName: f.profile.Name, ProfileFingerprint: f.profile.Fingerprint,
 		Now: f.now, LeaseDuration: 5 * time.Minute,
 	})
@@ -81,9 +85,9 @@ func (f *enrichmentWorkFixture) claim(t *testing.T, runID int64, owner string) *
 	return lease
 }
 
-func (f *enrichmentWorkFixture) work(t *testing.T) []store.PersonEnrichmentWork {
+func (f *enrichmentWorkFixture) work(t *testing.T) []enrichment.PersonEnrichmentWork {
 	t.Helper()
-	rows, err := f.store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
+	rows, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
 	})
 	require.NoError(t, err)
@@ -134,7 +138,7 @@ func TestPersonEnrichmentBeginAttemptRejectsConcurrentConfiguredKeyWinner(t *tes
 
 			beginReached := make(chan struct{})
 			releaseBegin := make(chan struct{})
-			store.SetPersonEnrichmentTxBarrierForTest(f.store, func(phase string) {
+			enrichment.SetPersonEnrichmentTxBarrierForTest(f.store, func(phase string) {
 				if phase == "begin_before_authority_lock" {
 					close(beginReached)
 					<-releaseBegin
@@ -149,26 +153,26 @@ func TestPersonEnrichmentBeginAttemptRejectsConcurrentConfiguredKeyWinner(t *tes
 			go func() {
 				start := testAttemptStart(&f, run.ID, "d")
 				start.CheckedIdentifiers = []personenrichment.SuppressionDigest{oldDigest}
-				attempt, created, beginErr := f.store.BeginAttempt(t.Context(), lease.Token, start)
+				attempt, created, beginErr := f.repo.BeginAttempt(t.Context(), lease.Token, start)
 				result <- beginResult{attempt: attempt, created: created, err: beginErr}
 			}()
 			requireChannelSignal(t, beginReached, "begin attempt did not reach its person-first gate")
-			input := store.PersonEnrichmentSuppressionInput{
+			input := ledger.SuppressionInput{
 				ProviderNamespace: newDigest.ProviderNamespace, IdentifierClass: newDigest.IdentifierClass,
 				NormalizationVersion: newDigest.NormalizationVersion, KeyID: newDigest.KeyID,
-				Digest: newDigest.Digest, Reason: store.PersonEnrichmentSuppressionDeletion,
+				Digest: newDigest.Digest, Reason: ledger.SuppressionDeletion,
 				Actor: "privacy-test",
 			}
 			if winner == "suppression" {
-				require.NoError(f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
-					t.Context(), newKeyID, []store.PersonEnrichmentSuppressionInput{input}))
+				require.NoError(f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+					t.Context(), newKeyID, []ledger.SuppressionInput{input}))
 			} else {
 				require.NoError(f.store.DeletePersonWithEnrichmentSuppressionsContext(
 					t.Context(), store.DeletePersonEnrichmentInput{
 						PersonID: deletePerson.ID, ExpectedRevision: deletePerson.Revision,
 						ConfiguredKeyID: newKeyID, Actor: "privacy-test",
-						Reason:             store.PersonEnrichmentSuppressionDeletion,
-						CurrentIdentifiers: []store.PersonEnrichmentSuppressionInput{input},
+						Reason:             ledger.SuppressionDeletion,
+						CurrentIdentifiers: []ledger.SuppressionInput{input},
 					}))
 			}
 			close(releaseBegin)
@@ -198,36 +202,36 @@ func TestPersonEnrichmentDispatchAuthorizationIsFencedByConsentRevocation(t *tes
 	run := f.startRun(t, "dispatch-consent")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "dispatch-consent-worker")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token,
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token,
 		testAttemptStart(&f, run.ID, "d"))
 	requirements.NoError(err)
 
-	requirements.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	requirements.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
 	var authorized bool
 	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(
 		`SELECT dispatch_authorized_at IS NOT NULL FROM person_enrichment_attempts WHERE id = ?`),
 		attempt.ID).Scan(&authorized))
 	checks.True(authorized)
 
-	changed, err := f.store.RevokePersonEnrichmentConsent(
+	changed, err := f.repo.RevokePersonEnrichmentConsent(
 		t.Context(), f.profile.Fingerprint, "dispatch-test")
-	requirements.ErrorIs(err, store.ErrPersonEnrichmentDispatchInProgress)
+	requirements.ErrorIs(err, ledger.ErrDispatchInProgress)
 	checks.False(changed)
 	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(
 		`SELECT dispatch_authorized_at IS NOT NULL FROM person_enrichment_attempts WHERE id = ?`),
 		attempt.ID).Scan(&authorized))
 	checks.True(authorized)
-	requirements.NoError(f.store.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
+	requirements.NoError(f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptPending, RequestID: "opaque-request", JobID: "opaque-job",
 		StartedAt: f.now, AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 		ProgramFingerprint: strings.Repeat("b", 64),
 	}))
-	changed, err = f.store.RevokePersonEnrichmentConsent(
+	changed, err = f.repo.RevokePersonEnrichmentConsent(
 		t.Context(), f.profile.Fingerprint, "dispatch-test")
 	requirements.NoError(err)
 	checks.True(changed)
 	requirements.ErrorIs(
-		f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token),
+		f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token),
 		personenrichment.ErrConsentRequired)
 }
 
@@ -238,7 +242,7 @@ func TestPersonEnrichmentDispatchAuthorizationRejectsStaleIdentityRevision(t *te
 	run := f.startRun(t, "dispatch-stale-identity")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "dispatch-stale-identity-worker")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token,
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token,
 		testAttemptStart(&f, run.ID, "e"))
 	require.NoError(err)
 
@@ -249,8 +253,8 @@ func TestPersonEnrichmentDispatchAuthorizationRejectsStaleIdentityRevision(t *te
 	})
 	require.NoError(err)
 
-	require.ErrorIs(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token), store.ErrStaleLease)
-	stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	require.ErrorIs(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token), ledger.ErrStaleLease)
+	stored, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	require.NoError(err)
 	assert.Equal("terminal", stored.State)
 	work := f.work(t)
@@ -267,16 +271,16 @@ func TestPersonEnrichmentProfileCleanupRejectsAuthorizedDispatch(t *testing.T) {
 	run := f.startRun(t, "profile-cleanup-dispatch")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "profile-cleanup-worker")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token,
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token,
 		testAttemptStart(&f, run.ID, "f"))
 	requirements.NoError(err)
-	requirements.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	requirements.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
 
 	requirements.ErrorIs(
-		f.store.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), nil),
-		store.ErrPersonEnrichmentDispatchInProgress,
+		f.repo.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), nil),
+		ledger.ErrDispatchInProgress,
 	)
-	stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	stored, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	requirements.NoError(err)
 	checks.Equal("starting", stored.State)
 	work := f.work(t)
@@ -286,17 +290,17 @@ func TestPersonEnrichmentProfileCleanupRejectsAuthorizedDispatch(t *testing.T) {
 
 	f.setNow(lease.LeaseUntil.Add(time.Second))
 	requirements.NoError(
-		f.store.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), nil),
+		f.repo.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), nil),
 	)
-	stored, err = f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	stored, err = f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	requirements.NoError(err)
 	checks.Equal("terminal", stored.State)
 	requirements.Len(f.work(t), 1)
 
 	// Re-enable the same profile after cleanup canceled the unfinished lookup.
-	requirements.NoError(f.store.CancelPersonEnrichmentWorkOutsideProfilesContext(
+	requirements.NoError(f.repo.CancelPersonEnrichmentWorkOutsideProfilesContext(
 		t.Context(), []string{f.profile.Fingerprint}))
-	queued, err := f.store.EnqueueDuePersonEnrichmentContext(
+	queued, err := f.repo.EnqueueDuePersonEnrichmentContext(
 		t.Context(), f.now, 200, []string{f.profile.Fingerprint})
 	requirements.NoError(err)
 	requirements.Zero(queued)
@@ -304,14 +308,14 @@ func TestPersonEnrichmentProfileCleanupRejectsAuthorizedDispatch(t *testing.T) {
 	checks.NotEqual(lease.Trigger.Generation, resumed.Trigger.Generation)
 	start := testAttemptStart(&f, run.ID, "e")
 	start.Trigger = resumed.Trigger
-	restarted, created, err := f.store.BeginAttempt(t.Context(), resumed.Token, start)
+	restarted, created, err := f.repo.BeginAttempt(t.Context(), resumed.Token, start)
 	requirements.NoError(err)
 	requirements.True(created)
 	checks.NotEqual(attempt.ID, restarted.ID)
-	requirements.NoError(f.store.MarkTerminal(t.Context(), restarted.Token, personenrichment.SafeFailure{
+	requirements.NoError(f.repo.MarkTerminal(t.Context(), restarted.Token, personenrichment.SafeFailure{
 		Class: personenrichment.FailureInvalidOutput, Message: "invalid provider output",
 	}))
-	queued, err = f.store.EnqueueDuePersonEnrichmentContext(
+	queued, err = f.repo.EnqueueDuePersonEnrichmentContext(
 		t.Context(), f.now, 200, []string{f.profile.Fingerprint})
 	requirements.NoError(err)
 	checks.Zero(queued, "a later provider failure must stay terminal")
@@ -327,22 +331,22 @@ func TestPersonEnrichmentProfileCleanupPreservesNewWork(t *testing.T) {
 				run := f.startRun(t, "before-disable")
 				f.enqueue(t)
 				lease := f.claim(t, run.ID, "before-disable-worker")
-				attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+				attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 				require.NoError(err)
 				if !active {
-					require.NoError(f.store.MarkTerminal(t.Context(), attempt.Token, personenrichment.SafeFailure{
+					require.NoError(f.repo.MarkTerminal(t.Context(), attempt.Token, personenrichment.SafeFailure{
 						Class: personenrichment.FailureInvalidOutput, Message: "invalid provider output",
 					}))
 				}
 				trigger := personenrichment.Trigger{Kind: kind, Generation: "later-operation"}
-				require.NoError(f.store.EnqueuePersonEnrichmentContext(t.Context(), store.EnrichmentTriggerInput{
+				require.NoError(f.repo.EnqueuePersonEnrichmentContext(t.Context(), ledger.TriggerInput{
 					PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
 					Kind: trigger.Kind, Generation: trigger.Generation, DueAt: f.now.Add(time.Hour),
 				}))
 				queued := f.work(t)
 				require.Len(queued, 1)
-				require.NoError(f.store.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), nil))
-				require.NoError(f.store.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), nil))
+				require.NoError(f.repo.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), nil))
+				require.NoError(f.repo.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), nil))
 				preserved := f.work(t)
 				require.Len(preserved, 1, "cleanup must retain the new operation")
 				assert.Equal(queued[0].TriggerMask, preserved[0].TriggerMask)
@@ -351,28 +355,28 @@ func TestPersonEnrichmentProfileCleanupPreservesNewWork(t *testing.T) {
 				assert.Nil(preserved[0].ActiveAttemptID)
 				assert.Nil(preserved[0].RunID)
 				assert.Nil(preserved[0].LeaseOwner)
-				require.NoError(f.store.CompleteRun(t.Context(), run.ID, personenrichment.RunCompletion{CompletedAt: f.now}))
+				require.NoError(f.repo.CompleteRun(t.Context(), run.ID, personenrichment.RunCompletion{CompletedAt: f.now}))
 
-				require.NoError(f.store.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), []string{f.profile.Fingerprint}))
+				require.NoError(f.repo.CancelPersonEnrichmentWorkOutsideProfilesContext(t.Context(), []string{f.profile.Fingerprint}))
 				f.setNow(f.now.Add(time.Hour))
 				nextRun := f.startRun(t, "after-enable")
 				resumed := f.claim(t, nextRun.ID, "after-enable-worker")
 				assert.Equal(trigger, resumed.Trigger)
 				start := testAttemptStart(&f, nextRun.ID, "b")
 				start.Trigger = trigger
-				next, created, err := f.store.BeginAttempt(t.Context(), resumed.Token, start)
+				next, created, err := f.repo.BeginAttempt(t.Context(), resumed.Token, start)
 				require.NoError(err)
 				require.True(created)
 				assert.NotEqual(attempt.ID, next.ID)
-				require.NoError(f.store.MarkTerminal(t.Context(), next.Token, personenrichment.SafeFailure{
+				require.NoError(f.repo.MarkTerminal(t.Context(), next.Token, personenrichment.SafeFailure{
 					Class: personenrichment.FailureInvalidOutput, Message: "invalid provider output",
 				}))
-				count, err := f.store.EnqueueDuePersonEnrichmentContext(t.Context(), f.now, 200, []string{f.profile.Fingerprint})
+				count, err := f.repo.EnqueueDuePersonEnrichmentContext(t.Context(), f.now, 200, []string{f.profile.Fingerprint})
 				require.NoError(err)
 				assert.Zero(count)
 				assert.Empty(f.work(t), "failure of the new operation must stay stopped")
 				if !active {
-					original, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+					original, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 					require.NoError(err)
 					assert.Equal("terminal", original.State)
 					require.NotNil(original.FailureClass)
@@ -441,13 +445,13 @@ func TestPersonEnrichmentProfileIdentityMutationInvalidatesProviderBindingAndAtt
 			run := f.startRun(t, "identity-mutation-"+mutation)
 			f.enqueue(t)
 			lease := f.claim(t, run.ID, "identity-mutation-worker")
-			attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token,
+			attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token,
 				testAttemptStart(&f, run.ID, "6"))
 			requirements.NoError(err)
 
 			requirements.NoError(mutate())
 			checks.Zero(storetest.ProviderIdentityCount(t, f.store, f.person.ID))
-			stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+			stored, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 			requirements.NoError(err)
 			checks.Equal("terminal", stored.State)
 			work := f.work(t)
@@ -456,7 +460,7 @@ func TestPersonEnrichmentProfileIdentityMutationInvalidatesProviderBindingAndAtt
 			checks.Nil(work[0].ActiveAttemptID)
 			checks.Equal(int64(2), work[0].TriggerMask)
 			requirements.ErrorIs(
-				f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token), store.ErrStaleLease)
+				f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token), ledger.ErrStaleLease)
 		})
 	}
 }
@@ -470,17 +474,17 @@ func TestPersonEnrichmentUntrackingFencesLeasedAttemptBeforeDispatch(t *testing.
 	run := f.startRun(t, "dispatch-untracking")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "dispatch-untracking-worker")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token,
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token,
 		testAttemptStart(&f, run.ID, "7"))
 	require.NoError(err)
 
 	_, err = f.store.SetPersonTrackingContext(t.Context(), f.person.ID, false)
 	require.NoError(err)
-	stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	stored, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	require.NoError(err)
 	assert.Equal("terminal", stored.State)
 	assert.Empty(f.work(t))
-	require.ErrorIs(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token), store.ErrStaleLease)
+	require.ErrorIs(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token), ledger.ErrStaleLease)
 }
 
 func TestPersonEnrichmentRetrackingCreatesFreshAttempt(t *testing.T) {
@@ -496,7 +500,7 @@ func TestPersonEnrichmentRetrackingCreatesFreshAttempt(t *testing.T) {
 	payloadHash := strings.Repeat("7", 64)
 	requestHash, err := personenrichment.RequestHash(f.person.ID, payloadHash, lease.Trigger)
 	requirements.NoError(err)
-	first, created, err := f.store.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
+	first, created, err := f.repo.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
 		RunID: run.ID, PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
 		PayloadHash: payloadHash, RequestHash: requestHash,
 		PersonRevision: f.person.Revision, Trigger: lease.Trigger,
@@ -514,7 +518,7 @@ func TestPersonEnrichmentRetrackingCreatesFreshAttempt(t *testing.T) {
 		f.person.ID, payloadHash, retrackedLease.Trigger)
 	requirements.NoError(err)
 	checks.NotEqual(requestHash, retrackedHash)
-	second, created, err := f.store.BeginAttempt(t.Context(), retrackedLease.Token,
+	second, created, err := f.repo.BeginAttempt(t.Context(), retrackedLease.Token,
 		personenrichment.AttemptStart{
 			RunID: run.ID, PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
 			PayloadHash: payloadHash, RequestHash: retrackedHash,
@@ -541,21 +545,21 @@ func TestPersonEnrichmentSuppressionFencesLeasedAttemptBeforeDispatch(t *testing
 		"work-person@example.com")
 	start := testAttemptStart(&f, run.ID, "8")
 	start.CheckedIdentifiers = []personenrichment.SuppressionDigest{digest}
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, start)
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, start)
 	require.NoError(err)
 
-	require.NoError(f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
-		[]store.PersonEnrichmentSuppressionInput{{
+	require.NoError(f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
+		[]ledger.SuppressionInput{{
 			ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 			NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
-			Digest: digest.Digest, Reason: store.PersonEnrichmentSuppressionOptOut,
+			Digest: digest.Digest, Reason: ledger.SuppressionOptOut,
 			Actor: "privacy-test",
 		}}))
-	stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	stored, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	require.NoError(err)
 	assert.Equal("terminal", stored.State)
 	assert.Empty(f.work(t))
-	require.ErrorIs(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token), store.ErrStaleLease)
+	require.ErrorIs(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token), ledger.ErrStaleLease)
 }
 
 func TestPersonEnrichmentSuppressionSerializesAttemptCreation(t *testing.T) {
@@ -579,7 +583,7 @@ func TestPersonEnrichmentSuppressionSerializesAttemptCreation(t *testing.T) {
 	beginRechecked := make(chan struct{})
 	releaseBegin := make(chan struct{})
 	suppressionSnapshotted := make(chan struct{})
-	store.SetPersonEnrichmentTxBarrierForTest(f.store, func(phase string) {
+	enrichment.SetPersonEnrichmentTxBarrierForTest(f.store, func(phase string) {
 		switch phase {
 		case "begin_suppressions_rechecked":
 			close(beginRechecked)
@@ -595,17 +599,17 @@ func TestPersonEnrichmentSuppressionSerializesAttemptCreation(t *testing.T) {
 	}
 	beginDone := make(chan beginResult, 1)
 	go func() {
-		attempt, created, beginErr := f.store.BeginAttempt(t.Context(), lease.Token, start)
+		attempt, created, beginErr := f.repo.BeginAttempt(t.Context(), lease.Token, start)
 		beginDone <- beginResult{attempt: attempt, created: created, err: beginErr}
 	}()
 	requireChannelSignal(t, beginRechecked, "begin did not recheck suppressions")
 	suppressionDone := make(chan error, 1)
 	go func() {
-		suppressionDone <- f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
-			[]store.PersonEnrichmentSuppressionInput{{
+		suppressionDone <- f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
+			[]ledger.SuppressionInput{{
 				ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 				NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
-				Digest: digest.Digest, Reason: store.PersonEnrichmentSuppressionOptOut,
+				Digest: digest.Digest, Reason: ledger.SuppressionOptOut,
 				Actor: "privacy-test",
 			}})
 	}()
@@ -622,7 +626,7 @@ func TestPersonEnrichmentSuppressionSerializesAttemptCreation(t *testing.T) {
 	requireChannelSignal(t, suppressionSnapshotted,
 		"suppression did not snapshot the created attempt")
 	require.NoError(<-suppressionDone)
-	stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), result.attempt.ID)
+	stored, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), result.attempt.ID)
 	require.NoError(err)
 	assert.Equal("terminal", stored.State)
 	assert.Empty(f.work(t))
@@ -642,17 +646,17 @@ func TestPersonEnrichmentBeginAttemptRechecksCheckedIdentifierSuppression(t *tes
 	digest := hasher.Digest(f.profile.ProviderNamespace,
 		personenrichment.SuppressionEmail, personenrichment.EmailNormalizationV1,
 		"work-person@example.com")
-	require.NoError(f.store.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
-		[]store.PersonEnrichmentSuppressionInput{{
+	require.NoError(f.repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), digest.KeyID,
+		[]ledger.SuppressionInput{{
 			ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 			NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
-			Digest: digest.Digest, Reason: store.PersonEnrichmentSuppressionOptOut,
+			Digest: digest.Digest, Reason: ledger.SuppressionOptOut,
 			Actor: "privacy-test",
 		}}))
 	start := testAttemptStart(&f, run.ID, "9")
 	start.CheckedIdentifiers = []personenrichment.SuppressionDigest{digest}
 
-	attempt, created, err := f.store.BeginAttempt(t.Context(), lease.Token, start)
+	attempt, created, err := f.repo.BeginAttempt(t.Context(), lease.Token, start)
 	require.ErrorIs(err, personenrichment.ErrSuppressed)
 	assert.Nil(attempt)
 	assert.False(created)
@@ -668,8 +672,8 @@ func TestPersonEnrichmentLeaseRejectsStaleWorkerAfterReclaim(t *testing.T) {
 	f.setNow(first.LeaseUntil.Add(time.Nanosecond))
 	second := f.claim(t, run.ID, "worker-b")
 	assert.Greater(t, second.Token.Fence, first.Token.Fence)
-	err := f.store.ReleaseWork(t.Context(), first.Token, personenrichment.WorkRelease{Outcome: "complete"})
-	require.ErrorIs(err, store.ErrStaleLease)
+	err := f.repo.ReleaseWork(t.Context(), first.Token, personenrichment.WorkRelease{Outcome: "complete"})
+	require.ErrorIs(err, ledger.ErrStaleLease)
 }
 
 func TestPersonEnrichmentClaimReturnsBoundActiveAttempt(t *testing.T) {
@@ -679,14 +683,14 @@ func TestPersonEnrichmentClaimReturnsBoundActiveAttempt(t *testing.T) {
 	run := f.startRun(t, "bound-attempt")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, created, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	attempt, created, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
 	assert.True(created)
 	assert.True(attempt.StartedAt.IsZero())
 	target := durableAttemptTarget(t)
 	providerStartedAt := f.now.Add(90 * time.Second)
-	require.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
-	require.NoError(f.store.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	require.NoError(f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptPending, RequestID: "opaque-request", JobID: "opaque-job-42",
 		StartedAt:      providerStartedAt,
 		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
@@ -721,27 +725,27 @@ func TestPersonEnrichmentReclaimClearsInterruptedPollAuthorization(t *testing.T)
 	run := f.startRun(t, "interrupted-poll")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
-	require.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
-	require.NoError(f.store.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	require.NoError(f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptPending, RequestID: "opaque-request", JobID: "opaque-job-42",
 		StartedAt:      f.now,
 		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 		ProgramFingerprint: strings.Repeat("b", 64),
 	}))
-	require.NoError(f.store.SchedulePoll(t.Context(), attempt.Token, personenrichment.Result{
+	require.NoError(f.repo.SchedulePoll(t.Context(), attempt.Token, personenrichment.Result{
 		State: personenrichment.ResultPending, RequestID: "opaque-request", JobID: "opaque-job-42",
 		PollAfter: time.Minute, AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 	}))
 
 	f.setNow(f.now.Add(time.Minute))
 	polling := f.claim(t, run.ID, "worker-a")
-	require.NoError(f.store.AuthorizeAttemptPoll(t.Context(), polling.Token))
+	require.NoError(f.repo.AuthorizeAttemptPoll(t.Context(), polling.Token))
 
 	f.setNow(polling.LeaseUntil.Add(time.Nanosecond))
 	reclaimed := f.claim(t, run.ID, "worker-b")
-	require.NoError(f.store.AuthorizeAttemptPoll(t.Context(), reclaimed.Token))
+	require.NoError(f.repo.AuthorizeAttemptPoll(t.Context(), reclaimed.Token))
 }
 
 func TestSixtyfourReclaimUsesProviderStartTimeForMaximumJobAge(t *testing.T) {
@@ -777,7 +781,7 @@ func TestSixtyfourReclaimUsesProviderStartTimeForMaximumJobAge(t *testing.T) {
 	run := f.startRun(t, "sixtyfour-expired-restart")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	durable, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "7"))
+	durable, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "7"))
 	require.NoError(err)
 	provider, err := personenrichment.NewSixtyfourProvider(config, "test-credential", server.Client())
 	require.NoError(err)
@@ -790,9 +794,9 @@ func TestSixtyfourReclaimUsesProviderStartTimeForMaximumJobAge(t *testing.T) {
 	require.NoError(err)
 	providerStartedAt := reservationTime.Add(-config.MaxJobAge - time.Minute)
 	started.StartedAt = providerStartedAt
-	require.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), durable.Token))
-	require.NoError(f.store.RecordProviderStarted(t.Context(), durable.Token, started))
-	require.NoError(f.store.SchedulePoll(t.Context(), durable.Token, personenrichment.Result{
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), durable.Token))
+	require.NoError(f.repo.RecordProviderStarted(t.Context(), durable.Token, started))
+	require.NoError(f.repo.SchedulePoll(t.Context(), durable.Token, personenrichment.Result{
 		State: personenrichment.ResultPending, JobID: started.JobID, PollAfter: started.PollAfter,
 		AdapterVersion: started.AdapterVersion, SchemaVersion: started.SchemaVersion,
 		GeneratedSchema: started.GeneratedSchema, GeneratedSchemaHash: started.GeneratedSchemaHash,
@@ -850,7 +854,7 @@ func TestSixtyfourAttemptPollsAfterDurableReleaseAndReclaim(t *testing.T) {
 	run := f.startRun(t, "sixtyfour-restart")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	durable, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "e"))
+	durable, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "e"))
 	require.NoError(err)
 	firstProvider, err := personenrichment.NewSixtyfourProvider(config, "test-credential", server.Client())
 	require.NoError(err)
@@ -861,9 +865,9 @@ func TestSixtyfourAttemptPollsAfterDurableReleaseAndReclaim(t *testing.T) {
 		Targets: []personfacts.TargetDescriptor{target},
 	})
 	require.NoError(err)
-	require.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), durable.Token))
-	require.NoError(f.store.RecordProviderStarted(t.Context(), durable.Token, started))
-	require.NoError(f.store.SchedulePoll(t.Context(), durable.Token, personenrichment.Result{
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), durable.Token))
+	require.NoError(f.repo.RecordProviderStarted(t.Context(), durable.Token, started))
+	require.NoError(f.repo.SchedulePoll(t.Context(), durable.Token, personenrichment.Result{
 		State: personenrichment.ResultPending, JobID: started.JobID, PollAfter: started.PollAfter,
 		AdapterVersion: started.AdapterVersion, SchemaVersion: started.SchemaVersion,
 		GeneratedSchema: started.GeneratedSchema, GeneratedSchemaHash: started.GeneratedSchemaHash,
@@ -895,11 +899,11 @@ func TestPersonEnrichmentClaimRejectsCorruptDurableAttemptTargets(t *testing.T) 
 	run := f.startRun(t, "corrupt-durable-targets")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "f"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "f"))
 	require.NoError(err)
 	target := durableAttemptTarget(t)
-	require.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
-	require.NoError(f.store.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	require.NoError(f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptPending, JobID: "opaque-job-42",
 		StartedAt:      f.now,
 		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
@@ -911,7 +915,7 @@ func TestPersonEnrichmentClaimRejectsCorruptDurableAttemptTargets(t *testing.T) 
 	require.NoError(err)
 
 	f.setNow(lease.LeaseUntil.Add(time.Nanosecond))
-	_, err = f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	_, err = f.repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: run.ID, Owner: "worker-b", ProviderName: f.profile.Name, ProfileFingerprint: f.profile.Fingerprint,
 		Now: f.now, LeaseDuration: 5 * time.Minute,
 	})
@@ -939,18 +943,18 @@ func TestPersonEnrichmentOneActiveAttemptInvariant(t *testing.T) {
 	run := f.startRun(t, "one-active")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	first, created, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	first, created, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
 	assert.True(created)
 
-	again, created, err := f.store.BeginAttempt(t.Context(), first.Token, testAttemptStart(&f, run.ID, "a"))
+	again, created, err := f.repo.BeginAttempt(t.Context(), first.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
 	assert.False(created)
 	assert.Equal(first.ID, again.ID)
 
 	conflicting := testAttemptStart(&f, run.ID, "b")
-	_, created, err = f.store.BeginAttempt(t.Context(), first.Token, conflicting)
-	require.ErrorIs(err, store.ErrActiveAttemptConflict)
+	_, created, err = f.repo.BeginAttempt(t.Context(), first.Token, conflicting)
+	require.ErrorIs(err, enrichment.ErrActiveAttemptConflict)
 	assert.False(created)
 
 	var count int
@@ -969,20 +973,20 @@ func TestPersonEnrichmentBeginAttemptReplacesActiveAttemptAfterFreshTrigger(t *t
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
 	start := testAttemptStart(&f, run.ID, "a")
-	first, created, err := f.store.BeginAttempt(t.Context(), lease.Token, start)
+	first, created, err := f.repo.BeginAttempt(t.Context(), lease.Token, start)
 	requirements.NoError(err)
 	checks.True(created)
 
-	requirements.NoError(f.store.EnqueuePersonEnrichmentContext(t.Context(), store.EnrichmentTriggerInput{
+	requirements.NoError(f.repo.EnqueuePersonEnrichmentContext(t.Context(), ledger.TriggerInput{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
 		Kind: personenrichment.TriggerManual, Generation: "manual:fresh-active", DueAt: f.now,
 	}))
-	replayed, created, err := f.store.BeginAttempt(t.Context(), first.Token, start)
-	requirements.ErrorIs(err, store.ErrStaleLease)
+	replayed, created, err := f.repo.BeginAttempt(t.Context(), first.Token, start)
+	requirements.ErrorIs(err, ledger.ErrStaleLease)
 	checks.Nil(replayed)
 	checks.False(created)
 
-	stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), first.ID)
+	stored, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), first.ID)
 	requirements.NoError(err)
 	checks.Equal("terminal", stored.State)
 	work := f.work(t)
@@ -998,7 +1002,7 @@ func TestPersonEnrichmentBeginAttemptReplacesActiveAttemptAfterFreshTrigger(t *t
 	replacementStart := testAttemptStart(&f, run.ID, "b")
 	replacementStart.PersonRevision = input.PersonRevision
 	replacementStart.Trigger = replacementLease.Trigger
-	replacement, created, err := f.store.BeginAttempt(t.Context(), replacementLease.Token,
+	replacement, created, err := f.repo.BeginAttempt(t.Context(), replacementLease.Token,
 		replacementStart)
 	requirements.NoError(err)
 	checks.True(created)
@@ -1012,17 +1016,17 @@ func TestPersonEnrichmentFreshTriggerSurvivesActiveAttemptRetryRelease(t *testin
 	run := f.startRun(t, "fresh-after-retry")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token,
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token,
 		testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
-	require.NoError(f.store.ScheduleRetry(t.Context(), attempt.Token, personenrichment.RetryUpdate{
+	require.NoError(f.repo.ScheduleRetry(t.Context(), attempt.Token, personenrichment.RetryUpdate{
 		Failure: personenrichment.SafeFailure{
 			Class: personenrichment.FailureTransient, Message: "retry later",
 		},
 		NextActionAt: f.now.Add(time.Minute),
 	}))
 
-	require.NoError(f.store.EnqueuePersonEnrichmentContext(t.Context(), store.EnrichmentTriggerInput{
+	require.NoError(f.repo.EnqueuePersonEnrichmentContext(t.Context(), ledger.TriggerInput{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
 		Kind: personenrichment.TriggerManual, Generation: "manual:fresh-after-retry", DueAt: f.now,
 	}))
@@ -1032,7 +1036,7 @@ func TestPersonEnrichmentFreshTriggerSurvivesActiveAttemptRetryRelease(t *testin
 
 	reclaimed := f.claim(t, run.ID, "worker-b")
 	require.NotNil(reclaimed.ActiveAttempt)
-	require.NoError(f.store.MarkTerminal(t.Context(), reclaimed.Token, personenrichment.SafeFailure{
+	require.NoError(f.repo.MarkTerminal(t.Context(), reclaimed.Token, personenrichment.SafeFailure{
 		Class: personenrichment.FailureInvalidOutput, Message: "durable request binding changed",
 	}))
 	work = f.work(t)
@@ -1050,7 +1054,7 @@ func TestPersonEnrichmentStaleAttemptRetainsReplacementWork(t *testing.T) {
 	run := f.startRun(t, "stale-revision")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token,
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token,
 		testAttemptStart(&f, run.ID, "a"))
 	requirements.NoError(err)
 
@@ -1064,7 +1068,7 @@ func TestPersonEnrichmentStaleAttemptRetainsReplacementWork(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Greater(current.Revision, attempt.PersonRevision)
 
-	requirements.NoError(f.store.MarkTerminal(t.Context(), attempt.Token, personenrichment.SafeFailure{
+	requirements.NoError(f.repo.MarkTerminal(t.Context(), attempt.Token, personenrichment.SafeFailure{
 		Class: personenrichment.FailureInvalidOutput, Message: "durable request binding changed",
 	}))
 	work := f.work(t)
@@ -1082,20 +1086,20 @@ func TestPersonEnrichmentActiveRetryReleaseIncrementsAttemptCount(t *testing.T) 
 	run := f.startRun(t, "active-retry-count")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token,
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token,
 		testAttemptStart(&f, run.ID, "a"))
 	requirements.NoError(err)
 	checks.Equal(int64(1), attempt.AttemptCount)
 
 	next := f.now.Add(time.Minute)
-	requirements.NoError(f.store.ReleaseWork(t.Context(), attempt.Token, personenrichment.WorkRelease{
+	requirements.NoError(f.repo.ReleaseWork(t.Context(), attempt.Token, personenrichment.WorkRelease{
 		Outcome: "retry",
 		Failure: &personenrichment.SafeFailure{
 			Class: personenrichment.FailureTransient, Message: "retry later",
 		},
 		NextActionAt: &next,
 	}))
-	stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	stored, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	requirements.NoError(err)
 	checks.Equal("retry_wait", stored.State)
 	checks.Equal(int64(2), stored.AttemptCount)
@@ -1106,11 +1110,11 @@ func TestPersonEnrichmentAttemptRejectsGeneratedSchemaHashWithoutGeneratedSchema
 	run := f.startRun(t, "generated-schema-shape")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(t, err)
 
-	require.NoError(t, f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
-	err = f.store.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
+	require.NoError(t, f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	err = f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptPending, JobID: "opaque-job",
 		StartedAt:      f.now,
 		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
@@ -1127,22 +1131,22 @@ func TestPersonEnrichmentAttemptRejectsNonAtomicSynchronousStart(t *testing.T) {
 	run := f.startRun(t, "generated-synchronous")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "9"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "9"))
 	require.NoError(err)
 	result := personenrichment.Result{
 		State: personenrichment.ResultComplete, AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 		ProviderVersion: "provider-v1", GeneratedSchema: true,
 		GeneratedSchemaHash: strings.Repeat("c", 64),
 	}
-	require.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
-	err = f.store.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	err = f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptComplete, RequestID: "opaque-request", Result: &result,
 		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1", GeneratedSchema: true,
 		GeneratedSchemaHash: strings.Repeat("c", 64), ProgramFingerprint: strings.Repeat("b", 64),
 	})
 	require.Error(err)
 
-	stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	stored, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	require.NoError(err)
 	assert.Equal("starting", stored.State)
 	assert.Nil(stored.ProviderRequestID)
@@ -1155,15 +1159,15 @@ func TestPersonDisplayNameRejectsAuthorizedEnrichmentDispatch(t *testing.T) {
 	run := f.startRun(t, "display-name-dispatch")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token,
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token,
 		testAttemptStart(&f, run.ID, "d"))
 	requirements.NoError(err)
-	requirements.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	requirements.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
 
 	displayName := "Changed During Dispatch"
 	updated, err := f.store.UpdatePersonDisplayNameContext(
 		t.Context(), f.person.ID, f.person.Revision, &displayName)
-	requirements.ErrorIs(err, store.ErrPersonEnrichmentDispatchInProgress)
+	requirements.ErrorIs(err, ledger.ErrDispatchInProgress)
 	checks.Nil(updated)
 	current, err := f.store.GetPersonContext(t.Context(), f.person.ID)
 	requirements.NoError(err)
@@ -1177,17 +1181,17 @@ func TestPersonEnrichmentAttemptRejectsPollingDifferentOpaqueJob(t *testing.T) {
 	run := f.startRun(t, "poll-job-binding")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
-	require.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
-	require.NoError(f.store.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	require.NoError(f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptPending, RequestID: "opaque-request", JobID: "opaque-job-42",
 		StartedAt:      f.now,
 		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 		ProgramFingerprint: strings.Repeat("b", 64),
 	}))
 
-	err = f.store.SchedulePoll(t.Context(), attempt.Token, personenrichment.Result{
+	err = f.repo.SchedulePoll(t.Context(), attempt.Token, personenrichment.Result{
 		State: personenrichment.ResultPending, RequestID: "opaque-request", JobID: "different-job",
 		PollAfter: time.Minute, AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 	})
@@ -1201,26 +1205,26 @@ func TestPersonEnrichmentAttemptPersistsOpaqueProviderIDsExactly(t *testing.T) {
 	run := f.startRun(t, "opaque-id-bytes")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
 	requestID := " request-id\t"
 	jobID := "\njob-id "
-	require.NoError(f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
-	require.NoError(f.store.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
+	require.NoError(f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	require.NoError(f.repo.RecordProviderStarted(t.Context(), attempt.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptPending, RequestID: requestID, JobID: jobID,
 		StartedAt:      f.now,
 		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 		ProgramFingerprint: strings.Repeat("b", 64),
 	}))
 
-	got, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	got, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	require.NoError(err)
 	require.NotNil(got.ProviderRequestID)
 	require.NotNil(got.ProviderJobID)
 	assert.Equal(requestID, *got.ProviderRequestID)
 	assert.Equal(jobID, *got.ProviderJobID)
 
-	require.NoError(f.store.SchedulePoll(t.Context(), attempt.Token, personenrichment.Result{
+	require.NoError(f.repo.SchedulePoll(t.Context(), attempt.Token, personenrichment.Result{
 		State: personenrichment.ResultPending, RequestID: requestID, JobID: jobID,
 		PollAfter: time.Minute, AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 	}))
@@ -1233,13 +1237,13 @@ func TestPersonEnrichmentAttemptDiagnosticsAreBoundedAndRedacted(t *testing.T) {
 	run := f.startRun(t, "diagnostics")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
 
-	got, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	got, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	require.NoError(err)
 	assert.Equal(attempt.ID, got.ID)
-	listed, err := f.store.ListPersonEnrichmentAttemptsContext(t.Context(), store.PersonEnrichmentAttemptFilter{
+	listed, err := f.repo.ListPersonEnrichmentAttemptsContext(t.Context(), enrichment.PersonEnrichmentAttemptFilter{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, State: "starting",
 		RunID: run.ID, Limit: 10,
 	})
@@ -1251,11 +1255,11 @@ func TestPersonEnrichmentAttemptDiagnosticsAreBoundedAndRedacted(t *testing.T) {
 		assert.NotContains(string(encoded), forbidden)
 	}
 
-	_, err = f.store.ListPersonEnrichmentAttemptsContext(t.Context(), store.PersonEnrichmentAttemptFilter{
+	_, err = f.repo.ListPersonEnrichmentAttemptsContext(t.Context(), enrichment.PersonEnrichmentAttemptFilter{
 		State: "credential", Limit: 10,
 	})
 	require.Error(err)
-	_, err = f.store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{Limit: 201})
+	_, err = f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{Limit: 201})
 	require.Error(err)
 }
 
@@ -1266,30 +1270,30 @@ func TestPersonEnrichmentWorkUncertainStartIsNotAutomaticallyReplayed(t *testing
 	run := f.startRun(t, "uncertain")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
 
 	f.setNow(lease.LeaseUntil.Add(time.Nanosecond))
 	reclaimed := f.claim(t, run.ID, "worker-b")
 	require.NotNil(reclaimed.ActiveAttempt)
 	assert.Equal("uncertain_start", reclaimed.ActiveAttempt.State)
-	_, created, err := f.store.BeginAttempt(t.Context(), reclaimed.Token, testAttemptStart(&f, run.ID, "a"))
+	_, created, err := f.repo.BeginAttempt(t.Context(), reclaimed.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
 	assert.False(created)
 	assert.Equal(attempt.ID, reclaimed.ActiveAttempt.ID)
-	require.NoError(f.store.MarkUncertainStart(t.Context(), reclaimed.Token,
+	require.NoError(f.repo.MarkUncertainStart(t.Context(), reclaimed.Token,
 		personenrichment.SafeFailure{
 			Class: personenrichment.FailureUncertainStart, Message: "start outcome is uncertain",
 		}))
-	work, err := f.store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
+	work, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
 	})
 	require.NoError(err)
 	assert.Empty(work)
-	require.NoError(f.store.CompleteRun(t.Context(), run.ID, personenrichment.RunCompletion{
+	require.NoError(f.repo.CompleteRun(t.Context(), run.ID, personenrichment.RunCompletion{
 		CompletedAt: f.now,
 	}))
-	completed, err := f.store.GetPersonEnrichmentRunContext(t.Context(), run.ID)
+	completed, err := f.repo.GetPersonEnrichmentRunContext(t.Context(), run.ID)
 	require.NoError(err)
 	assert.Equal("failed", completed.State)
 }
@@ -1297,21 +1301,21 @@ func TestPersonEnrichmentWorkUncertainStartIsNotAutomaticallyReplayed(t *testing
 func TestPersonEnrichmentWorkReleasePreservesManualTrigger(t *testing.T) {
 	require := require.New(t)
 	f := newEnrichmentWorkFixture(t)
-	run, _, err := f.store.StartRun(t.Context(), personenrichment.RunStart{
+	run, _, err := f.repo.StartRun(t.Context(), personenrichment.RunStart{
 		Kind: "scheduled", RequestedBy: "manual-release", RequestedAt: f.now,
 	})
 	require.NoError(err)
-	require.NoError(f.store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{
+	require.NoError(f.repo.PutPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkInput{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
 		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerManual, Generation: "manual:key"},
 		DueAt:   f.now,
 	}))
 	lease := f.claim(t, run.ID, "worker")
-	require.NoError(f.store.ReleaseWork(t.Context(), lease.Token, personenrichment.WorkRelease{
+	require.NoError(f.repo.ReleaseWork(t.Context(), lease.Token, personenrichment.WorkRelease{
 		Outcome: "policy", PersonRevision: f.person.Revision,
 		PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64),
 	}))
-	attempts, err := f.store.ListPersonEnrichmentAttemptsContext(t.Context(), store.PersonEnrichmentAttemptFilter{
+	attempts, err := f.repo.ListPersonEnrichmentAttemptsContext(t.Context(), enrichment.PersonEnrichmentAttemptFilter{
 		RunID: run.ID, Limit: 10,
 	})
 	require.NoError(err)
@@ -1327,13 +1331,13 @@ func TestPersonEnrichmentTerminalReleasePreservesFreshTrigger(t *testing.T) {
 	run := f.startRun(t, "fresh-terminal-release")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker")
-	requirements.NoError(f.store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{
+	requirements.NoError(f.repo.PutPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkInput{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint,
 		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerManual, Generation: "manual:fresh"},
 		DueAt:   f.now,
 	}))
 
-	requirements.NoError(f.store.ReleaseWork(t.Context(), lease.Token, personenrichment.WorkRelease{
+	requirements.NoError(f.repo.ReleaseWork(t.Context(), lease.Token, personenrichment.WorkRelease{
 		Outcome: "policy", PersonRevision: f.person.Revision,
 		PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("b", 64),
 	}))
@@ -1368,9 +1372,9 @@ func TestPersonEnrichmentWorkLoadsCurrentMinimumRequestInput(t *testing.T) {
 		MaxRetries: 1, MaxRequestsPerRun: 10, MaxRequestsPerDay: 10,
 	}).Profile(catalog)
 	require.NoError(err)
-	_, err = f.store.EnsurePersonEnrichmentProfile(t.Context(), profile)
+	_, err = f.repo.EnsurePersonEnrichmentProfile(t.Context(), profile)
 	require.NoError(err)
-	_, _, err = f.store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	_, _, err = f.repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
 	_, err = f.store.AddPersonContactPointContext(t.Context(), f.person.ID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressURL, OriginalValue: "https://profiles.example.test/work-person",
@@ -1380,12 +1384,12 @@ func TestPersonEnrichmentWorkLoadsCurrentMinimumRequestInput(t *testing.T) {
 	f.person, err = f.store.GetPersonContext(t.Context(), f.person.ID)
 	require.NoError(err)
 	run := f.startRun(t, "load-request")
-	require.NoError(f.store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{
+	require.NoError(f.repo.PutPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkInput{
 		PersonID: f.person.ID, ProfileFingerprint: profile.Fingerprint,
 		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "revision:1"},
 		DueAt:   f.now,
 	}))
-	lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	lease, err := f.repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: run.ID, Owner: "worker", ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
 		Now: f.now, LeaseDuration: time.Minute,
 	})
@@ -1459,15 +1463,15 @@ func TestPersonEnrichmentTerminalRefreshBecomesUnboundWork(t *testing.T) {
 	run := f.startRun(t, "refresh")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
 	refreshAt := f.now.Add(24 * time.Hour)
-	require.NoError(store.CompletePersonEnrichmentAttemptForTest(t.Context(), f.store, attempt.Token, store.PersonEnrichmentAttemptCompletion{
+	require.NoError(enrichment.CompletePersonEnrichmentAttemptForTest(t.Context(), f.store, attempt.Token, ledger.AttemptCompletion{
 		State: "succeeded", ActualCost: personenrichment.Cost{},
 		RefreshAt: &refreshAt, RefreshGeneration: "refresh:revision:2",
 	}))
 
-	work, err := f.store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
+	work, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
 	})
 	require.NoError(err)
@@ -1477,7 +1481,7 @@ func TestPersonEnrichmentTerminalRefreshBecomesUnboundWork(t *testing.T) {
 	assert.Nil(work[0].LeaseOwner)
 	assert.Equal("refresh:revision:2", work[0].TriggerGeneration)
 	assert.Equal(refreshAt, work[0].DueAt)
-	require.NoError(f.store.CompleteRun(t.Context(), run.ID, personenrichment.RunCompletion{
+	require.NoError(f.repo.CompleteRun(t.Context(), run.ID, personenrichment.RunCompletion{
 		State: "succeeded", CompletedAt: f.now,
 	}))
 }
@@ -1489,18 +1493,18 @@ func TestPersonEnrichmentSuccessfulCompletionComposesInsideCallerTransaction(t *
 	run := f.startRun(t, "completion-caller-transaction")
 	f.enqueue(t)
 	lease := f.claim(t, run.ID, "worker-a")
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
 	require.NoError(err)
 
-	require.NoError(store.RollbackPersonEnrichmentAttemptCompletionForTest(
-		t.Context(), f.store, attempt.Token, store.PersonEnrichmentAttemptCompletion{
+	require.NoError(enrichment.RollbackPersonEnrichmentAttemptCompletionForTest(
+		t.Context(), f.store, attempt.Token, ledger.AttemptCompletion{
 			State: "succeeded", ActualCostMissing: true,
 		},
 	))
-	got, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+	got, err := f.repo.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 	require.NoError(err)
 	assert.Equal("starting", got.State)
-	work, err := f.store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
+	work, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 1,
 	})
 	require.NoError(err)

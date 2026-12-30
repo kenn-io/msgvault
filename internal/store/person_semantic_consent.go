@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -77,8 +79,8 @@ func (s *Store) verifyPersonSemanticEmbeddingProfile(
 		model != profile.Model || apiKeyEnv != profile.APIKeyEnv ||
 		retention != profile.RetentionPosture || training != profile.TrainingPosture ||
 		renderer != profile.RendererPolicy || scope != profile.CorpusScope ||
-		!equalJSON([]byte(storedDisclosed), disclosed) ||
-		!equalJSON([]byte(storedPolicy), profile.PolicyJSON) {
+		!dbcore.EqualJSON([]byte(storedDisclosed), disclosed) ||
+		!dbcore.EqualJSON([]byte(storedPolicy), profile.PolicyJSON) {
 		return errors.New("semantic person embedding profile fingerprint already has different immutable policy")
 	}
 	return nil
@@ -149,22 +151,22 @@ func scanPersonSemanticEmbeddingProfile(row scanner) (
 	return canonical, nil
 }
 
-func (s *Store) GrantPersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (*ProviderConsent, bool, error) {
-	return s.grantConsent(ctx, ConsentPersonSemanticEmbedding, fingerprint, actor)
+func (s *Store) GrantPersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error) {
+	return providerconsent.Grant(ctx, s.db, providerconsent.PersonSemanticEmbedding, fingerprint, actor)
 }
 
 func (s *Store) RevokePersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (bool, error) {
-	return revokeConsent(ctx, s.db, ConsentPersonSemanticEmbedding, fingerprint, actor)
+	return providerconsent.Revoke(ctx, s.db, providerconsent.PersonSemanticEmbedding, fingerprint, actor)
 }
 
 func (s *Store) RevokeAllPersonSemanticEmbeddingConsents(ctx context.Context, actor string) (int64, error) {
-	return revokeAllConsents(ctx, s.db, ConsentPersonSemanticEmbedding, actor)
+	return providerconsent.RevokeAll(ctx, s.db, providerconsent.PersonSemanticEmbedding, actor)
 }
 
 func (s *Store) HasActivePersonSemanticEmbeddingConsent(ctx context.Context, fingerprint string) (bool, error) {
-	return s.hasActiveConsent(ctx, ConsentPersonSemanticEmbedding, fingerprint)
+	return providerconsent.HasActive(ctx, s.db, providerconsent.PersonSemanticEmbedding, fingerprint)
 }
 
-func (s *Store) GetPersonSemanticEmbeddingConsentStatus(ctx context.Context, fingerprint string) (*ProviderConsentStatus, error) {
-	return consentStatus(ctx, s.db, ConsentPersonSemanticEmbedding, fingerprint)
+func (s *Store) GetPersonSemanticEmbeddingConsentStatus(ctx context.Context, fingerprint string) (*providerconsent.Status, error) {
+	return providerconsent.ReadStatus(ctx, s.db, providerconsent.PersonSemanticEmbedding, fingerprint)
 }

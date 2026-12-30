@@ -71,7 +71,7 @@ func resolveEmbedScopeFlags(ctx context.Context, s *store.Store, accounts, colle
 		if name == "" {
 			return nil, errors.New("--collection: collection name is required")
 		}
-		scope, err := cliscope.ResolveCollectionFlag(s, name)
+		scope, err := cliscope.ResolveCollectionFlag(ctx, s, name)
 		if err != nil {
 			return nil, fmt.Errorf("--collection: %w", err)
 		}

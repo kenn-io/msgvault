@@ -62,6 +62,8 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Server.APIPort = 0
 	cfg.Vector.Enabled = false
+	// The client resolves its own server key while the daemon starts MCP.
+	clientCfg := *cfg
 	t.Setenv(daemonStartupCacheBuildEnv, "")
 	buildStarted := make(chan struct{})
 	startBuild := make(chan struct{})
@@ -124,7 +126,7 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	t.Cleanup(func() { buildCacheAfterDaemonImport = previous })
 	cmd := newImportMessagesCmd(forwardImport)
 	var out bytes.Buffer
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetContext(testInvocationContext(t.Context(), &clientCfg, invocationOptions{}))
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 	cmd.SetArgs([]string{path})

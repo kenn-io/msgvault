@@ -215,6 +215,33 @@ func (s *promiseSweep) listed(personID int64) []int64 {
 	return ids
 }
 
+func TestCommitmentOnlySweepHistory(t *testing.T) {
+	s := newPromiseSweep(t)
+	s.track(alex)
+	s.email(alex, []string{me}, "I'll call tomorrow.", ago(day))
+	s.email(alex, []string{me}, "I'll send the draft.", ago(2*day))
+	s.worker.Config.Commitments.MaxItems = 1
+	s.worker.Config.Budgets.InputCostMicroUSDPerMillionTokens = 1_000_000
+	s.worker.Config.Budgets.OutputCostMicroUSDPerMillionTokens = 1_000_000
+	result, err := s.worker.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunScheduled, Mode: peoplesweep.RunIncremental})
+	require.NoError(t, err)
+	require.Equal(t, 2, result.Usage.Requests)
+	require.Positive(t, result.Usage.EstimatedCostMicroUSD)
+
+	profile, err := s.worker.Config.Profile()
+	require.NoError(t, err)
+	for _, fingerprint := range []string{"", profile.Fingerprint} {
+		runs, err := sweep.New(s.f.Store).ListPersonSweepRuns(t.Context(), peoplesweep.RunFilter{
+			ProviderFingerprint: fingerprint, Limit: 1,
+		})
+		require.NoError(t, err)
+		require.Len(t, runs, 1)
+		assert.Equal(t, result.RunID, runs[0].ID)
+		assert.Zero(t, runs[0].Attempts)
+		assert.Equal(t, result.Usage, runs[0].Usage)
+	}
+}
+
 func TestSweepReadsEachMessageOnceAndListsBothDirections(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	s := newPromiseSweep(t)

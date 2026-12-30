@@ -102,9 +102,13 @@ func (s *Store) ClaimPersonSweep(
 func (s *Store) finalizeReclaimedPersonSweepAttempts(
 	ctx context.Context, tx dbcore.BoundTx, personID, currentFence int64,
 ) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id, run_id FROM person_sweep_attempts
+	query := `SELECT id, run_id FROM person_sweep_attempts
 		WHERE person_id = ? AND status = 'running' AND lease_fence < ?
-		ORDER BY id`, personID, currentFence)
+		ORDER BY id`
+	if tx.Postgres {
+		query += " FOR NO KEY UPDATE"
+	}
+	rows, err := tx.QueryContext(ctx, query, personID, currentFence)
 	if err != nil {
 		return fmt.Errorf("list abandoned person sweep attempts: %w", err)
 	}
@@ -124,6 +128,27 @@ func (s *Store) finalizeReclaimedPersonSweepAttempts(
 	}
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("close abandoned person sweep attempts: %w", err)
+	}
+	// Reservations and releases lock attempt, run, day, then batch.
+	// Take each set in order across all abandoned attempts. Finishing
+	// one attempt at a time could hold a day while waiting for another
+	// attempt or run. Match the strength and scope of the updates below.
+	if tx.Postgres && len(attempts) > 0 {
+		ids := make([]string, len(attempts))
+		runs := make([]string, len(attempts))
+		for i, a := range attempts {
+			ids[i], runs[i] = a.id, a.runID
+		}
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM person_sweep_runs
+			WHERE id = ANY(?::text[]) ORDER BY id FOR NO KEY UPDATE`, runs); err != nil {
+			return fmt.Errorf("lock abandoned person sweep runs: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `SELECT utc_day FROM person_sweep_daily_usage
+			WHERE utc_day IN (SELECT utc_day FROM person_sweep_batches
+				WHERE attempt_id = ANY(?::text[]) AND status IN ('reserved', 'running'))
+			ORDER BY utc_day FOR NO KEY UPDATE`, ids); err != nil {
+			return fmt.Errorf("lock abandoned person sweep days: %w", err)
+		}
 	}
 	for _, attempt := range attempts {
 		if err := s.finalizeReclaimedPersonSweepAttempt(ctx, tx, attempt.id, attempt.runID); err != nil {

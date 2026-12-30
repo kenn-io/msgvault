@@ -8,6 +8,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// A successful commit logs exactly one of these messages, depending on duration.
+func importCommitLogged(data string) bool {
+	return strings.Contains(data, "sql tx commit") || strings.Contains(data, "sql tx slow")
+}
+
 // A stop request can land as an import commits its last write. The import has
 // succeeded by then, so it reports success and still records its owner.
 func TestImportCancelAtSyncCompletionFinishes(t *testing.T) {
@@ -22,7 +27,7 @@ func TestImportCancelAtSyncCompletionFinishes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDaemonImportFixture(t)
 			_, stderr, canceled, err := f.runCanceled(t, func(_, data string) bool {
-				return strings.Contains(data, "sql tx commit") && f.count(t, "sync_runs WHERE status = 'completed'") > 0
+				return importCommitLogged(data) && f.count(t, "sync_runs WHERE status = 'completed'") > 0
 			}, tc.args...)
 			require.True(t, canceled, "the cancel must land as the sync completes")
 			require.NoError(t, err, stderr)
@@ -35,7 +40,7 @@ func TestImportCancelAtSyncCompletionFinishes(t *testing.T) {
 func TestImportGvoiceCancelAtFinalCommitRecordsOwner(t *testing.T) {
 	f := newDaemonImportFixture(t)
 	_, stderr, canceled, err := f.runCanceled(t, func(_, data string) bool {
-		return strings.Contains(data, "sql tx commit") && f.count(t, "conversations WHERE message_count > 0") > 0
+		return importCommitLogged(data) && f.count(t, "conversations WHERE message_count > 0") > 0
 	}, "import-gvoice", writeGvoiceCLIExport(t))
 	require.True(t, canceled, "the cancel must land after the import commits")
 	require.NoError(t, err, stderr)

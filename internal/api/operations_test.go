@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
@@ -578,7 +579,7 @@ func TestOperationRunsPaginatesSQLiteEnrichmentAtNanosecondPrecision(t *testing.
 		{"newest", startedAt.Add(time.Nanosecond)},
 		{"tied", startedAt},
 	} {
-		run, created, err := st.StartRun(t.Context(), personenrichment.RunStart{
+		run, created, err := enrichment.New(st).StartRun(t.Context(), personenrichment.RunStart{
 			Kind: "manual", RequestedBy: seed.key, RequestedAt: seed.at,
 		})
 		require.NoError(err)

@@ -2,7 +2,7 @@ import { flushSync } from 'svelte';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createAPIClient } from '../api/client';
-import { ExploreLoader, type ExploreLoaderCallbacks } from './loader.svelte';
+import { ARCHIVE_PROBE_MS as PROBE, ExploreLoader, type ExploreLoaderCallbacks } from './loader.svelte';
 import { CACHE_REFRESH_POLL_MS as RETRY } from './refresh-watch';
 import { END_BULK_PAGES } from './paging';
 import { ExploreState } from './state.svelte';
@@ -491,6 +491,110 @@ describe('ExploreLoader', () => {
       } finally {
         close();
       }
+    });
+  });
+
+  describe('while the archive can hold mail the open list lacks', () => {
+    async function open(
+      url: Record<string, unknown> = {}, scope?: { kind: 'person'; id: number },
+      initial: { saved?: boolean; revision?: string; not_in_cache?: boolean } = {}
+    ) {
+      vi.useFakeTimers();
+      window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', ...url }))}`);
+      const archive = { saved: false, failing: false, revision: 'live-1', not_in_cache: false };
+      Object.assign(archive, initial);
+      const limits: Array<number | undefined> = [];
+      const filters: unknown[] = [];
+      const fetchFn = vi.fn<typeof fetch>(async (input) => {
+        const body = await (input as Request).clone().json() as { limit?: number; filters?: unknown[] };
+        limits.push(body.limit);
+        filters.push(body.filters);
+        if (archive.failing) return Response.json({ error: 'archive unavailable' }, { status: 500 });
+        return Response.json(exploreResponse({
+          cache_revision: archive.revision, ...(archive.saved ? { rows: [{ ...entry(1), not_in_cache: archive.not_in_cache }], total_count: 1 } : {})
+        }));
+      });
+      const state = new ExploreState(window);
+      let loader!: ExploreLoader;
+      const disposeRoot = $effect.root(() => {
+        loader = new ExploreLoader(createAPIClient(fetchFn), state, callbacks(), scope);
+      });
+      flushSync();
+      onTestFinished(() => {
+        loader.destroy();
+        disposeRoot();
+        state.destroy();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      return { loader, archive, limits, filters };
+    }
+
+    it.each([
+      ['a search', { query: 'needle' }, undefined],
+      ['a scope', {}, { kind: 'person' as const, id: 1 }]
+    ])('sends no probes under %s', async (_name, url, scope) => {
+      const { limits } = await open(url, scope);
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
+    });
+
+    const source = [{ dimension: 'source', values: ['1'] }];
+
+    it('sends no probes when a filter matches no cached messages', async () => {
+      const { limits } = await open({ filters: source }, undefined, { revision: 'cache-1' });
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
+    });
+
+    it('loads the first saved mail into an empty filtered list after a failed probe', async () => {
+      const { loader, archive, limits, filters } = await open({ filters: source });
+      await vi.advanceTimersByTimeAsync(PROBE);
+      archive.failing = true;
+      await vi.advanceTimersByTimeAsync(PROBE);
+      expect(loader.error).toBe('');
+      archive.failing = false;
+      archive.saved = true;
+      await vi.advanceTimersByTimeAsync(PROBE);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
+      expect(limits).toEqual([500, 1, 1, 1, 500]);
+      expect(filters).toEqual([source, source, source, source, source]);
+    });
+
+    it('reloads a filtered archive list once the cache has published', async () => {
+      const { loader, archive, limits, filters } = await open({ filters: source }, undefined, { saved: true, not_in_cache: true });
+      archive.revision = 'live-2';
+      await vi.advanceTimersByTimeAsync(2 * PROBE);
+      expect(limits).toEqual([500, 1, 1]);
+      archive.revision = 'cache-2';
+      await vi.advanceTimersByTimeAsync(PROBE);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500, 1, 1, 1, 500]);
+      expect(filters.at(-1)).toEqual(source);
+      expect(loader.result?.cacheRevision).toBe('cache-2');
+    });
+
+    it('sends no probes for a live list when no empty cache is waiting to fill', async () => {
+      const { limits } = await open({}, undefined, { saved: true });
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
+    });
+
+    it('probes only while visible and stops when destroyed', async () => {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      const { loader, limits } = await open();
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
+      visibility.mockReturnValue('visible');
+      await vi.advanceTimersByTimeAsync(PROBE);
+      expect(limits).toEqual([500, 1]);
+      loader.destroy();
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500, 1]);
     });
   });
 

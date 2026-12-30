@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/enrichmentjob"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -37,7 +38,7 @@ func TestPersonEnrichmentDescriptionChange(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
 	provider, profile, target := enrichmenttest.WorkerProfile(t, f, "description", "DESCRIPTION_KEY")
-	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
+	_, _, err := enrichment.New(f.Store).GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
 	def, err := f.Store.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, target.Slug)
 	require.NoError(t, err)
@@ -47,9 +48,9 @@ func TestPersonEnrichmentDescriptionChange(t *testing.T) {
 	deep.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL}
 	old, err := deep.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{target}})
 	require.NoError(t, err)
-	_, err = f.Store.EnsurePersonEnrichmentProfile(ctx, old)
+	_, err = enrichment.New(f.Store).EnsurePersonEnrichmentProfile(ctx, old)
 	require.NoError(t, err)
-	_, _, err = f.Store.GrantPersonEnrichmentConsent(ctx, old.Fingerprint, "test")
+	_, _, err = enrichment.New(f.Store).GrantPersonEnrichmentConsent(ctx, old.Fingerprint, "test")
 	require.NoError(t, err)
 	description := "New description"
 	value := &description
@@ -88,7 +89,7 @@ func TestPersonEnrichmentDescriptionChange(t *testing.T) {
 		}}, nil
 	}
 	worker := enrichmenttest.Worker(t, f.Store, now, map[string]personenrichment.ProviderFactory{provider.Name: factory}, map[string]personenrichment.ProviderConfig{provider.Name: provider}, lookup)
-	run, _, err := f.Store.StartRun(ctx, personenrichment.RunStart{Kind: "scheduled", RequestedBy: "description", RequestedAt: now})
+	run, _, err := enrichment.New(f.Store).StartRun(ctx, personenrichment.RunStart{Kind: "scheduled", RequestedBy: "description", RequestedAt: now})
 	require.NoError(t, err)
 	processed, err := worker.RunOnce(ctx, run.ID)
 	require.NoError(t, err)

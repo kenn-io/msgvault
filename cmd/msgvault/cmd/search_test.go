@@ -1078,7 +1078,7 @@ func TestSearchCmd_CollectionFlagScopesResults(t *testing.T) {
 		SizeEstimate: 200,
 	})
 	require.NoError(err, "insert msg 2")
-	_, err = s.CreateCollection("alice-only", "", []int64{src1.ID})
+	_, err = s.CreateCollectionContext(t.Context(), "alice-only", "", []int64{src1.ID})
 	require.NoError(err, "create collection")
 	startStoreQueryAPIDaemon(t, tmpDir, s)
 
