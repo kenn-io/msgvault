@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -116,14 +117,27 @@ const (
 	telegramSecondChat = `{"id":3,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","from_id":"user1","text":"second"}]}`
 )
 
+// recordingImportDaemon records the working directory of each request.
+type recordingImportDaemon struct {
+	*storeAPIAdapter
+
+	dirs []string
+}
+
+func (d *recordingImportDaemon) RunCLICommand(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+	d.dirs = append(d.dirs, req.Cwd)
+	return d.storeAPIAdapter.RunCLICommand(ctx, req, emit)
+}
+
 // The command, the HTTP API, and the open archive all run here. The relative
 // path only resolves in the directory the command was started in.
 func TestImportCommandRunsOnDaemonArchiveFromCallerDirectory(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newDaemonImportFixture(t)
+	daemon := &recordingImportDaemon{storeAPIAdapter: f.adapter}
 	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{
-		Config: f.cfg, Store: f.adapter, Logger: slog.New(slog.DiscardHandler),
+		Config: f.cfg, Store: daemon, Logger: slog.New(slog.DiscardHandler),
 	}).Router())
 	t.Cleanup(server.Close)
 	writeStatsHTTPDaemonRuntime(t, f.cfg.Data.DataDir, server)
@@ -132,6 +146,8 @@ func TestImportCommandRunsOnDaemonArchiveFromCallerDirectory(t *testing.T) {
 	caller := t.TempDir()
 	writeTelegramExport(t, filepath.Join(caller, "export"), telegramFirstChat)
 	t.Chdir(caller)
+	callerDir, err := os.Getwd()
+	require.NoError(err)
 	command := newImportTelegramCmd(forwardImport)
 	var out bytes.Buffer
 	command.SetContext(ctx)
@@ -142,13 +158,16 @@ func TestImportCommandRunsOnDaemonArchiveFromCallerDirectory(t *testing.T) {
 	assert.Contains(out.String(), "Importing Telegram export from export\n", "the caller's own spelling is reported")
 	assert.Contains(out.String(), "Messages:         1 added")
 	assert.Equal(1, f.count(t, "messages"))
+	// Both sides share this process's directory, so the import alone would also
+	// succeed if the command did not send it.
+	assert.Equal([]string{callerDir}, daemon.dirs)
 
 	command = newImportTelegramCmd(forwardImport)
 	command.SetContext(ctx)
 	command.SetOut(io.Discard)
 	command.SetErr(io.Discard)
 	command.SetArgs([]string{"absent"})
-	err := command.Execute()
+	err = command.Execute()
 	require.ErrorContains(err, "source directory not found")
 	assert.Equal(1, ExitCode(err))
 }
@@ -379,6 +398,50 @@ func TestDaemonImportUsesSavedIdentityAndTracesSQL(t *testing.T) {
 	assert.Contains(stderr, "FROM sync_runs", "the caller sees the SQL it asked for")
 	assert.Contains(stderr, "FROM sources WHERE source_type = ", "creating the source is part of the import")
 	assert.Equal(1, f.count(t, "account_identities WHERE address = 'saved@example.com'"))
+}
+
+// The daemon keeps its open archive after the saved storage settings change. The
+// real cache child must refresh that archive, not the one saved for next time.
+func TestDaemonImportRefreshesCacheOfOpenArchive(t *testing.T) {
+	testutil.SkipIfPostgres(t, "PostgreSQL archives have no analytics cache")
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newDaemonImportFixture(t)
+	f.adapter.options = invocationOptions{homeDir: f.cfg.HomeDir}
+	buildCacheAfterDaemonImport = func(ctx context.Context, _ func(api.CLICacheBuildEvent) error) error {
+		child, err := newBuildCacheSubprocessCommand(ctx, buildCacheModeAuto)
+		require.NoError(err)
+		stdout, stderr, err := runChildCommandForTest(ctx, child)
+		require.NoError(err, "%s%s", stdout, stderr)
+		return nil
+	}
+	saved := config.NewDefaultConfig()
+	saved.Data.DataDir = t.TempDir()
+	testutil.NewSQLiteTestStoreAt(t, saved.DatabaseDSN())
+	require.NoError(os.WriteFile(f.cfg.ConfigFilePath(), fmt.Appendf(nil, "[data]\ndata_dir = %q\n", saved.Data.DataDir), 0o600))
+	dir := t.TempDir()
+	writeTelegramExport(t, dir, telegramFirstChat)
+
+	_, stderr, err := f.run(t.Context(), "import-telegram", dir)
+	require.NoError(err, stderr)
+	require.False(cachebuild.NeedsBuild(f.cfg.DatabaseDSN(), f.cfg.AnalyticsDir()).NeedsBuild)
+	assert.NoDirExists(saved.AnalyticsDir())
+}
+
+func TestDaemonCacheChildKeepsDatabasePasswordOutOfArguments(t *testing.T) {
+	require := require.New(t)
+	home := t.TempDir()
+	cfg := lifecycleTestConfig(home)
+	cfg.Data.DatabaseURL = "postgres://owner:synthetic-password@db.example/archive"
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{homeDir: home})
+	child, err := newBuildCacheSubprocessCommand(ctx, buildCacheModeAuto)
+	require.NoError(err)
+	require.NotContains(strings.Join(child.Args, " "), "synthetic-password")
+
+	// The child gets the running URL, though the saved settings name no database.
+	stdout, stderr, err := runChildCommandForTest(t.Context(), child)
+	require.ErrorContains(err, "build-cache is SQLite-only")
+	require.NotContains(stdout+stderr+err.Error(), "synthetic-password")
 }
 
 func TestDaemonImportRejectsUnknownFormat(t *testing.T) {

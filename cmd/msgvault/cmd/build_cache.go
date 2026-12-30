@@ -180,7 +180,7 @@ func runBuildCacheLocalMode(ctx context.Context, mode buildCacheMode, state *inv
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
+	cfg := daemonArchiveConfig(state.cfg)
 	dbDSN := cfg.DatabaseDSN()
 	analyticsDir := cfg.AnalyticsDir()
 	builderOverrides := cachebuild.AnalyticsBuilderOverrides(cfg.Analytics)
@@ -262,6 +262,25 @@ func acquireBuildCacheWriteLock(ctx context.Context, cfg *config.Config, state *
 		return func() {}, nil
 	}
 	return acquireDirectSQLiteWriteLock(ctx, cfg, state)
+}
+
+// The daemon keeps the archive it opened until it restarts, even if the saved
+// configuration names another one. These tell its cache child where that is.
+const (
+	buildCacheDataDirEnv     = "MSGVAULT_DAEMON_CACHE_DATA_DIR"
+	buildCacheDatabaseURLEnv = "MSGVAULT_DAEMON_CACHE_DATABASE_URL"
+)
+
+// daemonArchiveConfig returns the saved settings with the storage locations of
+// the daemon that started this child.
+func daemonArchiveConfig(saved *config.Config) *config.Config {
+	dataDir, ok := os.LookupEnv(buildCacheDataDirEnv)
+	if !ok || !isDaemonBuildCacheChild() {
+		return saved
+	}
+	running := *saved
+	running.Data.DataDir, running.Data.DatabaseURL = dataDir, os.Getenv(buildCacheDatabaseURLEnv)
+	return &running
 }
 
 func isDaemonBuildCacheChild() bool {
@@ -615,6 +634,12 @@ func newBuildCacheSubprocessCommand(ctx context.Context, mode buildCacheMode) (*
 	// plus operator-controlled config flags, not untrusted input.
 	cmd := exec.CommandContext(ctx, exe, args...) //nolint:gosec // exe is os.Executable; args are internally constructed
 	cmd.Env = daemonRuntimeChildEnv(ctx, buildCacheDaemonChildEnv(os.Environ(), os.Getpid()))
+	if state := invocationFromContext(ctx); state != nil && state.cfg != nil && state.cfg.Data.DataDir != "" {
+		// A database URL can hold a password, so it must not be an argument.
+		cmd.Env = append(cmd.Env,
+			buildCacheDataDirEnv+"="+state.cfg.Data.DataDir,
+			buildCacheDatabaseURLEnv+"="+state.cfg.Data.DatabaseURL)
+	}
 	consolewindow.Hide(cmd)
 	return cmd, nil
 }
