@@ -116,9 +116,6 @@ func newAddChatwootCmd() *cobra.Command {
 				}
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Registered %d Chatwoot inbox(es) for %s\n", len(sources), src.Identifier)
 			}
-			if err := env.Migrate(cmd.Context()); err != nil {
-				errs = append(errs, fmt.Errorf("post-source-create migrations: %w", err))
-			}
 			return errors.Join(errs...)
 		}}
 }

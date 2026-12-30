@@ -134,9 +134,6 @@ func sourceEnv(ctx context.Context, st *store.Store) (synccmd.SourceEnv, error) 
 	}
 	return synccmd.SourceEnv{
 		Store: st, Config: state.cfg, Logger: loggerFromContext(ctx), Record: state.recordSyncOutcome,
-		Migrate: func(ctx context.Context) error {
-			return runPostSourceCreateMigrationsForInvocation(ctx, st, state)
-		},
 	}, nil
 }
 
@@ -227,7 +224,7 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, cwd string) e
 	cfg.Vector = a.publishedConfig(cmd.Context()).Vector
 
 	state := newInvocationWithLogger(a.logger)
-	state.cfg, state.options, state.stderr = cfg, a.options, cmd.ErrOrStderr()
+	state.cfg, state.options = cfg, a.options
 	flags := cmd.Flags()
 	level := state.options.logLevel
 	if flags.Changed("log-level") {

@@ -112,7 +112,7 @@ func TestSynctechSMSDriveRunCountsRepeatedBackup(t *testing.T) {
 	assert.Equal(1, added)
 }
 
-func TestSynctechSMSDriveRunSetsUpIdentityAndPostSourceMigration(t *testing.T) {
+func TestSynctechSMSDriveRunSetsUpIdentity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	home := t.TempDir()
@@ -120,16 +120,12 @@ func TestSynctechSMSDriveRunSetsUpIdentityAndPostSourceMigration(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	cfg.HomeDir = home
 	cfg.Data.DataDir = home
-	cfg.Identity.Addresses = []string{"legacy@example.com"}
 	st := testutil.NewTestStore(t)
-	emailSource, err := st.GetOrCreateSource("gmail", "mailbox@example.com")
-	require.NoError(err, "GetOrCreateSource")
-
 	src := synctechDriveTestSource()
 	src.OwnerPhone = "+1 (555) 000-0001"
 	client := fakeSynctechDriveClient{}
 
-	_, err = runSynctechDriveForTest(testCtx, t, st, src, client)
+	_, err := runSynctechDriveForTest(testCtx, t, st, src, client)
 	require.NoError(err, "sync Drive folder")
 
 	synctechSource := getSynctechSource(t, st, src.OwnerPhone)
@@ -138,16 +134,6 @@ func TestSynctechSMSDriveRunSetsUpIdentityAndPostSourceMigration(t *testing.T) {
 	require.Len(synctechIDs, 1, "Synctech should keep only its owner-phone identity")
 	assert.Equal("+15550000001", synctechIDs[0].Address, "Synctech identity address")
 	assert.Equal("phone-e164", synctechIDs[0].SourceSignal, "Synctech identity signal")
-
-	emailIDs, err := st.ListAccountIdentities(emailSource.ID)
-	require.NoError(err, "ListAccountIdentities gmail")
-	require.Len(emailIDs, 1, "post-source migration should run for eligible email sources")
-	assert.Equal("legacy@example.com", emailIDs[0].Address, "migrated identity address")
-	assert.Equal("config_migration", emailIDs[0].SourceSignal, "migrated identity signal")
-
-	applied, err := st.IsMigrationApplied("legacy_identity_to_per_account")
-	require.NoError(err, "IsMigrationApplied")
-	assert.True(applied, "post-source migration sentinel should be set")
 }
 
 func TestSynctechSMSDriveRunRecordsZeroSelectedPoll(t *testing.T) {

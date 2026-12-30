@@ -200,12 +200,6 @@ func TestSynctechSyncResolvesPathForItsCaller(t *testing.T) {
 func TestSourceSyncStreamsDiagnosticsToItsCaller(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	adapter := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(feedCommandsAtom)) })
-	// The daemon has not migrated these addresses, so the first command that
-	// can report it must tell its own caller.
-	adapter.config.Identity.Addresses = []string{"legacy@example.com"}
-	_, err := adapter.store.GetOrCreateSource("gmail", "mailbox@example.com")
-	require.NoError(err)
-
 	_, stderr, err := runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync")
 	require.NoError(err)
 	assert.Empty(stderr)
@@ -219,9 +213,6 @@ func TestSourceSyncStreamsDiagnosticsToItsCaller(t *testing.T) {
 	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync", "--bogus")
 	require.EqualError(err, cliSubprocessExitSentinel)
 	assert.Contains(stderr, "hint: run 'msgvault source feeds sync --help'")
-	_, stderr, err = runDaemonSource(t.Context(), t, adapter, "sync-calendar", "--full", "nobody@example.com")
-	require.EqualError(err, cliSubprocessExitSentinel)
-	assert.Contains(stderr, "legacy")
 }
 
 func TestSourceSyncStopsWhenOutputFails(t *testing.T) {

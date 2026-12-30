@@ -59,7 +59,6 @@ removed feed again resumes it.`,
 			}
 			defer request.noteInterrupt(cmd, "\nInterrupted. Saving feed progress...")()
 			summary, err := feeds.NewSyncer(env.Store, newFeedFetcher(), env.Logger).Follow(cmd.Context(), args)
-			err = errors.Join(err, env.Migrate(cmd.Context()))
 			printFeedSummary(cmd.OutOrStdout(), summary)
 			return errors.Join(err, feedFailures(summary))
 		},

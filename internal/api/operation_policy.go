@@ -355,6 +355,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"revokeAgentToken":                   {},
 	"runArchiveQuery":                    {},
 	"runCLI":                             {Delegated: true},
+	"runDraft":                           {Delegated: true},
 	"runQuery":                           {},
 	"searchCLI":                          {AgentReadPermission: agentgrant.PermissionSearchRead, RemoteRead: true},
 

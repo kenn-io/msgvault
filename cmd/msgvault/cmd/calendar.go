@@ -485,9 +485,6 @@ func newSyncCalendarCmd() *cobra.Command {
 			}
 
 			env := request.env
-			if err := env.Migrate(ctx); err != nil {
-				return fmt.Errorf("startup migrations: %w", err)
-			}
 			existing, err := env.Store.GetSourcesByTypeAndAccountContext(ctx, sourceTypeCalendar, email)
 			if err != nil {
 				return fmt.Errorf("load registered calendar sources for %s: %w", email, err)

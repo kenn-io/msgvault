@@ -74,8 +74,5 @@ func (e SourceEnv) ensureSynctechSource(ctx context.Context, src config.Synctech
 	if phone, err := textimport.NormalizePhone(src.OwnerPhone); err == nil {
 		identityops.ConfirmDefaultIdentity(ctx, io.Discard, e.Store, source.ID, src.Name, phone, "phone-e164", e.Logger)
 	}
-	if err := e.Migrate(ctx); err != nil {
-		return nil, fmt.Errorf("post-source-create migrations: %w", err)
-	}
 	return source, nil
 }

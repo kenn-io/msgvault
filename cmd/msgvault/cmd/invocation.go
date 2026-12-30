@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"os"
 	"sync"
@@ -58,7 +57,6 @@ type invocation struct {
 	options   invocationOptions
 	cfg       *config.Config
 	logger    *slog.Logger
-	stderr    io.Writer // nil for the process's own
 	logResult *logging.Result
 	sends     *posthog.SendGroup
 

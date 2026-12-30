@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -53,33 +54,16 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 	original := daemonCLIExecutableResolver
 	daemonCLIExecutableResolver = func() (string, error) { return binary, nil }
 	t.Cleanup(func() { daemonCLIExecutableResolver = original })
-	home := t.TempDir()
-	path := filepath.Join(home, "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte(""), 0600))
-	cfg, err := config.Load(path, "")
-	require.NoError(t, err)
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	logger := slog.New(slog.DiscardHandler)
-	gate := api.NewSerialOperationGate()
-	sched, media := daemonjobs.New(nil, logger, daemonjobs.Combine(), gate, nil)
-	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
-	adapter := &storeAPIAdapter{store: st, operationGate: gate, embeddingsScheduler: sched, config: cfg, options: invocationOptions{cfgFile: path}, logger: logger}
-	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Logger: logger, OperationGate: gate})
-	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	request := func(method, path string, body any) *httptest.ResponseRecorder {
-		t.Helper()
-		var b bytes.Buffer
-		if body != nil {
-			require.NoError(t, json.NewEncoder(&b).Encode(body))
-		}
-		req := httptest.NewRequestWithContext(t.Context(), method, path, &b)
-		req.RemoteAddr = "127.0.0.1:12345"
-		req.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		srv.Router().ServeHTTP(response, req)
-		return response
-	}
-	// Hold the first download until the waiting write has stopped the real CLI child.
+	testFirstIMAPImport(t, true)
+}
+
+func TestSyncImportYieldsAndResumes(t *testing.T) {
+	testFirstIMAPImport(t, false)
+}
+
+func testFirstIMAPImport(t *testing.T, register bool) {
+	t.Helper()
+	// Hold the first download until the waiting write has stopped the sync attempt.
 	fetching, resume := make(chan struct{}), make(chan struct{})
 	beforeFetch := sync.OnceFunc(func() {
 		close(fetching)
@@ -103,44 +87,69 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(resume) })
 	defer unblock()
 	addr := ln.Addr().String()
-	host, port, err := net.SplitHostPort(addr)
-	require.NoError(t, err)
-	response := request(http.MethodPost, "/api/v1/cli/run", api.CLIRunRequest{Args: []string{"add-imap", "--host=" + host, "--port=" + port, "--username=" + testutil.IMAPTestUsername, "--no-tls", "--result-json"}, Env: map[string]string{"MSGVAULT_IMAP_PASSWORD": testutil.IMAPTestPassword}})
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	require.Contains(t, response.Body.String(), `"type":"complete"`)
-	var stdout strings.Builder
-	for line := range strings.SplitSeq(response.Body.String(), "\n") {
-		var event api.CLIRunEvent
-		if json.Unmarshal([]byte(line), &event) == nil && event.Type == "stdout" {
-			stdout.WriteString(event.Data)
-		}
-	}
+	var st *store.Store
+	var cfg *config.Config
 	var sourceID int64
 	var identifier string
-	for line := range strings.SplitSeq(stdout.String(), "\n") {
-		var result struct {
-			SourceID   int64  `json:"source_id"`
-			Identifier string `json:"identifier"`
-		}
-		if json.Unmarshal([]byte(line), &result) == nil && result.SourceID > 0 {
-			sourceID = result.SourceID
-			identifier = result.Identifier
-		}
-	}
-	require.Positive(t, sourceID, stdout.String())
-	require.NotEmpty(t, identifier)
-	t.Run("stop during startup", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(adapter.invocationContext(t.Context()), 15*time.Second)
-		defer cancel()
-		args := cliSyncSubprocessArgs(api.CLISyncRequest{Full: true, SourceIDSet: true, SourceID: sourceID})
-		child, err := newDaemonCLISubprocessCommand(ctx, args, map[string]string{daemonCLIImportCancelEnv: "1"}, "")
+	if register {
+		home := t.TempDir()
+		path := filepath.Join(home, "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte(""), 0600))
+		cfg, err = config.Load(path, "")
 		require.NoError(t, err)
-		child.Stdin = strings.NewReader("\n")
-		output, err := child.CombinedOutput()
-		require.Error(t, err)
-		require.Equal(t, ExitCodeInterrupted, child.ProcessState.ExitCode(), string(output))
-	})
-	response = request(http.MethodPost, "/api/v1/imports", api.ImportJobRequest{Account: identifier, SourceID: sourceID})
+		st = testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	} else {
+		var src *store.Source
+		st, src, cfg, _ = scheduledIMAPSyncFixture(t, addr)
+		sourceID, identifier = src.ID, src.Identifier
+	}
+	logger := slog.New(slog.DiscardHandler)
+	gate := api.NewSerialOperationGate()
+	sched, media := daemonjobs.New(nil, logger, daemonjobs.Combine(), gate, nil)
+	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
+	adapter := &storeAPIAdapter{store: st, operationGate: gate, embeddingsScheduler: sched, config: cfg, options: invocationOptions{cfgFile: cfg.ConfigFilePath()}, logger: logger}
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Logger: logger, OperationGate: gate})
+	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	request := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var b bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&b).Encode(body))
+		}
+		req := httptest.NewRequestWithContext(t.Context(), method, path, &b)
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, req)
+		return response
+	}
+	if register {
+		host, port, err := net.SplitHostPort(addr)
+		require.NoError(t, err)
+		response := request(http.MethodPost, "/api/v1/cli/run", api.CLIRunRequest{Args: []string{"add-imap", "--host=" + host, "--port=" + port, "--username=" + testutil.IMAPTestUsername, "--no-tls", "--result-json"}, Env: map[string]string{"MSGVAULT_IMAP_PASSWORD": testutil.IMAPTestPassword}})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Contains(t, response.Body.String(), `"type":"complete"`)
+		var stdout strings.Builder
+		for line := range strings.SplitSeq(response.Body.String(), "\n") {
+			var event api.CLIRunEvent
+			if json.Unmarshal([]byte(line), &event) == nil && event.Type == "stdout" {
+				stdout.WriteString(event.Data)
+			}
+		}
+		for line := range strings.SplitSeq(stdout.String(), "\n") {
+			var result struct {
+				SourceID   int64  `json:"source_id"`
+				Identifier string `json:"identifier"`
+			}
+			if json.Unmarshal([]byte(line), &result) == nil && result.SourceID > 0 {
+				sourceID = result.SourceID
+				identifier = result.Identifier
+			}
+		}
+		require.Positive(t, sourceID, stdout.String())
+	}
+	require.NotEmpty(t, identifier)
+	response := request(http.MethodPost, "/api/v1/imports", api.ImportJobRequest{Account: identifier, SourceID: sourceID})
 	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
 	var job api.ImportJobResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &job))

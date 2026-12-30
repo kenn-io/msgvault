@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -55,7 +57,7 @@ func TestCardDAVMultiAccountHistoryUpgradeWithoutDiscovery(t *testing.T) {
 			require := require.New(t)
 
 			st := carddavfixture.MultiBackendStore(t, backend)
-			run, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+			run, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 			require.NoError(err)
 			for _, stmt := range []string{
 				`DROP INDEX idx_carddav_sync_runs_one_active`,
@@ -70,7 +72,7 @@ func TestCardDAVMultiAccountHistoryUpgradeWithoutDiscovery(t *testing.T) {
 			var accountID int64
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT account_id FROM carddav_sync_runs WHERE id = ?`), run.ID).Scan(&accountID))
 			assertions.Equal(int64(1), accountID)
-			account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+			account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			assertions.Nil(account, "history attribution must not invent discovery")
 		})
@@ -96,17 +98,17 @@ func TestCardDAVPublishPolicyUpgrade(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.NoError(t, st.InitSchemaContext(ctx))
-			books, err := st.ListCardDAVAddressBooksContext(ctx, store.AllCardDAVAccounts)
+			books, err := carddavrepo.New(st.Core()).ListAddressBooks(ctx, carddavrecord.AllAccounts)
 			require.NoError(t, err)
 			require.Equal(t, before, books)
 			assert.Equal(t, "manual", books[0].PublishPolicy)
-			ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, books[0].AccountID)
+			ids, err := carddavrepo.New(st.Core()).ListAutoPublishPersonIDs(ctx, books[0].AccountID)
 			require.NoError(t, err)
 			assert.Empty(t, ids)
 			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{
 				IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, PublishPolicy: "all",
 			}, nil))
-			ids, err = st.ListCardDAVAutoPublishPersonIDsContext(ctx, books[0].AccountID)
+			ids, err = carddavrepo.New(st.Core()).ListAutoPublishPersonIDs(ctx, books[0].AccountID)
 			require.NoError(t, err)
 			assert.Equal(t, []int64{person.ID}, ids)
 		})

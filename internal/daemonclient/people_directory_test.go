@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 func TestPeopleBrowserListDirectoryMapsQueryAndResponse(t *testing.T) {
@@ -81,7 +82,7 @@ func TestPeopleBrowserListDirectoryMapsQueryAndResponse(t *testing.T) {
 		CardDAVBindings: []store.CardDAVBinding{{
 			Connection: "personal", Book: "Personal",
 			Href:      "https://contacts.example.test/book/person.vcf",
-			RemoteUID: "remote-uid-7", MappingStatus: store.CardDAVMappingMapped,
+			RemoteUID: "remote-uid-7", MappingStatus: carddavrecord.MappingMapped,
 		}},
 		DisplayName: new("Alice Example"), Revision: 9,
 		PrimaryChannel: "chat", ContactState: "active",

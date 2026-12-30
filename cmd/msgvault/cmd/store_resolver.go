@@ -61,11 +61,7 @@ func runStartupMigrationsContext(ctx context.Context, s *store.Store, state *inv
 			"sources", res.SourceCount)
 	}
 	if res.Notice != "" {
-		out := state.stderr
-		if out == nil {
-			out = os.Stderr
-		}
-		_, _ = fmt.Fprintln(out, res.Notice)
+		fmt.Fprintln(os.Stderr, res.Notice)
 	}
 	return nil
 }

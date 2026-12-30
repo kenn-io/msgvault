@@ -27,25 +27,11 @@ type SourceEnv struct {
 	Logger *slog.Logger
 	// Record adds one source's outcome to its sync history.
 	Record func(ctx context.Context, sourceType, identifier string, err error)
-	// Migrate finishes identity setup that waits for the first source.
-	Migrate func(context.Context) error
 }
 
 func (e SourceEnv) record(ctx context.Context, sourceType, identifier string, err error) error {
 	e.Record(ctx, sourceType, identifier, err)
 	return err
-}
-
-// migrate runs even after an interruption, which can leave a new source and
-// committed messages behind.
-func (e SourceEnv) migrate(ctx context.Context, sourceID int64) error {
-	if sourceID == 0 {
-		return nil
-	}
-	if err := e.Migrate(context.WithoutCancel(ctx)); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
-	return nil
 }
 
 // OpenGitHub authenticates with the daemon's configured GitHub token
@@ -65,8 +51,7 @@ func (e SourceEnv) GitHub(ctx context.Context) (githubsync.Summary, error) {
 	if err != nil {
 		return githubsync.Summary{}, err
 	}
-	summary, err := githubsync.NewSyncer(e.Store, client).Sync(ctx)
-	return summary, errors.Join(err, e.migrate(ctx, summary.SourceID))
+	return githubsync.NewSyncer(e.Store, client).Sync(ctx)
 }
 
 // Parcel archives the deliveries of the configured account.
@@ -82,11 +67,7 @@ func (e SourceEnv) Parcel(ctx context.Context) (parcelsync.Summary, error) {
 	if err != nil {
 		return parcelsync.Summary{}, err
 	}
-	summary, err := parcelsync.NewSyncer(e.Store, client, e.Config.Parcel.AccountEmail).Sync(ctx)
-	if errors.Is(err, store.ErrSyncAlreadyActive) {
-		return summary, err
-	}
-	return summary, errors.Join(err, e.migrate(ctx, summary.SourceID))
+	return parcelsync.NewSyncer(e.Store, client, e.Config.Parcel.AccountEmail).Sync(ctx)
 }
 
 // Feeds archives new items from followed feeds.

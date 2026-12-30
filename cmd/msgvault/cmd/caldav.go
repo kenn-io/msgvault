@@ -77,9 +77,6 @@ msgvault source caldav sync to archive them. The server is only read.`,
 			if err != nil {
 				return err
 			}
-			if err := env.Migrate(cmd.Context()); err != nil {
-				return fmt.Errorf("post-source-create migrations: %w", err)
-			}
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintf(out, "Registered %d CalDAV calendar(s) for %s:\n", len(calendars), account.Name)
 			for _, cal := range calendars {

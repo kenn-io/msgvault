@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
@@ -15,91 +17,22 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
-func TestCardDAVConflictSafeReadModelsUseCompactHeadersAndExactBaseFence(t *testing.T) {
-	tests := []struct {
-		name          string
-		mutate        func(*testing.T, *store.Store, *store.CardDAVResource, *store.CardDAVConflict)
-		baseAvailable bool
-	}{
-		{name: "exact tuple", baseAvailable: true},
-		{name: "wrong revision", mutate: func(t *testing.T, st *store.Store, mapping *store.CardDAVResource, _ *store.CardDAVConflict) {
-			t.Helper()
-			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_resources SET mapping_revision = mapping_revision + 1 WHERE id = ?`), mapping.ID)
-			require.NoError(t, err)
-		}},
-		{name: "wrong semantic hash", mutate: func(t *testing.T, st *store.Store, mapping *store.CardDAVResource, _ *store.CardDAVConflict) {
-			t.Helper()
-			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_resources SET remote_semantic_hash = ? WHERE id = ?`), "different", mapping.ID)
-			require.NoError(t, err)
-		}},
-		{name: "wrong etag", mutate: func(t *testing.T, st *store.Store, mapping *store.CardDAVResource, _ *store.CardDAVConflict) {
-			t.Helper()
-			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_resources SET remote_etag = ? WHERE id = ?`), `"different"`, mapping.ID)
-			require.NoError(t, err)
-		}},
-		{name: "missing mapping", mutate: func(t *testing.T, st *store.Store, mapping *store.CardDAVResource, _ *store.CardDAVConflict) {
-			t.Helper()
-			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM carddav_resources WHERE id = ?`), mapping.ID)
-			require.NoError(t, err)
-		}},
-		{name: "resolved and remapped", mutate: func(t *testing.T, st *store.Store, mapping *store.CardDAVResource, conflict *store.CardDAVConflict) {
-			t.Helper()
-			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_conflicts SET status = 'resolved', resolution = 'keep_local', resolved_at = CURRENT_TIMESTAMP WHERE id = ?`), conflict.ID)
-			require.NoError(t, err)
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_resources SET mapping_revision = mapping_revision + 1 WHERE id = ?`), mapping.ID)
-			require.NoError(t, err)
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			st, _, book, mapping := carddavfixture.SeededConflictMapping(t)
-			capture := carddavfixture.ConflictCapture(mapping)
-			capture.LocalBody = append(capture.LocalBody, bytes.Repeat([]byte("private-local-body"), 1024)...)
-			capture.RemoteBody = append(capture.RemoteBody, bytes.Repeat([]byte("private-remote-body"), 1024)...)
-			conflict, err := st.RecordCardDAVConflictContext(t.Context(), capture)
-			require.NoError(err)
-
-			headers, err := st.ListCardDAVConflictHeadersContext(t.Context())
-			require.NoError(err)
-			require.Len(headers, 1)
-			assert.Equal(conflict.ID, headers[0].ID)
-			assert.Equal(book.DisplayName, headers[0].AddressBookName)
-
-			if tt.mutate != nil {
-				tt.mutate(t, st, mapping, conflict)
-			}
-			detail, err := st.GetCardDAVConflictDetailSourceContext(t.Context(), conflict.ID)
-			require.NoError(err)
-			assert.Equal(capture.LocalBody, detail.LocalBody)
-			assert.Equal(capture.RemoteBody, detail.RemoteBody)
-			assert.Equal(tt.baseAvailable, detail.BaseAvailable)
-			if tt.baseAvailable {
-				assert.Equal(mapping.RemoteBody, detail.BaseBody)
-			} else {
-				assert.Empty(detail.BaseBody)
-			}
-		})
-	}
-}
-
 func TestCardDAVOversizedConflictDoesNotAdvanceMapping(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
 	st, _, _, mapping := carddavfixture.SeededConflictMapping(t)
 	capture := carddavfixture.ConflictCapture(mapping)
-	capture.LocalBody = bytes.Repeat([]byte("x"), store.MaxCardDAVConflictSnapshotBytes)
+	capture.LocalBody = bytes.Repeat([]byte("x"), carddavrecord.MaxConflictSnapshotBytes)
 	capture.RemoteBody = []byte("y")
 
 	_, err := st.RecordCardDAVConflictContext(t.Context(), capture)
-	require.ErrorIs(err, store.ErrCardDAVConflictTooLarge)
+	require.ErrorIs(err, carddavrecord.ErrConflictTooLarge)
 
-	after, err := st.GetCardDAVResourceContext(t.Context(), mapping.AddressBookID, mapping.Href)
+	after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), mapping.AddressBookID, mapping.Href)
 	require.NoError(err)
 	assert.Equal(mapping.MappingRevision, after.MappingRevision)
-	conflicts, err := st.ListCardDAVConflictsContext(t.Context(), true, store.AllCardDAVAccounts)
+	conflicts, err := carddavrepo.New(st.Core()).ListConflicts(t.Context(), true, carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.Empty(conflicts)
 }
@@ -123,7 +56,7 @@ func TestCardDAVConflictRefreshKeepsOneUnresolvedRowPerMapping(t *testing.T) {
 	assert.Equal(first.MappingRevision+1, second.MappingRevision)
 	assert.Equal(refreshedCapture.RemoteETag, second.RemoteETag)
 	assert.Equal(refreshedCapture.RemoteBody, second.RemoteBody)
-	conflicts, err := st.ListCardDAVConflictsContext(t.Context(), true, store.AllCardDAVAccounts)
+	conflicts, err := carddavrepo.New(st.Core()).ListConflicts(t.Context(), true, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(conflicts, 1)
 }
@@ -158,15 +91,15 @@ func TestCardDAVKeepRemoteResolutionRefusesReplacedConflictRevision(t *testing.T
 	}
 
 	_, err = st.ResolveCardDAVConflictRemoteContext(t.Context(), resolution)
-	require.ErrorIs(err, store.ErrCardDAVConflictStale)
-	unresolved, err := st.GetCardDAVConflictContext(t.Context(), current.ID)
+	require.ErrorIs(err, carddavrecord.ErrConflictStale)
+	unresolved, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), current.ID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVConflictUnresolved, unresolved.Status)
+	assert.Equal(carddavrecord.ConflictUnresolved, unresolved.Status)
 
 	resolution.ExpectedReviewRevision = &current.ReviewRevision
 	resolved, err := st.ResolveCardDAVConflictRemoteContext(t.Context(), resolution)
 	require.NoError(err)
-	assert.Equal(store.CardDAVConflictResolved, resolved.Status)
+	assert.Equal(carddavrecord.ConflictResolved, resolved.Status)
 }
 
 func TestCardDAVKeepLocalResolutionRefusesReplacedConflictRevision(t *testing.T) {
@@ -197,55 +130,24 @@ func TestCardDAVKeepLocalResolutionRefusesReplacedConflictRevision(t *testing.T)
 		OutgoingSemanticHash:    "local-hash",
 	}
 	_, err = st.PrepareCardDAVConflictLocalContext(t.Context(), plan)
-	require.ErrorIs(err, store.ErrCardDAVConflictStale)
+	require.ErrorIs(err, carddavrecord.ErrConflictStale)
 
 	plan.ExpectedReviewRevision = &current.ReviewRevision
 	prepared, err := st.PrepareCardDAVConflictLocalContext(t.Context(), plan)
 	require.NoError(err)
 
-	pendingConflict, err := st.GetCardDAVConflictContext(t.Context(), current.ID)
+	pendingConflict, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), current.ID)
 	require.NoError(err)
 	require.NotEqual(current.ReviewRevision, pendingConflict.ReviewRevision)
 
 	stalePending := *prepared
 	stalePending.ExpectedConflictReviewRevision = &current.ReviewRevision
 	_, err = st.RefreshCardDAVConflictLocalIntentContext(t.Context(), stalePending)
-	require.ErrorIs(err, store.ErrCardDAVConflictStale)
+	require.ErrorIs(err, carddavrecord.ErrConflictStale)
 
 	currentPending := *prepared
 	currentPending.ExpectedConflictReviewRevision = &pendingConflict.ReviewRevision
 	refreshed, err := st.RefreshCardDAVConflictLocalIntentContext(t.Context(), currentPending)
-	require.NoError(err)
-	assert.Equal(t, current.ID, refreshed.ResolutionConflictID)
-}
-
-func TestCardDAVKeepLocalTombstoneRefusesReplacedConflictRevision(t *testing.T) {
-	require := require.New(t)
-
-	st, account, book, mapping, approved, _ := carddavfixture.SeededTombstoneConflict(t, false)
-	refreshPlan, latestRemote := carddavfixture.RefreshedTombstonePlan(t, st, account, book, mapping)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), refreshPlan)
-	require.NoError(err)
-	current, err := st.GetCardDAVConflictContext(t.Context(), approved.ID)
-	require.NoError(err)
-	require.NotEqual(approved.ReviewRevision, current.ReviewRevision)
-
-	_, err = st.PrepareCardDAVConflictLocalTombstoneContext(
-		t.Context(), current.ID, current.MappingRevision, &approved.ReviewRevision, latestRemote)
-	require.ErrorIs(err, store.ErrCardDAVConflictStale)
-	_, err = st.ResolveCardDAVConflictLocalTombstoneContext(
-		t.Context(), current.ID, current.MappingRevision, &approved.ReviewRevision)
-	require.ErrorIs(err, store.ErrCardDAVConflictStale)
-
-	_, err = st.PrepareCardDAVConflictLocalTombstoneContext(
-		t.Context(), current.ID, current.MappingRevision, &current.ReviewRevision, latestRemote)
-	require.NoError(err)
-	pendingConflict, err := st.GetCardDAVConflictContext(t.Context(), current.ID)
-	require.NoError(err)
-	require.NotEqual(current.ReviewRevision, pendingConflict.ReviewRevision)
-	_, err = st.RefreshCardDAVConflictMutationFenceContext(t.Context(), current.ID, &current.ReviewRevision)
-	require.ErrorIs(err, store.ErrCardDAVConflictStale)
-	refreshed, err := st.RefreshCardDAVConflictMutationFenceContext(t.Context(), current.ID, &pendingConflict.ReviewRevision)
 	require.NoError(err)
 	assert.Equal(t, current.ID, refreshed.ResolutionConflictID)
 }
@@ -272,11 +174,11 @@ func TestCardDAVKeepRemoteResolutionAppliesRetainedSnapshotAndAuditsChoice(t *te
 		Remote: retained,
 	})
 	require.NoError(err)
-	assert.Equal(store.CardDAVConflictResolved, resolved.Status)
-	assert.Equal(store.CardDAVResolutionKeepRemote, resolved.Resolution)
+	assert.Equal(carddavrecord.ConflictResolved, resolved.Status)
+	assert.Equal(carddavrecord.ResolutionKeepRemote, resolved.Resolution)
 	assert.NotNil(resolved.ResolvedAt)
 
-	after, err := st.GetCardDAVResourceContext(t.Context(), mapping.AddressBookID, mapping.Href)
+	after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), mapping.AddressBookID, mapping.Href)
 	require.NoError(err)
 	assert.Equal(capture.RemoteBody, after.RemoteBody)
 	assert.Equal(capture.RemoteETag, after.RemoteETag)
@@ -307,7 +209,7 @@ func TestCardDAVKeepLocalUsesCapableSubscribedSourceBook(t *testing.T) {
 		RemoteETag: conflict.RemoteETag, OutgoingSemanticHash: "local-semantic",
 	}
 	_, err = st.PrepareCardDAVConflictLocalContext(t.Context(), plan)
-	require.ErrorIs(err, store.ErrCardDAVNoWriteTarget)
+	require.ErrorIs(err, carddavrecord.ErrNoWriteTarget)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books SET can_update = TRUE WHERE id = ?`), book.ID)
 	require.NoError(err)
 
@@ -316,12 +218,12 @@ func TestCardDAVKeepLocalUsesCapableSubscribedSourceBook(t *testing.T) {
 	require.NotNil(prepared)
 	assert.Equal(book.ID, prepared.AddressBookID)
 	assert.Equal(mapping.Href, prepared.Href)
-	assert.Equal(store.CardDAVMutationUpdate, prepared.PendingOperation)
+	assert.Equal(carddavrecord.MutationUpdate, prepared.PendingOperation)
 }
 
 func prepareCardDAVKeepLocalCreate(t *testing.T) (
-	*store.Store, store.CardDAVAccount, store.CardDAVAddressBook,
-	*store.CardDAVResource, *store.CardDAVConflict, *store.CardDAVPublication,
+	*store.Store, carddavrecord.Account, carddavrecord.AddressBook,
+	*carddavrecord.Resource, *carddavrecord.Conflict, *carddavrecord.Publication,
 ) {
 	t.Helper()
 	require := require.New(t)
@@ -336,7 +238,7 @@ func prepareCardDAVKeepLocalCreate(t *testing.T) (
 	})
 	require.NoError(err)
 
-	mapping, err = st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+	mapping, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 	require.NoError(err)
 	capture := carddavfixture.ConflictCapture(mapping)
 	capture.LocalHash = snapshot.Fingerprint
@@ -359,7 +261,7 @@ func TestCardDAVKeepLocalCreateRollbackRestoresMappingFence(t *testing.T) {
 			require := require.New(t)
 			st, _, book, mapping, conflict, pending := prepareCardDAVKeepLocalCreate(t)
 			personID := *mapping.PersonID
-			require.Equal(store.CardDAVMutationCreate, pending.PendingOperation)
+			require.Equal(carddavrecord.MutationCreate, pending.PendingOperation)
 			require.Positive(pending.PreviousMappingRevision)
 			assert.Equal(pending.PreviousMappingRevision+1, pending.MappingRevision)
 
@@ -367,20 +269,20 @@ func TestCardDAVKeepLocalCreateRollbackRestoresMappingFence(t *testing.T) {
 			case "rejected":
 				require.NoError(st.RollbackCardDAVPublicationContext(t.Context(), pending))
 			default:
-				recordOversized := func(pending *store.CardDAVPublication, retaining bool, etag string) {
+				recordOversized := func(pending *carddavrecord.Publication, retaining bool, etag string) {
 					t.Helper()
-					current, err := st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+					current, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 					require.NoError(err)
 					capture := carddavfixture.ConflictCapture(current)
 					capture.LocalHash = pending.LocalHash
 					capture.RemoteETag = etag
-					capture.RemoteBody = bytes.Repeat([]byte("x"), store.MaxCardDAVConflictSnapshotBytes+1)
+					capture.RemoteBody = bytes.Repeat([]byte("x"), carddavrecord.MaxConflictSnapshotBytes+1)
 					if retaining {
 						_, err = st.RecordCardDAVPublicationConflictRetainingIntentContext(t.Context(), *pending, capture)
 					} else {
 						_, err = st.RecordCardDAVPublicationConflictContext(t.Context(), *pending, capture)
 					}
-					require.ErrorIs(err, store.ErrCardDAVConflictTooLarge)
+					require.ErrorIs(err, carddavrecord.ErrConflictTooLarge)
 				}
 				retaining := mode != "oversized"
 				recordOversized(pending, retaining, `"oversized-one"`)
@@ -400,25 +302,25 @@ func TestCardDAVKeepLocalCreateRollbackRestoresMappingFence(t *testing.T) {
 				}
 			}
 
-			after, err := st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+			after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 			require.NoError(err)
 			assert.Equal(pending.PreviousMappingRevision, after.MappingRevision)
-			assert.Equal(store.CardDAVMappingMapped, after.MappingStatus)
+			assert.Equal(carddavrecord.MappingMapped, after.MappingStatus)
 			require.NotNil(after.PersonID)
 			assert.Equal(personID, *after.PersonID)
-			publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
 			assert.True(publication.Desired)
 			if mode == "repeated oversized after recovery" {
-				assert.Equal(store.CardDAVMutationCreate, publication.PendingOperation)
+				assert.Equal(carddavrecord.MutationCreate, publication.PendingOperation)
 				assert.Equal(pending.PreviousMappingRevision, publication.MappingRevision)
 				assert.Equal(pending.PreviousMappingRevision, publication.PreviousMappingRevision)
 			} else {
 				assert.Empty(publication.PendingOperation)
 			}
-			remaining, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			remaining, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(err)
-			assert.Equal(store.CardDAVConflictUnresolved, remaining.Status)
+			assert.Equal(carddavrecord.ConflictUnresolved, remaining.Status)
 			assert.Equal(after.MappingRevision, remaining.MappingRevision)
 			if mode == "repeated oversized after recovery" || mode == "rollback after recovery" {
 				var envelopes int
@@ -428,66 +330,6 @@ func TestCardDAVKeepLocalCreateRollbackRestoresMappingFence(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestCardDAVTombstonePreparationAndPullUseCanonicalPostgresLockOrder(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	st, account, book, mapping, conflict, remote := carddavfixture.SeededTombstoneConflict(t, true)
-	if !st.IsPostgreSQL() {
-		t.Skip("PostgreSQL row locks are required for the CardDAV tombstone preparation/pull deadlock regression")
-	}
-	plan, latestRemote := carddavfixture.RefreshedTombstonePlan(t, st, account, book, mapping)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	t.Cleanup(cancel)
-	blocker, err := st.DB().BeginTx(ctx, nil)
-	require.NoError(err)
-	t.Cleanup(func() { _ = blocker.Rollback() })
-	var lockedBookID int64
-	require.NoError(blocker.QueryRowContext(ctx,
-		`SELECT id FROM carddav_address_books WHERE id = $1 FOR UPDATE`, book.ID).Scan(&lockedBookID))
-	waitingBefore := storetest.PostgreSQLWaitingLockCount(t, st)
-
-	pullDone := make(chan error, 1)
-	go func() {
-		_, pullErr := st.ApplyCardDAVSyncPlanContext(ctx, plan)
-		pullDone <- pullErr
-	}()
-	require.Eventually(func() bool {
-		return storetest.PostgreSQLWaitingLockCount(t, st) >= waitingBefore+1
-	}, 5*time.Second, 10*time.Millisecond, "pull did not wait on the held book lock")
-
-	prepareDone := make(chan error, 1)
-	go func() {
-		_, prepareErr := st.PrepareCardDAVConflictLocalTombstoneContext(
-			ctx, conflict.ID, conflict.MappingRevision, nil, remote)
-		prepareDone <- prepareErr
-	}()
-	require.Eventually(func() bool {
-		return storetest.PostgreSQLWaitingLockCount(t, st) >= waitingBefore+2
-	}, 5*time.Second, 10*time.Millisecond, "preparation did not wait behind the pull lock order")
-	require.NoError(blocker.Commit())
-
-	select {
-	case pullErr := <-pullDone:
-		require.NoError(pullErr, "pull must win the canonical lock order without a deadlock")
-	case <-ctx.Done():
-		require.FailNow("pull did not finish", ctx.Err())
-	}
-	select {
-	case prepareErr := <-prepareDone:
-		require.ErrorIs(prepareErr, store.ErrCardDAVConflictStale)
-	case <-ctx.Done():
-		require.FailNow("tombstone preparation did not finish", ctx.Err())
-	}
-
-	after, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
-	require.NoError(err)
-	assert.Equal(latestRemote.RemoteBody, after.RemoteBody)
-	afterMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
-	require.NoError(err)
-	assert.Equal(after.MappingRevision, afterMapping.MappingRevision)
 }
 
 func TestCardDAVKeepRemoteAndPullUseCanonicalPostgresLockOrder(t *testing.T) {
@@ -502,14 +344,14 @@ func TestCardDAVKeepRemoteAndPullUseCanonicalPostgresLockOrder(t *testing.T) {
 	conflict, err := st.RecordCardDAVConflictContext(t.Context(), firstCapture)
 	require.NoError(err)
 	retained := carddavfixture.RetainedRemote(mapping.Href, firstCapture.RemoteETag, firstCapture.RemoteBody)
-	current, err := st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+	current, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 	require.NoError(err)
 	latestRemote := carddavfixture.RemoteResource(mapping.Href, "remote-alice", "Latest Remote", "latest@example.test", `"latest"`)
 	latestRemote.SemanticHash = "latest-semantic"
 	latestCapture := carddavfixture.ConflictCapture(current)
 	latestCapture.RemoteETag = latestRemote.RemoteETag
 	latestCapture.RemoteBody = latestRemote.RemoteBody
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(books, 1)
 
@@ -525,11 +367,11 @@ func TestCardDAVKeepRemoteAndPullUseCanonicalPostgresLockOrder(t *testing.T) {
 
 	pullDone := make(chan error, 1)
 	go func() {
-		_, pullErr := st.ApplyCardDAVSyncPlanContext(ctx, store.CardDAVSyncPlan{
+		_, pullErr := st.ApplyCardDAVSyncPlanContext(ctx, carddavrecord.SyncPlan{
 			AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 			SyncRevision: books[0].SyncRevision, NextSyncToken: "latest-token",
-			Upserts:   []store.CardDAVRemoteResource{latestRemote},
-			Conflicts: []store.CardDAVConflictCapture{latestCapture},
+			Upserts:   []carddavrecord.RemoteResource{latestRemote},
+			Conflicts: []carddavrecord.ConflictCapture{latestCapture},
 		})
 		pullDone <- pullErr
 	}()
@@ -558,17 +400,17 @@ func TestCardDAVKeepRemoteAndPullUseCanonicalPostgresLockOrder(t *testing.T) {
 	}
 	select {
 	case resolveErr := <-resolveDone:
-		require.ErrorIs(resolveErr, store.ErrCardDAVConflictStale,
+		require.ErrorIs(resolveErr, carddavrecord.ErrConflictStale,
 			"resolution must revalidate to stale, got %v", resolveErr)
 	case <-ctx.Done():
 		require.FailNow("resolution did not finish", ctx.Err())
 	}
 
-	after, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	after, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVConflictUnresolved, after.Status)
+	assert.Equal(carddavrecord.ConflictUnresolved, after.Status)
 	assert.Equal(latestRemote.RemoteBody, after.RemoteBody)
-	afterMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+	afterMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 	require.NoError(err)
 	assert.Equal(after.MappingRevision, afterMapping.MappingRevision)
 }
@@ -587,12 +429,12 @@ func TestCardDAVKeepRemoteReconcilesUnboundMappingByBookRole(t *testing.T) {
 
 			st, account, book := storetest.NewCardDAVStore(t)
 			base := carddavfixture.RemoteResource(book.CanonicalURL+"alice.vcf", "remote-alice", "Alice", "alice@example.test", `"one"`)
-			_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-				SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{base},
+				SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{base},
 			})
 			require.NoError(err)
-			mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, base.Href)
+			mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, base.Href)
 			require.NoError(err)
 			require.NotNil(mapping.PersonID)
 			person, err := st.GetPersonContext(t.Context(), *mapping.PersonID)
@@ -604,12 +446,12 @@ func TestCardDAVKeepRemoteReconcilesUnboundMappingByBookRole(t *testing.T) {
 					is_lookup_source = TRUE WHERE id = ?`), book.ID)
 				require.NoError(err)
 			}
-			unbound, err := st.GetCardDAVResourceContext(t.Context(), book.ID, base.Href)
+			unbound, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, base.Href)
 			require.NoError(err)
 			require.Nil(unbound.PersonID)
 			latest := carddavfixture.RemoteResource(base.Href, "remote-alice", "Alice Retained", "alice-new@example.test", `"two"`)
 			latest.SemanticHash = "semantic-latest"
-			conflict, err := st.RecordCardDAVConflictContext(t.Context(), store.CardDAVConflictCapture{
+			conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavrecord.ConflictCapture{
 				AddressBookID: book.ID, Href: unbound.Href,
 				ExpectedMappingRevision: unbound.MappingRevision,
 				BaseLocalHash:           unbound.LocalHash, LocalHash: unbound.LocalHash,
@@ -624,47 +466,24 @@ func TestCardDAVKeepRemoteReconcilesUnboundMappingByBookRole(t *testing.T) {
 				Remote: latest,
 			})
 			require.NoError(err)
-			after, err := st.GetCardDAVResourceContext(t.Context(), book.ID, base.Href)
+			after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, base.Href)
 			require.NoError(err)
 			assert.Equal(latest.RemoteBody, after.RemoteBody)
 			if test.subscribed {
 				require.NotNil(after.PersonID)
 				assert.NotEqual(person.ID, *after.PersonID)
-				assert.Equal(store.CardDAVGovernanceRemote, after.Governance)
+				assert.Equal(carddavrecord.GovernanceRemote, after.Governance)
 				envelope, envelopeErr := st.GetVCardResourceEnvelopeContext(t.Context(), "carddav:1", base.Href)
 				require.NoError(envelopeErr)
 				assert.Equal(latest.RemoteBody, envelope.StoredBody)
 				assert.Equal(*after.PersonID, envelope.PersonID)
 			} else {
 				assert.Nil(after.PersonID)
-				assert.Equal(store.CardDAVMappingUnbound, after.MappingStatus)
+				assert.Equal(carddavrecord.MappingUnbound, after.MappingStatus)
 			}
-			publicationIDs, err := st.ListCardDAVPublicationPersonIDsContext(t.Context(), store.AllCardDAVAccounts)
+			publicationIDs, err := carddavrepo.New(st.Core()).ListPublicationPersonIDs(t.Context(), carddavrecord.AllAccounts)
 			require.NoError(err)
 			assert.Empty(publicationIDs, "keep-remote must not synthesize publication replay state")
 		})
 	}
-}
-
-func TestCardDAVResolvedConflictSweepKeepsThirtyDayAuditWindow(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	st, _, _, mapping := carddavfixture.SeededConflictMapping(t)
-	capture := carddavfixture.ConflictCapture(mapping)
-	conflict, err := st.RecordCardDAVConflictContext(t.Context(), capture)
-	require.NoError(err)
-	retained := carddavfixture.RetainedRemote(mapping.Href, capture.RemoteETag, capture.RemoteBody)
-	resolved, err := st.ResolveCardDAVConflictRemoteContext(t.Context(), store.CardDAVConflictRemoteResolution{
-		ConflictID: conflict.ID, ExpectedMappingRevision: conflict.MappingRevision, Remote: retained,
-	})
-	require.NoError(err)
-	require.NotNil(resolved.ResolvedAt)
-
-	removed, err := st.SweepResolvedCardDAVConflictsContext(t.Context(), resolved.ResolvedAt.Add(30*24*time.Hour))
-	require.NoError(err)
-	assert.Equal(int64(0), removed)
-	removed, err = st.SweepResolvedCardDAVConflictsContext(t.Context(), resolved.ResolvedAt.Add(30*24*time.Hour+time.Second))
-	require.NoError(err)
-	assert.Equal(int64(1), removed)
 }

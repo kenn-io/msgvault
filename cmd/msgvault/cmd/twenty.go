@@ -76,9 +76,6 @@ func newAddTwentyCmd() *cobra.Command {
 			if _, err := registerMeetingSource(cmd.OutOrStdout(), env.Store, sourceTypeTwenty, source.Identifier, email); err != nil {
 				return err
 			}
-			if err := env.Migrate(cmd.Context()); err != nil {
-				return fmt.Errorf("post-source-create migrations: %w", err)
-			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwenty source %s registered.\nRun: msgvault sync-twenty %s\n", source.Identifier, source.Identifier)
 			return nil
 		},
