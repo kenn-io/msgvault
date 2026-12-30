@@ -297,7 +297,7 @@ func TestSourceRouteFailureWaitsForPolicyRefreshFence(t *testing.T) {
 		release, err = s.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyExclusive)
 		requirements.NoError(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the refresh's exclusive policy fence stays held
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the refresh's exclusive policy fence stays held
 	defer cancel()
 	requirements.Error(s.SetSourceMessagingRouteFailureContext(ctx, src.ID, "account_lookup_failed"))
 	var recorded int
@@ -389,7 +389,7 @@ func TestEnsureExistingConversationSkipsExclusivePolicyFence(t *testing.T) {
 		if tc.source == "chat" {
 			sourceID = chat.ID
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the reader's shared policy fence stays held
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the reader's shared policy fence stays held
 		_, err = s.EnsureConversationWithTypeContext(ctx, sourceID, tc.id, "group_chat", "Pending")
 		cancel()
 		assertions.Error(err, tc.name+" must wait for the exclusive fence")

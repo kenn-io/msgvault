@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -459,6 +460,7 @@ func TestIdentityMatchJudgmentWithdrawalPreservesPriorProviderFailures(t *testin
 
 // Ending an unclaimable suffix must not hide eligible work below its cursor.
 func TestIdentityMatchJudgmentWrapsBeforeReportingDone(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	// TestIdentityMatchJudgmentBoundedScanCompletesAndRescoresChangedInput
 	// covers the real budget.
 	const budget = 4
@@ -470,7 +472,7 @@ func TestIdentityMatchJudgmentWrapsBeforeReportingDone(t *testing.T) {
 			t.Run(fmt.Sprintf("%d/%s", count, eligibility), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
-				st := storetest.New(t).Store
+				st := emptiedFixture(t, shared).Store
 				st.SetScoringCandidatesPerClaimForTest(budget)
 				ids := createScoringCandidates(t, st, count)
 				for i := range count {

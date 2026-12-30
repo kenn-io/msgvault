@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,18 +15,23 @@ func TestMigrateSourceIDs(t *testing.T) {
 		name, field, value string
 		empty              bool
 	}{
-		{"legacy alias", "source_id", " 3 ", false},
-		{"conversation scope", "conversation_scope", " source:3 ", false},
-		{"identity", "account", store.VirtualIdentityKey(3, "work@example.com"), false},
+		// TestMigrationSourceIDs covers the other filter forms.
+		{"saved view", "source_id", " 3 ", false},
 		{"empty archive", "account", "unattributed:3", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			path := filepath.Join(t.TempDir(), "archive.db")
+			var st *store.Store
 			if tc.empty {
-				path = ":memory:"
+				// An in-memory archive has one connection for the whole upgrade.
+				var err error
+				st, err = store.OpenForTest(ctx, ":memory:")
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, st.Close()) })
+				require.NoError(t, st.InitSchemaContext(ctx))
+			} else {
+				st = testutil.NewSQLiteTestStore(t)
 			}
-			st := testutil.NewSQLiteTestStoreAt(t, path)
 			var ddl string
 			require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE name = 'sources'").Scan(&ddl))
 			exec := func(query string, args ...any) {

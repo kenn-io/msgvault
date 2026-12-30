@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
 )
 
@@ -41,6 +42,20 @@ var sqliteTestStoreAt func(t *testing.T, dbPath string) *Store
 // SetSQLiteTestStoreForTest is SetPGTestStoreForTest for SQLite fixtures.
 func SetSQLiteTestStoreForTest(f func(t *testing.T, dbPath string) *Store) {
 	sqliteTestStoreAt = f
+}
+
+// EmptyArchiveForTest removes every account, message, person and participant,
+// so table tests whose cases each need an empty archive can share one store.
+// Opening another store costs far more than these deletes. Settings, seeded
+// catalogs and spent row IDs stay, so use a new store for tests of those.
+func EmptyArchiveForTest(t *testing.T, s *Store) {
+	t.Helper()
+	for _, table := range []string{
+		"source_merges", "sources", "identity_match_candidates", "persons", "participants",
+	} {
+		_, err := s.db.ExecContext(t.Context(), `DELETE FROM `+table)
+		require.NoErrorf(t, err, "empty %s", table)
+	}
 }
 
 // MessagesTableColumns returns the live column names of the messages table on

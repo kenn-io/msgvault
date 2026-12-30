@@ -431,7 +431,7 @@ func TestListChangedMessages_SameInstantUncommittedChangeIsNotStranded(t *testin
 
 	// The consumer polls while it is pending, then again once it lands.
 	waitForDatabaseClockPast(t, st, shared)
-	consumer.drain(t, st)
+	consumer.mustPoll(t, st)
 	require.NoError(tx.Commit(), "commit the pending change")
 
 	delivered := consumer.drainUntil(t, st, func() bool {
