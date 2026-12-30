@@ -64,3 +64,26 @@ func publishedPolicyFixture(t *testing.T) (*config.Config, *store.Store) {
 	t.Cleanup(func() { _ = st.Close() })
 	return c, st
 }
+
+// publishedPendingMessageArchive holds message 1 without a send time, which a
+// cache leaves out, and message 2, which the cache holds.
+func publishedPendingMessageArchive(t *testing.T) string {
+	t.Helper()
+	return publishedCacheCopy(t, "pending", func() string {
+		c, st := cachetest.OpenAnalyticsStore(t)
+		_, err := st.DB().ExecContext(t.Context(), `
+			INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'owner@example.com');
+			INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
+				VALUES (1, 1, 'thread', 'email_thread');
+			INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
+				VALUES (1, 1, 'pending', 1, 'email', NULL),
+				       (2, 1, 'message-2', 1, 'email', '2024-01-02 00:00:00');
+			INSERT INTO labels (id, name) VALUES (1, 'synthetic');
+		`)
+		require.NoError(t, err)
+		_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		require.NoError(t, err)
+		require.NoError(t, st.Close())
+		return c.Data.DataDir
+	})
+}

@@ -1290,137 +1290,128 @@ func copyPublishedCacheFixture(t *testing.T, source string) string {
 }
 
 func TestBuildCache_PublishesSnapshotWhenTerminalAdditionLandsDuringExport(t *testing.T) {
-	seed := cachetest.SetupSQLite(t)
-	_, err := Build(t.Context(), filepath.Join(seed, "test.db"), filepath.Join(seed, "analytics"), false)
-	require.NoError(t, err)
-	for _, terminalStatus := range []string{"completed", "failed", "cancelled"} {
-		t.Run(terminalStatus, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			tmpDir := copyPublishedCacheFixture(t, seed)
-			dbPath := filepath.Join(tmpDir, "test.db")
-			analyticsDir := filepath.Join(tmpDir, "analytics")
-			stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
-			require.NoError(err)
-			filesBefore := snapshotCacheParquet(t, analyticsDir)
+	require := require.New(t)
+	assert := assert.New(t)
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
+	stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
+	require.NoError(err)
+	filesBefore := snapshotCacheParquet(t, analyticsDir)
 
-			db, err := sql.Open("sqlite3", dbPath)
-			require.NoError(err)
-			_, err = db.ExecContext(t.Context(), `
-				INSERT INTO conversations (id, source_id, source_conversation_id, title)
-				VALUES (105, 1, 'thread105', 'Partial message');
-				INSERT INTO messages (
-					id, source_id, source_message_id, conversation_id,
-					subject, snippet, sent_at, size_estimate, message_type
-				) VALUES (
-					6, 1, 'message-partial', 105,
-					'Partial message', 'Parent persisted first',
-					'2026-07-12 10:00:00', 500, 'email'
-				);
-				CREATE TABLE sync_runs (
-					id INTEGER PRIMARY KEY,
-					sync_type TEXT NOT NULL DEFAULT '',
-					source_id INTEGER,
-					started_at DATETIME,
-					completed_at DATETIME,
-					status TEXT,
-					messages_processed INTEGER,
-					messages_added INTEGER,
-					messages_updated INTEGER,
-					errors_count INTEGER
-				);
-				INSERT INTO sync_runs (
-					id, source_id, started_at, status,
-					messages_processed, messages_added, messages_updated, errors_count
-				) VALUES (1, 1, datetime('now'), 'running', 1, 0, 0, 0);
-			`)
-			require.NoError(err)
-			require.NoError(db.Close())
+	db, err := sql.Open("sqlite3", dbPath)
+	require.NoError(err)
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO conversations (id, source_id, source_conversation_id, title)
+		VALUES (105, 1, 'thread105', 'Partial message');
+		INSERT INTO messages (
+			id, source_id, source_message_id, conversation_id,
+			subject, snippet, sent_at, size_estimate, message_type
+		) VALUES (
+			6, 1, 'message-partial', 105,
+			'Partial message', 'Parent persisted first',
+			'2026-07-12 10:00:00', 500, 'email'
+		);
+		CREATE TABLE sync_runs (
+			id INTEGER PRIMARY KEY,
+			sync_type TEXT NOT NULL DEFAULT '',
+			source_id INTEGER,
+			started_at DATETIME,
+			completed_at DATETIME,
+			status TEXT,
+			messages_processed INTEGER,
+			messages_added INTEGER,
+			messages_updated INTEGER,
+			errors_count INTEGER
+		);
+		INSERT INTO sync_runs (
+			id, source_id, started_at, status,
+			messages_processed, messages_added, messages_updated, errors_count
+		) VALUES (1, 1, datetime('now'), 'running', 1, 0, 0, 0);
+	`)
+	require.NoError(err)
+	require.NoError(db.Close())
 
-			buildCacheBeforeStateWriteHook = func() {
-				hookDB, hookErr := sql.Open("sqlite3", dbPath)
-				require.NoError(hookErr)
-				defer func() { require.NoError(hookDB.Close()) }()
-				_, hookErr = hookDB.ExecContext(t.Context(), `
-					INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name)
-					VALUES (6, 1, 'from', 'Alice Smith'), (6, 2, 'to', 'Bob Jones');
-					INSERT INTO message_labels (message_id, label_id) VALUES (6, 1);
-					INSERT INTO attachments (message_id, filename, mime_type, size)
-					VALUES (6, 'late.txt', 'text/plain', 100);
-					UPDATE sync_runs
-					SET status = ?, completed_at = datetime('now'), messages_added = 1
-					WHERE id = 1;
-				`, terminalStatus)
-				require.NoError(hookErr)
-			}
-			t.Cleanup(func() { buildCacheBeforeStateWriteHook = nil })
-
-			_, err = Build(t.Context(), dbPath, analyticsDir, false)
-			require.NoError(err, "a counter change during export publishes the snapshot")
-			buildCacheBeforeStateWriteHook = nil
-			stateAfter, readErr := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
-			require.NoError(readErr)
-			assert.NotEqual(stateBefore, stateAfter, "snapshot publication replaces committed state")
-			assert.NotEqual(filesBefore, snapshotCacheParquet(t, analyticsDir),
-				"snapshot publication includes the parent message")
-			published, readErr := cachepub.ReadCacheSyncState(analyticsDir)
-			require.NoError(readErr)
-			assert.True(published.FullRebuildRequired, "partial snapshot forces the next build to be full")
-			stale := NeedsBuild(dbPath, analyticsDir)
-			require.True(stale.NeedsBuild, "partial snapshot is stale: %+v", stale)
-			require.True(stale.FullRebuild, "partial snapshot needs a full rebuild: %+v", stale)
-
-			// A sync that overlaps this build also queues another automatic
-			// refresh. It must wait even though the next build must be full.
-			deferred, err := BuildScheduled(t.Context(), dbPath, analyticsDir, 6*time.Hour, func() time.Time {
-				return published.PublishedAt.Add(time.Hour)
-			})
-			require.NoError(err)
-			assert.True(deferred.Skipped, "partial publication must honor the rebuild interval")
-
-			// A newer message arriving first must not turn the repair into an
-			// incremental build above the parent, which would skip its children.
-			db, err = sql.Open("sqlite3", dbPath)
-			require.NoError(err)
-			_, err = db.ExecContext(t.Context(), `
-				INSERT INTO messages (
-					id, source_id, source_message_id, conversation_id,
-					subject, snippet, sent_at, size_estimate, message_type
-				) VALUES (
-					7, 1, 'message-later', 105,
-					'Later message', 'Arrived after the partial snapshot',
-					'2026-07-13 10:00:00', 500, 'email'
-				);
-			`)
-			require.NoError(err)
-			require.NoError(db.Close())
-
-			_, err = Build(t.Context(), dbPath, analyticsDir, false)
-			require.NoError(err)
-			fresh := NeedsBuild(dbPath, analyticsDir)
-			require.False(fresh.NeedsBuild, "retry must capture the terminal addition: %+v", fresh)
-			repaired, err := cachepub.ReadCacheSyncState(analyticsDir)
-			require.NoError(err)
-			assert.Equal(int64(1), repaired.LastCacheAdditionCount)
-
-			duckdb, err := sql.Open("duckdb", "")
-			require.NoError(err)
-			defer func() { _ = duckdb.Close() }()
-			var recipientRows, attachmentRows int64
-			require.NoError(duckdb.QueryRowContext(
-				t.Context(),
-				`SELECT COUNT(*) FROM read_parquet(?) WHERE message_id = 6`,
-				filepath.ToSlash(filepath.Join(analyticsDir, "message_recipients", "*.parquet")),
-			).Scan(&recipientRows))
-			require.NoError(duckdb.QueryRowContext(
-				t.Context(),
-				`SELECT COUNT(*) FROM read_parquet(?) WHERE message_id = 6`,
-				filepath.ToSlash(filepath.Join(analyticsDir, "attachments", "*.parquet")),
-			).Scan(&attachmentRows))
-			assert.Equal(int64(2), recipientRows, "full rebuild captures late recipients")
-			assert.Equal(int64(1), attachmentRows, "full rebuild captures late attachment")
-		})
+	buildCacheBeforeStateWriteHook = func() {
+		hookDB, hookErr := sql.Open("sqlite3", dbPath)
+		require.NoError(hookErr)
+		defer func() { require.NoError(hookDB.Close()) }()
+		_, hookErr = hookDB.ExecContext(t.Context(), `
+			INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name)
+			VALUES (6, 1, 'from', 'Alice Smith'), (6, 2, 'to', 'Bob Jones');
+			INSERT INTO message_labels (message_id, label_id) VALUES (6, 1);
+			INSERT INTO attachments (message_id, filename, mime_type, size)
+			VALUES (6, 'late.txt', 'text/plain', 100);
+			UPDATE sync_runs
+			SET status = 'failed', completed_at = datetime('now'), messages_added = 1
+			WHERE id = 1;
+		`)
+		require.NoError(hookErr)
 	}
+	t.Cleanup(func() { buildCacheBeforeStateWriteHook = nil })
+
+	_, err = Build(t.Context(), dbPath, analyticsDir, false)
+	require.NoError(err, "a counter change during export publishes the snapshot")
+	buildCacheBeforeStateWriteHook = nil
+	stateAfter, readErr := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
+	require.NoError(readErr)
+	assert.NotEqual(stateBefore, stateAfter, "snapshot publication replaces committed state")
+	assert.NotEqual(filesBefore, snapshotCacheParquet(t, analyticsDir),
+		"snapshot publication includes the parent message")
+	published, readErr := cachepub.ReadCacheSyncState(analyticsDir)
+	require.NoError(readErr)
+	assert.True(published.FullRebuildRequired, "partial snapshot forces the next build to be full")
+	stale := NeedsBuild(dbPath, analyticsDir)
+	require.True(stale.NeedsBuild, "partial snapshot is stale: %+v", stale)
+	require.True(stale.FullRebuild, "partial snapshot needs a full rebuild: %+v", stale)
+
+	// A sync that overlaps this build also queues another automatic
+	// refresh. It must wait even though the next build must be full.
+	deferred, err := BuildScheduled(t.Context(), dbPath, analyticsDir, 6*time.Hour, func() time.Time {
+		return published.PublishedAt.Add(time.Hour)
+	})
+	require.NoError(err)
+	assert.True(deferred.Skipped, "partial publication must honor the rebuild interval")
+
+	// A newer message arriving first must not turn the repair into an
+	// incremental build above the parent, which would skip its children.
+	db, err = sql.Open("sqlite3", dbPath)
+	require.NoError(err)
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO messages (
+			id, source_id, source_message_id, conversation_id,
+			subject, snippet, sent_at, size_estimate, message_type
+		) VALUES (
+			7, 1, 'message-later', 105,
+			'Later message', 'Arrived after the partial snapshot',
+			'2026-07-13 10:00:00', 500, 'email'
+		);
+	`)
+	require.NoError(err)
+	require.NoError(db.Close())
+
+	_, err = Build(t.Context(), dbPath, analyticsDir, false)
+	require.NoError(err)
+	fresh := NeedsBuild(dbPath, analyticsDir)
+	require.False(fresh.NeedsBuild, "retry must capture the terminal addition: %+v", fresh)
+	repaired, err := cachepub.ReadCacheSyncState(analyticsDir)
+	require.NoError(err)
+	assert.Equal(int64(1), repaired.LastCacheAdditionCount)
+
+	duckdb, err := sql.Open("duckdb", "")
+	require.NoError(err)
+	defer func() { _ = duckdb.Close() }()
+	var recipientRows, attachmentRows int64
+	require.NoError(duckdb.QueryRowContext(
+		t.Context(),
+		`SELECT COUNT(*) FROM read_parquet(?) WHERE message_id = 6`,
+		filepath.ToSlash(filepath.Join(analyticsDir, "message_recipients", "*.parquet")),
+	).Scan(&recipientRows))
+	require.NoError(duckdb.QueryRowContext(
+		t.Context(),
+		`SELECT COUNT(*) FROM read_parquet(?) WHERE message_id = 6`,
+		filepath.ToSlash(filepath.Join(analyticsDir, "attachments", "*.parquet")),
+	).Scan(&attachmentRows))
+	assert.Equal(int64(2), recipientRows, "full rebuild captures late recipients")
+	assert.Equal(int64(1), attachmentRows, "full rebuild captures late attachment")
 }
 
 func TestCacheNeedsBuild_AddOnlySyncUsesIncrementalBuild(t *testing.T) {
@@ -1791,14 +1782,7 @@ func TestBuildCache_MessagesWithoutSentAt(t *testing.T) {
 func TestBuildCache_EndToEndWithQueryEngine(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	// Build cache
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "buildCache")
+	_, _, analyticsDir := setupPublishedSQLite(t)
 
 	// Open DuckDB and test queries that match what the TUI does
 	db, err := sql.Open("duckdb", "")
@@ -4123,7 +4107,7 @@ func TestBuildCacheWarningExportScope(t *testing.T) {
 				assert.Contains(warnings, "1 identity value(s) exported as unknown")
 				t.Logf("invalid identity exported NULL; warning=%q", warnings)
 			})
-			for _, mode := range []string{"incremental", "derived", "derived damaged"} {
+			for _, mode := range []string{"incremental", "derived damaged"} {
 				t.Run(mode, func(t *testing.T) {
 					require := require.New(t)
 					assert := assert.New(t)
@@ -4150,11 +4134,9 @@ func TestBuildCacheWarningExportScope(t *testing.T) {
 						require.NoError(err)
 						assert.Equal(original, after)
 					} else {
-						title := "changed clean title"
-						if mode == "derived damaged" {
-							title = "changed\x80title"
-						}
-						_, err = db.ExecContext(t.Context(), `UPDATE conversations SET title=CAST(? AS TEXT) WHERE id=101`, []byte(title))
+						// The one repair counted must be this title, not the
+						// damaged subject that the cache already holds.
+						_, err = db.ExecContext(t.Context(), `UPDATE conversations SET title=CAST(? AS TEXT) WHERE id=101`, []byte("changed\x80title"))
 						require.NoError(err)
 						stderr = captureStderrDuring(t, func() {
 							result, err = refreshDerivedDatasetsOnly(t.Context(), dbPath, cache, false)

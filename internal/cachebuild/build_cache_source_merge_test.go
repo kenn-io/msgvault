@@ -17,43 +17,49 @@ import (
 )
 
 func TestBuildCacheMergedHistoryDeletionEligibility(t *testing.T) {
+	setup := require.New(t)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "archive.db")
+	analytics := filepath.Join(dir, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	history, err := st.GetOrCreateSource("gmail", "history@example.test")
+	setup.NoError(err)
+	live, err := st.GetOrCreateSource("gmail", "live@example.test")
+	setup.NoError(err)
+	var ids []int64
+	for _, source := range []*store.Source{history, live} {
+		conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic message")
+		setup.NoError(err)
+		id, err := st.UpsertMessage(&store.Message{
+			SourceID: source.ID, ConversationID: conversation, SourceMessageID: "provider-message",
+			MessageType: "email", Subject: sql.NullString{String: source.Identifier, Valid: true},
+			SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), Valid: true},
+		})
+		setup.NoError(err)
+		ids = append(ids, id)
+	}
+	_, err = Build(t.Context(), dbPath, analytics, false)
+	setup.NoError(err)
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: history.ID, IntoSourceID: live.ID,
+	})
+	setup.NoError(err)
+	staleness := NeedsBuildContext(t.Context(), dbPath, analytics)
+	assert.True(t, staleness.NeedsBuild)
+	assert.True(t, staleness.FullRebuild)
+	_, err = BuildAuto(t.Context(), dbPath, analytics)
+	setup.NoError(err)
+
 	for _, mode := range []string{"scanner", "csv"} {
 		t.Run(mode, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			cachetest.SetPairedCacheSnapshotMode(t, mode == "csv")
-			dir := t.TempDir()
-			dbPath := filepath.Join(dir, "archive.db")
-			analytics := filepath.Join(dir, "analytics")
-			st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-			history, err := st.GetOrCreateSource("gmail", "history@example.test")
-			require.NoError(err)
-			live, err := st.GetOrCreateSource("gmail", "live@example.test")
-			require.NoError(err)
-			var ids []int64
-			for _, source := range []*store.Source{history, live} {
-				conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic message")
+			if mode == "csv" {
+				analytics = filepath.Join(dir, "analytics-csv")
+				_, err := Build(t.Context(), dbPath, analytics, true)
 				require.NoError(err)
-				id, err := st.UpsertMessage(&store.Message{
-					SourceID: source.ID, ConversationID: conversation, SourceMessageID: "provider-message",
-					MessageType: "email", Subject: sql.NullString{String: source.Identifier, Valid: true},
-					SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), Valid: true},
-				})
-				require.NoError(err)
-				ids = append(ids, id)
 			}
-			_, err = Build(t.Context(), dbPath, analytics, false)
-			require.NoError(err)
-			_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
-				FromSourceID: history.ID, IntoSourceID: live.ID,
-			})
-			require.NoError(err)
-			staleness := NeedsBuildContext(t.Context(), dbPath, analytics)
-			assert.True(staleness.NeedsBuild)
-			assert.True(staleness.FullRebuild)
-			_, err = BuildAuto(t.Context(), dbPath, analytics)
-			require.NoError(err)
-
 			for _, attached := range []bool{true, false} {
 				var db *sql.DB
 				if attached {

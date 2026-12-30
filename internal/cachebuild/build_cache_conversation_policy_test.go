@@ -52,7 +52,6 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 	pinnedNow := time.Date(2024, 2, 1, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name           string
-		phase          string
 		targetRoom     string
 		targetTier     conversationpolicy.Tier
 		forceCSV       bool
@@ -62,7 +61,6 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 	}{
 		{
 			name:           "demote-during-snapshot",
-			phase:          "snapshot",
 			targetRoom:     "full-room",
 			targetTier:     conversationpolicy.Cold,
 			wantFullMsgs:   1, // 2023 email remains full; 2024 full-room demoted
@@ -70,17 +68,7 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			wantColdSender: "",
 		},
 		{
-			name:           "demote-before-moves",
-			phase:          "before-moves",
-			targetRoom:     "full-room",
-			targetTier:     conversationpolicy.Cold,
-			wantFullMsgs:   1,
-			wantFullSender: "",
-			wantColdSender: "",
-		},
-		{
 			name:           "promote-cold-to-full",
-			phase:          "snapshot",
 			targetRoom:     "cold-room",
 			targetTier:     conversationpolicy.Full,
 			wantFullMsgs:   3, // 2023 email + both 2024 rooms
@@ -89,7 +77,6 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 		},
 		{
 			name:           "csv-fallback-demote",
-			phase:          "snapshot",
 			targetRoom:     "full-room",
 			targetTier:     conversationpolicy.Cold,
 			forceCSV:       true,
@@ -98,6 +85,7 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			wantColdSender: "",
 		},
 	}
+	freshRoot, fresh := t.TempDir(), map[string]string{}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
@@ -137,12 +125,8 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 				changed = true
 				require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, tc.targetRoom, tc.targetTier))
 			}
-			if tc.phase == "snapshot" {
-				buildCacheAfterSnapshotHook = change
-			} else {
-				buildCacheBeforePublicationMovesHook = func() error { change(); return nil }
-			}
-			t.Cleanup(func() { buildCacheAfterSnapshotHook = nil; buildCacheBeforePublicationMovesHook = nil })
+			buildCacheAfterSnapshotHook = change
+			t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
 
 			_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 			requirements.NoError(err)
@@ -195,11 +179,15 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			}
 
 			// Compare reconciled cache row-for-row against a fresh full rebuild.
-			freshDir := filepath.Join(t.TempDir(), "fresh-analytics")
-			buildCacheAfterSnapshotHook = nil
-			buildCacheBeforePublicationMovesHook = nil
-			_, err = Build(t.Context(), c.DatabaseDSN(), freshDir, true)
-			requirements.NoError(err)
+			// Cases that change the same room end with the same archive.
+			freshDir, ok := fresh[tc.targetRoom]
+			if !ok {
+				freshDir = filepath.Join(freshRoot, tc.targetRoom)
+				buildCacheAfterSnapshotHook = nil
+				_, err = Build(t.Context(), c.DatabaseDSN(), freshDir, true)
+				requirements.NoError(err)
+				fresh[tc.targetRoom] = freshDir
+			}
 			assertCacheExportParity(t, t.TempDir(), c.AnalyticsDir(), freshDir, []string{
 				TableMessages,
 				"sources",

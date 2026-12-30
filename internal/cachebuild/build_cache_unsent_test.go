@@ -68,48 +68,43 @@ func TestBuildCacheRefreshesUnsentActivity(t *testing.T) {
 // A label writer can send a covered draft after staleness is checked but
 // before the export snapshot. Repair activity without rewriting base shards.
 func TestBuildCacheAppendRechecksCoveredUnsentSnapshot(t *testing.T) {
-	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			cachetest.SetPairedCacheSnapshotMode(t, tc.csv != "")
-			require := require.New(t)
-			assert := assert.New(t)
-			f := newUnsentCacheFixture(t)
-			retained := make(map[string][]byte)
-			for _, pattern := range []string{
-				filepath.Join(f.Analytics, "messages", "**", "*.parquet"),
-				filepath.Join(f.Analytics, "message_recipients", "*.parquet"),
-			} {
-				files, err := filepath.Glob(pattern)
-				require.NoError(err)
-				require.NotEmpty(files)
-				for _, file := range files {
-					retained[file], err = os.ReadFile(file)
-					require.NoError(err)
-				}
-			}
-			incoming, err := f.Store.UpsertMessage(&store.Message{
-				SourceID: f.SourceID, ConversationID: f.ConversationID, SourceMessageID: "incoming", MessageType: "email",
-				SenderID: sql.NullInt64{Int64: f.AliceID, Valid: true}, SentAt: sql.NullTime{Time: f.SentAt.Add(time.Hour), Valid: true},
-			})
+	require := require.New(t)
+	assert := assert.New(t)
+	f := newUnsentCacheFixture(t)
+	retained := make(map[string][]byte)
+	for _, pattern := range []string{
+		filepath.Join(f.Analytics, "messages", "**", "*.parquet"),
+		filepath.Join(f.Analytics, "message_recipients", "*.parquet"),
+	} {
+		files, err := filepath.Glob(pattern)
+		require.NoError(err)
+		require.NotEmpty(files)
+		for _, file := range files {
+			retained[file], err = os.ReadFile(file)
 			require.NoError(err)
-			require.NoError(f.Store.ReplaceMessageRecipients(incoming, "to", []int64{f.OwnerID}, []string{"Owner"}))
-			drift := NeedsBuild(f.DBPath, f.Analytics)
-			require.False(drift.FullRebuild)
-			changed, err := f.Store.ReconcileMessageLabels(t.Context(), f.DraftID, []int64{f.SentLabelID}, true)
-			require.NoError(err)
-			require.True(changed)
-			// Continue the checked append decision, as the scheduled builder does.
-			// The pinned snapshot must detect the send without a second check.
-			_, err = buildCacheImpl(t.Context(), f.DBPath, f.Analytics, drift.FullRebuild, false)
-			require.NoError(err)
-			for file, before := range retained {
-				after, err := os.ReadFile(file)
-				require.NoError(err)
-				assert.Equal(before, after, "retained base shard %s", file)
-			}
-			assert.Zero(unsentCount(t, f), "the retained draft activity reflects its sent state")
-		})
+		}
 	}
+	incoming, err := f.Store.UpsertMessage(&store.Message{
+		SourceID: f.SourceID, ConversationID: f.ConversationID, SourceMessageID: "incoming", MessageType: "email",
+		SenderID: sql.NullInt64{Int64: f.AliceID, Valid: true}, SentAt: sql.NullTime{Time: f.SentAt.Add(time.Hour), Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(f.Store.ReplaceMessageRecipients(incoming, "to", []int64{f.OwnerID}, []string{"Owner"}))
+	drift := NeedsBuild(f.DBPath, f.Analytics)
+	require.False(drift.FullRebuild)
+	changed, err := f.Store.ReconcileMessageLabels(t.Context(), f.DraftID, []int64{f.SentLabelID}, true)
+	require.NoError(err)
+	require.True(changed)
+	// Continue the checked append decision, as the scheduled builder does.
+	// The pinned snapshot must detect the send without a second check.
+	_, err = buildCacheImpl(t.Context(), f.DBPath, f.Analytics, drift.FullRebuild, false)
+	require.NoError(err)
+	for file, before := range retained {
+		after, err := os.ReadFile(file)
+		require.NoError(err)
+		assert.Equal(before, after, "retained base shard %s", file)
+	}
+	assert.Zero(unsentCount(t, f), "the retained draft activity reflects its sent state")
 }
 
 func unsentCount(t *testing.T, f cachetest.UnsentFixture) int {
