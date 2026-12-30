@@ -982,11 +982,6 @@ func (s *Store) withTxLockedContext(
 		logger.Log(ctx, level, "sql tx begin failed", "error", err.Error())
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	if !joined {
-		// A panic in a callback (including SQL diagnostics) must release the
-		// writer before the caller saves its failure checkpoint.
-		defer func() { _ = tx.Rollback() }()
-	}
 	if preFence != nil {
 		if err := preFence(tx); err != nil {
 			if !joined {
