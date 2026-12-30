@@ -26,6 +26,7 @@ import (
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -230,7 +231,7 @@ func TestMCPLocalRecoveryStartsReplacementDaemon(t *testing.T) {
 	cfg, err := config.Load(path, home)
 	requirements.NoError(err)
 	assertions.Equal(filepath.Clean(dataDir), filepath.Clean(cfg.Data.DataDir))
-	emptyArchive.place(t, cfg.DatabaseDSN())
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
 	ctx := withStoreResolverConfig(t, cfg)
 	invocationFromContext(ctx).options = invocationOptions{cfgFile: path, cfgFileChanged: true}

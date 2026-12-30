@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 const providerSetupSecretCanary = "provider-setup-secret-canary"
@@ -1321,7 +1322,7 @@ func TestPersonProviderDefaultDependenciesResolveCredentialsAfterConfigLoad(t *t
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	emptyArchive.place(t, loaded.DatabaseDSN())
+	testutil.WriteSQLiteTestArchive(t, loaded.DatabaseDSN())
 	t.Setenv("LIVE_PROVIDER_KEY", providerSetupSecretCanary)
 	deps := defaultPersonProviderCommandDeps()
 
@@ -1394,7 +1395,7 @@ func TestPersonProviderDefaultDependenciesResolveStoredCredentialsAfterConfigLoa
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	emptyArchive.place(t, loaded.DatabaseDSN())
+	testutil.WriteSQLiteTestArchive(t, loaded.DatabaseDSN())
 	deps := defaultPersonProviderCommandDeps()
 
 	st := lendEmptyArchive(t)

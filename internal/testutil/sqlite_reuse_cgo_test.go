@@ -18,12 +18,12 @@ import (
 func reuseSQLiteStoresForTest(t *testing.T) {
 	t.Helper()
 	require.Empty(t, sqliteReuse.dir)
-	sqliteReuse.dir = t.TempDir()
+	sqliteReuse.dir, sqliteReuse.all = t.TempDir(), true
 	t.Cleanup(func() {
 		for _, archive := range sqliteReuse.idle {
 			assert.NoError(t, archive.close())
 		}
-		sqliteReuse.dir, sqliteReuse.next, sqliteReuse.idle = "", 0, nil
+		sqliteReuse.dir, sqliteReuse.all, sqliteReuse.next, sqliteReuse.idle = "", false, 0, nil
 	})
 }
 
@@ -159,4 +159,13 @@ func TestChangedSQLiteStoreIsNotReused(t *testing.T) {
 			assert.NotSame(t, changed, NewSQLiteTestStore(t).DB())
 		})
 	}
+}
+
+func TestSQLiteStoreReuseOnRequest(t *testing.T) {
+	reuseSQLiteStoresForTest(t)
+	sqliteReuse.all = false
+	var used *sql.DB
+	t.Run("use", func(t *testing.T) { used = NewReusedSQLiteTestStore(t).DB() })
+	assert.NotSame(t, used, NewSQLiteTestStore(t).DB(), "only a test that asks gets a used archive")
+	assert.Same(t, used, NewReusedSQLiteTestStore(t).DB())
 }

@@ -922,7 +922,7 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 		logger := testLoggerValue()
 
 		tmpDir := t.TempDir()
-		emptyArchive.place(t, filepath.Join(tmpDir, "msgvault.db"))
+		testutil.WriteSQLiteTestArchive(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		savedCfg := cfg
 		savedLogger := logger
@@ -979,7 +979,7 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 		logger := testLoggerValue()
 
 		tmpDir := t.TempDir()
-		emptyArchive.place(t, filepath.Join(tmpDir, "msgvault.db"))
+		testutil.WriteSQLiteTestArchive(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		savedCfg := cfg
 		savedLogger := logger

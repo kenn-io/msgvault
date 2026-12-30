@@ -281,7 +281,7 @@ func TestRunBackupRestoreIntoNonexistentConfiguredDataDir(t *testing.T) {
 	ctx := t.Context()
 	sourceDir := t.TempDir()
 	dbPath := filepath.Join(sourceDir, "msgvault.db")
-	emptyArchive.place(t, dbPath)
+	testutil.WriteSQLiteTestArchive(t, dbPath)
 	attachmentsDir := filepath.Join(sourceDir, "attachments")
 	require.NoError(os.MkdirAll(attachmentsDir, 0o700), "create source attachments")
 
@@ -343,7 +343,7 @@ func TestRunBackupRestoreRejectsDaemonClaimAfterPreflight(t *testing.T) {
 	ctx := t.Context()
 	sourceDir := t.TempDir()
 	dbPath := filepath.Join(sourceDir, "msgvault.db")
-	emptyArchive.place(t, dbPath)
+	testutil.WriteSQLiteTestArchive(t, dbPath)
 	attachmentsDir := filepath.Join(sourceDir, "attachments")
 	require.NoError(os.MkdirAll(attachmentsDir, 0o700), "create source attachments")
 

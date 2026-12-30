@@ -15,7 +15,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -98,7 +100,15 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 		Size: int64(len(content)), SourceAttachmentID: key, SourcePartKey: key, ContentID: key,
 		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
-	refreshes := recordCacheRebuilds(t, configuration)
+	rebuilds := 0
+	previous := buildCacheAfterWrite
+	t.Cleanup(func() { buildCacheAfterWrite = previous })
+	buildCacheAfterWrite = func(_ context.Context, dbPath, analyticsDir string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
+		assert.Equal(configuration.DatabaseDSN(), dbPath)
+		assert.Equal(configuration.AnalyticsDir(), analyticsDir)
+		rebuilds++
+		return &cachebuild.Result{}, nil
+	}
 	before, err := st.DerivedDataRevisionContext(t.Context())
 	require.NoError(err)
 
@@ -110,7 +120,7 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 	require.NotNil(invocationFromCommand(command))
 	require.Same(configuration, invocationFromCommand(command).cfg)
 	require.NoError(command.ExecuteContext(testCtx))
-	assert.Equal([]int{1}, *refreshes, "reused images must refresh the outdated cache")
+	assert.Equal(1, rebuilds, "reused images must refresh the outdated cache")
 	// Without a new revision the rebuild would keep the message's cached attachment count.
 	after, err := st.DerivedDataRevisionContext(t.Context())
 	require.NoError(err)

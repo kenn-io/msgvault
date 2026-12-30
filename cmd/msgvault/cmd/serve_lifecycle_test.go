@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
@@ -1184,7 +1185,7 @@ func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
 	t.Setenv(servePersistentChildEnv, "false")
 	t.Setenv(daemonIdleTimeoutEnv, "1ms")
 	c := lifecycleTestConfig(t.TempDir())
-	emptyArchive.place(t, c.DatabaseDSN())
+	testutil.WriteSQLiteTestArchive(t, c.DatabaseDSN())
 	c.Server.APIPort = 0
 	c.Vector.Enabled = false
 	c.Analytics.Engine = config.AnalyticsEngineSQL
