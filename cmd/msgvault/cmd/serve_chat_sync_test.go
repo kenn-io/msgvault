@@ -548,3 +548,52 @@ func TestManualMetaSyncPanicRecordsFailedRun(t *testing.T) {
 		})
 	}
 }
+
+func TestMetaRegistrationRetryAfterOutputPanic(t *testing.T) {
+	t.Setenv("EXAMPLE_META_TOKEN", "synthetic-page-token")
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"data":[]}`
+		switch path.Base(r.URL.Path) {
+		case "me":
+			body = `{"id":"100","name":"Example Page","category":"Community"}`
+		case "100":
+			body = `{"id":"100","instagram_business_account":{"id":"200","username":"example"}}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	for _, tt := range []struct{ provider, sourceType, identifier string }{
+		{"facebook-comments", meta.SourceType, meta.SourceIdentifier("9", "100")},
+		{"instagram-comments", meta.InstagramSourceType, meta.InstagramSourceIdentifier("9", "100", "200")},
+	} {
+		t.Run(tt.provider, func(t *testing.T) {
+			cfg := sourceTestConfig(t)
+			cfg.FacebookComments = []config.FacebookCommentsSource{{Identifier: "page", AppID: "9", PageID: "100", TokenEnv: "EXAMPLE_META_TOKEN"}}
+			cfg.InstagramComments = []config.InstagramCommentsSource{{Identifier: "account", AppID: "9", PageID: "100", InstagramAccountID: "200", TokenEnv: "EXAMPLE_META_TOKEN"}}
+			st := testutil.NewTestStore(t)
+			adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
+			fired := false
+			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", tt.provider, "add", "--log-sql"}}, func(event api.CLIRunEvent) error {
+				// The importer reloads the source under its execution lock.
+				if !fired && strings.Contains(event.Data, "display_name") && strings.Contains(event.Data, "FROM sources WHERE id =") {
+					fired = true
+					panic("source lookup log failed")
+				}
+				return nil
+			})
+			require.True(t, fired, "did not reach the source lookup")
+			require.Error(t, err)
+			for _, action := range []string{"add", "sync"} {
+				var events chatSyncEvents
+				err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", tt.provider, action}}, events.emit)
+				assert.NoError(t, err, "%s after panic: %s", action, events.stderr.String())
+			}
+			source, err := st.GetSourceByTypeAndIdentifier(t.Context(), tt.sourceType, tt.identifier)
+			require.NoError(t, err)
+			run, err := st.GetLatestSync(source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusCompleted, run.Status)
+		})
+	}
+}
