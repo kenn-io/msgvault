@@ -90,8 +90,7 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 		PersonID: person.ID, Envelope: envelope,
 	})
 	require.NoError(err)
-	_, err = st.RetirePersonUIDAliasContext(ctx, "retired-bob", &person.ID, "merge")
-	require.NoError(err)
+	testutil.InsertPersonUIDAlias(t, st, "retired-bob", &person.ID, "merge")
 	require.NoError(st.Close(), "close test archive")
 
 	oldRows, oldOutput := subsetRows, subsetOutput
@@ -128,8 +127,7 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 	_, err = profiles.GetVCardResourceEnvelopeContext(ctx, "address-book", "source-bob")
 	require.ErrorIs(err, store.ErrVCardResourceNotFound,
 		"--include-profiles alone must not copy opaque vCard bodies")
-	_, err = profiles.ResolveRetiredPersonUIDContext(ctx, "retired-bob")
-	require.ErrorIs(err, store.ErrPersonUIDAliasNotFound)
+	assert.False(testutil.PersonUIDAliasExists(t, profiles, "retired-bob"))
 
 	// The bodies cannot be copied without the profiles they project into,
 	// and the command must say so up front rather than warn about copying
@@ -163,8 +161,7 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 		ctx, "address-book", "source-bob")
 	require.NoError(err)
 	assert.Equal(raw, copied.OriginalRawBytes)
-	alias, err := resources.ResolveRetiredPersonUIDContext(ctx, "retired-bob")
+	alias, err := resources.GetPersonByUIDContext(ctx, "retired-bob")
 	require.NoError(err)
-	require.NotNil(alias.SurvivingPersonID)
-	assert.Equal(person.ID, *alias.SurvivingPersonID)
+	assert.Equal(person.ID, alias.ID)
 }

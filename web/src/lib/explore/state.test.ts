@@ -1178,6 +1178,20 @@ describe('ExploreState history ownership', () => {
     }
   });
 
+  it('keeps the remembered mode when a search follows an applied fallback', () => {
+    window.history.replaceState(null, '', '/');
+    const state = new ExploreState(window);
+    state.commitSearchIn('everything', 'orchard', 'hybrid');
+    state.applySearchMode('full_text');
+    expect(window.location.search).toContain('mode=hybrid');
+    state.commitSearchIn('everything', 'pear', state.current.searchMode);
+    state.replaceSearchDraft('plum', 'full_text');
+    state.commitSearch('plum', 'full_text');
+    expect(localStorage.getItem(SEARCH_MODE_PREFERENCE_KEY)).toBe('hybrid');
+    state.destroy();
+    localStorage.removeItem(SEARCH_MODE_PREFERENCE_KEY);
+  });
+
   it('commits a search into another workspace as one history entry', () => {
     window.history.replaceState(null, '', '/?workspace=sources&mode=full_text');
     const state = new ExploreState(window);
@@ -1875,6 +1889,15 @@ it('keeps embedded person navigation detached from shell history', () => {
   expect(window.location.href).toBe(address);
   expect(window.history.state).toEqual({ marker: 'outer' });
   state.destroy();
+});
+
+it('preserves a conversation scope alongside a source drill-down in the URL', () => {
+  const filters = [
+    { dimension: 'conversation_scope' as const, values: ['conversation:812', 'source:2'] },
+    { dimension: 'source' as const, values: ['1'] },
+  ];
+  const url = serializeExploreURLState({ ...defaultExploreURLState, filters });
+  expect(parseExploreURLState(url).filters).toEqual(filters);
 });
 
 it('round-trips provider Inbox Unread filters through the URL', () => {

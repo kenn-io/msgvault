@@ -1,6 +1,11 @@
 package cmd
 
-import "github.com/spf13/cobra"
+import (
+	"errors"
+
+	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
+)
 
 func init() {
 	rootCmd.AddCommand(newDraftComposeCommand())
@@ -12,7 +17,19 @@ func newDraftComposeCommand() *cobra.Command {
 		Short: "Create an email, native Beeper, or local chat draft",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runDaemonCLICommandHTTPFromCobra(cmd, nil)
+			flags := cmd.Flags()
+			if !flags.Changed("conversation") {
+				if flags.Changed("reply-to") {
+					return usageErr(cmd, errors.New("--reply-to requires --conversation"))
+				}
+				if !flags.Changed("account") && !flags.Changed("source-id") {
+					return usageErr(cmd, errors.New("--account or --source-id is required for drafts outside a conversation"))
+				}
+				if !flags.Changed("to") && !flags.Changed("cc") && !flags.Changed("bcc") {
+					return usageErr(cmd, errors.New("at least one of --to, --cc, or --bcc is required for drafts outside a conversation"))
+				}
+			}
+			return runDraftCommand(api.DraftCompose)(cmd, nil)
 		},
 	}
 	command.Flags().String("account", "", "source account or display name")

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -33,6 +34,7 @@ const (
 
 // sweepTarget is a done conversation eligible for reply archiving.
 type sweepTarget struct {
+	retention    conversationpolicy.Tier
 	convID       int64
 	title        string
 	toRecipients []messageRecipient
@@ -262,7 +264,7 @@ func (imp *Importer) sweepRange(ctx context.Context, syncID int64, scope, floor 
 		}
 	}
 	day := tsTime(queryFloor).In(loc)
-	day = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, loc)
+	day = dayStart(day.Year(), day.Month(), day.Day(), loc)
 	end := searchEnd.In(loc)
 	for !day.After(end) {
 		nextDay := nextDayStart(day, loc)
@@ -546,7 +548,7 @@ func (imp *Importer) recordSweepDebt(ctx context.Context, syncID int64, hits []S
 		cc := &convScope{
 			channelID: cid, title: target.title, convID: target.convID, sourceID: imp.sourceID,
 			syncID: syncID, opts: imp.opts, cs: state.Conversations[cid],
-			toRecipients: target.toRecipients, budgetUsed: budget.used,
+			retention: target.retention, toRecipients: target.toRecipients, budgetUsed: budget.used,
 		}
 		if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
 			return err
@@ -558,12 +560,25 @@ func (imp *Importer) recordSweepDebt(ctx context.Context, syncID int64, hits []S
 
 // nextDayStart returns the start of the calendar day after day in loc,
 // honoring the zone's historical DST rules: a transition day is 23 or 25
-// hours long, and a midnight that does not exist normalizes forward. This
+// hours long, and a day without a midnight starts at the clock change. This
 // boundary is load-bearing for certification — search files messages by the
 // zone's civil day (probed live), so a fixed-offset boundary could certify
 // an hour the day's query never served.
 func nextDayStart(day time.Time, loc *time.Location) time.Time {
-	return time.Date(day.Year(), day.Month(), day.Day()+1, 0, 0, 0, 0, loc)
+	return dayStart(day.Year(), day.Month(), day.Day()+1, loc)
+}
+
+// dayStart returns the first instant of a calendar day in loc.
+func dayStart(year int, month time.Month, day int, loc *time.Location) time.Time {
+	start := time.Date(year, month, day, 0, 0, 0, 0, loc)
+	// Where the clock skips midnight, time.Date can return an instant that is
+	// still on the day before. The new day then starts at the clock change.
+	if want := time.Date(year, month, day, 0, 0, 0, 0, time.UTC); start.Day() != want.Day() {
+		if _, change := start.ZoneBounds(); !change.IsZero() {
+			return change
+		}
+	}
+	return start
 }
 
 // overlapFloor returns the boundary minus the lag margin: the instant from

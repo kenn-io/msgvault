@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -69,28 +71,28 @@ func TestMultipleConnectionsSyncUsesOwningCredentials(t *testing.T) {
 	mu.Lock()
 	assertions.Equal([]string{"work"}, principals)
 	mu.Unlock()
-	personalMapping, err := st.GetCardDAVResourceContext(t.Context(), personalBooks[0].ID, server.URL+"/shared/person.vcf")
+	personalMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), personalBooks[0].ID, server.URL+"/shared/person.vcf")
 	require.NoError(err)
-	workMapping, err := st.GetCardDAVResourceContext(t.Context(), workBooks[0].ID, server.URL+"/shared/person.vcf")
+	workMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), workBooks[0].ID, server.URL+"/shared/person.vcf")
 	require.NoError(err)
 	assertions.Equal("example-personal", personalMapping.RemoteUID)
 	assertions.Equal("example-work", workMapping.RemoteUID)
 	require.NotNil(personalMapping.PersonID)
 	require.NotNil(workMapping.PersonID)
 	assertions.NotEqual(*personalMapping.PersonID, *workMapping.PersonID)
-	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 25, nil, workAccount.ID)
+	runs, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 25, nil, workAccount.ID)
 	require.NoError(err)
 	require.Len(runs, 1)
 	assertions.Equal(runs[0].ID, workRunID)
-	assertions.Equal(store.CardDAVSyncRunSucceeded, runs[0].State)
+	assertions.Equal(carddavrepo.SyncRunSucceeded, runs[0].State)
 	// Retry gates are selected independently even on the same origin.
-	require.NoError(st.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(time.Hour), workAccount.ID))
+	require.NoError(carddavrepo.New(st.Core()).SetRetryAfter(t.Context(), time.Now().Add(time.Hour), workAccount.ID))
 	_, err = work.Sync(t.Context(), SyncOptions{})
-	require.ErrorIs(err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(err, carddavrecord.ErrRetryAfter)
 	_, err = personal.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
-	_, err = st.GetCardDAVPublicationContext(t.Context(), abandonedPersonID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), abandonedPersonID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 	// Explicit mutations must reject a foreign owner before touching its pending
 	// intent or issuing a request, even though both books have identical URLs.
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), *personalMapping.PersonID)
@@ -107,7 +109,7 @@ func TestMultipleConnectionsSyncUsesOwningCredentials(t *testing.T) {
 	mu.Lock()
 	assertions.Len(principals, before)
 	mu.Unlock()
-	after, err := st.GetCardDAVPublicationContext(t.Context(), *personalMapping.PersonID)
+	after, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), *personalMapping.PersonID)
 	require.NoError(err)
 	assertions.Equal(pending, after)
 	_, err = work.PreviewPublication(t.Context(), *personalMapping.PersonID)
@@ -123,7 +125,7 @@ func TestMultipleConnectionsSyncUsesOwningCredentials(t *testing.T) {
 	before = len(principals)
 	mu.Unlock()
 	_, err = work.Sync(t.Context(), SyncOptions{})
-	require.ErrorIs(err, store.ErrCardDAVStalePlan)
+	require.ErrorIs(err, carddavrecord.ErrStalePlan)
 	mu.Lock()
 	assertions.Len(principals, before)
 	mu.Unlock()
@@ -140,12 +142,12 @@ func TestMultipleConnectionsRejectForeignConflictBeforeNetwork(t *testing.T) {
 	personal, st, book := newPullService(t, server, false)
 	resource, err := parseRemoteResource(book.CanonicalURL+"person.vcf", `"one"`, []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:example-person\r\nFN:Example Person\r\nEMAIL:person@example.com\r\nEND:VCARD\r\n"))
 	require.NoError(err)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: 1,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{resource}})
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{AddressBookID: book.ID, ConnectionGeneration: 1,
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{resource}})
 	require.NoError(err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, resource.Href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, resource.Href)
 	require.NoError(err)
-	conflict, err := st.RecordCardDAVConflictContext(t.Context(), store.CardDAVConflictCapture{AddressBookID: book.ID,
+	conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavrecord.ConflictCapture{AddressBookID: book.ID,
 		Href: resource.Href, ExpectedMappingRevision: mapping.MappingRevision, BaseLocalHash: mapping.LocalHash,
 		LocalHash: mapping.LocalHash, BaseRemoteHash: mapping.RemoteSemanticHash, BaseRemoteETag: mapping.RemoteETag,
 		RemoteETag: `"two"`, LocalBody: resource.RemoteBody, RemoteBody: resource.RemoteBody})
@@ -154,7 +156,7 @@ func TestMultipleConnectionsRejectForeignConflictBeforeNetwork(t *testing.T) {
 	err = work.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepRemote)
 	require.ErrorIs(err, ErrConnectionMismatch)
 	assertions.Zero(requests)
-	after, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	after, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
 	assertions.Equal(conflict, after)
 }

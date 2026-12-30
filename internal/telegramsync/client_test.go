@@ -36,6 +36,21 @@ func TestGuardAllowsReadMethod(t *testing.T) {
 	assert.True(t, mock.AllWereMet())
 }
 
+func TestGuardAllowsFileDownloadOnSyncClient(t *testing.T) {
+	var sent []uint32
+	next := tgmock.Invoker(func(b bin.Encoder) (bin.Encoder, error) {
+		msg, ok := b.(typed)
+		require.True(t, ok)
+		sent = append(sent, msg.TypeID())
+		return &tg.UploadFile{Type: &tg.StorageFileJpeg{}}, nil
+	})
+	api := tg.NewClient(chain(next, readOnly(syncReadOnlyMethods)))
+
+	_, err := api.UploadGetFile(t.Context(), &tg.UploadGetFileRequest{Location: &tg.InputDocumentFileLocation{ID: 1}, Limit: 1024})
+	require.NoError(t, err)
+	assert.Equal(t, []uint32{tg.UploadGetFileRequestTypeID}, sent)
+}
+
 func TestGuardBlocksWriteAndLoginMethodsOnSyncClient(t *testing.T) {
 	sent := false
 	next := tgmock.Invoker(func(bin.Encoder) (bin.Encoder, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -29,16 +30,15 @@ func startSearchStatus(ctx context.Context, prefix string, info HTTPStoreInfo) f
 	if !isatty.IsTerminal(os.Stderr.Fd()) && !isatty.IsCygwinTerminal(os.Stderr.Fd()) {
 		return func() {}
 	}
+	var cfg *config.Config
+	if inv := invocationFromContext(ctx); inv != nil {
+		cfg = inv.cfg
+	}
 	line := &searchStatusLine{
-		out:    os.Stderr,
-		prefix: prefix,
-		fetchOp: daemonOperationFetcher(info.URL, httpStoreAPIKey(info, func() *config.Config {
-			if state := invocationFromContext(ctx); state != nil {
-				return state.cfg
-			}
-			return nil
-		}())),
-		start: time.Now(),
+		out:     os.Stderr,
+		prefix:  prefix,
+		fetchOp: daemonOperationFetcher(info.httpClient(cfg), info.URL, httpStoreAPIKey(info, cfg), info.localToken),
+		start:   time.Now(),
 	}
 	_, _ = fmt.Fprint(line.out, prefix)
 	line.width = len(prefix)
@@ -109,9 +109,13 @@ func formatSearchStatus(prefix string, elapsed time.Duration, op *api.OperationH
 
 // daemonOperationFetcher reports what the daemon is working on, best-effort:
 // nil when the daemon is idle, unreachable, or predates operation reporting.
-func daemonOperationFetcher(baseURL, apiKey string) func(context.Context) *api.OperationHealth {
+func daemonOperationFetcher(httpClient *http.Client, baseURL, apiKey, runtimeToken string) func(context.Context) *api.OperationHealth {
 	return func(ctx context.Context) *api.OperationHealth {
-		health := fetchDaemonHealthWithAPIKey(ctx, baseURL, apiKey)
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		// Use the selected transport for the entire probe. A public /health
+		// fallback would bypass remote trust and has no operation details.
+		health := fetchDaemonHealthEndpoint(ctx, httpClient, baseURL, apiKey, runtimeToken, false)
 		if health == nil {
 			return nil
 		}

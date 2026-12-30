@@ -167,6 +167,7 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 			if err := execution.Release(); err != nil {
 				return result, fmt.Errorf("release %s source: %w", i.kind, err)
 			}
+			i.store.AttachSavedContacts(ctx)
 			i.refreshCache(ctx, src.Type+":"+src.Identifier, source.ID, item.SourceMessageID)
 			return result, nil
 		}

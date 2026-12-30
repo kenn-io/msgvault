@@ -14,10 +14,10 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/kit/textcut"
 	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/msgvault/internal/jsonexact"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -537,5 +537,5 @@ func normalizePersonSemanticText(value string) string {
 }
 
 func capPersonSemanticUTF8(value string) string {
-	return textutil.PrefixBytes(strings.ToValidUTF8(value, "\uFFFD"), MaxPersonSemanticDocumentBytes)
+	return textcut.PrefixBytes(strings.ToValidUTF8(value, "\uFFFD"), MaxPersonSemanticDocumentBytes)
 }

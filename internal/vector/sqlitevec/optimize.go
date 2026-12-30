@@ -115,6 +115,12 @@ func modelConfigFor(snapshot generationVectorSnapshot) acceleratorModelConfig {
 	}
 }
 
+// ChunkCount returns the trigger-maintained number of message vectors.
+func (b *Backend) ChunkCount(ctx context.Context, gen vector.GenerationID) (int64, error) {
+	snapshot, err := b.generationVectorSnapshot(ctx, gen)
+	return snapshot.Count, err
+}
+
 func (b *Backend) generationVectorSnapshot(
 	ctx context.Context,
 	generationID vector.GenerationID,

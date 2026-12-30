@@ -7,9 +7,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 type directoryPeopleBackend struct {
@@ -46,7 +48,7 @@ func TestMCPListDirectoryPeopleForwardsQueryAndReturnsRows(t *testing.T) {
 			ID: 7, DisplayName: new("Alice Example"), Revision: 4,
 			VCardUID: "person-7", CardDAVBindings: []store.CardDAVBinding{{
 				Connection: "personal", Book: "Personal", Href: "https://contacts.example.test/book/person.vcf",
-				RemoteUID: "urn:uuid:remote-7", MappingStatus: store.CardDAVMappingMapped,
+				RemoteUID: "urn:uuid:remote-7", MappingStatus: carddavrecord.MappingMapped,
 			}},
 			PrimaryChannel: "chat", ContactState: "active", LastContactAt: &after,
 			Categories: []string{"friend"}, Organizations: []string{"Example Org"},
@@ -146,11 +148,14 @@ func TestMCPListDirectoryPeopleSanitizesUnavailableAndNilPages(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			backend := &directoryPeopleBackend{page: test.page, err: test.err}
-			h := &handlers{engine: &querytest.MockEngine{}, directoryBackend: backend}
-			result, err := h.listDirectoryPeople(t.Context(), toolRequest{arguments: map[string]any{}})
+			h := &handlers{
+				Engine:           &querytest.MockEngine{},
+				directoryBackend: backend,
+			}
+			result, err := h.listDirectoryPeople(t.Context(), contract.Request{Arguments: map[string]any{}})
 			require.Error(t, err)
 			assert.Nil(t, result)
-			var internal *internalError
+			var internal *contract.InternalError
 			assert.ErrorAs(t, err, &internal)
 		})
 	}
@@ -158,12 +163,10 @@ func TestMCPListDirectoryPeopleSanitizesUnavailableAndNilPages(t *testing.T) {
 
 func TestMCPListDirectoryPeopleRequiresDirectoryLister(t *testing.T) {
 	require := require.New(t)
-	result, err := (&handlers{
-		engine: &querytest.MockEngine{},
-	}).listDirectoryPeople(t.Context(), toolRequest{arguments: map[string]any{}})
+	result, err := (&handlers{Engine: &querytest.MockEngine{}}).listDirectoryPeople(t.Context(), contract.Request{Arguments: map[string]any{}})
 	require.Error(err)
 	assert.Nil(t, result)
-	var internal *internalError
+	var internal *contract.InternalError
 	require.ErrorAs(err, &internal)
 }
 

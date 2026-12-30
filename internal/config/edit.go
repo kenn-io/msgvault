@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -241,12 +242,69 @@ func ValidateConfigTableEdits(snapshot ConfigFile, edits []TableEdit) error {
 	return err
 }
 
+// CaseInsensitiveKeyRemovals builds removal edits for keys matching table.name case-insensitively.
+func CaseInsensitiveKeyRemovals(keys toml.MetaData, table, name string, keepCanonical bool) []Edit {
+	var removes []Edit
+	for _, key := range keys.Keys() {
+		if !tomlKeyMatchesFold(key, table, name) {
+			continue
+		}
+		if keepCanonical && key[0] == table && key[1] == name {
+			continue
+		}
+		removes = append(removes, Edit{Key: key[0] + "." + key[1], Remove: true})
+	}
+	return removes
+}
+
+// PreviewConfigTableEditsAfter applies optional key removals before validating table edits.
+func PreviewConfigTableEditsAfter(snapshot ConfigFile, removes []Edit, edits []TableEdit) (ConfigFile, error) {
+	return previewConfigTransform(snapshot, tableEditsAfter(removes, edits))
+}
+
+// EditConfigTablesAfter applies optional key removals before persisting table edits.
+func EditConfigTablesAfter(path, expectedETag string, removes []Edit, edits []TableEdit) (ConfigFile, error) {
+	return editConfigWithTransform(path, expectedETag, len(removes) > 0 || len(edits) > 0, tableEditsAfter(removes, edits), defaultConfigFileOps())
+}
+
+func tableEditsAfter(removes []Edit, edits []TableEdit) func([]byte) ([]byte, error) {
+	return func(content []byte) ([]byte, error) {
+		content, err := applyRemovals(content, removes)
+		if err != nil {
+			return nil, err
+		}
+		return applyTableEdits(content, edits)
+	}
+}
+
+// applyRemovals fails when a removal matches nothing, as with a key inside an
+// inline table, so no caller acts on a setting that is still in the file.
+func applyRemovals(content []byte, removes []Edit) ([]byte, error) {
+	for _, remove := range removes {
+		updated, err := applyTargetedEdits(content, []Edit{remove})
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(updated, content) {
+			return nil, fmt.Errorf("%w: %s", ErrAmbiguousConfigTarget, remove.Key)
+		}
+		content = updated
+	}
+	return content, nil
+}
+
 // PreviewConfigTableEdits validates table edits and returns the candidate without publishing it.
 func PreviewConfigTableEdits(snapshot ConfigFile, edits []TableEdit) (ConfigFile, error) {
+	return previewConfigTransform(snapshot, func(content []byte) ([]byte, error) {
+		return applyTableEdits(content, edits)
+	})
+}
+
+func previewConfigTransform(snapshot ConfigFile, transform func([]byte) ([]byte, error)) (ConfigFile, error) {
 	if snapshot.LogicalPath == "" || snapshot.Path == "" || snapshot.ETag != configETag(snapshot.Content) {
 		return ConfigFile{}, errors.New("config edit snapshot is invalid")
 	}
-	candidate, err := applyTableEdits(snapshot.Content, edits)
+	candidate, err := transform(snapshot.Content)
 	if err != nil {
 		return ConfigFile{}, err
 	}
@@ -266,7 +324,7 @@ func PreviewConfigTableEdits(snapshot ConfigFile, edits []TableEdit) (ConfigFile
 	if err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
-	if err := validateEditableCandidate(loaded); err != nil {
+	if err := validateEditableCandidate(snapshot, loaded); err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
 	return candidateFile, nil
@@ -493,7 +551,11 @@ func editConfigWithMatch(
 	if err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
-	if err := validateEditableCandidate(loaded); err != nil {
+	previous := before
+	if published != nil {
+		previous = expected // a rollback restores settings that were live
+	}
+	if err := validateEditableCandidate(previous, loaded); err != nil {
 		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
 
@@ -892,9 +954,27 @@ func syncConfigDirectory(path string, open func(string) (syncDirectoryHandle, er
 	return nil
 }
 
-func validateEditableCandidate(cfg *Config) error {
-	// Loading the candidate validates its configuration. Interfaces and secrets
-	// are checked when starting the server, not when editing unrelated fields.
+// validateEditableCandidate lets a file with wrong people-enrichment settings
+// take edits that keep them, turn lookups off, or save a valid enabled provider.
+func validateEditableCandidate(previous ConfigFile, cfg *Config) error {
+	next := cfg.People.Enrichment
+	if invalid := next.Validate(); invalid != nil {
+		loaded, err := LoadClientConfigFile(previous, "")
+		if err != nil {
+			return invalid
+		}
+		old := loaded.People.Enrichment
+		next.Enabled = next.Enabled || old.Enabled
+		next.Providers = slices.Clone(next.Providers)
+		for i, p := range next.Providers {
+			if i < len(old.Providers) && p.Name == old.Providers[i].Name && p.Enabled && p.Validate() == nil {
+				next.Providers[i] = old.Providers[i]
+			}
+		}
+		if !reflect.DeepEqual(next, old) {
+			return invalid
+		}
+	}
 	if cfg.Vector.AnyLaneEnabled() {
 		if err := cfg.Vector.Validate(); err != nil {
 			return fmt.Errorf("vector config: %w", err)
@@ -913,7 +993,9 @@ func validateEditableCandidate(cfg *Config) error {
 		"imessage.schedule":               cfg.IMessage.Schedule,
 	}
 	for index, account := range cfg.Accounts {
-		schedules[fmt.Sprintf("accounts[%d].schedule", index)] = account.Schedule
+		if account.Enabled {
+			schedules[fmt.Sprintf("accounts[%d].schedule", index)] = account.Schedule
+		}
 	}
 	for index, source := range cfg.SynctechSMS.Sources {
 		schedules[fmt.Sprintf("synctech_sms.sources[%d].schedule", index)] = source.Schedule
@@ -1543,10 +1625,7 @@ func editExactTOMLTableValue(
 	}
 
 	eol := preferredEOL(lines)
-	insertAt := end
-	for insertAt > header+1 && strings.TrimSpace(lines[insertAt-1].body) == "" {
-		insertAt--
-	}
+	insertAt := tomlTableContentEnd(lines, structural, header, end)
 	if insertAt > 0 && lines[insertAt-1].eol == "" {
 		lines[insertAt-1].eol = eol
 	}
@@ -1573,14 +1652,7 @@ func removeTOMLTable(lines []tomlLine, header int, path []string) []tomlLine {
 			break
 		}
 	}
-	preserveFrom := end
-	for preserveFrom > header+1 {
-		line := strings.TrimSpace(lines[preserveFrom-1].body)
-		if line != "" && !strings.HasPrefix(line, "#") {
-			break
-		}
-		preserveFrom--
-	}
+	preserveFrom := tomlTableContentEnd(lines, structural, header, end)
 	return append(lines[:header], lines[preserveFrom:]...)
 }
 
@@ -1706,10 +1778,7 @@ func editTOMLPath(lines []tomlLine, target []string, value string, remove bool) 
 			return nil, fmt.Errorf("%w: %s.%s", ErrAmbiguousConfigTarget, section, key)
 		}
 		candidate := candidates[best]
-		insertAt := candidate.end
-		for insertAt > candidate.start+1 && strings.TrimSpace(lines[insertAt-1].body) == "" {
-			insertAt--
-		}
+		insertAt := tomlTableContentEnd(lines, structural, candidate.start, candidate.end)
 		if insertAt > 0 && lines[insertAt-1].eol == "" {
 			lines[insertAt-1].eol = eol
 		}
@@ -1773,6 +1842,18 @@ const (
 	tomlLiteralMultiline
 )
 
+func tomlTableContentEnd(lines []tomlLine, structural []bool, header, end int) int {
+	// A multiline string's closing line can itself start with '#'.
+	for end > header+1 && structural[end-1] {
+		body := strings.TrimSpace(lines[end-1].body)
+		if body != "" && !strings.HasPrefix(body, "#") {
+			break
+		}
+		end--
+	}
+	return end
+}
+
 // tomlStructuralLines marks physical lines whose leading TOML syntax belongs
 // to the document rather than to a multiline string value. The opening
 // assignment remains structural; every continuation line is ignored until a
@@ -1794,15 +1875,13 @@ func scanTOMLMultilineState(line string, state tomlMultilineString) tomlMultilin
 			if state == tomlBasicMultiline {
 				delimiter = '"'
 			}
-			if line[index] != delimiter {
+			if line[index] != delimiter || (state == tomlBasicMultiline && tomlQuoteEscaped(line, index)) {
 				index++
 				continue
 			}
 			run := quoteRunLength(line[index:], delimiter)
-			if run >= 3 && (state != tomlBasicMultiline || !tomlQuoteEscaped(line, index)) {
+			if run >= 3 {
 				state = tomlNotMultiline
-				index += run
-				continue
 			}
 			index += run
 			continue

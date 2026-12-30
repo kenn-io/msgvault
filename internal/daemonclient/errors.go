@@ -145,7 +145,7 @@ type OperationInProgressError struct {
 }
 
 func (e *OperationInProgressError) Error() string {
-	return "daemon busy: " + e.Message
+	return "daemon busy: " + e.Message + "; retry later"
 }
 
 // APIErrorCode returns the daemon's stable machine-readable busy code.
@@ -153,7 +153,8 @@ func (e *OperationInProgressError) APIErrorCode() string {
 	return operationInProgressCode
 }
 
-func operationInProgressFromBody(body []byte) error {
+// OperationInProgressFromBody recognizes a busy response with a message naming the holder.
+func OperationInProgressFromBody(body []byte) *OperationInProgressError {
 	var apiErr apiErrorBody
 	if json.Unmarshal(body, &apiErr) == nil &&
 		apiErr.Error == operationInProgressCode && apiErr.Message != "" {
@@ -180,7 +181,7 @@ func handleRawErrorResponse(
 }
 
 func handleErrorBody(status int, body []byte) error {
-	if err := operationInProgressFromBody(body); err != nil {
+	if err := OperationInProgressFromBody(body); err != nil {
 		return err
 	}
 	message, code, _ := apiErrorMessage(body)
@@ -190,7 +191,7 @@ func handleErrorBody(status int, body []byte) error {
 }
 
 func handleCLIErrorBody(status int, body []byte) error {
-	if err := operationInProgressFromBody(body); err != nil {
+	if err := OperationInProgressFromBody(body); err != nil {
 		return err
 	}
 	message, code, decoded := apiErrorMessage(body)
@@ -387,6 +388,11 @@ func responseError(
 	if meta.Status == http.StatusOK && meta.MissingJSON200 {
 		return errors.New("decode generated response: missing 200 JSON response body")
 	}
+	// The generated client turns an empty body into a zero value, which would
+	// print as a created record with ID 0.
+	if meta.Status == http.StatusCreated && meta.HasJSON201 && len(bytes.TrimSpace(meta.Body)) == 0 {
+		return errors.New("decode generated response: empty 201 JSON response body")
+	}
 	return nil
 }
 
@@ -395,12 +401,13 @@ type responseInfo struct {
 	Body           []byte
 	HasJSON200     bool
 	MissingJSON200 bool
+	HasJSON201     bool
 }
 
 func responseMetadata(resp any) (responseInfo, bool) {
 	// oapi-codegen emits distinct response structs per operation, but each
 	// WithResponse struct carries the same StatusCode, Body, and optional
-	// JSON200 fields.
+	// JSON200 and JSON201 fields.
 	v := reflect.ValueOf(resp)
 	if v.Kind() == reflect.Pointer {
 		if v.IsNil() {
@@ -422,6 +429,7 @@ func responseMetadata(resp any) (responseInfo, bool) {
 		Status: int(status.Int()),
 		Body:   body.Bytes(),
 	}
+	info.HasJSON201 = v.FieldByName("JSON201").IsValid()
 	json200 := v.FieldByName("JSON200")
 	if !json200.IsValid() {
 		return info, true

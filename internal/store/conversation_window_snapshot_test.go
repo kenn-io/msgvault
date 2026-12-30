@@ -23,11 +23,8 @@ func TestConversationWindowConcurrentWriteSnapshot(t *testing.T) {
 				if IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
 					st = newPGStoreInternal(t)
 				} else {
-					var err error
-					st, err = OpenForTest(t.Context(), filepath.Join(t.TempDir(), "window.db"))
-					requirements.NoError(err)
+					st = sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "window.db"))
 					t.Cleanup(func() { requirements.NoError(st.Close()) })
-					requirements.NoError(st.InitSchema())
 				}
 				source, err := st.GetOrCreateSource("gmail", "snapshot@example.com")
 				requirements.NoError(err)

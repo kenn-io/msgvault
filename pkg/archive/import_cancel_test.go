@@ -71,6 +71,8 @@ func TestImportCancellationDuringDatabaseWork(t *testing.T) {
 						body = map[string]any{"ok": true, "team_id": "TEXAMPLE", "user_id": "UEXAMPLE"}
 					case "/users.list":
 						body = map[string]any{"ok": true, "members": []any{}}
+					case "/users.info":
+						body = map[string]any{"ok": true, "user": map[string]any{"id": "UAUTHOR", "name": "example-author"}}
 					case "/conversations.list":
 						channels := []any{}
 						if phase == "message" {
@@ -102,8 +104,8 @@ func TestImportCancellationDuringDatabaseWork(t *testing.T) {
 						return
 					}
 					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("X-OAuth-Scopes", "channels:read,channels:history,users:read")
-					_ = json.MarshalWrite(w, body)
+					w.Header().Set("X-Oauth-Scopes", "channels:read,channels:history,users:read")
+					assert.NoError(json.MarshalWrite(w, body))
 				}))
 				defer peer.Close()
 				runCtx, cancel := context.WithCancel(ctx)

@@ -229,7 +229,9 @@ func TestLimitedWriteIsNotRetried(t *testing.T) {
 		_, _ = fmt.Fprintf(conn, "%s NO [LIMIT] retry in 0 seconds\r\n", tag)
 		return true
 	}})
-	err := newTestClient(t, addr).DeleteMessage(t.Context(), "INBOX|1")
+	client := newTestClient(t, addr)
+	client.ExpectUIDValidity(map[string]uint32{"INBOX": 1})
+	err := client.DeleteMessage(t.Context(), "INBOX|1")
 	require.Error(err)
 	assert.Equal(int32(1), writes.Load())
 }

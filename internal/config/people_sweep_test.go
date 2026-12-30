@@ -396,6 +396,7 @@ max_requests_per_day = 100
 func TestPeopleSweepBriefDefaults(t *testing.T) {
 	assert := assert.New(t)
 	brief := NewDefaultConfig().People.Sweep.Brief
+	assert.False(brief.VerifiedEmail)
 	assert.True(brief.IsEnabled(), "the row-presence enrollment is the opt-in, so the lane defaults on")
 	assert.Equal(168*time.Hour, brief.MinInterval)
 	assert.Equal(72*time.Hour, brief.PreCallWindow)
@@ -416,6 +417,7 @@ provider = "primary"
 
 [people.sweep.brief]
 enabled = false
+verified_email = true
 min_interval = "24h"
 pre_call_window = "12h"
 max_items = 12
@@ -443,6 +445,7 @@ allow_sensitive = true
 	loaded, err := Load(path, "")
 	require.NoError(t, err)
 	brief := loaded.People.Sweep.Brief
+	assert.True(brief.VerifiedEmail)
 	assert.False(brief.IsEnabled(), "an explicit false must survive default application")
 	assert.Equal(24*time.Hour, brief.MinInterval)
 	assert.Equal(12*time.Hour, brief.PreCallWindow)
@@ -546,4 +549,14 @@ max_output_tokens_per_person = 65536`)
 		_, err := load(t, `extraction_max_output_tokens = 32769`)
 		require.ErrorContains(t, err, "extraction_max_output_tokens: must be between 1 and 32768")
 	})
+}
+
+func TestPeopleEnrichmentInvalidScheduleDoesNotBlockLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(`[people.enrichment]
+schedule = "bad"
+`), 0600))
+	cfg, err := Load(path, "")
+	require.NoError(t, err)
+	require.ErrorContains(t, validateEditableCandidate(ConfigFile{}, cfg), "schedule")
 }

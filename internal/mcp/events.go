@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcpevents"
 )
 
@@ -159,8 +160,7 @@ func rpcEventError(err error, mode string, isSubscribe bool) error {
 		eventErr = &mcpevents.Error{Status: http.StatusServiceUnavailable, Reason: "daemon_unavailable"}
 	}
 	if isSubscribe && eventErr.Status == http.StatusServiceUnavailable && eventErr.Reason == "disabled" {
-		data, _ := json.Marshal(map[string]any{"kind": "event"})
-		return &jsonrpc.Error{Code: codeNotFound, Message: wireErrorName(codeNotFound), Data: data}
+		return &jsonrpc.Error{Code: codeNotFound, Message: wireErrorName(codeNotFound), Data: []byte(`{"kind":"event"}`)}
 	}
 	code := codeUnavailable
 	payload := map[string]any{"reason": eventErr.Reason}
@@ -183,11 +183,14 @@ func rpcEventError(err error, mode string, isSubscribe bool) error {
 		payload = map[string]any{"kind": eventErr.Reason}
 	case http.StatusTooManyRequests:
 		code = codeResourceExhausted
-		payload = map[string]any{toolArgLimit: eventErr.Reason}
+		payload = map[string]any{contract.ArgLimit: eventErr.Reason}
 	case http.StatusBadGateway:
 		code = codeCallbackEndpoint
 	}
-	data, _ := json.Marshal(payload)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return mapInternalError(fmt.Errorf("encode event error: %w", err))
+	}
 	return &jsonrpc.Error{Code: int64(code), Message: wireErrorName(code), Data: data}
 }
 
@@ -338,7 +341,7 @@ func writeEventsHeaderMismatch(w http.ResponseWriter, id jsontext.Value) {
 	if len(id) == 0 {
 		id = jsontext.Value("null")
 	}
-	body, _ := json.Marshal(map[string]any{
+	body, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"error": map[string]any{
@@ -347,6 +350,10 @@ func writeEventsHeaderMismatch(w http.ResponseWriter, id jsontext.Value) {
 			"data":    map[string]string{"header": "Mcp-Name"},
 		},
 	})
+	if err != nil {
+		http.Error(w, "encode error response", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
 	_, _ = w.Write(body)

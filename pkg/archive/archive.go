@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.kenn.io/kit/lifecycle"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
+	"go.uber.org/fx"
 )
 
 // PostgreSQL selects a database and optionally a schema. Empty Schema preserves
@@ -58,16 +60,15 @@ func (p PostgreSQL) connectionURL(extensionSchema, currentPath string) (string, 
 	}
 	path := currentPath
 	if p.Schema != "" {
-		path = pgx.Identifier{p.Schema}.Sanitize()
+		// A later schema must not replace built-in functions, so pg_catalog comes
+		// before the extension schema, where other roles may create functions.
+		path = pgx.Identifier{p.Schema}.Sanitize() + ",pg_catalog"
 	}
 	if extensionSchema != "" && extensionSchema != p.Schema {
 		if path != "" {
 			path += ","
 		}
 		path += pgx.Identifier{extensionSchema}.Sanitize()
-	}
-	if p.Schema != "" {
-		path += ",pg_catalog"
 	}
 	if !store.IsPostgresURL(p.URL) {
 		quoted := strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(path)
@@ -198,6 +199,7 @@ func initArchive(ctx context.Context, st *store.Store) error {
 // Archive owns its connection pool.
 // Stop and drain calls into it before Close.
 type Archive struct {
+	app        *lifecycle.App
 	store      *store.Store
 	embeddings *embeddingRuntime
 	vectorErr  error
@@ -232,12 +234,14 @@ func Open(ctx context.Context, postgres PostgreSQL) (*Archive, error) {
 			return nil, err
 		}
 	}
-	st, err := store.OpenPostgresContext(ctx, dsn)
-	if err != nil {
-		return nil, err
-	}
+	return openArchive(ctx, func() (*store.Store, error) {
+		return store.OpenPostgresContext(ctx, dsn)
+	}, fx.Supply(postgres, cfg), fx.Provide(newPostgresArchive))
+}
+
+func newPostgresArchive(ctx context.Context, st *store.Store, postgres PostgreSQL, cfg vector.Config) (*Archive, error) {
 	var current string
-	err = st.DB().QueryRowContext(ctx, "SELECT current_schema()").Scan(&current)
+	err := st.DB().QueryRowContext(ctx, "SELECT current_schema()").Scan(&current)
 	if err == nil && postgres.Schema != "" && current != postgres.Schema {
 		err = errors.New("archive schema does not exist; run Setup first")
 	}
@@ -245,7 +249,6 @@ func Open(ctx context.Context, postgres PostgreSQL) (*Archive, error) {
 		err = st.ValidateSchemaContext(ctx)
 	}
 	if err != nil {
-		_ = st.Close()
 		return nil, fmt.Errorf("open initialized archive: %w", err)
 	}
 	if postgres.MaxOpenConnections != 0 {
@@ -258,9 +261,38 @@ func Open(ctx context.Context, postgres PostgreSQL) (*Archive, error) {
 	return a, nil
 }
 
+// Register the pool before checking the schema or opening optional indexes.
+// A failed constructor and a caller closing a live archive release it alike.
+func openArchive(ctx context.Context, open func() (*store.Store, error), opts ...fx.Option) (*Archive, error) {
+	var archive *Archive
+	app, err := lifecycle.New(ctx, nil,
+		fx.Provide(func() context.Context { return ctx }, func(lc fx.Lifecycle) (*store.Store, error) {
+			st, err := open()
+			if err == nil {
+				lc.Append(fx.StopHook(st.Close))
+			}
+			return st, err
+		}),
+		fx.Options(opts...),
+		fx.Populate(&archive),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("open archive: %w", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		return nil, fmt.Errorf("start archive: %w", err)
+	}
+	archive.app = app
+	return archive, nil
+}
+
 // Close releases the connection pool. Callers stop their sync workers first.
 func (a *Archive) Close() error {
-	return a.store.Close()
+	// Close has its own lifetime, independent of the request that opened the pool.
+	if err := a.app.Stop(context.Background()); err != nil {
+		return fmt.Errorf("close archive: %w", err)
+	}
+	return nil
 }
 
 // Store returns the archive's store. The Archive owns its connection lifetime.
@@ -298,13 +330,12 @@ func OpenSQLite(ctx context.Context, path string) (*Archive, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("open SQLite archive: %w", err)
 	}
-	st, err := store.OpenContext(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	if err = st.ValidateSchemaContext(ctx); err != nil {
-		_ = st.Close()
-		return nil, err
-	}
-	return &Archive{store: st}, nil
+	return openArchive(ctx, func() (*store.Store, error) {
+		return store.OpenContext(ctx, path)
+	}, fx.Provide(func(st *store.Store) (*Archive, error) {
+		if err := st.ValidateSchemaContext(ctx); err != nil {
+			return nil, err
+		}
+		return &Archive{store: st}, nil
+	}))
 }

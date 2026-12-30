@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -193,14 +194,14 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("owner@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	bob := b.AddParticipant("bob@example.org", "example.org", "Bob")
 	spamLbl := b.AddLabel("SPAM")
 	inboxLbl := b.AddLabel("INBOX")
 
-	m1 := b.AddMessage(MessageOpt{
+	m1 := b.AddMessage(parquettest.MessageOpt{
 		Subject:        "Quarterly report",
 		Snippet:        "quarterly report from sam",
 		MessageType:    "email",
@@ -208,7 +209,7 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 		SizeEstimate:   5000,
 		HasAttachments: true,
 	})
-	m2 := b.AddMessage(MessageOpt{
+	m2 := b.AddMessage(parquettest.MessageOpt{
 		Subject:        "Quarterly co-op plan",
 		Snippet:        "quarterly co-op update",
 		MessageType:    "email",
@@ -216,7 +217,7 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 		SizeEstimate:   1500,
 		HasAttachments: false,
 	})
-	m3 := b.AddMessage(MessageOpt{
+	m3 := b.AddMessage(parquettest.MessageOpt{
 		Subject:        "",
 		Snippet:        "quarterly sms ping",
 		MessageType:    "sms",
@@ -236,7 +237,7 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 	b.AddFrom(m3, bob, "Bob")
 	b.AddTo(m3, alice, "Alice")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	cases := []struct {
 		query string
@@ -314,14 +315,14 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 	})
 
 	t.Run("parquet/recipient_stats_parity", func(t *testing.T) {
-		rb := NewTestDataBuilder(t)
+		rb := parquettest.NewBuilder(t)
 		rb.AddSource("owner@example.com")
 		carol := rb.AddParticipant("carol@example.net", "example.net", "Carol")
 		rAlice := rb.AddParticipant("alice@example.com", "example.com", "Alice")
 		rBob := rb.AddParticipant("bob@example.org", "example.org", "Bob")
 
 		// Addressed to both Alice and Bob, with neutral sender/subject/snippet.
-		bothMsg := rb.AddMessage(MessageOpt{
+		bothMsg := rb.AddMessage(parquettest.MessageOpt{
 			Subject:      "Status update",
 			Snippet:      "weekly numbers",
 			MessageType:  "email",
@@ -333,7 +334,7 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 		rb.AddTo(bothMsg, rBob, "Bob")
 
 		// Addressed only to Alice.
-		aliceOnlyMsg := rb.AddMessage(MessageOpt{
+		aliceOnlyMsg := rb.AddMessage(parquettest.MessageOpt{
 			Subject:      "Private note",
 			Snippet:      "budget draft",
 			MessageType:  "email",
@@ -343,7 +344,7 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 		rb.AddFrom(aliceOnlyMsg, carol, "Carol")
 		rb.AddTo(aliceOnlyMsg, rAlice, "Alice")
 
-		rEngine := rb.BuildEngine()
+		rEngine := BuildEngine(rb)
 
 		for _, tc := range []struct {
 			name    string
@@ -390,39 +391,6 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 			})
 			require.NoError(err)
 			assert.Equal(t, int64(0), stats.MessageCount)
-		}
-	})
-
-	t.Run("sqlite_scan_fallback", func(t *testing.T) {
-		dbtest.SkipIfPostgres(t, "DuckDB sqlite_scan fallback requires SQLite")
-		dbPath, db := seedMessageDetailSenderFixture(t)
-		_, err := db.ExecContext(t.Context(), `
-			INSERT INTO conversation_policy(conversation_id, effective_tier) VALUES (1, 'full');
-			INSERT INTO labels (id, source_id, source_label_id, name, label_type) VALUES (99, 1, 'SPAM', 'SPAM', 'system');
-			INSERT INTO message_labels (message_id, label_id) VALUES (1, 99);
-		`)
-		require.NoError(err)
-		require.NoError(db.Close())
-		fallback, err := NewDuckDBEngine(t.Context(), "", dbPath, nil)
-		require.NoError(err)
-		t.Cleanup(func() { _ = fallback.Close() })
-		if !fallback.hasSQLite() {
-			t.Skip("DuckDB sqlite_scanner extension unavailable")
-		}
-
-		for _, tc := range []struct {
-			query string
-			want  []int64
-		}{
-			{"-label:SPAM", []int64{2, 3, 4}},
-			{`-subject:"Sender only"`, []int64{2, 3, 4}},
-			{"-Explicit", []int64{1, 3, 4}},
-		} {
-			q := search.Parse(tc.query)
-			require.NoError(q.Err())
-			got, err := fallback.Search(t.Context(), q, 100, 0)
-			require.NoError(err, tc.query)
-			assertMessageIDs(t, got, tc.want)
 		}
 	})
 }

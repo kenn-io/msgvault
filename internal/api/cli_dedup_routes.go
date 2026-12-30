@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/opserr"
 )
@@ -34,8 +35,8 @@ type cliDeleteDedupedExecuteOutput struct {
 	Body cliDeleteDedupedExecuteResponse
 }
 
-func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+func registerCLIDedupHumaRoutes(api huma.API) {
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "planCLIDeduplicate",
 		Method:           http.MethodPost,
 		Path:             "/cli/deduplicate/plan",
@@ -44,6 +45,7 @@ func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliDeduplicatePlanInput) (*cliDeduplicatePlanOutput, error) {
+		s := servingServer(ctx)
 		if input.Body.PlanProtocol != apiprotocol.DeduplicatePlanProtocol {
 			return nil, s.operationError(
 				opserr.Invalid(errors.New("deduplicate planning requires a compatible CLI; upgrade msgvault and retry")),
@@ -66,7 +68,7 @@ func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
 		return &cliDeduplicatePlanOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "planCLIDeleteDeduped",
 		Method:           http.MethodPost,
 		Path:             "/cli/delete-deduped/plan",
@@ -75,6 +77,7 @@ func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliDeleteDedupedPlanInput) (*cliDeleteDedupedPlanOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.planCLIDeleteDeduped(ctx, input.Body)
 		if err != nil {
 			return nil, err
@@ -82,7 +85,7 @@ func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
 		return &cliDeleteDedupedPlanOutput{Body: result}, nil
 	})
 
-	huma.Register(api, withAPIKeySecurity(huma.Operation{
+	huma.Register(api, apiwire.WithAPIKeySecurity(huma.Operation{
 		OperationID:      "executeCLIDeleteDeduped",
 		Method:           http.MethodPost,
 		Path:             "/cli/delete-deduped",
@@ -91,6 +94,7 @@ func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliDeleteDedupedExecuteInput) (*cliDeleteDedupedExecuteOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.executeCLIDeleteDeduped(ctx, input.Body)
 		if err != nil {
 			return nil, err

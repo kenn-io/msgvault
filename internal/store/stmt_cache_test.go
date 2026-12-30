@@ -7,6 +7,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -35,7 +36,7 @@ func TestSQLiteReusesCompiledStatements(t *testing.T) {
 
 			compiles := 0
 			require.NoError(conn.Raw(func(driverConn any) error {
-				sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+				sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 				require.True(ok)
 				sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 					if action == sqlite3.SQLITE_INSERT && table == "probe" {
@@ -50,7 +51,7 @@ func TestSQLiteReusesCompiledStatements(t *testing.T) {
 				_, err = conn.ExecContext(t.Context(), "INSERT INTO probe(v) VALUES (?)", i)
 				require.NoError(err)
 			}
-			assert.Equal(t, 1, compiles, "repeated parameterized writes reuse the compiled statement")
+			assert.Equal(t, 1, compiles, "repeated writes compile once")
 		})
 	}
 }

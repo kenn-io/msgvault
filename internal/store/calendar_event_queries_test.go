@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
@@ -34,13 +35,13 @@ func TestCalendarEventRowsEmptyCalendarSkipsMessageQueries(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	reader := &calendarQueryReader{SQLReader: st.meetingSQLReader(t.Context())}
 	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
-	rows, err := calendarEventRowsInWindow(t.Context(), reader, st.dialect, from, from.AddDate(0, 0, 1))
+	rows, _, err := calendarEventRowsInWindow(t.Context(), reader, st.dialect, from, from.AddDate(0, 0, 1))
 	require.NoError(t, err)
 	assert.Empty(t, rows)
 	assert.NotContains(t, strings.ToLower(strings.Join(reader.queries, "\n")), "messages")
 }
 
-func calendarWindow(t *testing.T, st *Store, from, to string) ([]CalendarEventRow, error) {
+func calendarWindow(t *testing.T, st *Store, from, to string) ([]calendarwindow.Row, error) {
 	t.Helper()
 	start, err := time.Parse(time.RFC3339, from)
 	require.NoError(t, err)
@@ -49,7 +50,8 @@ func calendarWindow(t *testing.T, st *Store, from, to string) ([]CalendarEventRo
 	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
 	require.NoError(t, err)
 	defer release()
-	return calendarEventRowsInWindow(ctx, st.meetingSQLReader(ctx), st.dialect, start, end)
+	rows, _, err := calendarEventRowsInWindow(ctx, st.meetingSQLReader(ctx), st.dialect, start, end)
+	return rows, err
 }
 func bulkCalendarCandidates(t *testing.T, st *Store, sourceID, conversationID int64, kind string, count int) {
 	t.Helper()
@@ -93,34 +95,45 @@ func bulkCalendarCandidates(t *testing.T, st *Store, sourceID, conversationID in
 func TestCalendarEventRowsManyExceptionsBounded(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
+	previous := maxCalendarExceptions
+	maxCalendarExceptions = 2
+	t.Cleanup(func() { maxCalendarExceptions = previous })
 	st := newRFC822IDBackfillBackendStore(t)
 	data, _ := calendarFixture(t, st, "cap-master", `{"id":"cap-series","start":{"date":"1970-01-01"},"end":{"date":"1970-01-02"},"recurrence":["RRULE:FREQ=DAILY"]}`)
-	bulkCalendarCandidates(t, st, data.Message.SourceID, data.Message.ConversationID, "exception", 20001)
-	rows, err := calendarWindow(t, st, "2027-03-14T00:00:00Z", "2027-03-15T00:00:00Z")
+	bulkCalendarCandidates(t, st, data.Message.SourceID, data.Message.ConversationID, "exception", 3)
+	rows, err := calendarWindow(t, st, "1970-01-10T00:00:00Z", "1970-01-11T00:00:00Z")
 	requirements.NoError(err)
 	assertions.Len(rows, 1)
-	from := time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC)
+	from := time.Date(1970, 1, 10, 0, 0, 0, 0, time.UTC)
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
 	requirements.NoError(err)
 	assertions.Len(page.Occurrences, 1)
 	// The same budget still rejects exceptions that actually affect the window.
-	_, err = st.ListCalendarOccurrencesContext(t.Context(), time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
-	requirements.ErrorIs(err, ErrQueryTooBroad)
+	start := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	_, err = st.ListCalendarOccurrencesContext(t.Context(), start, from)
+	requirements.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 	assertions.Contains(err.Error(), "narrow the window")
+	maxCalendarExceptions = 3
+	rows, err = calendarWindow(t, st, "1970-01-01T00:00:00Z", "1970-01-10T00:00:00Z")
+	requirements.NoError(err)
+	assertions.Len(rows, 4, "the master and all three exceptions fit at the limit")
 }
 
 func TestCalendarEventRowsHardSeriesCap(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
+	previous := maxCalendarSeries
+	maxCalendarSeries = 2
+	t.Cleanup(func() { maxCalendarSeries = previous })
 	st := newRFC822IDBackfillBackendStore(t)
 	data, _ := calendarFixture(t, st, "cap-master", calendarRaw)
-	bulkCalendarCandidates(t, st, data.Message.SourceID, data.Message.ConversationID, "series", 2001)
+	bulkCalendarCandidates(t, st, data.Message.SourceID, data.Message.ConversationID, "series", 3)
 	_, err := st.db.Exec(`UPDATE calendar_events SET start_at = '2027-03-01 00:00:00+00:00', end_at = '2027-03-02 00:00:00+00:00', start_date = '2027-03-01', end_date = '2027-03-02', recurrence_json = '["RRULE:FREQ=DAILY"]' WHERE kind = 'series'`)
 	requirements.NoError(err)
 	from := time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC)
 	for _, width := range []time.Duration{24 * time.Hour, time.Hour} {
 		_, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(width))
-		requirements.ErrorIs(err, ErrQueryTooBroad)
-		assertions.Contains(err.Error(), "more than 2000 recurring series overlap the window")
+		requirements.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
+		assertions.Contains(err.Error(), "more than 2 recurring series overlap the window")
 		assertions.Contains(err.Error(), "a narrower window will not reduce open-ended series")
 		assertions.NotContains(err.Error(), "narrow the window")
 	}
@@ -145,21 +158,21 @@ func TestCalendarEventRowsHardSeriesCap(t *testing.T) {
 	requirements.NoError(err)
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
 	requirements.NoError(err)
-	exception := slices.IndexFunc(page.Occurrences, func(o CalendarOccurrence) bool { return o.MessageID == 200000 })
+	exception := slices.IndexFunc(page.Occurrences, func(o calendarwindow.CalendarOccurrence) bool { return o.MessageID == 200000 })
 	requirements.GreaterOrEqual(exception, 0)
 	assertions.Equal("cancelled", page.Occurrences[exception].Status)
 	assertions.Equal(moved, page.Occurrences[exception].Start.UTC())
 	_, err = st.db.Exec(`UPDATE calendar_events SET status = 'confirmed' WHERE message_id = 100000`)
 	requirements.NoError(err)
 	_, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
-	requirements.ErrorIs(err, ErrQueryTooBroad)
+	requirements.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 	// A series deleted at the source places its archived exception without
 	// counting toward the cap.
 	_, err = st.db.Exec(`UPDATE messages SET deleted_from_source_at = ? WHERE id = 100000`, from)
 	requirements.NoError(err)
 	page, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
 	requirements.NoError(err)
-	exception = slices.IndexFunc(page.Occurrences, func(o CalendarOccurrence) bool { return o.MessageID == 200000 })
+	exception = slices.IndexFunc(page.Occurrences, func(o calendarwindow.CalendarOccurrence) bool { return o.MessageID == 200000 })
 	requirements.GreaterOrEqual(exception, 0)
 	assertions.Equal("confirmed", page.Occurrences[exception].Status)
 	assertions.Equal(moved, page.Occurrences[exception].Start.UTC())
@@ -196,7 +209,7 @@ func TestCalendarEventRowsBudgetRejectsBeforeDecoding(t *testing.T) {
 	require.NoError(t, err)
 	defer release()
 	_, err = queryCalendarEventRowsWithinBudget(ctx, st.meetingSQLReader(ctx), "1 = 1", nil, 1)
-	assert.ErrorIs(t, err, ErrQueryTooBroad)
+	assert.ErrorIs(t, err, calendarwindow.ErrQueryTooBroad)
 }
 func TestCalendarEventSourceZoneRebuild(t *testing.T) {
 	assertions := assert.New(t)
@@ -412,4 +425,17 @@ func TestCalendarClearedMasterKeepsStandaloneAndFirstOccurrenceExceptions(t *tes
 			}
 		})
 	}
+}
+
+func TestCalendarExceptionsWithYearZeroOriginal(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	_, series := calendarFixture(t, st, "series", `{"id":"series","start":{"date":"2027-03-02"},"end":{"date":"2027-03-03"},"recurrence":["RRULE:FREQ=DAILY"]}`)
+	_, exception := calendarFixture(t, st, "exception", `{"id":"exception","recurringEventId":"series","originalStartTime":{"date":"2027-03-05"},"status":"cancelled"}`)
+	_, err := st.db.Exec(st.Rebind(`UPDATE calendar_events SET original_start_date = '0000-01-01' WHERE message_id = ?`), exception)
+	require.NoError(t, err)
+	from := time.Date(2027, 3, 10, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	require.Len(t, page.Occurrences, 1)
+	assert.Equal(t, series, page.Occurrences[0].MessageID)
 }

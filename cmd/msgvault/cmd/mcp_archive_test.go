@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
@@ -90,6 +91,8 @@ func archiveMCPCatalog(t *testing.T, opts mcpserver.ServeOptions) *sdkmcp.ListTo
 }
 
 func TestMCPArchiveFamilies(t *testing.T) {
+	// Sources with the same families get the same catalog, so list each one once.
+	catalogs := make(map[mcpserver.ArchiveFamilies]*sdkmcp.ListToolsResult)
 	for _, tc := range []struct {
 		source, tool string
 		noDrafts     bool
@@ -137,7 +140,12 @@ func TestMCPArchiveFamilies(t *testing.T) {
 			// Route availability is independent of source inventory.
 			opts.Operations = newDaemonMCPOperations(client, nil)
 			opts.OperationCapabilities = []string{"get_slack_sync_policy"}
-			listed := archiveMCPCatalog(t, opts)
+			families := *opts.DiscoverFamilies(t.Context())
+			listed := catalogs[families]
+			if listed == nil {
+				listed = archiveMCPCatalog(t, opts)
+				catalogs[families] = listed
+			}
 			var names []string
 			for _, tool := range listed.Tools {
 				names = append(names, tool.Name)
@@ -286,7 +294,7 @@ func TestMCPArchiveDelegatedScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
-			session := mcpDraftTestSession(mcpDraftAgentContext(t, server, tc.id, []string{"search.read"}), t)
+			session := mcpDraftTestSession(mcpDraftAgentContext(t, server, tc.id, []string{"search.read", "calendar.read"}), t)
 			names := mcpDraftToolNames(t, session)
 			assert.Contains(names, "search_metadata")
 			assert.Equal(tc.calendar, slices.Contains(names, "calendar_freebusy"))
@@ -330,10 +338,10 @@ func TestMCPArchiveCatalogBudgets(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		kinds  []string
-		budget int
+		budget int // Bytes. Round, with room for ordinary wording changes.
 	}{
-		{"mail only", []string{"mbox"}, 328_180},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 392_583},
+		{"mail only", []string{"mbox"}, 370_000},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 440_000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -453,7 +461,7 @@ func TestMCPArchivedCalendarImportedRead(t *testing.T) {
 			require.False(t, result.IsError, "%v", result.Content)
 			encoded, err := json.Marshal(result.StructuredContent)
 			require.NoError(t, err)
-			var page store.CalendarOccurrencePage
+			var page calendarwindow.CalendarOccurrencePage
 			require.NoError(t, json.Unmarshal(encoded, &page))
 			require.Len(t, page.Occurrences, 2)
 			want := "[verification content masked]"

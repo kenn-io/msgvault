@@ -15,7 +15,7 @@ import (
 
 func TestReadableMessageBody(t *testing.T) {
 	for _, tc := range messagebody.ReadableCases {
-		t.Run(tc.Name, func(t *testing.T) { assert.Equal(t, tc.Want, readableMessageBody(tc.Body)) })
+		t.Run(tc.Name, func(t *testing.T) { assert.Equal(t, tc.Want, readableMessageBody("email", tc.Body)) })
 	}
 }
 
@@ -33,6 +33,24 @@ func TestMessageBodyOnlyOutput(t *testing.T) {
 	assert.Equal("Current reply\n", got)
 }
 
+func TestShowMessageStripQuotedKeepsChatText(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	savedBodyOnly, savedStrip := showMessageBodyOnly, showMessageStripQuoted
+	t.Cleanup(func() { showMessageBodyOnly, showMessageStripQuoted = savedBodyOnly, savedStrip })
+	showMessageBodyOnly, showMessageStripQuoted = true, true
+	const body = "> 50 guests means we need the big hall"
+	msg := &query.MessageDetail{MessageType: "whatsapp", BodyText: body}
+
+	var text, encoded bytes.Buffer
+	require.NoError(outputMessageText(&text, msg))
+	assert.Equal(body+"\n", text.String())
+	require.NoError(outputMessageJSON(&encoded, msg))
+	var fields map[string]any
+	require.NoError(json.Unmarshal(encoded.Bytes(), &fields))
+	assert.Equal(body, fields["body_text"])
+}
+
 func TestMessageInlineAttachmentMarkers(t *testing.T) {
 	const marked = "one\uFFFC two\uFFFC"
 	const visible = "one[attachment] two[attachment]"
@@ -43,6 +61,7 @@ func TestMessageInlineAttachmentMarkers(t *testing.T) {
 		want                      string
 	}{
 		{"inline files", "imessage", marked, "", files, visible},
+		{"RCS files", "rcs", marked, "", files, visible},
 		{"snippet fallback", "imessage", "", marked, files, visible},
 		{"no attachment evidence", "imessage", marked, "", nil, marked},
 		{"other provider", "signal", marked, "", files, marked},
@@ -107,5 +126,18 @@ func TestMessageTextStripQuotedDoesNotRestorePreview(t *testing.T) {
 			assert.NotContains(t, output, "old text")
 			assert.NotContains(t, output, "stale preview")
 		})
+	}
+}
+
+func TestMessagePhotoOnlyBody(t *testing.T) {
+	for _, msg := range []query.MessageDetail{
+		{MessageType: "imessage", HasAttachments: true},
+		{MessageType: "sms", HasAttachments: true},
+		{MessageType: "rcs", HasAttachments: true},
+		{MessageType: "imessage", Attachments: []query.AttachmentInfo{{ID: 1}}},
+	} {
+		body, present := messageTextBody(&msg, true)
+		assert.Equal(t, "[attachment]", body)
+		assert.True(t, present)
 	}
 }

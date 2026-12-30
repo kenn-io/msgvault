@@ -5,8 +5,8 @@ import (
 	"time"
 	"unicode"
 
-	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/kit/textcut"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -39,7 +39,7 @@ type AddressBookIdentity struct {
 type ConflictListItem struct {
 	ID                 int64
 	AddressBook        AddressBookIdentity
-	Status             store.CardDAVConflictStatus
+	Status             carddavrecord.ConflictStatus
 	LocalState         ConflictSideState
 	RemoteState        ConflictSideState
 	AllowedResolutions []ResolutionChoice
@@ -50,8 +50,8 @@ type ConflictDetail struct {
 	ID                 int64
 	AddressBook        AddressBookIdentity
 	ReviewRevision     int64
-	Status             store.CardDAVConflictStatus
-	Resolution         store.CardDAVConflictResolution
+	Status             carddavrecord.ConflictStatus
+	Resolution         carddavrecord.ConflictResolution
 	Base               ContactSummary
 	Local              ContactSummary
 	Remote             ContactSummary
@@ -90,9 +90,18 @@ func projectConflictContact(body []byte, tombstone bool) ContactSummary {
 		}
 		var value, uri string
 		if name == "FN" {
-			value, err = vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, property)
+			value, err = vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, property)
 		} else {
-			value, uri, err = vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
+			// Show the addresses a pull reads, which skips undecodable ones.
+			decoded, decodeErr := vcard.DecodeLegacyRawValue(property)
+			if decodeErr != nil {
+				continue
+			}
+			property.RawValue = decoded
+			value, uri, decodeErr = vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
+			if decodeErr != nil {
+				continue
+			}
 			if uri != "" {
 				value = uri[len("tel:"):]
 			}
@@ -137,6 +146,11 @@ func projectConflictContact(body []byte, tombstone bool) ContactSummary {
 			summary.Phones = append(summary.Phones, clipped)
 		}
 	}
+	if summary.DisplayName == "" {
+		name, truncated := capPublicCardDAVText(normalizePublicCardDAVText(envelope.FallbackFullName()))
+		summary.DisplayName = name
+		summary.Truncated = summary.Truncated || truncated
+	}
 	return summary
 }
 
@@ -157,6 +171,6 @@ func normalizePublicCardDAVText(value string) string {
 }
 
 func capPublicCardDAVText(value string) (string, bool) {
-	prefix := textutil.PrefixBytes(value, maxPublicCardDAVValueBytes)
+	prefix := textcut.PrefixBytes(value, maxPublicCardDAVValueBytes)
 	return prefix, len(prefix) < len(value)
 }

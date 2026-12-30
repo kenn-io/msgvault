@@ -220,6 +220,7 @@ type Run struct {
 }
 
 type StartAttempt struct {
+	Recheck        ApplyMutationMetadata
 	ID             string
 	RunID          string
 	PersonID       int64
@@ -321,6 +322,8 @@ type RunSummary struct {
 }
 
 type AttemptSummary struct {
+	StartedAt    time.Time
+	CompletedAt  *time.Time
 	ID           string
 	RunID        string
 	PersonID     int64
@@ -345,6 +348,81 @@ type AttemptSummary struct {
 	ProviderRequestID   string
 	Usage               Usage
 	Latency             time.Duration
+}
+
+// AttemptChanges separates an attempt's counters from observations linked to
+// its generation. A replay can link to all the same decisions and write nothing.
+type AttemptChanges struct {
+	ID                string        `json:"id"`
+	RunID             string        `json:"run_id"`
+	PersonID          int64         `json:"person_id"`
+	Status            AttemptStatus `json:"status"`
+	FailureClass      FailureClass  `json:"failure_class,omitempty"`
+	BriefFailureClass FailureClass  `json:"brief_failure_class,omitempty"`
+	StartedAt         time.Time     `json:"started_at"`
+	CompletedAt       *time.Time    `json:"completed_at"`
+	Generation        struct {
+		ID     *int64 `json:"id"`
+		State  string `json:"state"`
+		Reason string `json:"reason,omitempty"`
+	} `json:"generation"`
+	ProjectedWriteCount  int                     `json:"projected_write_count"`
+	Targets              []AttemptTarget         `json:"targets"`
+	EvidenceStatusEvents []AttemptEvidenceStatus `json:"evidence_status_events"`
+	Briefs               []AttemptBrief          `json:"briefs"`
+}
+
+type AttemptTarget struct {
+	personfacts.TargetRef `json:",inline"`
+
+	Name            string            `json:"-"` // field name for text output
+	OtherAttemptIDs []string          `json:"other_attempt_ids,omitempty"`
+	Decisions       []AttemptDecision `json:"decisions"`
+}
+
+type AttemptDecision struct {
+	ClaimKey string `json:"claim_key"`
+	// Keep the submitted text verbatim, even for invalid JSON rejected by the resolver.
+	Value             string                       `json:"value"`
+	NormalizedValue   string                       `json:"normalized_value,omitempty"`
+	Action            personfacts.DecisionAction   `json:"action"`
+	Reason            personfacts.DecisionReason   `json:"reason"`
+	Outcome           *personfacts.DecisionOutcome `json:"outcome"`
+	CompetingClaimKey string                       `json:"competing_claim_key,omitempty"`
+	Projection        *AttemptProjection           `json:"projection,omitzero"`
+	Replaced          string                       `json:"replaced,omitempty"`
+	ReplacedReason    string                       `json:"replaced_reason,omitempty"`
+	Evidence          []AttemptEvidence            `json:"evidence,omitempty"`
+}
+
+type AttemptProjection struct {
+	personfacts.ProjectionRef `json:",inline"`
+
+	State                 string `json:"state"`
+	SupersededByAttemptID string `json:"superseded_by_attempt_id,omitempty"`
+	SuccessorValue        string `json:"successor_value,omitempty"`
+}
+
+type AttemptEvidence struct {
+	Key            string    `json:"key"`
+	EventTime      time.Time `json:"event_time"`
+	Excerpt        string    `json:"excerpt,omitempty"`
+	ExcerptRemoved bool      `json:"excerpt_removed,omitzero"`
+	Supported      bool      `json:"supported"`
+}
+
+type AttemptEvidenceStatus struct {
+	OtherAttemptIDs []string                         `json:"other_attempt_ids,omitempty"`
+	EvidenceKey     string                           `json:"evidence_key"`
+	SourceVersion   string                           `json:"source_version"`
+	Supported       bool                             `json:"supported"`
+	Reason          personfacts.EvidenceStatusReason `json:"reason"`
+}
+
+type AttemptBrief struct {
+	Version     int       `json:"version"`
+	Status      string    `json:"status"`
+	GeneratedAt time.Time `json:"generated_at"`
 }
 
 // OperationalStatus is the safe, aggregate state exposed to operators. It
@@ -443,11 +521,9 @@ type HistoricalCandidateRequest struct {
 	// ThroughSequence bounds the listing by journal position exactly as
 	// ContextRequest.ThroughSequence does.
 	ThroughSequence int64
-	// AuthoredByPerson keeps only messages the person sent on a source that
-	// authenticates its sender, which is exactly the evidence hydration marks
-	// with the person as its own subject. The brief admits nothing else, so a
-	// listing without this filter can spend its whole limit on the owner's
-	// side of a conversation and never reach the person's older messages.
+	// AuthoredByPerson keeps the owner's side out of the candidate limit.
+	// Pinned email sources are candidates only. Hydration still has to
+	// authenticate each message before the person can be its subject.
 	AuthoredByPerson bool
 }
 

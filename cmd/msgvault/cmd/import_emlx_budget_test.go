@@ -53,7 +53,7 @@ func TestImportEmlxCommandBudgetRetry(t *testing.T) {
 				args = []string{mail, "--accounts-db", emlxBudgetAccountsDB(t, home, guid)}
 			}
 			output, err := run(append(args, "--max-message-bytes", strconv.FormatInt(budget, 10))...)
-			r.NoError(err, "a budget-limited merge is retryable, not a failed import")
+			r.EqualError(err, "execute command: import completed with 1 error")
 			a.Contains(output, "Import complete (with errors).")
 			emlxBudgetCheckArchive(t, home, oldPart, nil, 1)
 

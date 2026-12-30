@@ -46,9 +46,10 @@ type msg struct {
 }
 
 type script struct {
-	chat  bool
-	group bool
-	msgs  []msg
+	chat     bool
+	whatsapp bool
+	group    bool
+	msgs     []msg
 }
 
 // conversation returns the conversation, with its messages newest first, and
@@ -59,7 +60,7 @@ func (s script) conversation() (store.LoopConversation, *fakeReader) {
 		conversationType = "direct_chat"
 	}
 	var messages []store.LoopMessage
-	r := &fakeReader{bodies: map[int64]string{}, signals: map[int64]mime.AutomationSignals{}, files: map[int64]bool{}, rawFails: map[int64]bool{}}
+	r := &fakeReader{chat: s.chat, whatsapp: s.whatsapp, bodies: map[int64]string{}, signals: map[int64]mime.AutomationSignals{}, files: map[int64]bool{}, rawFails: map[int64]bool{}}
 	for i, in := range s.msgs {
 		m := store.LoopMessage{ID: int64(i + 1), OccurredAt: now.Add(-in.ago), Direction: store.DirectionInbound,
 			Subject: in.subject, ListID: in.listID, HasFileAttachment: in.file}
@@ -114,9 +115,11 @@ func detect(s script) (Loop, bool, error) {
 }
 
 type fakeReader struct {
-	bodies  map[int64]string
-	signals map[int64]mime.AutomationSignals
-	files   map[int64]bool
+	chat     bool
+	whatsapp bool
+	bodies   map[int64]string
+	signals  map[int64]mime.AutomationSignals
+	files    map[int64]bool
 	// rawFails marks originals that fail MIME parsing.
 	rawFails map[int64]bool
 	err      error
@@ -129,7 +132,7 @@ func (f *fakeReader) Evidence(id int64) (store.LoopMessageEvidence, error) {
 		f.reads[id]++
 	}
 	f.parses++
-	return classify(f.bodies[id], f.signals[id], f.files[id], f.rawFails[id]), f.err
+	return classify(f.bodies[id], f.signals[id], f.files[id], f.rawFails[id], f.chat, f.whatsapp), f.err
 }
 
 const (
@@ -247,6 +250,12 @@ func TestDetect(t *testing.T) {
 			{out: true, ago: 5 * day, body: "Can you send the deck?"},
 			{ago: 4 * day, file: true},
 		}}, "", 0, 0, store.LoopParticipant{}, 0, ""},
+		{"chat reaction quotes a question", script{chat: true, msgs: []msg{{ago: 2 * day, body: "Liked “Can you come on Friday?”"}}}, "", 0, 0, store.LoopParticipant{}, 0, ""},
+		{"chat reaction preserves the original question", script{chat: true, msgs: []msg{
+			{out: true, ago: 5 * day, body: "Can you come on Friday?"},
+			{ago: 2 * day, body: "👍 to “Can you come on Friday?”"},
+		}}, AwaitingReply, 1, 0, alex, 2 * day, ""},
+		{"chat reaction with a follow-up", script{chat: true, msgs: []msg{{ago: 2 * day, body: "Loved “Friday” Can you come too?"}}}, ReplyOwed, 1, 0, store.LoopParticipant{}, 0, ""},
 		{"chat message with no text opens nothing", script{chat: true, msgs: []msg{{ago: 2 * day}}}, "", 0, 0, store.LoopParticipant{}, 0, ""},
 		{"question and answer, then a new question", script{msgs: []msg{
 			{out: true, ago: 6 * day, body: "Can you review it?"},
@@ -279,6 +288,22 @@ func TestDetect(t *testing.T) {
 		{"your answer that copies them settles", script{msgs: []msg{
 			{ago: 5 * day, body: "Can you send the contract?"},
 			{out: true, ccOnly: true, ago: 4 * day, body: "Sent, see the attachment."},
+		}}, "", 0, 0, store.LoopParticipant{}, 0, ""},
+		{"your deletion leaves their question open", script{chat: true, whatsapp: true, msgs: []msg{
+			{ago: 5 * day, body: "Can you confirm the pickup address?"},
+			{out: true, ago: 4 * day, body: "You deleted this message"},
+		}}, ReplyOwed, 1, 0, store.LoopParticipant{}, 0, ""},
+		{"iPhone deletion leaves their question open", script{chat: true, whatsapp: true, msgs: []msg{
+			{ago: 5 * day, body: "Can you confirm the pickup address?"},
+			{out: true, ago: 4 * day, body: "\u200eYou deleted this message."},
+		}}, ReplyOwed, 1, 0, store.LoopParticipant{}, 0, ""},
+		{"their deletion leaves your question open", script{chat: true, whatsapp: true, msgs: []msg{
+			{out: true, ago: 5 * day, body: "Can you confirm the pickup address?"},
+			{ago: 4 * day, body: "This message was deleted"},
+		}}, AwaitingReply, 1, 0, store.LoopParticipant{}, 0, ""},
+		{"a reply mentioning a deletion settles", script{chat: true, whatsapp: true, msgs: []msg{
+			{ago: 5 * day, body: "Can you confirm the pickup address?"},
+			{out: true, ago: 4 * day, body: "You deleted this message. Meet at the north entrance."},
 		}}, "", 0, 0, store.LoopParticipant{}, 0, ""},
 		{"your answer in a direct chat settles", script{chat: true, msgs: []msg{
 			{ago: 5 * day, body: "can you send the contract?"},
@@ -448,5 +473,62 @@ func TestDetectParsesOriginalsOnlyWhenTheyCanChangeTheAnswer(t *testing.T) {
 				assert.Equal(1, n, "message %d body read count", id)
 			}
 		})
+	}
+}
+
+func TestChatReaction(t *testing.T) {
+	for _, tt := range []struct {
+		body     string
+		reaction bool
+	}{
+		{"Loved “Friday” Can you send “the deck”", false},
+		{"Loved “Dune”. Can you get tickets for “Arrival”", false},
+		{"Removed a note. Can you restore it from “Trash”", false},
+		{"? to “Friday”", false},
+		{"Removed a 👍 from “Friday?”", true},
+		{"😮 to “Friday?”", true},
+		{"Reacted 😢 to “Friday?”", true},
+		{"Removed a heart from “Friday?”", true},
+		{"Removed an exclamation from “Friday?”", true},
+		{"Liked “Can you send “the deck”?”", true},
+		{`Liked "Can you send "the deck"?"`, true},
+		{`Loved "Friday" Can you send "the deck"`, false},
+		{"Liked “Friday?\n-- \nAlex”", true},
+		{"Liked “Friday?\n> Monday”", true},
+		{"Liked “Friday?\nOn Tuesday Alex wrote:\nMonday”", true},
+	} {
+		t.Run(tt.body, func(t *testing.T) {
+			e := classify(tt.body, mime.AutomationSignals{}, false, false, true, false)
+			assert.Equal(t, tt.reaction, e.Acknowledgement)
+			assert.Equal(t, !tt.reaction, e.Asks)
+		})
+	}
+}
+
+func TestForwardDoesNotAnswerOrRefreshChatQuestion(t *testing.T) {
+	for _, outgoing := range []bool{false, true} {
+		conv, reader := script{chat: true, msgs: []msg{
+			{out: outgoing, ago: 5 * day, body: "Can you send the contract?"},
+			{out: !outgoing, ago: day, body: "Can you join us?"},
+		}}.conversation()
+		conv.Messages[0].Forwarded = true
+		result, err := Detect(conv, reader)
+		require.NoError(t, err)
+		require.Len(t, result.Loops, 1)
+		assert.Equal(t, conv.Messages[1].ID, result.Loops[0].Anchor.ID)
+		assert.Equal(t, conv.Messages[1].OccurredAt, result.Loops[0].LastActivity)
+	}
+}
+
+func TestForwardedFileAnswersWithoutOpeningChatQuestion(t *testing.T) {
+	for _, outgoing := range []bool{false, true} {
+		conv, reader := script{chat: true, msgs: []msg{
+			{out: outgoing, ago: 5 * day, body: "Can you send the contract?"},
+			{out: !outgoing, ago: day, body: "Can you sign this?", file: true},
+		}}.conversation()
+		conv.Messages[0].Forwarded = true
+		result, err := Detect(conv, reader)
+		require.NoError(t, err)
+		assert.Empty(t, result.Loops)
 	}
 }

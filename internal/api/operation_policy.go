@@ -22,6 +22,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"putSourceSyncSettings":      {},
 	"restartDaemon":              {},
 	"backfillDocbankAttachments": {},
+	"disableLocalEmbeddings":     {},
 	"enableLocalEmbeddings":      {},
 	"explainPersonTier":          {},
 	"findContactCandidates":      {},
@@ -99,6 +100,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"createCLICollection":        {RemoteCollectionsWrite: true},
 	"deleteCLICollection":        {RemoteCollectionsWrite: true},
 	"removeCLICollectionSources": {RemoteCollectionsWrite: true},
+	"renameCLICollection":        {RemoteCollectionsWrite: true},
 
 	"executeCLIDeleteDeduped": {},
 	"executeCLIDeletionPurge": {},
@@ -353,6 +355,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"revokeAgentToken":                   {},
 	"runArchiveQuery":                    {},
 	"runCLI":                             {Delegated: true},
+	"runDraft":                           {Delegated: true},
 	"runQuery":                           {},
 	"searchCLI":                          {AgentReadPermission: agentgrant.PermissionSearchRead, RemoteRead: true},
 

@@ -100,6 +100,7 @@ try {
                 'verifyCLI',
                 'repairEncodingCLI',
                 'runCLI',
+                'runDraft',
                 'rebuildCLIFTS'
               ].map((operation) => [
                 operation,

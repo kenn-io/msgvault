@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // Source lifecycle work keeps the existing maintenance owner and its actual
@@ -171,7 +173,7 @@ const conversationPolicyRoomParticipantsSQL = `WITH target_rooms AS (SELECT id F
 func (s *Store) conversationPolicyRoomParticipantsTx(ctx context.Context, tx *loggedTx, rooms []int64) ([]int64, error) {
 	var participants []int64
 	err := queryInChunksContext(ctx, tx, rooms, nil, conversationPolicyRoomParticipantsSQL,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
 				return err
@@ -210,7 +212,7 @@ func (s *Store) invalidateContextualParticipantMessagesTx(ctx context.Context, t
 		WHERE m.conversation_id IN (SELECT conversation_id FROM rooms)
 		  AND m.message_type='beeper' AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
 		  AND `+FullMessageWhere("m")+` AND EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id=m.id)
-		GROUP BY m.conversation_id`, func(rows *loggedRows) error {
+		GROUP BY m.conversation_id`, func(rows *sqltrace.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return err

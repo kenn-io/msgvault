@@ -2,28 +2,18 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/vcard"
 )
-
-// CardDAVInferenceExportState records the revision of inferred information
-// that can change a person's published CardDAV representation. A missing row
-// is the zero state.
-type CardDAVInferenceExportState struct {
-	PersonID                     int64
-	InferenceRevision            int64
-	ApprovedRevision             int64
-	ApprovedConnectionGeneration *int64
-	ApprovedAddressBookID        *int64
-}
 
 type CardDAVReviewArtifactKind string
 
@@ -55,14 +45,14 @@ type CardDAVPublicationReviewSource struct {
 	InitialContacts        []CardDAVParticipantContact
 	Person                 Person
 	Snapshot               *PersonVCardSnapshot
-	Inference              CardDAVInferenceExportState
+	Inference              carddavrecord.InferenceExportState
 	ConnectionGeneration   int64
-	Book                   CardDAVAddressBook
-	Publication            *CardDAVPublication
-	Resource               *CardDAVResource
+	Book                   carddavrecord.AddressBook
+	Publication            *carddavrecord.Publication
+	Resource               *carddavrecord.Resource
 	Envelope               *VCardResourceEnvelopeRecord
 	HasImportedNameHistory bool
-	Conflict               *CardDAVConflict
+	Conflict               *carddavrecord.Conflict
 }
 
 // personInferenceExportProjection deliberately omits media bytes and every
@@ -491,7 +481,7 @@ func contactFallbackCandidates(
 			}
 			if value != "" {
 				candidates = append(candidates, fallbackFullNameCandidate{
-					Table: personContactPointsTableName, RowID: point.Envelope.ID, Value: value,
+					Table: personmerge.PersonContactPointsTableName, RowID: point.Envelope.ID, Value: value,
 					Inferred: provenanceIsInferred(point.Envelope.Source),
 				})
 			}
@@ -737,7 +727,7 @@ func (s *Store) backfillPersonCardDAVInferenceV2Tx(ctx context.Context, tx *logg
 		// the request. Their v1 approval never covered these fields.
 		result, err := tx.ExecContext(ctx, `UPDATE carddav_publications
             SET approved_body_sha256=NULL, approved_inference_revision=NULL, approved_mutation_revision=NULL
-            WHERE person_id=? AND pending_operation=?`, personID, CardDAVMutationCreate)
+            WHERE person_id=? AND pending_operation=?`, personID, carddavrecord.MutationCreate)
 		if err != nil {
 			return fmt.Errorf("invalidate legacy CardDAV create approval: %w", err)
 		}
@@ -772,7 +762,7 @@ func (s *Store) personHasPendingUpdateInferenceTx(
 	inferredRows := inferredContactRows(history)
 	var pendingMetadata []byte
 	err := tx.QueryRowContext(ctx, `SELECT outgoing_envelope_metadata FROM carddav_publications
-        WHERE person_id=? AND pending_operation=?`, personID, CardDAVMutationUpdate).Scan(&pendingMetadata)
+        WHERE person_id=? AND pending_operation=?`, personID, carddavrecord.MutationUpdate).Scan(&pendingMetadata)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("load pending CardDAV update ownership: %w", err)
 	}
@@ -790,7 +780,7 @@ func (s *Store) personHasPendingUpdateInferenceTx(
 	rows, err := tx.QueryContext(ctx, `SELECT c.local_mutation_intent FROM carddav_conflicts c
         WHERE c.status=? AND c.local_mutation_intent IS NOT NULL
           AND EXISTS(SELECT 1 FROM carddav_resources r WHERE r.address_book_id=c.address_book_id
-            AND r.href=c.href AND r.person_id=?)`, CardDAVConflictUnresolved, personID)
+            AND r.href=c.href AND r.person_id=?)`, carddavrecord.ConflictUnresolved, personID)
 	if err != nil {
 		return false, fmt.Errorf("load legacy CardDAV conflict update intents: %w", err)
 	}
@@ -800,11 +790,11 @@ func (s *Store) personHasPendingUpdateInferenceTx(
 		if err := rows.Scan(&raw); err != nil {
 			return false, err
 		}
-		var intent cardDAVConflictIntentV1
+		var intent carddavrecord.ConflictIntentV1
 		if err := json.Unmarshal(raw, &intent); err != nil {
 			return false, fmt.Errorf("decode legacy CardDAV conflict update intent: %w", err)
 		}
-		if intent.Operation != CardDAVMutationUpdate || intent.PersonID != personID || len(intent.EnvelopeMetadata) == 0 {
+		if intent.Operation != carddavrecord.MutationUpdate || intent.PersonID != personID || len(intent.EnvelopeMetadata) == 0 {
 			continue
 		}
 		envelope, err := vcard.UnmarshalResourceMetadata(intent.EnvelopeMetadata)
@@ -823,7 +813,7 @@ func (s *Store) personHasPendingUpdateInferenceTx(
 func inferredContactRows(projection personInferenceExportProjection) map[string]map[int64]bool {
 	byTable := map[string]map[int64]bool{}
 	for table, components := range map[string][]personInferenceExportComponent{
-		personNamesTableName: projection.Names, personContactPointsTableName: projection.ContactPoints,
+		personNamesTableName: projection.Names, personmerge.PersonContactPointsTableName: projection.ContactPoints,
 		personAddressesTableName: projection.Addresses,
 	} {
 		byTable[table] = make(map[int64]bool)
@@ -893,23 +883,23 @@ func (s *Store) invalidateLegacyCardDAVConflictCreatesTx(ctx context.Context, tx
 	rows, err := tx.QueryContext(ctx, `SELECT c.id, c.local_mutation_intent FROM carddav_conflicts c
         WHERE c.status=? AND c.local_mutation_intent IS NOT NULL
           AND EXISTS(SELECT 1 FROM carddav_resources r WHERE r.address_book_id=c.address_book_id
-            AND r.href=c.href AND r.person_id=?)`, CardDAVConflictUnresolved, personID)
+            AND r.href=c.href AND r.person_id=?)`, carddavrecord.ConflictUnresolved, personID)
 	if err != nil {
 		return false, fmt.Errorf("load legacy CardDAV conflict creates: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	intents := make(map[int64]cardDAVConflictIntentV1)
+	intents := make(map[int64]carddavrecord.ConflictIntentV1)
 	for rows.Next() {
 		var id int64
 		var raw []byte
 		if err := rows.Scan(&id, &raw); err != nil {
 			return false, err
 		}
-		var intent cardDAVConflictIntentV1
+		var intent carddavrecord.ConflictIntentV1
 		if err := json.Unmarshal(raw, &intent); err != nil {
 			return false, fmt.Errorf("decode legacy CardDAV conflict create: %w", err)
 		}
-		if intent.Operation == CardDAVMutationCreate {
+		if intent.Operation == carddavrecord.MutationCreate {
 			intents[id] = intent
 		}
 	}
@@ -1064,8 +1054,8 @@ func (s *Store) advancePersonInferenceExportRevisionTx(
 
 func (s *Store) getCardDAVInferenceExportStateTx(
 	ctx context.Context, tx *loggedTx, personID int64,
-) (CardDAVInferenceExportState, error) {
-	state := CardDAVInferenceExportState{PersonID: personID}
+) (carddavrecord.InferenceExportState, error) {
+	state := carddavrecord.InferenceExportState{PersonID: personID}
 	var generation, bookID sql.NullInt64
 	err := tx.QueryRowContext(ctx, `SELECT inference_revision, approved_revision,
 		approved_connection_generation, approved_address_book_id
@@ -1075,19 +1065,11 @@ func (s *Store) getCardDAVInferenceExportStateTx(
 		return state, nil
 	}
 	if err != nil {
-		return CardDAVInferenceExportState{}, fmt.Errorf("load person inference export state: %w", err)
+		return carddavrecord.InferenceExportState{}, fmt.Errorf("load person inference export state: %w", err)
 	}
-	state.ApprovedConnectionGeneration = cardDAVInferenceNullInt64Ptr(generation)
-	state.ApprovedAddressBookID = cardDAVInferenceNullInt64Ptr(bookID)
+	state.ApprovedConnectionGeneration = nullInt64Pointer(generation)
+	state.ApprovedAddressBookID = nullInt64Pointer(bookID)
 	return state, nil
-}
-
-func cardDAVInferenceNullInt64Ptr(value sql.NullInt64) *int64 {
-	if !value.Valid {
-		return nil
-	}
-	result := value.Int64
-	return &result
 }
 
 func (s *Store) clearCardDAVInferenceApprovalsForBooksTx(
@@ -1126,21 +1108,17 @@ func (s *Store) LoadCardDAVPublicationReviewSourceContext(
 func (s *Store) loadCardDAVPublicationReviewSourceTx(
 	ctx context.Context, tx *loggedTx, personID int64,
 ) (*CardDAVPublicationReviewSource, error) {
-	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID)
-	if err != nil {
-		return nil, err
-	}
 	inference, err := s.getCardDAVInferenceExportStateTx(ctx, tx, personID)
 	if err != nil {
 		return nil, err
 	}
-	source := &CardDAVPublicationReviewSource{Person: snapshot.Profile.Person, Snapshot: snapshot, Inference: inference}
-	publication, err := getCardDAVPublicationFrom(ctx, tx, personID, "")
-	if err != nil && !errors.Is(err, ErrCardDAVPublicationNotFound) {
+	source := &CardDAVPublicationReviewSource{Inference: inference}
+	publication, err := carddavrecord.GetPublication(ctx, tx, personID, "")
+	if err != nil && !errors.Is(err, carddavrecord.ErrPublicationNotFound) {
 		return nil, err
 	}
 	source.Publication = publication
-	books, err := listCardDAVBooksFrom(ctx, tx.Tx, s.Rebind, AllCardDAVAccounts)
+	books, err := carddavrecord.ListAddressBooks(ctx, tx.Tx, s.Rebind, carddavrecord.AllAccounts)
 	if err != nil {
 		return nil, err
 	}
@@ -1158,22 +1136,27 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 			break
 		}
 	}
+	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, source.Book.ID, "")
+	if err != nil {
+		return nil, err
+	}
 	if source.Book.ID == 0 {
 		if capturedBookID != 0 {
 			return nil, ErrCardDAVAddressBookNotFound
 		}
-		return nil, ErrCardDAVNoWriteTarget
+		return nil, carddavrecord.ErrNoWriteTarget
 	}
-	account, err := getCardDAVAccountForBookFrom(ctx, tx.Tx, s.Rebind, source.Book.ID)
+	source.Person, source.Snapshot = snapshot.Profile.Person, snapshot
+	account, err := carddavrecord.GetAccountForBook(ctx, tx.Tx, s.Rebind, source.Book.ID)
 	if err != nil {
 		return nil, err
 	}
 	if account == nil {
-		return nil, ErrCardDAVNoWriteTarget
+		return nil, carddavrecord.ErrNoWriteTarget
 	}
 	source.ConnectionGeneration = account.ConnectionGeneration
-	resource, err := findCardDAVResourceForPersonTx(ctx, tx, source.Book.ID, personID, "")
-	if err != nil && !errors.Is(err, ErrCardDAVResourceNotFound) {
+	resource, err := carddavrecord.FindResourceForPerson(ctx, tx, source.Book.ID, personID, "")
+	if err != nil && !errors.Is(err, carddavrecord.ErrResourceNotFound) {
 		return nil, err
 	}
 	source.Resource = resource
@@ -1186,7 +1169,7 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 	href := ""
 	if resource != nil {
 		href = resource.Href
-		source.HasImportedNameHistory, err = s.hasCardDAVImportedNameHistoryTx(ctx, tx, source.Book.ID, personID, href)
+		source.HasImportedNameHistory, err = carddavrecord.HasImportedNameHistory(ctx, tx, source.Book.ID, personID, href)
 		if err != nil {
 			return nil, err
 		}
@@ -1198,8 +1181,8 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 		href = publication.Href
 	}
 	if href != "" {
-		conflict, err := scanCardDAVConflict(tx.QueryRowContext(ctx,
-			`SELECT `+cardDAVConflictColumns+` FROM carddav_conflicts
+		conflict, err := carddavrecord.ScanConflict(tx.QueryRowContext(ctx,
+			`SELECT `+carddavrecord.ConflictColumns+` FROM carddav_conflicts
     WHERE address_book_id = ? AND href = ? AND status = 'unresolved'`, source.Book.ID, href))
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("load CardDAV review conflict: %w", err)
@@ -1210,45 +1193,15 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 	}
 	if (publication == nil || publication.PendingOperation == "") &&
 		(!source.Book.IsSubscribed || (!source.Book.IsWriteTarget && source.Conflict == nil)) {
-		return nil, ErrCardDAVNoWriteTarget
+		return nil, carddavrecord.ErrNoWriteTarget
 	}
 	return source, nil
-}
-
-// HasCardDAVImportedNameHistoryContext includes superseded names: a retired
-// import still excludes an unowned FN from local publication fallback adoption.
-func (s *Store) HasCardDAVImportedNameHistoryContext(ctx context.Context, bookID, personID int64, href string) (bool, error) {
-	var found bool
-	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
-		var err error
-		found, err = s.hasCardDAVImportedNameHistoryTx(ctx, tx, bookID, personID, href)
-		return err
-	})
-	return found, err
-}
-
-func (s *Store) hasCardDAVImportedNameHistoryTx(ctx context.Context, tx *loggedTx, bookID, personID int64, href string) (bool, error) {
-	var found bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_names WHERE `+cardDAVImportedSourceFilter+`)`,
-		personID, ProvenanceCardDAVImport, fmt.Sprintf("carddav:%d", bookID), href).Scan(&found)
-	if err != nil {
-		return false, fmt.Errorf("load CardDAV imported-name history: %w", err)
-	}
-	return found, nil
 }
 
 var (
 	ErrCardDAVInferenceReviewRequired = errors.New("CardDAV inference export review is required")
 	ErrCardDAVReviewStale             = errors.New("CardDAV publication review is stale")
 )
-
-// ReviewRequired reports whether this account and book have approval for the
-// current inference revision. A zero revision needs no approval scope.
-func (state CardDAVInferenceExportState) ReviewRequired(generation, bookID int64) bool {
-	return state.InferenceRevision > 0 && (state.ApprovedRevision != state.InferenceRevision ||
-		state.ApprovedConnectionGeneration == nil || *state.ApprovedConnectionGeneration != generation ||
-		state.ApprovedAddressBookID == nil || *state.ApprovedAddressBookID != bookID)
-}
 
 // CardDAVReviewedPublicationPlan binds approval and preparation in one transaction.
 type CardDAVReviewedPublicationPlan struct {
@@ -1257,24 +1210,26 @@ type CardDAVReviewedPublicationPlan struct {
 	ApprovalToken string
 }
 
-func CardDAVBodySHA256(body []byte) string {
-	digest := sha256.Sum256(body)
-	return hex.EncodeToString(digest[:])
-}
-
 // CardDAVReviewToken uses a versioned struct encoding, including explicit null
 // optional fences. It is separate from the persisted native vCard fingerprint.
-func CardDAVReviewToken(fence CardDAVReviewArtifactFence) string {
-	body, _ := json.Marshal(struct { // fixed struct of scalars and pointers cannot fail to encode
+//
+// Servers choose the ETag and href bytes, and an ETag header need not be valid
+// UTF-8. The encoding replaces invalid bytes, so such a fence still binds the
+// approval to its other fields.
+func CardDAVReviewToken(fence CardDAVReviewArtifactFence) (string, error) {
+	body, err := json.Marshal(struct {
 		Version int                        `json:"version"`
 		Fence   CardDAVReviewArtifactFence `json:"fence"`
-	}{Version: 1, Fence: fence}, json.Deterministic(true))
-	return CardDAVBodySHA256(body)
+	}{Version: 1, Fence: fence}, json.Deterministic(true), jsontext.AllowInvalidUTF8(true))
+	if err != nil {
+		return "", fmt.Errorf("encode CardDAV review fence: %w", err)
+	}
+	return carddavrecord.BodySHA256(body), nil
 }
 
-func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []byte, href string) CardDAVReviewArtifactFence {
+func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []byte, href string) (CardDAVReviewArtifactFence, error) {
 	fence := CardDAVReviewArtifactFence{
-		Kind: CardDAVReviewCurrent, PersonID: source.Person.ID, BodySHA256: CardDAVBodySHA256(body),
+		Kind: CardDAVReviewCurrent, PersonID: source.Person.ID, BodySHA256: carddavrecord.BodySHA256(body),
 		PersonFingerprint: source.Snapshot.Fingerprint, InferenceRevision: source.Inference.InferenceRevision,
 		ConnectionGeneration: source.ConnectionGeneration, AddressBookID: source.Book.ID,
 		BookSyncRevision: source.Book.SyncRevision, Href: href,
@@ -1282,8 +1237,11 @@ func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []by
 	if len(source.InitialContacts) != 0 {
 		// The prepare transaction checks the proposed body, so fence its
 		// observed inputs independently of the curated profile fingerprint.
-		contacts, _ := json.Marshal(source.InitialContacts, json.Deterministic(true))
-		fence.InitialContactsHash = CardDAVBodySHA256(contacts)
+		contacts, err := json.Marshal(source.InitialContacts, json.Deterministic(true), jsontext.AllowInvalidUTF8(true))
+		if err != nil {
+			return CardDAVReviewArtifactFence{}, fmt.Errorf("encode CardDAV initial contacts: %w", err)
+		}
+		fence.InitialContactsHash = carddavrecord.BodySHA256(contacts)
 	}
 	if source.Resource != nil {
 		revision, etag := source.Resource.MappingRevision, source.Resource.RemoteETag
@@ -1294,19 +1252,19 @@ func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []by
 		revision := source.Publication.MutationRevision
 		fence.MutationRevision = &revision
 	}
-	return fence
+	return fence, nil
 }
 
-func (s *Store) PrepareReviewedCardDAVPublicationContext(ctx context.Context, plan CardDAVReviewedPublicationPlan) (*CardDAVPublication, error) {
+func (s *Store) PrepareReviewedCardDAVPublicationContext(ctx context.Context, plan CardDAVReviewedPublicationPlan) (*carddavrecord.Publication, error) {
 	if !plan.Publication.Desired || plan.Publication.PersonID <= 0 || plan.Publication.AddressBookID <= 0 ||
 		plan.Publication.Href == "" || len(plan.Publication.OutgoingBody) == 0 || plan.Publication.OutgoingSemanticHash == "" ||
 		plan.Publication.LocalHash == "" || plan.ApprovalToken == "" {
-		return nil, ErrCardDAVInvalidPlan
+		return nil, carddavrecord.ErrInvalidPlan
 	}
 	return s.prepareCardDAVPublicationContext(ctx, plan.Publication, &plan)
 }
 
-func (s *Store) approveCardDAVInferenceTx(ctx context.Context, tx *loggedTx, state CardDAVInferenceExportState, generation, bookID int64) error {
+func (s *Store) approveCardDAVInferenceTx(ctx context.Context, tx *loggedTx, state carddavrecord.InferenceExportState, generation, bookID int64) error {
 	// Keep the all-zero state sparse. The caller already holds the person lock,
 	// which also serializes approval with the first inference-state insertion.
 	if state.InferenceRevision == 0 {
@@ -1332,7 +1290,7 @@ func (s *Store) loadCardDAVPublicationReviewRequiredTx(ctx context.Context, tx *
 	if !source.HasPublication {
 		bookID = source.ProspectiveBookID
 	}
-	account, err := getCardDAVAccountForBookFrom(ctx, tx.Tx, s.Rebind, bookID)
+	account, err := carddavrecord.GetAccountForBook(ctx, tx.Tx, s.Rebind, bookID)
 	if err != nil {
 		return err
 	}
@@ -1341,15 +1299,15 @@ func (s *Store) loadCardDAVPublicationReviewRequiredTx(ctx context.Context, tx *
 		generation = account.ConnectionGeneration
 	}
 	source.InferenceReviewRequired = state.ReviewRequired(generation, bookID)
-	if source.PendingOperation == CardDAVMutationCreate {
-		pending, err := getCardDAVPublicationFrom(ctx, tx, source.PersonID, "")
+	if source.PendingOperation == carddavrecord.MutationCreate {
+		pending, err := carddavrecord.GetPublication(ctx, tx, source.PersonID, "")
 		if err != nil {
 			return err
 		}
 		source.InferenceReviewRequired = source.InferenceReviewRequired || !pending.HasExactBodyApproval()
 	}
 	if source.ConflictID != 0 && state.InferenceRevision > 0 {
-		conflict, err := getCardDAVConflictFrom(ctx, tx, source.ConflictID, "")
+		conflict, err := carddavrecord.GetConflict(ctx, tx, source.ConflictID, "")
 		if err != nil {
 			return err
 		}
@@ -1371,7 +1329,7 @@ func nullableCardDAVMetadata(metadata []byte) any {
 
 // lockCardDAVPublicationOperationTx gives publication completion and recovery
 // the same account/book/person/publication order as preparation.
-func (s *Store) lockCardDAVPublicationOperationTx(ctx context.Context, tx *loggedTx, personID, bookID int64) (*CardDAVPublication, error) {
+func (s *Store) lockCardDAVPublicationOperationTx(ctx context.Context, tx *loggedTx, personID, bookID int64) (*carddavrecord.Publication, error) {
 	if err := s.lockCardDAVPublicationTargetTx(ctx, tx, bookID); err != nil {
 		return nil, err
 	}
@@ -1385,12 +1343,12 @@ func (s *Store) lockCardDAVPublicationOperationTx(ctx context.Context, tx *logge
 	if err := s.lockPersonVCardProjectionTx(ctx, tx, personID, ""); err != nil {
 		return nil, err
 	}
-	current, err := getCardDAVPublicationFrom(ctx, tx, personID, s.dialect.SelectForUpdate())
+	current, err := carddavrecord.GetPublication(ctx, tx, personID, s.dialect.SelectForUpdate())
 	if err != nil {
 		return nil, err
 	}
 	if current.AddressBookID != bookID {
-		return nil, ErrCardDAVStalePlan
+		return nil, carddavrecord.ErrStalePlan
 	}
 	return current, nil
 }
@@ -1398,13 +1356,13 @@ func (s *Store) lockCardDAVPublicationOperationTx(ctx context.Context, tx *logge
 func validateCardDAVPublicationMetadata(body, metadata []byte, sourceRef, href, uid string) (vcard.ResourceEnvelope, error) {
 	envelope, err := vcard.UnmarshalResourceMetadata(metadata)
 	if err != nil {
-		return vcard.ResourceEnvelope{}, ErrCardDAVInvalidPlan
+		return vcard.ResourceEnvelope{}, carddavrecord.ErrInvalidPlan
 	}
 	envelope.SourceRef, envelope.SourceResourceUID, envelope.Href, envelope.CanonicalPersonUID = sourceRef, href, href, uid
 	envelope.OriginalRawBytes, envelope.StoredBody = body, body
 	prepared, err := prepareVCardEnvelope(envelope)
 	if err != nil {
-		return vcard.ResourceEnvelope{}, fmt.Errorf("%w: invalid publication ownership metadata", ErrCardDAVInvalidPlan)
+		return vcard.ResourceEnvelope{}, fmt.Errorf("%w: invalid publication ownership metadata", carddavrecord.ErrInvalidPlan)
 	}
 	return prepared, nil
 }
@@ -1426,7 +1384,7 @@ func (s *Store) putCardDAVPublicationEnvelopeTx(ctx context.Context, tx *loggedT
 	canonical.SourceRef, canonical.SourceResourceUID, canonical.Href, canonical.CanonicalPersonUID = sourceRef, href, href, uid
 	rebound, err := vcard.RebindResourceOwnership(prepared, canonical, true)
 	if errors.Is(err, vcard.ErrResourceOwnershipMismatch) {
-		return ErrCardDAVPublicationMismatch
+		return carddavrecord.ErrPublicationMismatch
 	}
 	if err != nil {
 		return err
@@ -1435,7 +1393,7 @@ func (s *Store) putCardDAVPublicationEnvelopeTx(ctx context.Context, tx *loggedT
 }
 
 func (s *Store) lockCardDAVPublicationTargetTx(ctx context.Context, tx *loggedTx, bookID int64) error {
-	account, err := getCardDAVAccountForBookFrom(ctx, tx.Tx, s.Rebind, bookID)
+	account, err := carddavrecord.GetAccountForBook(ctx, tx.Tx, s.Rebind, bookID)
 	if err != nil {
 		return err
 	}

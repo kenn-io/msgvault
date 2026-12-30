@@ -8,6 +8,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/render"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestMeetingListViewShowsMeetingColumns(t *testing.T) {
@@ -28,7 +30,7 @@ func TestMeetingListViewShowsMeetingColumns(t *testing.T) {
 		},
 	}
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(view, "[Meetings]")
 	assert.Contains(view, "Date")
@@ -49,7 +51,7 @@ func TestMeetingListViewUsesPlaceholderForUnknownSource(t *testing.T) {
 		ID: 10, Subject: "Unknown source result", SentAt: time.Now(),
 	}}
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(t, view, "—")
 }
@@ -64,7 +66,7 @@ func TestMeetingViewLabelsNotionSource(t *testing.T) {
 		ID: 11, SourceID: 8, Subject: "Notion meeting", SentAt: time.Now(),
 	}}
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(t, view, "Notion")
 	assert.Equal(t, "Notion", model.meetingSourceLabel(8))
 }
@@ -74,7 +76,7 @@ func TestMeetingEmptyStateGuidesSourceSetup(t *testing.T) {
 	model.mode = modeMeetings
 	model.loading = false
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(t, view, "No meeting sources configured")
 	assert.Contains(t, view, "provider")
@@ -100,7 +102,7 @@ func TestMeetingListViewShowsImportedSourceDisplayName(t *testing.T) {
 		MessageType: meetingMessageType,
 	}}
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(t, view, "Imported ...")
 }
@@ -112,7 +114,7 @@ func TestMeetingListViewShowsSearchInput(t *testing.T) {
 	model.meetingState.searchActive = true
 	model.meetingState.searchInput.SetValue("roadmap")
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(t, view, "[Transcript]")
 	assert.Contains(t, view, "roadmap")
@@ -125,7 +127,7 @@ func TestMeetingSearchInputRemainsVisibleWithNoResults(t *testing.T) {
 	model.meetingState.searchActive = true
 	model.meetingState.searchInput.SetValue("missing phrase")
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(t, view, "[Transcript]")
 	assert.Contains(t, view, "missing phrase")
@@ -149,7 +151,7 @@ func TestMeetingDetailViewShowsTranscript(t *testing.T) {
 		BodyText: "A searchable transcript sentence.",
 	}
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(view, "Title: Product review")
 	assert.Contains(view, "When:")
@@ -171,9 +173,9 @@ func TestMeetingDetailViewRendersSummaryMarkdown(t *testing.T) {
 		Subject:  "Planning",
 		BodyText: "### Decisions\r\n\r\n- Keep **one archive**\r\n- Preserve line breaks",
 	}
-	model.markdownCache = newMarkdownCache(true, true)
+	model.markdownCache = render.NewMarkdownCache(true, true)
 
-	lines := plainMarkdownLines(model.meetingDetailLines())
+	lines := tuitest.PlainMarkdownLines(model.meetingDetailLines())
 	joined := strings.Join(lines, "\n")
 
 	assert.Contains(lines, "### Decisions")
@@ -187,7 +189,7 @@ func TestMeetingHelpOnlyShowsReadOnlyActions(t *testing.T) {
 	model := NewBuilder().WithSize(100, 60).Build()
 	model.mode = modeMeetings
 
-	help := stripANSI(model.renderHelpModal())
+	help := tuitest.StripANSI(model.renderHelpModal())
 
 	assert.Contains(help, "Search titles, people, transcripts, and notes")
 	assert.Contains(help, "Select meeting source")
@@ -208,7 +210,7 @@ func TestMeetingListFitsNarrowTerminal(t *testing.T) {
 	view := model.renderView()
 
 	for line := range strings.SplitSeq(view, "\n") {
-		assert.LessOrEqual(lipgloss.Width(line), 32, "line exceeds terminal width: %q", stripANSI(line))
+		assert.LessOrEqual(lipgloss.Width(line), 32, "line exceeds terminal width: %q", tuitest.StripANSI(line))
 	}
 }
 
@@ -222,7 +224,7 @@ func TestMeetingViewLabelsMuesliSource(t *testing.T) {
 		ID: 12, SourceID: 9, Subject: "Muesli meeting", SentAt: time.Now(),
 	}}
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(t, view, "Muesli")
 	assert.Equal(t, "Muesli", model.meetingSourceLabel(9))
 }

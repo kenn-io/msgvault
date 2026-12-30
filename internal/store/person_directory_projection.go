@@ -10,8 +10,14 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
+	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/kit/textcut"
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"golang.org/x/text/cases"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -180,8 +186,8 @@ func (s *Store) installPostgresDirectoryProjectionTriggers(ctx context.Context) 
 		}
 	}
 	for _, tableAndColumn := range [][2]string{
-		{"persons", "id"}, {personNamesTableName, personMergePersonIDColumn}, {personContactPointsTableName, personMergePersonIDColumn},
-		{"person_categories", personMergePersonIDColumn}, {"employments", personMergePersonIDColumn}, {"person_contact_state", personMergePersonIDColumn},
+		{"persons", "id"}, {personNamesTableName, personmerge.PersonIDColumn}, {personmerge.PersonContactPointsTableName, personmerge.PersonIDColumn},
+		{"person_categories", personmerge.PersonIDColumn}, {"employments", personmerge.PersonIDColumn}, {"person_contact_state", personmerge.PersonIDColumn},
 	} {
 		name := "directory_dirty_" + tableAndColumn[0]
 		if _, err := s.db.ExecContext(ctx, `CREATE OR REPLACE TRIGGER `+name+` AFTER INSERT OR UPDATE OR DELETE ON `+tableAndColumn[0]+`
@@ -384,6 +390,14 @@ func (s *Store) refreshDirectoryProjectionIDsTx(ctx context.Context, tx *loggedT
 	return nil
 }
 
+// A name or address in the directory index is cut to maxDirectoryValueBytes. Only
+// words of up to maxDirectoryTypoRunes characters match a misspelled search,
+// because that needs one row, about as long as the word, for each character.
+const (
+	maxDirectoryValueBytes = 4 << 10
+	maxDirectoryTypoRunes  = 64
+)
+
 func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, personID int64) error {
 	var displayName sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT display_name FROM persons WHERE id = ?`, personID).Scan(&displayName)
@@ -458,7 +472,8 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	orderKey := directoryKey("")
 	if displayName.Valid {
-		orderKey = directoryKey(normalizeDirectoryText(displayName.String))
+		name := normalizeDirectoryText(textcut.PrefixBytes(displayName.String, maxDirectoryValueBytes))
+		orderKey = directoryOrderKey(name)
 	}
 	if err := s.deleteDirectoryProjectionPersonTx(ctx, tx, personID); err != nil {
 		return err
@@ -469,7 +484,12 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	tokens := make(map[string]struct{})
 	for _, value := range values {
-		for _, token := range directoryTokens(value) {
+		for _, token := range directoryTokens(textcut.PrefixBytes(value, maxDirectoryValueBytes)) {
+			// A search is never longer than this, so the rest cannot matter.
+			// Count code points, as the query limit does.
+			if runes := []rune(token); len(runes) > maxDirectoryQueryRunes {
+				token = string(runes[:maxDirectoryQueryRunes])
+			}
 			tokens[token] = struct{}{}
 		}
 	}
@@ -480,6 +500,9 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	deleteKeys := make(map[string]struct{})
 	for token := range tokens {
+		if utf8.RuneCountInString(token) > maxDirectoryTypoRunes {
+			continue
+		}
 		for _, key := range directoryDeleteKeys(token) {
 			deleteKeys[key] = struct{}{}
 		}
@@ -511,7 +534,7 @@ func (s *Store) insertDirectoryFilterValuesTx(ctx context.Context, tx *loggedTx,
 			_ = rows.Close()
 			return fmt.Errorf("scan directory %s filter: %w", kind, err)
 		}
-		keys[directoryKey(normalizeDirectoryText(value))] = struct{}{}
+		keys[directoryKey(directoryFilterText(value))] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -546,8 +569,13 @@ func normalizeDirectoryText(value string) string {
 	return strings.Join(strings.Fields(foldDirectoryText(value)), " ")
 }
 
+// directoryFilterText is the compared form of a category or organization name.
+func directoryFilterText(value string) string {
+	return strings.Join(strings.Fields(textmatch.Fold(value)), " ")
+}
+
 func directoryTokens(value string) []string {
-	value = foldDirectoryText(value)
+	value = textmatch.Fold(value)
 	return strings.FieldsFunc(value, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 	})
@@ -566,13 +594,14 @@ func directoryKey(value string) string {
 func directoryDeleteKeys(value string) []string {
 	runes := []rune(value)
 	keys := make([]string, 0, len(runes))
-	seen := make(map[string]struct{}, len(runes))
 	for index := range runes {
-		key := string(append(append([]rune{}, runes[:index]...), runes[index+1:]...))
-		if _, exists := seen[key]; !exists {
-			seen[key] = struct{}{}
-			keys = append(keys, key)
+		// Dropping any rune of an equal run gives the same key, and no other
+		// two deletions do. Skipping repeats here avoids building long keys
+		// only to discard them.
+		if index > 0 && runes[index] == runes[index-1] {
+			continue
 		}
+		keys = append(keys, string(runes[:index])+string(runes[index+1:]))
 	}
 	return keys
 }
@@ -594,4 +623,11 @@ func directoryFuzzyTokenKeys(token string) []string {
 		}
 	}
 	return keys
+}
+
+// Keep the hex key within the same PostgreSQL index budget as 256 UTF-8 runes.
+func directoryOrderKey(name string) string {
+	var buf collate.Buffer
+	key := collate.New(language.Und).KeyFromString(&buf, name)
+	return directoryKey(string(key[:min(len(key), 1024)]))
 }

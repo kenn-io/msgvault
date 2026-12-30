@@ -48,6 +48,35 @@ func TestAsks(t *testing.T) {
 	}
 }
 
+func TestPhrasesAcceptAnyWhitespace(t *testing.T) {
+	for _, tt := range []struct{ name, space string }{
+		{"regular space", " "},
+		{"CRLF", "\r\n"},
+		{"vertical tab", "\v"},
+		{"next line", "\u0085"},
+		{"nonbreaking space", "\u00a0"},
+		{"thin space", "\u2009"},
+		{"line separator", "\u2028"},
+		{"narrow nonbreaking space", "\u202f"},
+		{"ideographic space", "\u3000"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, words := range []string{
+				"Please confirm the booking.",
+				"Please kindly confirm the booking.",
+				"Could you look at this.",
+				"Let me know when it ships.",
+				"See https://example.test/booking Please confirm.",
+			} {
+				body := strings.ReplaceAll(words, " ", tt.space)
+				assert.True(t, asks(ownText(body)), "%q", body)
+			}
+			assert.False(t, asks(ownText(strings.ReplaceAll("Please enjoy the weekend.", " ", tt.space))))
+			assert.True(t, isAcknowledgementOnly(ownText(strings.ReplaceAll("Thank you", " ", tt.space))))
+		})
+	}
+}
+
 func TestAcknowledgementOnly(t *testing.T) {
 	for _, tt := range []struct {
 		body string

@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/clioutput"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 )
 
 var packAttachmentsCmd = &cobra.Command{
@@ -45,14 +47,14 @@ func runPackAttachmentsLocal(cmd *cobra.Command) error {
 	}
 	defer cleanup()
 
-	maintenance, err := newAttachmentMaintenance(
+	maintenance, err := attachmentjobs.New(
 		s, cfg.AttachmentsDir(), nil, !cfg.Data.LooseAttachments,
 	)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = maintenance.close() }()
-	stats, err := maintenance.pack(cmd.Context(), 0)
+	defer func() { _ = maintenance.Close() }()
+	stats, err := maintenance.Pack(cmd.Context(), 0)
 	if err != nil {
 		return err
 	}
@@ -63,7 +65,7 @@ func runPackAttachmentsLocal(cmd *cobra.Command) error {
 
 func writePackAttachmentsStats(out io.Writer, stats packstore.PackStats) {
 	_, _ = fmt.Fprintf(out, "Packed %d blob(s) (%s) into %d pack(s).\n",
-		stats.BlobsPacked, formatSize(stats.BytesPacked), stats.PacksSealed)
+		stats.BlobsPacked, clioutput.FormatSize(stats.BytesPacked), stats.PacksSealed)
 	if stats.PacksAdopted > 0 {
 		_, _ = fmt.Fprintf(out, "Adopted %d orphan pack(s).\n", stats.PacksAdopted)
 	}

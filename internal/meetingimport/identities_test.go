@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,7 +19,7 @@ const emailOnlyCanonicalGolden = `{"external_id":"42","title":"Weekly planning",
 func TestEmailOnlyCanonicalRawIsUnchanged(t *testing.T) {
 	normalized, err := decodedValidRequest(t).Normalize()
 	require.NoError(t, err)
-	snapshot, err := BuildSnapshot(normalized)
+	snapshot, err := BuildSnapshot(normalized, time.UTC)
 	require.NoError(t, err)
 
 	//nolint:testifylint // byte-for-byte equality is the compatibility contract; JSONEq would hide changes

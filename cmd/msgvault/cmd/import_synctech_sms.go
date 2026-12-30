@@ -2,9 +2,13 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
+	"go.kenn.io/msgvault/internal/textimport"
 )
 
 func newImportSynctechSMSCmd() *cobra.Command {
@@ -26,11 +30,18 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				return errors.New("configuration is unavailable")
 			}
 			cfg := state.cfg
-			if opts.OwnerPhone == "" {
-				return errors.New("--owner-phone is required")
+			if err := validateSynctechOwnerPhone(cmd, opts.OwnerPhone); err != nil {
+				return err
 			}
 			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
+			}
+			files, err := synctechsms.DiscoverBackupFiles(args[0])
+			if err != nil {
+				return err
+			}
+			if len(files) == 0 {
+				return fmt.Errorf("no SMS Backup & Restore backup found in %s", args[0])
 			}
 			opts.AttachmentsDir = cfg.AttachmentsDir()
 			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
@@ -45,9 +56,16 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 			cmd.Printf("Imported %d SMS, %d MMS, %d calls, %d attachments from %d files\n",
 				summary.SMSImported, summary.MMSImported, summary.CallsImported,
 				summary.AttachmentsImported, summary.FilesImported)
+			if summary.AttachmentsTooLarge > 0 {
+				cmd.Printf("Messages with attachments left out for being over %d MiB: %d\n", synctechsms.DefaultMaxAttachmentBytes>>20, summary.AttachmentsTooLarge)
+			}
+			if summary.UnpairedSurrogates > 0 {
+				cmd.Printf("Characters already broken in the scanned backup files (usually emoji): %d\n", summary.UnpairedSurrogates)
+			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&opts.NoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	cmd.Flags().StringVar(&opts.OwnerPhone, "owner-phone", "", "Owner phone number in E.164 format")
 	cmd.Flags().BoolVar(&opts.IncludeSMS, "sms", true, "Import SMS records")
 	cmd.Flags().BoolVar(&opts.IncludeMMS, "mms", true, "Import MMS records")
@@ -58,4 +76,41 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 
 func init() {
 	rootCmd.AddCommand(newImportSynctechSMSCmd())
+}
+
+func validateSynctechOwnerPhone(cmd *cobra.Command, phone string) error {
+	if phone == "" {
+		return errors.New("--owner-phone is required")
+	}
+	if textimport.IsE164(phone) || !isDaemonCLISubprocess() {
+		return nil
+	}
+
+	// Older imports used the literal phone as the source key. Changing it
+	// would archive the same backup under a second source.
+	invalid := errors.New("--owner-phone must be an E.164 phone number (e.g., +447700900000); if you imported before, pass the number exactly as shown by 'msgvault list-accounts'")
+	ctx := cmd.Context()
+	st, cleanup, err := openInitializedStoreForInvocation(ctx, invocationFromCommand(cmd))
+	if errors.Is(err, os.ErrNotExist) {
+		return invalid
+	}
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	source, err := st.GetSourceByTypeAndIdentifier(ctx, synctechsms.SourceType, phone)
+	if errors.Is(err, store.ErrSourceNotFound) {
+		return invalid
+	}
+	if err != nil {
+		return err
+	}
+	hasMessages, err := st.HasMessagesForSource(ctx, source.ID)
+	if err != nil {
+		return err
+	}
+	if !hasMessages {
+		return invalid
+	}
+	return nil
 }

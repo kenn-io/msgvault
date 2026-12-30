@@ -3,6 +3,7 @@ package notionmeetings
 import (
 	"context"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -73,6 +74,43 @@ type resolvedUser struct {
 // UserSource is used only for workspace members and guest identities.
 type UserSource interface {
 	RetrieveUser(ctx context.Context, id string) (*User, error)
+}
+
+// restoreKeptBlockIDs writes the block IDs of the kept sections into the raw
+// discovery evidence. Evidence without meeting notes stays unchanged.
+func (m *HydratedMeeting) restoreKeptBlockIDs() error {
+	var discovery, notes, children map[string]jsontext.Value
+	hasNotes := json.Unmarshal(m.Discovery.Raw, &discovery) == nil && json.Unmarshal(discovery["meeting_notes"], &notes) == nil && json.Unmarshal(notes["children"], &children) == nil
+	if !hasNotes {
+		return nil
+	}
+	var err error
+	for name := range m.keptRawTrees {
+		var id string
+		switch name {
+		case "summary":
+			id = m.Discovery.MeetingNotes.Children.SummaryBlockID
+		case "notes":
+			id = m.Discovery.MeetingNotes.Children.NotesBlockID
+		case sectionTranscript:
+			id = m.Discovery.MeetingNotes.Children.TranscriptBlockID
+		}
+		if children[name+"_block_id"], err = json.Marshal(id); err != nil {
+			return fmt.Errorf("encode %s block ID: %w", name, err)
+		}
+	}
+	if notes["children"], err = json.Marshal(children, json.Deterministic(true)); err != nil {
+		return fmt.Errorf("encode meeting sections: %w", err)
+	}
+	if discovery["meeting_notes"], err = json.Marshal(notes, json.Deterministic(true)); err != nil {
+		return fmt.Errorf("encode meeting notes: %w", err)
+	}
+	raw, err := json.Marshal(discovery, json.Deterministic(true))
+	if err != nil {
+		return fmt.Errorf("encode meeting discovery: %w", err)
+	}
+	m.Discovery.Raw = raw
+	return nil
 }
 
 type Hydrator struct {
@@ -442,6 +480,13 @@ func renderTree(tree blockTree) string {
 	lines := make([]string, 0, len(tree.Blocks))
 	for _, block := range tree.Blocks {
 		text := strings.TrimSpace(block.PlainText())
+		if checked := block.content.Checked; block.Type == "to_do" && checked != nil {
+			marker := "- [ ]"
+			if *checked {
+				marker = "- [x]"
+			}
+			text = strings.TrimSpace(marker + " " + text)
+		}
 		if text == "" {
 			continue
 		}

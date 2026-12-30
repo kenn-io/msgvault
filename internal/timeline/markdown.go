@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/loops"
 )
 
@@ -139,7 +140,7 @@ func MarkdownWithEntries(tl *Timeline) (string, []RenderedEntry) {
 		fmt.Fprintf(&b, "\nNot shown: %s\n", strings.Join(tl.OmittedSections, ", "))
 	}
 	if tl.ActivityUninitialized {
-		b.WriteString("\nConversations will appear when activity has been indexed.\n")
+		b.WriteString("\nActivity, history, and contact details may be incomplete until indexing finishes.\n")
 	}
 	switch {
 	case tl.LoopsSkippedUnparseable == 1:
@@ -242,6 +243,9 @@ func writeEntry(b *strings.Builder, e Entry, loc *time.Location, showDate bool) 
 			extra = fmt.Sprintf(" [transcripts:%d]", len(m.LinkedTranscriptIDs))
 		}
 		label := "[meeting]"
+		if m.EventType == calendarwindow.CalendarEventTypeFocusTime {
+			label = "[focus time]"
+		}
 		if strings.EqualFold(m.Status, "cancelled") {
 			label = "[meeting cancelled]"
 		}
@@ -251,7 +255,7 @@ func writeEntry(b *strings.Builder, e Entry, loc *time.Location, showDate bool) 
 		if br == nil {
 			return
 		}
-		names := joinPeople(br.People)
+		names := conversationLabel(br.ConversationTitle, br.People)
 		counts := fmt.Sprintf("↓%d ↑%d", br.Inbound, br.Outbound)
 		snippet := br.Snippet.Text
 		if e.HiddenText {
@@ -263,7 +267,7 @@ func writeEntry(b *strings.Builder, e Entry, loc *time.Location, showDate bool) 
 		if msg == nil {
 			return
 		}
-		names := joinPeople(msg.People)
+		names := conversationLabel(msg.ConversationTitle, msg.People)
 		snippet := msg.Snippet.Text
 		if e.HiddenText {
 			snippet = "[hidden text]"
@@ -296,6 +300,18 @@ func writeEntry(b *strings.Builder, e Entry, loc *time.Location, showDate bool) 
 			return
 		}
 		fmt.Fprintf(b, "%s [note] %s\n", marker, n.Body.Text)
+	}
+}
+
+// conversationLabel names who a conversation entry is with.
+func conversationLabel(title string, people []Person) string {
+	switch {
+	case title == "":
+		return joinPeople(people)
+	case len(people) == 0:
+		return title
+	default:
+		return title + " (" + joinPeople(people) + ")"
 	}
 }
 

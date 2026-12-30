@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -32,7 +33,7 @@ func TestPersonCreateDisplayName(t *testing.T) {
 			require := require.New(t)
 			srv, st := newIdentityLinkTestServer(t)
 			id := st.mustParticipant(t, "promotion@example.com", "Alex Example", "example.com")
-			response := personRequest(t, srv, http.MethodPost, peoplePath,
+			response := personRequest(t, srv, http.MethodPost, directory.PeoplePath,
 				fmt.Appendf(nil, `{"participant_id":%d%s}`, id, tc.field), "")
 			require.Equal(http.StatusCreated, response.Code, response.Body.String())
 			var person store.Person
@@ -40,18 +41,18 @@ func TestPersonCreateDisplayName(t *testing.T) {
 			assert.Equal(tc.want, person.DisplayName)
 			assert.Equal(int64(1), person.Revision)
 			assert.Equal(fmt.Sprintf(`"person-%d-r1"`, person.ID), response.Header().Get("ETag"))
-			detail := personRequest(t, srv, http.MethodGet, fmt.Sprintf("%s/%d", peoplePath, person.ID), nil, "")
+			detail := personRequest(t, srv, http.MethodGet, fmt.Sprintf("%s/%d", directory.PeoplePath, person.ID), nil, "")
 			require.Equal(http.StatusOK, detail.Code)
 			var got store.Person
 			require.NoError(json.Unmarshal(detail.Body.Bytes(), &got))
 			assert.Equal(tc.want, got.DisplayName)
-			directory := personRequest(t, srv, http.MethodGet, peoplePath+"/directory", nil, "")
-			require.Equal(http.StatusOK, directory.Code, directory.Body.String())
-			var page DirectoryPeopleResponse
-			require.NoError(json.Unmarshal(directory.Body.Bytes(), &page))
+			pageResponse := personRequest(t, srv, http.MethodGet, directory.PeoplePath+"/directory", nil, "")
+			require.Equal(http.StatusOK, pageResponse.Code, pageResponse.Body.String())
+			var page directory.DirectoryPeopleResponse
+			require.NoError(json.Unmarshal(pageResponse.Body.Bytes(), &page))
 			require.Len(page.People, 1)
 			assert.Equal(tc.want, page.People[0].DisplayName)
-			repeated := personRequest(t, srv, http.MethodPost, peoplePath,
+			repeated := personRequest(t, srv, http.MethodPost, directory.PeoplePath,
 				fmt.Appendf(nil, `{"participant_id":%d,"display_name":"Replacement"}`, id), "")
 			require.Equal(http.StatusOK, repeated.Code, repeated.Body.String())
 			var existing store.Person
@@ -65,7 +66,7 @@ func TestPersonCreateDisplayName(t *testing.T) {
 func TestPersonCreateSchemaOptionalNullableDisplayName(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	for _, doc := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, doc := range []*huma.OpenAPI{OpenAPIDocument(), OpenAPIClientDocument()} {
 		schema := doc.Components.Schemas.Map()["CreatePersonRequest"]
 		require.NotNil(schema)
 		assert.Contains(schema.Required, "participant_id")
@@ -90,7 +91,7 @@ func FuzzPersonCreateExplicitDisplayName(f *testing.F) {
 		require.NoError(err)
 		body, err := json.Marshal(map[string]any{"participant_id": id, "display_name": name})
 		require.NoError(err)
-		response := personRequest(t, srv, http.MethodPost, peoplePath, body, "")
+		response := personRequest(t, srv, http.MethodPost, directory.PeoplePath, body, "")
 		if strings.ContainsAny(name, "\r\x00") {
 			require.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 			people, err := st.ListPersonsContext(t.Context())
@@ -131,7 +132,7 @@ func TestPersonCreateGeneratedBodyNamePresence(t *testing.T) {
 		} else {
 			assert.Equal(`""`, string(fields["display_name"]))
 		}
-		response := personRequest(t, srv, http.MethodPost, peoplePath, body, "")
+		response := personRequest(t, srv, http.MethodPost, directory.PeoplePath, body, "")
 		require.Equal(http.StatusCreated, response.Code, response.Body.String())
 		var got store.Person
 		require.NoError(json.Unmarshal(response.Body.Bytes(), &got))

@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+
+	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/daemonauth"
 )
 
 // LocalDaemonEndpoint is an identity-checked local runtime and its credentials.
@@ -17,6 +20,8 @@ import (
 type LocalDaemonEndpoint struct {
 	URL    string
 	APIKey string
+	// RuntimeToken is the private token of this run of the daemon.
+	RuntimeToken string
 }
 
 // LocalDaemonUnavailableMessage is safe to show to an MCP client. Detailed
@@ -66,7 +71,7 @@ func (c *Client) EnableLocalDaemonRecovery(resolve func(context.Context) (LocalD
 	}
 	c.httpClient.Transport = &localDaemonRecovery{
 		transport: transport, origin: origin, resolve: resolve, refresh: make(chan struct{}, 1),
-		current: localDaemonConnection{url: origin, endpoint: LocalDaemonEndpoint{URL: c.baseURL, APIKey: c.apiKey}},
+		current: localDaemonConnection{url: origin, endpoint: LocalDaemonEndpoint{URL: c.baseURL, APIKey: c.apiKey, RuntimeToken: c.localDaemonToken}},
 	}
 }
 
@@ -125,6 +130,11 @@ func (t *localDaemonRecovery) rewrite(request *http.Request, connection localDae
 		clone.Header.Del("X-Api-Key")
 	} else {
 		clone.Header.Set("X-Api-Key", connection.endpoint.APIKey)
+	}
+	// A restarted daemon has another token, so the proof must be made again.
+	clone.Header.Del(apiprotocol.LocalClientProofHeader)
+	if proof, err := daemonauth.ClientProof(connection.endpoint.RuntimeToken); err == nil {
+		clone.Header.Set(apiprotocol.LocalClientProofHeader, proof)
 	}
 	return clone
 }

@@ -25,6 +25,7 @@ func TestRedactedCLIRunArgs(t *testing.T) {
 		{"separate value", []string{"comment", "reply", "42", "--body", "Thanks"}, []string{"comment", "reply", "42", "--body", "[redacted]"}},
 		{"joined value", []string{"comment", "reply", "--body=Thanks", "42"}, []string{"comment", "reply", "--body=[redacted]", "42"}},
 		{"missing value", []string{"comment", "reply", "42", "--body"}, []string{"comment", "reply", "42", "--body"}},
+		{"key file joined", []string{"import-whatsapp", "--key-file=secret"}, []string{"import-whatsapp", "--key-file=[redacted]"}},
 		{"other command", []string{"comment", "moderate", "42", "--body", "Thanks"}, []string{"comment", "moderate", "42", "--body", "Thanks"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

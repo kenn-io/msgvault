@@ -128,7 +128,7 @@ Replacing characters in these keys could falsely match a different identity.
 The original MIME and decoded attachment bytes remain unchanged, as do raw-part
 fingerprints. Ingestion, replay, message repair, and text re-derivation use this
 same parser policy. Existing email bodies and body-derived snippets are rebuilt
-from retained MIME on the next sync or with `repair-derived`; that pass does not
+from retained MIME in the background or with `repair-derived`; that pass does not
 rewrite subjects, participants, or attachment metadata. Those fields require
 message repair or re-import when their old projections contain NUL.
 
@@ -151,6 +151,31 @@ envelope keeps provider discovery, structured blocks, page Markdown, minimized
 resolved users, canonical text used for safe transcript preservation, and
 hydration warnings. Integration tokens and authorization headers are never
 part of the envelope.
+
+**message_raw_history** keeps the previous payload, its format and compression,
+and the replacement time when a write changes the decoded raw bytes, with the
+exceptions below.
+Changing only the format or compression adds no history. Neither does a
+LinkedIn or iMazing CSV import that only reorders a row's stored fields, or a
+Discord sync that only reformats the JSON or refreshes the expiring signatures
+on attachment links; the current payload keeps the newest links. Importing a
+Google Voice text again adds none either, because the message keeps the first
+payload saved for it. Facebook Messenger keeps one original per thread file, and
+a re-import replaces it without history, so the old bytes of an edited or unsent
+message are lost. Each other replacement keeps a copy, even if the message
+reverts to an earlier version, except that an import that first sees a newly
+unsent iMessage part erases that message's history.
+A sync where only provider data such as reactions, reply counts, or view counts
+changed also lists an earlier version. There is no retention cap. A bulk format conversion that changes the bytes keeps one
+copy per converted message. `create-subset` copies only the current raw
+payload for each selected message. `deduplicate` copies a hidden duplicate's
+history, with its replacement times, to the survivor. Purging a message removes
+its own history, but not versions already copied to a survivor.
+
+The archive starts recording history after upgrade. It cannot recover bytes
+overwritten before then. `show-message` and `GET /api/v1/messages/{id}` list
+earlier versions by replacement time and format, oldest first. Neither
+interface displays the saved bytes.
 
 **source_import_items** -- Durable import receipts.
 
@@ -297,10 +322,11 @@ whether to fail its operation, count an error, or log a warning.
 
 | Entry and typical production callers | Transaction and error contract |
 |---|---|
-| `PersistMessageContext` with `MessagePersistData.FTS` or `IndexStoredFTS`: Gmail/IMAP Syncer, Discord and message-import writers | Indexes inside the message transaction using the backend-specific paths below. Recognized PostgreSQL overflow in the savepoint path permits a terminal unsearchable entry. Other errors roll back the transaction unless SQLite's `OnFTSError` callback returns nil. Without `FTS` or `IndexStoredFTS`, no search entry is created. |
+| `PersistMessageContext` or `PersistMessagesContext` with `MessagePersistData.IndexStoredFTS`: message import, Telegram, WeeChat, Facebook Messenger, Slackdump, WhatsApp Apple and text exports, Matrix, Google Chat, Signal, Chatwoot, Reddit, X, iMazing, LinkedIn, Meta, Inline, Discord data packages, Synctech SMS, and new or changed iMessages. With `MessagePersistData.FTS`: Gmail/IMAP Syncer, Slack sync, Discord sync, Instagram, TikTok and meeting importers | `IndexStoredFTS` builds the document from the rows just written; `FTS` takes it from the caller. Indexes inside the message transaction using the backend-specific paths below. Recognized PostgreSQL overflow in the savepoint path permits a terminal unsearchable entry. Other errors roll back the transaction unless SQLite's `OnFTSError` callback returns nil. Without `FTS` or `IndexStoredFTS`, no search entry is created. |
 | `UpdateArchivedEmailTextContext`: retained-MIME email repair and Heal through `internal/rederive` | Compares first, then locks and repairs derived text and search together using `upsertFTSOrUnsearchable`. A comparison overflow can match an existing terminal entry; other comparison errors propagate. |
-| `UpsertFTSContext`: mail-file, Beeper, Slack, Teams, WhatsApp, Facebook Messenger and Synctech SMS importers; calendar sync | Writes the supplied `FTSDoc` directly, without comparing it first. Returns indexing errors, including overflow. It neither saves the message nor records a terminal overflow state. |
-| `IndexStoredMessageContext`: Google Voice, iMessage and LINE imports | Loads the stored body and envelope, calls `FTSMatches`, and writes only a mismatching entry. Load, comparison and upsert errors propagate, including overflow during comparison. It has no terminal overflow policy. |
+| `UpsertFTSContext`: mail-file importers; Google Calendar sync | Writes the supplied `FTSDoc` directly, without comparing it first. Returns indexing errors, including overflow. It neither saves the message nor records a terminal overflow state. |
+| `IndexStoredMessageContext`: Google Voice, LINE, Teams and WhatsApp Android imports; iMessages that a repeat import finds unchanged; Beeper through `IndexStoredMessageWithSenderNameContext` | Loads the stored body and envelope, calls `FTSMatches`, and writes only a mismatching entry. Load, comparison and upsert errors propagate, including overflow during comparison. It has no terminal overflow policy. |
+| `RefreshStoredMessageFTSContext`: Signal and Instagram imports; `RefreshPhoneSenderFTSContext`: WhatsApp contact imports, and Apple imports when a sender gains a name | Rebuilds saved entries from stored rows with `upsertFTSOrUnsearchable`. The sender form commits one bounded page of messages at a time and skips current entries, so a contact import can be repeated after an error. |
 | `UpdateMessageDerivedText`: Beeper repair | Updates body, snippet and FTS in one transaction using the direct dialect writer. Every FTS error rolls back that repair, including overflow. Previously committed provider data remains. |
 
 The two standalone entries, `UpsertFTSContext` and
@@ -311,12 +337,14 @@ include a caller's earlier message commit and do not use `derived_fts`.
 Sync-scoped views still check generation and ownership when FTS is unavailable.
 The entries otherwise skip indexing when FTS is unavailable.
 
-Google Voice and iMessage log an indexing error and continue after saving the
-message. Several direct-upsert callers also continue: Beeper and Teams count
-errors, while calendar sync and Facebook Messenger log warnings. Slack
-propagates cancellation and deadline errors. Mail-file ingestion logs errors
-and, in strict mode, also returns an incomplete-ingestion error. These are
-caller policies, not a best-effort guarantee of either Store API.
+Google Voice and calendar sync log an indexing error and continue after saving
+the message. Beeper, Teams and WhatsApp Android count it and continue. The
+`OnFTSError` callbacks of iMessage and Synctech SMS log every error. Those of
+Facebook Messenger, which logs it, and Slack, which counts it, propagate
+cancellation and deadline errors.
+Mail-file ingestion logs errors and, in strict mode, also returns an
+incomplete-ingestion error.
+These are caller policies, not a best-effort guarantee of either Store API.
 
 Use atomic persistence when search must participate in the message commit
 under the recognized-overflow policy. Use the standalone entries to index
@@ -325,6 +353,14 @@ already saved data, handling their errors explicitly. Use
 document; use `UpsertFTSContext` when the caller supplies the search fields.
 Use the corresponding repair API for derived text rather than treating every
 repair as having the email repair contract.
+
+Prefer `IndexStoredFTS` for chat importers, because a rebuild then derives the
+same document. Slack sync supplies `FTS` because its PostgreSQL page writes use
+a batch path that indexes messages before their recipient rows exist, and
+`IndexStoredFTS` disables that path. It takes addresses from the resolved
+participants, not the workspace directory, to match a rebuild. Slackdump imports
+write one message at a time, so they use `IndexStoredFTS`. An export without a
+group chat's roster keeps the saved recipients, which only the rows still name.
 
 #### What does recognized overflow mean?
 
@@ -429,7 +465,10 @@ Rebuilding does not make an oversized document indexable.
 
 Reindexing reads retained data rather than fetching a provider copy. Stored
 envelope reconstruction is shared by comparison, email repair and backfill;
-the PostgreSQL backfill also recovers Beeper sender names from retained JSON.
+backfill also recovers Beeper sender names from retained JSON. Chat messages
+index the sender's name with their address or phone number. The name saved with
+the message takes precedence over the participant's current name. Email,
+calendar events and meetings index the sender's address only.
 It cannot preserve arbitrary search-only terms that a caller supplied but
 never stored. Index availability, version and non-NULL state alone do not
 prove coverage or freshness.

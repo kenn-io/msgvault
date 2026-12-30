@@ -2,14 +2,20 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 // SourceMessagePresence is one archived message of a source with its RFC 822
 // Message-ID (empty when the message has none) and deleted-from-source state.
+// NoSubject is true when the stored subject is empty or the synthetic
+// "(MIME parse error)" fallback added during MIME recovery.
 type SourceMessagePresence struct {
 	ID              int64
 	RFC822MessageID string
+	NoSubject       bool
 	DeletedAtSource bool
 }
 
@@ -19,7 +25,7 @@ type SourceMessagePresence struct {
 // never held it.
 func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) ([]SourceMessagePresence, error) {
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
-		SELECT id, COALESCE(rfc822_message_id, ''), deleted_from_source_at IS NOT NULL
+		SELECT id, COALESCE(rfc822_message_id, ''), COALESCE(subject, '') IN ('', '(MIME parse error)'), deleted_from_source_at IS NOT NULL
 		FROM messages
 		WHERE source_id = ? AND deleted_at IS NULL
 		  AND NOT EXISTS (
@@ -34,7 +40,7 @@ func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) (
 	var out []SourceMessagePresence
 	for rows.Next() {
 		var p SourceMessagePresence
-		if err := rows.Scan(&p.ID, &p.RFC822MessageID, &p.DeletedAtSource); err != nil {
+		if err := rows.Scan(&p.ID, &p.RFC822MessageID, &p.NoSubject, &p.DeletedAtSource); err != nil {
 			return nil, fmt.Errorf("list source message presence: %w", err)
 		}
 		out = append(out, p)
@@ -43,4 +49,17 @@ func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) (
 		return nil, fmt.Errorf("list source message presence: %w", err)
 	}
 	return out, nil
+}
+
+// StreamDecodedMessageRawContext fetches and decompresses raw message payloads
+// for the given message IDs in batches, invoking fn once per decodable row.
+// Messages with missing or unreadable raw payloads are omitted.
+func (s *Store) StreamDecodedMessageRawContext(ctx context.Context, messageIDs []int64, fn func(messageID int64, raw []byte)) error {
+	return s.StreamMessageRawContext(ctx, messageIDs, func(messageID int64, compressed []byte, compression string) {
+		raw, err := rawmessage.Decode(compressed, sql.NullString{String: compression, Valid: compression != ""})
+		if err != nil {
+			return
+		}
+		fn(messageID, raw)
+	})
 }

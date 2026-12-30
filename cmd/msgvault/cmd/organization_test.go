@@ -235,6 +235,14 @@ func TestOrganizationAttributeSetTransmitsOptionalExpectedValueID(t *testing.T) 
 func TestOrganizationAttributeClearForwardsOrdinalExpectedValueIDAndDryRun(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
+	const response = `{"dry_run":true,"superseded":{
+		"id":8,"organization_id":4,"definition_id":2,
+		"definition_slug":"industry_focus","ordinal":2,
+		"value":{"type":"text","text":"information retrieval"},
+		"active_from":"2026-07-30T12:00:00Z",
+		"active_until":"2026-07-30T13:00:00Z",
+		"created_at":"2026-07-30T12:00:00Z",
+		"source":"user"}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(http.MethodDelete, r.Method)
 		assert.Equal("/api/v1/organizations/4/attributes/industry_focus", r.URL.Path)
@@ -242,42 +250,41 @@ func TestOrganizationAttributeClearForwardsOrdinalExpectedValueIDAndDryRun(t *te
 		assert.Equal("8", r.URL.Query().Get("expected_value_id"))
 		assert.Equal("true", r.URL.Query().Get("dry_run"))
 		w.Header().Set("Content-Type", "application/json")
-		_, err := w.Write([]byte(`{"dry_run":true,"superseded":{
-			"id":8,"organization_id":4,"definition_id":2,
-			"definition_slug":"industry_focus","ordinal":2,
-			"value":{"type":"text","text":"information retrieval"},
-			"active_from":"2026-07-30T12:00:00Z",
-			"active_until":"2026-07-30T13:00:00Z",
-			"created_at":"2026-07-30T12:00:00Z",
-			"source":"user"}}`))
+		_, err := w.Write([]byte(response))
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
 	testCtx := withStoreResolverConfig(t, &config.Config{
 		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
 	})
-	output := runOrganizationCommand(testCtx, t, organizationAttributeClearCmd, []string{
-		"4", "industry_focus", "--ordinal", "2", "--expected-value-id", "8", "--dry-run",
-	})
+	args := []string{"4", "industry_focus", "--ordinal", "2", "--expected-value-id", "8", "--dry-run"}
+	output := runOrganizationCommand(testCtx, t, organizationAttributeClearCmd, args)
 	require.NotEmpty(output)
 	assert.Contains(output, "Dry run: Superseded industry_focus ordinal 2")
+
+	output = runOrganizationCommand(testCtx, t, organizationAttributeClearCmd, append(args, "--json"))
+	assert.JSONEq(response, output)
 }
 
 func cloneOrganizationCommand(template *cobra.Command) *cobra.Command {
 	command := &cobra.Command{Use: template.Use, Args: template.Args, RunE: template.RunE}
 	command.Flags().AddFlagSet(template.Flags())
+	resetOrganizationFlags(command)
+	return command
+}
+
+// resetOrganizationFlags clears flags that a clone shares with the registered command.
+func resetOrganizationFlags(command *cobra.Command) {
 	command.Flags().VisitAll(func(flag *pflag.Flag) {
 		_ = flag.Value.Set(flag.DefValue)
 		flag.Changed = false
 	})
-	return command
 }
+
 func runOrganizationCommand(ctx context.Context, t *testing.T, template *cobra.Command, args []string) string {
 	t.Helper()
-	saved := organizationJSON
-	organizationJSON = false
-	t.Cleanup(func() { organizationJSON = saved })
 	command := cloneOrganizationCommand(template)
+	t.Cleanup(func() { resetOrganizationFlags(command) })
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&output)

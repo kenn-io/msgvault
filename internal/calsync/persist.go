@@ -5,13 +5,17 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
+	"html"
+	"regexp"
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/textcut"
+	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // sourceConfig is the JSON persisted in sources.sync_config for a calendar.
@@ -54,6 +58,17 @@ type eventMetadata struct {
 	OrganizerEmail    string   `json:"organizer_email,omitempty"`
 	CalendarID        string   `json:"calendar_id,omitempty"`
 	AccountEmail      string   `json:"account_email,omitempty"`
+}
+
+func eventRaw(ev gcal.Event) ([]byte, error) {
+	if len(ev.Raw) != 0 {
+		return ev.Raw, nil
+	}
+	raw, err := json.Marshal(ev, json.Deterministic(true))
+	if err != nil {
+		return nil, fmt.Errorf("marshal raw event: %w", err)
+	}
+	return raw, nil
 }
 
 // ingestEvent persists a non-cancelled event through the canonical write path
@@ -145,11 +160,9 @@ func (s *Syncer) ingestEvent(ctx context.Context, sourceID int64, cal gcal.Calen
 		return 0, fmt.Errorf("upsert body: %w", err)
 	}
 
-	raw := []byte(ev.Raw)
-	if len(raw) == 0 {
-		if raw, err = json.Marshal(ev, json.Deterministic(true)); err != nil {
-			return 0, fmt.Errorf("marshal raw event: %w", err)
-		}
+	raw, err := eventRaw(ev)
+	if err != nil {
+		return 0, err
 	}
 	if err := s.store.UpsertMessageRawWithFormatContext(ctx, msgID, raw, gcal.RawFormat); err != nil {
 		return 0, fmt.Errorf("upsert raw: %w", err)
@@ -189,7 +202,7 @@ func (s *Syncer) ingestEvent(ctx context.Context, sourceID int64, cal gcal.Calen
 // every other stored field (a cancellation delta usually arrives with empty
 // summary/start, so re-upserting would wipe the archived event). If the row was
 // never seen, it inserts a minimal tombstone whose metadata records the
-// cancellation. Returns (messageID, insertedNew).
+// cancellation. The bool reports a new tombstone or a status change.
 func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event) (int64, bool, error) {
 	smid := deriveSourceMessageID(ev)
 	existing, err := s.store.MessageExistsBatchContext(ctx, sourceID, []string{smid})
@@ -197,14 +210,26 @@ func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Cal
 		return 0, false, fmt.Errorf("lookup existing event: %w", err)
 	}
 	if id, ok := existing[smid]; ok {
-		merged, err := mergeStatusCancelled(ctx, s.store, id)
+		existing, err := s.store.GetMessageMetadataContext(ctx, id)
 		if err != nil {
-			return 0, false, err
+			return 0, false, fmt.Errorf("read metadata: %w", err)
 		}
-		if err := s.store.SetMessageMetadataContext(ctx, id, merged); err != nil {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(existing.String), &m); err != nil || m == nil {
+			m = map[string]any{}
+		}
+		if m["status"] == gcal.StatusCancelled {
+			return id, false, nil
+		}
+		m["status"] = gcal.StatusCancelled
+		b, err := json.Marshal(m, json.Deterministic(true))
+		if err != nil {
+			return 0, false, fmt.Errorf("marshal merged metadata: %w", err)
+		}
+		if err := s.store.SetMessageMetadataContext(ctx, id, sql.NullString{String: string(b), Valid: true}); err != nil {
 			return 0, false, fmt.Errorf("flag cancelled metadata: %w", err)
 		}
-		return id, false, nil
+		return id, true, nil
 	}
 	// Never-seen cancellation: record it as a tombstone via the normal path.
 	// ev.Status == "cancelled" flows into metadata.status.
@@ -213,28 +238,6 @@ func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Cal
 		return 0, false, err
 	}
 	return id, true, nil
-}
-
-// mergeStatusCancelled reads a message's existing metadata, sets status to
-// "cancelled", and returns the merged JSON, preserving all other keys.
-func mergeStatusCancelled(ctx context.Context, st *store.Store, messageID int64) (sql.NullString, error) {
-	existing, err := st.GetMessageMetadataContext(ctx, messageID)
-	if err != nil {
-		return sql.NullString{}, fmt.Errorf("read metadata: %w", err)
-	}
-	m := map[string]any{}
-	if existing.Valid && existing.String != "" {
-		if err := json.Unmarshal([]byte(existing.String), &m); err != nil {
-			// Corrupt/absent metadata shouldn't block the cancellation flag.
-			m = map[string]any{}
-		}
-	}
-	m["status"] = gcal.StatusCancelled
-	b, err := json.Marshal(m, json.Deterministic(true))
-	if err != nil {
-		return sql.NullString{}, fmt.Errorf("marshal merged metadata: %w", err)
-	}
-	return sql.NullString{String: string(b), Valid: true}, nil
 }
 
 // deriveSourceMessageID is the idempotency key: a standalone event or series
@@ -329,30 +332,29 @@ func dateTimeString(dt gcal.EventDateTime) string {
 // attendee email addresses are deliberately excluded (they reach FTS via the
 // toAddrs column only).
 func serializeBody(ev gcal.Event) string {
-	var b strings.Builder
-	writeLine := func(s string) {
-		if s != "" {
-			b.WriteString(s)
-			b.WriteString("\n")
-		}
-	}
-	writeLine(ev.Summary)
-	writeLine(whenLine(ev))
-	if ev.Location != "" {
-		writeLine("Location: " + ev.Location)
-	}
-	writeLine(ev.Description)
-
 	var names []string
 	for _, a := range ev.Attendees {
 		if a.DisplayName != "" {
 			names = append(names, a.DisplayName)
 		}
 	}
-	if len(names) > 0 {
-		writeLine("Attendees: " + strings.Join(names, ", "))
+	return calevent.BodyText(ev.Summary, whenLine(ev), ev.Location, descriptionText(ev.Description), names)
+}
+
+// linkAddressRe captures href values and angle-bracketed URLs or email addresses.
+var linkAddressRe = regexp.MustCompile(`(?i)\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|<((?:https?|mailto|tel):[^<>\s]*|[^<>\s@]+@[^<>\s@]+)>`)
+
+// descriptionText renders a description, then lists the link addresses its
+// visible text dropped, after the prose so phrases still run across links.
+func descriptionText(description string) string {
+	text := mime.VisibleText(description)
+	for _, m := range linkAddressRe.FindAllStringSubmatch(description, -1) {
+		address := html.UnescapeString(strings.TrimSpace(m[1] + m[2] + m[3] + m[4]))
+		if !strings.Contains(text, address) {
+			text += "\n" + address
+		}
 	}
-	return strings.TrimSpace(b.String())
+	return text
 }
 
 // whenLine renders a human/searchable time range.
@@ -361,23 +363,15 @@ func whenLine(ev gcal.Event) string {
 	if !ok {
 		return ""
 	}
-	if ev.Start.IsAllDay() {
-		// All-day end dates are exclusive; show the last included day.
-		if end, ok := ev.End.Instant(); ok && ev.End.IsAllDay() {
-			if last := end.AddDate(0, 0, -1); last.After(start) {
-				return "When: " + start.Format("2006-01-02") + " to " + last.Format("2006-01-02") + " (all day)"
-			}
-		}
-		return "When: " + start.Format("2006-01-02") + " (all day)"
+	end, _ := ev.End.Instant()
+	if ev.Start.IsAllDay() && !ev.End.IsAllDay() {
+		end = time.Time{}
 	}
-	if end, ok := ev.End.Instant(); ok {
-		return "When: " + start.Format("2006-01-02 15:04") + " - " + end.Format("2006-01-02 15:04")
-	}
-	return "When: " + start.Format("2006-01-02 15:04")
+	return calevent.WhenLine(start, end, ev.Start.IsAllDay())
 }
 
 // Snippet returns a trimmed calendar-event preview of at most 200 bytes without splitting valid UTF-8.
 func Snippet(body string) string {
 	const maxSnippetBytes = 200
-	return textutil.PrefixBytes(strings.TrimSpace(body), maxSnippetBytes)
+	return textcut.PrefixBytes(strings.TrimSpace(body), maxSnippetBytes)
 }

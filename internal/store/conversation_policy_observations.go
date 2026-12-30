@@ -163,6 +163,14 @@ func (s *Store) checkObservationCandidateInputTx(ctx context.Context, tx *logged
 	return nil
 }
 
+// automaticCandidateStaleSQL reports whether a chat-generated candidate has lost
+// its observation pair. CASE keeps PostgreSQL from turning the pair check into
+// a join. Without table statistics, that join pairs all observations in the
+// archive.
+var automaticCandidateStaleSQL = `SELECT EXISTS(SELECT 1 FROM identity_match_candidates c WHERE c.id=?
+    AND EXISTS(SELECT 1 FROM identity_match_candidate_sources cs JOIN sources src ON src.id=cs.source_id WHERE cs.candidate_id=c.id AND src.source_type IN ('beeper','slack','slackdump','discord','teams'))
+    AND CASE WHEN ` + currentCandidateObservationPairSQL + ` THEN FALSE ELSE TRUE END)`
+
 // Existing candidate endpoints and value identify its observation pair; each
 // observation must independently have live exact-room support. The stored
 // source relation selects chat-generated candidates, never supplies support.
@@ -171,9 +179,7 @@ func (s *Store) checkAutomaticObservationCandidateTx(ctx context.Context, tx *lo
 		return nil
 	}
 	var stale bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_match_candidates c WHERE c.id=?
-    AND EXISTS(SELECT 1 FROM identity_match_candidate_sources cs JOIN sources src ON src.id=cs.source_id WHERE cs.candidate_id=c.id AND src.source_type IN ('beeper','slack','slackdump','discord','teams'))
-    AND NOT `+currentCandidateObservationPairSQL+`)`, candidate.ID).Scan(&stale)
+	err := tx.QueryRowContext(ctx, automaticCandidateStaleSQL, candidate.ID).Scan(&stale)
 	if err != nil {
 		return err
 	}
@@ -320,7 +326,12 @@ func participantChatProvenanceWhere(id string) string {
 	sourceIsChat := func(sourceIDExpr string) string {
 		return `EXISTS(SELECT 1 FROM sources policy_source WHERE policy_source.id=` + sourceIDExpr + ` AND policy_source.source_type IN (` + chatProvenanceSources + `))`
 	}
-	return `(EXISTS(SELECT 1 FROM participant_identifiers policy_identifier WHERE policy_identifier.participant_id=` + id + ` AND policy_identifier.identifier_type IN (` + chatProvenanceIdentifierTypes + `)) OR (EXISTS(SELECT 1 FROM sources policy_source WHERE policy_source.source_type IN (` + chatProvenanceSources + `)) AND (EXISTS(SELECT 1 FROM conversation_participants policy_member JOIN conversations policy_room ON policy_room.id=policy_member.conversation_id WHERE policy_member.participant_id=` + id + ` AND ` + sourceIsChat("policy_room.source_id") + `) OR EXISTS(SELECT 1 FROM participant_contact_observations policy_observation WHERE policy_observation.participant_id=` + id + ` AND ` + sourceIsChat("policy_observation.source_id") + `) OR EXISTS(SELECT 1 FROM messages policy_message WHERE policy_message.sender_id=` + id + ` AND ` + sourceIsChat("policy_message.source_id") + `) OR EXISTS(SELECT 1 FROM message_recipients policy_recipient JOIN messages policy_message ON policy_message.id=policy_recipient.message_id WHERE policy_recipient.participant_id=` + id + ` AND ` + sourceIsChat("policy_message.source_id") + `))))`
+	// Walking a mail-only participant's messages to find no chat link costs one
+	// row per message, so a missing chat_message_participants row rules the walk
+	// out first. Until the migration that fills that table is recorded, every
+	// participant takes the walk.
+	chatMessageLinkPossible := `(EXISTS(SELECT 1 FROM chat_message_participants policy_link WHERE policy_link.participant_id=` + id + `) OR NOT EXISTS(SELECT 1 FROM applied_migrations policy_ledger WHERE policy_ledger.name='` + migrationChatMessageParticipants + `'))`
+	return `(EXISTS(SELECT 1 FROM participant_identifiers policy_identifier WHERE policy_identifier.participant_id=` + id + ` AND policy_identifier.identifier_type IN (` + chatProvenanceIdentifierTypes + `)) OR (EXISTS(SELECT 1 FROM sources policy_source WHERE policy_source.source_type IN (` + chatProvenanceSources + `)) AND (EXISTS(SELECT 1 FROM conversation_participants policy_member JOIN conversations policy_room ON policy_room.id=policy_member.conversation_id WHERE policy_member.participant_id=` + id + ` AND ` + sourceIsChat("policy_room.source_id") + `) OR EXISTS(SELECT 1 FROM participant_contact_observations policy_observation WHERE policy_observation.participant_id=` + id + ` AND ` + sourceIsChat("policy_observation.source_id") + `) OR (` + chatMessageLinkPossible + ` AND (EXISTS(SELECT 1 FROM messages policy_message WHERE policy_message.sender_id=` + id + ` AND ` + sourceIsChat("policy_message.source_id") + `) OR EXISTS(SELECT 1 FROM message_recipients policy_recipient JOIN messages policy_message ON policy_message.id=policy_recipient.message_id WHERE policy_recipient.participant_id=` + id + ` AND ` + sourceIsChat("policy_message.source_id") + `))))))`
 }
 
 // sqliteChatProvenanceParticipantsCTE precomputes the exact set of participant
@@ -378,7 +389,7 @@ func FullParticipantValueWhere(id, kind, value string) string {
 func fullParticipantChatValueSupportWhere(id, kind, value string) string {
 	normalizedMatch := `value_observation.normalized_value=LOWER(` + value + `)`
 	if kind != `'email'` {
-		phoneMatch := `value_observation.normalized_value=` + strippedPhoneSQL(value)
+		phoneMatch := `value_observation.normalized_value=` + StrippedPhoneSQL(value)
 		if kind == `'phone'` {
 			normalizedMatch = `(` + normalizedMatch + ` OR ` + phoneMatch + `)`
 		} else {
@@ -633,11 +644,11 @@ func mapInt64Set(values []int64) map[int64]struct{} {
 	return set
 }
 
-// strippedPhoneSQL removes the separators a formatted phone number carries,
+// StrippedPhoneSQL removes the separators a formatted phone number carries,
 // so "+1 (202) 555-0123" compares equal to its E.164 form.
-func strippedPhoneSQL(value string) string {
+func StrippedPhoneSQL(value string) string {
 	stripped := value
-	for _, separator := range []string{" ", "(", ")", "-", "."} {
+	for _, separator := range []string{"(0)", " ", "(", ")", "-", "."} {
 		stripped = "REPLACE(" + stripped + ",'" + separator + "','')"
 	}
 	return stripped

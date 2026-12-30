@@ -70,6 +70,8 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 	rejected := [][]string{
 		{"source", "parcel", "other"},
 		{"embeddings", "__optimize-worker", "/tmp/other.db", "1", "1"},
+		{"embeddings", "-v", "__optimize-worker", "/tmp/other.db", "1", "1"},
+		{"embeddings", "--log-level", "debug", "__optimize-worker", "/tmp/other.db", "1", "1"},
 		{"slack-not-a-command"},
 		// Person brief/track subcommands talk to /api/v1/people/{id}/brief* over
 		// the generated client and must not be proxied through the CLI runner.

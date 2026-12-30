@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/feeds"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 func feedUserAgent() string {
@@ -27,6 +28,7 @@ func newFeedSyncer(s *store.Store, state *invocation) *feeds.Syncer {
 func newAddFeedCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add <url>... | add --opml <file>",
+		Args:  cobra.ArbitraryArgs,
 		Short: "Follow RSS, Atom or JSON feeds",
 		Long: `Follow feeds and archive their items. Each URL is fetched first: a URL that
 is not a reachable RSS 2.0, Atom or JSON feed is reported and not followed.
@@ -108,50 +110,56 @@ func followOPML(ctx context.Context, s *store.Store, path string, out io.Writer)
 }
 
 func newListFeedsCmd() *cobra.Command {
+	var all bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List followed feeds and their status",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
-			}
-			state := invocationFromCommand(cmd)
-			if state == nil {
-				return errors.New("configuration is unavailable")
-			}
-			all, err := cmd.Flags().GetBool("all")
-			if err != nil {
-				return fmt.Errorf("read --all: %w", err)
-			}
-			asJSON, err := cmd.Flags().GetBool("json")
-			if err != nil {
-				return fmt.Errorf("read --json: %w", err)
-			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			list, err := feeds.NewRegistry(s).List(cmd.Context())
-			if err != nil {
-				return err
-			}
-			shown := make([]feeds.Feed, 0, len(list))
-			for _, feed := range list {
-				if all || feed.Followed() {
-					shown = append(shown, feed)
-				}
-			}
-			if asJSON {
-				return writeFeedsJSON(cmd.OutOrStdout(), shown)
-			}
-			return writeFeedsTable(cmd.OutOrStdout(), shown)
-		},
 	}
-	cmd.Flags().Bool("all", false, "include removed feeds")
-	cmd.Flags().Bool("json", false, "output JSON")
+	clioutput.BindResult(cmd, func(cmd *cobra.Command, _ []string) ([]feeds.Feed, error) {
+		state := invocationFromCommand(cmd)
+		if state == nil {
+			return nil, errors.New("configuration is unavailable")
+		}
+		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		list, err := feeds.NewRegistry(s).List(cmd.Context())
+		if err != nil {
+			return nil, err
+		}
+		shown := make([]feeds.Feed, 0, len(list))
+		for _, feed := range list {
+			if all || feed.Followed() {
+				shown = append(shown, feed)
+			}
+		}
+		return shown, nil
+	}, writeFeedsJSON, writeFeedsTable)
+	cmd.Flags().Lookup(flagJSON).Usage = "output JSON"
+	clioutput.RunFirst(cmd, forwardCLICommand)
+	cmd.Flags().BoolVar(&all, "all", false, "include removed feeds")
 	return cmd
+}
+
+// forwardCLICommand runs a command in the daemon's child process unless this
+// process is already that child.
+func forwardCLICommand(cmd *cobra.Command, args []string) (bool, error) {
+	if isDaemonCLISubprocess() {
+		return false, nil
+	}
+	return true, runDaemonCLICommandHTTPFromCobra(cmd, args)
+}
+
+// forwardCLICommandWithLocalFiles is forwardCLICommand for commands whose
+// arguments name files on this machine.
+func forwardCLICommandWithLocalFiles(cmd *cobra.Command, args []string) (bool, error) {
+	if isDaemonCLISubprocess() {
+		return false, nil
+	}
+	return true, runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 }
 
 type feedJSON struct {
@@ -190,7 +198,7 @@ func writeFeedsTable(out io.Writer, list []feeds.Feed) error {
 		}
 		return nil
 	}
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	w := newTableWriter(out)
 	_, _ = fmt.Fprintln(w, "TITLE\tURL\tLAST CHECK\tSTATUS")
 	for _, feed := range list {
 		checked := "never"
@@ -206,7 +214,7 @@ func writeFeedsTable(out io.Writer, list []feeds.Feed) error {
 		case feed.State.CheckedAt == nil:
 			status = "waiting for sync"
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", feed.State.Title, feed.URL, checked, status)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", textutil.SanitizeTerminal(feed.State.Title), feed.URL, checked, status)
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("write feeds: %w", err)
@@ -253,6 +261,7 @@ again to resume it.`,
 func newSyncFeedsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sync [url]...",
+		Args:  cobra.ArbitraryArgs,
 		Short: "Archive new items from followed feeds",
 		Long: `Fetch every followed feed, or the given ones, and archive each item the
 archive does not hold yet. Unchanged feeds are not downloaded again. A feed

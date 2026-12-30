@@ -27,9 +27,13 @@ type Message struct {
 	FromLine string
 
 	// Raw is the RFC 5322 message bytes (headers + body). The separator line
-	// is not included. Lines may use either LF or CRLF endings depending on
-	// the source file.
+	// and Terminator are not included. Lines may use either LF or CRLF endings
+	// depending on the source file.
 	Raw []byte
+
+	// Terminator is the blank line that writers add after a message, "\n" or
+	// "\r\n". It is empty if the message had none.
+	Terminator string
 }
 
 type offsetReader struct {
@@ -142,6 +146,8 @@ func (r *Reader) Next() (*Message, error) {
 	var raw bytes.Buffer
 	var rawBytes int64
 	tooLarge := false
+	inBody := false
+	terminator := ""
 
 	for {
 		lineStart := r.Offset()
@@ -153,6 +159,15 @@ func (r *Reader) Next() (*Message, error) {
 				r.nextFromOffset = lineStart
 				r.hasNextFrom = true
 				break
+			}
+
+			// The first blank line ends the headers, so it is never a terminator.
+			terminator = ""
+			if isBlankLine(line) {
+				if inBody {
+					terminator = string(line)
+				}
+				inBody = true
 			}
 
 			if !tooLarge {
@@ -184,9 +199,14 @@ func (r *Reader) Next() (*Message, error) {
 
 	// Empty message bodies are unusual but possible; return them anyway.
 	return &Message{
-		FromLine: fromLine,
-		Raw:      raw.Bytes(),
+		FromLine:   fromLine,
+		Raw:        raw.Bytes()[:raw.Len()-len(terminator)],
+		Terminator: terminator,
 	}, nil
+}
+
+func isBlankLine(line []byte) bool {
+	return string(line) == "\n" || string(line) == "\r\n"
 }
 
 func (r *Reader) readLineBytes() ([]byte, error) {

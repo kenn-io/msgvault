@@ -113,6 +113,7 @@ Setup, daemon, and integrations:
   mcp         Run MCP server for Claude Desktop integration
   openapi     Print the msgvault OpenAPI schema
   quickstart  Print a quickstart guide for AI agents
+  remote      Manage the default remote server in config.toml
   serve       Run msgvault as a daemon with scheduled sync
   setup       Run first-time setup; 'setup status' shows enabled features
   skills      Manage agent skills for coding assistants

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 // ensureCacheMessageRFC822Journal tracks changes to cached message fields.
@@ -16,14 +18,14 @@ func (s *Store) ensureCacheMessageRFC822Journal(ctx context.Context) error {
 		"size_estimate", "has_attachments", "attachment_count", "hidden_text_present",
 		"list_id", "is_from_me",
 		"account_address", "account_path",
-	}, MessagesActivityColumns...)
+	}, dbschema.MessagesActivityColumns...)
 	guardColumns := make([]string, 0, len(columns)-1)
 	for _, column := range columns {
 		if column != "metadata" {
 			guardColumns = append(guardColumns, column)
 		}
 	}
-	guards := []string{columnValueGuard(guardColumns, "IS NOT")}
+	guards := []string{dbschema.ColumnValueGuard(guardColumns, "IS NOT")}
 	// These metadata fields are the inputs to cached activity and ownership.
 	for _, key := range []string{"all_day", "status", "imap_content_origin"} {
 		guards = append(guards, fmt.Sprintf(`(CASE WHEN json_valid(OLD.metadata) THEN OLD.metadata ->> '%s' END) IS NOT (CASE WHEN json_valid(NEW.metadata) THEN NEW.metadata ->> '%s' END)`, key, key))

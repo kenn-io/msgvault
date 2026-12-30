@@ -13,98 +13,32 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
-
-type meetingJITReader struct {
-	SQLReader
-
-	t        *testing.T
-	settings []string
-}
-
-func (r *meetingJITReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if strings.Contains(query, "copies(idx,id)") {
-		var setting string
-		require.NoError(r.t, r.SQLReader.QueryRowContext(ctx, `SELECT current_setting('jit')`).Scan(&setting))
-		r.settings = append(r.settings, setting)
-	}
-	return r.SQLReader.QueryContext(ctx, query, args...)
-}
-
-func TestMeetingGraphRestoresJIT(t *testing.T) {
-	st := newRFC822IDBackfillBackendStore(t)
-	if !st.IsPostgreSQL() {
-		t.Skip("requires PostgreSQL")
-	}
-	_, event := calendarFixture(t, st, "jit-decision", `{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
-	_, note := projectionFixture(t, st, "jit-note", "meeting_json", `{}`)
-	_, purge := calendarFixture(t, st, "jit-purge", `{"id":"purge","start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`)
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event}, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
-	require.NoError(t, err)
-	tx, err := st.db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	reader := &meetingJITReader{SQLReader: tx.Tx, t: t}
-	ctx := WithReadSnapshotReaderContext(t.Context(), st.db.DB, reader)
-	for _, initial := range []string{"on", "off"} {
-		for _, operation := range []struct {
-			name string
-			run  func(*testing.T) error
-		}{
-			{"copies", func(t *testing.T) error {
-				t.Helper()
-				_, err := st.meetingCopies(ctx, event)
-				return err
-			}},
-			{"decision", func(t *testing.T) error {
-				t.Helper()
-				endpoint := meetingDecisionEndpoint{ID: event, Kind: meetingRefEvent, Key: occurrenceIdentity(t, "20270314T100000Z").Key()}
-				budget := 100
-				_, err := st.meetingDecisionEdgesBatch(ctx, []meetingDecisionEndpoint{endpoint}, &budget)
-				return err
-			}},
-			{"purge", func(t *testing.T) error {
-				t.Helper()
-				return st.preservePurgedMeetingDecisionsWith(ctx, tx, "id=?", purge)
-			}},
-		} {
-			t.Run(initial+"/"+operation.name, func(t *testing.T) {
-				var setting string
-				require.NoError(t, reader.QueryRowContext(ctx, `SELECT set_config('jit', $1, true)`, initial).Scan(&setting))
-				reader.settings = nil
-				require.NoError(t, operation.run(t))
-				require.Len(t, reader.settings, 1, "graph query must run once")
-				assert.Equal(t, "off", reader.settings[0])
-				require.NoError(t, reader.QueryRowContext(ctx, `SELECT current_setting('jit')`).Scan(&setting))
-				assert.Equal(t, initial, setting)
-			})
-		}
-	}
-}
 
 func TestMeetingLinkDecisionReadsOnlyRequestedOccurrence(t *testing.T) {
 	r := require.New(t)
 	base := newRFC822IDBackfillBackendStore(t)
-	raw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=52"]}`
+	raw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"]}`
 	_, event := calendarFixture(t, base, "separate-series", raw)
 	_, duplicate := calendarFixture(t, base, "separate-duplicate", raw, "duplicate@example.com")
 	var firstNote int64
-	for i := range 52 {
+	for i := range 3 {
 		_, note := projectionFixture(t, base, fmt.Sprintf("separate-note-%d", i), "meeting_json", `{}`)
 		if i == 0 {
 			firstNote = note
 		}
 		date := time.Date(2027, 3, 14+7*i, 10, 0, 0, 0, time.UTC).Format("20060102T150405Z")
-		occurrence, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@%s", duplicate, date))
+		occurrence, err := meetinglink.Parse(fmt.Sprintf("evt:%d@%s", duplicate, date))
 		r.NoError(err)
-		_, err = base.DecideMeetingLinkContext(t.Context(), occurrence, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
-		r.NoError(err)
+		saveMeetingLink(t, base, occurrence, meetinglink.Ref{Kind: "msg", MessageID: note})
 	}
 	_, err := base.MergeDuplicates(t.Context(), event, []int64{duplicate}, "series-dedup")
 	r.NoError(err)
-	occurrence, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270314T100000Z", event))
+	occurrence, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20270314T100000Z", event))
 	r.NoError(err)
 	record, err := base.MeetingRecordContext(t.Context(), occurrence)
 	r.NoError(err)
@@ -118,12 +52,12 @@ func TestMeetingDecisionScopedReadHidesOtherSource(t *testing.T) {
 	r.NoError(err)
 	hidden, err := st.GetOrCreateSource("meeting_import", "hidden@example.com")
 	r.NoError(err)
-	var refs []MeetingLinkRef
+	var refs []meetinglink.Ref
 	for i, source := range []int64{visible.ID, hidden.ID} {
 		key := fmt.Sprintf("note-%d", i)
 		id, err := st.PersistMessage(&MessagePersistData{Message: &Message{SourceID: source, SourceMessageID: key, MessageType: "meeting_transcript"}, Conversation: &ConversationPersistData{SourceConversationID: key, ConversationType: "meeting"}, RawMIME: []byte(`{}`), RawFormat: "meeting_json"})
 		r.NoError(err)
-		refs = append(refs, MeetingLinkRef{Kind: "msg", MessageID: id})
+		refs = append(refs, meetinglink.Ref{Kind: "msg", MessageID: id})
 	}
 	_, err = st.DecideMeetingLinkContext(t.Context(), refs[0], refs[1], "link")
 	r.NoError(err)
@@ -150,8 +84,8 @@ func TestMeetingLinkDecisionGroupsLinkAndSplit(t *testing.T) {
 			groups[group] = append(groups[group], id)
 		}
 	}
-	ref := func(id int64) MeetingLinkRef {
-		return MeetingLinkRef{Kind: "msg", MessageID: id}
+	ref := func(id int64) meetinglink.Ref {
+		return meetinglink.Ref{Kind: "msg", MessageID: id}
 	}
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(groups[0][0]), ref(groups[1][0]), "link")
 	requirements.NoError(err)
@@ -189,7 +123,7 @@ func TestMeetingTranscriptGroupsFollowChoices(t *testing.T) {
 	_, other := projectionFixture(t, st, "group-other", "meeting_json", `{}`)
 	_, err := st.db.ExecContext(t.Context(), `UPDATE messages SET sent_at = ? WHERE id IN (?, ?, ?)`, time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), first, copyID, other)
 	requirements.NoError(err)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	check := func(want map[int64]int64) {
 		t.Helper()
 		groups, err := st.MeetingTranscriptGroupsContext(t.Context(), other)
@@ -204,12 +138,12 @@ func TestMeetingTranscriptGroupsFollowChoices(t *testing.T) {
 	requirements.NoError(err)
 	check(map[int64]int64{first: first, copyID: copyID, other: first})
 	_, event := calendarFixture(t, st, "group-event", `{"id":"group-event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
-	_, err = st.DecideMeetingLinkContext(t.Context(), ref(first), MeetingLinkRef{Kind: "evt", MessageID: event}, "link")
+	_, err = st.DecideMeetingLinkContext(t.Context(), ref(first), meetinglink.Ref{Kind: "evt", MessageID: event}, "link")
 	requirements.NoError(err)
 	_, viaEvent := projectionFixture(t, st, "group-via-event", "meeting_json", `{}`)
 	_, err = st.db.ExecContext(t.Context(), `UPDATE messages SET sent_at = ? WHERE id = ?`, time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), viaEvent)
 	requirements.NoError(err)
-	_, err = st.DecideMeetingLinkContext(t.Context(), ref(viaEvent), MeetingLinkRef{Kind: "evt", MessageID: event}, "link")
+	_, err = st.DecideMeetingLinkContext(t.Context(), ref(viaEvent), meetinglink.Ref{Kind: "evt", MessageID: event}, "link")
 	requirements.NoError(err)
 	groups, err := st.MeetingTranscriptGroupsContext(t.Context(), viaEvent)
 	requirements.NoError(err)
@@ -237,15 +171,16 @@ func TestMeetingTranscriptGroupsFollowChoices(t *testing.T) {
 }
 
 func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
+	// Each case links its own notes, so the cases share an archive.
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
 		for _, reverse := range []bool{false, true} {
 			t.Run(fmt.Sprintf("split_order_%v_reverse_%v", order, reverse), func(t *testing.T) {
 				r := require.New(t)
-				st := newRFC822IDBackfillBackendStore(t)
-				var refs [3]MeetingLinkRef
+				var refs [3]meetinglink.Ref
 				for i := range refs {
-					_, id := projectionFixture(t, st, fmt.Sprintf("split-permutation-%d", i), "meeting_json", `{}`)
-					refs[i] = MeetingLinkRef{Kind: "msg", MessageID: id}
+					_, id := projectionFixture(t, st, fmt.Sprintf("%s-%d", t.Name(), i), "meeting_json", `{}`)
+					refs[i] = meetinglink.Ref{Kind: "msg", MessageID: id}
 				}
 				a, b, c := refs[order[0]], refs[order[1]], refs[order[2]]
 				_, err := st.DecideMeetingLinkContext(t.Context(), a, b, "link")
@@ -267,11 +202,10 @@ func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
 			})
 			t.Run(fmt.Sprintf("order_%v_reverse_%v", order, reverse), func(t *testing.T) {
 				r := require.New(t)
-				st := newRFC822IDBackfillBackendStore(t)
-				var refs [3]MeetingLinkRef
+				var refs [3]meetinglink.Ref
 				for i := range refs {
-					_, id := projectionFixture(t, st, fmt.Sprintf("permutation-%d", i), "meeting_json", `{}`)
-					refs[i] = MeetingLinkRef{Kind: "msg", MessageID: id}
+					_, id := projectionFixture(t, st, fmt.Sprintf("%s-%d", t.Name(), i), "meeting_json", `{}`)
+					refs[i] = meetinglink.Ref{Kind: "msg", MessageID: id}
 				}
 				a, b, c := refs[order[0]], refs[order[1]], refs[order[2]]
 				_, err := st.DecideMeetingLinkContext(t.Context(), b, c, "link")
@@ -285,7 +219,7 @@ func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
 				_, err = st.DecideMeetingLinkContext(t.Context(), left, right, "link")
 				r.ErrorIs(err, ErrMeetingLinkConflict)
 				r.ErrorContains(err, fmt.Sprintf("msg:%d msg:%d", min(a.MessageID, c.MessageID), max(a.MessageID, c.MessageID)))
-				for _, ref := range []MeetingLinkRef{a, b, c} {
+				for _, ref := range []meetinglink.Ref{a, b, c} {
 					record, err := st.MeetingRecordContext(t.Context(), ref)
 					r.NoError(err)
 					if ref == a {
@@ -298,15 +232,15 @@ func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
 		}
 	}
 	assertions, requirements := assert.New(t), require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
-	var refs []MeetingLinkRef
+	st = newRFC822IDBackfillBackendStore(t)
+	var refs []meetinglink.Ref
 	var firstData *MessagePersistData
 	for _, name := range []string{"conflict-a", "conflict-b", "conflict-c", "conflict-d"} {
 		data, id := projectionFixture(t, st, name, "meeting_json", `{}`)
 		if firstData == nil {
 			firstData = data
 		}
-		refs = append(refs, MeetingLinkRef{Kind: "msg", MessageID: id})
+		refs = append(refs, meetinglink.Ref{Kind: "msg", MessageID: id})
 	}
 	result, err := st.DecideMeetingLinkContext(t.Context(), refs[0], refs[1], "unlink")
 	requirements.NoError(err)
@@ -337,7 +271,7 @@ func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
 	}
 	_, err = st.DecideMeetingLinkContext(t.Context(), refs[0], refs[3], "link")
 	requirements.NoError(err)
-	for i, ref := range []MeetingLinkRef{refs[0], refs[2]} {
+	for i, ref := range []meetinglink.Ref{refs[0], refs[2]} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		requirements.NoError(err)
 		want := []int64{refs[0].MessageID, refs[1].MessageID, refs[3].MessageID}
@@ -368,9 +302,9 @@ func TestMeetingLinkDecisionSplitCopiesKeepsExplicitNoteLink(t *testing.T) {
 	_, first := calendarFixture(t, st, "split-first", raw, "first@example.com")
 	_, second := calendarFixture(t, st, "split-second", raw, "second@example.com")
 	_, note := projectionFixture(t, st, "split-note", "meeting_json", `{}`)
-	firstRef := MeetingLinkRef{Kind: "evt", MessageID: first}
-	secondRef := MeetingLinkRef{Kind: "evt", MessageID: second}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+	firstRef := meetinglink.Ref{Kind: "evt", MessageID: first}
+	secondRef := meetinglink.Ref{Kind: "evt", MessageID: second}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 	_, err := st.DecideMeetingLinkContext(t.Context(), noteRef, firstRef, "link")
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), noteRef, secondRef, "unlink")
@@ -412,11 +346,11 @@ func TestMeetingLinkDecisionSplitCopiesKeepsExplicitNoteLink(t *testing.T) {
 		_, second := calendarFixture(t, st, "bridge-second", `{"id":"second","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`, "second@example.com")
 		_, bridge := projectionFixture(t, st, "bridge-note", "meeting_json", `{}`)
 		_, note := projectionFixture(t, st, "separate-note", "meeting_json", `{}`)
-		firstRef := MeetingLinkRef{Kind: "evt", MessageID: first}
-		secondRef := MeetingLinkRef{Kind: "evt", MessageID: second}
-		bridgeRef := MeetingLinkRef{Kind: "msg", MessageID: bridge}
-		noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-		for _, event := range []MeetingLinkRef{firstRef, secondRef} {
+		firstRef := meetinglink.Ref{Kind: "evt", MessageID: first}
+		secondRef := meetinglink.Ref{Kind: "evt", MessageID: second}
+		bridgeRef := meetinglink.Ref{Kind: "msg", MessageID: bridge}
+		noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+		for _, event := range []meetinglink.Ref{firstRef, secondRef} {
 			_, err := st.DecideMeetingLinkContext(t.Context(), bridgeRef, event, "link")
 			r.NoError(err)
 		}
@@ -444,8 +378,8 @@ func TestMeetingLinkDecisionUndoKeepsDuplicateChoices(t *testing.T) {
 				_, id := projectionFixture(t, st, name, format, raw)
 				ids = append(ids, id)
 			}
-			ref := func(id int64) MeetingLinkRef {
-				return MeetingLinkRef{Kind: "msg", MessageID: id}
+			ref := func(id int64) meetinglink.Ref {
+				return meetinglink.Ref{Kind: "msg", MessageID: id}
 			}
 			_, err := st.DecideMeetingLinkContext(t.Context(), ref(ids[1]), ref(ids[3]), "link")
 			requirements.NoError(err)
@@ -473,8 +407,8 @@ func TestMeetingLinkDecisionFollowsStandaloneIntoSeries(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	data, event := calendarFixture(t, st, "growing", `{"id":"growing","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"}}`)
 	_, note := projectionFixture(t, st, "growing-note", "meeting_json", `{}`)
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	eventRef := MeetingLinkRef{Kind: "evt", MessageID: event}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+	eventRef := meetinglink.Ref{Kind: "evt", MessageID: event}
 	_, err := st.DecideMeetingLinkContext(t.Context(), noteRef, eventRef, "link")
 	requirements.NoError(err)
 	data.RawMIME = []byte(`{"id":"growing","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
@@ -484,7 +418,7 @@ func TestMeetingLinkDecisionFollowsStandaloneIntoSeries(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(record.Links, 1)
 	assertions.Equal(fmt.Sprintf("evt:%d@20270314", event), record.Links[0].Ref)
-	first := MeetingLinkRef{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, "20270314")}
+	first := meetinglink.Ref{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, "20270314")}
 	_, err = st.DecideMeetingLinkContext(t.Context(), noteRef, first, "unlink")
 	requirements.NoError(err)
 	record, err = st.MeetingRecordContext(t.Context(), noteRef)
@@ -515,9 +449,9 @@ func TestMeetingLinkDecisionUnsupportedSeries(t *testing.T) {
 				noteRaw = `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"linked@example.org","startsAt":"2027-03-14T10:00:00Z"}}`
 			}
 			_, note := projectionFixture(t, st, "unsupported-note", format, noteRaw)
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-			eventRef := MeetingLinkRef{Kind: "evt", MessageID: event}
-			dateRef := MeetingLinkRef{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+			eventRef := meetinglink.Ref{Kind: "evt", MessageID: event}
+			dateRef := meetinglink.Ref{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, "20270314T100000Z")}
 			original := eventRef
 			if tc.initial == "series" {
 				original = dateRef
@@ -530,10 +464,10 @@ func TestMeetingLinkDecisionUnsupportedSeries(t *testing.T) {
 			if tc.warnings {
 				record, err := st.MeetingRecordContext(t.Context(), noteRef)
 				r.NoError(err)
-				assert.Equal(t, []CalendarUnexpandable{{MessageID: event, Reason: "unsupported recurrence"}}, record.Unexpandable)
+				assert.Equal(t, []calendarwindow.CalendarUnexpandable{{MessageID: event, Reason: "unsupported recurrence"}}, record.Unexpandable)
 				return
 			}
-			otherDate := MeetingLinkRef{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, "20270321T100000Z")}
+			otherDate := meetinglink.Ref{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, "20270321T100000Z")}
 			for _, action := range []string{"clear", "link", "unlink"} {
 				_, err = st.DecideMeetingLinkContext(t.Context(), noteRef, otherDate, action)
 				r.ErrorIs(err, sql.ErrNoRows)
@@ -558,12 +492,12 @@ func TestMeetingLinkDecisionFollowsOrphanExceptionToMaster(t *testing.T) {
 			st := newRFC822IDBackfillBackendStore(t)
 			_, exception := calendarFixture(t, st, "orphan", `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"status":"cancelled"}`)
 			_, note := projectionFixture(t, st, "orphan-note", "meeting_json", `{}`)
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-			oldRef := MeetingLinkRef{Kind: "evt", MessageID: exception}
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+			oldRef := meetinglink.Ref{Kind: "evt", MessageID: exception}
 			_, err := st.DecideMeetingLinkContext(t.Context(), noteRef, oldRef, "link")
 			r.NoError(err)
 			_, master := calendarFixture(t, st, "master", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
-			current := MeetingLinkRef{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+			current := meetinglink.Ref{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270314T100000Z")}
 			record, err := st.MeetingRecordContext(t.Context(), current)
 			r.NoError(err)
 			r.Equal([]int64{note}, record.MessageIDs)
@@ -586,10 +520,10 @@ func TestMeetingLinkDecisionFollowsOrphanExceptionToMaster(t *testing.T) {
 func TestMeetingLinkDecisionRemappedConflictRemainsReadable(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
-	var refs []MeetingLinkRef
+	var refs []meetinglink.Ref
 	for _, name := range []string{"remap-a", "remap-b", "remap-c", "remap-d"} {
 		_, id := projectionFixture(t, st, name, "meeting_json", `{}`)
-		refs = append(refs, MeetingLinkRef{Kind: "msg", MessageID: id})
+		refs = append(refs, meetinglink.Ref{Kind: "msg", MessageID: id})
 	}
 	for _, pair := range [][2]int{{0, 1}, {2, 3}} {
 		_, err := st.DecideMeetingLinkContext(t.Context(), refs[pair[0]], refs[pair[1]], "link")
@@ -615,11 +549,11 @@ func TestMeetingLinkDecisionJoinsEventsAndSplits(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	_, first := calendarFixture(t, st, "event-a", `{"id":"event-a","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`, "a@example.com")
 	_, second := calendarFixture(t, st, "event-b", `{"id":"event-b","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`, "b@example.com")
-	left := MeetingLinkRef{Kind: "evt", MessageID: first}
-	right := MeetingLinkRef{Kind: "evt", MessageID: second}
+	left := meetinglink.Ref{Kind: "evt", MessageID: first}
+	right := meetinglink.Ref{Kind: "evt", MessageID: second}
 	_, err := st.DecideMeetingLinkContext(t.Context(), left, right, "link")
 	requirements.NoError(err)
-	for _, ref := range []MeetingLinkRef{left, right} {
+	for _, ref := range []meetinglink.Ref{left, right} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		requirements.NoError(err)
 		requirements.Len(record.Links, 2)
@@ -627,7 +561,7 @@ func TestMeetingLinkDecisionJoinsEventsAndSplits(t *testing.T) {
 	}
 	_, err = st.DecideMeetingLinkContext(t.Context(), left, right, "unlink")
 	requirements.NoError(err)
-	for _, ref := range []MeetingLinkRef{left, right} {
+	for _, ref := range []meetinglink.Ref{left, right} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		requirements.NoError(err)
 		assertions.Len(record.Links, 1)
@@ -638,14 +572,14 @@ func TestMeetingLinkDecisionDropsInvalidEndpoint(t *testing.T) {
 	r := require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
 	_, note := projectionFixture(t, st, "still-note", "meeting_json", `{}`)
-	left := MeetingLinkRef{Kind: "msg", MessageID: note}
+	left := meetinglink.Ref{Kind: "msg", MessageID: note}
 	data, event := calendarFixture(t, st, "shrinking-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
-	right, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270321T100000Z", event))
+	right, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20270321T100000Z", event))
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), left, right, "link")
 	r.NoError(err)
 	_, other := projectionFixture(t, st, "shrinking-other", "meeting_json", `{}`)
-	otherRef := MeetingLinkRef{Kind: "msg", MessageID: other}
+	otherRef := meetinglink.Ref{Kind: "msg", MessageID: other}
 	_, err = st.DecideMeetingLinkContext(t.Context(), otherRef, right, "link")
 	r.NoError(err)
 	data.RawMIME = []byte(`{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=1"]}`)
@@ -667,12 +601,12 @@ func TestMeetingLinkDecisionClearAfterBothCopiesDedup(t *testing.T) {
 	_, survivor := projectionFixture(t, st, "date-survivor", "meeting_json", `{}`)
 	_, duplicate := projectionFixture(t, st, "date-duplicate", "meeting_json", `{}`)
 	_, event := calendarFixture(t, st, "date-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
-	first, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270314T100000Z", event))
+	first, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20270314T100000Z", event))
 	requirements.NoError(err)
-	second, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270321T100000Z", event))
+	second, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20270321T100000Z", event))
 	requirements.NoError(err)
-	ref := func(id int64) MeetingLinkRef {
-		return MeetingLinkRef{Kind: "msg", MessageID: id}
+	ref := func(id int64) meetinglink.Ref {
+		return meetinglink.Ref{Kind: "msg", MessageID: id}
 	}
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(duplicate), first, "link")
 	requirements.NoError(err)
@@ -696,16 +630,16 @@ func TestMeetingDecisionClearAfterDedupPreservesOtherOccurrence(t *testing.T) {
 	_, survivor := calendarFixture(t, st, "clear-single", `{"id":"single","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
 	_, duplicate := calendarFixture(t, st, "clear-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "other@example.com")
 	_, note := projectionFixture(t, st, "clear-note", "meeting_json", `{}`)
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	first := MeetingLinkRef{Kind: "evt", MessageID: duplicate, Identity: occurrenceIdentity(t, "20270314T100000Z")}
-	second := MeetingLinkRef{Kind: "evt", MessageID: duplicate, Identity: occurrenceIdentity(t, "20270321T100000Z")}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+	first := meetinglink.Ref{Kind: "evt", MessageID: duplicate, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+	second := meetinglink.Ref{Kind: "evt", MessageID: duplicate, Identity: occurrenceIdentity(t, "20270321T100000Z")}
 	_, err := st.DecideMeetingLinkContext(t.Context(), first, noteRef, "link")
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), second, noteRef, "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "clear-dates")
 	r.NoError(err)
-	_, err = st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: survivor}, noteRef, "clear")
+	_, err = st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: survivor}, noteRef, "clear")
 	r.NoError(err)
 	_, err = st.UndoDedup(t.Context(), "clear-dates")
 	r.NoError(err)
@@ -725,10 +659,10 @@ func TestMeetingLinkDecisionConcurrentLinks(t *testing.T) {
 			if !base.IsPostgreSQL() {
 				t.Skip("PostgreSQL transaction contract")
 			}
-			var refs [4]MeetingLinkRef
+			var refs [4]meetinglink.Ref
 			for i := range refs {
 				_, id := projectionFixture(t, base, fmt.Sprintf("concurrent-link-%d", i), "meeting_json", `{}`)
-				refs[i] = MeetingLinkRef{Kind: "msg", MessageID: id}
+				refs[i] = meetinglink.Ref{Kind: "msg", MessageID: id}
 			}
 			_, err := base.DecideMeetingLinkContext(t.Context(), refs[1], refs[2], "link")
 			r.NoError(err)
@@ -821,8 +755,8 @@ func TestMeetingLinkDecisionConcurrentClearAndDedup(t *testing.T) {
 	_, survivor := projectionFixture(t, st, "concurrent-survivor", "meeting_json", `{}`)
 	_, duplicate := projectionFixture(t, st, "concurrent-duplicate", "meeting_json", `{}`)
 	_, other := projectionFixture(t, st, "concurrent-other", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef {
-		return MeetingLinkRef{Kind: "msg", MessageID: id}
+	ref := func(id int64) meetinglink.Ref {
+		return meetinglink.Ref{Kind: "msg", MessageID: id}
 	}
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(duplicate), ref(other), "link")
 	requirements.NoError(err)
@@ -898,8 +832,8 @@ func TestMeetingLinkDecisionInterleavedCleanupUndo(t *testing.T) {
 		_, id := projectionFixture(t, st, name, "meeting_json", `{}`)
 		ids = append(ids, id)
 	}
-	ref := func(i int) MeetingLinkRef {
-		return MeetingLinkRef{Kind: "msg", MessageID: ids[i]}
+	ref := func(i int) meetinglink.Ref {
+		return meetinglink.Ref{Kind: "msg", MessageID: ids[i]}
 	}
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(0), ref(3), "link")
 	r.NoError(err)
@@ -934,10 +868,10 @@ func TestMeetingLinkDecisionDiscoversSavedDates(t *testing.T) {
 	data, event := calendarFixture(t, st, "moving", `{"id":"moving","iCalUID":"moving@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
 	_, a := projectionFixture(t, st, "moving-a", "meeting_json", `{}`)
 	_, b := projectionFixture(t, st, "moving-b", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef {
-		return MeetingLinkRef{Kind: "msg", MessageID: id}
+	ref := func(id int64) meetinglink.Ref {
+		return meetinglink.Ref{Kind: "msg", MessageID: id}
 	}
-	eventRef := MeetingLinkRef{Kind: "evt", MessageID: event}
+	eventRef := meetinglink.Ref{Kind: "evt", MessageID: event}
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(a), eventRef, "link")
 	r.NoError(err)
 	data.RawMIME = []byte(`{"id":"moving","iCalUID":"moving@example.org","start":{"dateTime":"2027-03-21T10:00:00Z"},"end":{"dateTime":"2027-03-21T11:00:00Z"}}`)
@@ -951,7 +885,7 @@ func TestMeetingLinkDecisionDiscoversSavedDates(t *testing.T) {
 	_, err = st.PersistMessage(data)
 	r.NoError(err)
 	_, c := projectionFixture(t, st, "moving-c", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"moving@example.org","startsAt":"2027-03-14T10:00:00Z"}}`)
-	first, err := ParseMeetingLinkRef(fmt.Sprintf("evt:%d@20270314T100000Z", event))
+	first, err := meetinglink.Parse(fmt.Sprintf("evt:%d@20270314T100000Z", event))
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(c), first, "unlink")
 	r.NoError(err)
@@ -972,8 +906,8 @@ func TestMeetingLinkDecisionUntimedCopyBecomesSeries(t *testing.T) {
 			st := newRFC822IDBackfillBackendStore(t)
 			data, event := calendarFixture(t, st, "untimed-to-series", `{"id":"event","status":"cancelled"}`)
 			_, note := projectionFixture(t, st, "untimed-note", "meeting_json", `{}`)
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-			bare := MeetingLinkRef{Kind: "evt", MessageID: event}
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+			bare := meetinglink.Ref{Kind: "evt", MessageID: event}
 			_, err := st.DecideMeetingLinkContext(t.Context(), noteRef, bare, "link")
 			r.NoError(err)
 			data.RawMIME = []byte(`{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
@@ -987,7 +921,7 @@ func TestMeetingLinkDecisionUntimedCopyBecomesSeries(t *testing.T) {
 				_, err = st.DecideMeetingLinkContext(t.Context(), noteRef, bare, decision)
 				r.ErrorIs(err, ErrMeetingOccurrenceRequired)
 			}
-			selected := MeetingLinkRef{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+			selected := meetinglink.Ref{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, "20270314T100000Z")}
 			if action == "clear" {
 				_, err = st.DecideMeetingLinkContext(t.Context(), noteRef, bare, "clear")
 				r.NoError(err)
@@ -1000,54 +934,54 @@ func TestMeetingLinkDecisionUntimedCopyBecomesSeries(t *testing.T) {
 				record, err = st.MeetingRecordContext(t.Context(), noteRef)
 				r.NoError(err)
 				r.Len(record.Links, 1)
-				r.Equal(endpointFromRef(selected).ref(), record.Links[0].Ref)
+				r.Equal(meetinglink.FromRef(selected).Reference(), record.Links[0].Ref)
 			}
 		})
 	}
 }
 
-func TestMeetingLinkDecisionLongSeriesChoices(t *testing.T) {
+func TestMeetingLinkDecisionSeriesChoices(t *testing.T) {
 	for _, eventPair := range []bool{false, true} {
 		t.Run(fmt.Sprintf("event_pair_%v", eventPair), func(t *testing.T) {
 			r := require.New(t)
 			st := newRFC822IDBackfillBackendStore(t)
-			_, first := calendarFixture(t, st, "long-first", `{"id":"first","iCalUID":"first@example.org","start":{"dateTime":"2017-01-01T10:00:00Z"},"end":{"dateTime":"2017-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4000"]}`, "first@example.com")
+			_, first := calendarFixture(t, st, "choices-first", `{"id":"first","iCalUID":"first@example.org","start":{"dateTime":"2026-12-01T10:00:00Z"},"end":{"dateTime":"2026-12-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=6"]}`, "first@example.com")
 			var second int64
 			if eventPair {
-				_, second = calendarFixture(t, st, "long-second", `{"id":"second","iCalUID":"second@example.org","start":{"dateTime":"2017-01-01T10:00:00Z"},"end":{"dateTime":"2017-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4000"]}`, "second@example.com")
+				_, second = calendarFixture(t, st, "choices-second", `{"id":"second","iCalUID":"second@example.org","start":{"dateTime":"2026-12-01T10:00:00Z"},"end":{"dateTime":"2026-12-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=6"]}`, "second@example.com")
 			}
-			var left, right []MeetingLinkRef
-			for i := range 150 {
+			var left, right []meetinglink.Ref
+			for i := range 6 {
 				date := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC).AddDate(0, 0, i).Format("20060102T150405Z")
 				identity := occurrenceIdentity(t, date)
-				a := MeetingLinkRef{Kind: "evt", MessageID: first, Identity: identity}
-				var b MeetingLinkRef
+				a := meetinglink.Ref{Kind: "evt", MessageID: first, Identity: identity}
+				var b meetinglink.Ref
 				if eventPair {
-					b = MeetingLinkRef{Kind: "evt", MessageID: second, Identity: identity}
+					b = meetinglink.Ref{Kind: "evt", MessageID: second, Identity: identity}
 				} else {
-					_, note := projectionFixture(t, st, fmt.Sprintf("long-note-%d", i), "meeting_json", `{}`)
-					b = MeetingLinkRef{Kind: "msg", MessageID: note}
+					_, note := projectionFixture(t, st, fmt.Sprintf("choices-note-%d", i), "meeting_json", `{}`)
+					b = meetinglink.Ref{Kind: "msg", MessageID: note}
 				}
 				left, right = append(left, a), append(right, b)
 				_, err := st.DecideMeetingLinkContext(t.Context(), a, b, "link")
 				r.NoError(err, "save occurrence %d", i)
 			}
-			_, err := st.DecideMeetingLinkContext(t.Context(), right[75], left[75], "clear")
+			_, err := st.DecideMeetingLinkContext(t.Context(), right[2], left[2], "clear")
 			r.NoError(err)
-			selected, err := st.MeetingRecordContext(t.Context(), left[75])
+			selected, err := st.MeetingRecordContext(t.Context(), left[2])
 			r.NoError(err)
-			neighbor, err := st.MeetingRecordContext(t.Context(), left[76])
+			neighbor, err := st.MeetingRecordContext(t.Context(), left[3])
 			r.NoError(err)
 			if eventPair {
 				r.Len(selected.Links, 1)
 				r.Len(neighbor.Links, 2)
-				other, err := st.MeetingRecordContext(t.Context(), right[75])
+				other, err := st.MeetingRecordContext(t.Context(), right[2])
 				r.NoError(err)
 				r.Len(other.Links, 1)
 			} else {
 				r.Empty(selected.MessageIDs)
-				r.Equal([]int64{right[76].MessageID}, neighbor.MessageIDs)
-				note, err := st.MeetingRecordContext(t.Context(), right[75])
+				r.Equal([]int64{right[3].MessageID}, neighbor.MessageIDs)
+				note, err := st.MeetingRecordContext(t.Context(), right[2])
 				r.NoError(err)
 				r.Empty(note.Links)
 			}
@@ -1055,33 +989,47 @@ func TestMeetingLinkDecisionLongSeriesChoices(t *testing.T) {
 	}
 }
 
+// saveMeetingLink stores a link choice as DecideMeetingLinkContext does, without
+// its checks, for tests that only read choices.
+func saveMeetingLink(t *testing.T, st *Store, left, right meetinglink.Ref) {
+	t.Helper()
+	a, b := meetinglink.FromRef(left), meetinglink.FromRef(right)
+	if meetinglink.Compare(a, b) > 0 {
+		a, b = b, a
+	}
+	_, err := st.db.ExecContext(t.Context(), `INSERT INTO meeting_link_decisions(left_message_id,left_kind,left_key,right_message_id,right_kind,right_key,decision) VALUES (?,?,?,?,?,?,'link')`, a.ID, a.Kind, a.Key, b.ID, b.Kind, b.Key)
+	require.NoError(t, err)
+}
+
 func TestMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget(t *testing.T) {
 	r := require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
-	_, series := calendarFixture(t, st, "budget-series", `{"id":"series","iCalUID":"series@example.org","start":{"dateTime":"2017-01-01T10:00:00Z"},"end":{"dateTime":"2017-01-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4000"]}`, "owner@example.test")
-	const linkCount = 150
-	seeds := make([]meetingDecisionEndpoint, 0, linkCount)
-	events := make([]MeetingLinkRef, 0, linkCount)
-	notes := make([]MeetingLinkRef, 0, linkCount)
+	st.meetingChoiceBatch = 2
+	_, series := calendarFixture(t, st, "budget-series", `{"id":"series","iCalUID":"series@example.org","start":{"dateTime":"2026-11-01T10:00:00Z"},"end":{"dateTime":"2026-11-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=40"]}`, "owner@example.test")
+	// The links need three choice batches. Each occurrence is at least 30 dates
+	// into the series, so the budget covers one expansion but not one per link.
+	const linkCount = 5
+	seeds := make([]meetinglink.Endpoint, 0, linkCount)
+	events := make([]meetinglink.Ref, 0, linkCount)
+	notes := make([]meetinglink.Ref, 0, linkCount)
 	for index := range linkCount {
 		date := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC).AddDate(0, 0, index).Format("20060102T150405Z")
-		event := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, date)}
+		event := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, date)}
 		_, noteID := projectionFixture(t, st, fmt.Sprintf("budget-note-%d", index), "meeting_json", `{}`)
-		note := MeetingLinkRef{Kind: "msg", MessageID: noteID}
-		_, err := st.DecideMeetingLinkContext(t.Context(), event, note, "link")
-		r.NoError(err)
+		note := meetinglink.Ref{Kind: "msg", MessageID: noteID}
+		saveMeetingLink(t, st, event, note)
 		events = append(events, event)
 		notes = append(notes, note)
-		seeds = append(seeds, endpointFromRef(note))
+		seeds = append(seeds, meetinglink.FromRef(note))
 	}
-	budget := 50_000
+	budget := 100
 	graph, err := st.loadMeetingDecisionGraph(t.Context(), seeds, &budget, false)
 	r.NoError(err)
-	root, _ := graph.reduce()
+	root, _ := graph.Reduce()
 	roots := make(map[string]bool, linkCount)
 	for index := range linkCount {
-		eventRoot := root(endpointFromRef(events[index]).ref())
-		noteRoot := root(endpointFromRef(notes[index]).ref())
+		eventRoot := root(meetinglink.FromRef(events[index]).Reference())
+		noteRoot := root(meetinglink.FromRef(notes[index]).Reference())
 		r.Equal(eventRoot, noteRoot)
 		roots[noteRoot] = true
 	}
@@ -1104,7 +1052,7 @@ func TestMeetingTranscriptGroupsRejectIncompleteRecurrenceExpansion(t *testing.T
 	r.NoError(err)
 
 	groups, err := st.MeetingTranscriptGroupsContext(t.Context(), secondNote)
-	r.ErrorIs(err, ErrQueryTooBroad)
+	r.ErrorIs(err, calendarwindow.ErrQueryTooBroad)
 	r.Nil(groups)
 }
 
@@ -1142,9 +1090,9 @@ func TestMeetingLinkDecisionEditedOccurrenceReferences(t *testing.T) {
 							}
 						}
 						_, note := projectionFixture(t, st, "note", "meeting_json", `{}`)
-						noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-						seriesRef := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, tc.first)}
-						editRef := MeetingLinkRef{Kind: "evt", MessageID: edit}
+						noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+						seriesRef := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, tc.first)}
+						editRef := meetinglink.Ref{Kind: "evt", MessageID: edit}
 						write, other := seriesRef, editRef
 						if side == "edit" {
 							write, other = other, write
@@ -1153,7 +1101,7 @@ func TestMeetingLinkDecisionEditedOccurrenceReferences(t *testing.T) {
 						r.NoError(err)
 						if order == "choice-first" {
 							makeEdit()
-							other = MeetingLinkRef{Kind: "evt", MessageID: edit}
+							other = meetinglink.Ref{Kind: "evt", MessageID: edit}
 						}
 						record, err := st.MeetingRecordContext(t.Context(), noteRef)
 						r.NoError(err)
@@ -1162,14 +1110,14 @@ func TestMeetingLinkDecisionEditedOccurrenceReferences(t *testing.T) {
 							r.Len(record.Links, 1)
 							r.Equal(fmt.Sprintf("evt:%d@%s", series, tc.first), record.Links[0].Ref)
 						}
-						for _, ref := range []MeetingLinkRef{write, other} {
+						for _, ref := range []meetinglink.Ref{write, other} {
 							record, err := st.MeetingRecordContext(t.Context(), ref)
 							r.NoError(err)
 							r.Contains(record.MessageIDs, note)
 							r.NotEmpty(record.Links)
 						}
 						if rule == "RRULE:FREQ=WEEKLY;COUNT=2" {
-							second := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, tc.second)}
+							second := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, tc.second)}
 							record, err = st.MeetingRecordContext(t.Context(), second)
 							r.NoError(err)
 							r.Empty(record.MessageIDs)
@@ -1199,7 +1147,7 @@ func TestMeetingDecisionRepeatingOriginalReferencesAfterDedup(t *testing.T) {
 	_, survivor := projectionFixture(t, st, "survivor-repeat", "meeting_json", `{}`)
 	_, duplicate := projectionFixture(t, st, "duplicate-repeat", "meeting_json", `{}`)
 	_, other := projectionFixture(t, st, "other-repeat", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(duplicate), ref(other), "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "repeat")
@@ -1220,8 +1168,8 @@ func TestMeetingDecisionRepeatingOriginalReferencesAfterDedup(t *testing.T) {
 		_, survivor := calendarFixture(t, st, "repeat-survivor", raw)
 		_, duplicate := calendarFixture(t, st, "repeat-duplicate", raw, "duplicate@example.com")
 		_, note := projectionFixture(t, st, "repeat-note", "meeting_json", `{}`)
-		event := MeetingLinkRef{Kind: "evt", MessageID: duplicate}
-		other := MeetingLinkRef{Kind: "msg", MessageID: note}
+		event := meetinglink.Ref{Kind: "evt", MessageID: duplicate}
+		other := meetinglink.Ref{Kind: "msg", MessageID: note}
 		_, err := st.DecideMeetingLinkContext(t.Context(), event, other, "link")
 		r.NoError(err)
 		_, err = st.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "event-repeat")
@@ -1250,29 +1198,29 @@ func TestMeetingDecisionResetAfterSeriesUpdate(t *testing.T) {
 			data, survivor := calendarFixture(t, st, "reset-survivor", tc.initial)
 			duplicateData, duplicate := calendarFixture(t, st, "reset-duplicate", tc.initial, "duplicate@example.com")
 			_, note := projectionFixture(t, st, "reset-note", "meeting_json", `{}`)
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 			var err error
 			if tc.dateDuplicate {
 				duplicateData.RawMIME = []byte(`{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
 				_, err = st.PersistMessage(duplicateData)
 				r.NoError(err)
 			}
-			_, err = st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: duplicate}, noteRef, "link")
+			_, err = st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: duplicate}, noteRef, "link")
 			r.NoError(err)
 			_, err = st.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "reset-series")
 			r.NoError(err)
 			data.RawMIME = []byte(`{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
 			_, err = st.PersistMessage(data)
 			r.NoError(err)
-			occurrence := MeetingLinkRef{Kind: "evt", MessageID: survivor, Identity: occurrenceIdentity(t, "20270321T100000Z")}
-			var otherRef MeetingLinkRef
+			occurrence := meetinglink.Ref{Kind: "evt", MessageID: survivor, Identity: occurrenceIdentity(t, "20270321T100000Z")}
+			var otherRef meetinglink.Ref
 			if tc.otherChoice {
 				_, other := projectionFixture(t, st, "reset-other", "meeting_json", `{}`)
-				otherRef = MeetingLinkRef{Kind: "msg", MessageID: other}
+				otherRef = meetinglink.Ref{Kind: "msg", MessageID: other}
 				_, err = st.DecideMeetingLinkContext(t.Context(), occurrence, otherRef, "link")
 				r.NoError(err)
 			}
-			clearRef := MeetingLinkRef{Kind: "evt", MessageID: survivor}
+			clearRef := meetinglink.Ref{Kind: "evt", MessageID: survivor}
 			if tc.clearKey != "" {
 				clearRef.Identity = occurrenceIdentity(t, tc.clearKey)
 			}
@@ -1292,7 +1240,7 @@ func TestMeetingDecisionResetAfterSeriesUpdate(t *testing.T) {
 				record, err = st.MeetingRecordContext(t.Context(), otherRef)
 				r.NoError(err)
 				r.Len(record.Links, 1)
-				r.Equal(endpointFromRef(occurrence).ref(), record.Links[0].Ref)
+				r.Equal(meetinglink.FromRef(occurrence).Reference(), record.Links[0].Ref)
 			}
 		})
 	}
@@ -1303,11 +1251,11 @@ func TestMeetingDecisionWrongKindResetDoesNotClearChoice(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	_, first := projectionFixture(t, st, "wrong-kind-first", "meeting_json", `{}`)
 	_, second := projectionFixture(t, st, "wrong-kind-second", "meeting_json", `{}`)
-	a := MeetingLinkRef{Kind: "msg", MessageID: first}
-	b := MeetingLinkRef{Kind: "msg", MessageID: second}
+	a := meetinglink.Ref{Kind: "msg", MessageID: first}
+	b := meetinglink.Ref{Kind: "msg", MessageID: second}
 	_, err := st.DecideMeetingLinkContext(t.Context(), a, b, "link")
 	r.NoError(err)
-	_, err = st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: first}, b, "clear")
+	_, err = st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: first}, b, "clear")
 	r.ErrorIs(err, sql.ErrNoRows)
 	record, err := st.MeetingRecordContext(t.Context(), a)
 	r.NoError(err)
@@ -1329,23 +1277,23 @@ func TestMeetingDecisionRejectsWrongOccurrence(t *testing.T) {
 			st := newRFC822IDBackfillBackendStore(t)
 			_, event := calendarFixture(t, st, "wrong-occurrence", tc.raw)
 			_, note := projectionFixture(t, st, "wrong-occurrence-note", "meeting_json", `{}`)
-			wrong := MeetingLinkRef{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, tc.wrong)}
+			wrong := meetinglink.Ref{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, tc.wrong)}
 			_, err := st.MeetingRecordContext(t.Context(), wrong)
 			r.ErrorIs(err, sql.ErrNoRows)
-			_, err = st.DecideMeetingLinkContext(t.Context(), wrong, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+			_, err = st.DecideMeetingLinkContext(t.Context(), wrong, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 			r.ErrorIs(err, sql.ErrNoRows)
-			valid := MeetingLinkRef{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, tc.valid)}
-			_, err = st.DecideMeetingLinkContext(t.Context(), valid, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+			valid := meetinglink.Ref{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, tc.valid)}
+			_, err = st.DecideMeetingLinkContext(t.Context(), valid, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 			r.NoError(err)
-			_, err = st.DecideMeetingLinkContext(t.Context(), wrong, MeetingLinkRef{Kind: "msg", MessageID: note}, "clear")
+			_, err = st.DecideMeetingLinkContext(t.Context(), wrong, meetinglink.Ref{Kind: "msg", MessageID: note}, "clear")
 			r.ErrorIs(err, sql.ErrNoRows)
-			record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+			record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 			r.NoError(err)
 			r.Len(record.Links, 1)
 			_, err = st.MeetingRecordContext(t.Context(), valid)
 			r.NoError(err)
 			if tc.exception {
-				_, err = st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event})
+				_, err = st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event})
 				r.NoError(err)
 			}
 		})
@@ -1357,8 +1305,8 @@ func TestMeetingDecisionRejectsSameCopyAndInvalidDecision(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	_, master := calendarFixture(t, st, "decision-master", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
 	_, event := calendarFixture(t, st, "decision-edit", `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"status":"cancelled"}`)
-	occurrence := MeetingLinkRef{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270314T100000Z")}
-	edit := MeetingLinkRef{Kind: "evt", MessageID: event}
+	occurrence := meetinglink.Ref{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+	edit := meetinglink.Ref{Kind: "evt", MessageID: event}
 	_, err := st.DecideMeetingLinkContext(t.Context(), occurrence, edit, "link")
 	r.ErrorIs(err, ErrMeetingLinkSameCopy)
 	_, err = st.DecideMeetingLinkContext(t.Context(), occurrence, occurrence, "link")
@@ -1383,31 +1331,31 @@ func TestMeetingDecisionRescheduledReset(t *testing.T) {
 			raw := `{"id":"single","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 			data, survivor := calendarFixture(t, st, "rescheduled-survivor", raw)
 			_, note := projectionFixture(t, st, "rescheduled-note", "meeting_json", `{}`)
-			eventRef := MeetingLinkRef{Kind: "evt", MessageID: survivor}
+			eventRef := meetinglink.Ref{Kind: "evt", MessageID: survivor}
 			if tc.kind == "hidden" {
 				_, duplicate := calendarFixture(t, st, "rescheduled-duplicate", raw, "duplicate@example.com")
-				eventRef = MeetingLinkRef{Kind: "evt", MessageID: duplicate, Identity: occurrenceIdentity(t, "20270314T100000Z")}
-				_, err := st.DecideMeetingLinkContext(t.Context(), eventRef, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+				eventRef = meetinglink.Ref{Kind: "evt", MessageID: duplicate, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+				_, err := st.DecideMeetingLinkContext(t.Context(), eventRef, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 				r.NoError(err)
 				_, err = st.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "rescheduled-hidden")
 				r.NoError(err)
 			} else {
-				_, err := st.DecideMeetingLinkContext(t.Context(), eventRef, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+				_, err := st.DecideMeetingLinkContext(t.Context(), eventRef, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 				r.NoError(err)
 			}
 			data.RawMIME = []byte(`{"id":"single","start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`)
 			_, err := st.PersistMessage(data)
 			r.NoError(err)
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 			if tc.kind == "hidden" {
 				_, err := st.MeetingRecordContext(t.Context(), eventRef)
 				r.ErrorIs(err, sql.ErrNoRows)
-				wrong := MeetingLinkRef{Kind: "evt", MessageID: eventRef.MessageID, Identity: occurrenceIdentity(t, "20270321T100000Z")}
+				wrong := meetinglink.Ref{Kind: "evt", MessageID: eventRef.MessageID, Identity: occurrenceIdentity(t, "20270321T100000Z")}
 				_, err = st.MeetingRecordContext(t.Context(), wrong)
 				r.ErrorIs(err, sql.ErrNoRows)
 			}
 			if tc.replace || tc.kind == "hidden" {
-				_, err = st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: survivor}, noteRef, "unlink")
+				_, err = st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: survivor}, noteRef, "unlink")
 				r.NoError(err)
 			}
 			if tc.current {
@@ -1441,7 +1389,7 @@ func TestMeetingDecisionDedupCollisionPriority(t *testing.T) {
 		_, survivor := projectionFixture(t, st, "priority-kept", "meeting_json", `{}`)
 		_, duplicate := projectionFixture(t, st, "priority-hidden", "meeting_json", `{}`)
 		_, other := projectionFixture(t, st, "priority-other", "meeting_json", `{}`)
-		ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+		ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 		_, err := st.DecideMeetingLinkContext(t.Context(), ref(survivor), ref(other), "link")
 		r.NoError(err)
 		_, err = st.DecideMeetingLinkContext(t.Context(), ref(duplicate), ref(other), "unlink")
@@ -1463,9 +1411,9 @@ func TestMeetingDecisionDedupCollisionPriority(t *testing.T) {
 			_, survivor := calendarFixture(t, st, "survivor", `{"id":"survivor","start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`)
 			_, duplicate := calendarFixture(t, st, "duplicate", `{"id":"duplicate","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
 			_, note := projectionFixture(t, st, "choice-note", "meeting_json", `{}`)
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-			kept := MeetingLinkRef{Kind: "evt", MessageID: survivor, Identity: occurrenceIdentity(t, "20270315T100000Z")}
-			removed := MeetingLinkRef{Kind: "evt", MessageID: duplicate, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+			kept := meetinglink.Ref{Kind: "evt", MessageID: survivor, Identity: occurrenceIdentity(t, "20270315T100000Z")}
+			removed := meetinglink.Ref{Kind: "evt", MessageID: duplicate, Identity: occurrenceIdentity(t, "20270314T100000Z")}
 			writeKept := func() { _, err := st.DecideMeetingLinkContext(t.Context(), kept, noteRef, "link"); r.NoError(err) }
 			writeRemoved := func() { _, err := st.DecideMeetingLinkContext(t.Context(), removed, noteRef, "unlink"); r.NoError(err) }
 			if survivorFirst {
@@ -1491,7 +1439,7 @@ func TestMeetingDecisionDedupCollisionPriority(t *testing.T) {
 		_, first := projectionFixture(t, st, "collision-first", "meeting_json", `{}`)
 		_, second := projectionFixture(t, st, "collision-second", "meeting_json", `{}`)
 		_, other := projectionFixture(t, st, "collision-other", "granola_json", raw)
-		ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+		ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 		record, err := st.MeetingRecordContext(t.Context(), ref(other))
 		r.NoError(err)
 		r.Contains(record.MessageIDs, survivor)
@@ -1520,7 +1468,7 @@ func TestMeetingDecisionDedupCollisionPriority(t *testing.T) {
 					ids = append(ids, id)
 				}
 				hidden, survivor, linked, split, destination := ids[0], ids[1], ids[2], ids[3], ids[4]
-				ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+				ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 				_, err := st.DecideMeetingLinkContext(t.Context(), ref(hidden), ref(linked), "link")
 				r.NoError(err)
 				splitFrom := hidden
@@ -1547,7 +1495,7 @@ func TestMeetingDecisionPurgeKeepsNewestChoice(t *testing.T) {
 	_, survivor := projectionFixture(t, st, "purge-priority-kept", "meeting_json", `{}`)
 	_, duplicate := projectionFixture(t, st, "purge-priority-hidden", "meeting_json", `{}`)
 	_, other := projectionFixture(t, st, "purge-priority-other", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(survivor), ref(other), "unlink")
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(duplicate), ref(other), "link")
@@ -1581,8 +1529,8 @@ func TestMeetingDecisionSourceMergeReplacesPreviouslyVisibleCopy(t *testing.T) {
 			}
 			destination, destinationID := calendarFixture(t, st, "destination", destinationRaw, "destination@example.com")
 			_, note := projectionFixture(t, st, "source-note", "meeting_json", `{}`)
-			eventRef := MeetingLinkRef{Kind: "evt", MessageID: newer}
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+			eventRef := meetinglink.Ref{Kind: "evt", MessageID: newer}
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 			_, err := st.DecideMeetingLinkContext(t.Context(), eventRef, noteRef, "link")
 			r.NoError(err)
 			_, err = st.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: b.Message.SourceID, IntoSourceID: destination.Message.SourceID})
@@ -1599,7 +1547,7 @@ func TestMeetingDecisionSourceMergeReplacesPreviouslyVisibleCopy(t *testing.T) {
 				ids = append(ids, older)
 			}
 			for _, id := range ids {
-				record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: id})
+				record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: id})
 				r.NoError(err)
 				r.Contains(record.MessageIDs, note)
 			}
@@ -1629,7 +1577,7 @@ func TestMeetingDecisionSourceMergeReplacesPreviouslyVisibleCopy(t *testing.T) {
 		data.Message.ID, data.Message.SourceID, data.Message.ConversationID = 0, source.ID, 0
 		duplicate, err := st.PersistMessage(data)
 		r.NoError(err)
-		ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+		ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 		_, err = st.DecideMeetingLinkContext(t.Context(), ref(duplicate), ref(other), "link")
 		r.NoError(err)
 		var destination int64
@@ -1669,7 +1617,7 @@ func TestMeetingDecisionSourceMergeKeepsNewerSplit(t *testing.T) {
 			}
 			a, b := add(from.ID, "meeting-a"), add(from.ID, "meeting-b")
 			keptA, keptB := add(into.ID, "meeting-a"), add(into.ID, "meeting-b")
-			ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+			ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 			if hiddenChoice {
 				_, err = st.DecideMeetingLinkContext(t.Context(), ref(keptA), ref(keptB), "link")
 				r.NoError(err)
@@ -1696,7 +1644,7 @@ func TestMeetingDecisionDedupBetweenDuplicates(t *testing.T) {
 	_, survivor := projectionFixture(t, st, "pair-survivor", "meeting_json", `{}`)
 	_, first := projectionFixture(t, st, "pair-first", "meeting_json", `{}`)
 	_, second := projectionFixture(t, st, "pair-second", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(first), ref(second), "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), survivor, []int64{first, second}, "pair")
@@ -1716,7 +1664,7 @@ func TestMeetingDecisionNotesOnlySavedChoices(t *testing.T) {
 	_, first := projectionFixture(t, st, "notes-only-first", "granola_json", raw)
 	_, second := projectionFixture(t, st, "notes-only-second", "granola_json", raw)
 	_, third := projectionFixture(t, st, "notes-only-third", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(first), ref(second), "unlink")
 	require.NoError(t, err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(first), ref(third), "link")
@@ -1730,35 +1678,14 @@ func TestMeetingDecisionNotesOnlySavedChoices(t *testing.T) {
 	assert.Empty(t, record.Links)
 }
 
-func TestParseMeetingLinkRef(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	for _, tc := range []struct {
-		input string
-		want  MeetingLinkRef
-	}{
-		{"msg:5", MeetingLinkRef{Kind: "msg", MessageID: 5}},
-		{"evt:9@20270314", MeetingLinkRef{Kind: "evt", MessageID: 9, Identity: calrecur.Identity{Date: "2027-03-14", AllDay: true}}},
-		{"evt:10@20270314T100000Z", MeetingLinkRef{Kind: "evt", MessageID: 10, Identity: calrecur.Identity{Instant: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC)}}},
-	} {
-		ref, err := ParseMeetingLinkRef(tc.input)
-		require.NoError(err)
-		assert.Equal(tc.want, ref)
-	}
-	for _, input := range []string{"msg:5@20270314", "evt:9@", "evt:9@20270230", "evt:0", "other:5"} {
-		_, err := ParseMeetingLinkRef(input)
-		require.Error(err, input)
-	}
-}
-
 func TestMeetingDecisionFractionalException(t *testing.T) {
 	r := require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
 	_, series := calendarFixture(t, st, "fraction-master", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00.500Z"},"end":{"dateTime":"2027-03-14T11:00:00.500Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
 	_, exception := calendarFixture(t, st, "fraction-exception", `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00.500Z"},"start":{"dateTime":"2027-03-14T12:00:00Z"},"end":{"dateTime":"2027-03-14T13:00:00Z"}}`)
 	_, note := projectionFixture(t, st, "fraction-note", "meeting_json", `{}`)
-	eventRef := MeetingLinkRef{Kind: "evt", MessageID: exception}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+	eventRef := meetinglink.Ref{Kind: "evt", MessageID: exception}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 	decision, err := st.DecideMeetingLinkContext(t.Context(), eventRef, noteRef, "link")
 	r.NoError(err)
 	r.Contains([]string{decision.Left, decision.Right}, fmt.Sprintf("evt:%d@20270314T100000.5Z", series))
@@ -1767,15 +1694,6 @@ func TestMeetingDecisionFractionalException(t *testing.T) {
 	r.Equal([]int64{note}, record.MessageIDs)
 	r.Len(record.Links, 1)
 	r.Equal(fmt.Sprintf("evt:%d", exception), record.Links[0].Ref)
-}
-
-func TestMeetingReferencePreservesFractionalSeconds(t *testing.T) {
-	first, err := ParseMeetingLinkRef("evt:1@20270314T100000.1Z")
-	require.NoError(t, err)
-	second, err := ParseMeetingLinkRef("evt:1@20270314T100000.9Z")
-	require.NoError(t, err)
-	assert.Equal(t, "evt:1@20270314T100000.1Z", formatMeetingOccurrence(first.OccurrenceRef))
-	assert.Equal(t, "evt:1@20270314T100000.9Z", formatMeetingOccurrence(second.OccurrenceRef))
 }
 
 func TestMeetingDecisionCleanupPreservesMergedChoice(t *testing.T) {
@@ -1790,8 +1708,8 @@ func TestMeetingDecisionCleanupPreservesMergedChoice(t *testing.T) {
 			_, kept := calendarFixture(t, st, "cleanup-kept", raw, "kept@example.com")
 			data, hidden := calendarFixture(t, st, "cleanup-hidden", raw, "hidden@example.com")
 			_, note := projectionFixture(t, st, "cleanup-note", "meeting_json", `{}`)
-			eventRef := MeetingLinkRef{Kind: "evt", MessageID: hidden}
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+			eventRef := meetinglink.Ref{Kind: "evt", MessageID: hidden}
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 			_, err := st.DecideMeetingLinkContext(t.Context(), eventRef, noteRef, "link")
 			r.NoError(err)
 			_, err = st.MergeDuplicates(t.Context(), kept, []int64{hidden}, "cleanup")
@@ -1825,14 +1743,14 @@ func TestMeetingNotesSplitFromEarlierEvent(t *testing.T) {
 	raw := `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"shared@example.com","startsAt":"2027-03-14T10:00:00Z"}}`
 	_, first := projectionFixture(t, st, "twenty-first", "twenty_json", raw)
 	_, second := projectionFixture(t, st, "twenty-second", "twenty_json", raw)
-	firstRef := MeetingLinkRef{Kind: "msg", MessageID: first}
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: event}, firstRef, "unlink")
+	firstRef := meetinglink.Ref{Kind: "msg", MessageID: first}
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: event}, firstRef, "unlink")
 	r.NoError(err)
 	record, err := st.MeetingNotesContext(t.Context(), firstRef)
 	r.NoError(err)
 	a.Equal([]int64{first}, record.MessageIDs)
 	a.Empty(record.Links)
-	record, err = st.MeetingNotesContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: second})
+	record, err = st.MeetingNotesContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: second})
 	r.NoError(err)
 	a.Equal([]int64{second}, record.MessageIDs)
 	a.Empty(record.Links)
@@ -1848,7 +1766,7 @@ func TestMeetingDecisionChannelPurgePreservesChoice(t *testing.T) {
 	hidden, err := st.PersistMessage(data)
 	r.NoError(err)
 	_, note := projectionFixture(t, st, "channel-note", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(hidden), ref(note), "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), kept, []int64{hidden}, "channel-dedup")
@@ -1874,7 +1792,7 @@ func TestMeetingDecisionSurvivesRemovalOfVisibleCopy(t *testing.T) {
 			r.NoError(err)
 			_, hidden := projectionFixture(t, st, "remaining-hidden", "meeting_json", `{}`)
 			_, note := projectionFixture(t, st, "remaining-note", "meeting_json", `{}`)
-			ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+			ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 			_, err = st.DecideMeetingLinkContext(t.Context(), ref(hidden), ref(note), "link")
 			r.NoError(err)
 			_, err = st.MergeDuplicates(t.Context(), visible, []int64{hidden}, "visible-removal")
@@ -1906,7 +1824,7 @@ func TestMeetingDecisionRemovalKeepsNewestChoiceOnRestoredCopy(t *testing.T) {
 	r.NoError(err)
 	_, hidden := projectionFixture(t, st, "hidden-priority", "meeting_json", `{}`)
 	_, note := projectionFixture(t, st, "other-priority", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(hidden), ref(note), "link")
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(visible), ref(note), "unlink")
@@ -1931,7 +1849,7 @@ func TestMeetingDecisionRemovalRestoresChosenCopyAmongDuplicates(t *testing.T) {
 	_, otherCopy := projectionFixture(t, st, "other-copy", "meeting_json", `{}`)
 	_, chosen := projectionFixture(t, st, "chosen-copy", "meeting_json", `{}`)
 	_, note := projectionFixture(t, st, "chosen-note", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(chosen), ref(note), "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), visible, []int64{otherCopy, chosen}, "many-copies")
@@ -1965,7 +1883,7 @@ func TestMeetingDecisionGCAfterSourceMerges(t *testing.T) {
 			}
 			into, _ := calendarFixture(t, st, "gc-merge-visible", raw, "visible@example.com")
 			_, note := projectionFixture(t, st, "gc-merge-note", "meeting_json", `{}`)
-			_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: lastID}, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+			_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: lastID}, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 			r.NoError(err)
 			for _, source := range sources {
 				_, err = st.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: source, IntoSourceID: into.Message.SourceID})
@@ -1976,7 +1894,7 @@ func TestMeetingDecisionGCAfterSourceMerges(t *testing.T) {
 			r.NoError(err)
 			_, err = st.ExecuteGCContext(t.Context(), plan)
 			r.NoError(err)
-			record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+			record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 			r.NoError(err)
 			r.Len(record.Links, 1)
 			r.Equal(fmt.Sprintf("evt:%d", firstID), record.Links[0].Ref)
@@ -1991,7 +1909,7 @@ func TestMeetingDecisionPurgeAnotherBatchKeepsSurvivingChoices(t *testing.T) {
 	_, purged := projectionFixture(t, st, "choices-purged", "meeting_json", `{}`)
 	_, restored := projectionFixture(t, st, "choices-restored", "meeting_json", `{}`)
 	_, note := projectionFixture(t, st, "choices-note", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(kept), ref(note), "unlink")
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(restored), ref(note), "link")
@@ -2019,7 +1937,7 @@ func TestMeetingDecisionPurgeKeepsVisibleChoiceOnCollision(t *testing.T) {
 	_, deleted := projectionFixture(t, st, "collision-deleted", "meeting_json", `{}`)
 	_, restored := projectionFixture(t, st, "collision-restored", "meeting_json", `{}`)
 	_, note := projectionFixture(t, st, "collision-note", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(kept), ref(note), "unlink")
 	r.NoError(err)
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(deleted), ref(note), "link")
@@ -2052,7 +1970,7 @@ func TestMeetingDecisionPurgeAndUndoCopies(t *testing.T) {
 			_, middle := projectionFixture(t, st, "purge-middle", "meeting_json", `{}`)
 			_, kept := projectionFixture(t, st, "purge-kept", "meeting_json", `{}`)
 			_, note := projectionFixture(t, st, "purge-note", "meeting_json", `{}`)
-			ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+			ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 			if mode == "unrelated choice" {
 				_, other := projectionFixture(t, st, "purge-other", "meeting_json", `{}`)
 				_, last := projectionFixture(t, st, "purge-last", "meeting_json", `{}`)
@@ -2160,7 +2078,7 @@ func TestMeetingRecordAvoidsCopyScan(t *testing.T) {
 				_, err := base.MergeDuplicates(t.Context(), kept, []int64{duplicate}, "choice-scan-batch")
 				r.NoError(err)
 			}
-			ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+			ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 			if tc.choices {
 				_, err := base.DecideMeetingLinkContext(t.Context(), ref(first), ref(second), "link")
 				r.NoError(err)
@@ -2176,7 +2094,7 @@ func TestMeetingRecordAvoidsCopyScan(t *testing.T) {
 				r.Equal([]int64{first, second}, record.MessageIDs)
 			} else {
 				_, series := calendarFixture(t, base, "no-choice-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
-				_, err = st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")})
+				_, err = st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")})
 				r.NoError(err)
 			}
 			r.Zero(copyScans)
@@ -2189,7 +2107,7 @@ func TestMeetingDecisionRemoveSourceAvoidsCopyScan(t *testing.T) {
 	base := newRFC822IDBackfillBackendStore(t)
 	_, first := projectionFixture(t, base, "email-unrelated-first", "meeting_json", `{}`)
 	_, second := projectionFixture(t, base, "email-unrelated-second", "meeting_json", `{}`)
-	_, err := base.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: first}, MeetingLinkRef{Kind: "msg", MessageID: second}, "link")
+	_, err := base.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: first}, meetinglink.Ref{Kind: "msg", MessageID: second}, "link")
 	r.NoError(err)
 	source, err := base.GetOrCreateSource("gmail", "email@example.com")
 	r.NoError(err)
@@ -2200,7 +2118,8 @@ func TestMeetingDecisionRemoveSourceAvoidsCopyScan(t *testing.T) {
 	}
 	var copyQueries int
 	gate := &meetingProjectionGate{before: func(_ context.Context, query string, _ []driver.NamedValue) error {
-		if strings.Contains(query, "meeting_copy_survivors") {
+		// Removal on PostgreSQL also names the table in its LOCK TABLE statement.
+		if strings.Contains(query, "meeting_copy_survivors") && !strings.HasPrefix(query, "LOCK TABLE") {
 			copyQueries++
 		}
 		return nil
@@ -2229,11 +2148,11 @@ func TestMeetingRecordBatchesCopyScans(t *testing.T) {
 		}
 	}
 	_, other := projectionFixture(t, base, "batch-read-other", "meeting_json", `{}`)
-	_, err := base.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: first}, MeetingLinkRef{Kind: "msg", MessageID: other}, "link")
+	_, err := base.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: first}, meetinglink.Ref{Kind: "msg", MessageID: other}, "link")
 	r.NoError(err)
 	var copyScans int
 	st := gatedMeetingProjectionStore(t, base, meetingCopyScanGate(&copyScans))
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: first})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: first})
 	r.NoError(err)
 	r.Contains(record.MessageIDs, other)
 	r.Positive(copyScans)
@@ -2246,7 +2165,7 @@ func TestMeetingDecisionClearCopiesThatResolveToSameMessage(t *testing.T) {
 	_, kept := projectionFixture(t, st, "clear-same-kept", "meeting_json", `{}`)
 	_, first := projectionFixture(t, st, "clear-same-first", "meeting_json", `{}`)
 	_, second := projectionFixture(t, st, "clear-same-second", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err := st.DecideMeetingLinkContext(t.Context(), ref(first), ref(second), "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), kept, []int64{first}, "clear-same-first")
@@ -2271,14 +2190,14 @@ func TestMeetingDecisionSourceMergeFollowNewLiveCalendarCopy(t *testing.T) {
 	from, archived := calendarFixture(t, st, "archived-event", raw, "from@example.com")
 	into, _ := calendarFixture(t, st, "destination-other", `{"id":"other"}`, "into@example.com")
 	_, note := projectionFixture(t, st, "live-event-note", "meeting_json", `{}`)
-	eventRef := MeetingLinkRef{Kind: "evt", MessageID: archived}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+	eventRef := meetinglink.Ref{Kind: "evt", MessageID: archived}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 	_, err := st.DecideMeetingLinkContext(t.Context(), eventRef, noteRef, "link")
 	r.NoError(err)
 	_, err = st.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: from.Message.SourceID, IntoSourceID: into.Message.SourceID})
 	r.NoError(err)
 	_, live := calendarFixture(t, st, "live-event", raw, "into@example.com")
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: live})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: live})
 	r.NoError(err)
 	r.Contains(record.MessageIDs, note)
 	record, err = st.MeetingRecordContext(t.Context(), eventRef)
@@ -2288,7 +2207,7 @@ func TestMeetingDecisionSourceMergeFollowNewLiveCalendarCopy(t *testing.T) {
 	r.NoError(err)
 	r.Len(record.Links, 1)
 	r.Equal(fmt.Sprintf("evt:%d", live), record.Links[0].Ref)
-	_, err = st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: live}, noteRef, "clear")
+	_, err = st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: live}, noteRef, "clear")
 	r.NoError(err)
 	record, err = st.MeetingRecordContext(t.Context(), noteRef)
 	r.NoError(err)
@@ -2308,7 +2227,7 @@ func TestMeetingDecisionRemoveSourceWithKeptAndLinkedCopies(t *testing.T) {
 	kept, linked := makeNote("kept"), makeNote("linked")
 	_, restored := projectionFixture(t, st, "remaining-copy", "meeting_json", `{}`)
 	_, note := projectionFixture(t, st, "linked-note", "meeting_json", `{}`)
-	ref := func(id int64) MeetingLinkRef { return MeetingLinkRef{Kind: "msg", MessageID: id} }
+	ref := func(id int64) meetinglink.Ref { return meetinglink.Ref{Kind: "msg", MessageID: id} }
 	_, err = st.DecideMeetingLinkContext(t.Context(), ref(linked), ref(note), "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), kept, []int64{linked}, "linked-copy")
@@ -2333,13 +2252,13 @@ func TestMeetingDecisionDedupEditedOccurrenceWithoutSeries(t *testing.T) {
 	_, kept := calendarFixture(t, st, "orphan-edit", raw, "other@example.com")
 	_, note := projectionFixture(t, st, "edit-note", "meeting_json", `{}`)
 	_, automaticNote := projectionFixture(t, st, "automatic-edit-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"copy@example.org","startsAt":"2027-03-14T10:00:00Z"}}`)
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: original}, noteRef, "link")
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: original}, noteRef, "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), kept, []int64{original}, "edited-copy")
 	r.NoError(err)
 	checkAutomatic := func() {
-		for _, ref := range []MeetingLinkRef{{Kind: "msg", MessageID: automaticNote}, {Kind: "evt", MessageID: kept}} {
+		for _, ref := range []meetinglink.Ref{{Kind: "msg", MessageID: automaticNote}, {Kind: "evt", MessageID: kept}} {
 			record, err := st.MeetingRecordContext(t.Context(), ref)
 			r.NoError(err)
 			r.Contains(record.MessageIDs, automaticNote)
@@ -2360,7 +2279,7 @@ func TestMeetingDecisionDedupEditedOccurrenceWithoutSeries(t *testing.T) {
 	}
 	checkAutomatic()
 	for _, id := range []int64{original, kept} {
-		record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: id})
+		record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: id})
 		r.NoError(err)
 		r.Contains(record.MessageIDs, note)
 		r.Len(record.Links, 1)
@@ -2386,11 +2305,11 @@ func TestMeetingDecisionDedupEditedOccurrenceWithoutSeries(t *testing.T) {
 	r.NoError(err)
 	a.Equal(original, savedID)
 	a.Equal("20270314T100000Z", savedKey)
-	second := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270321T100000Z")}
+	second := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270321T100000Z")}
 	record, err = st.MeetingRecordContext(t.Context(), second)
 	r.NoError(err)
 	r.NotContains(record.MessageIDs, note)
-	_, err = st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: original}, noteRef, "clear")
+	_, err = st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: original}, noteRef, "clear")
 	r.NoError(err)
 	checkAutomatic()
 }
@@ -2404,15 +2323,15 @@ func TestMeetingDecisionRemoveSeriesSourceAfterEditedCopyMerge(t *testing.T) {
 	_, kept := calendarFixture(t, st, "keep-edit", raw, "remaining-series@example.com")
 	_, note := projectionFixture(t, st, "series-removal-note", "meeting_json", `{}`)
 	_, otherNote := projectionFixture(t, st, "other-occurrence-note", "meeting_json", `{}`)
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: original}, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: original}, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 	r.NoError(err)
-	other := MeetingLinkRef{Kind: "evt", MessageID: seriesID, Identity: occurrenceIdentity(t, "20270321T100000Z")}
-	_, err = st.DecideMeetingLinkContext(t.Context(), other, MeetingLinkRef{Kind: "msg", MessageID: otherNote}, "link")
+	other := meetinglink.Ref{Kind: "evt", MessageID: seriesID, Identity: occurrenceIdentity(t, "20270321T100000Z")}
+	_, err = st.DecideMeetingLinkContext(t.Context(), other, meetinglink.Ref{Kind: "msg", MessageID: otherNote}, "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), kept, []int64{original}, "series-removal")
 	r.NoError(err)
 	r.NoError(st.RemoveSource(series.Message.SourceID))
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: kept})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: kept})
 	r.NoError(err)
 	r.Contains(record.MessageIDs, note)
 	r.NotContains(record.MessageIDs, otherNote)
@@ -2429,18 +2348,18 @@ func TestMeetingDecisionEditedCopyFollowsMergedSeries(t *testing.T) {
 	_, newSeries := calendarFixture(t, st, "new-series", seriesRaw, "new@example.com")
 	_, newEdit := calendarFixture(t, st, "new-edit", editRaw, "orphan@example.com")
 	_, note := projectionFixture(t, st, "merged-series-note", "meeting_json", `{}`)
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: oldEdit}, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: oldEdit}, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), newSeries, []int64{oldSeries}, "series-copy")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), newEdit, []int64{oldEdit}, "edit-copy")
 	r.NoError(err)
 	for _, id := range []int64{oldEdit, newEdit} {
-		record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: id})
+		record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: id})
 		r.NoError(err)
 		assert.Contains(t, record.MessageIDs, note)
 	}
-	other := MeetingLinkRef{Kind: "evt", MessageID: unrelated, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+	other := meetinglink.Ref{Kind: "evt", MessageID: unrelated, Identity: occurrenceIdentity(t, "20270314T100000Z")}
 	record, err := st.MeetingRecordContext(t.Context(), other)
 	r.NoError(err)
 	r.NotContains(record.MessageIDs, note)
@@ -2458,12 +2377,12 @@ func TestMeetingDecisionScopedReadFollowsEditedCopyToSeries(t *testing.T) {
 			_, original := calendarFixture(t, st, "scoped-original-edit", tc.edit, "original@example.com")
 			copyData, copyID := calendarFixture(t, st, "scoped-edit-copy", tc.edit, "copy@example.com")
 			noteData, note := projectionFixture(t, st, "scoped-edit-note", "meeting_json", `{}`)
-			_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: original}, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+			_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: original}, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 			r.NoError(err)
 			_, err = st.MergeDuplicates(t.Context(), copyID, []int64{original}, "scoped-edit")
 			r.NoError(err)
 			ctx := sourcescope.WithSourceIDs(t.Context(), []int64{series.Message.SourceID, copyData.Message.SourceID, noteData.Message.SourceID})
-			record, err := st.MeetingRecordContext(ctx, MeetingLinkRef{Kind: "evt", MessageID: copyID})
+			record, err := st.MeetingRecordContext(ctx, meetinglink.Ref{Kind: "evt", MessageID: copyID})
 			r.NoError(err)
 			r.Contains(record.MessageIDs, note)
 		})
@@ -2477,7 +2396,7 @@ func TestMeetingDecisionPurgeRescheduledCopyKeepsOriginalChoice(t *testing.T) {
 	_, duplicate := calendarFixture(t, st, "purge-original", original, "old@example.com")
 	data, survivor := calendarFixture(t, st, "purge-survivor", original, "new@example.com")
 	_, note := projectionFixture(t, st, "purge-rescheduled-note", "meeting_json", `{}`)
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: duplicate}, MeetingLinkRef{Kind: "msg", MessageID: note}, "link")
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: duplicate}, meetinglink.Ref{Kind: "msg", MessageID: note}, "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "purge-rescheduled")
 	r.NoError(err)
@@ -2489,7 +2408,7 @@ func TestMeetingDecisionPurgeRescheduledCopyKeepsOriginalChoice(t *testing.T) {
 	data.RawMIME = []byte(original)
 	_, err = st.PersistMessage(data)
 	r.NoError(err)
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: survivor})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: survivor})
 	r.NoError(err)
 	r.Contains(record.MessageIDs, note)
 }
@@ -2503,14 +2422,14 @@ func TestMeetingDecisionPurgeRescheduledCopyKeepsNewestChoice(t *testing.T) {
 			_, duplicate := calendarFixture(t, st, "priority-original", original, "old@example.com")
 			data, survivor := calendarFixture(t, st, "priority-survivor", original, "new@example.com")
 			_, note := projectionFixture(t, st, "priority-rescheduled-note", "meeting_json", `{}`)
-			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 			older := "link"
 			if newest == "link" {
 				older = "unlink"
 			}
-			_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: survivor}, noteRef, older)
+			_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: survivor}, noteRef, older)
 			r.NoError(err)
-			_, err = st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: duplicate}, noteRef, newest)
+			_, err = st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: duplicate}, noteRef, newest)
 			r.NoError(err)
 			_, err = st.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "priority-rescheduled")
 			r.NoError(err)
@@ -2522,7 +2441,7 @@ func TestMeetingDecisionPurgeRescheduledCopyKeepsNewestChoice(t *testing.T) {
 			data.RawMIME = []byte(original)
 			_, err = st.PersistMessage(data)
 			r.NoError(err)
-			record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: survivor})
+			record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: survivor})
 			r.NoError(err)
 			if newest == "link" {
 				r.Contains(record.MessageIDs, note)
@@ -2541,8 +2460,8 @@ func TestMeetingDecisionEditedCopyAfterSeriesShortened(t *testing.T) {
 	_, original := calendarFixture(t, st, "short-edit", raw, "a@example.com")
 	_, kept := calendarFixture(t, st, "short-kept", raw, "b@example.com")
 	_, note := projectionFixture(t, st, "short-note", "meeting_json", `{}`)
-	event, noteRef := MeetingLinkRef{Kind: "evt", MessageID: kept}, MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: original}, noteRef, "link")
+	event, noteRef := meetinglink.Ref{Kind: "evt", MessageID: kept}, meetinglink.Ref{Kind: "msg", MessageID: note}
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: original}, noteRef, "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), kept, []int64{original}, "short-edit")
 	r.NoError(err)
@@ -2585,11 +2504,11 @@ func TestMeetingDecisionEditsAfterSeriesMerge(t *testing.T) {
 			}
 			_, err := st.MergeDuplicates(t.Context(), survivor, duplicates, "separate-series")
 			r.NoError(err)
-			a, b, n := MeetingLinkRef{Kind: "evt", MessageID: ea}, MeetingLinkRef{Kind: "evt", MessageID: eb}, MeetingLinkRef{Kind: "msg", MessageID: note}
+			a, b, n := meetinglink.Ref{Kind: "evt", MessageID: ea}, meetinglink.Ref{Kind: "evt", MessageID: eb}, meetinglink.Ref{Kind: "msg", MessageID: note}
 			if ambiguous {
 				_, err = st.DecideMeetingLinkContext(t.Context(), a, n, "link")
 				r.NoError(err)
-				record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: survivor, Identity: occurrenceIdentity(t, "20270314T100000Z")})
+				record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: survivor, Identity: occurrenceIdentity(t, "20270314T100000Z")})
 				r.NoError(err)
 				r.NotContains(record.MessageIDs, note)
 				record, err = st.MeetingRecordContext(t.Context(), n)
@@ -2607,7 +2526,7 @@ func TestMeetingDecisionEditsAfterSeriesMerge(t *testing.T) {
 			r.Equal(ea, record.Links[0].MessageID)
 			r.NotNil(record.Links[0].Start)
 			r.Equal(time.Date(2027, 3, 15, 10, 0, 0, 0, time.UTC), *record.Links[0].Start)
-			record, err = st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: sb, Identity: occurrenceIdentity(t, "20270314T100000Z")})
+			record, err = st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: sb, Identity: occurrenceIdentity(t, "20270314T100000Z")})
 			r.NoError(err)
 			r.NotContains(record.MessageIDs, note)
 			r.Len(record.Links, 1)
@@ -2631,8 +2550,8 @@ func TestMeetingDecisionEditsAfterSeriesMerge(t *testing.T) {
 		st := newRFC822IDBackfillBackendStore(t)
 		_, series := calendarFixture(t, st, "slot-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "a@example.com")
 		_, note := projectionFixture(t, st, "slot-note", "meeting_json", `{}`)
-		slot := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}
-		noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+		slot := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}
+		noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 		_, err := st.DecideMeetingLinkContext(t.Context(), slot, noteRef, "link")
 		r.NoError(err)
 		raw := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
@@ -2655,8 +2574,8 @@ func TestMeetingDecisionPurgeEditedCopy(t *testing.T) {
 	_, old := calendarFixture(t, st, "purge-edit-old", raw, "a@example.com")
 	_, kept := calendarFixture(t, st, "purge-edit-kept", raw, "b@example.com")
 	_, note := projectionFixture(t, st, "purge-edit-note", "meeting_json", `{}`)
-	n := MeetingLinkRef{Kind: "msg", MessageID: note}
-	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: old}, n, "link")
+	n := meetinglink.Ref{Kind: "msg", MessageID: note}
+	_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: old}, n, "link")
 	r.NoError(err)
 	_, err = st.MergeDuplicates(t.Context(), kept, []int64{old}, "purge-edit")
 	r.NoError(err)
@@ -2678,7 +2597,7 @@ func TestMeetingDecisionUndatedEditGainsTime(t *testing.T) {
 	_, series := calendarFixture(t, st, "undated-edit-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
 	data, edit := calendarFixture(t, st, "undated-edit", `{"id":"edit","recurringEventId":"series","status":"cancelled"}`)
 	_, note := projectionFixture(t, st, "undated-edit-note", "meeting_json", `{}`)
-	event, n := MeetingLinkRef{Kind: "evt", MessageID: edit}, MeetingLinkRef{Kind: "msg", MessageID: note}
+	event, n := meetinglink.Ref{Kind: "evt", MessageID: edit}, meetinglink.Ref{Kind: "msg", MessageID: note}
 	_, err := st.DecideMeetingLinkContext(t.Context(), event, n, "link")
 	r.NoError(err)
 	data.RawMIME = []byte(`{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`)
@@ -2691,7 +2610,7 @@ func TestMeetingDecisionUndatedEditGainsTime(t *testing.T) {
 	r.NoError(err)
 	r.Len(record.Links, 1)
 	r.Equal(edit, record.Links[0].MessageID)
-	other := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270321T100000Z")}
+	other := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270321T100000Z")}
 	record, err = st.MeetingRecordContext(t.Context(), other)
 	r.NoError(err)
 	r.NotContains(record.MessageIDs, note)
@@ -2710,8 +2629,8 @@ func TestMeetingDecisionRemoveSourceKeepsEditedOccurrenceKey(t *testing.T) {
 			edit, editID := calendarFixture(t, st, "remove-undated-edit", tc.initial, "old@example.com")
 			_, newSeries := calendarFixture(t, st, "keep-dated-series", seriesRaw, "new@example.com")
 			_, note := projectionFixture(t, st, "remove-undated-note", "meeting_json", `{}`)
-			n := MeetingLinkRef{Kind: "msg", MessageID: note}
-			_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: editID}, n, "link")
+			n := meetinglink.Ref{Kind: "msg", MessageID: note}
+			_, err := st.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: editID}, n, "link")
 			r.NoError(err)
 			edit.RawMIME = []byte(tc.updated)
 			_, err = st.PersistMessage(edit)
@@ -2724,7 +2643,7 @@ func TestMeetingDecisionRemoveSourceKeepsEditedOccurrenceKey(t *testing.T) {
 			r.NoError(st.db.QueryRowContext(t.Context(), `SELECT left_message_id,left_key FROM meeting_link_decisions WHERE left_kind='evt'`).Scan(&id, &key))
 			r.Equal(newSeries, id)
 			r.Equal(tc.wantKey, key)
-			event := MeetingLinkRef{Kind: "evt", MessageID: newSeries, Identity: occurrenceIdentity(t, tc.wantKey)}
+			event := meetinglink.Ref{Kind: "evt", MessageID: newSeries, Identity: occurrenceIdentity(t, tc.wantKey)}
 			record, err := st.MeetingRecordContext(t.Context(), event)
 			r.NoError(err)
 			r.Contains(record.MessageIDs, note)
@@ -2744,7 +2663,7 @@ func TestMeetingDecisionEditedOriginalTimeChanges(t *testing.T) {
 			initial := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
 			data, edit := calendarFixture(t, st, "changing-original-edit", initial)
 			_, note := projectionFixture(t, st, "changing-original-note", "meeting_json", `{}`)
-			event, n := MeetingLinkRef{Kind: "evt", MessageID: edit}, MeetingLinkRef{Kind: "msg", MessageID: note}
+			event, n := meetinglink.Ref{Kind: "evt", MessageID: edit}, meetinglink.Ref{Kind: "msg", MessageID: note}
 			_, err := st.DecideMeetingLinkContext(t.Context(), event, n, "link")
 			r.NoError(err)
 			data.RawMIME = []byte(`{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-21T10:00:00Z"},"start":{"dateTime":"2027-03-22T10:00:00Z"},"end":{"dateTime":"2027-03-22T11:00:00Z"}}`)

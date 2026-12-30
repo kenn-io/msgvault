@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/hex"
 )
 
@@ -15,7 +16,7 @@ type HexRecordingImporter interface {
 	ImportHexRecording(ctx context.Context, upload hex.RecordingUpload, input io.Reader, maxBytes int64) (bool, error)
 }
 
-func (s *Server) registerHexRecordingRoute(api huma.API) {
+func registerHexRecordingRoute(api huma.API) {
 	op := rawAPIV1Operation("importHexRecording", http.MethodPost, "/import/hex/recording", "Stream retained audio for an archived Hex meeting")
 	for _, name := range []string{"track", "identifier", "account_email", "message_id", "sha256", "size", "no_build_cache"} {
 		typ := huma.TypeString
@@ -34,9 +35,9 @@ func (s *Server) registerHexRecordingRoute(api huma.API) {
 	op.RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{
 		"audio/wav": {Schema: &huma.Schema{Type: huma.TypeString, Format: "binary"}},
 	}}
-	op.Responses = jsonResponsesFor[hex.RemoteResult](api, http.StatusOK)
+	op.Responses = apiwire.JSONResponsesFor[hex.RemoteResult](api, http.StatusOK)
 	op.Errors = []int{400, 401, 403, 404, 413, 415, 422, 500, 503}
-	registerRawHumaRoute(api, op, s.handleHexRecording)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleHexRecording))
 }
 
 func (s *Server) handleHexRecording(w http.ResponseWriter, r *http.Request) {

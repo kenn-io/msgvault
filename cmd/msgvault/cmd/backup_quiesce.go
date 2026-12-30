@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 )
-
-// cacheBuilderLockPollInterval is how often backup quiesce retries the
-// analytics builder lock while another builder holds it.
-const cacheBuilderLockPollInterval = 50 * time.Millisecond
 
 // daemonBackupQuiesce stops the daemon's analytics cache work for a backup
 // freeze. Cache refreshes and build jobs run outside the operation gate and
@@ -23,7 +20,7 @@ const cacheBuilderLockPollInterval = 50 * time.Millisecond
 // these managers, cannot keep reading either. Interrupted work runs again
 // after release.
 func daemonBackupQuiesce(
-	refresher *backgroundCacheRefresher, jobs *cacheBuildJobs, analyticsDir string, initializer *api.SerialOperationGate,
+	refresher *backgroundCacheRefresher, jobs *daemonanalytics.Jobs, analyticsDir string, initializer *api.SerialOperationGate,
 ) api.BackupQuiesceFunc {
 	return func(ctx context.Context) (func(), error) {
 		resumeRefresher := func() {}
@@ -34,7 +31,7 @@ func daemonBackupQuiesce(
 			}
 			resumeRefresher = resume
 		}
-		resumeJobs, err := jobs.pause(ctx)
+		resumeJobs, err := jobs.Pause(ctx)
 		if err != nil {
 			resumeRefresher()
 			return nil, fmt.Errorf("the running analytics cache build did not stop: %w", err)
@@ -51,12 +48,12 @@ func daemonBackupQuiesce(
 			resumeRefresher()
 		}
 
-		lock, err := cacheBuilderFileLock(analyticsDir)
+		lock, err := cachebuild.CacheBuilderFileLock(analyticsDir)
 		if err != nil {
 			resumeAll()
 			return nil, err
 		}
-		locked, err := lock.TryLockContext(ctx, cacheBuilderLockPollInterval)
+		locked, err := lock.TryLockContext(ctx, cachebuild.BuilderLockPollInterval)
 		if err != nil || !locked {
 			resumeAll()
 			if err == nil {

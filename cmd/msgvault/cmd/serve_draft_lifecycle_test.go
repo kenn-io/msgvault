@@ -52,22 +52,22 @@ func TestDraftLifecycleEndToEnd(t *testing.T) {
 	requirements.NotEmpty(created.DraftID)
 	requirements.Equal(int64(1), created.Revision)
 
-	getEvent, err := run(api.CLIRunDraftGetCommand, created.DraftID, "--json")
+	getEvent, err := run(api.DraftGet, created.DraftID, "--json")
 	requirements.NoError(err)
 	requirements.Contains(getEvent, "initial body")
-	humanGet, err := run(api.CLIRunDraftGetCommand, created.DraftID)
+	humanGet, err := run(api.DraftGet, created.DraftID)
 	requirements.NoError(err)
 	requirements.Contains(humanGet, "content:\ninitial body")
 	requirements.Contains(humanGet, "receipt (revision 1): Drafts")
 
-	editEvent, err := run(api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "edited body", "--json")
+	editEvent, err := run(api.DraftEdit, created.DraftID, "--revision", "1", "--body", "edited body", "--json")
 	requirements.NoError(err)
 	requirements.Contains(editEvent, "\"revision\":2")
 
-	deleteEvent, err := run(api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "2", "--json")
+	deleteEvent, err := run(api.DraftDelete, created.DraftID, "--revision", "2", "--json")
 	requirements.NoError(err)
 	requirements.Contains(deleteEvent, "\"lifecycle\":\"discarded\"")
-	_, err = run(api.CLIRunDraftGetCommand, created.DraftID, "--json")
+	_, err = run(api.DraftGet, created.DraftID, "--json")
 	requirements.NoError(err)
 }
 
@@ -77,10 +77,10 @@ func TestDraftLifecycleDelegatedIMAPGetEditDelete(t *testing.T) {
 	fixture := newDraftReplyFixture(t)
 	adapter := fixture.grantedAdapter()
 	var created draftReplyOutput
-	err := adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{Args: []string{
-		api.CLIRunDraftReplyCommand, strconv.FormatInt(fixture.parentID, 10),
+	err := adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
+		api.DraftReply, strconv.FormatInt(fixture.parentID, 10),
 		"--from", testutil.IMAPTestUsername, "--body", "initial body", "--json",
-	}}, func(event api.CLIRunEvent) error {
+	}), nil, func(event api.CLIRunEvent) error {
 		return json.Unmarshal([]byte(event.Data), &created)
 	})
 	requirements.NoError(err)
@@ -99,7 +99,7 @@ func TestDraftLifecycleDelegatedIMAPGetEditDelete(t *testing.T) {
 	}
 	run := func(grant *agentgrant.Grant, args ...string) (string, error) {
 		var out strings.Builder
-		err := adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+		err := adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 			out.WriteString(event.Data)
 			return nil
 		})
@@ -117,13 +117,13 @@ func TestDraftLifecycleDelegatedIMAPGetEditDelete(t *testing.T) {
 		grant *agentgrant.Grant
 		args  []string
 	}{
-		{"edit on another source", grantFor(otherSource, agentgrant.PermissionDraftEdit), []string{api.CLIRunDraftEditCommand, created.DraftID, "--revision", revision, "--body", "delegated"}},
-		{"delete without draft.delete", grantFor(sourceRef, agentgrant.PermissionDraftEdit), []string{api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", revision}},
-		{"get with draft.create and no sender", createWithoutSender, []string{api.CLIRunDraftGetCommand, created.DraftID, "--json"}},
-		{"get with edit and another sender", grantFor(otherSender, agentgrant.PermissionDraftEdit), []string{api.CLIRunDraftGetCommand, created.DraftID, "--json"}},
-		{"get with delete and another sender", grantFor(otherSender, agentgrant.PermissionDraftDelete), []string{api.CLIRunDraftGetCommand, created.DraftID, "--json"}},
-		{"edit with another sender", grantFor(otherSender, agentgrant.PermissionDraftCreate, agentgrant.PermissionDraftEdit), []string{api.CLIRunDraftEditCommand, created.DraftID, "--revision", "99", "--body", "delegated"}},
-		{"delete with another sender", grantFor(otherSender, agentgrant.PermissionDraftDelete), []string{api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "99"}},
+		{"edit on another source", grantFor(otherSource, agentgrant.PermissionDraftEdit), []string{api.DraftEdit, created.DraftID, "--revision", revision, "--body", "delegated"}},
+		{"delete without draft.delete", grantFor(sourceRef, agentgrant.PermissionDraftEdit), []string{api.DraftDelete, created.DraftID, "--revision", revision}},
+		{"get with draft.create and no sender", createWithoutSender, []string{api.DraftGet, created.DraftID, "--json"}},
+		{"get with edit and another sender", grantFor(otherSender, agentgrant.PermissionDraftEdit), []string{api.DraftGet, created.DraftID, "--json"}},
+		{"get with delete and another sender", grantFor(otherSender, agentgrant.PermissionDraftDelete), []string{api.DraftGet, created.DraftID, "--json"}},
+		{"edit with another sender", grantFor(otherSender, agentgrant.PermissionDraftCreate, agentgrant.PermissionDraftEdit), []string{api.DraftEdit, created.DraftID, "--revision", "99", "--body", "delegated"}},
+		{"delete with another sender", grantFor(otherSender, agentgrant.PermissionDraftDelete), []string{api.DraftDelete, created.DraftID, "--revision", "99"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
@@ -139,7 +139,7 @@ func TestDraftLifecycleDelegatedIMAPGetEditDelete(t *testing.T) {
 	senderRef := sourceRef
 	senderRef.SenderKeys = []string{senderKey}
 	for _, permission := range []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionDraftEdit, agentgrant.PermissionDraftDelete} {
-		got, err := run(grantFor(senderRef, permission), api.CLIRunDraftGetCommand, created.DraftID, "--json")
+		got, err := run(grantFor(senderRef, permission), api.DraftGet, created.DraftID, "--json")
 		requirements.NoError(err)
 		var output draftLifecycleOutput
 		requirements.NoError(json.Unmarshal([]byte(got), &output))
@@ -155,7 +155,7 @@ func TestDraftLifecycleDelegatedIMAPGetEditDelete(t *testing.T) {
 	_, err = fixture.store.ClaimIMAPDraftContext(t.Context(), created.DraftID, created.Revision, store.IMAPDraftOperationEdit, []byte("pending candidate"))
 	requirements.NoError(err)
 	for _, asJSON := range []bool{false, true} {
-		args := []string{api.CLIRunDraftGetCommand, created.DraftID}
+		args := []string{api.DraftGet, created.DraftID}
 		if asJSON {
 			args = append(args, "--json")
 		}
@@ -169,11 +169,11 @@ func TestDraftLifecycleDelegatedIMAPGetEditDelete(t *testing.T) {
 	_, err = fixture.store.AbortIMAPDraftContext(t.Context(), created.DraftID, created.Revision, "cancelled")
 	requirements.NoError(err)
 
-	edited, err := run(grantFor(senderRef, agentgrant.PermissionDraftEdit), api.CLIRunDraftEditCommand, created.DraftID, "--revision", revision, "--body", "delegated body", "--json")
+	edited, err := run(grantFor(senderRef, agentgrant.PermissionDraftEdit), api.DraftEdit, created.DraftID, "--revision", revision, "--body", "delegated body", "--json")
 	requirements.NoError(err)
 	assertions.Contains(edited, "\"revision\":2")
 
-	deleted, err := run(grantFor(senderRef, agentgrant.PermissionDraftDelete), api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "2", "--json")
+	deleted, err := run(grantFor(senderRef, agentgrant.PermissionDraftDelete), api.DraftDelete, created.DraftID, "--revision", "2", "--json")
 	requirements.NoError(err)
 	assertions.Contains(deleted, "\"lifecycle\":\"discarded\"")
 	assertions.NotContains(deleted, "delegated body")
@@ -192,10 +192,10 @@ func TestDraftLifecycleReplacementIndexesCc(t *testing.T) {
 	adapter := fixture.grantedAdapter()
 
 	var created draftReplyOutput
-	err = adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{Args: []string{
+	err = adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 		"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--from", testutil.IMAPTestUsername,
 		"--all", "--body", "initial body", "--json",
-	}}, func(event api.CLIRunEvent) error {
+	}), nil, func(event api.CLIRunEvent) error {
 		return json.Unmarshal([]byte(event.Data), &created)
 	})
 	requirements.NoError(err)
@@ -203,9 +203,9 @@ func TestDraftLifecycleReplacementIndexesCc(t *testing.T) {
 	requirements.Equal(int64(1), created.Revision)
 
 	var events []api.CLIRunEvent
-	err = adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: []string{
-		api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "edited body", "--json",
-	}}, func(event api.CLIRunEvent) error {
+	err = adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
+		api.DraftEdit, created.DraftID, "--revision", "1", "--body", "edited body", "--json",
+	}), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -236,4 +236,40 @@ func TestParseStoredMailboxRejectsUnquotableAddress(t *testing.T) {
 		_, _, err := parseStoredMailbox(value)
 		require.Error(t, err, value)
 	}
+}
+
+func TestDraftGetEnvelope(t *testing.T) {
+	raw := string(gmailDraftTestRawWithAttachment("draft@example.test"))
+	raw = "To: \"Lee, Ann\" <ann@example.test>, \"first, last\"@example.test\r\n" + raw
+	var data string
+	emit := func(e api.CLIRunEvent) error { data = e.Data; return nil }
+	intent := draftLifecycleIntent{Operation: api.DraftGet, JSON: true}
+	imapOutput := draftLifecycleOutput{RawMIME: raw}
+	gmailOutput := gmailDraftLifecycleOutput{RawMIME: raw}
+	require.NoError(t, emitDraftLifecycleOutput(emit, cliStreamStdout, intent, imapOutput))
+	var result map[string]any
+	require.NoError(t, json.Unmarshal([]byte(data), &result))
+	assert.Equal(t, "owner@example.test", result["from"])
+	assert.Equal(t, "Re: Question", result["subject"])
+	assert.Equal(t, []any{"notes.txt"}, result["attachments"])
+	assert.Equal(t, map[string]any{"to": []any{`"Lee, Ann" <ann@example.test>`, `"first, last"@example.test`, "sender@example.test"}, "cc": []any{}, "bcc": []any{}}, result["recipients"])
+
+	intent.JSON = false
+	headers := strings.Join([]string{
+		"from: owner@example.test", `to: "Lee, Ann" <ann@example.test>, "first, last"@example.test, sender@example.test`,
+		"subject: Re: Question", "attachments: notes.txt", "content:",
+	}, "\n")
+	require.NoError(t, emitDraftLifecycleOutput(emit, cliStreamStdout, intent, imapOutput))
+	assert.Contains(t, data, headers)
+	require.NoError(t, emitGmailDraftLifecycleOutput(emit, cliStreamStdout, intent, gmailOutput))
+	assert.Contains(t, data, headers)
+
+	intent.MetadataOnly = true
+	intent.JSON = true
+	require.NoError(t, emitDraftLifecycleOutput(emit, cliStreamStdout, intent, imapOutput))
+	assert.NotContains(t, data, "owner@example.test")
+	assert.NotContains(t, data, "notes.txt")
+	require.NoError(t, emitGmailDraftLifecycleOutput(emit, cliStreamStdout, intent, gmailOutput))
+	assert.NotContains(t, data, "owner@example.test")
+	assert.NotContains(t, data, "notes.txt")
 }

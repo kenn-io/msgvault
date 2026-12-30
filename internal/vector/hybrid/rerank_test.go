@@ -71,7 +71,7 @@ func hitIDs(hits []vector.FusedHit) []int64 {
 
 func baselineOrder(t *testing.T, f *engineFixture) []int64 {
 	t.Helper()
-	hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Limit: 3})
+	hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Terms: []string{"meeting"}, Limit: 3})
 	require.NoError(t, err)
 	return hitIDs(hits)
 }
@@ -86,7 +86,7 @@ func TestEngineRerankReordersWidensAndTrims(t *testing.T) {
 	withRerank(f, reranker, textsFrom(fixtureTexts), 3)
 
 	hits, meta, err := f.Engine.Search(t.Context(), SearchRequest{
-		Mode: ModeHybrid, FreeText: "meeting", Limit: 1, Rerank: true,
+		Mode: ModeHybrid, FreeText: "meeting", Terms: []string{"meeting"}, Limit: 1, Rerank: true,
 	})
 	require.NoError(err)
 	assert.Equal([]int64{3}, hitIDs(hits))
@@ -113,7 +113,7 @@ func TestEngineRerankTailAndEmptyTexts(t *testing.T) {
 		fixtureTexts[baseline[0]]: 0.2, fixtureTexts[baseline[1]]: 0.8,
 	}}
 	withRerank(f, reranker, textsFrom(fixtureTexts), 2)
-	hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Limit: 3, Rerank: true})
+	hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Terms: []string{"meeting"}, Limit: 3, Rerank: true})
 	require.NoError(err)
 	assert.Equal([]int64{baseline[1], baseline[0], baseline[2]}, hitIDs(hits))
 	assert.Nil(hits[2].RerankScore)
@@ -122,7 +122,7 @@ func TestEngineRerankTailAndEmptyTexts(t *testing.T) {
 	texts := map[int64]string{baseline[0]: "first", baseline[2]: "third"}
 	reranker2 := &scriptedReranker{scores: map[string]float64{"first": 0.1, "third": 0.7}}
 	withRerank(f, reranker2, textsFrom(texts), 10)
-	hits, meta, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Limit: 3, Rerank: true})
+	hits, meta, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Terms: []string{"meeting"}, Limit: 3, Rerank: true})
 	require.NoError(err)
 	assert.Equal([]int64{baseline[2], baseline[0], baseline[1]}, hitIDs(hits))
 	assert.Equal(2, meta.Rerank.Candidates)
@@ -144,7 +144,7 @@ func TestEngineRerankFallbackCancellationAndNotConfigured(t *testing.T) {
 			f := newEngineFixture(t)
 			baseline := baselineOrder(t, f)
 			withRerank(f, tc.reranker, tc.texts, 10)
-			hits, meta, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Limit: 3, Rerank: true})
+			hits, meta, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Terms: []string{"meeting"}, Limit: 3, Rerank: true})
 			require.NoError(t, err)
 			assert.Equal(t, baseline, hitIDs(hits))
 			assert.True(t, meta.Rerank.Requested)
@@ -159,14 +159,14 @@ func TestEngineRerankFallbackCancellationAndNotConfigured(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		withRerank(f, &scriptedReranker{onCall: cancel}, textsFrom(fixtureTexts), 10)
-		_, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Limit: 3, Rerank: true})
+		_, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Terms: []string{"meeting"}, Limit: 3, Rerank: true})
 		require.ErrorIs(t, err, context.Canceled)
 	})
 
 	t.Run("not configured", func(t *testing.T) {
 		f := newEngineFixture(t)
 		assert.False(t, f.Engine.RerankAvailable())
-		_, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Limit: 3, Rerank: true})
+		_, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Terms: []string{"meeting"}, Limit: 3, Rerank: true})
 		require.ErrorIs(t, err, ErrRerankNotConfigured)
 	})
 
@@ -190,7 +190,7 @@ func TestEngineRerankFallbackCancellationAndNotConfigured(t *testing.T) {
 				return ctx, func(context.Context) error { return errors.New("conversation excluded") }
 			},
 		}
-		hits, meta, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Limit: 3, Rerank: true})
+		hits, meta, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "meeting", Terms: []string{"meeting"}, Limit: 3, Rerank: true})
 		require.NoError(t, err)
 		assert.True(t, prepared)
 		assert.Equal(t, baseline, admittedIDs)
@@ -220,9 +220,9 @@ func TestEngineRerankPaginationStabilityAndSeparateRerankContext(t *testing.T) {
 		body    string
 		vec     []float32
 	}{
-		{10, "notes", "budget budget budget alpha", []float32{0.1, 0.995, 0, 0}},
-		{11, "notes", "budget budget alpha beta gamma delta", []float32{0, 1, 0, 0}},
-		{12, "notes", "budget alpha beta gamma delta epsilon zeta eta theta iota", []float32{0.7, 0.714, 0, 0}},
+		{10, "notes", "ledger ledger ledger alpha", []float32{0.1, 0.995, 0, 0}},
+		{11, "notes", "ledger ledger alpha beta gamma delta", []float32{0, 1, 0, 0}},
+		{12, "notes", "ledger alpha beta gamma delta epsilon zeta eta theta iota", []float32{0.7, 0.714, 0, 0}},
 		{13, "quarterly", "review summary", []float32{1, 0, 0, 0}},
 		{14, "annual", "planning overview", []float32{0.9, 0.436, 0, 0}},
 	}
@@ -256,11 +256,11 @@ func TestEngineRerankPaginationStabilityAndSeparateRerankContext(t *testing.T) {
 	f.Engine.cfg.KPerSignal = 1
 	withRerank(f, &scriptedReranker{scores: scores}, textsFrom(texts), 2)
 
-	page1, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "budget", Limit: 1, Rerank: true})
+	page1, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "ledger", Terms: []string{"ledger"}, Limit: 1, Rerank: true})
 	require.NoError(err)
-	page2, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "budget", Limit: 2, Rerank: true})
+	page2, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "ledger", Terms: []string{"ledger"}, Limit: 2, Rerank: true})
 	require.NoError(err)
-	page3, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "budget", Limit: 3, Rerank: true})
+	page3, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "ledger", Terms: []string{"ledger"}, Limit: 3, Rerank: true})
 	require.NoError(err)
 
 	require.Len(page1, 1)
@@ -273,7 +273,7 @@ func TestEngineRerankPaginationStabilityAndSeparateRerankContext(t *testing.T) {
 	// Prove the corpus actually flips when KPerSignal grows to 3 (the regression
 	// this test guards against): message 12 jumps into the top-2 rerank window.
 	f.Engine.cfg.KPerSignal = 3
-	deeper, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "budget", Limit: 3, Rerank: true})
+	deeper, _, err := f.Engine.Search(ctx, SearchRequest{Mode: ModeHybrid, FreeText: "ledger", Terms: []string{"ledger"}, Limit: 3, Rerank: true})
 	require.NoError(err)
 	require.Len(deeper, 3)
 	assert.Equal(int64(12), deeper[0].MessageID, "deeper KPerSignal=3 must promote dual-signal message 12 into the rerank window")
@@ -289,7 +289,7 @@ func TestEngineRerankPaginationStabilityAndSeparateRerankContext(t *testing.T) {
 	}
 	withRerank(f, reranker, textsFrom(texts), 2)
 	hits, meta, err := f.Engine.SearchWithRerankContext(retrievalCtx, ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "budget", Limit: 2, Rerank: true,
+		Mode: ModeHybrid, FreeText: "ledger", Terms: []string{"ledger"}, Limit: 2, Rerank: true,
 	})
 	require.NoError(err)
 	assert.True(meta.Rerank.Applied)
@@ -345,13 +345,13 @@ func TestEngineRerankPaginationStabilityAndSeparateRerankContext(t *testing.T) {
 			Candidates: 2,
 		},
 	})
-	vecPage1, _, err := vecEngine.Search(ctx, SearchRequest{Mode: ModeVector, FreeText: "budget", Limit: 1, Rerank: true})
+	vecPage1, _, err := vecEngine.Search(ctx, SearchRequest{Mode: ModeVector, FreeText: "ledger", Limit: 1, Rerank: true})
 	require.NoError(err)
-	vecPage2, _, err := vecEngine.Search(ctx, SearchRequest{Mode: ModeVector, FreeText: "budget", Limit: 2, Rerank: true})
+	vecPage2, _, err := vecEngine.Search(ctx, SearchRequest{Mode: ModeVector, FreeText: "ledger", Limit: 2, Rerank: true})
 	require.NoError(err)
-	vecPage3, _, err := vecEngine.Search(ctx, SearchRequest{Mode: ModeVector, FreeText: "budget", Limit: 3, Rerank: true})
+	vecPage3, _, err := vecEngine.Search(ctx, SearchRequest{Mode: ModeVector, FreeText: "ledger", Limit: 3, Rerank: true})
 	require.NoError(err)
-	vecPage4, _, err := vecEngine.Search(ctx, SearchRequest{Mode: ModeVector, FreeText: "budget", Limit: 4, Rerank: true})
+	vecPage4, _, err := vecEngine.Search(ctx, SearchRequest{Mode: ModeVector, FreeText: "ledger", Limit: 4, Rerank: true})
 	require.NoError(err)
 
 	require.Len(vecPage1, 1)

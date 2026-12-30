@@ -20,11 +20,19 @@ func EstimateWireTokenReservation(wireRequest []byte, maxOutputTokens int) (Toke
 	return TokenUsage{InputTokens: int64(len(wireRequest)), OutputTokens: int64(maxOutputTokens)}, nil
 }
 
+// maxAccountableTokens is far above what one request can use. Run and day totals
+// add up many requests. With free tokens the cost calculation accepts any count,
+// and a few huge ones would overflow the totals.
+const maxAccountableTokens = 1 << 40
+
 func EstimateCostMicroUSD(usage TokenUsage, budget BudgetConfig) (int64, error) {
 	if usage.InputTokens < 0 || usage.OutputTokens < 0 ||
 		budget.InputCostMicroUSDPerMillionTokens < 0 ||
 		budget.OutputCostMicroUSDPerMillionTokens < 0 {
 		return 0, errors.New("estimate sweep cost: usage and prices must not be negative")
+	}
+	if usage.InputTokens > maxAccountableTokens || usage.OutputTokens > maxAccountableTokens {
+		return 0, ErrBudgetOverflow
 	}
 	input, err := ceilingProductPerMillion(usage.InputTokens,
 		budget.InputCostMicroUSDPerMillionTokens)

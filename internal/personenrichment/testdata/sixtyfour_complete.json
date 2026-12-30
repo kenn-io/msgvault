@@ -8,8 +8,8 @@
       "name": "Test User",
       "company": "Example Labs"
     },
-    "confidence_score": 9,
-    "findings": []
+    "confidence_score": 9
   },
-  "charge_amount": 12
+  "charge_amount": 12,
+  "charge_credits": 24
 }

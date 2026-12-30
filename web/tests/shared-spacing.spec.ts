@@ -583,7 +583,7 @@ test('selected rows keep their fill and accent on stripes and in the reader', as
   } }));
   await selectWorkspace(page, 'Messages');
   const grid = page.getByRole('grid', { name: 'Messages results' });
-  await grid.getByRole('checkbox', { name: 'Select all loaded items' }).check();
+  await grid.getByRole('checkbox', { name: 'Select all selectable items' }).check();
   const selected = grid.locator('.data-row--selected');
   await expect(selected).toHaveCount(2);
   for (const selectedRow of await selected.all()) {
@@ -632,7 +632,7 @@ test.describe('all-matching selection', () => {
     const explore = { filters: [{ dimension: 'message_type', values: ['meeting_transcript'] }], presentation: 'table' };
     await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(explore))}`);
     const grid = page.getByRole('grid', { name: 'Messages results' });
-    await grid.getByRole('checkbox', { name: 'Select all loaded items' }).check();
+    await grid.getByRole('checkbox', { name: 'Select all selectable items' }).check();
     await page.getByRole('button', { name: 'Select all 50 matching', exact: true }).click();
     await grid.getByRole('checkbox', { name: 'Unselect Meeting 1', exact: true }).uncheck();
     const bar = page.locator('.selection-bar');
@@ -654,7 +654,7 @@ for (const width of [1024, 1440]) {
     await selectWorkspace(page, 'Messages');
     const grid = page.getByRole('grid', { name: 'Messages results' });
     await grid.focus();
-    await grid.getByRole('checkbox', { name: 'Select all loaded items' }).check();
+    await grid.getByRole('checkbox', { name: 'Select all selectable items' }).check();
     await grid.focus();
     await page.keyboard.press('End');
     await page.keyboard.press('Space');

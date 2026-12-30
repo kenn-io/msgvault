@@ -75,6 +75,27 @@ func IncomingPredicate(ctx context.Context, message, source string, lower func(s
 	return "(" + strings.Join(branches, " OR ") + ")", args
 }
 
+type codesKey struct{}
+
+// WithoutCodes marks a read by a caller who must not see sign-in codes.
+func WithoutCodes(ctx context.Context) context.Context {
+	return context.WithValue(ctx, codesKey{}, true)
+}
+
+// HidesCodes reports whether the caller must not see sign-in codes.
+func HidesCodes(ctx context.Context) bool {
+	return ctx.Value(codesKey{}) != nil
+}
+
+// CodeFreeCondition selects messages that were checked in their current form and
+// have no sign-in code. message is an alias of messages. Searches in the text of
+// messages need it for callers who must not see codes, because a match alone
+// confirms a guess.
+func CodeFreeCondition(message string) string {
+	return `EXISTS (SELECT 1 FROM message_code_checks code_check WHERE code_check.message_id = ` + message + `.id
+		AND NOT code_check.has_code AND code_check.content_changed_at = ` + message + `.content_changed_at)`
+}
+
 // WithSourceIDs installs a copied source set. An explicit nil or empty set
 // authorizes no sources; absence of the value leaves a request unrestricted.
 func WithSourceIDs(ctx context.Context, ids []int64) context.Context {

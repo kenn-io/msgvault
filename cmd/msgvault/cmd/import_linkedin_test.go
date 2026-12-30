@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"io"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/spf13/pflag"
@@ -46,6 +48,7 @@ func TestImportLinkedInRejectsRemoteClientFiles(t *testing.T) {
 }
 
 func TestImportLinkedInEndToEnd(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert := assert.New(t)
 	require := require.New(t)
 	markDaemonCLISubprocessForTest(t)
@@ -64,8 +67,12 @@ func TestImportLinkedInEndToEnd(t *testing.T) {
 		rootCmd.SetArgs(nil)
 	})
 	home := t.TempDir()
-	fixture, err := filepath.Abs("../../../internal/linkedin/testdata/export")
-	require.NoError(err)
+	fixture := t.TempDir()
+	require.NoError(os.CopyFS(fixture, os.DirFS("../../../internal/linkedin/testdata/export")))
+	require.NoError(os.WriteFile(filepath.Join(fixture, "Profile.csv"), nil, 0600))
+	if runtime.GOOS == "linux" {
+		require.NoError(os.WriteFile(filepath.Join(fixture, "Other_\xff.csv"), nil, 0600))
+	}
 	var stdout, stderr bytes.Buffer
 	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(&stderr)
@@ -75,9 +82,21 @@ func TestImportLinkedInEndToEnd(t *testing.T) {
 	processOutput := captured()
 	require.NoError(err, stderr.String())
 	assert.Empty(processOutput, "JSON imports must not print cache progress on process stdout")
-	var summary map[string]int64
+	var summary struct {
+		MessagesAdded int64    `json:"messages_added"`
+		UnusedCSVs    []string `json:"unused_csvs"`
+	}
 	require.NoError(json.Unmarshal(stdout.Bytes(), &summary))
-	assert.Equal(int64(4), summary["messages_added"])
+	assert.Equal(int64(4), summary.MessagesAdded)
+	want := []string{"Profile.csv"}
+	if runtime.GOOS == "linux" {
+		want = []string{"Other_\uFFFD.csv", "Profile.csv"}
+	}
+	assert.Equal(want, summary.UnusedCSVs)
+	stdout.Reset()
+	rootCmd.SetArgs([]string{"--home", home, "import-linkedin", "example-account", fixture, "--me", "https://www.linkedin.com/in/alex-example/", "--json=false"})
+	require.NoError(rootCmd.ExecuteContext(t.Context()), stderr.String())
+	assert.Contains(stdout.String(), "Unused CSV: \"Profile.csv\"\n")
 	st, err := store.Open(filepath.Join(home, "msgvault.db"))
 	require.NoError(err)
 	t.Cleanup(func() { _ = st.Close() })

@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
@@ -53,7 +54,7 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 
 	rootSourceID := "C001:1704067200.000001"
 	replySourceID := "C001:1704153600.000002"
-	root, err := st.InspectMessage(rootSourceID)
+	root, err := msginspect.Message(st, rootSourceID)
 	require.NoError(err)
 	assert.Equal("first day @Bob Test", root.BodyText)
 	assert.Equal(1, root.RecipientCounts["from"])
@@ -95,6 +96,9 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 	assert.EqualValues(1, total)
 	require.Len(results, 1)
 	assert.Equal(rootSourceID, results[0].SourceMessageID)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "alice@example.com")
+	assert.NotEmpty(before["alice@example.com"])
+	assert.Equal(before, after)
 }
 
 func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
@@ -213,10 +217,10 @@ func TestImportSlackdumpLimitDoesNotReadPastCap(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(5, summary.MessagesProcessed)
 
-	rootMessage, err := st.InspectMessage("C001:1704067200.000001")
+	rootMessage, err := msginspect.Message(st, "C001:1704067200.000001")
 	require.NoError(err)
 	assert.Equal("first day @Bob Test", rootMessage.BodyText)
-	_, err = st.InspectMessage("C001:1704153600.000002")
+	_, err = msginspect.Message(st, "C001:1704153600.000002")
 	require.Error(err)
 }
 
@@ -240,6 +244,31 @@ func TestImportSlackdumpMarksMissingConversationRosterUnknown(t *testing.T) {
 		SELECT COALESCE(CAST(metadata AS TEXT), '') FROM conversations
 		WHERE source_conversation_id = 'G002'`).Scan(&metadata))
 	assert.JSONEq(t, `{"member_count_unknown":true}`, metadata)
+}
+
+// A later export can lack a group chat's roster. The archive then keeps the
+// recipients it stored before, so searching for them must keep working.
+func TestImportSlackdumpWithoutRosterKeepsRecipientSearch(t *testing.T) {
+	t.Parallel()
+	assert, require := assert.New(t), require.New(t)
+
+	root := copySlackdumpFixture(t)
+	st := testutil.NewTestStore(t)
+	opts := SlackdumpImportOptions{Me: "UALICE"}
+	_, err := ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+
+	require.NoError(os.WriteFile(
+		filepath.Join(root, "mpims.json"),
+		[]byte(`[{"id":"G002","name":"mpdm-alice--bob-1","is_group":true,"is_mpim":true,"is_private":true,"is_member":true}]`),
+		0o644,
+	))
+	_, err = ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "bob@example.com")
+	assert.Contains(before["bob@example.com"], "G002:1704326400.000004")
+	assert.Equal(before, after)
 }
 
 func TestImportSlackdumpUnknownRosterFailsParticipantPolicyClosed(t *testing.T) {
@@ -305,6 +334,33 @@ func TestImportSlackdumpUsesCatalogMemberCountWithoutRoster(t *testing.T) {
 		SELECT COALESCE(CAST(metadata AS TEXT), '') FROM conversations
 		WHERE source_conversation_id = 'C001'`).Scan(&metadata))
 	assert.JSONEq(t, `{"member_count":7}`, metadata)
+}
+
+func TestImportSlackdumpRetriesFailedAttachmentCount(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := SlackdumpImportOptions{Me: "UALICE", AttachmentsDir: t.TempDir()}
+	release := testutil.FailAttachmentCountUpdates(t, st)
+	_, err := ImportSlackdump(t.Context(), st, slackdumpFixture, opts)
+	require.ErrorContains(err, "forced attachment count failure")
+	release()
+
+	check := func(want int) {
+		t.Helper()
+		var has bool
+		var count, rows int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `
+			SELECT has_attachments, attachment_count, (SELECT COUNT(*) FROM attachments WHERE message_id = messages.id)
+			FROM messages WHERE source_message_id = 'C001:1704067200.000001'`).Scan(&has, &count, &rows))
+		assert.Equal(t, want > 0, has)
+		assert.Equal(t, want, count)
+		assert.Equal(t, want, rows)
+	}
+	check(0)
+	_, err = ImportSlackdump(t.Context(), st, slackdumpFixture, opts)
+	require.NoError(err)
+	check(1)
 }
 
 func TestImportSlackdumpStoresDirectoryAndZIPAttachments(t *testing.T) {
@@ -489,7 +545,7 @@ func TestImportSlackdumpRerunUpdatesWithoutDuplicates(t *testing.T) {
 	messagePath := filepath.Join(root, "general", "2024-01-02.json")
 	content, err := os.ReadFile(messagePath)
 	require.NoError(err)
-	content = []byte(strings.ReplaceAll(string(content), "second day reply", "updated second day reply"))
+	content = []byte(strings.ReplaceAll(string(content), "second day reply", "updated reply in <#C001|>"))
 	require.NoError(os.WriteFile(messagePath, content, 0o644))
 	firstDayPath := filepath.Join(root, "general", "2024-01-01.json")
 	firstDay, err := os.ReadFile(firstDayPath)
@@ -523,9 +579,9 @@ func TestImportSlackdumpRerunUpdatesWithoutDuplicates(t *testing.T) {
 		Scan(&hasAttachments, &attachmentCount))
 	assert.True(hasAttachments, "retained attachment rows must remain visible after a file is omitted")
 	assert.Equal(1, attachmentCount)
-	body, err := st.InspectBodyText("C001:1704153600.000002")
+	body, err := msginspect.BodyText(st, "C001:1704153600.000002")
 	require.NoError(err)
-	assert.Equal("updated second day reply", body)
+	assert.Equal("updated reply in #general", body)
 }
 
 func TestImportSlackdumpOlderReplyPreservesSnapshot(t *testing.T) {
@@ -556,7 +612,7 @@ func TestImportSlackdumpOlderReplyPreservesSnapshot(t *testing.T) {
 	stored, err := st.StoredMessagesContext(t.Context(), first.SourceID, "slack_json", []string{parentID, replyID})
 	require.NoError(err)
 	require.Len(stored, 2)
-	body, err := st.InspectBodyText(replyID)
+	body, err := msginspect.BodyText(st, replyID)
 	require.NoError(err)
 	assert.Equal("latest reply", body)
 	wantRaw := []byte(latest)
@@ -591,14 +647,14 @@ func TestImportSlackdumpRetainedEditCountsOnce(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(5, limited.MessagesProcessed)
 	assert.Equal(5, limited.MessagesUpdated)
-	body, err := st.InspectBodyText("C001:1704067200.000001")
+	body, err := msginspect.BodyText(st, "C001:1704067200.000001")
 	require.NoError(err)
 	assert.Equal("edited", body)
 
 	opts.Limit = 0
 	full, err := ImportSlackdump(t.Context(), st, root, opts)
 	require.NoError(err)
-	body, err = st.InspectBodyText("C001:1704067200.000001")
+	body, err = msginspect.BodyText(st, "C001:1704067200.000001")
 	require.NoError(err)
 	assert.Equal("later", body)
 	assert.Equal(6, full.MessagesProcessed)
@@ -617,13 +673,13 @@ func TestImportSlackdumpTombstoneSurvivesReimport(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	root := copySlackdumpFixture(t)
-	importRoot := func(fields string) *store.MessageInspection {
+	importRoot := func(fields string) *msginspect.MessageInspection {
 		t.Helper()
 		data := `[{"type":"message","ts":"1704067200.000001","user":"UALICE",` + fields + `}]`
 		require.NoError(os.WriteFile(filepath.Join(root, "general", "2024-01-01.json"), []byte(data), 0o644))
 		_, err := ImportSlackdump(t.Context(), st, root, SlackdumpImportOptions{Me: "UALICE"})
 		require.NoError(err)
-		msg, err := st.InspectMessage("C001:1704067200.000001")
+		msg, err := msginspect.Message(st, "C001:1704067200.000001")
 		require.NoError(err)
 		return msg
 	}
@@ -665,7 +721,7 @@ func TestImportSlackdumpCompletesMessageWithoutRaw(t *testing.T) {
 
 	_, err = ImportSlackdump(t.Context(), st, slackdumpFixture, SlackdumpImportOptions{Me: "UALICE"})
 	require.NoError(err)
-	msg, err := st.InspectMessage(smid)
+	msg, err := msginspect.Message(st, smid)
 	require.NoError(err)
 	assert.True(t, msg.RawDataExists)
 	assert.Equal(t, "first day @Bob Test", msg.BodyText)
@@ -707,7 +763,7 @@ func assertSlackdumpConversation(t *testing.T, st *store.Store, sourceConversati
 // the participant that owns it. When one message mentions the other user and
 // then that one, now under a new email, the second resolution merges the
 // first mention's participant away. The message must save only the survivor.
-func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
+func TestImportSlackdumpKeepsUsersApartWhenAnEmailMoves(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
@@ -742,9 +798,11 @@ func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
 	_, err = ImportSlackdump(t.Context(), st, root, SlackdumpImportOptions{Me: "UALICE"})
 	requirements.NoError(err)
 
-	survivor, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UBOB")
+	bob, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UBOB")
 	requirements.NoError(err)
-	requirements.NotEqual(shared, survivor, "the later mention merged the shared participant away")
+	carol, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UCAROL")
+	requirements.NoError(err)
+	assertions.Equal(shared, carol, "the address belongs to Carol now")
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT mr.participant_id FROM message_recipients mr
 		JOIN messages m ON m.id = mr.message_id WHERE mr.recipient_type = 'mention' ORDER BY mr.participant_id`)
 	requirements.NoError(err)
@@ -756,5 +814,6 @@ func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
 		mentions = append(mentions, id)
 	}
 	requirements.NoError(rows.Err())
-	assertions.Equal([]int64{survivor}, mentions)
+	assertions.ElementsMatch([]int64{carol, bob}, mentions)
+	assertions.NotEqual(carol, bob)
 }

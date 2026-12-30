@@ -66,9 +66,13 @@ type importerFakeAPI struct {
 	failBefore  map[string]map[string]error
 	injectAfter map[string][]Message
 	catalogErr  error
-	guildHook   func()
-	archiveHook func(string, bool, ArchiveCursor) (ThreadPage, error)
-	messageHook func(string, MessageQuery) ([]Message, error, bool)
+	// historyDenied: the bot sees the channel, but must not read its history.
+	// historyHidden: only the list is empty; a single message is still sent.
+	historyDenied bool
+	historyHidden bool
+	guildHook     func()
+	archiveHook   func(string, bool, ArchiveCursor) (ThreadPage, error)
+	messageHook   func(string, MessageQuery) ([]Message, error, bool)
 }
 
 func newImporterFakeAPI(channels ...Channel) *importerFakeAPI {
@@ -131,14 +135,27 @@ func (f *importerFakeAPI) ArchivedThreads(_ context.Context, channelID string, p
 	}
 	return ThreadPage{}, nil
 }
-func (f *importerFakeAPI) Message(context.Context, string, string) (Message, error) {
-	return Message{}, errors.New("not implemented")
+func (f *importerFakeAPI) Message(_ context.Context, channelID, messageID string) (Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.historyDenied {
+		return Message{}, &APIError{StatusCode: http.StatusForbidden, Code: 50001}
+	}
+	for _, message := range f.messages[channelID] {
+		if message.ID == messageID {
+			return message, nil
+		}
+	}
+	return Message{}, &APIError{StatusCode: http.StatusNotFound, Code: 10008}
 }
 
 func (f *importerFakeAPI) Messages(_ context.Context, channelID string, query MessageQuery) ([]Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.queries[channelID] = append(f.queries[channelID], query)
+	if f.historyDenied || f.historyHidden {
+		return nil, nil
+	}
 	if f.messageHook != nil {
 		if page, err, handled := f.messageHook(channelID, query); handled {
 			return slices.Clone(page), err
@@ -1838,6 +1855,36 @@ func TestImporterRetriesFailedRepairWithOriginalIntervalAfterWindowAdvances(t *t
 	assert.False(completedState.Containers["300"].RetryRequired)
 }
 
+func TestImporterKeepsActiveThreadsOfAChannelTheGuildDoesNotList(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"))
+	api.active = []Channel{
+		{ID: "400", GuildID: "200", ParentID: "309", Type: channelTypePublicThread, Name: "readable"},
+		{ID: "401", GuildID: "200", ParentID: "309", Type: channelTypePublicThread, Name: "unreadable"},
+		{ID: "402", GuildID: "200", ParentID: "310", Type: channelTypePublicThread, Name: "excluded"},
+	}
+	api.messages["300"] = []Message{importerTestMessage("500", "300", "in the channel")}
+	api.messages["400"] = []Message{importerTestMessage("501", "400", "in the thread")}
+	api.messageHook = func(channelID string, _ MessageQuery) ([]Message, error, bool) {
+		if channelID == "401" {
+			return nil, &APIError{StatusCode: http.StatusForbidden, Code: 50001}, true
+		}
+		return nil, nil, false
+	}
+
+	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{
+		GuildID: "200", GuildConfig: config.DiscordGuildConfig{Exclude: []string{"310"}},
+	})
+
+	require.NoError(err)
+	assert.EqualValues(2, summary.MessagesAdded)
+	assert.Empty(api.channelQueries("402"))
+	require.Len(summary.ContainerIssues, 1)
+	assert.Equal("401", summary.ContainerIssues[0].ContainerID)
+}
+
 func TestImporterPreviouslyStoredContainerFiltersUseArchivedParentMetadata(t *testing.T) {
 	topLevelMetadata := `{"guild_id":"200","discord_channel_type":0}`
 	threadMetadata := `{"guild_id":"200","parent_channel_id":"250","discord_channel_type":11,"thread":{"archived":true}}`
@@ -2550,6 +2597,49 @@ func TestImporterFullRepairRespectsAfterAndUnboundedEmptyRemote(t *testing.T) {
 			assert.NotEqual("0", query.Before)
 		}
 	})
+}
+
+func TestImporterKeepsMessagesWhenHistoryIsNoLongerReadable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		full, hidden bool
+		want         ContainerIssueKind
+	}{
+		"denied":       {false, false, ContainerIssueForbidden},
+		"denied, full": {true, false, ContainerIssueForbidden},
+		"hidden":       {false, true, ContainerIssueHistoryHidden},
+		"hidden, full": {true, true, ContainerIssueHistoryHidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			full := tc.full
+			st := testutil.NewSQLiteTestStore(t)
+			now := time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)
+			messageID := importerTestSnowflake(t, now.Add(-time.Hour), 1)
+			api := newImporterFakeAPI(importerTestChannel("300", "general"))
+			api.messages["300"] = []Message{importerTestMessage(messageID, "300", "recent")}
+			importer := newTestImporter(st, api)
+			importer.now = func() time.Time { return now }
+			_, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+			require.NoError(err)
+			source, err := st.GetSourceByIdentifier(t.Context(), "200")
+			require.NoError(err)
+
+			api.historyDenied, api.historyHidden = !tc.hidden, tc.hidden
+			summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200", Full: full})
+			require.NoError(err)
+			assertMessageDeletionState(t, st, source.ID, messageID, false)
+			require.Len(summary.ContainerIssues, 1)
+			assert.Equal(tc.want, summary.ContainerIssues[0].Kind)
+
+			// With access again, a real deletion still counts.
+			api.historyDenied, api.historyHidden = false, false
+			api.messages["300"] = nil
+			_, err = importer.Import(t.Context(), ImportOptions{GuildID: "200", Full: full})
+			require.NoError(err)
+			assertMessageDeletionState(t, st, source.ID, messageID, true)
+		})
+	}
 }
 
 func assertMessageDeletionState(

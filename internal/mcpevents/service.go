@@ -643,7 +643,7 @@ func (s *Service) scanArchive(ctx context.Context, initialized bool, cursor stor
 				if !sub.startAt.IsZero() && msg.ContentChangedAt.Before(sub.startAt) {
 					continue
 				}
-				if sub.ConversationID != msg.ConversationID || (sub.IncomingOnly && msg.IsFromMe) {
+				if sub.ConversationID != msg.ConversationID || (sub.IncomingOnly && msg.SentByOwner) {
 					continue
 				}
 				if sub.pending == nil {

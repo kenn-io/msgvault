@@ -41,7 +41,7 @@ TEST_TIMEOUT := 60m
 # which gotestsum otherwise shows only for failed packages.
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
-	--jsonfile gotestsum/$(1).json --rerun-fails=0 --rerun-fails-report gotestsum/$(1)-reruns.txt \
+	--jsonfile gotestsum/$(1).json --rerun-fails=0 \
 	--post-run-command "sed -n /-test.shuffle/p gotestsum/$(1).json" \
 	--packages "$(2)" -- -shuffle=on $(3)
 
@@ -57,25 +57,20 @@ gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons tex
 # pgvector lane in .github/workflows/ci.yml carries the same value inline.
 PG_TEST_PARALLEL ?= 4
 
-# Packages whose tests CI runs as shards in their own jobs
-# (scripts/test-package-shards.sh): each is a few thousand tests that run one
-# at a time inside one binary, so left whole it sets the wall clock of the
-# whole lane. The *-unsharded targets run everything else and exist for CI;
-# `make test` and `make test-pg-shipped` still run every package.
-SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/store ./internal/api
+# CI runs these packages as shards. The *-unsharded targets run all remaining
+# packages.
+SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/cachebuild ./internal/store ./internal/api
 TEST_SHARDS ?= 4
 TEST_PROFILE ?= auto
 # Only the automatic SQLite profile adds query and overlaps package jobs.
-SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query)
+SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query ./internal/query/analytics)
 SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKGS))
-GOLANGCI_LINT_VERSION ?= v2.14.0
+# fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
+# .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
+# supports exactly one, so update both together.
+FASTGCL_VERSION := v0.0.6
 GOVULNCHECK_VERSION ?= v1.7.0
 HUMA_CHECK_VERSION := v0.48.4
-GO_INSTALL_BIN := $(shell go env GOBIN)
-ifeq ($(strip $(GO_INSTALL_BIN)),)
-GO_INSTALL_BIN := $(shell go env GOPATH)/bin
-endif
-GOLANGCI_LINT_BIN := $(GO_INSTALL_BIN)/golangci-lint
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
 GOEXE := $(shell go env GOEXE)
 CUSTOM_GCL_BIN := $(CI_TOOLS_BIN)/custom-gcl$(GOEXE)
@@ -120,13 +115,23 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/activity \
 	./internal/agentguide/gen \
 	./internal/api \
+	./internal/api/apitest \
+	./internal/api/directory \
+	./internal/api/mediasearch \
+	./internal/api/openapitest \
+	./internal/api/operationhistory \
+	./internal/api/queryapi \
+	./internal/api/taskbackend \
 	./internal/apiimport \
 	./internal/attachmentstore \
 	./internal/attachmentverify \
 	./internal/backupapp \
+	./internal/backupcmd \
 	./internal/beeper \
+	./internal/beeper/bridge \
+	./internal/beepercmd \
 	./internal/bland \
-	./internal/cacheops \
+	./internal/cachebuild \
 	./internal/calcontrol \
 	./internal/caldav \
 	./internal/callsync \
@@ -135,13 +140,22 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/chatresume \
 	./internal/chatwoot \
 	./internal/circleback \
+	./internal/cliauth \
+	./internal/cliscope \
 	./internal/collectionops \
 	./internal/config \
+	./internal/daemonanalytics \
 	./internal/daemonclient \
 	./internal/dedup \
+	./internal/dedupcmd \
 	./internal/deletion \
+	./internal/deletioncmd \
 	./internal/discord \
+	./internal/discordexport \
 	./internal/emailpush \
+	./internal/enrichmentcmd \
+	./internal/evalcmd \
+	./internal/evalcmd/evaltest \
 	./internal/export \
 	./internal/fakevault \
 	./internal/fbmessenger \
@@ -150,12 +164,16 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/gcal \
 	./internal/githubsync \
 	./internal/gmail \
+	./internal/gmail/inventory \
 	./internal/googlechat \
 	./internal/granola \
 	./internal/gvoice \
 	./internal/hex \
+	./internal/identitycmd \
+	./internal/identitycmd/identitytest \
 	./internal/identityops \
 	./internal/imap \
+	./internal/imapsync \
 	./internal/imazingcsv \
 	./internal/imessage \
 	./internal/importer \
@@ -166,9 +184,18 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/line \
 	./internal/linkedin \
 	./internal/loops \
+	./internal/loops/freshness \
 	./internal/matrix \
 	./internal/mcp \
+	./internal/mcp/download \
+	./internal/mcp/mcptest \
+	./internal/mcp/messages \
+	./internal/mcp/readermarks \
+	./internal/mcp/searchapi \
 	./internal/mcpevents \
+	./internal/mediadelivery \
+	./internal/mediapurge \
+	./internal/mediasubmit \
 	./internal/meetingarchive \
 	./internal/meetingidentity \
 	./internal/meetingimport \
@@ -188,44 +215,98 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/personenrichment \
 	./internal/personenrollment \
 	./internal/personmatchworker \
+	./internal/personnetwork \
+	./internal/personscope \
 	./internal/personscope/resolver \
 	./internal/plaud \
 	./internal/pocket \
 	./internal/postgresprofile \
+	./internal/profilecmd \
 	./internal/provideridentity \
 	./internal/query \
+	./internal/query/analytics \
+	./internal/query/bodycontext \
 	./internal/query/querytest \
+	./internal/query/querydialect \
 	./internal/recordingref \
 	./internal/reddit \
 	./internal/rederive \
 	./internal/remoteimage \
+	./internal/repaircmd \
+	./internal/roomretention \
 	./internal/savedview \
 	./internal/scheduler \
+	./internal/scheduler/applejob \
+	./internal/scheduler/attachmentjobs \
+	./internal/scheduler/daemonjobs \
+	./internal/scheduler/enrichmentjob \
+	./internal/scheduler/pushsync \
+	./internal/scheduler/syncattempt \
 	./internal/signalandroid \
 	./internal/signalexport \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/carddavrepo \
+	./internal/store/carddavtest \
+	./internal/store/chatdedup \
+	./internal/store/conversationtest \
+	./internal/store/directorytest \
+	./internal/store/icalendartest \
+	./internal/store/identitytest \
+	./internal/store/indextest \
+	./internal/store/messagetest \
+	./internal/store/rawmessage \
+	./internal/store/sourcetest \
+	./internal/store/packcatalog \
+	./internal/store/savedcontact \
+	./internal/store/searchoperators \
+	./internal/store/storerecords \
+	./internal/store/subsetcopy \
+	./internal/store/syncstatus \
+	./internal/store/valuetest \
+	./internal/store/visibility \
 	./internal/timeline \
 	./internal/sync \
+	./internal/synccmd \
 	./internal/synctechsms \
 	./internal/teams \
 	./internal/telegram \
 	./internal/telegramsync \
 	./internal/telemetry \
 	./internal/testutil \
+	./internal/testutil/brieftest \
+	./internal/testutil/cachetest \
+	./internal/testutil/carddavfixture \
+	./internal/testutil/clitest \
+	./internal/testutil/enrichmenttest \
+	./internal/testutil/gmailtest \
+	./internal/testutil/imaptest \
+	./internal/testutil/mediafixture \
+	./internal/testutil/packfixture \
 	./internal/testutil/storetest \
+	./internal/testutil/msginspect \
 	./internal/textimport \
 	./internal/textutil \
 	./internal/tiktokexport \
 	./internal/tui \
+	./internal/tui/actions \
+	./internal/tui/contactform \
+	./internal/tui/daemonsettings \
+	./internal/tui/directory \
+	./internal/tui/relationship \
+	./internal/tui/render \
+	./internal/tui/settings \
+	./internal/tui/tuitest \
 	./internal/twenty \
 	./internal/twilio \
 	./internal/update \
 	./internal/vcardmap \
 	./internal/vector/chunkmatch \
 	./internal/vector/embed \
+	./internal/vector/embeddingstatus \
 	./internal/vector/hybrid \
+	./internal/vector/internal/vectortest \
 	./internal/vector/personsearch \
 	./internal/vector/pgvector \
 	./internal/vector/sqlitevec \
@@ -313,9 +394,7 @@ endif
 # Install to ~/.local/bin, $GOBIN, or $GOPATH/bin
 install: build
 	@set -e; if [ -d "$(HOME)/.local/bin" ]; then \
-		echo "Installing to ~/.local/bin/msgvault$(GOEXE)"; \
-		install -m 755 msgvault$(GOEXE) "$(HOME)/.local/bin/msgvault$(GOEXE)"; \
-		if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$(HOME)/.local/bin/msgvault-codex-bridge"; fi; \
+		INSTALL_DIR="$(HOME)/.local/bin"; \
 	else \
 		INSTALL_DIR="$${GOBIN:-$$(go env GOBIN)}"; \
 		if [ -z "$$INSTALL_DIR" ]; then \
@@ -323,15 +402,18 @@ install: build
 			INSTALL_DIR="$$GOPATH_FIRST/bin"; \
 		fi; \
 		mkdir -p "$$INSTALL_DIR"; \
-		echo "Installing to $$INSTALL_DIR/msgvault$(GOEXE)"; \
-		install -m 755 msgvault$(GOEXE) "$$INSTALL_DIR/msgvault$(GOEXE)"; \
-		if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$$INSTALL_DIR/msgvault-codex-bridge"; fi; \
-	fi
+	fi; \
+	dest="$$INSTALL_DIR/msgvault$(GOEXE)"; \
+	if [ -d "$$dest" ]; then echo "Cannot install: $$dest is a directory" >&2; exit 1; fi; \
+	echo "Installing to $$dest"; \
+	install -m 755 msgvault$(GOEXE) "$$dest"; \
+	if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$$INSTALL_DIR/msgvault-codex-bridge"; fi
 
 # Clean build artifacts
 clean:
 	rm -f msgvault msgvault.exe msgvault-codex-bridge mimeshootout
-	rm -rf bin/
+	rm -rf bin web/dist web/node_modules docs/.venv
+	if [ -d internal/web/dist ]; then find internal/web/dist -mindepth 1 -maxdepth 1 ! -name stub.html -exec rm -rf {} +; fi
 
 # Scale the SQLite suite when both CPU and memory budgets allow it. An explicit
 # TEST_SHARDS, a database URL, or TEST_PROFILE=standard keeps the existing layout.
@@ -351,6 +433,10 @@ test:
 		echo "Tests: standard package schedule, $(TEST_SHARDS) shards"; \
 		$(MAKE) test-standard; \
 	fi
+
+.PHONY: install-scripts-check
+install-scripts-check:
+	GOOS= GOARCH= go tool kennlint install-scripts -check
 
 .PHONY: test-install
 test-install:
@@ -376,11 +462,17 @@ test-standard:
 $(SQLITE_SHARD_TARGETS): test-sqlite-shard/%:
 	scripts/test-package-shards.sh $* $(TEST_SHARDS) "$(BUILD_TAGS)" $(TEST_TIMEOUT)
 
-# Everything except SHARDED_TEST_PKGS. CI's test lane runs this alongside the
-# sharded jobs; together they cover exactly what `make test` covers.
+# Keeps one of several equal parts of a package list, such as TEST_PART=1/2, so
+# that CI jobs can split it. scripts/test-package-shards.sh reads the same variable.
+TEST_PART ?= 1/1
+package_part = awk -v part="$(TEST_PART)" 'BEGIN { split(part, p, "/") } NR % p[2] == p[1] % p[2]'
+
+# Everything except SHARDED_TEST_PKGS and any packages CI runs in other jobs.
+# CI's test lane runs this alongside the sharded jobs; together they cover
+# exactly what `make test` covers.
 test-unsharded:
-	@excluded=$$(go list $(SHARDED_TEST_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
-	$(call gotestsum,unsharded,$$(go list ./... | grep -vxF $$excluded),-timeout $(TEST_TIMEOUT) $(if $(TEST_REMAINDER_PARALLEL),-p $(TEST_REMAINDER_PARALLEL),) -tags "$(BUILD_TAGS)")
+	@excluded=$$(go list $(SHARDED_TEST_PKGS) $(EXCLUDE_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
+	$(call gotestsum,unsharded,$$(go list ./... | grep -vxF $$excluded | $(package_part)),-timeout $(TEST_TIMEOUT) $(if $(TEST_REMAINDER_PARALLEL),-p $(TEST_REMAINDER_PARALLEL),) -tags "$(BUILD_TAGS)")
 
 # SHARDED_TEST_PKGS, each as TEST_SHARDS concurrent processes. Same binary,
 # same tests, same per-package timeout; only the process boundary is new.
@@ -417,15 +509,17 @@ test-pg-nocgo: require-test-db
 #
 # Run the unsharded remainder first, then the large packages as shards. The
 # steps stay sequential here so at most TEST_SHARDS test processes share the
-# configured PostgreSQL server; CI gives each package its own job and server.
+# configured PostgreSQL server; CI's API job shares its server with the cache builder.
 test-pg-shipped: require-test-db
 	$(MAKE) test-pg-shipped-unsharded
 	$(MAKE) test-shards
 
-# test-pg-shipped minus SHARDED_TEST_PKGS and any additional CI exclusions.
+# test-pg-shipped minus SHARDED_TEST_PKGS and any additional CI exclusions. It
+# leaves out packages whose tests never look for a database; `make test` runs them.
 test-pg-shipped-unsharded: require-test-db
 	@excluded=$$(go list $(SHARDED_TEST_PKGS) $(EXCLUDE_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
-	$(call gotestsum,pg-shipped-unsharded,$$(go list ./... | grep -vxF $$excluded),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
+	packages=$$(scripts/pg-test-packages.sh "$(BUILD_TAGS)") || exit 1; \
+	$(call gotestsum,pg-shipped-unsharded,$$(echo "$$packages" | grep -vxF $$excluded | $(package_part)),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
 
 test-pg-packages: require-test-db
 	$(call gotestsum,pg-packages,$(PKGS),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
@@ -529,7 +623,7 @@ openapi: api-generate
 # API client checks remain runnable on systems without Bun.
 web-install: $(WEB_INSTALL_STAMP)
 
-$(WEB_INSTALL_STAMP): web/package.json web/bun.lock
+$(WEB_INSTALL_STAMP): web/package.json web/bun.lock $(wildcard web/patches/*.patch)
 	cd web && $(DOWNLOAD_RETRY) bun install --frozen-lockfile
 	@touch $(WEB_INSTALL_STAMP)
 
@@ -594,22 +688,20 @@ smoke-standalone:
 fmt:
 	go fmt ./...
 
-# Install the pinned linter used by CI; lint-ci runs this first, so skip it when already installed.
-lint-tools:
-	@if [ "$$("$(GOLANGCI_LINT_BIN)" version --short 2>/dev/null)" = "$(GOLANGCI_LINT_VERSION:v%=%)" ]; then exit 0; fi; \
-	$(DOWNLOAD_RETRY) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+# Prepare the linter in its own CI step.
+lint-tools: custom-gcl
 
 # Build golangci-lint with the plugins in .custom-gcl.yml into the
 # repository-owned tool path. Strip repo-local Git variables so a build run
 # from the commit hook does not inherit GIT_DIR. An existing binary is reused
-# while it is newer than .custom-gcl.yml and reports GOLANGCI_LINT_VERSION.
-custom-gcl: lint-tools
-	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in "$(GOLANGCI_LINT_VERSION)"-custom-gcl-*) exit 0;; esac; fi; \
+# while it comes from fastgcl and is newer than .custom-gcl.yml and this file,
+# which pin all versions.
+custom-gcl:
+	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ] && [ "$(CUSTOM_GCL_BIN)" -nt Makefile ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in *-custom-gcl-fast-*) exit 0;; esac; fi; \
 	mkdir -p "$(CI_TOOLS_BIN)"; \
 	unset_args=$$(git rev-parse --local-env-vars 2>/dev/null | sed 's/^/-u /' | tr '\n' ' '); \
-	env $$unset_args GOFLAGS=-buildvcs=false $(DOWNLOAD_RETRY) "$(GOLANGCI_LINT_BIN)" custom \
-		--destination "$(CI_TOOLS_BIN)" --name custom-gcl \
-		--version "$(GOLANGCI_LINT_VERSION)"
+	env $$unset_args GOFLAGS=-buildvcs=false $(DOWNLOAD_RETRY) go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) \
+		-destination "$(CI_TOOLS_BIN)" -name custom-gcl
 
 # Run linter (auto-fix)
 lint: custom-gcl
@@ -628,7 +720,7 @@ huma-check:
 # tests also build without CGO; the others' tests need the SQLite driver.
 lint-ci: lint-ci-golangci
 
-lint-ci-golangci: custom-gcl lint-workflow-retries
+lint-ci-golangci: custom-gcl lint-workflow-retries install-scripts-check
 	@mkdir -p "$(GOLANGCI_LINT_TMP)"
 	TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run ./...
 	CGO_ENABLED=0 TMPDIR="$(GOLANGCI_LINT_TMP)" "$(CUSTOM_GCL_BIN)" run $(NOCGO_LINT_PKGS)
@@ -667,7 +759,7 @@ tidy:
 
 # Run benchmarks (query engine smoke test)
 bench:
-	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/
+	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/ ./internal/query/analytics
 
 # Install docs dependencies
 docs-install:
@@ -775,7 +867,7 @@ help:
 	@echo "  smoke-web-release - Build and exercise an isolated release-style daemon"
 	@echo "  smoke-standalone - Check a built/downloaded executable (BINARY=./msgvault)"
 	@echo "  install-hooks  - Install pre-commit and pre-push hooks via prek"
-	@echo "  clean          - Remove build artifacts"
+	@echo "  clean          - Remove build artifacts and worktree-local dependencies"
 	@echo ""
 	@echo "  docs-install   - Install docs dependencies"
 	@echo "  docs-build     - Build docs site"

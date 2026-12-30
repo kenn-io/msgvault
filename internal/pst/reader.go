@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
+	"net/mail"
 	"os"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	charsets "github.com/emersion/go-message/charset"
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
@@ -25,17 +28,14 @@ func init() {
 	})
 }
 
-// windowsFiletimeToTime converts a Windows FILETIME value (100-nanosecond
-// intervals since 1601-01-01 UTC) to a time.Time. Returns zero time if ft == 0.
-func windowsFiletimeToTime(ft int64) time.Time {
-	if ft <= 0 {
+// unixNanoToTime converts a go-pst date property to time.Time. go-pst already
+// converts the stored FILETIME to Unix nanoseconds. Returns zero time for zero
+// or negative input.
+func unixNanoToTime(ns int64) time.Time {
+	if ns <= 0 {
 		return time.Time{}
 	}
-	// 11644473600 seconds between Windows epoch (1601-01-01) and Unix epoch (1970-01-01).
-	const epochDiff int64 = 11644473600
-	secs := ft/10_000_000 - epochDiff
-	ns := (ft % 10_000_000) * 100
-	return time.Unix(secs, ns).UTC()
+	return time.Unix(0, ns).UTC()
 }
 
 // File wraps a PST file for reading.
@@ -99,8 +99,9 @@ type MessageEntry struct {
 	SenderEmail       string
 	SenderAddressType string // "SMTP" or "EX" (Exchange DN)
 
+	to, cc, bcc []mail.Address
+
 	// DisplayTo/Cc/Bcc are semicolon-separated display names from MAPI.
-	// Email addresses must be parsed from TransportHeaders when available.
 	DisplayTo  string
 	DisplayCc  string
 	DisplayBcc string
@@ -290,7 +291,7 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 	entry := &MessageEntry{
 		EntryID:           fmt.Sprintf("%d", msg.Identifier),
 		FolderPath:        folderPath,
-		Subject:           subject,
+		Subject:           cleanSubject(subject),
 		TransportHeaders:  props.GetTransportMessageHeaders(),
 		BodyText:          props.GetBody(),
 		SenderName:        props.GetSenderName(),
@@ -302,9 +303,15 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 		MessageID:         props.GetInternetMessageId(),
 		InReplyTo:         props.GetInReplyToId(),
 		References:        props.GetInternetReferences(),
-		SentAt:            windowsFiletimeToTime(props.GetClientSubmitTime()),
-		ReceivedAt:        windowsFiletimeToTime(props.GetMessageDeliveryTime()),
-		CreationTime:      windowsFiletimeToTime(props.GetCreationTime()),
+		SentAt:            unixNanoToTime(props.GetClientSubmitTime()),
+		ReceivedAt:        unixNanoToTime(props.GetMessageDeliveryTime()),
+		CreationTime:      unixNanoToTime(props.GetCreationTime()),
+	}
+
+	if entry.TransportHeaders == "" {
+		if err := readRecipients(msg, entry); err != nil {
+			slog.Warn("using PST display names after recipient table read failed", "entry_id", entry.EntryID, "error", err)
+		}
 	}
 
 	bodyHTML, err := readHTMLBody(msg, props.GetBodyHtml(), maxBodyBytes)
@@ -316,6 +323,88 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 	}
 	entry.BodyHTML = bodyHTML
 	return entry, nil
+}
+
+const recipientType, displayName, smtpAddress, emailAddress = 0x0C15, 0x3001, 0x39FE, 0x3003
+
+func readRecipients(msg *pstlib.Message, entry *MessageEntry) (err error) {
+	// go-pst can panic on malformed heap offsets. Leave the display lists intact.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("read recipient table: %v", r)
+		}
+	}()
+	descriptor, err := pstlib.FindLocalDescriptor(0x692, msg.LocalDescriptors)
+	if eris.Is(err, pstlib.ErrLocalDescriptorNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("find recipient table: %w", err)
+	}
+	heap, err := msg.File.GetHeapOnNodeFromLocalDescriptor(descriptor)
+	if err != nil {
+		return fmt.Errorf("open recipient heap: %w", err)
+	}
+	locals, err := msg.File.GetLocalDescriptorsFromIdentifier(descriptor.LocalDescriptorsIdentifier)
+	if err != nil {
+		return fmt.Errorf("read recipient descriptors: %w", err)
+	}
+	table, err := msg.File.GetTableContext(heap, locals, recipientType, displayName, smtpAddress, emailAddress)
+	if eris.Is(err, pstlib.ErrTableContextNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read recipient table: %w", err)
+	}
+	var lists [4][]mail.Address // MAPI recipient types: 1 To, 2 Cc, 3 Bcc.
+	for _, row := range table.Properties {
+		kind, addr, err := readRecipientRow(&table, row, locals)
+		if err != nil {
+			return err
+		}
+		if kind >= 1 && kind <= 3 {
+			lists[kind] = append(lists[kind], addr)
+		}
+	}
+	entry.to, entry.cc, entry.bcc = lists[1], lists[2], lists[3]
+	return nil
+}
+
+func readRecipientRow(table *pstlib.TableContext, row []pstlib.Property, locals []pstlib.LocalDescriptor) (int32, mail.Address, error) {
+	var kind int32
+	fields := make(map[uint16]string, 3)
+	for _, prop := range row {
+		reader, err := table.GetPropertyReader(prop, locals...)
+		if eris.Is(err, pstlib.ErrPropertyNoData) {
+			continue
+		}
+		if err != nil {
+			return 0, mail.Address{}, fmt.Errorf("open recipient property %#x: %w", prop.ID, err)
+		}
+		switch {
+		case prop.ID == recipientType:
+			kind, err = reader.GetInteger32()
+		case prop.Type == pstlib.PropertyTypeString8:
+			fields[prop.ID], err = reader.GetString8(65001)
+		default:
+			fields[prop.ID], err = reader.GetString()
+		}
+		if err != nil && !eris.Is(err, pstlib.ErrPropertyTypeMismatch) {
+			return 0, mail.Address{}, fmt.Errorf("read recipient property %#x: %w", prop.ID, err)
+		}
+	}
+	kind &= 0x0FFFFFFF // Ignore resend flags in the high bits.
+	return kind, mail.Address{Name: strings.TrimSpace(fields[displayName]), Address: recipientAddress(fields[smtpAddress], fields[emailAddress])}, nil
+}
+
+func recipientAddress(smtp, other string) string {
+	for _, value := range []string{smtp, other} {
+		value = unquoteBareAddress(strings.TrimSpace(value))
+		if addr, err := mail.ParseAddress(value); err == nil && !isExchangeDN(addr.Address) {
+			return addr.Address
+		}
+	}
+	return ""
 }
 
 var errAttachmentTooLarge = errors.New("attachment exceeds size limit")
@@ -336,12 +425,8 @@ func (lw *limitWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// noAttachments reports whether err from GetAttachmentIterator means the
-// message has no attachments to read: either its has-attachments flag is
-// unset, or the flag is set but its attachment table has no rows.
 func noAttachments(err error) bool {
-	return eris.Is(err, pstlib.ErrAttachmentsNotFound) ||
-		eris.Is(err, pstlib.ErrTableContextNoRows)
+	return eris.Is(err, pstlib.ErrTableContextNoRows)
 }
 
 // ErrAttachmentsOverLimit reports attachments left out because they would exceed the size limit.
@@ -353,23 +438,60 @@ var ErrAttachmentsOverLimit = errors.New("attachments exceed the size limit")
 // Individual attachment read errors are returned as a non-nil error.
 // Attachments past maxBytes are left out, with the ones read and ErrAttachmentsOverLimit.
 func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, error) {
-	iter, err := msg.GetAttachmentIterator()
+	count, err := msg.GetAttachmentCount()
 	if noAttachments(err) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get attachment iterator: %w", err)
+		return nil, fmt.Errorf("get attachment count: %w", err)
 	}
+	return collectAttachments(count, func(i int) (*properties.Attachment, io.WriterTo, error) {
+		att, err := msg.GetAttachment(i)
+		if err != nil {
+			return nil, nil, err //nolint:wrapcheck // collectAttachments wraps the error with the attachment index.
+		}
+		return &att.Attachment, att, nil
+	}, maxBytes)
+}
 
+func collectAttachments(count int, get func(int) (*properties.Attachment, io.WriterTo, error), maxBytes int64) ([]AttachmentEntry, error) {
+	var failures []error
 	var attachments []AttachmentEntry
 	var totalBytes int64
-
-	for iter.Next() {
-		att := iter.Value()
-
+	for i := range count {
+		att, data, err := get(i)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("get attachment %d: %w", i, err))
+			continue
+		}
 		filename := att.GetAttachLongFilename()
 		if filename == "" {
 			filename = att.GetAttachFilename()
+		}
+
+		switch att.GetAttachMethod() {
+		case 2, 4, 7: // By reference, by reference only, or web reference.
+			path := att.GetAttachLongPathname()
+			if path == "" {
+				path = att.GetAttachPathname()
+			}
+			if filename == "" {
+				filename = "attachment"
+			}
+			if path == "" {
+				path = "No address was stored for this attachment.\n"
+			}
+			totalBytes += int64(len(path))
+			if maxBytes > 0 && totalBytes > maxBytes {
+				return attachments, errors.Join(append(failures, ErrAttachmentsOverLimit)...)
+			}
+			attachments = append(attachments, AttachmentEntry{
+				Filename: filename + ".link.txt",
+				MIMEType: "text/plain",
+				Content:  []byte(path),
+				Size:     int32(len(path)), // #nosec G115 -- Match PST's int32 size metadata; the limit uses the full byte count above.
+			})
+			continue
 		}
 
 		mimeType := att.GetAttachMimeTag()
@@ -382,7 +504,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, er
 		if maxBytes > 0 {
 			estimatedSize := int64(att.GetAttachSize())
 			if estimatedSize > 0 && totalBytes+estimatedSize > maxBytes {
-				return attachments, ErrAttachmentsOverLimit
+				return attachments, errors.Join(append(failures, ErrAttachmentsOverLimit)...)
 			}
 		}
 
@@ -393,13 +515,14 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, er
 		if maxBytes > 0 {
 			w = &limitWriter{w: &buf, remaining: maxBytes - totalBytes}
 		}
-		written, err := att.WriteTo(w)
+		written, err := data.WriteTo(w)
 		if err != nil {
 			// ErrAttachmentTooLarge means we hit the cap; stop reading further attachments.
 			if errors.Is(err, errAttachmentTooLarge) {
-				return attachments, ErrAttachmentsOverLimit
+				return attachments, errors.Join(append(failures, ErrAttachmentsOverLimit)...)
 			}
-			return nil, fmt.Errorf("read attachment %q: %w", filename, err)
+			failures = append(failures, fmt.Errorf("read attachment %q: %w", filename, err))
+			continue
 		}
 		totalBytes += written
 
@@ -412,10 +535,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, er
 		})
 	}
 
-	if err := iter.Err(); err != nil {
-		return attachments, fmt.Errorf("attachment iterator: %w", err)
-	}
-	return attachments, nil
+	return attachments, errors.Join(failures...)
 }
 
 // isExchangeDN reports whether s looks like an Exchange Distinguished Name.
@@ -434,4 +554,13 @@ func extractCN(dn string) string {
 		}
 	}
 	return dn
+}
+
+// Outlook prefixes some subjects with U+0001 and the reply prefix length.
+func cleanSubject(subject string) string {
+	if rest, ok := strings.CutPrefix(subject, "\x01"); ok {
+		_, size := utf8.DecodeRuneInString(rest)
+		return rest[size:]
+	}
+	return subject
 }

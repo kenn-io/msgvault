@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 
@@ -27,11 +29,9 @@ func TestListAccountsUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 
 	savedCfg := cfg
 	savedUseLocal := useLocal
-	savedJSON := listAccountsJSON
 	defer func() {
 		cfg = savedCfg
 		useLocal = savedUseLocal
-		listAccountsJSON = savedJSON
 	}()
 
 	cfg = &config.Config{
@@ -42,7 +42,6 @@ func TestListAccountsUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 	_ = testCtx
 	useLocal = true
 	invocationFromContext(testCtx).options.useLocal = true
-	listAccountsJSON = false
 
 	done := captureStdout(t)
 	cmd := &cobra.Command{Use: "list-accounts", RunE: listAccountsCmd.RunE}
@@ -62,6 +61,85 @@ func TestListAccountsUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 	assert.Contains(out, "Alice", "display name")
 	assert.Contains(out, "1,234", "message count formatting")
 	assert.Contains(out, "2024-01-02 03:04", "last sync formatting")
+}
+
+func TestListAccountsRetired(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	ensureHelpLayout(rootCmd)
+	home := t.TempDir()
+	server, _ := accountsHTTPDaemon(t)
+	writeStatsHTTPDaemonRuntime(t, home, server)
+	run := func(args ...string) string {
+		t.Helper()
+		done := captureStdout(t)
+		output, err := runRootForTest(t, home, append([]string{"--local"}, args...)...)
+		out := output + done()
+		require.NoError(t, err)
+		return out
+	}
+
+	table := run("list-accounts")
+	assert.NotContains(t, table, "old@example.com")
+	assert.NotContains(t, table, "restricted@example.com")
+	assert.Contains(t, table, "history@example.com")
+	assert.Contains(t, table, "history-only")
+
+	var accounts []daemonclient.CLIAccount
+	require.NoError(t, json.Unmarshal([]byte(run("account", "list", "--json")), &accounts))
+	require.Len(t, accounts, 3)
+	assert.Equal(t, "history@example.com", accounts[2].Email)
+	assert.True(t, accounts[2].HistoryOnly)
+
+	table = run("account", "list", "--include-retired")
+	assert.Regexp(t, `(?m)^11\s+restricted@example\.com\s+.*\sretired$`, table)
+	assert.Regexp(t, `(?m)^9\s+old@example\.com\s+.*retired.*Alice.*7`, table)
+	require.NoError(t, json.Unmarshal([]byte(run("list-accounts", "--json", "--include-retired")), &accounts))
+	require.Len(t, accounts, 5)
+	assert.Equal(t, "restricted@example.com", accounts[4].Email)
+	assert.True(t, accounts[4].Retired)
+	assert.Equal(t, int64(7), accounts[2].MergedIntoSourceID)
+	assert.True(t, accounts[2].HistoryOnly)
+}
+
+func TestListAccountsOnlyRetired(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	ensureHelpLayout(rootCmd)
+	home := t.TempDir()
+	mux := http.NewServeMux()
+	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: daemonService, Version: Version}))
+	mux.HandleFunc("/api/v1/cli/accounts", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"accounts":[{"id":11,"retired":true}]}`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	writeStatsHTTPDaemonRuntime(t, home, server)
+
+	done := captureStdout(t)
+	output, err := runRootForTest(t, home, "--local", "list-accounts")
+	out := output + done()
+	require.NoError(t, err)
+	assert.Contains(t, out, "--include-retired")
+	assert.NotContains(t, out, "add-account")
+
+	done = captureStdout(t)
+	output, err = runRootForTest(t, home, "--local", "list-accounts", "--json")
+	out = output + done()
+	require.NoError(t, err)
+	assert.JSONEq(t, "[]", out)
+}
+
+func TestListAccountsRetiredFallsBackToSuccessorEmail(t *testing.T) {
+	done := captureStdout(t)
+	outputAccountsTable(os.Stdout, []accountStats{
+		{ID: 6, Email: "old@example.com", Retired: true, MergedIntoSourceID: 7},
+		{ID: 7, Email: "current@example.com", DisplayName: "\x1b[0m"},
+	})
+	assert.Contains(t, done(), "retired (merged into current@example.com, ID 7)")
 }
 
 func accountsHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
@@ -94,6 +172,26 @@ func accountsHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 				"display_name": "Bob",
 				"message_count": 42,
 				"last_sync": null
+			}, {
+				"id": 9,
+				"email": "old@example.com",
+				"type": "gmail",
+				"history_only": true,
+				"retired": true,
+				"merged_into_source_id": 7
+			}, {
+				"id": 10,
+				"email": "history@example.com",
+				"type": "beeper",
+				"history_only": true,
+				"merged_into_source_id": 0
+			}, {
+				"id": 11,
+				"email": "restricted@example.com",
+				"type": "beeper",
+				"history_only": true,
+				"retired": true,
+				"merged_into_source_id": 0
 			}]
 		}`))
 	})
@@ -107,13 +205,12 @@ func TestListAccountsCounts(t *testing.T) {
 	assert := assert.New(t)
 	account := daemonclient.CLIAccount{ID: 7, Email: "counts@example.test", Type: "gmail", MessageCount: 1234, SourceDeletedCount: 2}
 	stats := daemonAccountsToStats([]daemonclient.CLIAccount{account})
-	done := captureStdout(t)
-	outputAccountsTable(stats)
-	assert.Contains(done(), "1,234 (+2 deleted from source)")
-	done = captureStdout(t)
-	require.NoError(outputAccountsJSON(stats))
+	var table, encoded bytes.Buffer
+	outputAccountsTable(&table, stats)
+	assert.Contains(table.String(), "1,234 (+2 deleted from source)")
+	require.NoError(writeAccountsJSON(&encoded, accountListing{stats: stats}))
 	var rows []map[string]any
-	require.NoError(json.Unmarshal([]byte(done()), &rows))
+	require.NoError(json.Unmarshal(encoded.Bytes(), &rows))
 	require.Len(rows, 1)
 	assert.InDelta(1234, rows[0]["message_count"], 0)
 	assert.InDelta(2, rows[0]["source_deleted_count"], 0)

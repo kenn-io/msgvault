@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -356,6 +357,7 @@ func (s *Store) ClaimNextIdentityMatchJudgmentContext(
 			startedAtZero = true
 		}
 		now := time.Now().UTC()
+		budget := cmp.Or(s.scoringCandidatesPerClaim, maxScoringCandidatesPerClaim)
 		scanned := 0
 		lastScanned := cursor
 		scanErr := func() error {
@@ -363,7 +365,7 @@ func (s *Store) ClaimNextIdentityMatchJudgmentContext(
 				rows, err := tx.QueryContext(ctx, `SELECT id FROM identity_match_candidates
 					WHERE state = 'candidate' AND left_kind = 'participant'
 					  AND right_kind = 'participant' AND id > ?
-					ORDER BY id LIMIT ?`, lastScanned, maxScoringCandidatesPerClaim-scanned+1)
+					ORDER BY id LIMIT ?`, lastScanned, budget-scanned+1)
 				if err != nil {
 					return fmt.Errorf("list identity match scoring candidates: %w", err)
 				}
@@ -382,7 +384,7 @@ func (s *Store) ClaimNextIdentityMatchJudgmentContext(
 					return err
 				}
 				for _, id := range ids {
-					if scanned == maxScoringCandidatesPerClaim {
+					if scanned == budget {
 						scanIncomplete = true
 						return nil
 					}

@@ -61,15 +61,15 @@ func TestOpenAIResponsesEmitsSavedOutputModesExactly(t *testing.T) {
 	}{
 		{
 			name: "native schema", mode: peoplesweep.OutputModeNativeJSONSchema, reasoning: "high",
-			want: `{"model":"gpt-test","input":[{"role":"system","content":"Return one JSON value that strictly matches the supplied JSON Schema."},{"role":"user","content":"Synthetic input only."}],"text":{"format":{"type":"json_schema","name":"person_facts","strict":true,"schema":` + schema + `}},"max_output_tokens":32,"reasoning":{"effort":"high"}}`,
+			want: `{"model":"gpt-test","input":[{"role":"system","content":"Return one JSON value that strictly matches the supplied JSON Schema."},{"role":"user","content":"Synthetic input only."}],"text":{"format":{"type":"json_schema","name":"person_facts","strict":true,"schema":` + schema + `}},"max_output_tokens":32,"reasoning":{"effort":"high"},"store":false}`,
 		},
 		{
 			name: "JSON object", mode: peoplesweep.OutputModeJSONObject,
-			want: `{"model":"gpt-test","input":[{"role":"system","content":"Return one JSON object that strictly matches this JSON Schema:\n` + escapedSchema + `"},{"role":"user","content":"Synthetic input only."}],"text":{"format":{"type":"json_object"}},"max_output_tokens":32}`,
+			want: `{"model":"gpt-test","input":[{"role":"system","content":"Return one JSON object that strictly matches this JSON Schema:\n` + escapedSchema + `"},{"role":"user","content":"Synthetic input only."}],"text":{"format":{"type":"json_object"}},"max_output_tokens":32,"store":false}`,
 		},
 		{
 			name: "prompt JSON", mode: peoplesweep.OutputModePromptJSON,
-			want: `{"model":"gpt-test","input":[{"role":"system","content":"Return only one JSON value that strictly matches this JSON Schema:\n` + escapedSchema + `"},{"role":"user","content":"Synthetic input only."}],"max_output_tokens":32}`,
+			want: `{"model":"gpt-test","input":[{"role":"system","content":"Return only one JSON value that strictly matches this JSON Schema:\n` + escapedSchema + `"},{"role":"user","content":"Synthetic input only."}],"max_output_tokens":32,"store":false}`,
 		},
 	}
 	for _, test := range tests {

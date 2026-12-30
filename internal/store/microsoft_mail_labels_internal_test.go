@@ -16,10 +16,7 @@ func TestMicrosoftMailFoldersStopAtFailedNameLookup(t *testing.T) {
 	}
 	assert := assert.New(t)
 	require := require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "folders.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "folders.db"))
 	source, err := st.GetOrCreateSource("msmail", "owner@example.test")
 	require.NoError(err)
 	ctx, cancel := context.WithCancel(t.Context())

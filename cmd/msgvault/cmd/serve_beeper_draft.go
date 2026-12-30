@@ -9,10 +9,12 @@ import (
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 type beeperDraftOutput struct {
@@ -47,7 +49,12 @@ func emitBeeperDraft(emit func(api.CLIRunEvent) error, stream string, intent dra
 		output.PendingOperation, output.CandidateContent = draft.Pending.Operation, draft.Pending.Text
 	}
 	appendDraftLint(&output.draftRecipientAdvisory, intent.lint)
-	if intent.MetadataOnly {
+	// Check each version by itself: an unfinished tag in one could hide the code
+	// in the other. Beeper stores formatted drafts as HTML.
+	hasCode := func(text string) bool { return verification.Is(verification.Content{Text: text, HTML: text}) }
+	withhold := intent.WithholdVerification &&
+		(hasCode(output.CandidateContent) || output.Content != nil && hasCode(*output.Content))
+	if intent.MetadataOnly || withhold {
 		output.Content, output.CandidateContent = nil, ""
 	}
 	if intent.JSON {
@@ -96,8 +103,8 @@ func (a *storeAPIAdapter) lockBeeperSource(ctx context.Context, sourceID int64) 
 	return execution, nil
 }
 
-func (a *storeAPIAdapter) beeperDraftClient() (*beeper.Client, error) {
-	token, err := beeper.LoadToken(a.config.TokensDir())
+func (a *storeAPIAdapter) beeperDraftClient() (*desktop.Client, error) {
+	token, err := desktop.LoadToken(a.config.TokensDir())
 	if err != nil {
 		return nil, draftReplyError("provider_unavailable", err)
 	}
@@ -106,26 +113,26 @@ func (a *storeAPIAdapter) beeperDraftClient() (*beeper.Client, error) {
 
 // readBeeperDraft reads the chat's composer from Beeper and checks that the
 // chat belongs to the source's account.
-func readBeeperDraft(ctx context.Context, client *beeper.Client, source *store.Source, chatID string) (beeper.DraftState, error) {
+func readBeeperDraft(ctx context.Context, client *desktop.Client, source *store.Source, chatID string) (wire.DraftState, error) {
 	chat, err := client.GetChat(ctx, chatID)
-	if errors.Is(err, beeper.ErrNotFound) {
-		return beeper.DraftState{}, draftReplyError("chat_not_found", err)
+	if errors.Is(err, desktop.ErrNotFound) {
+		return wire.DraftState{}, draftReplyError("chat_not_found", err)
 	}
 	if err != nil {
-		return beeper.DraftState{}, draftReplyError("provider_unavailable", err)
+		return wire.DraftState{}, draftReplyError("provider_unavailable", err)
 	}
 	if chat.ID != chatID || chat.AccountID != source.Identifier {
-		return beeper.DraftState{}, draftReplyError("provider_identity_mismatch", errors.New("beeper returned another chat"))
+		return wire.DraftState{}, draftReplyError("provider_identity_mismatch", errors.New("beeper returned another chat"))
 	}
 	state, err := chat.DraftState()
 	if err != nil {
-		return beeper.DraftState{}, draftReplyError("not_supported", err)
+		return wire.DraftState{}, draftReplyError("not_supported", err)
 	}
 	return state, nil
 }
 
 // beeperDraftMatches reports whether Beeper still shows the committed draft.
-func beeperDraftMatches(state beeper.DraftState, text *string) bool {
+func beeperDraftMatches(state wire.DraftState, text *string) bool {
 	if state.Other {
 		return false
 	}
@@ -222,7 +229,7 @@ func (a *storeAPIAdapter) runBeeperDraftCreate(ctx context.Context, grant *agent
 // a Beeper draft. Each write first checks that Beeper still shows the
 // committed draft, so text someone else typed in the chat is never replaced.
 func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent draftLifecycleIntent, grant *agentgrant.Grant, draft store.BeeperDraft, emit func(api.CLIRunEvent) error) error {
-	if intent.Operation == api.CLIRunDraftRecoverCommand {
+	if intent.Operation == api.DraftRecover {
 		if grant != nil {
 			return draftReplyNotPermitted(errors.New("draft-recover supports IMAP drafts only"))
 		}
@@ -233,9 +240,9 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 		if err != nil {
 			return draftReplyNotPermitted(err)
 		}
-		permissions := api.CLIRunDraftLifecyclePermissions(intent.Operation)
+		permissions := api.DraftLifecyclePermissions(intent.Operation)
 		// Native drafts have no archived sender; create alone cannot read them.
-		if intent.Operation == api.CLIRunDraftGetCommand {
+		if intent.Operation == api.DraftGet {
 			permissions = []agentgrant.Permission{agentgrant.PermissionDraftEdit, agentgrant.PermissionDraftDelete}
 		}
 		if _, err := chatDraftAuthorizer(grant, permissions...)(source.SourceType, source.Identifier); err != nil {
@@ -244,20 +251,21 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 		intent.MetadataOnly = !grant.Allows(agentgrant.PermissionDraftEdit, agentgrant.SourceRef{
 			Type: source.SourceType, Identifier: source.Identifier,
 		})
+		intent.WithholdVerification = !grant.HasPermission(agentgrant.PermissionVerificationRead)
 	}
-	if intent.Operation == api.CLIRunDraftGetCommand {
+	if intent.Operation == api.DraftGet {
 		return emitBeeperDraft(emit, cliStreamStdout, intent, "ok", draft)
 	}
 	if draft.Revision != intent.Revision {
 		return draftReplyError("revision_mismatch", fmt.Errorf("expected revision %d, found %d", intent.Revision, draft.Revision))
 	}
 	if draft.DiscardedAt != nil {
-		if intent.Operation == api.CLIRunDraftDeleteCommand {
+		if intent.Operation == api.DraftDelete {
 			return emitBeeperDraft(emit, cliStreamStdout, intent, "already_discarded", draft)
 		}
 		return draftReplyError("draft_discarded", errors.New("discarded drafts cannot be edited"))
 	}
-	if intent.Operation == api.CLIRunDraftEditCommand {
+	if intent.Operation == api.DraftEdit {
 		if err := validBeeperDraftBody(intent.Body); err != nil && (!intent.ValidateOnly || strings.TrimSpace(intent.Body) != "") {
 			return err
 		}
@@ -269,7 +277,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 	if err := authorizeDraftPolicy("beeper", a.beeperDraftPolicy, source.ID, source.SourceType); err != nil {
 		return err
 	}
-	if intent.Operation == api.CLIRunDraftEditCommand {
+	if intent.Operation == api.DraftEdit {
 		if draft.Pending != nil && intent.ValidateOnly {
 			return draftReplyError("pending_operation", store.ErrBeeperDraftPending)
 		}
@@ -306,7 +314,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 			if err != nil {
 				return draftReplyError("local_persistence_failed", err)
 			}
-			if intent.Operation != api.CLIRunDraftDeleteCommand {
+			if intent.Operation != api.DraftDelete {
 				_ = emitBeeperDraft(emit, cliStreamStderr, intent, "recovered", finished)
 				return draftReplyError("draft_discarded", errors.New("an earlier delete finished; the draft is discarded"))
 			}
@@ -315,7 +323,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 			if draft, err = a.store.AbortBeeperDraftContext(ctx, draft.DraftID, draft.Revision); err != nil {
 				return draftReplyError("local_persistence_failed", err)
 			}
-			if draft.DiscardedAt != nil && intent.Operation == api.CLIRunDraftDeleteCommand {
+			if draft.DiscardedAt != nil && intent.Operation == api.DraftDelete {
 				return emitBeeperDraft(emit, cliStreamStdout, intent, "deleted", draft)
 			}
 			if draft.DiscardedAt != nil {
@@ -332,7 +340,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 		return draftReplyError("draft_conflict", errors.New("the Beeper draft changed outside msgvault"))
 	}
 	operation, status := store.BeeperDraftOperationEdit, "edited"
-	if intent.Operation == api.CLIRunDraftDeleteCommand {
+	if intent.Operation == api.DraftDelete {
 		operation, status = store.BeeperDraftOperationDelete, "deleted"
 	}
 	claimed, err := a.store.ClaimBeeperDraftContext(ctx, draft.DraftID, draft.Revision, operation, intent.Body)
@@ -348,12 +356,12 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 // writeBeeperDraft sends a claimed write and commits what Beeper reports. A
 // write Beeper refused before anything changed drops the claim; any other
 // failure keeps it for the next command to settle.
-func (a *storeAPIAdapter) writeBeeperDraft(ctx context.Context, client *beeper.Client, source *store.Source, claimed store.BeeperDraft, state beeper.DraftState, intent draftLifecycleIntent, status string, emit func(api.CLIRunEvent) error) error {
+func (a *storeAPIAdapter) writeBeeperDraft(ctx context.Context, client *desktop.Client, source *store.Source, claimed store.BeeperDraft, state wire.DraftState, intent draftLifecycleIntent, status string, emit func(api.CLIRunEvent) error) error {
 	changed := false
 	fail := func(err error) error {
 		evidenceCtx, cancel := localDraftEvidenceContext(ctx)
 		defer cancel()
-		var writeErr *beeper.WriteError
+		var writeErr *desktop.WriteError
 		if errors.As(err, &writeErr) && writeErr.Status >= 400 && writeErr.Status < 500 && !changed {
 			if _, abortErr := a.store.AbortBeeperDraftContext(evidenceCtx, claimed.DraftID, claimed.Revision); abortErr == nil {
 				return a.beeperDraftFailure(ctx, emit, intent, claimed.DraftID, "provider_rejected", err)

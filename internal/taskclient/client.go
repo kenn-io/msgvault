@@ -76,13 +76,14 @@ type ClientOptions struct {
 // Client is a bounded protocol client. Credentials remain private to this
 // server-side object and are never exposed by its public accessors.
 type Client struct {
-	baseURL          *url.URL
-	apiKey           string
-	endpointKind     EndpointKind
-	instanceID       string
-	securityNote     string
-	httpClient       *http.Client
-	maxResponseBytes int64
+	allowUnknownMembers bool
+	baseURL             *url.URL
+	apiKey              string
+	endpointKind        EndpointKind
+	instanceID          string
+	securityNote        string
+	httpClient          *http.Client
+	maxResponseBytes    int64
 }
 
 type httpStatusError struct {
@@ -407,7 +408,7 @@ func (c *Client) doJSONWithHeaders(ctx context.Context, method, path string, req
 	if err != nil {
 		return nil, err
 	}
-	decoder := jsontext.NewDecoder(bytes.NewReader(data), json.RejectUnknownMembers(true))
+	decoder := jsontext.NewDecoder(bytes.NewReader(data), json.RejectUnknownMembers(!c.allowUnknownMembers))
 
 	if err := json.UnmarshalDecode(decoder, result); err != nil {
 		return nil, fmt.Errorf("%w: decode response", ErrInvalidResponse)

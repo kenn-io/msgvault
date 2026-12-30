@@ -116,6 +116,8 @@ test.describe('compact toolbar', () => {
     const filename = `${'a'.repeat(56)}.png`;
     await dialog.getByLabel('Query image').setInputFiles({ name: filename, mimeType: 'image/png', buffer: Buffer.from('image') });
     await expect(dialog.getByText(filename, { exact: true })).toBeVisible();
+    // The panel's own cap, not the shared 80% of the window.
+    await expect(dialog).toHaveCSS('max-height', '520px');
     const dialogSize = await dialog.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
     expect(dialogSize.scroll).toBeLessThanOrEqual(dialogSize.client);
     const queryAfterImage = await query.boundingBox();
@@ -130,6 +132,21 @@ test.describe('compact toolbar', () => {
     await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(controls.getByRole('searchbox', { name: 'Search attachment pixels' })).toHaveValue('blue sky');
+  });
+
+  test('compact Files searches a word still being composed when an outside tap closes Filter', async ({ page }) => {
+    const requests: Array<Record<string, unknown>> = [];
+    await stubVisualFiles(page, requests);
+    await page.goto('/?workspace=files');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Filter' });
+    await dialog.getByRole('switch', { name: 'Visual search' }).click();
+    await dialog.getByRole('searchbox', { name: 'Search attachment pixels' }).focus();
+    const input = await page.context().newCDPSession(page);
+    await input.send('Input.imeSetComposition', { text: '青空', selectionStart: 2, selectionEnd: 2 });
+    await page.touchscreen.tap(380, 40);
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => requests.at(-1)?.visual_query).toBe('青空');
   });
 
   test('compact Clear filters clears visual text, drafts, and images', async ({ page }) => {

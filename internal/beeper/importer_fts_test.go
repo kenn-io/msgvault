@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // TestImportIndexesFTS verifies imported messages (including voice-note
@@ -20,8 +21,8 @@ func TestImportIndexesFTS(t *testing.T) {
 	assert := assert.New(t)
 	testutil.SkipIfPostgres(t, "directly MATCH-queries the SQLite FTS5 vtable")
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -39,4 +40,39 @@ func TestImportIndexesFTS(t *testing.T) {
 		t.Context(),
 		`SELECT COUNT(*) FROM messages_fts`).Scan(&ftsHits))
 	assert.Equal(43, ftsHits, "every persisted message must be FTS-indexed")
+}
+
+func TestImportSenderSearchMatchesFTSRebuild(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := beepertest.New(t)
+	chat := e2eChat()
+	chat.Msgs[0].SenderName = "Nicknamed"
+	f.AddChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Nicknamed", "Alice", "+15550100010")
+	assert.Len(before["Nicknamed"], 1)
+	assert.Len(before["Alice"], 43)
+	assert.Len(before["+15550100010"], 43)
+	assert.Equal(before, after)
+}
+
+func TestImportNicknameInsideParticipantNameIsSearchable(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := beepertest.New(t)
+	chat := e2eChat()
+	chat.Msgs[0].SenderName = "Ann"
+	f.AddChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	_, err := st.EnsureParticipantByPhone(t.Context(), "+15550100010", "JoAnn", "signal")
+	require.NoError(err)
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Ann", "JoAnn")
+	assert.Len(before["Ann"], 1)
+	assert.NotEmpty(before["JoAnn"])
+	assert.Equal(before, after)
 }

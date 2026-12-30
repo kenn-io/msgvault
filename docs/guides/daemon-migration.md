@@ -96,7 +96,7 @@ You see a few new files under `~/.msgvault/`:
 - `daemon.lock`, `db.write.lock`, `serve.background.lock`: ownership and launch locks.
 - A daemon runtime record holding the daemon's port, version, and API schema, which CLI processes use to discover the auto-selected port. The daemon checks this record every 30 seconds and republishes it if it is missing, so a record removed out from under a running daemon heals itself without a restart.
 
-By default, the daemon binds `127.0.0.1` on an auto-selected port. Set `[server].api_port` for a stable port (required for remote and NAS deployments), and keep in mind that binding a non-loopback address still requires an `api_key`.
+By default, the daemon binds `127.0.0.1` on an auto-selected port. It saves the port in `serve.port` in the data directory and reuses it after a restart or idle shutdown unless another program has taken it. Set `[server].api_port` for a stable port (required for remote and NAS deployments), and keep in mind that binding a non-loopback address still requires an `api_key`.
 
 ## Deprecated flags (as of 0.17.0)
 

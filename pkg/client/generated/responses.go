@@ -461,7 +461,7 @@ type UpdateCLIAccountErrorResponseJSON500 = APIHTTPError
 
 type UpdateCLIAccountErrorResponseJSON503 = APIHTTPError
 
-type MergeCLIAccountsResponse = SourceMergeResult
+type MergeCLIAccountsResponse = AccountMergeResult
 
 type MergeCLIAccountsErrorResponse = APIHTTPError
 
@@ -518,6 +518,18 @@ type GetCLICollectionMembersErrorResponse = ErrorResponse
 type ListCLICollectionsResponse = CliCollectionsResponse
 
 type ListCLICollectionsErrorResponse = ErrorResponse
+
+type RenameCLICollectionResponse = MutationResult
+
+type RenameCLICollectionErrorResponse = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON422 = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON500 = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON503 = APIHTTPError
 
 type CreateCLICollectionResponse = MutationResult
 
@@ -630,6 +642,10 @@ type PlanCLIDeletionPurgeErrorResponseJSON422 = APIHTTPError
 type PlanCLIDeletionPurgeErrorResponseJSON500 = APIHTTPError
 
 type PlanCLIDeletionPurgeErrorResponseJSON503 = APIHTTPError
+
+type RunDraftResponse = []byte
+
+type RunDraftErrorResponse = ErrorResponse
 
 type PlanCLIEmbeddingsResponse = CLIEmbeddingsPlanResponse
 
@@ -1138,6 +1154,12 @@ func (g *GetDomainTimelineErrorResponseJSON503) UnmarshalJSON(data []byte) error
 }
 
 type GetDomainTimelineErrorResponseJSONDefault = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponse = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponseJSON = ErrorResponse
+
+type DisableLocalEmbeddingsErrorResponseJSONDefault = ErrorResponse
 
 type GetLocalEmbeddingsResponse = LocalEmbeddingsStatus
 
@@ -5193,6 +5215,18 @@ type ListCLICollectionsResp struct {
 	JSONDefault  *ListCLICollectionsErrorResponse
 }
 
+type RenameCLICollectionResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *RenameCLICollectionResponse
+	JSON400      *RenameCLICollectionErrorResponse
+	JSON404      *RenameCLICollectionErrorResponseJSON
+	JSON422      *RenameCLICollectionErrorResponseJSON422
+	JSON500      *RenameCLICollectionErrorResponseJSON500
+	JSON503      *RenameCLICollectionErrorResponseJSON503
+}
+
 type CreateCLICollectionResp struct {
 	HTTPResponse *http.Response
 	Body         []byte
@@ -5313,6 +5347,13 @@ type PlanCLIDeletionPurgeResp struct {
 	JSON422      *PlanCLIDeletionPurgeErrorResponseJSON422
 	JSON500      *PlanCLIDeletionPurgeErrorResponseJSON500
 	JSON503      *PlanCLIDeletionPurgeErrorResponseJSON503
+}
+
+type RunDraftResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSONDefault  *RunDraftErrorResponse
 }
 
 type PlanCLIEmbeddingsResp struct {
@@ -5710,6 +5751,15 @@ type GetDomainTimelineResp struct {
 	JSON409      *GetDomainTimelineErrorResponseJSON
 	JSON503      *GetDomainTimelineErrorResponseJSON503
 	JSONDefault  *GetDomainTimelineErrorResponseJSONDefault
+}
+
+type DisableLocalEmbeddingsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON401      *DisableLocalEmbeddingsErrorResponse
+	JSON503      *DisableLocalEmbeddingsErrorResponseJSON
+	JSONDefault  *DisableLocalEmbeddingsErrorResponseJSONDefault
 }
 
 type GetLocalEmbeddingsResp struct {

@@ -13,6 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // runHybridSearch executes vector or hybrid search through the configured
@@ -24,7 +26,7 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 		return errors.New("invocation state is unavailable")
 	}
 	logger := state.logger
-	if isRemoteModeFor(state) && len(state.cfg.Remote.CredentialProvider) > 0 {
+	if isRemoteModeFor(state) && state.cfg.Remote.CredentialProvider != nil && state.cfg.Remote.Delegation != nil {
 		// The helper's bearer covers credentialprovider.ReadOperations, and a
 		// source-scoped archive serves keyword search only.
 		return fmt.Errorf("--mode=%s is not available through a remote with credential_provider; use --mode=fts", mode)
@@ -54,9 +56,14 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 	if cmd.Flags().Changed("rerank") {
 		rerank = &searchRerank
 	}
+	var filter query.MessageFilter
+	if searchSourceID != 0 {
+		filter.SourceID = &searchSourceID
+	}
 	resp, err := s.GetCLIHybridSearch(cmd.Context(), daemonclient.CLIHybridSearchRequest{
 		Query:        queryStr,
 		Account:      searchAccount,
+		Filter:       filter,
 		Collection:   searchCollection,
 		MessageTypes: searchMessageTypes,
 		Mode:         mode,
@@ -112,6 +119,9 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Hint: "+hint["message"])
 		}
 	}()
+	for i, r := range resp.Results {
+		resp.Results[i].SentAt = textutil.InDisplayZone(r.SentAt, r.Message.MessageType, dayLocation(state))
+	}
 	return outputHybridResultsTable(resp, explain)
 }
 
@@ -150,7 +160,7 @@ func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybri
 		}
 		headers = append(headers, "RRF", "BM25", "VEC")
 	}
-	states := searchTableStates(len(results), func(i int) []string { return results[i].Message.Labels })
+	states := searchTableStates(len(results), func(i int) ([]string, bool) { return results[i].Message.Labels, results[i].Message.IsDraft })
 	if states != nil {
 		headers = append(headers, "STATE")
 	}
@@ -169,7 +179,7 @@ func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybri
 		}
 		row := []searchTableCell{
 			{text: strconv.FormatInt(r.ID, 10)},
-			{text: r.SentAt.Format("2006-01-02")},
+			{text: formatSummaryDate(r.SentAt)},
 			{text: normalizeSearchTableText(from)},
 			subject,
 		}
@@ -213,14 +223,18 @@ func outputHybridResultsJSON(resp *daemonclient.CLIHybridSearch, explain bool) e
 	rows := make([]map[string]any, len(resp.Results))
 	for i, r := range resp.Results {
 		row := map[string]any{
+			"is_draft":            r.Message.IsDraft,
 			"id":                  r.ID,
 			"subject":             r.Subject,
 			"from_email":          r.FromEmail,
-			"sent_at":             r.SentAt.Format(time.RFC3339),
+			"sent_at":             r.SentAt.Format(time.RFC3339Nano),
 			"boosted":             r.SubjectBoosted,
 			"conversation_id":     r.Message.ConversationID,
 			"snippet":             r.Message.Snippet,
 			"hidden_text_present": r.Message.HiddenTextPresent,
+		}
+		if r.Message.MessageType != "" {
+			row["message_type"] = r.Message.MessageType
 		}
 		if r.AttachmentCount != nil {
 			row["attachment_count"] = *r.AttachmentCount

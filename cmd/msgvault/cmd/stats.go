@@ -6,10 +6,14 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/clioutput"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
+	statsSourceID   int64
 	statsAccount    string
 	statsCollection string
 )
@@ -27,7 +31,6 @@ Use --json for structured counts. For custom counts use query, for example:
 	Example: `  msgvault stats
   msgvault stats --account you@example.com`,
 	Args: cobra.NoArgs,
-	RunE: runStats,
 }
 
 type statsJSONOutput struct {
@@ -49,26 +52,44 @@ type statsJSONScope struct {
 	SourceCount int64  `json:"source_count"`
 }
 
-func runStats(cmd *cobra.Command, _ []string) error {
+// statsResult holds the counts and what they cover, which each format words
+// differently.
+type statsResult struct {
+	stats            *store.Stats
+	store            HTTPStoreInfo
+	database         string
+	label            string
+	scopeLabel       string
+	scopeSourceCount int
+	accountScope     bool
+	scoped           bool
+	hostScoped       bool
+	showSize         bool
+}
+
+func runStats(cmd *cobra.Command, _ []string) (statsResult, error) {
+	if cmd.Flags().Changed("source-id") && statsSourceID <= 0 {
+		return statsResult{}, usageErr(cmd, errors.New("source ID must be positive"))
+	}
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil || state.logger == nil {
-		return errors.New("configuration is unavailable")
+		return statsResult{}, errors.New("configuration is unavailable")
 	}
 	cfg := state.cfg
 	logger := state.logger
-	out := cmd.OutOrStdout()
-	scoped := statsAccount != "" || statsCollection != ""
+	accountScope := statsAccount != "" || statsSourceID != 0
+	scoped := accountScope || statsCollection != ""
 
 	s, info, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return statsResult{}, fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = s.Close() }()
 
-	resp, err := s.GetCLIStats(cmd.Context(), statsAccount, statsCollection)
+	resp, err := s.GetCLIStats(cmd.Context(), statsAccount, statsCollection, statsSourceID)
 	if err != nil {
 		logger.Warn("stats failed", "error", err.Error())
-		return fmt.Errorf("get stats: %w", err)
+		return statsResult{}, fmt.Errorf("get stats: %w", err)
 	}
 	dbStats := resp.Stats
 	// A host that limits an unscoped request to some sources labels the
@@ -76,15 +97,19 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	hostScoped := !scoped && resp.ScopeLabel != ""
 	showSize := !hostScoped && info.Kind != HTTPStoreAgentDelegated
 	logger.Info("stats",
-		tableMessages, dbStats.MessageCount,
+		cachebuild.TableMessages, dbStats.MessageCount,
 		"threads", dbStats.ThreadCount,
-		tableAttachments, dbStats.AttachmentCount,
-		tableLabels, dbStats.LabelCount,
+		cachebuild.TableAttachments, dbStats.AttachmentCount,
+		cachebuild.TableLabels, dbStats.LabelCount,
 		"accounts", dbStats.SourceCount,
 		"db_bytes", dbStats.DatabaseSize,
 	)
 
 	label := resp.ScopeLabel
+	if statsSourceID != 0 {
+		// Sources can share an address, so name the one counted.
+		label = fmt.Sprintf("%s (source ID %d)", label, statsSourceID)
+	}
 	if scoped && label == "" {
 		if statsAccount != "" {
 			label = statsAccount
@@ -92,54 +117,61 @@ func runStats(cmd *cobra.Command, _ []string) error {
 			label = statsCollection
 		}
 	}
-	jsonOutput, _ := cmd.Flags().GetBool("json")
-	if jsonOutput {
-		scope := statsJSONScope{Kind: "archive", SourceCount: dbStats.SourceCount}
-		switch {
-		case statsAccount != "":
-			scope.Kind = "account"
-		case statsCollection != "":
-			scope.Kind = "collection"
-		case info.Kind == HTTPStoreAgentDelegated:
-			scope.Kind = "agent_grant"
-		case hostScoped:
-			scope.Kind = "authorized_sources"
-		}
-		if scoped || hostScoped || info.Kind == HTTPStoreAgentDelegated {
-			scope.Label = label
-		}
-		result := statsJSONOutput{
-			TotalMessages:         dbStats.MessageCount + dbStats.SourceDeletedCount,
-			ActiveMessages:        dbStats.MessageCount,
-			SourceDeletedMessages: dbStats.SourceDeletedCount,
-			TotalThreads:          dbStats.ThreadCount,
-			TotalAttachments:      dbStats.AttachmentCount,
-			TotalLabels:           dbStats.LabelCount,
-			TotalAccounts:         dbStats.SourceCount,
-			Scope:                 scope,
-		}
-		if showSize {
-			result.DatabaseSizeBytes = &dbStats.DatabaseSize
-			result.DatabaseSizeScope = "global"
-		}
-		return printJSONTo(out, result)
-	}
+	return statsResult{
+		stats: dbStats, store: info, database: cfg.DatabaseLabel(), label: label,
+		scopeLabel: resp.ScopeLabel, scopeSourceCount: resp.ScopeSourceCount,
+		accountScope: accountScope, scoped: scoped, hostScoped: hostScoped, showSize: showSize,
+	}, nil
+}
 
-	if scoped {
-		printScopedStats(out, dbStats, statsAccount != "", label, resp.ScopeSourceCount, showSize)
+func writeStatsJSON(w io.Writer, r statsResult) error {
+	scope := statsJSONScope{Kind: "archive", SourceCount: r.stats.SourceCount}
+	switch {
+	case r.accountScope:
+		scope.Kind = "account"
+	case statsCollection != "":
+		scope.Kind = "collection"
+	case r.store.Kind == HTTPStoreAgentDelegated:
+		scope.Kind = "agent_grant"
+	case r.hostScoped:
+		scope.Kind = "authorized_sources"
+	}
+	if r.scoped || r.hostScoped || r.store.Kind == HTTPStoreAgentDelegated {
+		scope.Label = r.label
+	}
+	result := statsJSONOutput{
+		TotalMessages:         r.stats.MessageCount + r.stats.SourceDeletedCount,
+		ActiveMessages:        r.stats.MessageCount,
+		SourceDeletedMessages: r.stats.SourceDeletedCount,
+		TotalThreads:          r.stats.ThreadCount,
+		TotalAttachments:      r.stats.AttachmentCount,
+		TotalLabels:           r.stats.LabelCount,
+		TotalAccounts:         r.stats.SourceCount,
+		Scope:                 scope,
+	}
+	if r.showSize {
+		result.DatabaseSizeBytes = &r.stats.DatabaseSize
+		result.DatabaseSizeScope = "global"
+	}
+	return clioutput.WriteIndentedJSON(w, result)
+}
+
+func writeStats(out io.Writer, r statsResult) error {
+	if r.scoped {
+		printScopedStats(out, r.stats, r.accountScope, r.label, r.scopeSourceCount, r.showSize)
 		return nil
 	}
 
-	if info.Kind == HTTPStoreConfiguredRemote || info.Kind == HTTPStoreAgentDelegated {
-		_, _ = fmt.Fprintf(out, "Remote: %s\n", info.URL)
+	if r.store.Kind == HTTPStoreConfiguredRemote || r.store.Kind == HTTPStoreAgentDelegated {
+		_, _ = fmt.Fprintf(out, "Remote: %s\n", r.store.URL)
 	} else {
-		_, _ = fmt.Fprintf(out, "Database: %s\n", cfg.DatabaseDSN())
+		_, _ = fmt.Fprintf(out, "Database: %s\n", r.database)
 	}
-	if hostScoped {
-		_, _ = fmt.Fprintf(out, "Scope: %s\n", resp.ScopeLabel)
+	if r.hostScoped {
+		_, _ = fmt.Fprintf(out, "Scope: %s\n", r.scopeLabel)
 	}
 
-	printStats(out, dbStats, showSize)
+	printStats(out, r.stats, r.showSize)
 	return nil
 }
 
@@ -180,7 +212,7 @@ func printStats(w io.Writer, s *store.Stats, showSize bool) {
 	_, _ = fmt.Fprintf(w, "  Labels:      %s\n", formatCount(s.LabelCount))
 	_, _ = fmt.Fprintf(w, "  Accounts:    %s\n", formatCount(s.SourceCount))
 	if showSize {
-		_, _ = fmt.Fprintf(w, "  Size:        %.2f MB\n", float64(s.DatabaseSize)/(1024*1024))
+		_, _ = fmt.Fprintf(w, "  Size:        %s\n", export.FormatBytesLong(s.DatabaseSize))
 	}
 }
 
@@ -189,6 +221,7 @@ func init() {
 	statsCmd.Flags().StringVar(&statsAccount, "account", "", "Show stats for a specific account")
 	statsCmd.Flags().StringVar(&statsCollection, "collection", "",
 		"Show stats for all member accounts of one collection")
-	statsCmd.Flags().Bool("json", false, "Output as JSON")
-	statsCmd.MarkFlagsMutuallyExclusive("account", "collection")
+	clioutput.BindResult(statsCmd, runStats, writeStatsJSON, writeStats)
+	statsCmd.Flags().Int64Var(&statsSourceID, "source-id", 0, "Show stats for one source ID (see msgvault account list)")
+	statsCmd.MarkFlagsMutuallyExclusive("account", "collection", "source-id")
 }

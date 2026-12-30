@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
 
 const (
@@ -17,7 +19,7 @@ func (s *Server) changeFeedGuard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.requestAuthentication(r).Mode == AuthModeLoopback &&
 			s.crossOriginAmbientReadRequest(r) {
-			writeError(w, http.StatusForbidden, "cross_origin_loopback",
+			apiwire.WriteError(w, http.StatusForbidden, "cross_origin_loopback",
 				"Keyless loopback change-feed requests must be same-origin; "+
 					"configure an API key for cross-origin access")
 			return
@@ -42,11 +44,18 @@ func (s *Server) changeFeedGuard(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) crossOriginAmbientReadRequest(r *http.Request) bool {
-	if len(r.Header.Values("Origin")) > 0 {
-		security, ok := securityFromRequest(r)
-		if !ok || !ambientOriginAllowed(r, security.scheme, security.host) {
-			return true
-		}
+	security, ok := securityFromRequest(r)
+	if !ok && len(r.Header.Values("Origin")) > 0 {
+		return true
+	}
+	return crossOriginRead(r, security.scheme, security.host)
+}
+
+// crossOriginRead reports whether a browser says that a page of another origin
+// makes this request to scheme and host. Other clients send neither header.
+func crossOriginRead(r *http.Request, scheme, host string) bool {
+	if !ambientOriginAllowed(r, scheme, host) {
+		return true
 	}
 
 	values := r.Header.Values("Sec-Fetch-Site")
@@ -62,4 +71,8 @@ func (s *Server) crossOriginAmbientReadRequest(r *http.Request) bool {
 	default:
 		return true
 	}
+}
+
+func (s *Server) guardedMessageChanges(w http.ResponseWriter, r *http.Request) {
+	s.changeFeedGuard(s.handleMessageChanges)(w, r)
 }

@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // ImportEntry is one provider-neutral identity supplied by a user-owned file.
@@ -59,7 +60,7 @@ var errTrailingImportJSON = errors.New("identity import must contain a single JS
 // ParseImport reads text or strict JSON identity input, validates every row,
 // merges case-folded duplicates, and returns stable normalized ordering.
 func ParseImport(r io.Reader, format string) ([]ImportEntry, error) {
-	data, err := io.ReadAll(r)
+	data, err := io.ReadAll(textutil.WithoutUTF8BOM(r))
 	if err != nil {
 		return nil, fmt.Errorf("read identity import: %w", err)
 	}
@@ -177,7 +178,7 @@ func parseTextImport(data []byte) []ImportEntry {
 	lines := strings.Split(string(data), "\n")
 	entries := make([]ImportEntry, 0, len(lines))
 	for _, line := range lines {
-		identifier := strings.TrimSpace(line)
+		identifier := strings.TrimSpace(strings.TrimPrefix(line, "\uFEFF"))
 		if identifier == "" || strings.HasPrefix(identifier, "#") {
 			continue
 		}

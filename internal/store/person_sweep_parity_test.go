@@ -192,9 +192,9 @@ func (r *paritySourceRecorder) LoadPersonSweepWindow(
 }
 
 func (r *paritySourceRecorder) LoadPersonFactState(
-	ctx context.Context, personID int64, catalog personfacts.Catalog,
+	ctx context.Context, personID int64, catalog personfacts.Catalog, scope peoplesweep.FactScope,
 ) (peoplesweep.PersonFactState, error) {
-	return r.store.LoadPersonFactState(ctx, personID, catalog)
+	return r.store.LoadPersonFactState(ctx, personID, catalog, scope)
 }
 
 func (r *paritySourceRecorder) BuildPersonSweepEvidenceStatusChanges(
@@ -208,6 +208,10 @@ type paritySinkRecorder struct {
 	mu       sync.Mutex
 	requests []peoplesweep.ApplyRequest
 	results  []peoplesweep.ApplyResult
+}
+
+func (r *paritySinkRecorder) RecheckPersonSweepEvidence(ctx context.Context, l peoplesweep.Lease, g personfacts.GenerationInput) (peoplesweep.ApplyMutationMetadata, error) {
+	return r.store.RecheckPersonSweepEvidence(ctx, l, g)
 }
 
 func (r *paritySinkRecorder) ApplyPersonSweepStatusOnly(

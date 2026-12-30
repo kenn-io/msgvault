@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -170,7 +171,7 @@ func TestHydratorBuildsCanonicalSnapshotWithoutInventingOrganizer(t *testing.T) 
 	assert.Contains(hydrated.Notes, "Nested action item.")
 	assert.Equal("Test Speaker: Ready to ship.", hydrated.Transcript)
 
-	snapshot, err := hydrated.ArchiveSnapshot(17, "work", "user@example.com")
+	snapshot, err := hydrated.ArchiveSnapshot(17, "work", "user@example.com", time.UTC)
 	require.NoError(err)
 	assert.Equal(int64(17), snapshot.SourceID)
 	assert.Equal("meeting-1", snapshot.SourceMessageID)
@@ -360,7 +361,7 @@ func TestHydratorDegradesWhenUserInformationIsUnavailable(t *testing.T) {
 	assert.Equal([]string{"user-1", "user-2"}, hydrated.UnresolvedAttendeeIDs)
 	assert.Contains(hydrated.Warnings, "Notion User Information access unavailable; attendee emails were not resolved")
 
-	snapshot, err := hydrated.ArchiveSnapshot(17, "work", "user@example.com")
+	snapshot, err := hydrated.ArchiveSnapshot(17, "work", "user@example.com", time.UTC)
 	require.NoError(err)
 	assert.Contains(snapshot.Body, "Attendees: user-1, user-2")
 }
@@ -633,7 +634,17 @@ func TestHydratorSkipsNestedMeetingAndReadsSibling(t *testing.T) {
 	hydrated, err := NewHydrator(source).Hydrate(t.Context(), hydrationMeeting())
 	require.NoError(t, err)
 	assert.Contains(t, hydrated.Notes, "Sibling action")
-	snapshot, err := hydrated.ArchiveSnapshot(1, "example", "")
+	snapshot, err := hydrated.ArchiveSnapshot(1, "example", "", time.UTC)
 	require.NoError(t, err)
 	assert.Contains(t, string(snapshot.Raw), `"id":"other-meeting"`)
+}
+
+func TestRenderTreeTodoMarkers(t *testing.T) {
+	var tree blockTree
+	require.NoError(t, json.Unmarshal([]byte(`[
+		{"type":"to_do","to_do":{"checked":true,"rich_text":[]}},
+		{"type":"to_do","to_do":{"checked":false,"rich_text":[{"plain_text":"Issue refund"}]}},
+		{"type":"to_do","to_do":{"rich_text":[{"plain_text":"Refund"}]}}
+	]`), &tree.Blocks))
+	assert.Equal(t, "- [x]\n- [ ] Issue refund\nRefund", renderTree(tree))
 }

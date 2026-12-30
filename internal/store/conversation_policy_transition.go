@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const (
@@ -979,7 +980,7 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 			idStr := strconv.FormatInt(id, 10)
 			keys = append(keys, conversationPolicyActivityDirtyPrefix+idStr, conversationPolicyFutureActivityPrefix+idStr)
 		}
-		if err := queryInChunksContext(ctx, q, keys, nil, `SELECT key, value FROM archive_metadata WHERE key IN (%s)`, func(rows *loggedRows) error {
+		if err := queryInChunksContext(ctx, q, keys, nil, `SELECT key, value FROM archive_metadata WHERE key IN (%s)`, func(rows *sqltrace.Rows) error {
 			var key, value string
 			if scanErr := rows.Scan(&key, &value); scanErr != nil {
 				return scanErr
@@ -1447,12 +1448,12 @@ func (s *Store) loadConversationPolicyCandidatesWith(
 			// Select managed room IDs before joining their details. Combining
 			// source types and saved tiers in one OR makes PostgreSQL visit
 			// every email thread, even when none has policy state.
-			// Keep prior cold exceptions discoverable after config removal.
+			// Keep prior non-full exceptions discoverable after config removal.
 			var filterBuilder strings.Builder
 			filterBuilder.WriteString(` WHERE c.id IN (
 				SELECT managed.id FROM conversations managed JOIN sources owner ON owner.id=managed.source_id
 				WHERE owner.source_type IN ('beeper','slack','slackdump','discord','teams')
-				UNION SELECT conversation_id FROM conversation_policy WHERE COALESCE(override_tier,'')<>'' OR effective_tier='cold'`)
+				UNION SELECT conversation_id FROM conversation_policy WHERE COALESCE(override_tier,'')<>'' OR effective_tier<>'full'`)
 			for _, override := range settings.Overrides {
 				filterBuilder.WriteString(` UNION SELECT managed.id FROM conversations managed JOIN sources owner ON owner.id=managed.source_id
 					WHERE owner.source_type=? AND owner.identifier=? AND managed.source_conversation_id=?`)
@@ -1541,7 +1542,7 @@ func (s *Store) populateInheritedPolicyOverridesWith(
 			 FROM conversations c
 			 JOIN conversation_policy p ON p.conversation_id = c.id
 			 WHERE c.source_id = ? AND c.source_conversation_id IN (%s) AND COALESCE(p.override_tier, '') <> ''`,
-			func(rows *loggedRows) error {
+			func(rows *sqltrace.Rows) error {
 				var providerID, override string
 				if err := rows.Scan(&providerID, &override); err != nil {
 					return err
@@ -1564,32 +1565,31 @@ func (s *Store) populateInheritedPolicyOverridesWith(
 	return nil
 }
 
+// explicitOverride returns the tier that the user chose for the room, or for the
+// room it belongs to. It is empty without such a choice.
+func (c conversationPolicyCandidate) explicitOverride(settings conversationpolicy.Settings) conversationpolicy.Tier {
+	configured := func(providerID string) conversationpolicy.Tier {
+		for _, o := range settings.Overrides {
+			if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == providerID {
+				return o.Tier
+			}
+		}
+		return ""
+	}
+	override := cmp.Or(c.row.Override, configured(c.row.ProviderID))
+	if override == "" && c.parentProviderID != "" {
+		override = cmp.Or(c.inheritedOverride, configured(c.parentProviderID))
+	}
+	return override
+}
+
 func evaluateConversationPolicyCandidate(
 	c conversationPolicyCandidate,
 	settings conversationpolicy.Settings,
 	now time.Time,
 ) (conversationpolicy.Tier, bool, error) {
 	tier := conversationpolicy.Full
-	override := c.row.Override
-	if override == "" {
-		for _, o := range settings.Overrides {
-			if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.row.ProviderID {
-				override = o.Tier
-				break
-			}
-		}
-	}
-	if override == "" && c.parentProviderID != "" {
-		override = c.inheritedOverride
-		if override == "" {
-			for _, o := range settings.Overrides {
-				if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.parentProviderID {
-					override = o.Tier
-					break
-				}
-			}
-		}
-	}
+	override := c.explicitOverride(settings)
 	var err error
 	if conversationpolicy.Supported(c.row.SourceType) {
 		tier, err = conversationpolicy.Evaluate(conversationpolicy.Input{

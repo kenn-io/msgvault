@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 func TestModelUpdateAnalyticsNotice(t *testing.T) {
@@ -26,7 +27,7 @@ func TestDebouncedMalformedSearchStaysInlineAndDoesNotReplaceActiveQuery(t *test
 	assertions := assert.New(t)
 	model := NewBuilder().WithLevel(levelMessageList).Build()
 	model.inlineSearchActive = true
-	model.searchMode = searchModeFast
+	model.searchMode = actions.SearchModeFast
 	model.searchQuery = "working query"
 	model.searchRequestID = 4
 	model.loadRequestID = 6
@@ -84,7 +85,7 @@ func TestDebouncedSemanticOperatorOnlySearchStaysInline(t *testing.T) {
 	assertions := assert.New(t)
 	model := NewBuilder().WithLevel(levelMessageList).Build()
 	model.inlineSearchActive = true
-	model.searchMode = searchModeSemantic
+	model.searchMode = actions.SearchModeSemantic
 	model.searchQuery = "working query"
 	model.inlineSearchDebounce = 8
 	model.searchInput.SetValue("message_type:email")
@@ -178,7 +179,7 @@ func TestLoadSearchDeepPreservesCompleteViewFilter(t *testing.T) {
 		}, nil
 	}
 	model := New(engine, Options{DataDir: "/tmp/test", Version: "test"})
-	model.searchMode = searchModeDeep
+	model.searchMode = actions.SearchModeDeep
 	model.searchFilter = query.MessageFilter{
 		SenderName:        "Alice",
 		RecipientName:     "Bob",
@@ -194,7 +195,7 @@ func TestLoadSearchDeepPreservesCompleteViewFilter(t *testing.T) {
 	assertions.Equal("example.com", gotFilter.Domain)
 	assertions.Equal("Work", gotFilter.Label)
 	assertions.True(gotFilter.MatchesEmpty(query.ViewLabels))
-	assertions.Equal(emailMessageType, gotFilter.MessageType)
+	assertions.Equal(actions.EmailMessageType, gotFilter.MessageType)
 	requirements.NotNil(msg.stats)
 	assertions.Equal(int64(2), msg.totalCount)
 	assertions.Equal(int64(2), msg.stats.MessageCount)
@@ -214,7 +215,7 @@ func TestLoadSearchDeepClearsStaleStatsWhenBackendOmitsStats(t *testing.T) {
 		}, nil
 	}
 	model := New(engine, Options{DataDir: "/tmp/test", Version: "test"})
-	model.searchMode = searchModeDeep
+	model.searchMode = actions.SearchModeDeep
 	model.contextStats = &query.TotalStats{MessageCount: 99, TotalSize: 12345}
 
 	msg, ok := model.loadSearch("matching")().(searchResultsMsg)
@@ -329,7 +330,8 @@ func TestModel_Update_DataLoaded_HandlesError(t *testing.T) {
 
 func TestModel_Update_StatsLoaded_HandlesError(t *testing.T) {
 	model := NewBuilder().Build()
-	originalStats := model.stats
+	originalStats := &query.TotalStats{MessageCount: 7}
+	model.stats = originalStats
 
 	msg := statsLoadedMsg{err: errors.New("stats query failed")}
 	updatedModel, _ := model.Update(msg)
@@ -337,17 +339,6 @@ func TestModel_Update_StatsLoaded_HandlesError(t *testing.T) {
 
 	// Stats should remain unchanged on error
 	assert.Same(t, originalStats, m.stats, "stats should not change on error")
-}
-
-func TestModel_Update_AccountsLoaded_HandlesError(t *testing.T) {
-	model := NewBuilder().Build()
-
-	msg := accountsLoadedMsg{err: errors.New("accounts query failed")}
-	updatedModel, _ := model.Update(msg)
-	m := asModel(t, updatedModel)
-
-	// Accounts should remain empty on error
-	assert.Empty(t, m.accounts, "expected no accounts on error")
 }
 
 func TestModel_Update_MessagesLoaded_HandlesError(t *testing.T) {
@@ -1024,4 +1015,21 @@ func TestModel_Update_SearchResults_AppendWithNilContextStats(t *testing.T) {
 	// contextStats should remain nil when unknown total and no pre-existing contextStats
 	// (the code only updates MessageCount when contextStats != nil)
 	assert.Nil(t, m.contextStats, "expected contextStats to remain nil when not pre-existing")
+}
+
+func TestThreadViewHomeAndEndKeys(t *testing.T) {
+	assert := assert.New(t)
+	model := NewBuilder().WithLevel(levelThreadView).WithPageSize(10).Build()
+	model.threadMessages = makeMessages(30)
+	last := len(model.threadMessages) - 1
+
+	for _, end := range []tea.KeyPressMsg{{Code: tea.KeyEnd}, key('G')} {
+		model, _ = sendKey(t, model, end)
+		assert.Equal(last, model.threadCursor, end.String())
+		assert.Equal(len(model.threadMessages)-model.visibleRows(), model.threadScrollOffset, end.String())
+
+		model, _ = sendKey(t, model, keyHome())
+		assert.Zero(model.threadCursor)
+		assert.Zero(model.threadScrollOffset)
+	}
 }

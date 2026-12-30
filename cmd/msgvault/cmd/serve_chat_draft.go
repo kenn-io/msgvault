@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 // chatDraftOutput reports a local chat draft. Location is always msgvault:
@@ -50,14 +51,15 @@ func chatDraftAuthorizer(grant *agentgrant.Grant, permissions ...agentgrant.Perm
 	}
 }
 
-// redactChatDraft keeps delete access metadata-only and hides reply parent IDs
+// redactChatDraft keeps delete access metadata-only, withholds sign-in codes, and hides reply parent IDs
 // from lifecycle operations that do not authorize the parent message.
 func redactChatDraft(grant *agentgrant.Grant, draft store.ChatDraft) store.ChatDraft {
 	if grant == nil {
 		return draft
 	}
 	selected, ok := grant.MatchingSource(agentgrant.SourceRef{Type: draft.SourceType, Identifier: draft.SourceIdentifier})
-	if !ok || !grant.HasPermission(agentgrant.PermissionDraftEdit) {
+	if !ok || !grant.HasPermission(agentgrant.PermissionDraftEdit) ||
+		!grant.HasPermission(agentgrant.PermissionVerificationRead) && verification.Is(verification.Content{Text: draft.Body}) {
 		draft.Body = ""
 	}
 	if !ok || len(selected.IncomingSenderKeys) > 0 {
@@ -134,11 +136,11 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
 	ctx context.Context, intent draftLifecycleIntent, grant *agentgrant.Grant, emit func(api.CLIRunEvent) error,
 ) error {
-	if intent.Operation == api.CLIRunDraftRecoverCommand {
+	if intent.Operation == api.DraftRecover {
 		return draftReplyError("not_supported", errors.New("local chat drafts have nothing to recover"))
 	}
 	// Chat drafts carry no sender, so draft.create alone never reads them.
-	permissions := slices.DeleteFunc(api.CLIRunDraftLifecyclePermissions(intent.Operation), func(p agentgrant.Permission) bool { return p == agentgrant.PermissionDraftCreate })
+	permissions := slices.DeleteFunc(api.DraftLifecyclePermissions(intent.Operation), func(p agentgrant.Permission) bool { return p == agentgrant.PermissionDraftCreate })
 	authorize := chatDraftAuthorizer(grant, permissions...)
 	if intent.ConversationID != 0 {
 		drafts, err := a.store.ListChatDraftsContext(ctx, intent.ConversationID, authorize)
@@ -159,7 +161,7 @@ func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
 	}
 	status := "ok"
 	switch intent.Operation {
-	case api.CLIRunDraftEditCommand:
+	case api.DraftEdit:
 		status = "edited"
 		if err := invalidChatDraftBody(intent.Body); err != nil {
 			return err
@@ -174,7 +176,7 @@ func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
 		}
 		intent.lint = lint
 		draft, err = a.store.UpdateChatDraftContext(ctx, draft.DraftID, intent.Revision, intent.Body)
-	case api.CLIRunDraftDeleteCommand:
+	case api.DraftDelete:
 		status = "deleted"
 		err = a.store.DeleteChatDraftContext(ctx, draft.DraftID, intent.Revision)
 	}

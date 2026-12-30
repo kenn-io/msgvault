@@ -11,6 +11,7 @@ import (
 	Require "github.com/stretchr/testify/require" //nolint:importas // Keep package constructors available to assertion helpers in nested scopes.
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestDirectoryPeopleAddressLookupUsesCurrentSavedPeople(t *testing.T) {
@@ -24,7 +25,7 @@ func TestDirectoryPeopleAddressLookupUsesCurrentSavedPeople(t *testing.T) {
 	require.NoError(err)
 	alpha, err = st.UpdatePersonDisplayNameContext(ctx, alpha.ID, alpha.Revision, new("Curated Alpha"))
 	require.NoError(err)
-	beta := createDirectoryPerson(t, st, "Curated Beta", "beta@example.test", "friend", "inactive", "Example Co")
+	beta := storetest.CreateDirectoryPerson(t, st, "Curated Beta", "beta@example.test", "friend", "inactive", "Example Co")
 	_, err = st.EnsureParticipant("unpromoted@example.test", "Observed Only", "example.test")
 	require.NoError(err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE participants SET phone_number = ? WHERE id = ?`), "+12025550123", participant)
@@ -76,7 +77,7 @@ func TestDirectoryPeopleAddressLookupUsesCurrentSavedPeople(t *testing.T) {
 			require := Require.New(t)
 			page, err := st.DirectoryPeoplePageContext(ctx, store.DirectoryPeopleQuery{Address: tc.address, Query: tc.query})
 			require.NoError(err)
-			assert.Equal(tc.want, directoryPersonIDs(page.People))
+			assert.Equal(tc.want, storetest.DirectoryPersonIDs(page.People))
 		})
 	}
 
@@ -95,22 +96,51 @@ func TestDirectoryPeopleAddressLookupUsesCurrentSavedPeople(t *testing.T) {
 	require.NoError(err)
 	page, err = st.DirectoryPeoplePageContext(ctx, store.DirectoryPeopleQuery{Address: "alias@example.test"})
 	require.NoError(err)
-	assert.Equal([]int64{beta.ID}, directoryPersonIDs(page.People))
+	assert.Equal([]int64{beta.ID}, storetest.DirectoryPersonIDs(page.People))
+}
+
+func TestProfilePeersFollowUnlinkedBindings(t *testing.T) {
+	require := Require.New(t)
+	assert := Assert.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	work, err := st.EnsureParticipant("alex@work.example.test", "Alex Example", "work.example.test")
+	require.NoError(err)
+	home, err := st.EnsureParticipant("alex@home.example.test", "Alex Example", "home.example.test")
+	require.NoError(err)
+	other, err := st.EnsureParticipant("other@example.test", "Other Example", "example.test")
+	require.NoError(err)
+	_, err = st.LinkParticipants(work, home)
+	require.NoError(err)
+	_, _, err = st.CreatePersonFromParticipantContext(ctx, work)
+	require.NoError(err)
+	_, _, err = st.CreatePersonFromParticipantContext(ctx, other)
+	require.NoError(err)
+
+	linked, err := st.ProfilePeersContext(ctx, []int64{work, home, other})
+	require.NoError(err)
+	assert.Empty(linked, "one linked contact is one row")
+
+	_, err = st.UnlinkParticipants(work, home)
+	require.NoError(err)
+	unlinked, err := st.ProfilePeersContext(ctx, []int64{work, home, other})
+	require.NoError(err)
+	assert.Equal(map[int64][]int64{work: {home}, home: {work}}, unlinked)
 }
 
 func TestDirectoryPeopleAddressLookupBindsCursor(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
 	st := testutil.NewTestStore(t)
-	alpha := createDirectoryPerson(t, st, "Alpha Example", "alpha@example.test", "friend", "inactive", "Example Co")
-	beta := createDirectoryPerson(t, st, "Beta Example", "beta@example.test", "friend", "inactive", "Example Co")
+	alpha := storetest.CreateDirectoryPerson(t, st, "Alpha Example", "alpha@example.test", "friend", "inactive", "Example Co")
+	beta := storetest.CreateDirectoryPerson(t, st, "Beta Example", "beta@example.test", "friend", "inactive", "Example Co")
 	first, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: "example.test", Limit: 1})
 	require.NoError(err)
 	require.NotEmpty(first.NextCursor)
-	assert.Equal([]int64{alpha.ID}, directoryPersonIDs(first.People))
+	assert.Equal([]int64{alpha.ID}, storetest.DirectoryPersonIDs(first.People))
 	second, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: " EXAMPLE.TEST ", Limit: 1, Cursor: first.NextCursor})
 	require.NoError(err)
-	assert.Equal([]int64{beta.ID}, directoryPersonIDs(second.People))
+	assert.Equal([]int64{beta.ID}, storetest.DirectoryPersonIDs(second.People))
 	_, err = st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: "alpha", Limit: 1, Cursor: first.NextCursor})
 	require.ErrorIs(err, store.ErrInvalidDirectoryCursor)
 	_, err = st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Limit: 1, Cursor: first.NextCursor})
@@ -119,8 +149,8 @@ func TestDirectoryPeopleAddressLookupBindsCursor(t *testing.T) {
 
 func TestDirectoryPeopleAddressLookupExcludesLanguageMetadata(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	language := createDirectoryPerson(t, st, "Language Example", "language@example.test", "friend", "inactive", "Example Co")
-	address := createDirectoryPerson(t, st, "Address Example", "en-gb@example.test", "friend", "inactive", "Example Co")
+	language := storetest.CreateDirectoryPerson(t, st, "Language Example", "language@example.test", "friend", "inactive", "Example Co")
+	address := storetest.CreateDirectoryPerson(t, st, "Address Example", "en-gb@example.test", "friend", "inactive", "Example Co")
 	_, err := st.AddPersonContactPointContext(t.Context(), language.ID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressLanguage, OriginalValue: "en-GB",
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
@@ -128,12 +158,12 @@ func TestDirectoryPeopleAddressLookupExcludesLanguageMetadata(t *testing.T) {
 	Require.NoError(t, err)
 	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: "en-GB"})
 	Require.NoError(t, err)
-	Assert.Equal(t, []int64{address.ID}, directoryPersonIDs(page.People))
+	Assert.Equal(t, []int64{address.ID}, storetest.DirectoryPersonIDs(page.People))
 }
 
 func TestDirectoryPeopleAddressLookupUnicodeParity(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	person := createDirectoryPerson(t, st, "Unicode Example", "unicode@example.test", "friend", "inactive", "Example Co")
+	person := storetest.CreateDirectoryPerson(t, st, "Unicode Example", "unicode@example.test", "friend", "inactive", "Example Co")
 	for _, tc := range []struct {
 		name, upper, lower string
 	}{
@@ -155,7 +185,7 @@ func TestDirectoryPeopleAddressLookupUnicodeParity(t *testing.T) {
 			for _, fragment := range []string{tc.lower, tc.upper} {
 				page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: "lookup-" + fragment + "-handle"})
 				Require.NoError(t, err)
-				Assert.Equal(t, []int64{person.ID}, directoryPersonIDs(page.People))
+				Assert.Equal(t, []int64{person.ID}, storetest.DirectoryPersonIDs(page.People))
 			}
 		})
 	}
@@ -164,13 +194,17 @@ func TestDirectoryPeopleAddressLookupUnicodeParity(t *testing.T) {
 func TestDirectoryPeopleAddressLookupRefillsSparsePagesInEveryOrder(t *testing.T) {
 	require := Require.New(t)
 	st := testutil.NewTestStore(t)
-	seedDirectoryLookupPeople(t, st, 0, 2561)
+	// Even after several doublings, each match still requires another fetch.
+	st.SetDirectoryInitialChunkForTest(2)
+	const gap = 17
+	const last = 4 * gap
+	seedDirectoryLookupPeople(t, st, 0, last+1)
 	var matches []int64
-	for index := 0; index <= 2560; index += 640 {
+	for index := 0; index <= last; index += gap {
 		personID := int64(index + 1)
 		matches = append(matches, personID)
 		original := "+12025550123"
-		if index == 2560 {
+		if index == last {
 			// Only the normalized value contains the searched fragment.
 			original = "+1 (202) 555-0123"
 		}
@@ -197,7 +231,7 @@ func TestDirectoryPeopleAddressLookupRefillsSparsePagesInEveryOrder(t *testing.T
 			for index, id := range want {
 				page, err := st.DirectoryPeoplePageContext(t.Context(), query)
 				require.NoError(err)
-				assert.Equal([]int64{id}, directoryPersonIDs(page.People))
+				assert.Equal([]int64{id}, storetest.DirectoryPersonIDs(page.People))
 				if index == len(want)-1 {
 					assert.Empty(page.NextCursor)
 				} else {
@@ -212,8 +246,8 @@ func TestDirectoryPeopleAddressLookupRefillsSparsePagesInEveryOrder(t *testing.T
 func TestDirectoryPeopleAddressLookupRejectsRevokedAnchor(t *testing.T) {
 	require := Require.New(t)
 	st := testutil.NewTestStore(t)
-	alpha := createDirectoryPerson(t, st, "Alpha Example", "alpha@example.test", "friend", "inactive", "Example Co")
-	beta := createDirectoryPerson(t, st, "Beta Example", "beta@example.test", "friend", "inactive", "Example Co")
+	alpha := storetest.CreateDirectoryPerson(t, st, "Alpha Example", "alpha@example.test", "friend", "inactive", "Example Co")
+	beta := storetest.CreateDirectoryPerson(t, st, "Beta Example", "beta@example.test", "friend", "inactive", "Example Co")
 	var anchorPointID int64
 	for _, person := range []*store.Person{alpha, beta} {
 		point, err := st.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
@@ -239,12 +273,12 @@ func TestDirectoryPeopleAddressLookupRejectsReboundAnchor(t *testing.T) {
 	assert := Assert.New(t)
 	require := Require.New(t)
 	f := newPersonSplitFixture(t)
-	createDirectoryPerson(t, f.store, "Zulu Example", "split-absorbed-control@example.test", "friend", "inactive", "Example Co")
+	storetest.CreateDirectoryPerson(t, f.store, "Zulu Example", "split-absorbed-control@example.test", "friend", "inactive", "Example Co")
 	query := store.DirectoryPeopleQuery{Address: "split-absorbed", Limit: 1}
 	page, err := f.store.DirectoryPeoplePageContext(t.Context(), query)
 	require.NoError(err)
 	require.NotEmpty(page.NextCursor)
-	require.Equal([]int64{f.survivor.ID}, directoryPersonIDs(page.People))
+	require.Equal([]int64{f.survivor.ID}, storetest.DirectoryPersonIDs(page.People))
 	current, err := f.store.GetPersonContext(t.Context(), f.survivor.ID)
 	require.NoError(err)
 	split, err := f.store.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{
@@ -259,34 +293,34 @@ func TestDirectoryPeopleAddressLookupRejectsReboundAnchor(t *testing.T) {
 }
 
 func TestDirectoryPeopleAddressMissStatementsGrowLogarithmically(t *testing.T) {
-	for _, order := range []string{store.DirectoryPeopleSortName, store.DirectoryPeopleSortLastContactAsc, store.DirectoryPeopleSortLastContactDesc} {
-		t.Run(order, func(t *testing.T) {
-			assert := Assert.New(t)
-			st := testutil.NewTestStore(t)
-			var baseline int
-			for _, size := range []int{200, 1600} {
-				first := 0
-				if size == 1600 {
-					first = 200
-				}
-				seedDirectoryLookupPeople(t, st, first, size-first)
-				// Refresh the projection before counting the address search itself.
-				Require.NoError(t, st.RefreshDirectoryProjectionContext(t.Context()))
-				logs := captureAttachmentQueryLogs(t)
-				page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: "nobody@nowhere", Sort: order, Limit: 50})
-				Require.NoError(t, err)
-				assert.Empty(page.People)
-				assert.Empty(page.NextCursor)
-				count := strings.Count(logs.String(), `"kind":"query"`)
-				if size == 200 {
-					baseline = count
-				} else {
-					// Allow one extra fetch/verification pair beyond the three doublings.
-					assert.Greater(count, baseline)
-					assert.LessOrEqual(count-baseline, 8)
-				}
+	assert := Assert.New(t)
+	st := testutil.NewTestStore(t)
+	baseline := map[string]int{}
+	// Chunks of 2, 4, 8 and 16 cover three people in two fetches and twenty in four.
+	st.SetDirectoryInitialChunkForTest(2)
+	const small, large = 3, 20
+	for _, size := range []int{small, large} {
+		first := 0
+		if size == large {
+			first = small
+		}
+		seedDirectoryLookupPeople(t, st, first, size-first)
+		// Refresh the projection before counting the address search itself.
+		Require.NoError(t, st.RefreshDirectoryProjectionContext(t.Context()))
+		for _, order := range []string{store.DirectoryPeopleSortName, store.DirectoryPeopleSortLastContactAsc, store.DirectoryPeopleSortLastContactDesc} {
+			logs := storetest.CaptureQueryLogs(t)
+			page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Address: "nobody@nowhere", Sort: order, Limit: 1})
+			Require.NoError(t, err, order)
+			assert.Empty(page.People, order)
+			assert.Empty(page.NextCursor, order)
+			count := strings.Count(logs.String(), `"kind":"query"`)
+			if size == small {
+				baseline[order] = count
+			} else {
+				// Each chunk takes one fetch and one verification.
+				assert.Equal(baseline[order]+4, count, order)
 			}
-		})
+		}
 	}
 }
 

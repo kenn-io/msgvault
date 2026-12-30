@@ -1,22 +1,13 @@
 import type { PersonEnrichmentProviderSetting as ProviderSetting, PersonEnrichmentProviderUpdate as ProviderUpdate } from '../api/generated/models';
 import type {
-  SecretSettingState as GeneratedSecretSettingState,
   Setting as GeneratedSetting,
   SettingGroup as GeneratedSettingGroup,
-  SettingSection as GeneratedSettingSection,
   SettingValue as GeneratedSettingValue,
-  SettingsResponse as GeneratedSettingsResponse,
 } from '../api/generated/models';
 
 export type SettingState = GeneratedSetting;
-export type SettingKind = SettingState['kind'];
-
-export type SecretSettingState = GeneratedSecretSettingState;
-
 export type SettingValue = GeneratedSettingValue;
-export type SettingsDocument = GeneratedSettingsResponse;
 export type SettingGroupState = GeneratedSettingGroup;
-export type SettingSectionState = GeneratedSettingSection;
 
 /** One titled run of settings inside a category, in daemon order. */
 export interface SettingsSection {

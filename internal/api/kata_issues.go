@@ -9,6 +9,9 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/kataevidence"
@@ -91,54 +94,54 @@ type KataIssueResponse struct {
 	Replayed bool             `json:"replayed" doc:"An earlier request with this Idempotency-Key already created the issue"`
 }
 
-func (s *Server) registerKataIssueRoutes(api huma.API) {
+func registerKataIssueRoutes(api huma.API) {
 	prepare := rawAPIV1Operation("prepareKataEvidence", http.MethodPost, "/integrations/kata/evidence/prepare", "Prepare exact message and file evidence for a Kata issue")
-	prepare.RequestBody = jsonRequestBodyFor[KataEvidencePrepareRequest](api)
-	prepare.Responses = jsonResponsesFor[KataEvidencePrepareResponse](api)
-	addErrorResponses(api, prepare.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, prepare, s.handlePrepareKataEvidence)
+	prepare.RequestBody = apiwire.JSONRequestBodyFor[KataEvidencePrepareRequest](api)
+	prepare.Responses = apiwire.JSONResponsesFor[KataEvidencePrepareResponse](api)
+	apiwire.AddErrorResponses(api, prepare.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, prepare, withServer((*Server).handlePrepareKataEvidence))
 
 	create := rawAPIV1Operation("createKataIssue", http.MethodPost, "/integrations/kata/issues", "Create a Kata issue that quotes exact archive evidence")
-	addIdempotencyKeyParameter(&create)
-	create.RequestBody = jsonRequestBodyFor[KataIssueCreateRequest](api)
+	directory.AddIdempotencyKeyParameter(&create)
+	create.RequestBody = apiwire.JSONRequestBodyFor[KataIssueCreateRequest](api)
 	create.Description = "Returns 201 both when it files the issue and when an earlier request under the same Idempotency-Key already did; `replayed` tells them apart."
-	create.Responses = jsonResponsesFor[KataIssueResponse](api, http.StatusCreated)
-	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	create.Responses[httpStatusKey(http.StatusConflict)] = jsonResponsesFor[KataIssueConflictResponse](api, http.StatusConflict)[httpStatusKey(http.StatusConflict)]
-	registerRawHumaRoute(api, create, s.handleCreateKataIssue)
+	create.Responses = apiwire.JSONResponsesFor[KataIssueResponse](api, http.StatusCreated)
+	apiwire.AddErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	create.Responses[apiwire.HTTPStatusKey(http.StatusConflict)] = apiwire.JSONResponsesFor[KataIssueConflictResponse](api, http.StatusConflict)[apiwire.HTTPStatusKey(http.StatusConflict)]
+	apiwire.RegisterRawRoute(api, create, withServer((*Server).handleCreateKataIssue))
 
 	search := rawAPIV1Operation("listOpenKataIssues", http.MethodGet, "/integrations/kata/open-issues", "List or search Kata issues in the configured project")
-	search.Parameters = append(search.Parameters, queryStringParam("q", "Search open issue text by whole word or enter an exact qualified ref, including closed issues, up to 256 bytes", false))
-	search.Responses = jsonResponsesFor[KataIssueListResponse](api)
-	addErrorResponses(api, search.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, search, s.handleListOpenKataIssues)
+	search.Parameters = append(search.Parameters, apiwire.QueryStringParam("q", "Search open issue text by whole word or enter an exact qualified ref, including closed issues, up to 256 bytes", false))
+	search.Responses = apiwire.JSONResponsesFor[KataIssueListResponse](api)
+	apiwire.AddErrorResponses(api, search.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, search, withServer((*Server).handleListOpenKataIssues))
 
 	find := rawAPIV1Operation("findKataIssues", http.MethodGet, "/integrations/kata/issues", "Find Kata issues, open or closed, that cite a message or one of its files")
-	messageID := queryIntegerParam("message_id", "Message the issues cite")
+	messageID := apiwire.QueryIntegerParam("message_id", "Message the issues cite")
 	messageID.Required = true
-	find.Parameters = append(find.Parameters, messageID, queryIntegerParam("attachment_id", "Only issues citing this attachment of the message"))
-	find.Responses = jsonResponsesFor[KataIssueListResponse](api)
-	addErrorResponses(api, find.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, find, s.handleFindKataIssues)
+	find.Parameters = append(find.Parameters, messageID, apiwire.QueryIntegerParam("attachment_id", "Only issues citing this attachment of the message"))
+	find.Responses = apiwire.JSONResponsesFor[KataIssueListResponse](api)
+	apiwire.AddErrorResponses(api, find.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, find, withServer((*Server).handleFindKataIssues))
 
 	link := rawAPIV1Operation("linkKataEvidence", http.MethodPost, "/integrations/kata/issues/{ref}/evidence", "Add exact archive evidence to an existing Kata issue")
-	link.Parameters = append(link.Parameters, &huma.Param{Name: "ref", In: pathKey, Required: true, Description: "Kata issue ref, qualified ref or UID", Schema: &huma.Schema{Type: huma.TypeString}})
-	link.RequestBody = jsonRequestBodyFor[KataEvidenceLinkRequest](api)
-	link.Responses = jsonResponsesFor[KataIssueResponse](api)
-	addErrorResponses(api, link.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, link, s.handleLinkKataEvidence)
+	link.Parameters = append(link.Parameters, &huma.Param{Name: "ref", In: apiwire.PathKey, Required: true, Description: "Kata issue ref, qualified ref or UID", Schema: &huma.Schema{Type: huma.TypeString}})
+	link.RequestBody = apiwire.JSONRequestBodyFor[KataEvidenceLinkRequest](api)
+	link.Responses = apiwire.JSONResponsesFor[KataIssueResponse](api)
+	apiwire.AddErrorResponses(api, link.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, link, withServer((*Server).handleLinkKataEvidence))
 
 	issueContext := rawAPIV1Operation("getKataIssueContext", http.MethodGet, "/integrations/kata/issues/{ref}/context", "Read each passage a Kata issue cites with its state in the archive today")
-	issueContext.Parameters = append(issueContext.Parameters, &huma.Param{Name: "ref", In: pathKey, Required: true, Description: "Kata issue ref, qualified ref or UID", Schema: &huma.Schema{Type: huma.TypeString}},
-		queryIntegerParam("offset", "Index of the first passage to return; pass next_offset from the previous page"))
-	issueContext.Responses = jsonResponsesFor[KataIssueContextResponse](api)
-	addErrorResponses(api, issueContext.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, issueContext, s.handleKataIssueContext)
+	issueContext.Parameters = append(issueContext.Parameters, &huma.Param{Name: "ref", In: apiwire.PathKey, Required: true, Description: "Kata issue ref, qualified ref or UID", Schema: &huma.Schema{Type: huma.TypeString}},
+		apiwire.QueryIntegerParam("offset", "Index of the first passage to return; pass next_offset from the previous page"))
+	issueContext.Responses = apiwire.JSONResponsesFor[KataIssueContextResponse](api)
+	apiwire.AddErrorResponses(api, issueContext.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, issueContext, withServer((*Server).handleKataIssueContext))
 }
 
 func (s *Server) handlePrepareKataEvidence(w http.ResponseWriter, r *http.Request) {
 	var request KataEvidencePrepareRequest
-	if !s.requireKataIssues(w) || !decodeBoundedRequest(w, r, &request, "Invalid evidence request", kataevidence.MaxRequestBytes) {
+	if !s.requireKataIssues(w) || !apiwire.DecodeBoundedRequest(w, r, &request, "Invalid evidence request", kataevidence.MaxRequestBytes) {
 		return
 	}
 	evidence, err := s.kataIssueOperations.Prepare(r.Context(), request.Selectors)
@@ -147,42 +150,42 @@ func (s *Server) handlePrepareKataEvidence(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, KataEvidencePrepareResponse{Evidence: evidence})
+	apiwire.WriteJSON(w, http.StatusOK, KataEvidencePrepareResponse{Evidence: evidence})
 }
 
 func (s *Server) handleCreateKataIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireKataIssues(w) {
 		return
 	}
-	key, ok := personOperationIdempotencyKey(w, r)
+	key, ok := directory.PersonOperationIdempotencyKey(w, r)
 	if !ok {
 		return
 	}
 	var request KataIssueCreateRequest
-	if !decodeBoundedRequest(w, r, &request, "Invalid Kata issue request", kataevidence.MaxRequestBytes) {
+	if !apiwire.DecodeBoundedRequest(w, r, &request, "Invalid Kata issue request", kataevidence.MaxRequestBytes) {
 		return
 	}
 	result, err := s.kataIssueOperations.Create(r.Context(), key, kataissues.CreateInput{Title: request.Title, Brief: request.Brief, List: request.List, PersonID: request.PersonID, Evidence: request.Evidence})
 	if errors.Is(err, kataissues.ErrIdempotencyConflict) && result.Issue.UID != "" {
 		receipt := kataIssueReceipt(result.Issue)
-		writeJSON(w, http.StatusConflict, KataIssueConflictResponse{Error: "idempotency_conflict", Message: "This Idempotency-Key already filed an issue with different details", Issue: &receipt})
+		apiwire.WriteJSON(w, http.StatusConflict, KataIssueConflictResponse{Error: "idempotency_conflict", Message: "This Idempotency-Key already filed an issue with different details", Issue: &receipt})
 		return
 	}
 	if err != nil {
 		s.writeKataIssueError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, KataIssueResponse{Issue: kataIssueReceipt(result.Issue), Replayed: result.Replayed})
+	apiwire.WriteJSON(w, http.StatusCreated, KataIssueResponse{Issue: kataIssueReceipt(result.Issue), Replayed: result.Replayed})
 }
 
 func (s *Server) handleLinkKataEvidence(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimSpace(r.PathValue("ref"))
 	var request KataEvidenceLinkRequest
-	if !s.requireKataIssues(w) || !decodeBoundedRequest(w, r, &request, "Invalid Kata evidence request", kataevidence.MaxRequestBytes) {
+	if !s.requireKataIssues(w) || !apiwire.DecodeBoundedRequest(w, r, &request, "Invalid Kata evidence request", kataevidence.MaxRequestBytes) {
 		return
 	}
 	if ref == "" {
-		writeError(w, http.StatusBadRequest, "ref_required", "Kata issue ref is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "ref_required", "Kata issue ref is required")
 		return
 	}
 	issue, err := s.kataIssueOperations.Link(r.Context(), ref, request.Evidence)
@@ -190,7 +193,7 @@ func (s *Server) handleLinkKataEvidence(w http.ResponseWriter, r *http.Request) 
 		s.writeKataIssueError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, KataIssueResponse{Issue: kataIssueReceipt(issue)})
+	apiwire.WriteJSON(w, http.StatusOK, KataIssueResponse{Issue: kataIssueReceipt(issue)})
 }
 
 func (s *Server) handleKataIssueContext(w http.ResponseWriter, r *http.Request) {
@@ -199,12 +202,12 @@ func (s *Server) handleKataIssueContext(w http.ResponseWriter, r *http.Request) 
 	}
 	ref := strings.TrimSpace(r.PathValue("ref"))
 	if ref == "" {
-		writeError(w, http.StatusBadRequest, "ref_required", "Kata issue ref is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "ref_required", "Kata issue ref is required")
 		return
 	}
-	offset, _, err := queryInt(r, "offset")
+	offset, _, err := apiwire.QueryInt(r, "offset")
 	if err != nil || offset < 0 {
-		writeError(w, http.StatusBadRequest, "invalid_offset", "offset must be a non-negative integer")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_offset", "offset must be a non-negative integer")
 		return
 	}
 	result, err := s.kataIssueOperations.Context(r.Context(), ref, offset)
@@ -213,7 +216,7 @@ func (s *Server) handleKataIssueContext(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, KataIssueContextResponse{Issue: kataIssueReceipt(result.Issue), Passages: result.Passages, NextOffset: result.NextOffset})
+	apiwire.WriteJSON(w, http.StatusOK, KataIssueContextResponse{Issue: kataIssueReceipt(result.Issue), Passages: result.Passages, NextOffset: result.NextOffset})
 }
 
 func (s *Server) handleListOpenKataIssues(w http.ResponseWriter, r *http.Request) {
@@ -221,8 +224,8 @@ func (s *Server) handleListOpenKataIssues(w http.ResponseWriter, r *http.Request
 		return
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(query) > maxTaskSearchQueryLength {
-		writeError(w, http.StatusBadRequest, "invalid_query", "Issue search query must be at most 256 bytes")
+	if len(query) > taskbackend.MaxTaskSearchQueryLength {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_query", "Issue search query must be at most 256 bytes")
 		return
 	}
 	issues, truncated, err := s.kataIssueOperations.Open(r.Context(), query)
@@ -235,7 +238,7 @@ func (s *Server) handleListOpenKataIssues(w http.ResponseWriter, r *http.Request
 		response.Issues[i] = kataIssueReceipt(issue)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleFindKataIssues(w http.ResponseWriter, r *http.Request) {
@@ -248,7 +251,7 @@ func (s *Server) handleFindKataIssues(w http.ResponseWriter, r *http.Request) {
 		attachmentID, err = parseRequiredInt64Query(r, "attachment_id")
 	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_id", err.Error())
 		return
 	}
 	issues, truncated, err := s.kataIssueOperations.Find(r.Context(), messageID, attachmentID)
@@ -261,14 +264,14 @@ func (s *Server) handleFindKataIssues(w http.ResponseWriter, r *http.Request) {
 		response.Issues[i] = kataIssueReceipt(issue)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) requireKataIssues(w http.ResponseWriter) bool {
 	if s.kataIssueOperations != nil {
 		return true
 	}
-	writeError(w, http.StatusServiceUnavailable, "kata_unavailable", "Kata issues are unavailable")
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "kata_unavailable", "Kata issues are unavailable")
 	return false
 }
 
@@ -277,7 +280,7 @@ func kataIssueReceipt(issue taskclient.KataTask) KataIssueReceipt {
 }
 
 func (s *Server) writeKataIssueError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	for _, entry := range []struct {
@@ -317,11 +320,11 @@ func (s *Server) writeKataIssueError(w http.ResponseWriter, err error) {
 		{taskclient.ErrWrongProject, http.StatusServiceUnavailable, "wrong_project", "The configured Kata project is unavailable"},
 	} {
 		if errors.Is(err, entry.cause) {
-			writeError(w, entry.status, entry.code, entry.message)
+			apiwire.WriteError(w, entry.status, entry.code, entry.message)
 			return
 		}
 	}
-	writeError(w, http.StatusServiceUnavailable, "kata_unavailable", "Kata is unavailable")
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "kata_unavailable", "Kata is unavailable")
 }
 
 type kataIssueStore interface {
@@ -373,7 +376,7 @@ func (b *kataIssueBackend) Prepare(ctx context.Context, selectors []kataevidence
 }
 
 func (b *kataIssueBackend) service(ctx context.Context) (*kataissues.Service, error) {
-	client, err := connectKata(ctx, b.config)
+	client, err := directory.ConnectKata(ctx, b.config)
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +425,7 @@ func (b *kataIssueBackend) Find(ctx context.Context, messageID, attachmentID int
 }
 
 func (b *kataIssueBackend) Open(ctx context.Context, query string) ([]taskclient.KataTask, bool, error) {
-	client, err := connectKata(ctx, b.config)
+	client, err := directory.ConnectKata(ctx, b.config)
 	if err != nil {
 		return nil, false, err
 	}

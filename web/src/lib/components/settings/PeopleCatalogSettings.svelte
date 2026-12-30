@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, Checkbox, Modal, SearchInput, TextInput } from '@kenn-io/kit-ui';
+  import { Button, Checkbox, ConfirmDialog, foldText, Modal, SearchInput, TextInput } from '@kenn-io/kit-ui';
   import { onDestroy, onMount, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { AttributeDefinition, TargetDescriptor } from '../../api/generated/models';
@@ -19,10 +19,12 @@
   let catalogError = $state(false);
   let targetsLoading = $state(false);
   let loading = $state(true);
+  // Provider cards keep their fields while a later reload runs.
+  let loaded = $state(false);
   const catalogAbort = new AbortController();
   const fieldMetadata = (field: AttributeDefinition) => [valueTypeOptions.find(option => option.value === field.value_type)?.label ?? 'Other', field.cardinality === 'multi' ? 'several values' : 'one value', field.is_sensitive ? 'Sensitive' : '', field.is_active ? '' : 'Inactive'].filter(Boolean).join(' · ');
   const workMetadata = (target: TargetDescriptor) => ['Jobs', target.cardinality === 'multi' ? 'several values' : '', target.sensitive ? 'Sensitive' : ''].filter(Boolean).join(' · ');
-  const matching = (...parts: string[]) => parts.join(' ').toLowerCase().includes(query.trim().toLowerCase());
+  const matching = (...parts: string[]) => foldText(parts.join(' ')).includes(foldText(query.trim()));
   const visibleFields = $derived([...fields.definitions].sort((a, b) => a.display_order - b.display_order || a.label.localeCompare(b.label)).filter(field => matching(field.label, field.description ?? '', fieldMetadata(field))));
   const work = $derived(targets.find(target => target.kind === 'employment'));
   const visibleWork = $derived(work && matching('Work', work.description, workMetadata(work)) ? work : undefined);
@@ -34,10 +36,19 @@
       const response = await listPersonFactTargets({ include_sensitive: true }, { ...client, signal: catalogAbort.signal });
       if (catalogAbort.signal.aborted) return;
       if (!response.data) { catalogError = true; return; }
-      targets = response.data.targets;
+      targets = response.data.targets ?? [];
     } catch { if (!catalogAbort.signal.aborted) catalogError = true; }
     finally { targetsLoading = false; }
   }
+  export function providerCatalog() {
+    return { targets, definitions: fields.definitions, loading: !loaded, error: fields.definitionsError || (catalogError ? "msgvault didn't return the fields a provider may fill in." : '') };
+  }
+  export async function reloadFields() {
+    loading = true;
+    try { await Promise.all([fields.reloadDefinitions(), loadTargets()]); }
+    finally { loading = false; }
+  }
+  $effect(() => { if (!loading && !targetsLoading && !catalogError && !fields.definitionsError) loaded = true; });
   let creating = $state(false);
   let editing = $state<AttributeDefinition>();
   let deleting = $state(false);
@@ -48,8 +59,8 @@
   let active = $state(true);
   let pending = $state(false);
   let error = $state('');
-  onMount(() => { void Promise.all([fields.reloadDefinitions(), loadTargets()]).finally(() => loading = false); void entities.refreshRelationshipTypes(); });
-  $effect(() => { if (fields.createdDefinition) untrack(() => onFieldsChanged?.()); });
+  onMount(() => { void reloadFields(); void entities.refreshRelationshipTypes(); });
+  $effect(() => { if (fields.createdDefinition) untrack(() => { void loadTargets(); onFieldsChanged?.(); }); });
   onDestroy(() => { catalogAbort.abort(); fields.destroy(); entities.destroy(); });
   async function edit(field: AttributeDefinition): Promise<void> {
     if (pending) return;
@@ -73,7 +84,7 @@
       if (!response.response.ok) throw new Error(response.error?.message ?? 'Could not save field.');
       onFieldsChanged?.(remove ? undefined : { slug: editing.slug, sensitive });
       editing = undefined;
-      await fields.reloadDefinitions();
+      await reloadFields();
     } catch (cause) { error = cause instanceof Error ? cause.message : 'Could not save field.'; }
     finally { pending = false; }
   }
@@ -99,16 +110,26 @@
 <OrganizationsSettings controller={entities} {onOpenPerson} />
 <RelationshipsTab {client} controller={entities} personID={0} catalogOnly />
 {#if creating}<AttributeDefinitionDialog controller={fields} onClose={() => creating = false} />{/if}
-{#if editing}
-  <Modal title={deleting ? `Delete ${editing.label}?` : 'Edit field'} onclose={() => { if (!pending) editing = undefined; }}>
-    {#if !deleting}
-      <div class="form"><label>Name<TextInput bind:value={label} ariaLabel="Name" block disabled={pending} /></label><label>Description<TextInput bind:value={description} ariaLabel="Description" block disabled={pending} /></label><Checkbox label="Sensitive" bind:checked={sensitive} disabled={pending} /><Checkbox label="Active" bind:checked={active} disabled={pending} /></div>
-    {/if}
+{#if editing && deleting}
+  <ConfirmDialog
+    open
+    title={`Delete ${editing.label}?`}
+    error={error || undefined}
+    confirmLabel="Confirm delete field"
+    busy={pending}
+    onconfirm={() => void save(true)}
+    oncancel={() => (editing = undefined)}
+  >
+    {#if error}<div><Button label="Reload field" disabled={pending} onclick={() => editing && void edit(editing)} /></div>{/if}
+  </ConfirmDialog>
+{:else if editing}
+  <Modal title="Edit field" onclose={() => { if (!pending) editing = undefined; }}>
+    <div class="form"><label>Name<TextInput bind:value={label} ariaLabel="Name" block disabled={pending} /></label><label>Description<TextInput bind:value={description} ariaLabel="Description" block disabled={pending} /></label><Checkbox label="Sensitive" bind:checked={sensitive} disabled={pending} /><Checkbox label="Active" bind:checked={active} disabled={pending} /></div>
     {#if error}<p role="alert">{error}</p><Button label="Reload field" disabled={pending} onclick={() => editing && void edit(editing)} />{/if}
     {#snippet footer()}
       <Button label="Cancel" disabled={pending} onclick={() => editing = undefined} />
-      {#if editing?.is_deletable && !deleting}<Button label="Delete" tone="danger" disabled={pending} onclick={() => deleting = true} />{/if}
-      <Button label={deleting ? 'Confirm delete field' : 'Save changes'} disabled={pending || !label.trim()} onclick={() => void save(deleting)} />
+      {#if editing?.is_deletable}<Button label="Delete" tone="danger" disabled={pending} onclick={() => deleting = true} />{/if}
+      <Button label="Save changes" disabled={pending || !label.trim()} onclick={() => void save()} />
     {/snippet}
   </Modal>
 {/if}

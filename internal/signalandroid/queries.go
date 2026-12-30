@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // fetchRecipients loads every recipient keyed by its local row ID.
@@ -132,7 +134,7 @@ func fetchMessages(ctx context.Context, db *sql.DB, s *schema, threadID, afterRo
 		       m.thread_id, m.type, m.body,
 		       COALESCE(m.quote_id, 0), COALESCE(m.quote_author, 0),
 		       COALESCE(%s, 0), COALESCE(%s, 0), COALESCE(%s, 0),
-		       COALESCE(%s, -1)
+		       COALESCE(%s, -1), COALESCE(%s, '')
 		FROM message m
 		LEFT JOIN message o ON o._id = m.original_message_id
 		WHERE m.thread_id = ? AND m.latest_revision_id IS NULL AND m._id > ?
@@ -142,6 +144,7 @@ func fetchMessages(ctx context.Context, db *sql.DB, s *schema, threadID, afterRo
 		s.messageColumn("parent_story_id", "0"),
 		s.deletedMessageExpr(),
 		s.messageColumn("scheduled_date", "-1"),
+		s.messageColumn("shared_contacts", "''"),
 	)
 	rows, err := db.QueryContext(ctx, query, threadID, afterRowID, limit)
 	if err != nil {
@@ -154,7 +157,7 @@ func fetchMessages(ctx context.Context, db *sql.DB, s *schema, threadID, afterRo
 		if err := rows.Scan(&m.RowID, &m.OriginalRowID, &m.AuthorID, &m.DateSent, &m.RevisionDateSent, &m.DateReceived,
 			&m.ThreadID, &m.Type, &m.Body, &m.QuoteID, &m.QuoteAuthor,
 			&m.StoryType, &m.ParentStoryID, &m.RemoteDeleted,
-			&m.ScheduledDate); err != nil {
+			&m.ScheduledDate, &m.SharedContacts); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 		messages = append(messages, m)
@@ -349,7 +352,9 @@ func (r *run) scanAttachmentFiles(dir string) (map[int64]string, error) {
 			delete(files, id)
 			ambiguous[id] = true
 			r.summary.Errors++
-			r.imp.progress.OnError(fmt.Errorf("multiple attachment files match %s and %s; export the backup into an empty directory", previous, entry.Name()))
+			err := fmt.Errorf("multiple attachment files match %s and %s; export the backup into an empty directory", previous, entry.Name())
+			r.summary.failures = append(r.summary.failures, store.ImportError{Err: err})
+			r.imp.progress.OnError(err)
 			continue
 		}
 		files[id] = entry.Name()

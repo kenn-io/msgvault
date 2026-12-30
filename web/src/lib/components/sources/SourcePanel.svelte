@@ -6,7 +6,7 @@
   import type { SourceStatus, Setting, SyncRunItemStatus } from '../../api/generated/models';
   import { persistedValue, readOnlyValue } from '../../settings/catalog';
   import { scheduleSummary } from '../../settings/cron';
-  import { historyOnlyCommand, isOnDemandSourceType, needsReanchor, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
+  import { historyOnlyCommand, isOnDemandSourceType, needsReanchor, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX, SOURCE_SETTINGS_WITHOUT_OVERRIDES } from '../../sources/labels';
   import { operationStateChip } from '../../operations/labels';
   import { formatDateTime } from '../../util/format';
   import SidePanel from '../common/SidePanel.svelte';
@@ -203,7 +203,7 @@
     {#if prefix}
       <section class="block" aria-label="Attachments">
         <h3>Attachment rules</h3>
-        <span class="muted">Defaults for {sourceTypeLabel(source.source_type)} accounts. Account settings can override these values.</span>
+        <span class="muted">{SOURCE_SETTINGS_WITHOUT_OVERRIDES.has(source.source_type) ? `Rules for all ${sourceTypeLabel(source.source_type)} accounts.` : `Defaults for ${sourceTypeLabel(source.source_type)} accounts. Account settings can override these values.`}</span>
         {#if loading}<span class="muted">Loading…</span>{:else if error}<p class="failure" role="alert">{error}</p><Button label="Retry" onclick={() => void load()} />{:else}
           {#each attachments as { setting, label } (setting.key)}<div class="field"><span class="label">{label}</span><span>{setting.kind === 'boolean' ? persistedValue(setting) ? 'On' : 'Off' : readOnlyValue(setting)}</span></div>{/each}
         {/if}
@@ -219,7 +219,7 @@
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, run.id === latest?.id && !!run.item_errors?.length)}{#if source.source_type === 'discord_package' && run.skipped_count}{' · '}<span class="warning">{run.skipped_count.toLocaleString()} skipped</span>{/if}</span>
               {#if run.id === latest?.id && run.item_errors?.length}
                 {@const itemErrors = run.item_errors}
-                <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {channelsOnly(itemErrors) ? itemErrors.length === 1 ? 'channel' : 'channels' : itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}{@const failure = channelFailure(item)}<li>{#if failure}<strong>{failure[0]}</strong>: {failure[1]}{:else}{item.error_message}{/if}</li>{/each}</ul></Disclosure>
+                <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {channelsOnly(itemErrors) ? `${itemErrors.length === 1 ? 'channel' : 'channels'} failed` : `failed ${itemErrors.length === 1 ? 'item' : 'items'} listed`}{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}{@const failure = channelFailure(item)}<li>{#if failure}<strong>{failure[0]}</strong>: {failure[1]}{:else}{item.error_message}{/if}</li>{/each}</ul></Disclosure>
               {/if}
             </li>
           {/each}

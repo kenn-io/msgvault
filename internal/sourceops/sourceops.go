@@ -149,8 +149,8 @@ func ResolveAccountFamilyContext(ctx context.Context, st Store, selector Selecto
 
 // ResolveAllMatches resolves every source matching an account token. An
 // explicit source ID always remains exact.
-func ResolveAllMatches(st Store, selector Selector) (Selection, error) {
-	input, source, err := resolveSelectorContext(context.Background(), st, selector)
+func ResolveAllMatches(ctx context.Context, st Store, selector Selector) (Selection, error) {
+	input, source, err := resolveSelectorContext(ctx, st, selector)
 	if err != nil {
 		return Selection{}, err
 	}
@@ -158,7 +158,7 @@ func ResolveAllMatches(st Store, selector Selector) (Selection, error) {
 		return Selection{Input: strconv.FormatInt(source.ID, 10), Primary: source, Sources: []*store.Source{source}}, nil
 	}
 
-	sources, err := lookupTokenContext(context.Background(), st, input, selector.SourceType)
+	sources, err := lookupTokenContext(ctx, st, input, selector.SourceType)
 	if err != nil {
 		return Selection{}, err
 	}
@@ -249,7 +249,7 @@ func ambiguous(input string, sources []*store.Source) error {
 		details = append(details, fmt.Sprintf("%s (%s, id=%d)", source.Identifier, source.SourceType, source.ID))
 	}
 	return opserr.Invalid(fmt.Errorf(
-		"ambiguous source selector %q matches multiple sources: %s",
+		"ambiguous source selector %q matches multiple sources: %s; if the command accepts --source-id, pass one of these IDs",
 		input,
 		strings.Join(details, ", "),
 	))

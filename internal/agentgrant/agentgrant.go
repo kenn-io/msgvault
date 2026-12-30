@@ -1,6 +1,7 @@
 package agentgrant
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -104,6 +106,25 @@ func (g Grant) AllowsSender(p Permission, src SourceRef, senderKey string) bool 
 	return ok && slices.Contains(source.SenderKeys, senderKey)
 }
 
+// WidenedByMerge reports whether moving the messages of from into another granted
+// source would let the grant read messages that it cannot read before the move.
+func (g Grant) WidenedByMerge(from, into SourceRef) bool {
+	after, ok := g.MatchingSource(into)
+	if !ok {
+		return false
+	}
+	before, ok := g.MatchingSource(from)
+	if !ok {
+		return true
+	}
+	if len(before.IncomingSenderKeys) == 0 {
+		return false
+	}
+	return len(after.IncomingSenderKeys) == 0 || slices.ContainsFunc(after.IncomingSenderKeys, func(key string) bool {
+		return !slices.Contains(before.IncomingSenderKeys, key)
+	})
+}
+
 func cloneGrant(g Grant) Grant {
 	clone := Grant{
 		ID:          g.ID,
@@ -133,13 +154,26 @@ type entry struct {
 	grant  Grant
 }
 
+// grantUse counts the running requests of a grant.
+type grantUse struct {
+	grant    Grant
+	requests int
+}
+
 type Registry struct {
 	mu      sync.Mutex
 	entries map[string]entry // keyed by grant ID
+	// suspensions select grants that cannot be used at the moment.
+	suspensions []*func(Grant) bool
+	endings     uint64
+	// uses holds the grants of running requests. released is closed and replaced
+	// when one of them is done.
+	uses     map[string]*grantUse
+	released chan struct{}
 }
 
 func NewRegistry() *Registry {
-	return &Registry{entries: make(map[string]entry)}
+	return &Registry{entries: make(map[string]entry), uses: make(map[string]*grantUse), released: make(chan struct{})}
 }
 
 // Issue creates a grant; a zero expiry keeps it valid until revoked or restart.
@@ -223,7 +257,7 @@ func (r *Registry) Lookup(secret string) (Grant, bool) {
 	defer r.mu.Unlock()
 
 	for _, e := range r.entries {
-		if subtle.ConstantTimeCompare(digest[:], e.digest[:]) == 1 && (e.grant.ExpiresAt.IsZero() || time.Now().Before(e.grant.ExpiresAt)) {
+		if subtle.ConstantTimeCompare(digest[:], e.digest[:]) == 1 && r.usable(e.grant) {
 			return cloneGrant(e.grant), true
 		}
 	}
@@ -247,6 +281,110 @@ func (r *Registry) Revoke(id string) bool {
 	_, ok := r.entries[id]
 	delete(r.entries, id)
 	return ok
+}
+
+// ErrInUse means that requests with a grant did not finish in time.
+var ErrInUse = errors.New("agentgrant: requests with these tokens are still running")
+
+// Suspend stops the grants that match selects, also ones issued from now on, and
+// then waits until their running requests are done. If ctx ends first, the grants
+// work again and Suspend returns ErrInUse with their labels. Otherwise they stay
+// stopped until finish is called, which either ends them for good and returns
+// their labels, or lets them work again. A grant that is revoked meanwhile stays
+// revoked.
+func (r *Registry) Suspend(ctx context.Context, match func(Grant) bool) (finish func(end bool) []string, err error) {
+	suspension := &match
+	resume := func() {
+		r.suspensions = slices.DeleteFunc(r.suspensions, func(s *func(Grant) bool) bool { return s == suspension })
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.suspensions = append(r.suspensions, suspension)
+	for {
+		var busy []string
+		for _, use := range r.uses {
+			if match(use.grant) {
+				busy = append(busy, use.grant.Label)
+			}
+		}
+		if len(busy) == 0 {
+			break
+		}
+		released := r.released
+		r.mu.Unlock()
+		select {
+		case <-released:
+			r.mu.Lock()
+		case <-ctx.Done():
+			r.mu.Lock()
+			resume()
+			slices.Sort(busy)
+			return nil, fmt.Errorf("%w: %s", ErrInUse, strings.Join(busy, ", "))
+		}
+	}
+	return func(end bool) []string {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		resume()
+		if !end {
+			return nil
+		}
+		r.endings++
+		var labels []string
+		for id, e := range r.entries {
+			if match(e.grant) {
+				labels = append(labels, e.grant.Label)
+				delete(r.entries, id)
+			}
+		}
+		slices.Sort(labels)
+		return labels
+	}, nil
+}
+
+// Use marks a grant as in use by a request until done is called. It reports false
+// if the grant can no longer be used. A request must not wait for other work
+// between looking up its grant and calling Use, or it must accept the refusal.
+func (r *Registry) Use(id string) (done func(), ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, found := r.entries[id]
+	if !found || !r.usable(e.grant) {
+		return nil, false
+	}
+	use := r.uses[id]
+	if use == nil {
+		use = &grantUse{grant: e.grant}
+		r.uses[id] = use
+	}
+	use.requests++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if use.requests--; use.requests == 0 {
+			delete(r.uses, id)
+			close(r.released)
+			r.released = make(chan struct{})
+		}
+	}, true
+}
+
+// Endings counts the suspensions that ended their grants. A caller that looks up
+// accounts for a new grant compares it before and after, because the accounts
+// can have changed in between.
+func (r *Registry) Endings() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.endings
+}
+
+// usable reports whether a grant is neither expired nor suspended. Call it with
+// r.mu held.
+func (r *Registry) usable(g Grant) bool {
+	if !g.ExpiresAt.IsZero() && !time.Now().Before(g.ExpiresAt) {
+		return false
+	}
+	return !slices.ContainsFunc(r.suspensions, func(match *func(Grant) bool) bool { return (*match)(g) })
 }
 
 func (r *Registry) Close() {

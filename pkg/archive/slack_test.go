@@ -24,7 +24,13 @@ type slackPeer struct {
 	rootTS   string
 }
 
-func (p *slackPeer) serve(w http.ResponseWriter, r *http.Request) {
+func (p *slackPeer) handler(t *testing.T) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p.serve(t, w, r) })
+}
+
+func (p *slackPeer) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.requests = append(p.requests, r.URL.Path)
@@ -102,7 +108,7 @@ func (p *slackPeer) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unexpected Slack operation", http.StatusNotFound)
 		return
 	}
-	_ = json.MarshalWrite(w, body)
+	assert.NoError(t, json.MarshalWrite(w, body))
 }
 
 // ownerTS is a message the first credential's user sent before the root.
@@ -114,7 +120,7 @@ func (p *slackPeer) ownerTS() string {
 func TestSlackInspectionReportsCredentialScopes(t *testing.T) {
 	assert := assert.New(t)
 	peer := &slackPeer{}
-	server := httptest.NewServer(http.HandlerFunc(peer.serve))
+	server := httptest.NewServer(peer.handler(t))
 	defer server.Close()
 	identity, err := archive.InspectSlack(t.Context(), archive.SlackCredential{Token: "broad", BaseURL: server.URL})
 	require.NoError(t, err)
@@ -126,10 +132,11 @@ func TestSlackInspectionReportsCredentialScopes(t *testing.T) {
 
 func exerciseSlackReplacement(t *testing.T, runtime *archive.Archive) {
 	t.Helper()
+	archive.WithoutSlackPacing(t)
 	assert := assert.New(t)
 	require := require.New(t)
 	peer := &slackPeer{rootTS: fmt.Sprintf("%d.000001", time.Now().Add(-time.Hour).Unix())}
-	server := httptest.NewServer(http.HandlerFunc(peer.serve))
+	server := httptest.NewServer(peer.handler(t))
 	defer server.Close()
 	credential := archive.SlackCredential{Token: "first", BaseURL: server.URL}
 	sourceID, err := runtime.BindSlack(t.Context(), credential, "TPUBLIC", 0)

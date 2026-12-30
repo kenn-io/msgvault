@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
 	"go.kenn.io/msgvault/internal/cligrammar"
+	"go.kenn.io/msgvault/internal/clioutput"
 )
 
 func newCLISearchCommand(root *cobra.Command) *cobra.Command {
@@ -22,7 +23,7 @@ func newCLISearchCommand(root *cobra.Command) *cobra.Command {
 	options.Render = func(command *cobra.Command, response clisearch.Response) error {
 		asJSON, _ := command.Flags().GetBool(flagJSON)
 		if asJSON {
-			return printJSONTo(command.OutOrStdout(), response)
+			return clioutput.WriteIndentedJSON(command.OutOrStdout(), response)
 		}
 		return clisearch.RenderText(command, response)
 	}
@@ -90,6 +91,5 @@ func init() {
 	clisearch.SetKeywords(searchCmd, "email mail sender")
 	clisearch.SetKeywords(showMessageCmd, "read message id")
 	clisearch.SetKeywords(listAccountsCmd, "list archived accounts")
-	clisearch.SetKeywords(personNotesAppendCmd, "log note person")
 	rootCmd.AddCommand(newCLISearchCommand(rootCmd))
 }

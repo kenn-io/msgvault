@@ -732,7 +732,7 @@ func TestScopedStoreRejectsEveryImporterMutationAfterSupersession(t *testing.T) 
 		}},
 		{name: "attachment metadata", write: func() error {
 			return stale.UpdateAttachmentMediaMetadataContext(
-				t.Context(), messageID, "hash", "image", sql.NullInt64{}, sql.NullInt64{}, sql.NullInt64{})
+				t.Context(), messageID, store.AttachmentWrite{SourcePartKey: "part", MediaType: "image"})
 		}},
 		{name: "reply link", write: func() error {
 			return stale.SetMessageReplyContext(t.Context(), messageID, messageID)
@@ -794,9 +794,9 @@ func TestScopedSourceWriteMatchesStartSyncLockOrder(t *testing.T) {
 	syncID := f.StartSync()
 	scoped := f.Store.ScopedToSync(f.Source.ID, syncID)
 
-	writeErr := forcePostgreSQLDeadlock(t.Context(), t, f.Store,
-		postgreSQLRowLock{table: "sources", id: f.Source.ID},
-		postgreSQLRowLock{table: "sync_runs", id: syncID},
+	writeErr := storetest.ForcePostgreSQLDeadlock(t.Context(), t, f.Store,
+		storetest.PostgreSQLRowLock{Table: "sources", ID: f.Source.ID},
+		storetest.PostgreSQLRowLock{Table: "sync_runs", ID: syncID},
 		func(ctx context.Context) error {
 			return scoped.UpdateSourceDisplayNameContext(ctx, f.Source.ID, "Updated Source")
 		})

@@ -4,10 +4,12 @@
 
 export interface DeliveryPolicyWrite {
   clear?: boolean;
+  domain?: string;
   endpoint?: string;
   expected_revision: number;
-  person_uid: string;
+  person_uid?: string;
   policy?: string;
   reason: string;
   scope_acknowledgement?: string;
+  source_id?: number;
 }

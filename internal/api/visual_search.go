@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -35,7 +36,7 @@ func (s *Server) handleVisualSearch(w http.ResponseWriter, r *http.Request) {
 	service := s.visualSearch
 	s.vectorMu.RUnlock()
 	if service == nil {
-		writeError(w, http.StatusServiceUnavailable, "visual_search_not_ready", "Visual attachment search is not ready")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "visual_search_not_ready", "Visual attachment search is not ready")
 		return
 	}
 	query := visual.SearchQuery{}
@@ -45,29 +46,32 @@ func (s *Server) handleVisualSearch(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(mediaType, "multipart/") {
 		r.Body = http.MaxBytesReader(w, r.Body, visual.MaxQueryImageBytes+(1<<20))
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_image_query", "Invalid image query upload")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_image_query", "Invalid image query upload")
 			return
 		}
+		// net/http removes the temporary files of the request it created, but
+		// the middleware passes on a copy.
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
 		file, _, err := r.FormFile("image")
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_image_query", "Image form field is required")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_image_query", "Image form field is required")
 			return
 		}
 		defer func() { _ = file.Close() }()
 		data, err := io.ReadAll(io.LimitReader(file, visual.MaxQueryImageBytes+1))
 		if err != nil || int64(len(data)) > visual.MaxQueryImageBytes {
-			writeError(w, http.StatusRequestEntityTooLarge, "image_query_too_large", "Image query exceeds the upload limit")
+			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "image_query_too_large", "Image query exceeds the upload limit")
 			return
 		}
 		query.Image, err = service.DecodeQueryImage(data)
 		if err != nil {
-			writeError(w, http.StatusUnsupportedMediaType, "unsupported_image_query", err.Error())
+			apiwire.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_image_query", err.Error())
 			return
 		}
 		if raw := r.FormValue("limit"); raw != "" {
 			query.Limit, err = strconv.Atoi(raw)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be an integer")
+				apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", "limit must be an integer")
 				return
 			}
 		}
@@ -82,7 +86,7 @@ func (s *Server) handleVisualSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			parsed, parseErr := strconv.ParseInt(value, 10, 64)
 			if parseErr != nil || parsed < 1 {
-				writeError(w, http.StatusBadRequest, "invalid_"+raw, raw+" must be positive")
+				apiwire.WriteError(w, http.StatusBadRequest, "invalid_"+raw, raw+" must be positive")
 				return
 			}
 			*target = parsed
@@ -100,7 +104,7 @@ func (s *Server) handleVisualSearch(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		var request visualTextSearchRequest
 		if err := json.UnmarshalRead(r.Body, &request); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_visual_query", "Invalid visual search request")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_query", "Invalid visual search request")
 			return
 		}
 		query.Text, query.Limit = request.Text, request.Limit
@@ -109,7 +113,7 @@ func (s *Server) handleVisualSearch(w http.ResponseWriter, r *http.Request) {
 		query.SourceID, query.MessageID = request.SourceID, request.MessageID
 		query.Filename, query.MIMEPrefix, query.Cursor = request.Filename, request.MIMEPrefix, request.Cursor
 		if personID < 0 || participantID < 0 || senderPersonID < 0 || query.SourceID < 0 || query.MessageID < 0 {
-			writeError(w, http.StatusBadRequest, "invalid_visual_filter", "ID filters must be positive")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_filter", "ID filters must be positive")
 			return
 		}
 		if !parseVisualSearchDates(w, request.After, request.Before, &query) {
@@ -123,17 +127,17 @@ func (s *Server) handleVisualSearch(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, visual.ErrInvalidQuery):
-			writeError(w, http.StatusBadRequest, "invalid_visual_query", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_query", err.Error())
 		case errors.Is(err, visual.ErrSearchNotReady):
-			writeError(w, http.StatusServiceUnavailable, "visual_search_not_ready", err.Error())
+			apiwire.WriteError(w, http.StatusServiceUnavailable, "visual_search_not_ready", err.Error())
 		case errors.Is(err, visual.ErrInvalidCursor):
-			writeError(w, http.StatusConflict, "visual_cursor_changed", err.Error())
+			apiwire.WriteError(w, http.StatusConflict, "visual_cursor_changed", err.Error())
 		default:
-			writeError(w, http.StatusBadGateway, "visual_search_failed", err.Error())
+			apiwire.WriteError(w, http.StatusBadGateway, "visual_search_failed", err.Error())
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) resolveVisualPersonScope(
@@ -145,7 +149,7 @@ func (s *Server) resolveVisualPersonScope(
 ) bool {
 	if senderPersonID > 0 {
 		if personID > 0 || participantID > 0 || len(directions) > 0 {
-			writeError(w, http.StatusBadRequest, "invalid_visual_person_scope",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_person_scope",
 				"sender_person_id cannot be combined with person_id, participant_id, or directions")
 			return false
 		}
@@ -153,17 +157,17 @@ func (s *Server) resolveVisualPersonScope(
 		directions = []personscope.Direction{personscope.FromPerson}
 	}
 	if personID > 0 && participantID > 0 {
-		writeError(w, http.StatusBadRequest, "invalid_visual_person_scope",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_person_scope",
 			"person_id and participant_id are mutually exclusive")
 		return false
 	}
 	if len(directions) > 0 && personID == 0 && participantID == 0 {
-		writeError(w, http.StatusBadRequest, "invalid_visual_person_scope",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_person_scope",
 			"directions require person_id or participant_id")
 		return false
 	}
 	if _, _, err := resolver.NormalizeDirections(directions); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_visual_person_scope", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_person_scope", err.Error())
 		return false
 	}
 	if personID == 0 && participantID == 0 {
@@ -185,22 +189,22 @@ func (s *Server) resolveVisualPersonScope(
 func parseVisualSearchDates(w http.ResponseWriter, after, before string, query *visual.SearchQuery) bool {
 	var err error
 	if after != "" {
-		parsed, parseErr := parseAPITime(after)
+		parsed, parseErr := apiwire.ParseTime(after)
 		err = parseErr
 		query.After = &parsed
 	}
 	if err == nil && before != "" {
-		parsed, parseErr := parseAPITime(before)
+		parsed, parseErr := apiwire.ParseTime(before)
 		err = parseErr
 		query.Before = &parsed
 	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_visual_date",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_date",
 			"after and before must use RFC3339 or YYYY-MM-DD")
 		return false
 	}
 	if query.After != nil && query.Before != nil && !query.After.Before(*query.Before) {
-		writeError(w, http.StatusBadRequest, "invalid_visual_date_range", "after must be before before")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_visual_date_range", "after must be before before")
 		return false
 	}
 	return true

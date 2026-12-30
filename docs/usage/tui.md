@@ -90,7 +90,7 @@ Email has eight aggregate views. Press `g` or `Tab` to cycle through them:
 
 ### Time view
 
-Press `t` from any view to jump straight to the Time view, which groups messages by time period. Once you are in Time view, pressing `t` again cycles through monthly, daily, and yearly granularity:
+Press `t` to group messages by time period. If a year, month, or day already filters the list, `t` does nothing. Once you are in Time view, pressing `t` again cycles through monthly, daily, and yearly granularity:
 
 <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.5rem;">
   <figure style="margin: 0; text-align: center;" data-lightbox>
@@ -106,6 +106,8 @@ Press `t` from any view to jump straight to the Time view, which groups messages
     <figcaption style="font-size: 0.8rem; color: #888; margin-top: 0.3rem;">Yearly</figcaption>
   </figure>
 </div>
+
+Year, month, and day groups use UTC in both Email and Texts, while mail and chat dates in lists and opened messages use your [display time zone](/docs/configuration/#activity). In New York, an email sent June 30 at 8:15 PM shows as June 30 but is in the July 1 group. To find messages by local date, [search with a UTC offset](/docs/usage/searching/#quotes-dates-and-pasted-addresses).
 
 ## Text messages
 
@@ -138,7 +140,9 @@ Meetings mode disables selection and deletion keys. Meeting sync is read-only, a
 
 People brings your contact directory into the terminal. Press `/` to search names and identifiers, `Enter` to open a person, and `Tab` or `Shift+Tab` to move between their detail tabs. Each person's view pulls together their profile information, attributes, inboxes, meetings, files, and dated activity. See [People, Profiles, and Source Identities](/docs/usage/people/) for curation, tracking, and provider setup.
 
-The Relationship calendar groups days in your system's named timezone. If your system zone can't be named, such as on Windows, it falls back to UTC and displays "UTC" next to the year. Dated activity lists show local time.
+If you press `Esc` in a contact form or the brief command prompt after changing something, the TUI asks before discarding it. While a form is saving, `Esc` does nothing.
+
+People dates and the Relationship calendar use your [display time zone](/docs/configuration/#activity). If the system zone can't be named, the calendar falls back to UTC and displays "UTC" next to the year. For first and latest interactions and brief citations, People labels midnight UTC dates with UTC (for example, `2026-12-15 UTC`) because they may represent all-day events. This also applies to messages sent and timed events starting at exactly midnight UTC.
 
 ### Person briefs
 
@@ -171,7 +175,7 @@ Press `Enter` on any row to drill into it. For example, selecting a sender lists
 <figure class="screenshot" data-lightbox>
   <img src="/docs/assets/generated/tui-drilldown.svg" alt="msgvault TUI drill-down showing messages from a specific sender" loading="lazy">
 </figure>
-From a drill-down message list, press `g` to group those filtered messages by another dimension, much like an interactive pivot table. When you drill in from Senders or Recipients, that first grouping skips the matching name view; drilling into a sender opens Recipients rather than Sender Names. After that, each `g` press cycles through every view except the one you drilled into. For example, if you drill into a sender and press `g`, the TUI opens Recipients, and each further `g` press cycles through Recipient Names, Domains, Labels, Lists, Time, and Sender Names.
+From a drill-down message list, press `g` to group those filtered messages by another dimension, much like an interactive pivot table. When you drill in from Senders or Recipients, that first grouping skips the matching name view; drilling into a sender opens Recipients rather than Sender Names. After that, each `g` press cycles through the views you haven't used yet. For example, if you drill into a sender and press `g`, the TUI opens Recipients, and each further `g` press cycles through Recipient Names, Domains, Labels, Lists, Time, and Sender Names. If you then open a label, `g` skips both Senders and Labels.
 
 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
   <figure style="margin: 0; text-align: center;" data-lightbox>
@@ -233,6 +237,8 @@ From any message list after drilling into a sender, label, domain, or other grou
   <img src="/docs/assets/generated/tui-thread.svg" alt="msgvault TUI showing a full email thread conversation" loading="lazy">
 </figure>
 Press `Esc` to return to the message list.
+
+`[DRAFT]` marks an unsent draft in message lists, email threads, and chats.
 
 ## Save an email
 

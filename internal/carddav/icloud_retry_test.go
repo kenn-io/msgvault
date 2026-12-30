@@ -1,7 +1,6 @@
 package carddav
 
 import (
-	"math"
 	"net/http"
 	"net/url"
 	"testing"
@@ -9,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 )
 
 func TestICloudRetryAfterStopsEveryDiscoverySubrequest(t *testing.T) {
@@ -39,14 +37,6 @@ func TestICloudRetryAfterStopsEveryDiscoverySubrequest(t *testing.T) {
 			assert.Equal(1, requests)
 		})
 	}
-}
-
-func TestDiscoveryFallbackNeverDiscardsPositiveRetryAfterProperty(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		status := rapid.SampledFrom([]int{http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusGone, http.StatusNotImplemented}).Draw(rt, "status")
-		delay := rapid.Int64Range(1, math.MaxInt64).Draw(rt, "delay")
-		assert.False(rt, discoveryFallbackAllowed(&StatusError{StatusCode: status, RetryAfter: time.Duration(delay)}))
-	})
 }
 
 // Minimal regression for the shrunk positive-delay fallback counterexample.

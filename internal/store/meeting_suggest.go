@@ -8,15 +8,18 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 type MeetingSuggestion struct {
 	TitleMessageID  int64 `json:"-"`
 	TitleOriginID   int64 `json:"-"`
 	TitleWithheld   bool  `json:"-"`
-	eventEndpoint   meetingDecisionEndpoint
+	eventEndpoint   meetinglink.Endpoint
 	rankOverlap     int
+	allDay          bool
 	Ref             string    `json:"ref" doc:"Calendar event reference; the suggestion when the seed is a note"`
 	MemberMessageID int64     `json:"member_message_id" doc:"Meeting note ID; the suggestion when the seed is an event"`
 	Title           string    `json:"title" doc:"Title of the suggested event or note"`
@@ -33,8 +36,8 @@ func (s *Store) suggestionIntervalExpressions() (start, duration string) {
 }
 
 type MeetingSuggestionPage struct {
-	Suggestions  []MeetingSuggestion    `json:"suggestions"`
-	Unexpandable []CalendarUnexpandable `json:"unexpandable"`
+	Suggestions  []MeetingSuggestion                   `json:"suggestions"`
+	Unexpandable []calendarwindow.CalendarUnexpandable `json:"unexpandable"`
 }
 
 type suggestMember struct {
@@ -45,8 +48,8 @@ type suggestMember struct {
 	DurationKnown bool
 }
 
-func rankMeetingSuggestion(member suggestMember, event CalendarOccurrence) (MeetingSuggestion, bool) {
-	if event.Status == calendarCancelledStatus || event.Start.IsZero() || event.End.IsZero() || member.Start.IsZero() {
+func rankMeetingSuggestion(member suggestMember, event calendarwindow.CalendarOccurrence) (MeetingSuggestion, bool) {
+	if event.Status == calendarwindow.CancelledStatus || event.Start.IsZero() || event.End.IsZero() || member.Start.IsZero() {
 		return MeetingSuggestion{}, false
 	}
 	start, end := member.Start, member.End
@@ -59,7 +62,7 @@ func rankMeetingSuggestion(member suggestMember, event CalendarOccurrence) (Meet
 	if !end.After(start) {
 		return MeetingSuggestion{}, false
 	}
-	result := MeetingSuggestion{Ref: event.Ref, MemberMessageID: member.ID, OverlapMinutes: int((end.Sub(start)-1)/time.Minute) + 1}
+	result := MeetingSuggestion{Ref: event.Ref, allDay: event.AllDay, MemberMessageID: member.ID, OverlapMinutes: int((end.Sub(start)-1)/time.Minute) + 1}
 	if member.DurationKnown {
 		result.rankOverlap = result.OverlapMinutes
 	}
@@ -128,12 +131,12 @@ func (s *Store) suggestionMembers(ctx context.Context, ids []int64) ([]suggestMe
 	return members, nil
 }
 
-func (s *Store) SuggestMeetingLinksContext(ctx context.Context, ref MeetingLinkRef, limit int, withheld func(context.Context, []int64) (map[int64]bool, error)) (MeetingSuggestionPage, error) {
+func (s *Store) SuggestMeetingLinksContext(ctx context.Context, ref meetinglink.Ref, limit int, withheld func(context.Context, []int64) (map[int64]bool, error)) (MeetingSuggestionPage, error) {
 	return s.suggestMeetingLinksContext(ctx, ref, limit, withheld, calrecur.RequestReadBudget)
 }
 
-func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkRef, limit int, withheld func(context.Context, []int64) (map[int64]bool, error), budget int) (MeetingSuggestionPage, error) {
-	page := MeetingSuggestionPage{Suggestions: []MeetingSuggestion{}, Unexpandable: []CalendarUnexpandable{}}
+func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref meetinglink.Ref, limit int, withheld func(context.Context, []int64) (map[int64]bool, error), budget int) (MeetingSuggestionPage, error) {
+	page := MeetingSuggestionPage{Suggestions: []MeetingSuggestion{}, Unexpandable: []calendarwindow.CalendarUnexpandable{}}
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
 	if err != nil {
 		return page, err
@@ -149,7 +152,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 	ref.MessageID = id
 	var candidates []MeetingSuggestion
 	seedIDs := []int64{ref.MessageID}
-	if ref.Kind == meetingRefMessage {
+	if ref.Kind == meetinglink.Message {
 		members, err := s.suggestionMembers(ctx, []int64{ref.MessageID})
 		if err != nil {
 			return page, err
@@ -170,7 +173,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 			if item, ok := rankMeetingSuggestion(member, event); ok {
 				item.Title = event.Subject
 				item.TitleMessageID = event.MessageID
-				item.TitleOriginID = event.row.SubjectOriginID
+				item.TitleOriginID = event.Row.SubjectOriginID
 				item.Start = event.Start
 				candidates = append(candidates, item)
 			}
@@ -184,7 +187,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 		var seed *MeetingLink
 		for i := range record.Links {
 			occurrence := record.Links[i].occurrence
-			if record.Links[i].Ref == endpointFromRef(ref).ref() || ref.Identity != (calrecur.Identity{}) && occurrence.SeriesMessageID == ref.MessageID && occurrence.original.AllDay == ref.Identity.AllDay && (ref.Identity.AllDay && occurrence.original.Date == ref.Identity.Date || !ref.Identity.AllDay && occurrence.original.Instant.Equal(ref.Identity.Instant)) {
+			if record.Links[i].Ref == meetinglink.FromRef(ref).Reference() || ref.Identity != (calrecur.Identity{}) && occurrence.SeriesMessageID == ref.MessageID && occurrence.Original.AllDay == ref.Identity.AllDay && (ref.Identity.AllDay && occurrence.Original.Date == ref.Identity.Date || !ref.Identity.AllDay && occurrence.Original.Instant.Equal(ref.Identity.Instant)) {
 				seed = &record.Links[i]
 				break
 			}
@@ -195,7 +198,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 		if seed == nil {
 			return page, sql.ErrNoRows
 		}
-		if seed.Start == nil || seed.End == nil || seed.Status == calendarCancelledStatus {
+		if seed.Start == nil || seed.End == nil || seed.Status == calendarwindow.CancelledStatus {
 			return page, nil
 		}
 		seedIDs = []int64{seed.MessageID}
@@ -237,7 +240,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 			return page, err
 		}
 		if len(ids) > candidateCap {
-			return page, ErrQueryTooBroad
+			return page, calendarwindow.ErrQueryTooBroad
 		}
 		for i := 0; i < len(ids); i += 400 {
 			members, err := s.suggestionMembers(ctx, ids[i:min(i+400, len(ids))])
@@ -302,15 +305,21 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 		}
 	}
 	for i := range candidates {
-		ref, err := ParseMeetingLinkRef(candidates[i].Ref)
+		ref, err := meetinglink.Parse(candidates[i].Ref)
 		if err != nil {
 			return page, err
 		}
-		candidates[i].eventEndpoint = endpointFromRef(ref)
+		candidates[i].eventEndpoint = meetinglink.FromRef(ref)
 	}
 	slices.SortFunc(candidates, func(a, b MeetingSuggestion) int {
 		if a.SharedAttendees != b.SharedAttendees {
 			return b.SharedAttendees - a.SharedAttendees
+		}
+		if a.allDay != b.allDay {
+			if a.allDay {
+				return 1
+			}
+			return -1
 		}
 		if a.rankOverlap != b.rankOverlap {
 			return b.rankOverlap - a.rankOverlap
@@ -318,7 +327,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 		if a.TitleTokens != b.TitleTokens {
 			return b.TitleTokens - a.TitleTokens
 		}
-		if c := compareMeetingEndpoints(a.eventEndpoint, b.eventEndpoint); c != 0 {
+		if c := meetinglink.Compare(a.eventEndpoint, b.eventEndpoint); c != 0 {
 			return c
 		}
 		if a.MemberMessageID < b.MemberMessageID {
@@ -335,8 +344,8 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 	limit = min(limit, 100)
 	seen := map[string]bool{}
 	for _, candidate := range candidates {
-		note := MeetingLinkRef{Kind: meetingRefMessage, MessageID: candidate.MemberMessageID}
-		a, b := endpointFromRef(note), candidate.eventEndpoint
+		note := meetinglink.Ref{Kind: meetinglink.Message, MessageID: candidate.MemberMessageID}
+		a, b := meetinglink.FromRef(note), candidate.eventEndpoint
 		a, err = s.meetingOccurrenceKey(ctx, a, &budget)
 		if err == nil {
 			b, err = s.meetingOccurrenceKey(ctx, b, &budget)
@@ -345,42 +354,42 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 			return page, err
 		}
 		partner := b
-		if ref.Kind == meetingRefEvent {
+		if ref.Kind == meetinglink.Event {
 			partner = a
 		}
-		if seen[partner.ref()] {
+		if seen[partner.Reference()] {
 			continue
 		}
-		graph, err := s.loadMeetingDecisionGraph(ctx, []meetingDecisionEndpoint{a, b}, &budget, false)
+		graph, err := s.loadMeetingDecisionGraph(ctx, []meetinglink.Endpoint{a, b}, &budget, false)
 		if err != nil {
 			return page, err
 		}
-		root, links := graph.reduce()
-		if root(a.ref()) == root(b.ref()) {
+		root, links := graph.Reduce()
+		if root(a.Reference()) == root(b.Reference()) {
 			continue
 		}
-		var latest meetingDecisionEdge
-		for _, choice := range graph.candidates {
-			if choice.id > latest.id && (compareMeetingEndpoints(choice.a, a) == 0 && compareMeetingEndpoints(choice.b, b) == 0 || compareMeetingEndpoints(choice.a, b) == 0 && compareMeetingEndpoints(choice.b, a) == 0) {
+		var latest meetinglink.Edge
+		for _, choice := range graph.Candidates {
+			if choice.ID > latest.ID && (meetinglink.Compare(choice.Left, a) == 0 && meetinglink.Compare(choice.Right, b) == 0 || meetinglink.Compare(choice.Left, b) == 0 && meetinglink.Compare(choice.Right, a) == 0) {
 				latest = choice
 			}
 		}
-		if latest.decision == "split" {
+		if latest.Decision == "split" {
 			continue
 		}
-		var active []meetingDecisionEdge
+		var active []meetinglink.Edge
 		for _, link := range links {
-			if root(link.a.ref()) == root(link.b.ref()) {
+			if root(link.Left.Reference()) == root(link.Right.Reference()) {
 				active = append(active, link)
 			}
 		}
-		graph.candidates = append(graph.candidates, meetingDecisionEdge{id: int64(^uint64(0) >> 1), a: a, b: b, decision: "link"})
-		_, conflict := meetingDecisionConflict(graph, a, b, true, active)
+		graph.Candidates = append(graph.Candidates, meetinglink.Edge{ID: int64(^uint64(0) >> 1), Left: a, Right: b, Decision: "link"})
+		_, conflict := graph.Conflict(a, b, true, active)
 		if conflict {
 			continue
 		}
-		key := root(partner.ref())
-		for ref := range graph.nodes {
+		key := root(partner.Reference())
+		for ref := range graph.Nodes {
 			if root(ref) == key {
 				seen[ref] = true
 			}

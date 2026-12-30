@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -31,8 +32,6 @@ func (r *githubPersonCacheRunner) RunCLICommand(_ context.Context, req api.CLIRu
 func TestGitHubPersonCreateRefreshesDaemonViews(t *testing.T) {
 	fixture := newRelationshipIndexHTTPFixture(t)
 	require.NoError(t, fixture.store.SetParticipantIdentifier(fixture.personID, "github", "octo-cat"))
-	_, err := buildCache(t.Context(), fixture.dbPath, fixture.analyticsDir, true)
-	require.NoError(t, err)
 	fakeGitHubProfiles(t, map[string]string{"octo-cat": `{"login":"octo-cat","type":"User","name":"Octo Cat"}`})
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = filepath.Dir(fixture.dbPath)
@@ -41,7 +40,7 @@ func TestGitHubPersonCreateRefreshesDaemonViews(t *testing.T) {
 	oldRefresh := runDerivedCacheSubprocess
 	refreshDone := make(chan error, 1)
 	runDerivedCacheSubprocess = func(ctx context.Context, dir string) error {
-		_, err := buildCacheDerivedOnly(ctx, fixture.dbPath, dir)
+		_, err := cachebuild.BuildDerivedOnly(ctx, fixture.dbPath, dir)
 		refreshDone <- err
 		return err
 	}
