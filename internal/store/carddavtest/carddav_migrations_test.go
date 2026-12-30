@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
@@ -75,12 +77,12 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 	remote := carddavfixture.RemoteResource(
 		book.CanonicalURL+"alice.vcf", "remote-alice", "Alice", "alice@example.test", `"one"`,
 	)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{remote},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{remote},
 	})
 	require.NoError(t, err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, remote.Href)
 	require.NoError(t, err)
 	require.NotNil(t, mapping.PersonID)
 	person, err := st.GetPersonContext(t.Context(), *mapping.PersonID)
@@ -101,9 +103,9 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 	require.NoError(t, err, "seed an e7-era unresolved tombstone conflict")
 
 	require.NoError(t, st.InitSchema(), "upgrade the e7-era CardDAV conflict table")
-	conflict, err := st.GetCardDAVConflictContext(t.Context(), conflictID)
+	conflict, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflictID)
 	require.NoError(t, err)
-	assert.Equal(t, store.CardDAVConflictUnresolved, conflict.Status)
+	assert.Equal(t, carddavrecord.ConflictUnresolved, conflict.Status)
 	assert.True(t, conflict.LocalTombstone)
 	assert.Empty(t, conflict.PendingOperation)
 	assertCardDAVConflictIndexes(t, st)
@@ -116,14 +118,14 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 		mapping.Href, "remote-alice", "Alice Remote", "remote@example.test", `"two"`,
 	)
 	retained.SemanticHash = "semantic-remote-two"
-	prepared, err := st.PrepareCardDAVConflictLocalTombstoneContext(
+	prepared, err := carddavrepo.New(st.Core()).PrepareConflictTombstone(
 		t.Context(), conflictID, mapping.MappingRevision, nil, retained,
 	)
 	require.NoError(t, err)
-	assert.Equal(t, store.CardDAVMutationDelete, prepared.PendingOperation)
+	assert.Equal(t, carddavrecord.MutationDelete, prepared.PendingOperation)
 	assert.NotNil(t, prepared.PendingStartedAt)
 
-	recovered, err := st.PrepareCardDAVConflictLocalTombstoneContext(
+	recovered, err := carddavrepo.New(st.Core()).PrepareConflictTombstone(
 		t.Context(), conflictID, prepared.MappingRevision, nil, retained,
 	)
 	require.NoError(t, err)
@@ -132,9 +134,9 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 	assert.Equal(t, prepared.PreviousMappingRevision, recovered.PreviousMappingRevision)
 
 	require.NoError(t, st.InitSchema(), "the conflict upgrade must be idempotent")
-	after, err := st.GetCardDAVConflictContext(t.Context(), conflictID)
+	after, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflictID)
 	require.NoError(t, err)
-	assert.Equal(t, store.CardDAVMutationDelete, after.PendingOperation)
+	assert.Equal(t, carddavrecord.MutationDelete, after.PendingOperation)
 	assert.Equal(t, prepared.MappingRevision, after.MappingRevision)
 	assertCardDAVConflictIndexes(t, st)
 }
@@ -177,7 +179,7 @@ func assertCardDAVRoleReconcileUpgrade(t *testing.T, st *store.Store) {
 	require.NoError(t, err)
 	require.NoError(t, st.InitSchema(), "upgrade legacy CardDAV role state")
 
-	upgraded, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	upgraded, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(t, err)
 	require.Len(t, upgraded, 1)
 	assert.False(t, upgraded[0].NeedsFullReconcile)
@@ -203,17 +205,17 @@ func assertCardDAVSyncTokenUpgrade(t *testing.T, st *store.Store) {
 	require.NoError(t, err, "recreate the pre-sync-token address book schema")
 	require.NoError(t, st.InitSchema(), "upgrade legacy CardDAV address books")
 
-	upgraded, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	upgraded, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(t, err)
 	require.Len(t, upgraded, 1)
 	assert.Empty(t, upgraded[0].SyncToken)
 
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: upgraded[0].SyncRevision, NextSyncToken: "token-after-upgrade",
 	})
 	require.NoError(t, err)
-	upgraded, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	upgraded, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(t, err)
 	assert.Equal(t, "token-after-upgrade", upgraded[0].SyncToken)
 }

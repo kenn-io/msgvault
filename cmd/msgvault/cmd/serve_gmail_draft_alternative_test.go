@@ -28,7 +28,7 @@ func TestGmailDraftClientAlternativeHandoff(t *testing.T) {
 	raw = []byte(strings.Replace(string(raw), "\r\n\r\n--a\r\n", "\r\n\r\n--m\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\n", 1))
 	raw = append(raw, []byte("--m\r\nContent-Type: image/png; name=pic.png\r\nContent-Disposition: inline; filename=pic.png\r\nContent-ID: <pic>\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJj\r\n--m\r\nContent-Type: application/octet-stream; name=file.bin\r\nContent-Disposition: attachment; filename=file.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nMTIzNA==\r\n--m--\r\n")...)
 	f.client.getDraft = &gmail.Draft{ID: "gmail-draft-managed", Message: gmail.RawMessage{ID: "gmail-message-client", ThreadID: "gmail-thread-1", Raw: raw}}
-	_, err := f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "Hello friend")
+	_, err := f.lifecycle(t, api.DraftEdit, draft, "Hello friend")
 	require.EqualError(t, err, "changed_externally")
 	assert.Zero(t, f.client.updateCalls)
 	adopted, err := f.store.GetGmailDraftContext(t.Context(), draft.DraftID)
@@ -38,7 +38,7 @@ func TestGmailDraftClientAlternativeHandoff(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, refs, 2)
 	f.client.updateDraft = &gmail.Draft{ID: "gmail-draft-managed", Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"}}
-	_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, adopted, "Hello friend")
+	_, err = f.lifecycle(t, api.DraftEdit, adopted, "Hello friend")
 	require.NoError(t, err)
 	require.Equal(t, 1, f.client.updateCalls)
 	after, err := f.store.GetGmailDraftContext(t.Context(), draft.DraftID)
@@ -60,7 +60,7 @@ func TestGmailDraftClientAlternativeHandoff(t *testing.T) {
 	assert.Contains(t, string(result), "MTIzNA==")
 	f.client.getDraft = &gmail.Draft{ID: "gmail-draft-managed", Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1", Raw: result}}
 	f.client.updateDraft = &gmail.Draft{ID: "gmail-draft-managed", Message: gmail.RawMessage{ID: "gmail-message-edited-again", ThreadID: "gmail-thread-1"}}
-	_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, after, "Hello companion")
+	_, err = f.lifecycle(t, api.DraftEdit, after, "Hello companion")
 	require.NoError(t, err)
 	again, err := f.store.GetGmailDraftContext(t.Context(), draft.DraftID)
 	require.NoError(t, err)
@@ -76,11 +76,11 @@ func TestGmailDraftClientMismatchedAlternativesAreNotWritten(t *testing.T) {
 	draft := f.seedDraft(t)
 	raw := []byte("From: owner@example.test\r\nTo: sender@example.test\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nHello\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>Different</p>\r\n--a--\r\n")
 	f.client.getDraft = &gmail.Draft{ID: "gmail-draft-managed", Message: gmail.RawMessage{ID: "gmail-message-client", ThreadID: "gmail-thread-1", Raw: raw}}
-	_, err := f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "New")
+	_, err := f.lifecycle(t, api.DraftEdit, draft, "New")
 	require.EqualError(t, err, "changed_externally")
 	adopted, err := f.store.GetGmailDraftContext(t.Context(), draft.DraftID)
 	require.NoError(t, err)
-	_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, adopted, "New")
+	_, err = f.lifecycle(t, api.DraftEdit, adopted, "New")
 	require.EqualError(t, err, "invalid_draft")
 	assert.Zero(t, f.client.updateCalls)
 }

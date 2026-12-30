@@ -1291,7 +1291,7 @@ const messageIDsByRFC822IDQuery = `SELECT id FROM messages
 
 // GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.
 func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc822ID string) ([]int64, error) {
-	return s.queryIDs(ctx, nil, messageIDsByRFC822IDQuery, sourceID, rfc822ID)
+	return dbcore.QueryIDs(ctx, s.db, nil, messageIDsByRFC822IDQuery, sourceID, rfc822ID)
 }
 
 // RFC822MessageIDsContext returns the Message-IDs of current email copies.

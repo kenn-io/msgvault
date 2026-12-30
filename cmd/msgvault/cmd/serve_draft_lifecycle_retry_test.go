@@ -31,9 +31,9 @@ func TestDraftDeleteCancelledBeforeStoreCanRetry(t *testing.T) {
 		},
 	}))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	args := []string{api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "1", "--json"}
+	args := []string{api.DraftDelete, created.DraftID, "--revision", "1", "--json"}
 	var events []api.CLIRunEvent
-	err := adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+	err := adapter.RunDraft(ctx, testDraftRequest(t, args), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})

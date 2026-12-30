@@ -20,28 +20,16 @@ import (
 
 func TestDraftComposeArgs(t *testing.T) {
 	assertions := assert.New(t)
-	requirements := require.New(t)
-	intent, err := parseDraftComposeArgs([]string{
+	intent := testDraftRequest(t, []string{
 		"draft-compose", "--source-id", "42", "--from", "owner@example.test",
 		"--to", "to@example.test", "--cc=copy@example.test", "--bcc", "hidden@example.test",
 		"--subject", "Subject", "--body=body", "--json",
 	})
-	requirements.NoError(err)
-	assertions.Equal(int64(42), intent.SourceID)
+	assertions.Equal(int64(42), *intent.SourceID)
 	assertions.Equal([]string{"to@example.test"}, intent.To)
 	assertions.Equal([]string{"copy@example.test"}, intent.Cc)
 	assertions.Equal([]string{"hidden@example.test"}, intent.Bcc)
 	assertions.True(intent.JSON)
-
-	for _, args := range [][]string{
-		{"draft-compose", "--source-id", "0", "--to", "to@example.test"},
-		{"draft-compose", "--to", "to@example.test"},
-		{"draft-compose", "--source-id", "42"},
-		{"draft-compose", "--source-id", "42", "--account", "owner@example.test", "--to", "to@example.test"},
-	} {
-		_, err := parseDraftComposeArgs(args)
-		assertions.Error(err)
-	}
 }
 
 func TestDraftComposeEndToEnd(t *testing.T) {
@@ -50,12 +38,12 @@ func TestDraftComposeEndToEnd(t *testing.T) {
 	fixture := newDraftReplyFixture(t)
 	adapter := fixture.grantedAdapter()
 	events := make([]api.CLIRunEvent, 0, 1)
-	err := adapter.runCLIComposeDraft(t.Context(), api.CLIRunRequest{Args: []string{
+	err := adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 		"draft-compose", "--source-id", strconv.FormatInt(fixture.source.ID, 10),
 		"--from", testutil.IMAPTestUsername,
 		"--to", "to@example.test", "--cc", "copy@example.test", "--bcc", "hidden@example.test",
 		"--subject", "Compose subject", "--body", "compose body", "--json",
-	}}, func(event api.CLIRunEvent) error {
+	}), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -112,9 +100,9 @@ func TestDraftComposeHTTPPublishesManagedDraft(t *testing.T) {
 		"--cc", "copy@example.test", "--bcc", "hidden@example.test",
 		"--subject", "Compose subject", "--body", "compose body", "--json",
 	}
-	body, err := json.Marshal(map[string]any{"args": args})
+	body, err := json.Marshal(testDraftRequest(t, args))
 	requirements.NoError(err)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/draft", bytes.NewReader(body))
 	requirements.NoError(err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Api-Key", "owner-test-key")

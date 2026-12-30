@@ -12,6 +12,8 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
@@ -326,7 +328,7 @@ func TestSplitPersonMerge_CardDAVConflictBaseline(t *testing.T) {
 		IdempotencyKey:           "merge-before-conflict", Actor: "test",
 	})
 	require.NoError(t, err)
-	baseline, err := st.GetCardDAVResourceContext(ctx, book.ID, card.Href)
+	baseline, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, card.Href)
 	require.NoError(t, err)
 	require.NotEqual(t, card.LocalHash, baseline.LocalHash)
 	_, err = st.RecordCardDAVConflictContext(ctx, carddavfixture.ConflictCapture(baseline))
@@ -339,7 +341,7 @@ func TestSplitPersonMerge_CardDAVConflictBaseline(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, split.ExactReversal)
-	after, err := st.GetCardDAVResourceContext(ctx, book.ID, card.Href)
+	after, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, card.Href)
 	require.NoError(t, err)
 	assert.Equal(t, baseline.LocalHash, after.LocalHash)
 }
@@ -366,12 +368,12 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 				test.name+"@example.test",
 				`"one"`,
 			)
-			_, err := st.ApplyCardDAVSyncPlanContext(ctx, store.CardDAVSyncPlan{
+			_, err := st.ApplyCardDAVSyncPlanContext(ctx, carddavrecord.SyncPlan{
 				AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-				SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{remote},
+				SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{remote},
 			})
 			require.NoError(err)
-			resource, err := st.GetCardDAVResourceContext(ctx, book.ID, remote.Href)
+			resource, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, remote.Href)
 			require.NoError(err)
 			require.NotNil(resource.PersonID)
 			cardDAVPerson, err := st.GetPersonContext(ctx, *resource.PersonID)
@@ -407,7 +409,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			assert.Equal(survivor.DisplayName, split.SourcePerson.DisplayName)
 			assert.Equal(absorbed.DisplayName, split.NewPerson.DisplayName)
 
-			resource, err = st.GetCardDAVResourceContext(ctx, book.ID, remote.Href)
+			resource, err = carddavrepo.New(st.Core()).GetResource(ctx, book.ID, remote.Href)
 			require.NoError(err)
 			require.NotNil(resource.PersonID)
 			assert.Equal(storetest.MustPersonSnapshot(t, st, *resource.PersonID).Fingerprint, resource.LocalHash)

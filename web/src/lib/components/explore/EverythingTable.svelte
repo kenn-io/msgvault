@@ -246,7 +246,7 @@
   const someLoadedSelected = $derived(
     selectableKeys.some((key) => selection?.isSelected(key))
   );
-  const selectionMode = $derived(selection?.mode === 'all_matching' || (selection?.count ?? 0) > 0);
+  const selectionMode = $derived(selection?.active ?? false);
 
   // How each column takes its width. The text columns share the spare width
   // as CSS grid `minmax(min, Nfr)` tracks did; a phone shows rows as cards,

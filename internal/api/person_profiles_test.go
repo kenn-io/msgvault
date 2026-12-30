@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/personsearch"
 )
@@ -163,10 +164,10 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 	require.Len(books, 1)
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + remoteUID +
 		"\r\nFN:Example Person\r\nEMAIL:" + email + "\r\nEND:VCARD\r\n")
-	_, err = st.Store.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.Store.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: books[0].SyncRevision,
-		Upserts: []store.CardDAVRemoteResource{{
+		Upserts: []carddavrecord.RemoteResource{{
 			Href: books[0].CanonicalURL + "person.vcf", RemoteUID: remoteUID,
 			RemoteETag: `"one"`, RemoteBody: body, SemanticHash: "person-card",
 			DisplayName: "Example Person", Emails: []string{email},
@@ -194,7 +195,7 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 	assert.Equal("Personal", responsePerson.CardDAVBindings[0].Book)
 	assert.Equal(books[0].CanonicalURL+"person.vcf", responsePerson.CardDAVBindings[0].Href)
 	assert.Equal(remoteUID, responsePerson.CardDAVBindings[0].RemoteUID)
-	assert.Equal(string(store.CardDAVMappingMapped), responsePerson.CardDAVBindings[0].MappingStatus)
+	assert.Equal(string(carddavrecord.MappingMapped), responsePerson.CardDAVBindings[0].MappingStatus)
 
 	for _, uid := range []string{personUID, remoteUID} {
 		lookup := personRequest(t, srv, http.MethodGet, directory.PeoplePath+"/by-uid?uid="+url.QueryEscape(uid), nil, "")
@@ -366,7 +367,7 @@ func TestSemanticPersonSearchReturnsRankedDurableRootsWithScores(t *testing.T) {
 			CardDAVBindings: []store.CardDAVBinding{{
 				Connection: "personal", Book: "Personal",
 				Href:      "https://contacts.example.test/book/person.vcf",
-				RemoteUID: "urn:uuid:remote-22", MappingStatus: store.CardDAVMappingMapped,
+				RemoteUID: "urn:uuid:remote-22", MappingStatus: carddavrecord.MappingMapped,
 			}},
 		}, Score: 0.91},
 		{Person: store.Person{

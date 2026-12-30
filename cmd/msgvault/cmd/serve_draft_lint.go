@@ -21,22 +21,6 @@ func addDraftLintFlags(command *cobra.Command) {
 	command.Flags().Bool("validate-only", false, "validate the draft without writing")
 }
 
-func setDraftLintFlag(options *draftLintOptions, seen map[string]bool, name, value string, hasValue bool) error {
-	const boolTrue = "true"
-	if seen[name] || hasValue && value != boolTrue && value != "false" {
-		return draftReplyError("invalid_args", fmt.Errorf("--%s accepts one boolean value", name))
-	}
-	seen[name] = true
-	enabled := !hasValue || value == boolTrue
-	switch name {
-	case "strict":
-		options.Strict = enabled
-	case "validate-only":
-		options.ValidateOnly = enabled
-	}
-	return nil
-}
-
 func emailDraftLintInput(kind, body string, draft imaplib.ReplyDraft) draftlint.Input {
 	in := draftlint.Input{Kind: kind, Channel: keyEmail, Body: body}
 	for _, address := range draft.Parsed.To {

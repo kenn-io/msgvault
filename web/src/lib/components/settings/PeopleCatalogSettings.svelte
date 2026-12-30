@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, Checkbox, foldText, Modal, SearchInput, TextInput } from '@kenn-io/kit-ui';
+  import { Button, Checkbox, ConfirmDialog, foldText, Modal, SearchInput, TextInput } from '@kenn-io/kit-ui';
   import { onDestroy, onMount, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { AttributeDefinition, TargetDescriptor } from '../../api/generated/models';
@@ -110,16 +110,26 @@
 <OrganizationsSettings controller={entities} {onOpenPerson} />
 <RelationshipsTab {client} controller={entities} personID={0} catalogOnly />
 {#if creating}<AttributeDefinitionDialog controller={fields} onClose={() => creating = false} />{/if}
-{#if editing}
-  <Modal title={deleting ? `Delete ${editing.label}?` : 'Edit field'} onclose={() => { if (!pending) editing = undefined; }}>
-    {#if !deleting}
-      <div class="form"><label>Name<TextInput bind:value={label} ariaLabel="Name" block disabled={pending} /></label><label>Description<TextInput bind:value={description} ariaLabel="Description" block disabled={pending} /></label><Checkbox label="Sensitive" bind:checked={sensitive} disabled={pending} /><Checkbox label="Active" bind:checked={active} disabled={pending} /></div>
-    {/if}
+{#if editing && deleting}
+  <ConfirmDialog
+    open
+    title={`Delete ${editing.label}?`}
+    error={error || undefined}
+    confirmLabel="Confirm delete field"
+    busy={pending}
+    onconfirm={() => void save(true)}
+    oncancel={() => (editing = undefined)}
+  >
+    {#if error}<div><Button label="Reload field" disabled={pending} onclick={() => editing && void edit(editing)} /></div>{/if}
+  </ConfirmDialog>
+{:else if editing}
+  <Modal title="Edit field" onclose={() => { if (!pending) editing = undefined; }}>
+    <div class="form"><label>Name<TextInput bind:value={label} ariaLabel="Name" block disabled={pending} /></label><label>Description<TextInput bind:value={description} ariaLabel="Description" block disabled={pending} /></label><Checkbox label="Sensitive" bind:checked={sensitive} disabled={pending} /><Checkbox label="Active" bind:checked={active} disabled={pending} /></div>
     {#if error}<p role="alert">{error}</p><Button label="Reload field" disabled={pending} onclick={() => editing && void edit(editing)} />{/if}
     {#snippet footer()}
       <Button label="Cancel" disabled={pending} onclick={() => editing = undefined} />
-      {#if editing?.is_deletable && !deleting}<Button label="Delete" tone="danger" disabled={pending} onclick={() => deleting = true} />{/if}
-      <Button label={deleting ? 'Confirm delete field' : 'Save changes'} disabled={pending || !label.trim()} onclick={() => void save(deleting)} />
+      {#if editing?.is_deletable}<Button label="Delete" tone="danger" disabled={pending} onclick={() => deleting = true} />{/if}
+      <Button label="Save changes" disabled={pending || !label.trim()} onclick={() => void save()} />
     {/snippet}
   </Modal>
 {/if}

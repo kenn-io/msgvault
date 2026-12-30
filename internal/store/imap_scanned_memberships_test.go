@@ -49,9 +49,9 @@ func TestApplyIMAPScannedMailboxDeltas_PreservesSkippedAndAbsentMailboxes(t *tes
 	require.NotNil(deletedBefore.DeletedAt)
 	legacy := f.createMessage(t, "Trash|9", "")
 	unscanned := func() ([]store.IMAPFolderState, map[string][]uint32) {
-		states, err := f.store.GetIMAPFolderStates(f.source.ID)
+		states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 		require.NoError(err)
-		known, err := f.store.GetIMAPKnownUIDs(f.source.ID)
+		known, err := f.store.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 		require.NoError(err)
 		delete(known, "INBOX")
 		return slices.DeleteFunc(states, func(state store.IMAPFolderState) bool { return state.Mailbox == "INBOX" }), known
