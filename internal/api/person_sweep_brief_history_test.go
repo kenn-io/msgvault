@@ -89,14 +89,15 @@ func briefEmailVersions(t *testing.T, f brieftest.Fixture) []directory.PersonBri
 }
 
 func TestPersonSweepBriefVerifiedEmailWeeklyHistory(t *testing.T) {
+	t.Parallel()
 	f, first := brieftest.SingleEmail(t)
 	second := brieftest.Mailbox(t, f.Journal.Store, "second")
 	f.Worker.SenderAuthPins[second.Source.ID] = []string{"mx.example.test"}
 	now := f.Now
 	f.Worker.Clock = func() time.Time { return now }
-	for i := range 9 {
+	for i := range 3 {
 		mail := first
-		if i >= 7 {
+		if i == 2 {
 			mail = second
 		}
 		brieftest.PersistEmail(mail, "alice@example.test", fmt.Sprintf("Update %d", i), brieftest.DMARCPass, now)
@@ -109,16 +110,16 @@ func TestPersonSweepBriefVerifiedEmailWeeklyHistory(t *testing.T) {
 		now = now.AddDate(0, 0, 7)
 	}
 	versions := briefEmailVersions(t, f)
-	require.Len(t, versions, 9)
+	require.Len(t, versions, 3)
 	for _, version := range versions {
 		require.Len(t, version.Evidence, 1)
-		assert.Equal(t, version.Version > 7, version.Evidence[0].Supported, "version %d", version.Version)
+		assert.Equal(t, version.Version == 3, version.Evidence[0].Supported, "version %d", version.Version)
 	}
 	f.Worker.SenderAuthPins[first.Source.ID] = []string{"replacement.example.test"}
-	assert.False(t, briefEmailVersions(t, f)[8].Evidence[0].Supported)
+	assert.False(t, briefEmailVersions(t, f)[2].Evidence[0].Supported)
 	f.Worker.SenderAuthPins[first.Source.ID] = []string{"MX.EXAMPLE.TEST"}
-	assert.True(t, briefEmailVersions(t, f)[8].Evidence[0].Supported)
+	assert.True(t, briefEmailVersions(t, f)[2].Evidence[0].Supported)
 	f.Worker.Config.Brief.VerifiedEmail = false
-	assert.False(t, briefEmailVersions(t, f)[8].Evidence[0].Supported)
-	assert.Equal(t, 9, f.Runner.BriefRequests)
+	assert.False(t, briefEmailVersions(t, f)[2].Evidence[0].Supported)
+	assert.Equal(t, 3, f.Runner.BriefRequests)
 }

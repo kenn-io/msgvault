@@ -132,6 +132,17 @@ func editCacheState(tb testing.TB, analyticsDir string, edit func(*cachepub.Cach
 	require.NoError(tb, os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 }
 
+// cacheRevision returns the revision that Explore reports for srv's cache. It
+// costs far less than an Explore request.
+func cacheRevision(tb testing.TB, srv *Server) string {
+	tb.Helper()
+	engine, ok := srv.QueryEngine().(interface{ AnalyticsDir() string })
+	require.True(tb, ok, "engine reads a committed cache")
+	state, err := cachepub.ReadCacheSyncState(engine.AnalyticsDir())
+	require.NoError(tb, err)
+	return state.Revision()
+}
+
 // fixtureEngineOptions suits fixtures of a few rows, where more DuckDB threads
 // only spend CPU on waking up.
 var fixtureEngineOptions = query.DuckDBOptions{Threads: 1}
@@ -177,6 +188,7 @@ func sharedAnalyticsEngine(tb testing.TB, key string, build func(dir string)) *a
 }
 
 func TestMain(m *testing.M) {
+	duckdbutil.SkipExtensionSignaturesForTest()
 	code := m.Run()
 	sharedEngines.Range(func(_, value any) bool {
 		if shared, ok := value.(*sharedEngine); ok {
