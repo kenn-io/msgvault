@@ -587,7 +587,7 @@ func TestMetaRegistrationRetryAfterOutputPanic(t *testing.T) {
 			for _, action := range []string{"add", "sync"} {
 				var events chatSyncEvents
 				err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", tt.provider, action}}, events.emit)
-				assert.NoError(t, err, "%s after panic: %s", action, events.stderr.String())
+				require.NoError(t, err, "%s after panic: %s", action, events.stderr.String())
 			}
 			source, err := st.GetSourceByTypeAndIdentifier(t.Context(), tt.sourceType, tt.identifier)
 			require.NoError(t, err)
