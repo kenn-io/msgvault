@@ -363,6 +363,7 @@ func TestManualChatSyncsKeepRequestsApart(t *testing.T) {
 // when the daemon admits the manual command.
 type chatSyncGate struct {
 	*api.SerialOperationGate
+
 	yielded, admittedAfterYield atomic.Bool
 }
 
