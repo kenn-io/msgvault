@@ -104,7 +104,7 @@ func (s *Store) RepairHistoricalAttachmentRolesBatch(
 
 	completed := !hasMore && messagesScanned == len(messageIDs)
 	updated := 0
-	err = s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+	err = s.runMaintenance(withSQLiteWriter(ctx), func(ctx context.Context, tx *loggedTx) error {
 		for _, update := range updates {
 			merged, mergeErr := mergeDuplicateAttachmentRoleRepair(ctx, tx, update)
 			if mergeErr != nil {

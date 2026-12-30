@@ -98,6 +98,42 @@ func TestDeferredForeignKeysEndWithTheirTransaction(t *testing.T) {
 	require.ErrorContains(t, exec(remove, 0), "FOREIGN KEY constraint failed")
 }
 
+func TestWriteReuseResumesAfterDeferredForeignKeys(t *testing.T) {
+	const (
+		remove = "DELETE FROM node WHERE id >= ?"
+		insert = "INSERT INTO child(parent_id) VALUES (?)"
+	)
+	conn, compiles := openWriteCacheConn(t)
+	for _, query := range []string{
+		"CREATE TABLE node(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES node(id) ON DELETE RESTRICT)",
+		"INSERT INTO node VALUES (1, NULL), (2, 1)",
+	} {
+		_, err := conn.ExecContext(t.Context(), query)
+		require.NoError(t, err)
+	}
+	tx, err := conn.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), "PRAGMA defer_foreign_keys = ON")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), remove, 0)
+	require.NoError(t, err, "the deferred check runs after both rows are gone")
+	_, err = tx.ExecContext(t.Context(), "INSERT INTO node VALUES (1, NULL), (2, 1)")
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+
+	tx, err = conn.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), remove, 0)
+	require.ErrorContains(t, err, "FOREIGN KEY constraint failed")
+	*compiles = 0
+	for range 3 {
+		_, err = tx.ExecContext(t.Context(), insert, 1)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit())
+	assert.Equal(t, 1, *compiles)
+}
+
 func TestReusedWriteRunsWhileItsRowsAreOpen(t *testing.T) {
 	const insert = "INSERT INTO child(parent_id) VALUES (?), (?) RETURNING id"
 	conn, _ := openWriteCacheConn(t)

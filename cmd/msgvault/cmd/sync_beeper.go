@@ -53,7 +53,7 @@ Examples:
 	cmd.Flags().BoolVar(&opts.NoMedia, "no-media", false, "skip attachment downloads for this run")
 	if run == nil {
 		cmd.AddCommand(newSyncBeeperReanchorCmd(nil))
-		cmd.AddCommand(newSyncBeeperRepairMergedCmd())
+		cmd.AddCommand(newSyncBeeperRepairMergedCmd(nil))
 	}
 	return addManualSyncCacheFlags(cmd)
 }
