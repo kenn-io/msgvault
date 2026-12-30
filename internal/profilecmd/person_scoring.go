@@ -3,6 +3,7 @@ package profilecmd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -19,43 +20,20 @@ func (r Runtime) Scoring() *cobra.Command {
 }
 
 func (r Runtime) newPersonScoringStatusCommand() *cobra.Command {
-	var jsonOutput bool
-	command := &cobra.Command{Use: "status", Short: "Show scoring readiness and exact disclosure", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, err := r.Open(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			status, err := client.GetIdentityScoringStatus(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), status)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Enabled: %t\nReady: %t\nConsent active: %t\nCredential available: %t\n",
-				status.Enabled, status.Ready, status.ConsentActive, status.CredentialAvailable)
-			if status.DisclosureFingerprint != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Disclosure fingerprint: %s\n", *status.DisclosureFingerprint)
-			}
-			if status.Disclosure != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Provider: %s\nModel: %s\nPacket: %s\nRetention: %s\nPolicy: %s\n",
-					status.Disclosure.Endpoint, status.Disclosure.ModelID, status.Disclosure.PacketSchema,
-					status.Disclosure.RetentionDeclaration, status.Disclosure.PolicyVersion)
-			}
-			if status.Blocker != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Scoring blocker: %s\n", *status.Blocker)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Data sent: %s\n", status.DataFields)
-			return nil
-		}}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Print complete status JSON")
+	command := &cobra.Command{Use: "status", Short: "Show scoring readiness and exact disclosure", Args: cobra.NoArgs}
+	clioutput.BindResult(command, func(cmd *cobra.Command, _ []string) (*generated.PersonMatchScoringStatus, error) {
+		client, err := r.Open(cmd.Context())
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = client.Close() }()
+		return client.GetIdentityScoringStatus(cmd.Context())
+	}, clioutput.WriteCompactJSON, writePersonScoringStatus)
+	command.Flags().Lookup(flagJSON).Usage = "Print complete status JSON"
 	return command
 }
 
 func (r Runtime) newPersonScoringConsentCommand(action string) *cobra.Command {
-	var jsonOutput bool
 	short := "Consent to the exact current disclosure"
 	if action == "revoke" {
 		short = "Revoke consent for the exact current disclosure"
@@ -63,36 +41,28 @@ func (r Runtime) newPersonScoringConsentCommand(action string) *cobra.Command {
 	command := &cobra.Command{Use: action + " <disclosure-fingerprint>",
 		Short: short,
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			fingerprint := strings.TrimSpace(args[0])
-			if fingerprint == "" {
-				return r.UsageError(cmd, errors.New("disclosure fingerprint is required; run status first"))
-			}
-			client, err := r.Open(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			var result *generated.PersonMatchConsentDecisionResponse
-			if action == "consent" {
-				result, err = client.GrantIdentityScoringConsent(cmd.Context(), fingerprint)
-			} else {
-				result, err = client.RevokeIdentityScoringConsent(cmd.Context(), fingerprint)
-			}
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), result)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Consent active: %t\nChanged: %t\nDisclosure fingerprint: %s\n",
-				result.ConsentActive, result.Changed, result.DisclosureFingerprint)
-			return nil
-		}}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Print complete decision JSON")
+	}
+	clioutput.BindResult(command, func(cmd *cobra.Command, args []string) (*generated.PersonMatchConsentDecisionResponse, error) {
+		fingerprint := strings.TrimSpace(args[0])
+		if fingerprint == "" {
+			return nil, r.UsageError(cmd, errors.New("disclosure fingerprint is required; run status first"))
+		}
+		client, err := r.Open(cmd.Context())
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = client.Close() }()
+		if action == "consent" {
+			return client.GrantIdentityScoringConsent(cmd.Context(), fingerprint)
+		}
+		return client.RevokeIdentityScoringConsent(cmd.Context(), fingerprint)
+	}, clioutput.WriteCompactJSON, writePersonScoringConsent)
+	command.Flags().Lookup(flagJSON).Usage = "Print complete decision JSON"
 	return command
 }
 
+// run is not bound: it prints a batch's partial results and then returns the
+// batch's error, so it has both a result and a failure.
 func (r Runtime) newPersonScoringRunCommand() *cobra.Command {
 	var jsonOutput bool
 	var limit int64
@@ -142,40 +112,60 @@ func (r Runtime) newPersonScoringRunCommand() *cobra.Command {
 
 func (r Runtime) newPersonScoringHistoryCommand() *cobra.Command {
 	var candidateID, limit, beforeID int64
-	var jsonOutput bool
-	command := &cobra.Command{Use: "history", Short: "List redacted scoring judgments", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if candidateID < 0 || beforeID < 0 || limit < 1 || limit > 100 {
-				return r.UsageError(cmd, errors.New("--candidate-id and --before-id must be nonnegative; --limit must be 1–100"))
-			}
-			client, err := r.Open(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			response, err := client.ListIdentityJudgments(cmd.Context(), candidateID, limit, beforeID)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), response)
-			}
-			for _, row := range response.Judgments {
-				score := "n/a"
-				if row.Probability != nil {
-					score = fmt.Sprintf("%.3f", *row.Probability)
-				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d candidate=%d score=%s outcome=%s status=%s\n",
-					row.ID, row.CandidateID, score, row.Outcome, row.Status)
-			}
-			if response.NextBeforeID != nil {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Next before ID: %d\n", *response.NextBeforeID)
-			}
-			return nil
-		}}
+	command := &cobra.Command{Use: "history", Short: "List redacted scoring judgments", Args: cobra.NoArgs}
+	clioutput.BindResult(command, func(cmd *cobra.Command, _ []string) (*generated.PersonMatchJudgmentHistoryResponse, error) {
+		if candidateID < 0 || beforeID < 0 || limit < 1 || limit > 100 {
+			return nil, r.UsageError(cmd, errors.New("--candidate-id and --before-id must be nonnegative; --limit must be 1–100"))
+		}
+		client, err := r.Open(cmd.Context())
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = client.Close() }()
+		return client.ListIdentityJudgments(cmd.Context(), candidateID, limit, beforeID)
+	}, clioutput.WriteCompactJSON, writePersonScoringHistory)
 	command.Flags().Int64Var(&candidateID, "candidate-id", 0, "Filter by candidate ID (default all)")
 	command.Flags().Int64Var(&limit, "limit", 100, "Maximum judgments (1–100)")
 	command.Flags().Int64Var(&beforeID, "before-id", 0, "Return older judgments below this ID")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Print complete journal JSON")
+	command.Flags().Lookup(flagJSON).Usage = "Print complete journal JSON"
 	return command
+}
+
+func writePersonScoringStatus(w io.Writer, status *generated.PersonMatchScoringStatus) error {
+	_, _ = fmt.Fprintf(w, "Enabled: %t\nReady: %t\nConsent active: %t\nCredential available: %t\n",
+		status.Enabled, status.Ready, status.ConsentActive, status.CredentialAvailable)
+	if status.DisclosureFingerprint != nil {
+		_, _ = fmt.Fprintf(w, "Disclosure fingerprint: %s\n", *status.DisclosureFingerprint)
+	}
+	if status.Disclosure != nil {
+		_, _ = fmt.Fprintf(w, "Provider: %s\nModel: %s\nPacket: %s\nRetention: %s\nPolicy: %s\n",
+			status.Disclosure.Endpoint, status.Disclosure.ModelID, status.Disclosure.PacketSchema,
+			status.Disclosure.RetentionDeclaration, status.Disclosure.PolicyVersion)
+	}
+	if status.Blocker != nil {
+		_, _ = fmt.Fprintf(w, "Scoring blocker: %s\n", *status.Blocker)
+	}
+	_, _ = fmt.Fprintf(w, "Data sent: %s\n", status.DataFields)
+	return nil
+}
+
+func writePersonScoringConsent(w io.Writer, result *generated.PersonMatchConsentDecisionResponse) error {
+	_, _ = fmt.Fprintf(w, "Consent active: %t\nChanged: %t\nDisclosure fingerprint: %s\n",
+		result.ConsentActive, result.Changed, result.DisclosureFingerprint)
+	return nil
+}
+
+func writePersonScoringHistory(w io.Writer, response *generated.PersonMatchJudgmentHistoryResponse) error {
+	for _, row := range response.Judgments {
+		score := "n/a"
+		if row.Probability != nil {
+			score = fmt.Sprintf("%.3f", *row.Probability)
+		}
+		_, _ = fmt.Fprintf(w, "%d candidate=%d score=%s outcome=%s status=%s\n",
+			row.ID, row.CandidateID, score, row.Outcome, row.Status)
+	}
+	if response.NextBeforeID != nil {
+		_, _ = fmt.Fprintf(w, "Next before ID: %d\n", *response.NextBeforeID)
+	}
+	return nil
 }

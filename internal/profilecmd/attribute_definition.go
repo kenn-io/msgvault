@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api/directory"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -20,10 +21,12 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
+const attributeDefinitionEmpty = "attribute definition response was empty"
+
 type attributeDefinitionCommands struct {
 	Runtime
 
-	attributeDefinitionJSON             bool
+	attributeDefinitionCreateJSON       bool
 	attributeDefinitionObjectType       string
 	attributeDefinitionIncludeHidden    bool
 	attributeDefinitionDocument         string
@@ -47,13 +50,11 @@ func (r Runtime) AttributeDefinitions() *cobra.Command {
 		Use:   "list",
 		Short: "List attribute definitions",
 		Args:  cobra.NoArgs,
-		RunE:  c.runList,
 	}
 	attributeDefinitionGetCmd := &cobra.Command{
 		Use:   "get <definition-id>",
 		Short: "Get one attribute definition",
 		Args:  cobra.ExactArgs(1),
-		RunE:  c.runGet,
 	}
 	attributeDefinitionCreateCmd := &cobra.Command{
 		Use:   "create --definition <json|@path|->",
@@ -71,7 +72,6 @@ func (r Runtime) AttributeDefinitions() *cobra.Command {
 		Long: "Change an attribute definition's human label. The universal identifier\n" +
 			"and slug are immutable, so a rename never breaks a stored reference.",
 		Args: cobra.ExactArgs(1),
-		RunE: c.runRename,
 	}
 	attributeDefinitionDeleteCmd := &cobra.Command{
 		Use:   "delete <definition-id>",
@@ -86,12 +86,11 @@ func (r Runtime) AttributeDefinitions() *cobra.Command {
 	attributeDefinitionCmd.AddCommand(attributeDefinitionListCmd,
 		attributeDefinitionGetCmd, attributeDefinitionCreateCmd,
 		attributeDefinitionRenameCmd, attributeDefinitionDeleteCmd)
-	for _, command := range []*cobra.Command{
-		attributeDefinitionListCmd, attributeDefinitionGetCmd,
-		attributeDefinitionCreateCmd, attributeDefinitionRenameCmd,
-	} {
-		command.Flags().BoolVar(&c.attributeDefinitionJSON, flagJSON, false, "Output as JSON")
-	}
+	clioutput.BindResult(attributeDefinitionListCmd, c.runList, clioutput.WriteCompactJSON, writeCLIAttributeDefinitions)
+	clioutput.BindResult(attributeDefinitionGetCmd, c.runGet, clioutput.WriteCompactJSON, writeCLIAttributeDefinition)
+	clioutput.BindResult(attributeDefinitionRenameCmd, c.runRename, clioutput.WriteCompactJSON, writeCLIAttributeDefinition)
+	// create is not bound: its dry run prints a text preview even with --json.
+	attributeDefinitionCreateCmd.Flags().BoolVar(&c.attributeDefinitionCreateJSON, flagJSON, false, "Output as JSON")
 	attributeDefinitionListCmd.Flags().StringVar(&c.attributeDefinitionObjectType,
 		"object-type", "", "Filter by object type: person or organization")
 	attributeDefinitionListCmd.Flags().BoolVar(&c.attributeDefinitionIncludeHidden,
@@ -109,14 +108,14 @@ func (r Runtime) AttributeDefinitions() *cobra.Command {
 	return attributeDefinitionCmd
 }
 
-func (c *attributeDefinitionCommands) runList(cmd *cobra.Command, _ []string) error {
+func (c *attributeDefinitionCommands) runList(cmd *cobra.Command, _ []string) ([]generated.AttributeDefinition, error) {
 	objectType, err := c.attributeObjectTypeArg(cmd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 
@@ -135,25 +134,26 @@ func (c *attributeDefinitionCommands) runList(cmd *cobra.Command, _ []string) er
 			return api.ListAttributeDefinitionsWithResponse(cmd.Context(), options)
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.JSON200 == nil {
-		return errors.New("attribute definitions response was empty")
+		return nil, errors.New("attribute definitions response was empty")
 	}
-	if c.attributeDefinitionJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Definitions, json.Deterministic(true))
-	}
-	w := textutil.NewTableWriter(cmd.OutOrStdout())
-	_, _ = fmt.Fprintln(w,
+	return resp.JSON200.Definitions, nil
+}
+
+func writeCLIAttributeDefinitions(w io.Writer, definitions []generated.AttributeDefinition) error {
+	table := textutil.NewTableWriter(w)
+	_, _ = fmt.Fprintln(table,
 		"ID\tSLUG\tLABEL\tOBJECT\tVALUE TYPE\tWIDGET\tCARDINALITY\tOWNER\tSENSITIVE\tMODE\tUNIVERSAL ID")
-	for _, definition := range resp.JSON200.Definitions {
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\n",
+	for _, definition := range definitions {
+		_, _ = fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\n",
 			definition.ID, definition.Slug, definition.Label,
 			definition.ObjectType, definition.ValueType, definition.FieldType,
 			definition.Cardinality, definition.Ownership, definition.IsSensitive,
 			attributeDefinitionMode(definition), definition.UniversalID)
 	}
-	return w.Flush()
+	return table.Flush()
 }
 
 func attributeDefinitionMode(definition generated.AttributeDefinition) string {
@@ -166,21 +166,21 @@ func attributeDefinitionMode(definition generated.AttributeDefinition) string {
 	return "writable"
 }
 
-func (c *attributeDefinitionCommands) runGet(cmd *cobra.Command, args []string) error {
+func (c *attributeDefinitionCommands) runGet(cmd *cobra.Command, args []string) (*generated.AttributeDefinition, error) {
 	id, err := c.PositiveID(cmd, args[0], "attribute definition")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	resp, err := getCLIAttributeDefinition(cmd, client, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIAttributeDefinition(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, attributeDefinitionEmpty)
 }
 
 func (c *attributeDefinitionCommands) runCreate(cmd *cobra.Command, _ []string) error {
@@ -214,34 +214,41 @@ func (c *attributeDefinitionCommands) runCreate(cmd *cobra.Command, _ []string) 
 	if err != nil {
 		return err
 	}
-	return c.writeCLIAttributeDefinition(cmd, resp.JSON201)
-}
-
-func (c *attributeDefinitionCommands) runRename(cmd *cobra.Command, args []string) error {
-	id, err := c.PositiveID(cmd, args[0], "attribute definition")
+	definition, err := clioutput.NonEmpty(resp.JSON201, attributeDefinitionEmpty)
 	if err != nil {
 		return err
+	}
+	if c.attributeDefinitionCreateJSON {
+		return clioutput.WriteCompactJSON(cmd.OutOrStdout(), definition)
+	}
+	return writeCLIAttributeDefinition(cmd.OutOrStdout(), definition)
+}
+
+func (c *attributeDefinitionCommands) runRename(cmd *cobra.Command, args []string) (*generated.AttributeDefinition, error) {
+	id, err := c.PositiveID(cmd, args[0], "attribute definition")
+	if err != nil {
+		return nil, err
 	}
 	label := strings.TrimSpace(c.attributeDefinitionLabel)
 	description := strings.TrimSpace(c.attributeDefinitionDescription)
 	if label == "" && !c.attributeDefinitionClearDescription && description == "" {
-		return c.UsageError(cmd, errors.New("--label or --description is required"))
+		return nil, c.UsageError(cmd, errors.New("--label or --description is required"))
 	}
 	if c.attributeDefinitionClearDescription && description != "" {
-		return c.UsageError(cmd, errors.New(
+		return nil, c.UsageError(cmd, errors.New(
 			"--clear-description cannot be combined with --description"))
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	current, err := getCLIAttributeDefinition(cmd, client, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current.JSON200 == nil {
-		return errors.New("attribute definition response was empty")
+		return nil, errors.New(attributeDefinitionEmpty)
 	}
 	etag := fmt.Sprintf(`"attribute-definition-%d-r%d"`, id, current.JSON200.Revision)
 	body := generated.PatchAttributeDefinitionBody{}
@@ -265,12 +272,12 @@ func (c *attributeDefinitionCommands) runRename(cmd *cobra.Command, args []strin
 				})
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if body.Description != nil {
 		warnEnrichmentProviders(cmd, client, current.JSON200, false)
 	}
-	return c.writeCLIAttributeDefinition(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, attributeDefinitionEmpty)
 }
 
 func (c *attributeDefinitionCommands) runDelete(cmd *cobra.Command, args []string) error {
@@ -288,7 +295,7 @@ func (c *attributeDefinitionCommands) runDelete(cmd *cobra.Command, args []strin
 		return err
 	}
 	if current.JSON200 == nil {
-		return errors.New("attribute definition response was empty")
+		return errors.New(attributeDefinitionEmpty)
 	}
 	etag := fmt.Sprintf(`"attribute-definition-%d-r%d"`, id, current.JSON200.Revision)
 	_, err = daemonclient.APIResponseWithStatuses(client,
@@ -420,16 +427,8 @@ func getCLIAttributeDefinition(
 		})
 }
 
-func (c *attributeDefinitionCommands) writeCLIAttributeDefinition(
-	cmd *cobra.Command, definition *generated.AttributeDefinition,
-) error {
-	if definition == nil {
-		return errors.New("attribute definition response was empty")
-	}
-	if c.attributeDefinitionJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), definition, json.Deterministic(true))
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+func writeCLIAttributeDefinition(w io.Writer, definition *generated.AttributeDefinition) error {
+	_, _ = fmt.Fprintf(w,
 		"Definition: %d\nSlug: %s\nLabel: %s\nObject: %s\nValue type: %s\n"+
 			"Widget: %s\nCardinality: %s\nOwner: %s\nSensitive: %t\nMode: %s\nUniversal ID: %s\n"+
 			"Revision: %d\n",
