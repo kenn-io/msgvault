@@ -1590,7 +1590,7 @@ jobs:
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
         run: |
           packages=$(scripts/pg-test-packages.sh "fts5 sqlite_vec" internal/store/)
-          make test-pg-packages PKGS="./internal/mediadelivery ./internal/personnetwork $(echo $packages)" TEST_TIMEOUT=24m
+          make test-pg-packages PKGS="./internal/mediadelivery ./internal/personnetwork ${packages//$'\n'/ }" TEST_TIMEOUT=24m
 
       - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
@@ -1653,7 +1653,7 @@ jobs:
         run: |
           packages=$(git grep -lE '^func Test\w*Concurrent' -- 'internal/store/*_test.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt \
-            --packages "$(echo $packages)" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
+            --packages "${packages//$'\n'/ }" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
 
       - name: Check for test reruns
         if: always()
