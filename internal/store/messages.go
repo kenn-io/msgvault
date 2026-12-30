@@ -437,6 +437,7 @@ type ConversationPersistData struct {
 	ConversationType             string
 	Title                        string
 	Participants                 []ConversationParticipantRef
+	PreserveExistingTitle        bool // Keep the first subject of an email thread.
 	PreserveExistingType         bool
 	PreserveExistingParticipants bool
 }
@@ -2822,16 +2823,6 @@ const MailBatchBytes = 32 << 20
 // all in one transaction: cancellation or any failure rolls the whole batch
 // back.
 func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePersistData) ([]int64, error) {
-	return s.persistMessagesContext(ctx, batch, false)
-}
-
-// PersistIMAPMessagesContext creates email threads in the same commit as their
-// first messages. A canceled download must not leave empty threads behind.
-func (s *Store) PersistIMAPMessagesContext(ctx context.Context, batch []*MessagePersistData) ([]int64, error) {
-	return s.persistMessagesContext(ctx, batch, true)
-}
-
-func (s *Store) persistMessagesContext(ctx context.Context, batch []*MessagePersistData, imap bool) ([]int64, error) {
 	var lock attributionLock
 	for _, data := range batch {
 		if data == nil || data.Message == nil {
@@ -2847,12 +2838,7 @@ func (s *Store) persistMessagesContext(ctx context.Context, batch []*MessagePers
 	if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
 		txCtx = withPGManualTxContext(ctx)
 	}
-	write := s.withAttributionPolicyRetryTxContext
-	if imap {
-		// Classifying new threads needs the exclusive fence before the source lock.
-		write = s.withAttributionExclusivePolicyTxContext
-	}
-	err := write(txCtx, lock, func(tx *loggedTx) error {
+	err := s.withAttributionPolicyRetryTxContext(txCtx, lock, func(tx *loggedTx) error {
 		clear(ids)
 		clear(calendarRaws)
 		if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
@@ -2865,24 +2851,7 @@ func (s *Store) persistMessagesContext(ctx context.Context, batch []*MessagePers
 				return nil
 			}
 		}
-		var threads []int64
 		for i, data := range batch {
-			if imap {
-				thread := data.Conversation
-				if thread == nil {
-					return errors.New("missing IMAP thread")
-				}
-				// Keep the first subject, as EnsureConversation does for email.
-				id, err := ensureConversation(boundQuerier{ctx: ctx, q: tx}, s.dialect, data.Message.SourceID, s.indexableThreadKey(thread.SourceConversationID), thread.Title)
-				if err != nil {
-					return fmt.Errorf("ensure conversation: %w", err)
-				}
-				threads = append(threads, id)
-				snapshot, message := *data, *data.Message
-				message.ConversationID = id
-				snapshot.Message, snapshot.Conversation = &message, nil
-				data = &snapshot
-			}
 			id, err := s.persistMessageWithParticipantsTx(
 				ctx, tx, nil, nil, func([]int64) *MessagePersistData { return data }, nil, s.persistMessageSnapshotAfter,
 			)
@@ -2890,15 +2859,6 @@ func (s *Store) persistMessagesContext(ctx context.Context, batch []*MessagePers
 				return fmt.Errorf("persist message %s: %w", data.Message.SourceMessageID, err)
 			}
 			ids[i], calendarRaws[i] = id, emailCalendarRaw(data)
-		}
-		if len(threads) > 0 {
-			settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
-			if err != nil {
-				return err
-			}
-			slices.Sort(threads)
-			_, err = s.refreshConversationPolicyTx(ctx, tx, settings, time.Now(), conversationPolicyRefreshPlan{ids: slices.Compact(threads)})
-			return err
 		}
 		return nil
 	})
@@ -3224,13 +3184,18 @@ func (s *Store) persistMessageWith(
 	q := boundQuerier{ctx: ctx, q: tx}
 	message := data.Message
 	if data.Conversation != nil {
-		conversationID, err := ensureConversationWithTypePolicy(
-			q, s.dialect, data.Message.SourceID,
-			s.indexableThreadKey(data.Conversation.SourceConversationID),
-			data.Conversation.ConversationType,
-			data.Conversation.Title,
-			data.Conversation.PreserveExistingType,
-		)
+		thread := data.Conversation
+		key := s.indexableThreadKey(thread.SourceConversationID)
+		var conversationID int64
+		var err error
+		if thread.PreserveExistingTitle {
+			conversationID, err = ensureConversation(q, s.dialect, message.SourceID, key, thread.Title)
+			if err == nil {
+				err = s.checkEmailThreadPolicy(ctx, tx, message.SourceID, key, conversationID)
+			}
+		} else {
+			conversationID, err = ensureConversationWithTypePolicy(q, s.dialect, message.SourceID, key, thread.ConversationType, thread.Title, thread.PreserveExistingType)
+		}
 		if err != nil {
 			return 0, fmt.Errorf("ensure conversation: %w", err)
 		}
@@ -6006,6 +5971,30 @@ func (s *Store) ensureConversationPolicyContext(ctx context.Context, sourceID in
 	return id, err
 }
 
+// ErrConversationNeedsClassification asks the caller to classify the thread
+// with EnsureConversation outside the message transaction before retrying.
+var ErrConversationNeedsClassification = errors.New("email thread needs policy classification")
+
+func (s *Store) checkEmailThreadPolicy(ctx context.Context, tx *loggedTx, sourceID int64, key string, conversationID int64) error {
+	// Read settings under the write's identity lock, so a concurrent reload
+	// cannot hide a thread between checking its override and saving its mail.
+	settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
+	if err != nil || len(settings.Overrides) == 0 {
+		return err
+	}
+	var sourceType, identifier string
+	var classified bool
+	if err := tx.QueryRowContext(ctx, `SELECT source_type, identifier,
+		EXISTS(SELECT 1 FROM conversation_policy WHERE conversation_id = ?)
+		FROM sources WHERE id = ?`, conversationID, sourceID).Scan(&sourceType, &identifier, &classified); err != nil {
+		return err
+	}
+	if !classified && configuredConversationTier(settings, sourceType, identifier, key) != "" {
+		return ErrConversationNeedsClassification
+	}
+	return nil
+}
+
 // ensureClassifiedConversationContext updates an existing conversation under
 // the shared policy fence when the update cannot change eligibility, so a
 // re-synced thread does not wait for long analytical reads. Eligibility reads
@@ -6061,10 +6050,8 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 			if err != nil {
 				return err
 			}
-			for _, override := range settings.Overrides {
-				if override.SourceType == sourceType && override.SourceIdentifier == sourceIdentifier && override.ConversationID == providerID {
-					return nil
-				}
+			if configuredConversationTier(settings, sourceType, sourceIdentifier, providerID) != "" {
+				return nil
 			}
 		}
 		if s.ensureConversationFastPathHook != nil {

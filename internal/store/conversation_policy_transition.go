@@ -1565,16 +1565,20 @@ func (s *Store) populateInheritedPolicyOverridesWith(
 	return nil
 }
 
+func configuredConversationTier(settings conversationpolicy.Settings, sourceType, identifier, providerID string) conversationpolicy.Tier {
+	for _, o := range settings.Overrides {
+		if o.SourceType == sourceType && o.SourceIdentifier == identifier && o.ConversationID == providerID {
+			return o.Tier
+		}
+	}
+	return ""
+}
+
 // explicitOverride returns the tier that the user chose for the room, or for the
 // room it belongs to. It is empty without such a choice.
 func (c conversationPolicyCandidate) explicitOverride(settings conversationpolicy.Settings) conversationpolicy.Tier {
 	configured := func(providerID string) conversationpolicy.Tier {
-		for _, o := range settings.Overrides {
-			if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == providerID {
-				return o.Tier
-			}
-		}
-		return ""
+		return configuredConversationTier(settings, c.row.SourceType, c.row.SourceIdentifier, providerID)
 	}
 	override := cmp.Or(c.row.Override, configured(c.row.ProviderID))
 	if override == "" && c.parentProviderID != "" {

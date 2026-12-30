@@ -7,11 +7,13 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	imapv2 "github.com/emersion/go-imap/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -371,4 +373,55 @@ func TestIMAPGroupByteLimit(t *testing.T) {
 	require.True(t, canceled())
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 2, saved, "commit at the limit before adding the next message")
+}
+
+func TestIMAPSaveWhilePublishingCache(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	client := newSyncTestIMAPClient(t, addr)
+	opts := &Options{SourceType: sourceTypeIMAP}
+	testutil.AppendIMAPRawMessage(t, user, "INBOX", testemail.NewMessage().Subject("First subject").Header("Message-ID", "<root@example.test>").Body("First").CRLF().Bytes())
+	_, err := New(client, st, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+
+	testutil.AppendIMAPRawMessage(t, user, "INBOX", testemail.NewMessage().Subject("Re: First subject").Header("Message-ID", "<reply@example.test>").Header("In-Reply-To", "<root@example.test>").Body("Reply").CRLF().Bytes())
+	testutil.AppendIMAPRawMessage(t, user, "INBOX", testemail.NewMessage().Subject("Unrelated").Header("Message-ID", "<other@example.test>").Body("New thread").CRLF().Bytes())
+	testutil.HoldConversationPolicyFence(t, st, store.ConversationPolicyShared)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second) //nolint:kennlint // deadlinetest: a policy lock upgrade would block until timeout
+	defer cancel()
+	summary, err := New(client, st, opts).Full(ctx, testEmail)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, summary.MessagesAdded)
+	var messages, threads, original int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM messages), COUNT(*),
+		COUNT(CASE WHEN source_conversation_id = 'root@example.test' AND title = 'First subject' THEN 1 END) FROM conversations`).Scan(&messages, &threads, &original))
+	assert.Equal(t, 3, messages)
+	assert.Equal(t, 2, threads)
+	assert.Equal(t, 1, original)
+}
+
+func TestIMAPNewThreadPolicyOverride(t *testing.T) {
+	for _, account := range []string{testEmail, "other@example.test"} {
+		t.Run(account, func(t *testing.T) {
+			st, client, opts := imapGroup(t, 1, false)
+			settings := conversationpolicy.RecommendedSettings()
+			settings.Overrides = []conversationpolicy.Override{{
+				SourceType: sourceTypeIMAP, SourceIdentifier: account, ConversationID: "group-0@example.test", Tier: conversationpolicy.Cold,
+			}}
+			_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+			require.NoError(t, err)
+			if account != testEmail {
+				testutil.HoldConversationPolicyFence(t, st, store.ConversationPolicyShared)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second) //nolint:kennlint // deadlinetest: another account's override must not wait for the fence
+			defer cancel()
+			summary, err := New(client, st, opts).Full(ctx, testEmail)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, summary.MessagesAdded)
+			var cold bool
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM conversation_policy p
+				JOIN conversations c ON c.id = p.conversation_id WHERE c.source_conversation_id = 'group-0@example.test' AND p.effective_tier = 'cold')`).Scan(&cold))
+			assert.Equal(t, account == testEmail, cold)
+		})
+	}
 }

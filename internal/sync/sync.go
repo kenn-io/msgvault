@@ -1132,7 +1132,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 			if len(batch) == 0 {
 				return nil
 			}
-			ids, err := s.store.PersistIMAPMessagesContext(ctx, batch)
+			ids, err := s.store.PersistMessagesContext(ctx, batch)
 			for i, raw := range raws {
 				var updated bool
 				var ingestErr error
@@ -2331,7 +2331,7 @@ func (data *messageData) resolvedSnapshot(labelMap map[string]int64) *store.Mess
 	snapshot := data.snapshot(data.message, data.participantMap)
 	snapshot.LabelIDs = labelIDsFor(data.gmailLabelIDs, labelMap)
 	if data.message.ConversationID == 0 {
-		snapshot.Conversation = &store.ConversationPersistData{SourceConversationID: data.threadID, ConversationType: data.conversationType, Title: data.conversationTitle}
+		snapshot.Conversation = &store.ConversationPersistData{SourceConversationID: data.threadID, ConversationType: data.conversationType, Title: data.conversationTitle, PreserveExistingTitle: true}
 	}
 	return snapshot
 }
@@ -2359,19 +2359,15 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	// Publish the search document with RAW before interruptible file I/O.
 	snapshot := data.resolvedSnapshot(labelMap)
 	snapshot.SyncRunItem = resolution
-	var messageID int64
-	if s.opts.SourceType == sourceTypeIMAP {
-		ids, err := s.store.PersistIMAPMessagesContext(ctx, []*store.MessagePersistData{snapshot})
-		if err != nil {
-			return 0, err
+	messageID, err := s.store.PersistMessageContext(ctx, snapshot)
+	if errors.Is(err, store.ErrConversationNeedsClassification) {
+		if _, err := s.store.EnsureConversation(ctx, data.message.SourceID, data.threadID, data.conversationTitle); err != nil {
+			return 0, fmt.Errorf("classify email thread: %w", err)
 		}
-		messageID = ids[0]
-	} else {
-		var err error
 		messageID, err = s.store.PersistMessageContext(ctx, snapshot)
-		if err != nil {
-			return 0, err
-		}
+	}
+	if err != nil {
+		return 0, err
 	}
 	s.rememberIMAPRaw(messageID, data.rawMIME)
 	if gmailMaterialization {
