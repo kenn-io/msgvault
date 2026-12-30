@@ -25,18 +25,18 @@ var (
 // resolve user-supplied account tokens.
 type AccountResolverStore interface {
 	sourceops.Store
-	GetCollectionByName(name string) (*store.CollectionWithSources, error)
+	GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error)
 }
 
 // Store is the collection and source surface needed by collection operations.
 type Store interface {
 	AccountResolverStore
 	GetSourceByID(id int64) (*store.Source, error)
-	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
-	AddSourcesToCollection(name string, sourceIDs []int64) error
-	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
+	CreateCollectionContext(ctx context.Context, name, description string, sourceIDs []int64) (*store.Collection, error)
+	AddSourcesToCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
+	RemoveSourcesFromCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
 	RenameCollectionContext(ctx context.Context, name, newName string) error
-	DeleteCollection(name string) error
+	DeleteCollectionContext(ctx context.Context, name string) error
 }
 
 // CreateRequest creates a collection from account identifiers.
@@ -89,7 +89,7 @@ func Create(ctx context.Context, st Store, req CreateRequest) (MutationResult, e
 	if err != nil {
 		return MutationResult{}, err
 	}
-	coll, err := st.CreateCollection(req.Name, "", sourceIDs)
+	coll, err := st.CreateCollectionContext(ctx, req.Name, "", sourceIDs)
 	if err != nil {
 		return MutationResult{}, storeMutationError(err)
 	}
@@ -105,7 +105,7 @@ func AddSources(ctx context.Context, st Store, name string, req SourcesRequest) 
 	if err != nil {
 		return MutationResult{}, err
 	}
-	if err := st.AddSourcesToCollection(name, sourceIDs); err != nil {
+	if err := st.AddSourcesToCollectionContext(ctx, name, sourceIDs); err != nil {
 		return MutationResult{}, storeMutationError(err)
 	}
 	return MutationResult{Name: name, SourceCount: len(sourceIDs)}, nil
@@ -120,7 +120,7 @@ func RemoveSources(ctx context.Context, st Store, name string, req SourcesReques
 	if err != nil {
 		return MutationResult{}, err
 	}
-	if err := st.RemoveSourcesFromCollection(name, sourceIDs); err != nil {
+	if err := st.RemoveSourcesFromCollectionContext(ctx, name, sourceIDs); err != nil {
 		return MutationResult{}, storeMutationError(err)
 	}
 	return MutationResult{Name: name, SourceCount: len(sourceIDs)}, nil
@@ -134,11 +134,11 @@ func Rename(ctx context.Context, st Store, req RenameRequest) (MutationResult, e
 }
 
 // Delete deletes a collection without deleting member sources or messages.
-func Delete(st Store, name string) (MutationResult, error) {
+func Delete(ctx context.Context, st Store, name string) (MutationResult, error) {
 	if strings.TrimSpace(name) == "" {
 		return MutationResult{}, opserr.Invalid(ErrNameRequired)
 	}
-	if err := st.DeleteCollection(name); err != nil {
+	if err := st.DeleteCollectionContext(ctx, name); err != nil {
 		return MutationResult{}, storeMutationError(err)
 	}
 	return MutationResult{Name: name}, nil
@@ -202,13 +202,8 @@ func (s Scope) SourceIDs() []int64 {
 	return nil
 }
 
-// ResolveAccount resolves an account token to its primary and related sources.
-func ResolveAccount(st AccountResolverStore, input string) (Scope, error) {
-	return ResolveAccountContext(context.Background(), st, input)
-}
-
-// ResolveAccountContext resolves an account using context-aware catalog reads
-// when the supplied store provides them.
+// ResolveAccountContext resolves an account token to its primary and related
+// sources.
 func ResolveAccountContext(ctx context.Context, st AccountResolverStore, input string) (Scope, error) {
 	scope := Scope{Input: input}
 	if input == "" {
@@ -229,14 +224,7 @@ func ResolveAccountContext(ctx context.Context, st AccountResolverStore, input s
 		return scope, err
 	}
 
-	var collErr error
-	if contextStore, ok := st.(interface {
-		GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error)
-	}); ok {
-		_, collErr = contextStore.GetCollectionByNameContext(ctx, input)
-	} else {
-		_, collErr = st.GetCollectionByName(input)
-	}
+	_, collErr := st.GetCollectionByNameContext(ctx, input)
 	switch {
 	case collErr == nil:
 		return scope, opserr.Invalid(fmt.Errorf(
@@ -271,13 +259,13 @@ func (s CollectionScope) SourceIDs() []int64 {
 
 // ResolveCollection resolves a collection token and rejects account tokens with
 // a hint to use account scope instead.
-func ResolveCollection(st AccountResolverStore, input string) (CollectionScope, error) {
+func ResolveCollection(ctx context.Context, st AccountResolverStore, input string) (CollectionScope, error) {
 	scope := CollectionScope{Input: input}
 	if input == "" {
 		return scope, nil
 	}
 
-	coll, err := st.GetCollectionByName(input)
+	coll, err := st.GetCollectionByNameContext(ctx, input)
 	switch {
 	case err == nil:
 		scope.Collection = coll
@@ -287,7 +275,7 @@ func ResolveCollection(st AccountResolverStore, input string) (CollectionScope, 
 		return scope, opserr.Internal(fmt.Errorf("look up collection %q: %w", input, err))
 	}
 
-	sources, sourceErr := st.GetSourcesByIdentifierOrDisplayName(input)
+	sources, sourceErr := sourceops.GetSourcesByIdentifierOrDisplayName(ctx, st, input)
 	if sourceErr != nil {
 		return scope, opserr.Internal(fmt.Errorf("look up source for %q: %w", input, sourceErr))
 	}

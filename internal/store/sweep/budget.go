@@ -214,7 +214,7 @@ func (s *Store) RebindPersonSweepAttempt(
 	}
 
 	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
-		attempt, err := ledger.LockAttempt(ctx, tx, attemptID)
+		attempt, err := ledger.LockLeasedAttempt(ctx, tx, attemptID, lease)
 		if err != nil {
 			return err
 		}
@@ -242,7 +242,7 @@ func (s *Store) RebindPersonSweepAttempt(
 		if len(batches) != 0 {
 			return errors.New("rebind person sweep attempt requires no provider reservations")
 		}
-		current, err := ledger.LockUsageThenWork(ctx, tx, attemptID, nil, lease)
+		current, err := attempt.LockUsageAndCheckLease(ctx, tx, attemptID, nil, lease)
 		if err != nil {
 			return err
 		}
@@ -472,20 +472,7 @@ func (s *Store) ReleasePersonSweepBudget(
 }
 
 // MarkPersonSweepBudgetStarted closes the only release-before-network window.
-// The worker calls it immediately before sending the immutable reserved bytes. The
-// reserved-to-running transition is fenced: the caller must still own a live
-// lease on the person_sweep_work row, and the work row is locked in the same
-// transaction (usage -> batch -> work lock order) so a concurrent reclaim can
-// never slip between lease validation and the batch transition.
-//
-// That lock order is the reverse of ClaimPersonSweep's reclaim (work first,
-// then attempt, batch, and daily usage), so PostgreSQL's deadlock detector can
-// abort the mark with 40P01 while a successor claims the same person. The
-// whole transaction therefore runs under the bounded busy-write retry policy:
-// a deadlock victim restarts from a fresh transaction and converges to either
-// success or the typed ErrLeaseLost once the winning side has committed. The
-// lock order itself is preserved — it is what keeps the lease fence atomic
-// against Apply and Finalize.
+// The worker holds the lease row through the reserved-to-running transition.
 func (s *Store) MarkPersonSweepBudgetStarted(
 	ctx context.Context, reservation peoplesweep.BudgetReservation, lease peoplesweep.Lease,
 ) error {
@@ -503,7 +490,7 @@ func (s *Store) markPersonSweepBudgetStartedOnce(
 	ctx context.Context, reservation peoplesweep.BudgetReservation, lease peoplesweep.Lease,
 ) error {
 	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
-		attempt, err := ledger.LockAttempt(ctx, tx, reservation.Request.AttemptID)
+		attempt, err := ledger.LockLeasedAttempt(ctx, tx, reservation.Request.AttemptID, lease)
 		if err != nil {
 			return err
 		}
@@ -514,8 +501,7 @@ func (s *Store) markPersonSweepBudgetStartedOnce(
 		}
 		if attempt.Status != peoplesweep.AttemptRunning {
 			// A terminal attempt means the reclaim (or this worker's own
-			// finalize/apply) already ended the lease's work — most often what a
-			// deadlock-aborted mark observes on its retry once the reclaim commits.
+			// finalize/apply) already ended the lease's work.
 			return fmt.Errorf("mark person sweep budget started: %w", peoplesweep.ErrLeaseLost)
 		}
 		if err := ledger.RequireRunningRun(ctx, tx, attempt.RunID); err != nil {
@@ -542,7 +528,7 @@ func (s *Store) markPersonSweepBudgetStartedOnce(
 		if !found || !batch.Matches(reservation.Request) {
 			return errors.New("mark person sweep budget started: reservation is not authentic")
 		}
-		current, err := ledger.LockWork(ctx, tx, lease)
+		current, err := attempt.LockUsageAndCheckLease(ctx, tx, reservation.Request.AttemptID, nil, lease)
 		if err != nil {
 			return err
 		}
@@ -612,7 +598,7 @@ func (s *Store) FinalizePersonSweepFailure(
 	}
 
 	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
-		attempt, err := ledger.LockAttempt(ctx, tx, input.AttemptID)
+		attempt, err := ledger.LockLeasedAttempt(ctx, tx, input.AttemptID, input.Lease)
 		if err != nil {
 			return err
 		}
@@ -656,7 +642,7 @@ func (s *Store) FinalizePersonSweepFailure(
 				return errors.New("finalize person sweep failure: reservations do not cover every durable call")
 			}
 		}
-		current, err := ledger.LockUsageThenWork(
+		current, err := attempt.LockUsageAndCheckLease(
 			ctx, tx, input.AttemptID, durableBatches, input.Lease)
 		if err != nil {
 			return err
@@ -803,7 +789,7 @@ func (s *Store) DeferPersonSweepAttempt(ctx context.Context, lease peoplesweep.L
 		return errors.New("defer person sweep attempt requires an attempt and completion time")
 	}
 	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
-		attempt, err := ledger.LockAttempt(ctx, tx, attemptID)
+		attempt, err := ledger.LockLeasedAttempt(ctx, tx, attemptID, lease)
 		if err != nil {
 			return err
 		}
@@ -821,7 +807,7 @@ func (s *Store) DeferPersonSweepAttempt(ctx context.Context, lease peoplesweep.L
 		if len(batches) != 0 {
 			return errors.New("defer person sweep attempt requires no provider reservations")
 		}
-		current, err := ledger.LockUsageThenWork(ctx, tx, attemptID, nil, lease)
+		current, err := attempt.LockUsageAndCheckLease(ctx, tx, attemptID, nil, lease)
 		if err != nil {
 			return err
 		}

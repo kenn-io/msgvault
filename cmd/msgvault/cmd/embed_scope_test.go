@@ -117,7 +117,7 @@ func TestResolveEmbedScopeSourceIDs_CollectionFlagExpands(t *testing.T) {
 
 	other, err := f.Store.GetOrCreateSource("gmail", "other@example.com")
 	require.NoError(err, "GetOrCreateSource")
-	_, err = f.Store.CreateCollection("both", "", []int64{f.Source.ID, other.ID})
+	_, err = f.Store.CreateCollectionContext(t.Context(), "both", "", []int64{f.Source.ID, other.ID})
 	require.NoError(err, "CreateCollection both")
 	// The fixture collection covers only f.Source; "both" covers both.
 	embedCollections = []string{collectionName, "both"}
@@ -134,9 +134,9 @@ func TestResolveEmbedScopeSourceIDs_EmptyCollectionFailsClosed(t *testing.T) {
 	f, _, _ := clitest.NewScopeFixture(t)
 	testCtx := withEmbedScopeContext(t, cfg, nil)
 
-	_, err := f.Store.CreateCollection("empty", "", []int64{f.Source.ID})
+	_, err := f.Store.CreateCollectionContext(t.Context(), "empty", "", []int64{f.Source.ID})
 	require.NoError(err, "CreateCollection")
-	require.NoError(f.Store.RemoveSourcesFromCollection("empty", []int64{f.Source.ID}), "empty collection")
+	require.NoError(f.Store.RemoveSourcesFromCollectionContext(t.Context(), "empty", []int64{f.Source.ID}), "empty collection")
 	embedCollections = []string{"empty"}
 
 	err = resolveEmbedScopeSourceIDs(t.Context(), f.Store, invocationFromContext(testCtx))

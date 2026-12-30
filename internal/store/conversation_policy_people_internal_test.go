@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -132,7 +133,7 @@ func TestConversationPolicyPeopleMessageMoveFencesEnrichmentAndFindsEvidenceByIn
 	_, err = s.db.Exec(`INSERT INTO person_tracking(person_id) VALUES (?) ON CONFLICT DO NOTHING`, person)
 	require.NoError(t, err)
 	_, err = s.db.Exec(`INSERT INTO provider_consents(purpose,id,fingerprint,granted_by) VALUES (?,1,?,'test')`,
-		string(ConsentPersonEnrichment), strings.Repeat("a", 64))
+		string(providerconsent.PersonEnrichment), strings.Repeat("a", 64))
 	require.NoError(t, err)
 	var cited sql.NullInt64
 	require.NoError(t, s.db.QueryRow(`SELECT cited_message_id FROM person_fact_evidence WHERE person_id=?`, person).Scan(&cited))
@@ -167,7 +168,7 @@ func TestConversationPolicyPeopleMoveBetweenColdRoomsLeavesPeopleAlone(t *testin
 	_, err = s.db.Exec(`INSERT INTO person_tracking(person_id) VALUES (?) ON CONFLICT DO NOTHING`, person)
 	require.NoError(t, err)
 	_, err = s.db.Exec(`INSERT INTO provider_consents(purpose,id,fingerprint,granted_by) VALUES (?,1,?,'test')`,
-		string(ConsentPersonEnrichment), strings.Repeat("a", 64))
+		string(providerconsent.PersonEnrichment), strings.Repeat("a", 64))
 	require.NoError(t, err)
 	var revision, policy int64
 	read := func() {
@@ -390,7 +391,7 @@ func authorizePersonEnrichment(t *testing.T, s *Store, person int64) {
 	_, err := s.db.Exec(`INSERT INTO person_tracking(person_id) VALUES (?) ON CONFLICT DO NOTHING`, person)
 	require.NoError(t, err)
 	_, err = s.db.Exec(`INSERT INTO provider_consents(purpose,id,fingerprint,granted_by) VALUES (?,1,?,'test')`,
-		string(ConsentPersonEnrichment), strings.Repeat("a", 64))
+		string(providerconsent.PersonEnrichment), strings.Repeat("a", 64))
 	require.NoError(t, err)
 }
 

@@ -197,7 +197,7 @@ func resolveSelectorContext(ctx context.Context, st Store, selector Selector) (s
 }
 
 func lookupTokenContext(ctx context.Context, st Store, input, sourceType string) ([]*store.Source, error) {
-	sources, err := getSourcesByIdentifierOrDisplayName(ctx, st, input)
+	sources, err := GetSourcesByIdentifierOrDisplayName(ctx, st, input)
 	if err != nil {
 		return nil, opserr.Internal(fmt.Errorf("resolve source token: %w", err))
 	}
@@ -220,7 +220,8 @@ func getSourceByID(ctx context.Context, st Store, sourceID int64) (*store.Source
 	return st.GetSourceByID(sourceID)
 }
 
-func getSourcesByIdentifierOrDisplayName(ctx context.Context, st Store, identifier string) ([]*store.Source, error) {
+// GetSourcesByIdentifierOrDisplayName looks up sources with ctx when st supports it.
+func GetSourcesByIdentifierOrDisplayName(ctx context.Context, st Store, identifier string) ([]*store.Source, error) {
 	if contextStore, ok := st.(ContextStore); ok {
 		return contextStore.GetSourcesByIdentifierOrDisplayNameContext(ctx, identifier)
 	}

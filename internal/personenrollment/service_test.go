@@ -1,6 +1,7 @@
 package personenrollment
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,6 +74,41 @@ func TestServiceRemoveStoredProfileCredentials(t *testing.T) {
 			assert.False(present)
 		})
 	}
+}
+
+func TestServiceRemoveRestoresUncleanConfigWrite(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	configured := config.NewDefaultConfig()
+	configured.HomeDir = t.TempDir()
+	configured.Data.DataDir = configured.HomeDir
+	require.NoError(configured.Save())
+	service := NewService(configured, testutil.NewTestStore(t), "test")
+	before, err := config.ReadConfigFile(configured.ConfigFilePath())
+	require.NoError(err)
+	provider, err := peoplesweep.PresetProviderConfig("openai", "example-model")
+	require.NoError(err)
+	provider.RetentionPosture, provider.TrainingPosture = "operator-confirmed", "operator-confirmed"
+	provider.AllowedSources = []peoplesweep.SourceClass{peoplesweep.SourceConversationText}
+	provider.SourceSince = "2025-01-01"
+	created, err := service.CreateProfile(before.ETag, "remote", provider)
+	require.NoError(err)
+	credentials := peoplesweep.NewStoredCredentials(configured.TokensDir())
+	saveTestCredential(t, credentials, provider.Endpoint, "synthetic-key")
+	service.editTables = func(path, ifMatch string, edits []config.TableEdit) (config.ConfigFile, error) {
+		written, err := config.EditConfigTables(path, ifMatch, edits)
+		return written, errors.Join(err, config.ErrConfigChanged)
+	}
+
+	_, err = service.RemoveProfile(t.Context(), created.ETag, "remote", credentials)
+	require.ErrorIs(err, config.ErrConfigChanged)
+	require.ErrorIs(err, ErrConsentRevoked)
+	after, err := config.Load(configured.ConfigFilePath(), "")
+	require.NoError(err)
+	assert.Contains(after.People.Sweep.Providers, "remote")
+	_, present, err := credentials.Revision("remote", provider.Endpoint)
+	require.NoError(err)
+	assert.True(present)
 }
 
 func TestServiceRemoveAndRecreateRequiresFreshCheck(t *testing.T) {

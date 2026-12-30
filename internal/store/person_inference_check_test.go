@@ -10,13 +10,14 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestPersonInferenceProviderV2PersistsCanonicalFields(t *testing.T) {
 	requirements := require.New(t)
 	checks := assert.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	requirements.NoError(err)
 
@@ -77,7 +78,7 @@ func TestPersonInferenceCheckPinsAndReplacesExactProfile(t *testing.T) {
 	requirements := require.New(t)
 	checks := assert.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	requirements.NoError(err)
 
@@ -118,7 +119,7 @@ func TestPersonInferenceCheckPinsAndReplacesExactProfile(t *testing.T) {
 func TestPersonInferenceCheckRejectsUnknownProfileAndUnsafeMetadata(t *testing.T) {
 	requirements := require.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	base := store.PersonInferenceCheck{
 		ProfileFingerprint: profile.Fingerprint,
 		CheckedAt:          time.Date(2026, 8, 25, 10, 30, 0, 0, time.UTC),
@@ -157,7 +158,7 @@ func TestPersonInferenceCheckLookupRequiresExactFingerprint(t *testing.T) {
 	requirements := require.New(t)
 	checks := assert.New(t)
 	st := testutil.NewTestStore(t)
-	verifiedProfile := inferenceTestProfile(t)
+	verifiedProfile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), verifiedProfile)
 	requirements.NoError(err)
 	requirements.NoError(st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{
@@ -198,7 +199,7 @@ func TestPersonInferenceCheckLookupRequiresExactFingerprint(t *testing.T) {
 func TestPersonInferenceCheckRejectsStoredProfileMetadataMismatch(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 	require.NoError(st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{

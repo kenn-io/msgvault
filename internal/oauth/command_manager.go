@@ -245,29 +245,22 @@ func (i TokenInfo) HasScope(scope string) bool {
 	return slices.Contains(i.Scopes, canonicalScope(scope))
 }
 
-// EquivalentGrantInUse preserves a shared grant when remaining aliases use it.
-// Any unreadable credential aborts the decision, so cleanup keeps the grant.
-func (m *Manager) EquivalentGrantInUse(ctx context.Context, email string, remaining []string) (bool, error) {
-	removed, err := m.InspectToken(ctx, email)
-	if err != nil {
-		return false, err
-	}
-	if !removed.Exists {
+// SharesGrant reports whether email's token and candidate's token in other
+// belong to one Google grant, so that revoking either one stops both. Tokens of
+// different clients never share a grant; an unrecorded client may.
+func (m *Manager) SharesGrant(ctx context.Context, email string, other *Manager, candidate string) (bool, error) {
+	if !SameGoogleAccount(email, candidate) {
 		return false, nil
 	}
-	for _, candidate := range remaining {
-		if !SameGoogleAccount(email, candidate) {
-			continue
-		}
-		info, err := m.InspectToken(ctx, candidate)
-		if err != nil {
-			return false, err
-		}
-		if info.Exists && (removed.ClientID == "" || info.ClientID == "" || removed.ClientID == info.ClientID) {
-			return true, nil
-		}
+	info, err := m.InspectToken(ctx, email)
+	if err != nil || !info.Exists {
+		return false, err
 	}
-	return false, nil
+	candidateInfo, err := other.InspectToken(ctx, candidate)
+	if err != nil || !candidateInfo.Exists {
+		return false, err
+	}
+	return info.ClientID == "" || candidateInfo.ClientID == "" || info.ClientID == candidateInfo.ClientID, nil
 }
 
 type tokenExpectation struct {

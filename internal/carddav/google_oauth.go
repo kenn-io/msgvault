@@ -30,6 +30,12 @@ func googleTokenNamespace(app string) string {
 	return fmt.Sprintf("carddav-google/%x", sha256.Sum256([]byte(app)))
 }
 
+// DedicatedGoogleTokens returns the Contacts-only tokens beside the ones that
+// mail and calendar share. When the account has one there, it takes precedence.
+func DedicatedGoogleTokens(shared *oauth.Manager, app string) *oauth.Manager {
+	return shared.WithTokenNamespace(googleTokenNamespace(app))
+}
+
 // NewGoogleOAuthManagerWithCredentials reuses a mail/calendar authorization only when its
 // recorded client matches the selected app. An existing CardDAV authorization
 // takes precedence so later mail setup cannot switch the connection's token.
@@ -42,7 +48,7 @@ func NewGoogleOAuthManagerWithCredentials(
 	if err != nil {
 		return nil, err
 	}
-	dedicated := shared.WithTokenNamespace(googleTokenNamespace(app))
+	dedicated := DedicatedGoogleTokens(shared, app)
 	info, err := dedicated.InspectToken(ctx, email)
 	// A malformed token file counts as absent so a matching shared grant still
 	// wins and a new sign-in can repair it.

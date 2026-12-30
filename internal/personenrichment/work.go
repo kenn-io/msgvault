@@ -39,7 +39,6 @@ type WorkStore interface {
 	CompleteRun(ctx context.Context, runID int64, completion RunCompletion) error
 	ClaimWork(ctx context.Context, options ClaimOptions) (*WorkLease, error)
 	LoadProviderProfile(ctx context.Context, fingerprint string) (ProviderProfile, error)
-	LoadRequestInput(ctx context.Context, lease WorkLease) (RequestInput, error)
 	LoadProviderPersonIDs(ctx context.Context, personID int64, providerNamespace string) ([]string, error)
 	RenewLease(ctx context.Context, token LeaseToken, until time.Time) error
 	ReleaseWork(ctx context.Context, token LeaseToken, release WorkRelease) error
@@ -54,6 +53,12 @@ type WorkStore interface {
 	ScheduleRetry(ctx context.Context, token LeaseToken, retry RetryUpdate) error
 	MarkUncertainStart(ctx context.Context, token LeaseToken, failure SafeFailure) error
 	MarkTerminal(ctx context.Context, token LeaseToken, failure SafeFailure) error
+}
+
+// Archive reads identity data and applies results alongside person facts.
+type Archive interface {
+	ClaimSink
+	LoadRequestInput(ctx context.Context, lease WorkLease) (RequestInput, error)
 }
 
 type ClaimOptions struct {

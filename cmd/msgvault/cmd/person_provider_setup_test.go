@@ -2084,21 +2084,16 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 	require.NoError(err)
 
 	deps := localPersonProviderDeps(current.People.Sweep, st, nil)
-	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(path) }
-	deps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
-		operator, readErr := config.ReadConfigFile(path)
-		if readErr != nil {
-			return config.ConfigFile{}, readErr
+	deps.readConfigFile = func() (config.ConfigFile, error) {
+		read, err := config.ReadConfigFile(path)
+		if err != nil {
+			return config.ConfigFile{}, err
 		}
-		if _, editErr := config.EditConfigFile(path, operator.ETag, []config.Edit{{
+		// The operator saves another setting after the command reads the file.
+		_, err = config.EditConfigFile(path, read.ETag, []config.Edit{{
 			Key: "web.default_search_mode", Value: "hybrid",
-		}}); editErr != nil {
-			return config.ConfigFile{}, editErr
-		}
-		return config.EditConfigTables(path, etag, edits)
-	}
-	deps.restoreConfigFile = func(published, before config.ConfigFile) (config.ConfigFile, error) {
-		return config.RestoreConfigFile(path, published, before)
+		}})
+		return read, err
 	}
 	deps.setup.credentials = credentialStore
 

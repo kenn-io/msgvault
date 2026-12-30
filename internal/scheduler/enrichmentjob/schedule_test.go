@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -31,7 +32,7 @@ func TestPersonEnrichmentScheduleResumesRunningRunsAcrossSecondPage(t *testing.T
 	occurrence := time.Date(2026, 8, 23, 15, 42, 37, 0, time.FixedZone("offset", 2*60*60))
 	var oldIDs []int64
 	for i := range 3 {
-		run, created, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
+		run, created, err := enrichment.New(f.Store).StartRun(t.Context(), personenrichment.RunStart{
 			Kind: "manual", RequestedBy: "old-" + strconv.Itoa(i),
 			RequestedAt: occurrence.Add(-time.Duration(i+1) * time.Minute),
 		})
@@ -42,7 +43,7 @@ func TestPersonEnrichmentScheduleResumesRunningRunsAcrossSecondPage(t *testing.T
 	slices.Reverse(oldIDs)
 	var calls []int64
 	runner := &schedule{
-		Store:           f.Store,
+		Store:           enrichment.New(f.Store),
 		runningPageSize: 2,
 		Worker: scheduleEnrichmentWorkerFunc(func(_ context.Context, runID int64) (bool, error) {
 			calls = append(calls, runID)
@@ -54,7 +55,7 @@ func TestPersonEnrichmentScheduleResumesRunningRunsAcrossSecondPage(t *testing.T
 	require.NoError(runner.Wake(t.Context(), occurrence))
 	require.Len(calls, 4)
 	assert.Equal(oldIDs, calls[:3], "all captured old runs must resume oldest-first")
-	current, err := f.Store.ListRunningRuns(t.Context(), personenrichment.RunningRunFilter{Limit: 200})
+	current, err := enrichment.New(f.Store).ListRunningRuns(t.Context(), personenrichment.RunningRunFilter{Limit: 200})
 	require.NoError(err)
 	assert.Empty(current)
 
@@ -92,7 +93,7 @@ func TestPersonEnrichmentScheduleClaimsQueuedRunsBeforeNewOccurrence(t *testing.
 	}
 	calls := make([]int64, 0, 3)
 	runner := &schedule{
-		Store: f.Store, CatchUpLimit: 200,
+		Store: enrichment.New(f.Store), CatchUpLimit: 200,
 		Worker: scheduleEnrichmentWorkerFunc(func(_ context.Context, runID int64) (bool, error) {
 			calls = append(calls, runID)
 			return false, nil
@@ -114,9 +115,10 @@ func TestPersonEnrichmentScheduleResumesRunningRunAfterCrash(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	profile := enrichmenttest.Profile(t)
-	_, err := f.Store.EnsurePersonEnrichmentProfile(t.Context(), profile)
+	repo := enrichment.New(f.Store)
+	_, err := repo.EnsurePersonEnrichmentProfile(t.Context(), profile)
 	require.NoError(err)
-	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
 
 	first := enrichmenttest.Person(t, f, "pending-person@example.test")
@@ -127,26 +129,26 @@ func TestPersonEnrichmentScheduleResumesRunningRunAfterCrash(t *testing.T) {
 	}
 	base := time.Now().UTC().Truncate(time.Second)
 	now := base.Add(time.Second)
-	oldRun, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
+	oldRun, _, err := repo.StartRun(t.Context(), personenrichment.RunStart{
 		Kind: "scheduled", RequestedBy: "crashed-run", RequestedAt: base.Add(-time.Hour),
 	})
 	require.NoError(err)
 
 	pending := enrichmenttest.Attempt(t, f.Store, profile, oldRun.ID, first, now, "pending-owner", "a")
-	require.NoError(f.Store.AuthorizeAttemptDispatch(t.Context(), pending.Token))
-	require.NoError(f.Store.RecordProviderStarted(t.Context(), pending.Token, personenrichment.Attempt{
+	require.NoError(repo.AuthorizeAttemptDispatch(t.Context(), pending.Token))
+	require.NoError(repo.RecordProviderStarted(t.Context(), pending.Token, personenrichment.Attempt{
 		State: personenrichment.AttemptPending, JobID: "pending-job", StartedAt: now,
 		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 		ProgramFingerprint: strings.Repeat("c", 64),
 	}))
-	require.NoError(f.Store.SchedulePoll(t.Context(), pending.Token, personenrichment.Result{
+	require.NoError(repo.SchedulePoll(t.Context(), pending.Token, personenrichment.Result{
 		State: personenrichment.ResultPending, JobID: "pending-job", PollAfter: time.Minute,
 		AdapterVersion: "adapter-v1", SchemaVersion: "schema-v1",
 	}))
 
 	retry := enrichmenttest.Attempt(t, f.Store, profile, oldRun.ID, second, now, "retry-owner", "d")
 	futureRetry := base.Add(30 * time.Minute)
-	require.NoError(f.Store.ScheduleRetry(t.Context(), retry.Token, personenrichment.RetryUpdate{
+	require.NoError(repo.ScheduleRetry(t.Context(), retry.Token, personenrichment.RetryUpdate{
 		Failure:      personenrichment.SafeFailure{Class: personenrichment.FailureTransient, Message: "safe retry"},
 		NextActionAt: futureRetry,
 	}))
@@ -154,7 +156,7 @@ func TestPersonEnrichmentScheduleResumesRunningRunAfterCrash(t *testing.T) {
 	calls := make([]int64, 0)
 	worker := scheduleEnrichmentWorkerFunc(func(ctx context.Context, runID int64) (bool, error) {
 		calls = append(calls, runID)
-		lease, claimErr := f.Store.ClaimWork(ctx, personenrichment.ClaimOptions{
+		lease, claimErr := repo.ClaimWork(ctx, personenrichment.ClaimOptions{
 			RunID: runID, Owner: "recovery-worker", ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
 			Now: now, LeaseDuration: time.Minute,
 		})
@@ -162,20 +164,20 @@ func TestPersonEnrichmentScheduleResumesRunningRunAfterCrash(t *testing.T) {
 			return false, claimErr
 		}
 		if lease.ActiveAttempt != nil {
-			return true, f.Store.MarkTerminal(ctx, lease.Token, personenrichment.SafeFailure{
+			return true, repo.MarkTerminal(ctx, lease.Token, personenrichment.SafeFailure{
 				Class: personenrichment.FailureTerminal, Message: "synthetic terminal recovery",
 			})
 		}
-		return true, f.Store.ReleaseWork(ctx, lease.Token, personenrichment.WorkRelease{Outcome: "complete"})
+		return true, repo.ReleaseWork(ctx, lease.Token, personenrichment.WorkRelease{Outcome: "complete"})
 	})
-	runner := &schedule{Store: f.Store, Worker: worker, CatchUpLimit: 200}
+	runner := &schedule{Store: repo, Worker: worker, CatchUpLimit: 200}
 
 	now = base.Add(2 * time.Minute)
 	require.NoError(runner.Wake(t.Context(), now))
-	old, err := f.Store.GetPersonEnrichmentRunContext(t.Context(), oldRun.ID)
+	old, err := repo.GetPersonEnrichmentRunContext(t.Context(), oldRun.ID)
 	require.NoError(err)
 	assert.Equal("running", old.State, "future retry keeps the crashed run durable")
-	storedRetry, err := f.Store.GetPersonEnrichmentAttemptContext(t.Context(), retry.ID)
+	storedRetry, err := repo.GetPersonEnrichmentAttemptContext(t.Context(), retry.ID)
 	require.NoError(err)
 	require.NotNil(storedRetry.NextActionAt)
 	assert.Equal(futureRetry, storedRetry.NextActionAt.UTC())
@@ -183,7 +185,7 @@ func TestPersonEnrichmentScheduleResumesRunningRunAfterCrash(t *testing.T) {
 
 	now = futureRetry.Add(time.Second)
 	require.NoError(runner.Wake(t.Context(), now))
-	old, err = f.Store.GetPersonEnrichmentRunContext(t.Context(), oldRun.ID)
+	old, err = repo.GetPersonEnrichmentRunContext(t.Context(), oldRun.ID)
 	require.NoError(err)
 	assert.Equal("failed", old.State,
 		"a recovered run whose every attempt ended terminal-failed derives failed")
@@ -243,14 +245,15 @@ func TestPersonEnrichmentScheduleRealWorkerPollsAndRetriesAcrossRestart(t *testi
 	f := storetest.New(t)
 	now := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
 	config, profile, target := enrichmenttest.WorkerProfile(t, f, "a-restart", "RESTART_PROVIDER_KEY")
-	_, _, err := f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	repo := enrichment.New(f.Store)
+	_, _, err := repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
 	for _, email := range []string{"pending-person@example.test", "retry-person@example.test"} {
 		person := enrichmenttest.Person(t, f, email)
 		_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 		require.NoError(err)
 	}
-	oldRun, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
+	oldRun, _, err := repo.StartRun(t.Context(), personenrichment.RunStart{
 		Kind: "scheduled", RequestedBy: "real-worker-crash", RequestedAt: now.Add(-time.Hour),
 	})
 	require.NoError(err)
@@ -307,16 +310,16 @@ func TestPersonEnrichmentScheduleRealWorkerPollsAndRetriesAcrossRestart(t *testi
 	}, map[string]personenrichment.ProviderConfig{config.Name: config}, func(string) (string, bool) {
 		return "restart-secret", true
 	})
-	runner := &schedule{Store: f.Store, Worker: restarted, CatchUpLimit: 200}
+	runner := &schedule{Store: repo, Worker: restarted, CatchUpLimit: 200}
 	require.NoError(runner.Wake(t.Context(), now))
-	old, err := f.Store.GetPersonEnrichmentRunContext(t.Context(), oldRun.ID)
+	old, err := repo.GetPersonEnrichmentRunContext(t.Context(), oldRun.ID)
 	require.NoError(err)
 	assert.Equal("running", old.State)
 	retryAttempt := scheduleAttemptByProviderRequestID(t, f.Store, retryRequestID)
 	require.NotNil(retryAttempt.NextActionAt)
 	futureRetry := *retryAttempt.NextActionAt
 	assert.True(futureRetry.After(now))
-	state, err := f.Store.PersonEnrichmentProviderStateContext(t.Context(), profile)
+	state, err := repo.PersonEnrichmentProviderStateContext(t.Context(), profile)
 	require.NoError(err)
 	assert.Equal(int64(1), state.Waiting)
 	for _, count := range polls {
@@ -329,9 +332,9 @@ func TestPersonEnrichmentScheduleRealWorkerPollsAndRetriesAcrossRestart(t *testi
 	}, map[string]personenrichment.ProviderConfig{config.Name: config}, func(string) (string, bool) {
 		return "restart-secret", true
 	})
-	runner = &schedule{Store: f.Store, Worker: restarted, CatchUpLimit: 200}
+	runner = &schedule{Store: repo, Worker: restarted, CatchUpLimit: 200}
 	require.NoError(runner.Wake(t.Context(), now))
-	old, err = f.Store.GetPersonEnrichmentRunContext(t.Context(), oldRun.ID)
+	old, err = repo.GetPersonEnrichmentRunContext(t.Context(), oldRun.ID)
 	require.NoError(err)
 	assert.Equal("succeeded", old.State)
 	var retryPolls int
@@ -352,7 +355,7 @@ func TestPersonEnrichmentScheduleRealWorkerIsolatesProviderCredentialsAndFailure
 	failingConfig, failingProfile, _ := enrichmenttest.WorkerProfile(t, f, "b-failing", "FAILING_PROVIDER_KEY")
 	goodConfig, goodProfile, goodTarget := enrichmenttest.WorkerProfile(t, f, "c-good", "GOOD_PROVIDER_KEY")
 	for _, profile := range []personenrichment.ProviderProfile{missingProfile, failingProfile, goodProfile} {
-		_, _, err := f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+		_, _, err := enrichment.New(f.Store).GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 		require.NoError(err)
 	}
 	person := enrichmenttest.Person(t, f, "provider-isolation@example.test")
@@ -403,7 +406,7 @@ func TestPersonEnrichmentScheduleRealWorkerIsolatesProviderCredentialsAndFailure
 		}
 		return "", false
 	})
-	runner := &schedule{Store: f.Store, Worker: worker, CatchUpLimit: 200}
+	runner := &schedule{Store: enrichment.New(f.Store), Worker: worker, CatchUpLimit: 200}
 	require.NoError(runner.Wake(t.Context(), now))
 	assert.Zero(missingFactories)
 	assert.Equal(1, failingFactories)
@@ -437,12 +440,12 @@ func TestRegisterPersonEnrichmentJobCancelsWorkForUnavailableProfiles(t *testing
 			requirements.NoError(err)
 			person, err = f.Store.GetPersonContext(t.Context(), person.ID)
 			requirements.NoError(err)
-			requirements.NoError(f.Store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{
+			requirements.NoError(enrichment.New(f.Store).PutPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkInput{
 				PersonID: person.ID, ProfileFingerprint: staleProfile.Fingerprint,
 				Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "revision:stale"},
 				DueAt:   now,
 			}))
-			run, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
+			run, _, err := enrichment.New(f.Store).StartRun(t.Context(), personenrichment.RunStart{
 				Kind: "scheduled", RequestedBy: "unavailable-profile-" + test.name, RequestedAt: now,
 			})
 			requirements.NoError(err)
@@ -463,12 +466,12 @@ func TestRegisterPersonEnrichmentJobCancelsWorkForUnavailableProfiles(t *testing
 				SuppressionKeyEnv: "UNAVAILABLE_PROFILE_SUPPRESSION_KEY", Providers: providers,
 			}, CredentialsForConfig(enrichmenttest.Config(t))))
 
-			stored, err := f.Store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
+			stored, err := enrichment.New(f.Store).GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 			requirements.NoError(err)
 			checks.Equal("terminal", stored.State)
 			requirements.NotNil(stored.FailureClass)
 			checks.Equal(string(personenrichment.FailureProfileUnavailable), *stored.FailureClass)
-			work, err := f.Store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
+			work, err := enrichment.New(f.Store).ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
 				PersonID: person.ID, ProfileFingerprint: staleProfile.Fingerprint, Limit: 10,
 			})
 			requirements.NoError(err)
@@ -476,10 +479,10 @@ func TestRegisterPersonEnrichmentJobCancelsWorkForUnavailableProfiles(t *testing
 			checks.Nil(work[0].RunID)
 			checks.Nil(work[0].ActiveAttemptID)
 			checks.Nil(work[0].LeaseOwner)
-			requirements.NoError(f.Store.CompleteRun(t.Context(), run.ID, personenrichment.RunCompletion{
+			requirements.NoError(enrichment.New(f.Store).CompleteRun(t.Context(), run.ID, personenrichment.RunCompletion{
 				CompletedAt: now.Add(time.Second),
 			}))
-			completed, err := f.Store.GetPersonEnrichmentRunContext(t.Context(), run.ID)
+			completed, err := enrichment.New(f.Store).GetPersonEnrichmentRunContext(t.Context(), run.ID)
 			requirements.NoError(err)
 			checks.Equal("succeeded", completed.State)
 			checks.Zero(completed.FailedCount)
@@ -489,9 +492,9 @@ func TestRegisterPersonEnrichmentJobCancelsWorkForUnavailableProfiles(t *testing
 
 func scheduleAttemptByProviderRequestID(
 	t *testing.T, st *store.Store, requestID string,
-) store.PersonEnrichmentAttempt {
+) enrichment.PersonEnrichmentAttempt {
 	t.Helper()
-	attempts, err := st.ListPersonEnrichmentAttemptsContext(t.Context(), store.PersonEnrichmentAttemptFilter{
+	attempts, err := enrichment.New(st).ListPersonEnrichmentAttemptsContext(t.Context(), enrichment.PersonEnrichmentAttemptFilter{
 		Limit: 200,
 	})
 	require.NoError(t, err)
@@ -501,7 +504,7 @@ func scheduleAttemptByProviderRequestID(
 		}
 	}
 	require.FailNow(t, "provider request attempt not found", requestID)
-	return store.PersonEnrichmentAttempt{}
+	return enrichment.PersonEnrichmentAttempt{}
 }
 
 func TestScheduledEnrichmentCountsPersonWaitingImmediatelyAfterKeyRejection(t *testing.T) {
@@ -509,7 +512,8 @@ func TestScheduledEnrichmentCountsPersonWaitingImmediatelyAfterKeyRejection(t *t
 	f := storetest.New(t)
 	now := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
 	config, profile, _ := enrichmenttest.WorkerProfile(t, f, "rejected", "REJECTED_PROVIDER_KEY")
-	_, _, err := f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	repo := enrichment.New(f.Store)
+	_, _, err := repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
 	person := enrichmenttest.Person(t, f, "waiting@example.test")
 	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
@@ -527,12 +531,12 @@ func TestScheduledEnrichmentCountsPersonWaitingImmediatelyAfterKeyRejection(t *t
 		return "rejected-key", true
 	})
 	runner := &schedule{
-		Store: f.Store, Worker: worker, CatchUpLimit: 200,
+		Store: repo, Worker: worker, CatchUpLimit: 200,
 		ActiveProfileFingerprints: []string{profile.Fingerprint},
 	}
 	// A real schedule tick is never ahead of the store clock, which decides who is waiting.
 	require.NoError(runner.Wake(t.Context(), now.Add(-time.Minute)))
-	state, err := f.Store.PersonEnrichmentProviderStateContext(t.Context(), profile)
+	state, err := repo.PersonEnrichmentProviderStateContext(t.Context(), profile)
 	require.NoError(err)
 	require.True(state.Paused)
 	require.Equal(int64(1), state.Waiting)

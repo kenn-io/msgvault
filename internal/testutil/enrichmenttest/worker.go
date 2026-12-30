@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -77,7 +78,7 @@ func WorkerProfile(
 	}
 	profile, err := config.Profile(catalog)
 	require.NoError(t, err)
-	_, err = f.Store.EnsurePersonEnrichmentProfile(t.Context(), profile)
+	_, err = enrichment.New(f.Store).EnsurePersonEnrichmentProfile(t.Context(), profile)
 	require.NoError(t, err)
 	return config, profile, target
 }
@@ -91,17 +92,18 @@ func Worker(
 	t.Helper()
 	hasher, err := personenrichment.NewSuppressionHasher(bytes.Repeat([]byte{0x73}, 32))
 	require.NoError(t, err)
-	gate, err := personenrichment.NewEgressGate(st, st, hasher, credential)
+	repo := enrichment.New(st)
+	gate, err := personenrichment.NewEgressGate(repo, repo, hasher, credential)
 	require.NoError(t, err)
 	catalog, err := st.BuildPersonFactCatalogContext(t.Context(), true)
 	require.NoError(t, err)
 	fingerprints := make(map[string]string, len(configs))
 	for name, config := range configs {
-		profile, err := st.ResolvePersonEnrichmentProfile(t.Context(), config, catalog)
+		profile, err := repo.ResolvePersonEnrichmentProfile(t.Context(), config, catalog)
 		require.NoError(t, err)
 		fingerprints[name] = profile.Fingerprint
 	}
-	worker, err := personenrichment.NewWorker(st, st, *gate, factories, personenrichment.WorkerOptions{
+	worker, err := personenrichment.NewWorker(repo, st, *gate, factories, personenrichment.WorkerOptions{
 		Owner: "schedule-real-worker", LeaseDuration: time.Minute, RenewEvery: 10 * time.Second,
 		Clock: func() time.Time { return now }, Jitter: func(delay time.Duration) time.Duration { return delay },
 		ProviderConfigs: configs, ProviderFingerprints: fingerprints,
@@ -188,14 +190,15 @@ func Attempt(
 	person *store.Person, now time.Time, owner, hashByte string,
 ) *personenrichment.DurableAttempt {
 	t.Helper()
-	lease, err := st.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	repo := enrichment.New(st)
+	lease, err := repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: runID, Owner: owner, ProviderName: profile.Name, ProfileFingerprint: profile.Fingerprint,
 		Now: now, LeaseDuration: time.Minute,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, lease)
 	require.Equal(t, person.ID, lease.PersonID)
-	attempt, _, err := st.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
+	attempt, _, err := repo.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
 		RunID: runID, PersonID: person.ID, ProfileFingerprint: profile.Fingerprint,
 		PayloadHash: strings.Repeat(hashByte, 64), RequestHash: strings.Repeat(hashByte, 64),
 		PersonRevision: person.Revision, Trigger: lease.Trigger,

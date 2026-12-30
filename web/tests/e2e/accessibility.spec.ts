@@ -573,7 +573,7 @@ for (const theme of ['light', 'dark'] as const) {
 
       sources = [sourceStatus({ scheduled: false })];
       await page.goto('/?workspace=everything');
-      await expect(page.getByText('No items match this view')).toBeVisible();
+      await expect(page.getByText('No items yet')).toBeVisible();
       await assertNoViolations(page, `empty view with a source ${theme}/${density}`);
 
       exploreMode = 'error';
