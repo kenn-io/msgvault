@@ -375,3 +375,46 @@ func TestOwnSyncRunsKeepsEarlierCompletedRun(t *testing.T) {
 		})
 	}
 }
+
+// An importer that completes its run while it panics must not erase the
+// checkpoint of the run before it, or the next import starts over.
+func TestOwnImportKeepsOlderCheckpointAfterPanic(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		panic bool
+	}{{"panics", true}, {"returns", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			st := openTransactionTestStore(t)
+			source, err := st.GetOrCreateSourceContext(t.Context(), "facebook_messenger", "owned@example.com")
+			require.NoError(err)
+			stopped, err := st.StartSyncContext(t.Context(), source.ID, "import-messenger")
+			require.NoError(err)
+			require.NoError(st.UpdateSyncCheckpointContext(t.Context(), stopped, &Checkpoint{PageToken: "thread-7"}))
+			require.NoError(st.FailSyncContext(t.Context(), stopped, "stopped"))
+
+			run := func() {
+				_ = st.OwnImport(t.Context(), func(ctx context.Context) error {
+					runID, err := st.StartSyncContext(ctx, source.ID, "import-messenger")
+					require.NoError(err)
+					defer func() { _ = st.CompleteSyncContext(ctx, runID, "") }()
+					if tc.panic {
+						panic("synthetic failure")
+					}
+					return nil
+				})
+			}
+			if !tc.panic {
+				run()
+				var cursor sql.NullString
+				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_before FROM sync_runs WHERE id = ?`), stopped).Scan(&cursor))
+				require.False(cursor.Valid, "a completed import replaces the older checkpoint")
+				return
+			}
+			require.Panics(run)
+			resumable, err := st.GetLatestCheckpointedSyncContext(t.Context(), source.ID)
+			require.NoError(err)
+			require.Equal("thread-7", resumable.CursorBefore.String)
+		})
+	}
+}

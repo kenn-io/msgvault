@@ -131,9 +131,7 @@ func (a Archive) IMessage(ctx context.Context, opts IMessageOptions) error {
 	}
 	a.printf("\n")
 
-	summary, err := runImport(ctx, a, func(ctx context.Context) (*imessage.ImportSummary, error) {
-		return applejob.ImportIMessage(ctx, a.Store, client, src.ID)
-	})
+	summary, err := applejob.ImportIMessage(ctx, a.Store, client, src.ID)
 	interrupted := err != nil && ctx.Err() != nil
 	if interrupted {
 		a.printf("\nInterrupted.\n\nImport interrupted.\n")
