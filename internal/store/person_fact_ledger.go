@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ErrPersonFactKeyCollision reports that a deterministic key already names
@@ -1385,7 +1386,7 @@ func personFactDecisionMatches(left, right personfacts.Decision) bool {
 
 func personFactRawJSONEqual(left, right []byte) bool {
 	if jsontext.Value(left).IsValid() && jsontext.Value(right).IsValid() {
-		return equalJSON(left, right)
+		return dbcore.EqualJSON(left, right)
 	}
 	return bytes.Equal(left, right)
 }

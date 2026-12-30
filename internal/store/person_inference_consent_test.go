@@ -17,42 +17,14 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
-
-func inferenceTestProfile(t *testing.T) peoplesweep.ProviderProfile {
-	t.Helper()
-	config := peoplesweep.Config{
-		Enabled:  true,
-		Provider: peoplesweep.ProviderSelection{Name: "default"},
-		Providers: map[string]peoplesweep.ProviderConfig{"default": {
-			Protocol:            peoplesweep.ProtocolOpenAIChat,
-			Endpoint:            "https://api.example.test/v1",
-			Model:               "gpt-test",
-			Auth:                peoplesweep.AuthBearer,
-			Credential:          peoplesweep.CredentialEnv,
-			CredentialEnv:       "TEST_KEY",
-			OutputMode:          peoplesweep.OutputModeNativeJSONSchema,
-			TokenLimitParameter: "max_completion_tokens",
-			RetentionPosture:    "zero_retention",
-			TrainingPosture:     "no_training",
-			AllowedSources: []peoplesweep.SourceClass{
-				peoplesweep.SourceConversationText,
-			},
-			SourceSince:    "2025-01-01",
-			RequestTimeout: time.Minute,
-		}},
-	}
-	config.ApplyDefaults()
-	profile, err := config.Profile()
-	require.NoError(t, err)
-	return profile
-}
 
 func TestPersonInferenceProfileNormalizesNullAndEmptySourceUntil(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 
@@ -71,7 +43,7 @@ func TestPersonInferenceConsentLifecycle(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 
 	status, err := st.GetPersonInferenceConsentStatus(t.Context(), profile.Fingerprint)
 	require.NoError(err)
@@ -144,7 +116,7 @@ func TestPersonInferenceConsentLifecycle(t *testing.T) {
 func TestPersonInferenceProfileRejectsMismatchAndUnknownConsent(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 
 	_, _, err := st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
 	require.ErrorContains(err, "does not exist")
@@ -173,7 +145,7 @@ func TestPersonInferenceProfilesCanBeListedAndRevokedWithoutRuntimeConfig(t *tes
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
@@ -210,7 +182,7 @@ func TestPersonInferenceProfilesCanBeListedAfterProgramChange(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	current := inferenceTestProfile(t)
+	current := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), current)
 	require.NoError(err)
 	require.NoError(st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{
@@ -267,7 +239,7 @@ func TestPersonInferenceProfilesCanBeListedAfterProgramChange(t *testing.T) {
 func TestPersonInferenceProfilesRejectChangedIndexedProjection(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
@@ -312,7 +284,7 @@ func TestPersonInferenceConsentConcurrentGrantAndRevoke(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 

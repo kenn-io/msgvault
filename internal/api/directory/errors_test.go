@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
@@ -73,7 +74,7 @@ func TestPersonProfileHTTPDeleteReportsConflicts(t *testing.T) {
 		code string
 	}{
 		{name: "CardDAV publication", err: store.ErrPersonCardDAVPublished, code: "person_carddav_published"},
-		{name: "enrichment dispatch", err: store.ErrPersonEnrichmentDispatchInProgress, code: "person_enrichment_dispatch_in_progress"},
+		{name: "enrichment dispatch", err: ledger.ErrDispatchInProgress, code: "person_enrichment_dispatch_in_progress"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := httptest.NewRecorder()

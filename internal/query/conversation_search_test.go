@@ -220,6 +220,18 @@ func TestConversationSearchRankAndNewestDate(t *testing.T) {
 	assert.Equal(t, bodyWinner, result.Conversations[0].ID)
 }
 
+func TestConversationSearchUnknownDate(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{From: "writer@example.org", Subject: "undated"})
+	grouped, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(query.ConversationSearcher)
+	require.True(t, ok)
+	page, err := grouped.SearchFastConversations(t.Context(), search.Parse("subject:undated"), query.MessageFilter{}, 1, 0)
+	require.NoError(t, err)
+	require.Len(t, page.Conversations, 1)
+	assert.Equal(t, time.Time{}, page.Conversations[0].NewestAt)
+}
+
 func TestConversationSearchSenderOccurrence(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)

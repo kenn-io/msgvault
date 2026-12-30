@@ -26,6 +26,8 @@ type Tx interface {
 	// LockIdentityMutation serializes this transaction with changes to
 	// participant links and people. Take it after CardDAV account and book locks.
 	LockIdentityMutation(ctx context.Context) error
+	// LockProfileIdentityKey serializes access even when the key has no row yet.
+	LockProfileIdentityKey(ctx context.Context, namespace string, parts ...any) error
 }
 
 // RollbackUnlessDone is deferred by the transaction owner immediately after
@@ -47,7 +49,8 @@ type Core interface {
 	Rebind(query string) string
 	IsPostgreSQL() bool
 	IsConflictError(err error) bool
-	// Now and SelectForUpdate return SQL fragments for this database.
+	// SQL fragments for this database.
+	JSONBindExpr() string
 	Now() string
 	SelectForUpdate() string
 

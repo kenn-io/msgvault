@@ -540,15 +540,15 @@ func (m *mockStore) GetSourcesByTypeAndAccount(string, string) ([]*store.Source,
 	return nil, nil
 }
 
-func (m *mockStore) GetCollectionSourceIDs(name string) ([]int64, error) {
-	c, err := m.GetCollectionByName(name)
+func (m *mockStore) GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error) {
+	c, err := m.GetCollectionByNameContext(ctx, name)
 	if err != nil {
 		return nil, err
 	}
 	return c.SourceIDs, nil
 }
 
-func (m *mockStore) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
+func (m *mockStore) GetCollectionByNameContext(_ context.Context, name string) (*store.CollectionWithSources, error) {
 	if m.collections != nil {
 		if coll, ok := m.collections[name]; ok {
 			return coll, nil
@@ -557,11 +557,12 @@ func (m *mockStore) GetCollectionByName(name string) (*store.CollectionWithSourc
 	return nil, store.ErrCollectionNotFound
 }
 
-func (m *mockStore) ListCollections() ([]*store.CollectionWithSources, error) {
+func (m *mockStore) ListCollectionsContext(context.Context) ([]*store.CollectionWithSources, error) {
 	return nil, nil
 }
 
-func (m *mockStore) CreateCollection(
+func (m *mockStore) CreateCollectionContext(
+	context.Context,
 	string,
 	string,
 	[]int64,
@@ -569,11 +570,11 @@ func (m *mockStore) CreateCollection(
 	return &store.Collection{}, nil
 }
 
-func (m *mockStore) AddSourcesToCollection(string, []int64) error {
+func (m *mockStore) AddSourcesToCollectionContext(context.Context, string, []int64) error {
 	return nil
 }
 
-func (m *mockStore) RemoveSourcesFromCollection(string, []int64) error {
+func (m *mockStore) RemoveSourcesFromCollectionContext(context.Context, string, []int64) error {
 	return nil
 }
 
@@ -581,7 +582,7 @@ func (m *mockStore) RenameCollectionContext(context.Context, string, string) err
 	return nil
 }
 
-func (m *mockStore) DeleteCollection(string) error {
+func (m *mockStore) DeleteCollectionContext(context.Context, string) error {
 	return nil
 }
 
