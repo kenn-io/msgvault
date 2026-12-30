@@ -7518,9 +7518,15 @@ account, even if that account still shows a copy. The error gives one
 then remove the account again.
 
 Attachment files are removed only when no other account references the same
-content hash. A Discord bot token stays stored while another registered guild
-uses it and is deleted once its last source is removed. The daemon rebuilds the
-shared Parquet analytics cache automatically.
+content hash. The daemon rebuilds the shared Parquet analytics cache
+automatically.
+
+A sign-in stays stored while anything else in msgvault still uses it, and the
+command says what does. For example, Gmail, Google Calendar, Google Contacts and
+SMS backups from Google Drive can share one Google sign-in. Microsoft mail,
+Microsoft calendar, Beeper and Discord sign-ins can also serve several accounts.
+The sign-in is deleted with its last user, and Google access is revoked. If
+msgvault cannot check what uses a sign-in, it keeps it.
 
 People fact evidence that quoted the account's messages keeps its record but
 loses the quoted text. Backups made before the removal still contain it.
