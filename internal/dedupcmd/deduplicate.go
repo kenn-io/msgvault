@@ -424,7 +424,7 @@ func resolveDeduplicateScope(ctx context.Context, st *store.Store, req deduplica
 			DisplayName: scope.DisplayName(),
 		}, nil
 	case req.Collection != "":
-		scope, err := cliscope.ResolveCollectionFlag(st, req.Collection)
+		scope, err := cliscope.ResolveCollectionFlag(ctx, st, req.Collection)
 		if err != nil {
 			return deduplicateScope{}, err
 		}
