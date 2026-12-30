@@ -744,7 +744,10 @@ bounded backoff to show the run and live progress without opening a streaming
 connection; polling pauses when the tab is hidden and resumes when you return.
 Status and **Sync now** requests time out after 20 seconds. If a sync fails to
 start, **Sync now** becomes **Retry**; select **Refresh** to check source
-status without starting another sync. If **Sync now** times out, refresh before
+status without starting another sync. While an archive upgrade is running, the
+page asks you to try again when it finishes, and the button stays **Sync now**.
+Select **Refresh** to see whether the upgrade is done: the notice goes away once
+it is. If **Sync now** times out, refresh before
 trying again; the daemon may have accepted the request. A failed first load keeps its error on screen until you
 select **Retry**.
 
