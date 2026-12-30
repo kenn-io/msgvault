@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,6 +50,39 @@ func runManualCallSync(t *testing.T, a *storeAPIAdapter, args ...string) (string
 		return nil
 	})
 	return out.String(), stderr.String(), err
+}
+
+func TestCallSyncWithoutConfigFile(t *testing.T) {
+	cfg := callSyncConfig(t)
+	cfg.Bland = []config.BlandSource{{Identifier: "work", APIKey: "synthetic-key", AccountEmail: "owner@example.com"}}
+	require.NoError(t, cfg.Save())
+	running, err := config.Load("", cfg.HomeDir)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("bland", "work")
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: st, config: running}
+	// The file disappeared after startup. Bland's key is in the running config.
+	require.NoError(t, os.Remove(running.ConfigFilePath()))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "synthetic-key", r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"count":0,"calls":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	previous := newBlandClient
+	t.Cleanup(func() { newBlandClient = previous })
+	newBlandClient = func(_, key string) *bland.Client { return bland.NewClient(srv.URL+"/v1", key) }
+	var stderr strings.Builder
+	err = a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-bland", "work"}}, func(e api.CLIRunEvent) error {
+		if e.Type == "stderr" {
+			stderr.WriteString(e.Data)
+		}
+		return nil
+	})
+	require.NoError(t, err, "%s", stderr.String())
+	_, err = st.GetLastSuccessfulSyncContext(t.Context(), src.ID)
+	require.NoError(t, err)
+	assert.NoFileExists(t, running.ConfigFilePath())
 }
 
 func TestCallSyncCancellationAndScheduledYield(t *testing.T) {
