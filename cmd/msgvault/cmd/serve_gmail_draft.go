@@ -125,37 +125,11 @@ func (a *storeAPIAdapter) runGmailReplyDraft(
 	messageIDValue string,
 	emit func(api.CLIRunEvent) error,
 ) error {
-	logger := a.logger
-	if logger == nil {
-		logger = loggerFromContext(ctx)
-	}
-	execution, err := a.store.AcquireSyncExecutionContext(ctx, target.source.ID)
+	write, err := a.ownSource(ctx, target.source)
 	if err != nil {
-		if errors.Is(err, store.ErrSyncAlreadyActive) {
-			return draftReplyError("sync_active", fmt.Errorf("source %d: %w", target.source.ID, err))
-		}
-		return draftReplyError("sync_lock_failed", fmt.Errorf("source %d: %w", target.source.ID, err))
+		return err
 	}
-	released := false
-	defer func() {
-		if !released {
-			_ = execution.Release()
-		}
-	}()
-	finish := func(refresh bool) {
-		if released {
-			return
-		}
-		released = true
-		if err := execution.Release(); err != nil {
-			logger.Error("release source after Gmail draft write", "source_id", target.source.ID, "error", err)
-		}
-		if refresh {
-			evidenceCtx, cancelEvidence := localDraftEvidenceContext(ctx)
-			defer cancelEvidence()
-			a.refreshDraftCache(evidenceCtx, target.source)
-		}
-	}
+	defer write.release()
 
 	clientFactory := a.gmailDraftClientFactory
 	if clientFactory == nil {
@@ -216,15 +190,18 @@ func (a *storeAPIAdapter) runGmailReplyDraft(
 	}
 	evidenceCtx, cancel := localDraftEvidenceContext(ctx)
 	defer cancel()
+	record := gmailDraftRecord(receipt, reply.Parsed, reply.Raw, sql.NullInt64{}, target.attachmentWrites)
+	if target.parent != nil && !target.forward {
+		record.replyTo = sql.NullInt64{Int64: target.parent.ID, Valid: true}
+	}
 	localDraft, err := a.store.PersistGmailDraftContext(
-		evidenceCtx, receipt, gmailDraftParticipants(reply.Parsed),
-		gmailDraftReplyPersistData(target, reply, receipt, messageIDValue),
+		evidenceCtx, receipt, record.participants(), record.build,
 	)
 	if err != nil {
 		result.Status = gmailDraftStatusLocalFailed
 		appendDraftLint(&result.draftRecipientAdvisory, target.lint)
 		_ = emitGmailDraftReplyOutput(emit, cliStreamStderr, intent.JSON, result)
-		finish(true)
+		write.releaseAndRefresh(ctx)
 		return draftReplyError(gmailDraftStatusLocalFailed, err)
 	}
 	result.DraftID = localDraft.DraftID
@@ -235,7 +212,7 @@ func (a *storeAPIAdapter) runGmailReplyDraft(
 	}
 	appendDraftLint(&result.draftRecipientAdvisory, target.lint)
 	outputErr := emitGmailDraftReplyOutput(emit, cliStreamStdout, intent.JSON, result)
-	finish(true)
+	write.releaseAndRefresh(ctx)
 	if outputErr != nil {
 		return draftReplyError("output_failed", outputErr)
 	}
@@ -328,33 +305,6 @@ func gmailDraftOperationRef(receipt store.GmailDraftReceipt) string {
 	return fmt.Sprintf("%d:gmail:%s", receipt.SourceID, receipt.GmailDraftID)
 }
 
-func gmailDraftParticipants(parsed *msgmime.Message) []store.ParticipantPersistData {
-	addresses := append([]msgmime.Address(nil), parsed.From...)
-	addresses = append(addresses, parsed.To...)
-	addresses = append(addresses, parsed.Cc...)
-	addresses = append(addresses, parsed.Bcc...)
-	participants := make([]store.ParticipantPersistData, len(addresses))
-	for i, address := range addresses {
-		participants[i] = store.ParticipantPersistData{
-			EmailAddress: address.Email, DisplayName: address.Name, Domain: address.Domain,
-		}
-	}
-	return participants
-}
-
-func gmailDraftReplyPersistData(
-	target draftReplyTarget,
-	reply imaplib.ReplyDraft,
-	receipt store.GmailDraftReceipt,
-	messageIDValue string,
-) func([]int64) *store.MessagePersistData {
-	var parentID int64
-	if target.parent != nil && !target.forward {
-		parentID = target.parent.ID
-	}
-	return gmailDraftMessagePersistDataWithAttachments(target.source.ID, parentID, reply.Parsed, reply.Raw, receipt, messageIDValue, target.attachmentWrites)
-}
-
 // runGmailNewDraft writes a compose or forward draft through the same Gmail
 // draft lifecycle a reply uses, after the checks createDraft applies to IMAP.
 func (a *storeAPIAdapter) runGmailNewDraft(
@@ -371,79 +321,14 @@ func (a *storeAPIAdapter) runGmailNewDraft(
 	return a.runGmailReplyDraft(ctx, draftReplyIntent{JSON: asJSON}, target, draft, messageIDValue, emit)
 }
 
-func gmailDraftMessagePersistData(
-	sourceID int64,
-	replyToMessageID int64,
-	parsed *msgmime.Message,
-	raw []byte,
-	receipt store.GmailDraftReceipt,
-	rfc822 string,
-) func([]int64) *store.MessagePersistData {
-	return gmailDraftMessagePersistDataWithAttachments(
-		sourceID, replyToMessageID, parsed, raw, receipt, rfc822, nil,
-	)
-}
-
-func gmailDraftMessagePersistDataWithAttachments(
-	sourceID int64,
-	replyToMessageID int64,
-	parsed *msgmime.Message,
-	raw []byte,
-	receipt store.GmailDraftReceipt,
-	rfc822 string,
-	attachmentWrites *[]store.AttachmentWrite,
-) func([]int64) *store.MessagePersistData {
-	bodyText := parsed.GetBodyText()
-	return func(ids []int64) *store.MessagePersistData {
-		fromCount := len(parsed.From)
-		if fromCount == 0 {
-			return nil
-		}
-		at := 0
-		fromIDs := ids[at : at+fromCount]
-		at += fromCount
-		toIDs := ids[at : at+len(parsed.To)]
-		at += len(parsed.To)
-		ccIDs := ids[at : at+len(parsed.Cc)]
-		at += len(parsed.Cc)
-		bccIDs := ids[at : at+len(parsed.Bcc)]
-		toAddresses := gmailAddressStrings(parsed.To)
-		ccAddresses := gmailAddressStrings(parsed.Cc)
-		bccAddresses := gmailAddressStrings(parsed.Bcc)
-		fromAddresses := gmailAddressStrings(parsed.From)
-		return &store.MessagePersistData{
-			Message: &store.Message{
-				SourceID: sourceID, SourceMessageID: receipt.GmailMessageID,
-				RFC822MessageID: sql.NullString{String: rfc822, Valid: rfc822 != ""},
-				MessageType:     store.MessageTypeEmail, IsFromMe: true, IdentityDerivedIsFromMe: true,
-				SenderID:         sql.NullInt64{Int64: fromIDs[0], Valid: true},
-				ReplyToMessageID: sql.NullInt64{Int64: replyToMessageID, Valid: replyToMessageID > 0},
-				Subject:          sql.NullString{String: parsed.Subject, Valid: parsed.Subject != ""},
-				Snippet:          sql.NullString{String: strings.TrimSpace(bodyText), Valid: bodyText != ""},
-				SentAt:           sql.NullTime{Time: parsed.Date, Valid: !parsed.Date.IsZero()},
-				InternalDate:     sql.NullTime{Time: parsed.Date, Valid: !parsed.Date.IsZero()},
-				SizeEstimate:     int64(len(raw)), ArchivedAt: time.Now(),
-			},
-			Conversation: &store.ConversationPersistData{
-				SourceConversationID: receipt.ThreadID,
-				ConversationType:     "email_thread", Title: parsed.Subject,
-			},
-			BodyText: sql.NullString{String: bodyText, Valid: true},
-			BodyHTML: sql.NullString{String: parsed.BodyHTML, Valid: parsed.BodyHTML != ""},
-			RawMIME:  raw, RawFormat: "mime",
-			Recipients: []store.RecipientSet{
-				{Type: "from", ParticipantIDs: fromIDs, EmailAddresses: fromAddresses},
-				{Type: "to", ParticipantIDs: toIDs, EmailAddresses: toAddresses},
-				{Type: "cc", ParticipantIDs: ccIDs, EmailAddresses: ccAddresses},
-				{Type: "bcc", ParticipantIDs: bccIDs, EmailAddresses: bccAddresses},
-			},
-			LabelRefs:                 []store.MessageLabelRef{{SourceLabelID: "DRAFT", Info: store.LabelInfo{Name: "DRAFT", Type: "system"}}},
-			MIMEAttachmentReplacement: attachmentWrites,
-			FTS: &store.FTSDoc{
-				Subject: parsed.Subject, Body: bodyText, FromAddr: firstGmailAddress(parsed.From),
-				ToAddrs: strings.Join(toAddresses, " "), CcAddrs: strings.Join(ccAddresses, " "),
-			},
-		}
+func gmailDraftRecord(
+	receipt store.GmailDraftReceipt, parsed *msgmime.Message, raw []byte,
+	replyTo sql.NullInt64, attachments *[]store.AttachmentWrite,
+) draftRecord {
+	return draftRecord{
+		sourceID: receipt.SourceID, sourceMessageID: receipt.GmailMessageID, parsed: parsed, raw: raw,
+		replyTo: replyTo, conversation: receipt.ThreadID, attachments: attachments,
+		labels: []store.MessageLabelRef{{SourceLabelID: "DRAFT", Info: store.LabelInfo{Name: "DRAFT", Type: "system"}}},
 	}
 }
 
@@ -540,21 +425,6 @@ func (a *storeAPIAdapter) observedGmailDraftAttachmentWrites(
 		return nil, false, err
 	}
 	return writes, true, nil
-}
-
-func gmailAddressStrings(addresses []msgmime.Address) []string {
-	result := make([]string, len(addresses))
-	for i, address := range addresses {
-		result[i] = address.Email
-	}
-	return result
-}
-
-func firstGmailAddress(addresses []msgmime.Address) string {
-	if len(addresses) == 0 {
-		return ""
-	}
-	return addresses[0].Email
 }
 
 type gmailDraftLifecycleReceipt struct {
@@ -845,8 +715,7 @@ func (a *storeAPIAdapter) completeGmailDraftDelete(
 	intent draftLifecycleIntent,
 	claimed store.GmailDraft,
 	outcomeCode string,
-	finish func(),
-	refresh func(),
+	write *sourceWrite,
 	emit func(api.CLIRunEvent) error,
 ) error {
 	evidenceCtx, cancel := localDraftEvidenceContext(ctx)
@@ -863,8 +732,8 @@ func (a *storeAPIAdapter) completeGmailDraftDelete(
 		a.emitGmailDraftPending(evidenceCtx, intent, claimed, observation, outcomeCode, emit)
 		return draftReplyError("cleanup_local_failed", err)
 	}
-	finish()
-	defer refresh()
+	write.release()
+	defer write.refresh(ctx)
 	status := "deleted"
 	if outcomeCode == gmailDraftAbsentOutcome {
 		status = gmailDraftAbsentOutcome
@@ -883,43 +752,17 @@ func (a *storeAPIAdapter) retryConfirmedGmailDraftDelete(
 	grant *agentgrant.Grant,
 	emit func(api.CLIRunEvent) error,
 ) error {
-	logger := a.logger
-	if logger == nil {
-		logger = loggerFromContext(ctx)
-	}
 	source, err := a.loadManagedGmailDraftSource(ctx, draft)
 	if err != nil {
 		return err
 	}
 	evidenceCtx, cancelEvidence := localDraftEvidenceContext(ctx)
 	defer cancelEvidence()
-	execution, err := a.store.AcquireSyncExecutionContext(evidenceCtx, source.ID)
+	write, err := a.ownSource(evidenceCtx, source)
 	if err != nil {
-		if errors.Is(err, store.ErrSyncAlreadyActive) {
-			return draftReplyError("sync_active", err)
-		}
-		return draftReplyError("sync_lock_failed", err)
+		return err
 	}
-	released := false
-	defer func() {
-		if !released {
-			_ = execution.Release()
-		}
-	}()
-	finish := func() {
-		if released {
-			return
-		}
-		released = true
-		if err := execution.Release(); err != nil {
-			logger.Error("release source after Gmail draft delete retry", "source_id", source.ID, "error", err)
-		}
-	}
-	refresh := func() {
-		evidenceCtx, cancelEvidence := localDraftEvidenceContext(ctx)
-		defer cancelEvidence()
-		a.refreshDraftCache(evidenceCtx, source)
-	}
+	defer write.release()
 	if err := a.authorizeLockedDraft(evidenceCtx, intent, grant, draft.SourceID, draft.CurrentMessageID); err != nil {
 		return err
 	}
@@ -928,8 +771,8 @@ func (a *storeAPIAdapter) retryConfirmedGmailDraftDelete(
 		a.emitGmailDraftPending(evidenceCtx, intent, draft, gmailDraftDeleteObservation(draft, draft.Pending.Code), draft.Pending.Code, emit)
 		return draftReplyError("cleanup_local_failed", err)
 	}
-	finish()
-	defer refresh()
+	write.release()
+	defer write.refresh(ctx)
 	status := "deleted"
 	if draft.Pending.Code == gmailDraftAbsentOutcome {
 		status = gmailDraftAbsentOutcome
@@ -1055,37 +898,11 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 			intent.lint = lint
 		}
 	}
-	logger := a.logger
-	if logger == nil {
-		logger = loggerFromContext(ctx)
-	}
-	execution, err := a.store.AcquireSyncExecutionContext(ctx, source.ID)
+	write, err := a.ownSource(ctx, source)
 	if err != nil {
-		if errors.Is(err, store.ErrSyncAlreadyActive) {
-			return draftReplyError("sync_active", err)
-		}
-		return draftReplyError("sync_lock_failed", err)
+		return err
 	}
-	released := false
-	defer func() {
-		if !released {
-			_ = execution.Release()
-		}
-	}()
-	finish := func() {
-		if released {
-			return
-		}
-		released = true
-		if err := execution.Release(); err != nil {
-			logger.Error("release source after Gmail draft lifecycle", "source_id", source.ID, "error", err)
-		}
-	}
-	refresh := func() {
-		evidenceCtx, cancelEvidence := localDraftEvidenceContext(ctx)
-		defer cancelEvidence()
-		a.refreshDraftCache(evidenceCtx, source)
-	}
+	defer write.release()
 	draft, err = a.store.GetGmailDraftContext(ctx, intent.DraftID)
 	if err != nil {
 		return draftReplyError("draft_not_found", err)
@@ -1120,7 +937,7 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 			if claimErr != nil {
 				return draftReplyError("claim_failed", claimErr)
 			}
-			return a.completeGmailDraftDelete(ctx, intent, claimed, gmailDraftAbsentOutcome, finish, refresh, emit)
+			return a.completeGmailDraftDelete(ctx, intent, claimed, gmailDraftAbsentOutcome, write, emit)
 		}
 		code := gmailReadErrorCode(err)
 		return draftReplyError(code, err)
@@ -1151,7 +968,6 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 			SourceID: source.ID, GmailDraftID: observed.ID,
 			GmailMessageID: observed.Message.ID, ThreadID: observed.Message.ThreadID,
 		}
-		participants := gmailDraftParticipants(parsed)
 		writes, replaceAttachments, attachmentErr := a.observedGmailDraftAttachmentWrites(
 			evidenceCtx, source.ID, draft.CurrentMessageID, observed, parsed,
 		)
@@ -1162,16 +978,15 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 		if replaceAttachments {
 			attachmentWrites = &writes
 		}
+		record := gmailDraftRecord(observedReceipt, parsed, observed.Message.Raw, replyTo, attachmentWrites)
 		adopted, adoptErr := a.store.AdoptGmailDraftObservationContext(
-			evidenceCtx, intent.DraftID, intent.Revision, observedReceipt, participants,
-			gmailDraftMessagePersistDataWithAttachments(source.ID, replyTo.Int64, parsed, observed.Message.Raw, observedReceipt,
-				messageRFC822ID(parsed), attachmentWrites),
+			evidenceCtx, intent.DraftID, intent.Revision, observedReceipt, record.participants(), record.build,
 		)
 		if adoptErr != nil {
 			return draftReplyError("local_persistence_failed", adoptErr)
 		}
-		finish()
-		defer refresh()
+		write.release()
+		defer write.refresh(ctx)
 		status := "changed_externally"
 		matched := false
 		if recovered {
@@ -1224,20 +1039,18 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 			}
 			intent.lint = lint
 		}
-		return a.runGmailDraftEdit(ctx, intent, draft, source, client, replacement, finish, refresh, emit)
+		return a.runGmailDraftEdit(ctx, intent, draft, client, replacement, write, emit)
 	}
-	return a.runGmailDraftDelete(ctx, intent, draft, client, finish, refresh, emit)
+	return a.runGmailDraftDelete(ctx, intent, draft, client, write, emit)
 }
 
 func (a *storeAPIAdapter) runGmailDraftEdit(
 	ctx context.Context,
 	intent draftLifecycleIntent,
 	draft store.GmailDraft,
-	source *store.Source,
 	client gmail.DraftAPI,
 	replacement imaplib.ReplyDraft,
-	finish func(),
-	refresh func(),
+	write *sourceWrite,
 	emit func(api.CLIRunEvent) error,
 ) error {
 	// An edited forward keeps its attachments, so carry their catalog rows over.
@@ -1281,7 +1094,7 @@ func (a *storeAPIAdapter) runGmailDraftEdit(
 	evidenceCtx, cancelEvidence := localDraftEvidenceContext(ctx)
 	defer cancelEvidence()
 	replacementReceipt := store.GmailDraftReceipt{
-		SourceID: source.ID, GmailDraftID: updated.ID,
+		SourceID: write.source.ID, GmailDraftID: updated.ID,
 		GmailMessageID: updated.Message.ID, ThreadID: updated.Message.ThreadID,
 	}
 	if err := a.store.RecordGmailDraftOutcomeContext(evidenceCtx, intent.DraftID, intent.Revision, "accepted_local_failed", updated.Message.ID); err != nil {
@@ -1295,18 +1108,17 @@ func (a *storeAPIAdapter) runGmailDraftEdit(
 			emit, intent, claimed, replacementReceipt, replacement.Raw, err,
 		)
 	}
+	record := gmailDraftRecord(replacementReceipt, replacement.Parsed, replacement.Raw, replyTo, attachmentWrites)
 	published, err := a.store.PublishGmailDraftReplacementContext(
-		evidenceCtx, intent.DraftID, intent.Revision, updated.Message.ID,
-		gmailDraftParticipants(replacement.Parsed),
-		gmailDraftMessagePersistDataWithAttachments(source.ID, replyTo.Int64, replacement.Parsed, replacement.Raw, replacementReceipt, messageRFC822ID(replacement.Parsed), attachmentWrites),
+		evidenceCtx, intent.DraftID, intent.Revision, updated.Message.ID, record.participants(), record.build,
 	)
 	if err != nil {
 		return a.reportGmailDraftAcceptedLocalFailure(
 			emit, intent, claimed, replacementReceipt, replacement.Raw, err,
 		)
 	}
-	finish()
-	defer refresh()
+	write.release()
+	defer write.refresh(ctx)
 	output, err := a.gmailDraftLifecycleOutput(evidenceCtx, published, "edited", nil, nil)
 	if err != nil {
 		return draftReplyError("draft_read_failed", err)
@@ -1319,8 +1131,7 @@ func (a *storeAPIAdapter) runGmailDraftDelete(
 	intent draftLifecycleIntent,
 	draft store.GmailDraft,
 	client gmail.DraftAPI,
-	finish func(),
-	refresh func(),
+	write *sourceWrite,
 	emit func(api.CLIRunEvent) error,
 ) error {
 	claimed, err := a.store.ClaimGmailDraftContext(ctx, intent.DraftID, intent.Revision, store.GmailDraftOperationDelete, nil)
@@ -1334,7 +1145,7 @@ func (a *storeAPIAdapter) runGmailDraftDelete(
 		code := gmailWriteErrorCode(err)
 		var writeErr *gmail.DraftWriteError
 		if errors.As(err, &writeErr) && writeErr.Code == "draft_absent" {
-			return a.completeGmailDraftDelete(ctx, intent, claimed, gmailDraftAbsentOutcome, finish, refresh, emit)
+			return a.completeGmailDraftDelete(ctx, intent, claimed, gmailDraftAbsentOutcome, write, emit)
 		}
 		if errors.As(err, &writeErr) && (writeErr.State == gmail.DraftStateRejected || writeErr.State == gmail.DraftStateCancelled) {
 			active, abortErr := a.store.AbortGmailDraftContext(evidenceCtx, intent.DraftID, intent.Revision)
@@ -1349,7 +1160,7 @@ func (a *storeAPIAdapter) runGmailDraftDelete(
 		}
 		return a.recordGmailDraftUncertainOutcome(ctx, intent, claimed, code, err, emit)
 	}
-	return a.completeGmailDraftDelete(ctx, intent, claimed, gmailDraftDeleteOutcome, finish, refresh, emit)
+	return a.completeGmailDraftDelete(ctx, intent, claimed, gmailDraftDeleteOutcome, write, emit)
 }
 
 func messageRFC822ID(parsed *msgmime.Message) string {

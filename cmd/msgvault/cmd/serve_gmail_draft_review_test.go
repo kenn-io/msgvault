@@ -264,10 +264,8 @@ func (f gmailDraftTestFixture) seedDraft(t *testing.T) store.GmailDraft {
 		SourceID: f.source.ID, GmailDraftID: "gmail-draft-managed",
 		GmailMessageID: "gmail-message-original", ThreadID: "gmail-thread-1",
 	}
-	draft, err := f.store.PersistGmailDraftContext(
-		t.Context(), receipt, gmailDraftParticipants(parsed),
-		gmailDraftMessagePersistData(f.source.ID, f.parentID, parsed, raw, receipt, messageRFC822ID(parsed)),
-	)
+	record := gmailDraftRecord(receipt, parsed, raw, sql.NullInt64{Int64: f.parentID, Valid: true}, nil)
+	draft, err := f.store.PersistGmailDraftContext(t.Context(), receipt, record.participants(), record.build)
 	require.NoError(t, err)
 	f.client.getDraft = &gmail.Draft{
 		ID:      receipt.GmailDraftID,
