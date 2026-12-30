@@ -289,6 +289,12 @@ func TestRequestDiagnosticsReachCallerAndDaemonLog(t *testing.T) {
 		assert.Contains(result.stderr, message)
 	}
 	assert.NotContains(f.log.String(), "read a file", "only warnings go to the daemon log")
+
+	// "msgvault serve --verbose --log-sql" asked for its own log only.
+	f.options = invocationOptions{verbose: true, logSQL: true}
+	result = f.request(t.Context(), report, "--log-level=error")
+	require.NoError(t, result.err)
+	assert.Empty(result.stderr)
 }
 
 // A canceled command holds the archive while it publishes its last changes, so

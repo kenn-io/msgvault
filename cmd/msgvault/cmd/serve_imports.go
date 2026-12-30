@@ -83,7 +83,14 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	ctx := cmd.Context()
 	state := invocationFromContext(ctx)
 	cfg, logger, errOut := state.cfg, state.logger, cmd.ErrOrStderr()
-	if err := initializeConversationPolicy(ctx, a.store, cfg, time.Now()); err != nil {
+	// Without a configuration file, the archive keeps the policy it has. Only the
+	// daemon log needs to know.
+	daemonState := *state
+	daemonState.logger = repairLogger(a.logger)
+	settlePolicy := func(ctx context.Context) error {
+		return refreshConversationPolicyForSync(withInvocation(ctx, &daemonState), a.store, currentConversationPolicySettingsSource(state), time.Now())
+	}
+	if err := settlePolicy(ctx); err != nil {
 		return err
 	}
 	return operation(ctx, importcmd.Archive{
@@ -105,8 +112,6 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 			}
 			return nil
 		},
-		SettlePolicy: func(ctx context.Context) error {
-			return initializeConversationPolicy(ctx, a.store, cfg, time.Now())
-		},
+		SettlePolicy: settlePolicy,
 	})
 }

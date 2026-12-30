@@ -174,22 +174,15 @@ func (a *storeAPIAdapter) prepareRequest(cmd *cobra.Command, cwd string) error {
 	cfg.Vector = a.publishedConfig(cmd.Context()).Vector
 	state := newInvocationWithLogger(a.logger)
 	state.cfg, state.options, state.command = &cfg, a.options, cmd
-	// The caller's logging flags replace the daemon's.
+	// The caller and the saved settings choose the logging, not the flags that
+	// the daemon was started with.
 	flags := cmd.Flags()
-	if flags.Changed("log-level") {
-		state.options.logLevel = invocationStringFlag(flags, "log-level")
-		if err := logging.ValidateLevel(state.options.logLevel); err != nil {
-			return withHint(validationErr(cmd, err), "choose one of: debug, info, warn, error")
-		}
-	}
-	if flags.Changed("verbose") {
-		state.options.verbose = invocationBoolFlag(flags, "verbose")
-	}
-	if flags.Changed("log-sql") {
-		state.options.logSQL = invocationBoolFlag(flags, "log-sql")
-	}
-	if flags.Changed("log-sql-slow-ms") {
-		state.options.logSQLSlow = invocationInt64Flag(flags, "log-sql-slow-ms")
+	state.options.logLevel = invocationStringFlag(flags, "log-level")
+	state.options.verbose = invocationBoolFlag(flags, "verbose")
+	state.options.logSQL = invocationBoolFlag(flags, "log-sql")
+	state.options.logSQLSlow = invocationInt64Flag(flags, "log-sql-slow-ms")
+	if err := logging.ValidateLevel(state.options.logLevel); err != nil {
+		return withHint(validationErr(cmd, err), "choose one of: debug, info, warn, error")
 	}
 	trace, err := requestLogger(state, cmd.ErrOrStderr())
 	if err != nil {

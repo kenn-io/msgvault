@@ -540,3 +540,22 @@ func TestDaemonImportRejectsUnknownFormat(t *testing.T) {
 	require.ErrorContains(t, err, "choose an import format")
 	assert.Zero(t, f.count(t, "sources"))
 }
+
+// An import must not put the policy from the daemon's start back in place of
+// one that was saved later.
+func TestDaemonImportKeepsPolicyWithoutConfigFile(t *testing.T) {
+	require := require.New(t)
+	f := newDaemonImportFixture(t)
+	dir := t.TempDir()
+	writeTelegramExport(t, dir, telegramFirstChat)
+	saved := f.cfg.ConversationPolicySettings()
+	saved.MaxParticipants["slack"], saved.MaxParticipants["slackdump"] = 50, 50
+	require.NoError(initializeConversationPolicySettings(t.Context(), f.store, saved, time.Now()))
+
+	_, stderr, err := f.run(t.Context(), "import-telegram", dir)
+	require.NoError(err, stderr)
+	require.Empty(stderr)
+	got, err := f.store.ConversationPolicySettingsContext(t.Context())
+	require.NoError(err)
+	require.Equal(50, got.MaxParticipants["slack"])
+}
