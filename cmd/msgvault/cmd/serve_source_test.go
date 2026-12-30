@@ -595,25 +595,24 @@ func TestSourceRegistrationIsolatedRequests(t *testing.T) {
 	}
 	var out strings.Builder
 	var other strings.Builder
-	otherDone := make(chan error, 1)
+	var otherErr error
 	started := false
 	err = a.RunCLICommand(t.Context(), req, func(event api.CLIRunEvent) error {
 		if strings.Contains(event.Data, "Testing connection") {
-			// Parse another registration while the first still needs its flags.
+			// Finish another registration before the first reads its username
+			// again to set the display name.
 			started = true
-			go func() {
-				otherDone <- a.RunCLICommand(t.Context(), api.CLIRunRequest{
-					Args: []string{"add-imap", "--username", "other@example.org", "--host", host, "--port", port, "--no-tls"},
-					Env:  map[string]string{"MSGVAULT_IMAP_PASSWORD": ""},
-				}, func(e api.CLIRunEvent) error { other.WriteString(e.Data); return nil })
-			}()
+			otherErr = a.RunCLICommand(t.Context(), api.CLIRunRequest{
+				Args: []string{"add-imap", "--username", "other@example.org", "--host", host, "--port", port, "--no-tls", "--result-json=false"},
+				Env:  map[string]string{"MSGVAULT_IMAP_PASSWORD": ""},
+			}, func(e api.CLIRunEvent) error { other.WriteString(e.Data); return nil })
 		}
 		out.WriteString(event.Data)
 		return nil
 	})
 	require.NoError(t, err, out.String())
 	require.True(t, started)
-	require.Error(t, <-otherDone)
+	require.Error(t, otherErr)
 	assert.Contains(t, other.String(), "missing IMAP password")
 	assert.Contains(t, out.String(), `"source_id":`)
 	assert.NotContains(t, out.String(), "other@example.org")
@@ -622,6 +621,7 @@ func TestSourceRegistrationIsolatedRequests(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, sources, 1)
 	assert.Contains(t, sources[0].Identifier, testutil.IMAPTestUsername)
+	assert.Equal(t, testutil.IMAPTestUsername, sources[0].DisplayName.String)
 	_, err = os.Stat(a.config.DatabaseDSN())
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
@@ -653,4 +653,23 @@ func TestSourceRegistrationInterruptedBeforeSave(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, sources)
 	}
+}
+
+func TestAddBeeperReportsIncompleteDiscovery(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/accounts" {
+			_, _ = fmt.Fprint(w, `[{"accountID":"archive","network":"Slack"}]`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("MSGVAULT_BEEPER_TOKEN", "synthetic-token")
+	cfg := sourceTestConfig(t)
+	cfg.Beeper.URL = server.URL
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	out, stderr, err := runDaemonSource(t.Context(), t, a, "add-beeper", "--no-default-identity")
+	require.NoError(t, err, stderr)
+	assert.Contains(t, out, "Beeper Desktop added: 1 account(s)")
+	assert.Contains(t, stderr, "may go unregistered")
 }

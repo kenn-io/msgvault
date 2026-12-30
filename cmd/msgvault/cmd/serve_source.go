@@ -342,7 +342,8 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, req api.CLIRu
 		return err
 	}
 	state.logger = logger
-	ctx := sqltrace.WithLogger(withInvocation(cmd.Context(), state), logger, trace)
+	ctx := logging.WithLogger(withInvocation(cmd.Context(), state), logger)
+	ctx = sqltrace.WithLogger(ctx, logger, trace)
 	env, err := sourceEnv(ctx, a.store)
 	if err != nil {
 		return err
