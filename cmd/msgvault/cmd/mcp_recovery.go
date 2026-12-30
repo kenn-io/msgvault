@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
+	"go.uber.org/fx"
 )
 
 var errMCPServerKeyChanged = errors.New("the API key of the daemon changed, and this MCP server still accepts the old one; start `msgvault mcp --http` again to use the new key")
@@ -64,7 +65,7 @@ func mcpDaemonUpgradePending(ctx context.Context, cfg *config.Config) bool {
 	return found
 }
 
-func openUpgradingMCPStore(ctx context.Context, cancel context.CancelCauseFunc) (*daemonclient.Client, func(), error) {
+func openUpgradingMCPStore(ctx context.Context, lc fx.Lifecycle, cancel context.CancelCauseFunc) (*daemonclient.Client, error) {
 	state := invocationFromContext(ctx)
 	// Port zero forces the first request through local recovery without
 	// sending credentials or a request to the retiring daemon.
@@ -73,16 +74,33 @@ func openUpgradingMCPStore(ctx context.Context, cancel context.CancelCauseFunc) 
 		HTTPClient: provedDaemonHTTPClient(currentDaemonRecords(state.cfg.Data.DataDir)),
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	lc.Append(fx.StopHook(client.Close))
 	resolve := mcpDaemonResolver(state, nil)
-	ready := make(chan struct{})
-	go func() {
-		defer close(ready)
-		if _, err := resolve(ctx); err != nil {
-			cancel(fmt.Errorf("open daemon: %w", err))
-		}
-	}()
+	var ready chan struct{}
+	lc.Append(fx.Hook{
+		OnStart: func(context.Context) error {
+			ready = make(chan struct{})
+			go func() {
+				defer close(ready)
+				if _, err := resolve(ctx); err != nil {
+					cancel(fmt.Errorf("open daemon: %w", err))
+				}
+			}()
+			return nil
+		},
+		OnStop: func(context.Context) error {
+			// A stdio disconnect must not abandon the archive after stopping its owner.
+			if ready != nil {
+				<-ready
+				if cause := context.Cause(ctx); cause != nil {
+					return fmt.Errorf("MCP daemon upgrade: %w", cause)
+				}
+			}
+			return nil
+		},
+	})
 	client.EnableLocalDaemonRecovery(func(ctx context.Context) (daemonclient.LocalDaemonEndpoint, error) {
 		select {
 		case <-ctx.Done():
@@ -92,7 +110,7 @@ func openUpgradingMCPStore(ctx context.Context, cancel context.CancelCauseFunc) 
 			return resolve(ctx)
 		}
 	})
-	return client, func() { <-ready }, nil
+	return client, nil
 }
 
 func mcpDaemonResolver(invocation *invocation, keyChanged func(error)) func(context.Context) (daemonclient.LocalDaemonEndpoint, error) {

@@ -3,6 +3,7 @@
 package archive_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io/fs"
@@ -18,6 +19,20 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/pkg/archive"
 )
+
+func TestSQLiteArchiveOutlivesOpenContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.db")
+	require.NoError(t, archive.SetupSQLite(t.Context(), path))
+	ctx, cancel := context.WithCancel(t.Context())
+	a, err := archive.OpenSQLite(ctx, path)
+	cancel()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, a.Close()) })
+	db := a.Store().DB()
+	require.NoError(t, db.PingContext(t.Context()))
+	require.NoError(t, a.Close())
+	assert.Error(t, db.PingContext(t.Context()))
+}
 
 func TestSQLiteArchiveReadsExistingMail(t *testing.T) {
 	require := require.New(t)
