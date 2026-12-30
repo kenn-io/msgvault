@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -128,11 +129,17 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 		slow = state.cfg.Log.SQLSlowMs
 	}
 	ctx = sqltrace.WithLogger(ctx, state.logger, sqltrace.Options{FullTrace: trace, SlowMs: slow})
-	_, cleanup, err := activateConversationPolicyWriter(ctx, state, a.store, func() {})
-	if err != nil {
+	if err := initializeConversationPolicy(ctx, a.store, state.cfg, time.Now()); err != nil {
 		return err
 	}
-	defer cleanup()
+	defer func() {
+		// Finish derived cleanup even after an interrupted sync.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if err := cleanupConversationPolicyRuntime(cleanupCtx, a.store); err != nil {
+			state.logger.Warn("conversation policy derived cleanup pending", "error", err)
+		}
+	}()
 	return runManualSync(ctx, a.store, req, out)
 }
 
