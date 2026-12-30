@@ -48,6 +48,58 @@ func TestReader_Next_SplitsAndUnescapes(t *testing.T) {
 	require.ErrorIs(err, io.EOF, "expected EOF")
 }
 
+func TestReader_Next_DropsBlankLineThatEndsEntry(t *testing.T) {
+	const sep = "From a@example.com Mon Jan 1 00:00:00 2024"
+	type entry struct{ raw, terminator string }
+	for _, tc := range []struct {
+		name, data string
+		want       []entry
+	}{
+		{
+			name: "LF", data: sep + "\nSubject: 1\n\nOne\n\n" + sep + "\nSubject: 2\n\nTwo\n\n",
+			want: []entry{{"Subject: 1\n\nOne\n", "\n"}, {"Subject: 2\n\nTwo\n", "\n"}},
+		},
+		{
+			name: "CRLF", data: sep + "\r\nSubject: 1\r\n\r\nOne\r\n\r\n" + sep + "\r\nSubject: 2\r\n\r\nTwo\r\n\r\n",
+			want: []entry{{"Subject: 1\r\n\r\nOne\r\n", "\r\n"}, {"Subject: 2\r\n\r\nTwo\r\n", "\r\n"}},
+		},
+		{
+			name: "LF blank line after CRLF message", data: sep + "\nSubject: 1\r\n\r\nOne\r\n\n" + sep + "\nSubject: 2\r\n\r\nTwo\r\n",
+			want: []entry{{"Subject: 1\r\n\r\nOne\r\n", "\n"}, {"Subject: 2\r\n\r\nTwo\r\n", ""}},
+		},
+		{
+			name: "message ends in its own blank lines", data: sep + "\nSubject: 1\n\nOne\n\n\n\n" + sep + "\nSubject: 2\n\nTwo\n\n\n",
+			want: []entry{{"Subject: 1\n\nOne\n\n\n", "\n"}, {"Subject: 2\n\nTwo\n\n", "\n"}},
+		},
+		{
+			name: "no blank line between entries", data: sep + "\nSubject: 1\n\nOne\n" + sep + "\nSubject: 2\n\nTwo",
+			want: []entry{{"Subject: 1\n\nOne\n", ""}, {"Subject: 2\n\nTwo", ""}},
+		},
+		{
+			name: "only blank line ends the headers", data: sep + "\nSubject: 1\n\n" + sep + "\nSubject: 2\n\n\n",
+			want: []entry{{"Subject: 1\n\n", ""}, {"Subject: 2\n\n", "\n"}},
+		},
+		{
+			name: "escaped From line before the blank line", data: sep + "\nSubject: 1\n\n\n>From here\n\n" + sep + "\nSubject: 2\n\n \n",
+			want: []entry{{"Subject: 1\n\n\nFrom here\n", "\n"}, {"Subject: 2\n\n \n", ""}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewReader(strings.NewReader(tc.data))
+			var got []entry
+			for {
+				msg, err := r.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				require.NoError(t, err)
+				got = append(got, entry{string(msg.Raw), msg.Terminator})
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestReader_Next_CanDisableUnescape(t *testing.T) {
 	mboxData := strings.Join([]string{
 		"From sender@example.com Mon Jan 1 00:00:00 2024",

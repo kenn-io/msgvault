@@ -22,6 +22,8 @@ import (
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
@@ -101,7 +103,7 @@ func TestBackupFreezeBeginBlocksGateUntilEnd(t *testing.T) {
 		probeReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", nil)
 		srv.Router().ServeHTTP(probeResp, probeReq)
 		require.Equal(http.StatusServiceUnavailable, probeResp.Code, "gated probe while frozen: %s", probeResp.Body.String())
-		var errResp ErrorResponse
+		var errResp apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(probeResp.Body.Bytes(), &errResp), "decode error envelope")
 		assert.Equal("operation_in_progress", errResp.Error, "error code")
 		assert.Contains(errResp.Message, "backup freeze", "message names the freeze holder")
@@ -149,7 +151,7 @@ func TestBackupFreezeBeginReturnsBusyWithinBoundWhenGateHeld(t *testing.T) { //n
 	}
 
 	assert.Equal(http.StatusServiceUnavailable, resp.Code, "begin status: %s", resp.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope")
 	assert.Equal("operation_in_progress", errResp.Error, "error code")
 	assert.Contains(errResp.Message, "msgvault embeddings build", "message names the holder")
@@ -166,7 +168,7 @@ func TestBackupFreezeSecondBeginWhileActiveFails(t *testing.T) {
 	secondResp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(secondResp, loopbackRequest(t.Context(), backupFreezeBeginPath, nil))
 	assert.Equal(http.StatusConflict, secondResp.Code, "second begin status: %s", secondResp.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(secondResp.Body.Bytes(), &errResp), "decode error envelope")
 	assert.Equal("backup_freeze_active", errResp.Error, "error code")
 
@@ -187,7 +189,7 @@ func TestBackupFreezeEndRejectsBogusTokenThenSucceedsOnce(t *testing.T) {
 	bogusResp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(bogusResp, endBackupFreeze(t, "not-the-real-token"))
 	require.Equal(http.StatusBadRequest, bogusResp.Code, "bogus token status: %s", bogusResp.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(bogusResp.Body.Bytes(), &errResp), "decode error envelope")
 	assert.Equal("backup_freeze_not_active", errResp.Error, "error code")
 
@@ -239,14 +241,14 @@ func TestBackupFreezeWatchdogAutoReleasesGateAndInvalidatesToken(t *testing.T) {
 		synctest.Sleep(5 * time.Minute)
 		assert.Equal(http.StatusBadRequest, gatedProbeStatus(t.Context(), srv),
 			"gate should auto-release after watchdog fires")
-		logLine := findJSONLogLine(t, buf.String(), "backup freeze watchdog fired; releasing operation gate")
+		logLine := apitest.FindJSONLogLine(t, buf.String(), "backup freeze watchdog fired; releasing operation gate")
 		assert.Equal("ERROR", logLine["level"], "watchdog log level")
 		assert.Equal(token, logLine["token"], "watchdog log token")
 
 		endResp := httptest.NewRecorder()
 		srv.Router().ServeHTTP(endResp, endBackupFreeze(t, token))
 		assert.Equal(http.StatusBadRequest, endResp.Code, "end after watchdog fire should fail: %s", endResp.Body.String())
-		var errResp ErrorResponse
+		var errResp apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(endResp.Body.Bytes(), &errResp), "decode error envelope")
 		assert.Equal("backup_freeze_not_active", errResp.Error, "error code")
 	})
@@ -412,7 +414,7 @@ func TestBackupFreezeBeginFailsAndReleasesGateWhenReadersDoNotStop(t *testing.T)
 		resp := httptest.NewRecorder()
 		srv.Router().ServeHTTP(resp, loopbackRequest(t.Context(), backupFreezeBeginPath, nil))
 		require.Equal(http.StatusServiceUnavailable, resp.Code, "begin status: %s", resp.Body.String())
-		var errResp ErrorResponse
+		var errResp apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope")
 		assert.Equal("backup_readers_busy", errResp.Error)
 		assert.Contains(errResp.Message, "analytics cache build did not stop")
@@ -543,11 +545,11 @@ func TestBackupFreezeCancelsSlowInFlightAPIReadAfterGrace(t *testing.T) {
 		assert.Equal(backupFreezeReadGraceTimeout, beginElapsed, "begin cancels slow read at grace boundary")
 		require.ErrorIs(*observedErr.Load(), context.Canceled)
 		require.Equal(http.StatusServiceUnavailable, queryResp.Code, "canceled read response: %s", queryResp.Body.String())
-		var errResp ErrorResponse
+		var errResp apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(queryResp.Body.Bytes(), &errResp))
 		assert.Equal("query_canceled", errResp.Error)
 
-		logLine := findJSONLogLine(t, buf.String(), "canceling in-flight API read for backup freeze")
+		logLine := apitest.FindJSONLogLine(t, buf.String(), "canceling in-flight API read for backup freeze")
 		assert.Equal("WARN", logLine["level"])
 		assert.Equal(http.MethodPost, logLine["method"])
 		assert.Equal(queryEndpointPath, logLine["path"])
@@ -599,7 +601,7 @@ func TestBackupFreezeFailsFastNamingBlockingAPIReadAndReleasesGates(t *testing.T
 		assert.Equal(backupFreezeQuiesceTimeout, time.Since(beginStart), "begin fails within quiesce budget, not minutes")
 		require.Equal(http.StatusServiceUnavailable, resp.Code, "begin status: %s", resp.Body.String())
 
-		var errResp ErrorResponse
+		var errResp apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp))
 		assert.Equal("backup_readers_busy", errResp.Error)
 		assert.Contains(errResp.Message, "POST /api/v1/query")
@@ -615,7 +617,7 @@ func TestBackupFreezeFailsFastNamingBlockingAPIReadAndReleasesGates(t *testing.T
 		secondResp := httptest.NewRecorder()
 		srv.Router().ServeHTTP(secondResp, loopbackRequest(t.Context(), backupFreezeBeginPath, nil))
 		require.Equal(http.StatusServiceUnavailable, secondResp.Code, "second begin: %s", secondResp.Body.String())
-		var secondErr ErrorResponse
+		var secondErr apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(secondResp.Body.Bytes(), &secondErr))
 		assert.Equal("backup_readers_busy", secondErr.Error)
 		assert.Contains(secondErr.Message, "POST /api/v1/query")
@@ -734,7 +736,7 @@ func TestBackupFreezeHoldsNewAPIReadsUntilEndOrWatchdog(t *testing.T) {
 		ownerBusyResp := httptest.NewRecorder()
 		srv.Router().ServeHTTP(ownerBusyResp, ownerBusyReq)
 		require.Equal(http.StatusServiceUnavailable, ownerBusyResp.Code, ownerBusyResp.Body.String())
-		var ownerErr ErrorResponse
+		var ownerErr apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(ownerBusyResp.Body.Bytes(), &ownerErr))
 		assert.Equal("operation_in_progress", ownerErr.Error)
 		assert.Contains(ownerErr.Message, "backup freeze")
@@ -745,7 +747,7 @@ func TestBackupFreezeHoldsNewAPIReadsUntilEndOrWatchdog(t *testing.T) {
 		delegatedResp := httptest.NewRecorder()
 		srv.Router().ServeHTTP(delegatedResp, delegatedReq)
 		require.Equal(http.StatusServiceUnavailable, delegatedResp.Code, delegatedResp.Body.String())
-		var delegatedErr ErrorResponse
+		var delegatedErr apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(delegatedResp.Body.Bytes(), &delegatedErr))
 		assert.Equal("operation_in_progress", delegatedErr.Error)
 		assert.Equal("another operation is running", delegatedErr.Message, "delegated error omits internal freeze label")
@@ -1041,6 +1043,11 @@ func (c *routerFreezeCoordinator) End(ctx context.Context) error {
 
 func TestBackupFreezeCheckpointsRealSQLiteWALWhenAPIReadBlocksCheckpoint(t *testing.T) {
 	t.Parallel()
+	// The freeze gives running reads a grace period before it cancels them.
+	synctest.Test(t, testBackupFreezeCheckpointsRealSQLiteWAL)
+}
+
+func testBackupFreezeCheckpointsRealSQLiteWAL(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -1118,7 +1125,7 @@ func TestBackupFreezeCheckpointsRealSQLiteWALWhenAPIReadBlocksCheckpoint(t *test
 		require.FailNow("canceled API read goroutine did not exit")
 	}
 	assert.Equal(http.StatusServiceUnavailable, queryResp.Code, queryResp.Body.String())
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(queryResp.Body.Bytes(), &errResp))
 	assert.Equal("query_canceled", errResp.Error)
 }

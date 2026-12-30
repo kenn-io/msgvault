@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 
 	"github.com/stretchr/testify/assert"
@@ -169,4 +170,50 @@ func TestReimportWidenedExportKeepsMissingPhotoOnItsMessage(t *testing.T) {
 	assert.Equal(t, originalHash, got[1].hash)
 	assert.Equal(t, originalPath, got[1].storage)
 	assert.Equal(t, "y", got[1].reaction)
+}
+
+// Answered calls without a duration used to be archived as missed calls, so
+// each reimport must correct the row that body was keyed under.
+func TestImportDYI_AnsweredCallReimportUpdatesInPlace(t *testing.T) {
+	// The key earlier releases stored: the digest is the SHA-256 prefix of
+	// "[call: missed, 0s]". Changing it would duplicate archived calls.
+	const archivedKey = "inbox/alice_TEST__c1600000000000-c3bee3e03ab9-0"
+	for _, duration := range []string{"", `,"call_duration":0`} {
+		t.Run("fields="+duration, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			root, dir := messengerThreadDir(t)
+			opts := ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "json", AttachmentsDir: t.TempDir()}
+			call := func(missed string) string {
+				return messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"type":"Call","content":"The video call ended.","missed":` + missed + duration + `}`)
+			}
+			missedHits := func() int64 {
+				t.Helper()
+				_, total, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{"missed"}}, 0, 10)
+				require.NoError(err)
+				return total
+			}
+
+			writeMessengerFile(t, dir, call("true"))
+			_, err := ImportDYI(t.Context(), st, opts)
+			require.NoError(err)
+			require.EqualValues(1, missedHits())
+			var originalID int64
+			var key string
+			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id, source_message_id FROM messages").Scan(&originalID, &key))
+			require.Equal(archivedKey, key)
+
+			writeMessengerFile(t, dir, call("false"))
+			for range 2 {
+				_, err = ImportDYI(t.Context(), st, opts)
+				require.NoError(err)
+				assert.Equal(1, countMessages(t, st, ""))
+				body, err := st.GetMessageBodyText(t.Context(), originalID)
+				require.NoError(err)
+				assert.NotContains(body, "missed")
+				assert.Zero(missedHits())
+			}
+		})
+	}
 }

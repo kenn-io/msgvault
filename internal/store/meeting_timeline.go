@@ -10,13 +10,15 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 // TimelinePersonMeeting is one projected calendar event or standalone meeting
 // transcript linked to a saved person in activity_event_persons.
 type TimelinePersonMeeting struct {
-	Occurrence          *CalendarOccurrence
+	Occurrence          *calendarwindow.CalendarOccurrence
 	LinkedTranscriptIDs []int64
 	MessageID           int64
 	Subject             string
@@ -30,45 +32,45 @@ var ErrCalendarOccurrenceNotFound = errors.New("calendar occurrence not found")
 
 // GetCalendarOccurrenceContext resolves a single evt:<id>[@key] reference within
 // the caller's source scope without scanning unrelated calendar series.
-func (s *Store) GetCalendarOccurrenceContext(ctx context.Context, rawRef string) (CalendarOccurrence, error) {
-	ref, err := ParseMeetingLinkRef(rawRef)
-	if err != nil || ref.Kind != meetingRefEvent {
-		return CalendarOccurrence{}, fmt.Errorf("%w: invalid calendar event reference", ErrInvalidActivityRequest)
+func (s *Store) GetCalendarOccurrenceContext(ctx context.Context, rawRef string) (calendarwindow.CalendarOccurrence, error) {
+	ref, err := meetinglink.Parse(rawRef)
+	if err != nil || ref.Kind != meetinglink.Event {
+		return calendarwindow.CalendarOccurrence{}, fmt.Errorf("%w: invalid calendar event reference", ErrInvalidActivityRequest)
 	}
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
 	if err != nil {
-		return CalendarOccurrence{}, err
+		return calendarwindow.CalendarOccurrence{}, err
 	}
 	defer release()
 
 	budget := calrecur.RequestReadBudget
-	key, err := s.meetingOccurrenceKey(ctx, endpointFromRef(ref), &budget)
+	key, err := s.meetingOccurrenceKey(ctx, meetinglink.FromRef(ref), &budget)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
+			return calendarwindow.CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
 		}
 		if errors.Is(err, ErrMeetingOccurrenceRequired) {
-			return CalendarOccurrence{}, fmt.Errorf("%w: %w", ErrInvalidActivityRequest, err)
+			return calendarwindow.CalendarOccurrence{}, fmt.Errorf("%w: %w", ErrInvalidActivityRequest, err)
 		}
-		return CalendarOccurrence{}, err
+		return calendarwindow.CalendarOccurrence{}, err
 	}
 	rows, err := s.meetingEventRows(ctx, "e.message_id = ?", []any{key.ID}, &budget)
 	if err != nil {
-		return CalendarOccurrence{}, err
+		return calendarwindow.CalendarOccurrence{}, err
 	}
 	if len(rows) == 0 {
-		return CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
+		return calendarwindow.CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
 	}
 	row := rows[0]
-	var page CalendarOccurrencePage
+	var page calendarwindow.CalendarOccurrencePage
 	identity := ref.Identity
 	if identity == (calrecur.Identity{}) && row.Event.Original != nil {
 		identity = *row.Event.Original
 	}
-	if row.Event.Kind == calendarSeriesKind && identity != (calrecur.Identity{}) {
+	if row.Event.Kind == calendarwindow.SeriesKind && identity != (calrecur.Identity{}) {
 		at, parseErr := meetingIdentityTime(identity)
 		if parseErr != nil {
-			return CalendarOccurrence{}, fmt.Errorf("%w: invalid occurrence date", ErrInvalidActivityRequest)
+			return calendarwindow.CalendarOccurrence{}, fmt.Errorf("%w: invalid occurrence date", ErrInvalidActivityRequest)
 		}
 		page, err = s.meetingExpandWindow(ctx, rows, at.Add(-48*time.Hour), at.Add(48*time.Hour), &budget)
 	} else if row.Event.Start != nil {
@@ -79,18 +81,18 @@ func (s *Store) GetCalendarOccurrenceContext(ctx context.Context, rawRef string)
 		// so inherited occurrence bounds and metadata are populated.
 		at, parseErr := meetingIdentityTime(identity)
 		if parseErr != nil {
-			return CalendarOccurrence{}, fmt.Errorf("%w: invalid occurrence date", ErrInvalidActivityRequest)
+			return calendarwindow.CalendarOccurrence{}, fmt.Errorf("%w: invalid occurrence date", ErrInvalidActivityRequest)
 		}
 		page, err = s.meetingExpandWindow(ctx, rows, at.Add(-48*time.Hour), at.Add(48*time.Hour), &budget)
 	} else if row.Event.End != nil {
 		page, err = s.meetingExpandWindow(ctx, rows, row.Event.End.Add(-24*time.Hour), row.Event.End.Add(24*time.Hour), &budget)
 	} else {
-		page, err = s.expandCalendarRows(ctx, rows, time.Time{}, time.Time{}, false, &budget)
+		page, err = s.calendarExpander().Expand(ctx, rows, time.Time{}, time.Time{}, false, &budget)
 	}
 	if err != nil {
-		return CalendarOccurrence{}, err
+		return calendarwindow.CalendarOccurrence{}, err
 	}
-	checkBounds := func(occ CalendarOccurrence) (CalendarOccurrence, error) {
+	checkBounds := func(occ calendarwindow.CalendarOccurrence) (calendarwindow.CalendarOccurrence, error) {
 		if occ.Start.IsZero() {
 			reason := "calendar occurrence bounds are unavailable"
 			for _, u := range page.Unexpandable {
@@ -99,11 +101,11 @@ func (s *Store) GetCalendarOccurrenceContext(ctx context.Context, rawRef string)
 					break
 				}
 			}
-			return CalendarOccurrence{}, fmt.Errorf("%w: %s", ErrInvalidActivityRequest, reason)
+			return calendarwindow.CalendarOccurrence{}, fmt.Errorf("%w: %s", ErrInvalidActivityRequest, reason)
 		}
 		return occ, nil
 	}
-	wantRef := key.ref()
+	wantRef := key.Reference()
 	for _, occ := range page.Occurrences {
 		if occ.Ref == wantRef {
 			return checkBounds(occ)
@@ -111,16 +113,16 @@ func (s *Store) GetCalendarOccurrenceContext(ctx context.Context, rawRef string)
 		// Single events and exceptions already had their occurrence key validated
 		// by meetingOccurrenceKey above, so matching by MessageID accepts valid
 		// keyed single-event refs (evt:<id>@<key>) and exception refs.
-		if row.Event.Kind != calendarSeriesKind && occ.MessageID == key.ID {
+		if row.Event.Kind != calendarwindow.SeriesKind && occ.MessageID == key.ID {
 			return checkBounds(occ)
 		}
 	}
-	return CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
+	return calendarwindow.CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
 }
 
 // ResolveTimelineMeetingsContext resolves linked meeting transcript message IDs
 // for all occurrences in one batched decision-graph lookup (no per-meeting N+1).
-func (s *Store) ResolveTimelineMeetingsContext(ctx context.Context, occurrences []CalendarOccurrence) (map[string][]int64, error) {
+func (s *Store) ResolveTimelineMeetingsContext(ctx context.Context, occurrences []calendarwindow.CalendarOccurrence) (map[string][]int64, error) {
 	if len(occurrences) == 0 {
 		return map[string][]int64{}, nil
 	}
@@ -132,24 +134,24 @@ func (s *Store) ResolveTimelineMeetingsContext(ctx context.Context, occurrences 
 	return s.resolveTimelineMeetingsInSnapshot(ctx, occurrences)
 }
 
-func (s *Store) resolveTimelineMeetingsInSnapshot(ctx context.Context, occurrences []CalendarOccurrence) (map[string][]int64, error) {
+func (s *Store) resolveTimelineMeetingsInSnapshot(ctx context.Context, occurrences []calendarwindow.CalendarOccurrence) (map[string][]int64, error) {
 	out := make(map[string][]int64, len(occurrences))
 	if len(occurrences) == 0 {
 		return out, nil
 	}
 
 	budget := calrecur.RequestReadBudget
-	seeds := make([]meetingDecisionEndpoint, 0, len(occurrences))
-	seedByRef := make(map[string]meetingDecisionEndpoint, len(occurrences))
+	seeds := make([]meetinglink.Endpoint, 0, len(occurrences))
+	seedByRef := make(map[string]meetinglink.Endpoint, len(occurrences))
 	for _, occ := range occurrences {
 		if occ.Ref == "" {
 			continue
 		}
-		parsed, err := ParseMeetingLinkRef(occ.Ref)
+		parsed, err := meetinglink.Parse(occ.Ref)
 		if err != nil {
 			continue
 		}
-		seed, err := s.meetingOccurrenceKey(ctx, endpointFromRef(parsed), &budget)
+		seed, err := s.meetingOccurrenceKey(ctx, meetinglink.FromRef(parsed), &budget)
 		if err != nil {
 			continue
 		}
@@ -198,7 +200,7 @@ type TimelineTranscriptQuery struct {
 // unexpandable calendar series warnings and truncation signal.
 type TimelinePersonMeetingsPage struct {
 	Meetings     []TimelinePersonMeeting
-	Unexpandable []CalendarUnexpandable
+	Unexpandable []calendarwindow.CalendarUnexpandable
 	Truncated    bool
 }
 
@@ -339,7 +341,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 ) (TimelinePersonMeetingsPage, error) {
 	result := TimelinePersonMeetingsPage{
 		Meetings:     []TimelinePersonMeeting{},
-		Unexpandable: []CalendarUnexpandable{},
+		Unexpandable: []calendarwindow.CalendarUnexpandable{},
 	}
 	if (q.PersonID <= 0 && q.ParticipantID <= 0) || q.Limit < 1 || q.Limit > maxTimelineBurstLimit {
 		return result, fmt.Errorf("%w: invalid person meeting query", ErrInvalidActivityRequest)
@@ -400,7 +402,13 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		memberPred = "EXISTS (SELECT 1 FROM activity_event_persons aep WHERE aep.message_id = ae.message_id AND aep.person_id = ?)"
 		memberArgs = []any{q.PersonID}
 	} else {
-		memberPred, memberArgs = timelineParticipantPredicate("ae", q.ParticipantID)
+		edges, err := s.loadComponentEdgesContext(ctx, func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
+			return reader.QueryContext(ctx, query, args...) //nolint:rowserrcheck // loadComponentEdgesContext checks rows.Err
+		}, q.ParticipantID, q.ParticipantID)
+		if err != nil {
+			return result, err
+		}
+		memberPred, memberArgs = timelineParticipantPredicate(q.ParticipantID, edges)
 	}
 
 	// 1. Person/participant-linked calendar candidates.
@@ -409,8 +417,8 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 	// trailing window used for ongoing series.
 	undated := fromDate == "" && toDate == ""
 	expandFrom, expandTo := personCalendarExpansionWindow(fromDate, toDate, loc, now)
-	lower := expandFrom.UTC().Add(-calendarCandidateMargin)
-	upper := expandTo.UTC().Add(calendarCandidateMargin)
+	lower := expandFrom.UTC().Add(-calendarwindow.CandidateMargin)
+	upper := expandTo.UTC().Add(calendarwindow.CandidateMargin)
 
 	var seriesCond string
 	var seriesArgs []any
@@ -418,17 +426,17 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 	var excArgs []any
 	if undated {
 		seriesCond = "e.kind = ? AND COALESCE(e.status, '') <> ? AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%')"
-		seriesArgs = []any{calendarSeriesKind, calendarCancelledStatus, upper}
+		seriesArgs = []any{calendarwindow.SeriesKind, calendarwindow.CancelledStatus, upper}
 		excPred = "e.kind = ? AND COALESCE(e.status, '') <> ?"
-		excArgs = []any{calendarExceptionKind, calendarCancelledStatus}
+		excArgs = []any{calendarwindow.ExceptionKind, calendarwindow.CancelledStatus}
 	} else {
 		seriesCond = "e.kind = ? AND COALESCE(e.status, '') <> ? AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%') AND (e.recurrence_end_at IS NULL OR e.recurrence_end_at >= ?)"
-		seriesArgs = []any{calendarSeriesKind, calendarCancelledStatus, upper, lower}
+		seriesArgs = []any{calendarwindow.SeriesKind, calendarwindow.CancelledStatus, upper, lower}
 		excPred, excArgs = calendarExceptionWindow(s.dialect, lower, upper)
 	}
 
 	singleCond := "e.kind = ? AND COALESCE(e.status, '') <> ?"
-	singleArgs := []any{calendarSingleKind, calendarCancelledStatus}
+	singleArgs := []any{calendarwindow.SingleKind, calendarwindow.CancelledStatus}
 	if !undated {
 		// Use interval overlap so multi-day single events starting before the
 		// requested window are still selected.
@@ -436,10 +444,18 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		singleArgs = append(singleArgs, upper, lower)
 	}
 
+	// Working locations are not meetings. Leave them out here so they cannot
+	// fill the candidate cap.
+	eventType := "m.metadata ->> 'event_type'"
+	if s.dialect.DriverName() != postgresDriverName {
+		eventType = "CASE WHEN json_valid(m.metadata) THEN m.metadata ->> 'event_type' END"
+	}
+
 	calWhere := []string{
 		"ae.ref_kind = 'meeting'",
 		"m.message_type = ?",
 		"m.deleted_from_source_at IS NULL",
+		"COALESCE(" + eventType + ", '') <> '" + calendarwindow.CalendarEventTypeWorkingLocation + "'",
 		FullActivityEventWhere("ae"),
 		memberPred,
 		"((" + seriesCond + ") OR (" + excPred + ") OR (" + singleCond + "))",
@@ -505,19 +521,39 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		if err != nil {
 			return result, err
 		}
-		page := CalendarOccurrencePage{
-			Occurrences:  []CalendarOccurrence{},
-			Unexpandable: []CalendarUnexpandable{},
+		page := calendarwindow.CalendarOccurrencePage{
+			Occurrences:  []calendarwindow.CalendarOccurrence{},
+			Unexpandable: []calendarwindow.CalendarUnexpandable{},
 		}
-		expandSeedBatch := func(batch []CalendarEventRow, from, to time.Time) error {
+		expandSeedBatch := func(batch []calendarwindow.Row, from, to time.Time) error {
 			if len(batch) == 0 {
 				return nil
+			}
+			if undated {
+				for _, row := range batch {
+					if row.Event.Kind != calendarwindow.SeriesKind {
+						continue
+					}
+					end, known := recurrenceEnds[row.MessageID]
+					if !known {
+						result.Truncated = true
+						break
+					}
+					omitted, err := s.seriesOutsideWindow(ctx, row, from, to, end, &budget)
+					if err != nil {
+						return err
+					}
+					if omitted {
+						result.Truncated = true
+						break
+					}
+				}
 			}
 			relatedRows, err := s.meetingRelatedRows(ctx, batch, from, to, &budget)
 			if err != nil {
 				return err
 			}
-			sub, err := s.expandCalendarRows(ctx, relatedRows, from, to, false, &budget)
+			sub, err := s.calendarExpander().Expand(ctx, relatedRows, from, to, false, &budget)
 			if err != nil {
 				return err
 			}
@@ -535,9 +571,9 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 				id     string
 			}
 			olderSeriesKeys := make(map[seriesKey]bool)
-			var olderSeries, olderExceptions, recentSeeds []CalendarEventRow
+			var olderSeries, olderExceptions, recentSeeds []calendarwindow.Row
 			for _, row := range seedRows {
-				if row.Event.Kind == calendarSeriesKind {
+				if row.Event.Kind == calendarwindow.SeriesKind {
 					if recEnd, ok := recurrenceEnds[row.MessageID]; ok && recEnd.Before(expandFrom) {
 						olderSeries = append(olderSeries, row)
 						if row.Event.ProviderEventID != "" {
@@ -547,12 +583,12 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 				}
 			}
 			for _, row := range seedRows {
-				if row.Event.Kind == calendarSeriesKind {
+				if row.Event.Kind == calendarwindow.SeriesKind {
 					if recEnd, ok := recurrenceEnds[row.MessageID]; ok && recEnd.Before(expandFrom) {
 						continue
 					}
 				}
-				if row.Event.Kind == calendarExceptionKind {
+				if row.Event.Kind == calendarwindow.ExceptionKind {
 					if olderSeriesKeys[seriesKey{row.SourceID, row.Event.SeriesProviderID}] {
 						continue
 					}
@@ -574,7 +610,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 			if err := expandSeedBatch(recentSeeds, expandFrom, expandTo); err != nil {
 				return result, err
 			}
-			slices.SortStableFunc(olderSeries, func(a, b CalendarEventRow) int {
+			slices.SortStableFunc(olderSeries, func(a, b calendarwindow.Row) int {
 				if c := recurrenceEnds[b.MessageID].Compare(recurrenceEnds[a.MessageID]); c != 0 {
 					return c
 				}
@@ -593,7 +629,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 						sFrom = startBound
 					}
 				}
-				if err := expandSeedBatch([]CalendarEventRow{row}, sFrom, sTo); err != nil {
+				if err := expandSeedBatch([]calendarwindow.Row{row}, sFrom, sTo); err != nil {
 					return result, err
 				}
 			}
@@ -609,7 +645,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 				if at.IsZero() {
 					continue
 				}
-				if err := expandSeedBatch([]CalendarEventRow{row}, at.Add(-48*time.Hour), at.Add(48*time.Hour)); err != nil {
+				if err := expandSeedBatch([]calendarwindow.Row{row}, at.Add(-48*time.Hour), at.Add(48*time.Hour)); err != nil {
 					return result, err
 				}
 			}
@@ -667,7 +703,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 
 		seenRefs := make(map[string]bool, len(page.Occurrences))
 		for _, occ := range page.Occurrences {
-			if strings.EqualFold(occ.Status, calendarCancelledStatus) || occ.DeletedFromSource {
+			if strings.EqualFold(occ.Status, calendarwindow.CancelledStatus) || occ.DeletedFromSource {
 				continue
 			}
 			if !personCalIDs[occ.MessageID] {
@@ -711,7 +747,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 	linkedTranscriptIDs := make([]int64, 0)
 	linkedSeen := make(map[int64]bool)
 	if len(calItems) > 0 {
-		occs := make([]CalendarOccurrence, len(calItems))
+		occs := make([]calendarwindow.CalendarOccurrence, len(calItems))
 		for i, item := range calItems {
 			occs[i] = *item.Occurrence
 		}
@@ -811,7 +847,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 
 // calendarOccurrenceDateBounds returns the inclusive [first, last] local dates
 // occupied by occ, honoring exclusive all-day EndDate and half-open timed [Start, End).
-func calendarOccurrenceDateBounds(occ CalendarOccurrence, loc *time.Location) (string, string) {
+func calendarOccurrenceDateBounds(occ calendarwindow.CalendarOccurrence, loc *time.Location) (string, string) {
 	if occ.AllDay {
 		first := occ.StartDate
 		if first == "" {
@@ -852,4 +888,27 @@ func personCalendarExpansionWindow(fromDate, toDate string, loc *time.Location, 
 		return endDay.AddDate(-1, 0, 0).UTC(), endDay.AddDate(0, 0, 1).Add(24 * time.Hour).UTC()
 	}
 	return now.AddDate(-1, 0, 0).UTC(), now.AddDate(0, 0, 30).UTC()
+}
+
+func (s *Store) seriesOutsideWindow(ctx context.Context, row calendarwindow.Row, from, to, end time.Time, budget *int) (bool, error) {
+	set, duration, _, err := calendarwindow.PrepareRecurrence(row.Event)
+	if err != nil {
+		return false, nil //nolint:nilerr // Expansion reports unsupported series separately from window truncation.
+	}
+	// Ignore originals of cancelled dates and meetings moved into the window.
+	if row.Event.ProviderEventID != "" {
+		edits, err := s.meetingEventRows(ctx, `m.source_id = ? AND e.series_provider_id = ? AND e.kind = ? AND (e.status = ? OR (e.start_at >= ? AND e.start_at < ?))`,
+			[]any{row.SourceID, row.Event.ProviderEventID, calendarwindow.ExceptionKind, calendarwindow.CancelledStatus, from, to}, budget)
+		if err != nil {
+			return false, err
+		}
+		for _, ex := range edits {
+			if original := ex.Event.Original; original != nil && original.AllDay == set.AllDay {
+				set.ExDates = append(set.ExDates, *original)
+			}
+		}
+	}
+	found, used, err := calrecur.HasStartOutside(ctx, set, from.Add(-duration), to, end, min(*budget, calrecur.SeriesReadBudget))
+	*budget -= used
+	return found || err != nil, nil
 }

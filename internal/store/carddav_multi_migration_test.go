@@ -1,53 +1,15 @@
 package store_test
 
 import (
-	"context"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
-
-func TestCardDAVMultipleAccountSchema(t *testing.T) {
-	for _, backend := range []string{"sqlite", "postgres"} {
-		t.Run(backend, func(t *testing.T) {
-			assertions := assert.New(t)
-			require := require.New(t)
-
-			st := cardDAVMultiBackendStore(t, backend)
-			_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), cardDAVConcurrentInput("person", "personal"))
-			require.NoError(err)
-			require.NotEmpty(books)
-			// The legacy default identity stays stable, even when additional accounts
-			// need IDs outside PostgreSQL's former SMALLINT range.
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_accounts
-    (id, connection_name, base_url, username, principal_url, home_url)
-    VALUES (?, ?, ?, ?, ?, ?)`), 50000, "work", "https://contacts.example/dav",
-				"work@example.com", "https://contacts.example/principal/work/", "https://contacts.example/books/work/")
-			require.NoError(err)
-			var name string
-			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT connection_name FROM carddav_accounts WHERE id = 1`).Scan(&name))
-			assertions.Equal("default", name)
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
-    SET is_write_target = TRUE, is_subscribed = TRUE WHERE id = ?`), books[0].ID)
-			require.NoError(err)
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_address_books
-    (account_id, canonical_url, display_name, discovery_index, last_seen_revision, is_write_target, is_subscribed)
-    VALUES (?, ?, ?, ?, ?, TRUE, TRUE)`), 50000, books[0].CanonicalURL, "Work", 0, 1)
-			require.Error(err, "write target uniqueness must span accounts")
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_address_books
-    (account_id, canonical_url, display_name, discovery_index, last_seen_revision)
-    VALUES (?, ?, ?, ?, ?)`), 50000, books[0].CanonicalURL, "Work", 0, 1)
-			require.NoError(err)
-			var count int
-			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM carddav_accounts`).Scan(&count))
-			assertions.Equal(2, count)
-		})
-	}
-}
 
 func TestCardDAVMultiAccountUpgrade(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
@@ -55,18 +17,18 @@ func TestCardDAVMultiAccountUpgrade(t *testing.T) {
 			assertions := assert.New(t)
 			require := require.New(t)
 
-			st := cardDAVMultiBackendStore(t, backend)
-			input := cardDAVConcurrentInput("person", "personal")
+			st := carddavfixture.MultiBackendStore(t, backend)
+			input := carddavfixture.ConcurrentInput("person", "personal")
 			input.Books[0].CanCreate = new(true)
 			account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 			require.NoError(err)
-			resource := remoteResource(books[0].CanonicalURL+"person.vcf", "synthetic-person", "Example Person", "person@example.com", `"one"`)
-			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			resource := carddavfixture.RemoteResource(books[0].CanonicalURL+"person.vcf", "synthetic-person", "Example Person", "person@example.com", `"one"`)
+			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration,
-				SyncRevision: books[0].SyncRevision, Upserts: []store.CardDAVRemoteResource{resource},
+				SyncRevision: books[0].SyncRevision, Upserts: []carddavrecord.RemoteResource{resource},
 			})
 			require.NoError(err)
-			before, err := st.GetCardDAVResourceContext(t.Context(), books[0].ID, resource.Href)
+			before, err := carddavrepo.New(st.Core()).GetResource(t.Context(), books[0].ID, resource.Href)
 			require.NoError(err)
 			require.NotNil(before.PersonID)
 			snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), *before.PersonID)
@@ -77,31 +39,31 @@ func TestCardDAVMultiAccountUpgrade(t *testing.T) {
 			})
 			require.NoError(err)
 			require.NotEmpty(pending.PendingOperation)
-			other := remoteResource(books[0].CanonicalURL+"other.vcf", "synthetic-other", "Other Example", "other@example.com", `"one"`)
-			currentBooks, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+			other := carddavfixture.RemoteResource(books[0].CanonicalURL+"other.vcf", "synthetic-other", "Other Example", "other@example.com", `"one"`)
+			currentBooks, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 			require.NoError(err)
-			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration,
-				SyncRevision: currentBooks[0].SyncRevision, Upserts: []store.CardDAVRemoteResource{other},
+				SyncRevision: currentBooks[0].SyncRevision, Upserts: []carddavrecord.RemoteResource{other},
 			})
 			require.NoError(err)
-			otherMapping, err := st.GetCardDAVResourceContext(t.Context(), books[0].ID, other.Href)
+			otherMapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), books[0].ID, other.Href)
 			require.NoError(err)
-			conflict, err := st.RecordCardDAVConflictContext(t.Context(), conflictCapture(otherMapping))
+			conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavfixture.ConflictCapture(otherMapping))
 			require.NoError(err)
-			approval := conflictApprovalPlan(t, st, conflict.ID)
+			approval := carddavfixture.ConflictApprovalPlan(t, st, conflict.ID)
 			require.NoError(st.ApproveCardDAVConflictLocalContext(t.Context(), approval))
-			conflictBefore, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			conflictBefore, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(err)
-			run, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
+			run, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: carddavrecord.DefaultAccountID, Trigger: carddavrepo.SyncTriggerManual})
 			require.NoError(err)
-			_, err = st.FinishCardDAVSyncRunContext(t.Context(), run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunSucceeded})
+			_, err = carddavrepo.New(st.Core()).FinishSyncRun(t.Context(), run.ID, carddavrepo.SyncRunFinish{State: carddavrepo.SyncRunSucceeded})
 			require.NoError(err)
-			before, err = st.GetCardDAVResourceContext(t.Context(), books[0].ID, resource.Href)
+			before, err = carddavrepo.New(st.Core()).GetResource(t.Context(), books[0].ID, resource.Href)
 			require.NoError(err)
-			pending, err = st.GetCardDAVPublicationContext(t.Context(), pending.PersonID)
+			pending, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), pending.PersonID)
 			require.NoError(err)
-			recreateLegacyCardDAVAccount(t, st)
+			carddavfixture.RecreateLegacyCardDAVAccount(t, st)
 			if st.IsPostgreSQL() {
 				for table, column := range map[string]string{
 					"carddav_accounts":          "id",
@@ -200,18 +162,18 @@ func TestCardDAVMultiAccountUpgrade(t *testing.T) {
 					assertions.Zero(count, "account deletion must cascade through %s", check.table)
 				}
 			}
-			got, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+			got, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			require.NotNil(got)
 			assertions.Equal(account.HomeURLs, got.HomeURLs)
 			assertions.Equal(account.ConnectionGeneration, got.ConnectionGeneration)
-			after, err := st.GetCardDAVResourceContext(t.Context(), books[0].ID, resource.Href)
+			after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), books[0].ID, resource.Href)
 			require.NoError(err)
 			assertions.Equal(before, after, "account rebuild must preserve dependent mappings and profiles")
-			pendingAfter, err := st.GetCardDAVPublicationContext(t.Context(), pending.PersonID)
+			pendingAfter, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), pending.PersonID)
 			require.NoError(err)
 			assertions.Equal(pending, pendingAfter, "pending publication intent must survive upgrade")
-			conflictAfter, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			conflictAfter, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(err)
 			assertions.Equal(conflictBefore, conflictAfter, "conflict evidence and approvals must survive upgrade")
 			var runAccount int64
@@ -227,106 +189,4 @@ func TestCardDAVMultiAccountUpgrade(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestCardDAVMultiAccountHistoryUpgradeWithoutDiscovery(t *testing.T) {
-	for _, backend := range []string{"sqlite", "postgres"} {
-		t.Run(backend, func(t *testing.T) {
-			assertions := assert.New(t)
-			require := require.New(t)
-
-			st := cardDAVMultiBackendStore(t, backend)
-			run, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: store.DefaultCardDAVAccountID, Trigger: store.CardDAVSyncTriggerManual})
-			require.NoError(err)
-			for _, stmt := range []string{
-				`DROP INDEX idx_carddav_sync_runs_one_active`,
-				`ALTER TABLE carddav_sync_runs DROP COLUMN account_id`,
-				`CREATE UNIQUE INDEX idx_carddav_sync_runs_one_active ON carddav_sync_runs((1)) WHERE state = 'running'`,
-				`DELETE FROM applied_migrations WHERE name = 'carddav_multiple_accounts_v1'`,
-			} {
-				_, err := st.DB().ExecContext(t.Context(), stmt)
-				require.NoError(err)
-			}
-			require.NoError(st.InitSchemaContext(t.Context()))
-			var accountID int64
-			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT account_id FROM carddav_sync_runs WHERE id = ?`), run.ID).Scan(&accountID))
-			assertions.Equal(int64(1), accountID)
-			account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
-			require.NoError(err)
-			assertions.Nil(account, "history attribution must not invent discovery")
-		})
-	}
-}
-
-func cardDAVMultiBackendStore(t *testing.T, backend string) *store.Store {
-	t.Helper()
-	if backend == "sqlite" {
-		return testutil.NewSQLiteTestStore(t)
-	}
-	if os.Getenv("MSGVAULT_TEST_DB") == "" {
-		t.Skip("requires MSGVAULT_TEST_DB")
-	}
-	st := testutil.NewTestStore(t)
-	require.True(t, st.IsPostgreSQL())
-	return st
-}
-
-func recreateLegacyCardDAVAccount(t *testing.T, st *store.Store) {
-	t.Helper()
-	ctx := t.Context()
-	if st.IsPostgreSQL() {
-		for _, statement := range []string{
-			`ALTER TABLE carddav_account_home_urls DROP CONSTRAINT carddav_account_home_urls_account_id_fkey`,
-			`ALTER TABLE carddav_retry_gate DROP CONSTRAINT carddav_retry_gate_account_id_fkey`,
-			`ALTER TABLE carddav_address_books DROP CONSTRAINT carddav_address_books_account_id_fkey`,
-			`ALTER TABLE carddav_address_book_urls DROP CONSTRAINT carddav_address_book_urls_account_id_fkey`,
-			`ALTER TABLE carddav_accounts DROP CONSTRAINT carddav_accounts_id_positive`,
-			`ALTER TABLE carddav_accounts DROP COLUMN connection_name`,
-			`ALTER TABLE carddav_accounts ALTER COLUMN id TYPE SMALLINT`,
-			`ALTER TABLE carddav_account_home_urls ALTER COLUMN account_id TYPE SMALLINT`,
-			`ALTER TABLE carddav_retry_gate ALTER COLUMN account_id TYPE SMALLINT`,
-			`ALTER TABLE carddav_address_books ALTER COLUMN account_id TYPE SMALLINT`,
-			`ALTER TABLE carddav_address_book_urls ALTER COLUMN account_id TYPE SMALLINT`,
-			`ALTER TABLE carddav_accounts ADD CONSTRAINT carddav_accounts_legacy_singleton CHECK (id = 1)`,
-			`ALTER TABLE carddav_account_home_urls ADD CONSTRAINT carddav_account_home_urls_account_id_fkey FOREIGN KEY (account_id) REFERENCES carddav_accounts(id) ON DELETE CASCADE`,
-			`ALTER TABLE carddav_retry_gate ADD CONSTRAINT carddav_retry_gate_account_id_fkey FOREIGN KEY (account_id) REFERENCES carddav_accounts(id) ON DELETE CASCADE`,
-			`ALTER TABLE carddav_address_books ADD CONSTRAINT carddav_address_books_account_id_fkey FOREIGN KEY (account_id) REFERENCES carddav_accounts(id) ON DELETE CASCADE`,
-			`ALTER TABLE carddav_address_book_urls ADD CONSTRAINT carddav_address_book_urls_account_id_fkey FOREIGN KEY (account_id) REFERENCES carddav_accounts(id) ON DELETE CASCADE`,
-		} {
-			_, err := st.DB().ExecContext(ctx, statement)
-			require.NoError(t, err)
-		}
-		return
-	}
-	conn, err := st.DB().Conn(ctx)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, conn.Close()) }()
-	_, err = conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`)
-	require.NoError(t, err)
-	defer func() {
-		_, err := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`)
-		require.NoError(t, err)
-	}()
-	tx, err := conn.BeginTx(ctx, nil)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	statements := []string{
-		`CREATE TABLE carddav_accounts_legacy (
-   id INTEGER PRIMARY KEY CHECK (id = 1), base_url TEXT NOT NULL, username TEXT NOT NULL,
-   principal_url TEXT NOT NULL, home_url TEXT NOT NULL,
-   connection_generation INTEGER NOT NULL DEFAULT 1 CHECK (connection_generation > 0),
-   discovery_revision INTEGER NOT NULL DEFAULT 0 CHECK (discovery_revision >= 0),
-   discovered_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-		`INSERT INTO carddav_accounts_legacy SELECT id, base_url, username, principal_url, home_url,
-   connection_generation, discovery_revision, discovered_at, created_at, updated_at FROM carddav_accounts`,
-		`DROP TABLE carddav_accounts`,
-		`ALTER TABLE carddav_accounts_legacy RENAME TO carddav_accounts`,
-	}
-	for _, stmt := range statements {
-		_, err := tx.ExecContext(ctx, stmt)
-		require.NoError(t, err)
-	}
-	require.NoError(t, tx.Commit())
 }

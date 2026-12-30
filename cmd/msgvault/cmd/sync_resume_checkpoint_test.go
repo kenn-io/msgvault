@@ -5,19 +5,11 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
-	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,7 +31,7 @@ import (
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
 
-// This walks the built CLI, daemon stream, child process, Gmail client and checkpoint.
+// This walks the built CLI, daemon stream, Gmail client and checkpoint.
 func TestInterruptedSyncCopiedCommandResumesCheckpoint(t *testing.T) {
 	binary := os.Getenv("MSGVAULT_E2E_BINARY")
 	if binary == "" {
@@ -51,27 +43,13 @@ func TestInterruptedSyncCopiedCommandResumesCheckpoint(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	certTemplate := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "gmail.googleapis.com"}, DNSNames: []string{"gmail.googleapis.com"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
-	require.NoError(t, err)
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	require.NoError(t, err)
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-	certificate, err := tls.X509KeyPair(certPEM, keyPEM)
-	require.NoError(t, err)
-	caFile := filepath.Join(root, "fixture-ca.pem")
-	require.NoError(t, os.WriteFile(caFile, certPEM, 0o600))
-
 	query := "subject:first\nsecond\x1b[31m 'quoted' $HOME;echo\n"
 	secondPage := make(chan struct{}, 1)
 	type searchRequest struct{ query, token string }
 	var queries []searchRequest
 	var queriesMu sync.Mutex
 	var pageRequests atomic.Int32
-	provider := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/gmail/v1/users/me/profile":
@@ -96,72 +74,25 @@ func TestInterruptedSyncCopiedCommandResumesCheckpoint(t *testing.T) {
 		case "/gmail/v1/users/me/messages/one", "/gmail/v1/users/me/messages/two":
 			id := filepath.Base(r.URL.Path)
 			data := base64.RawURLEncoding.EncodeToString(testemail.NewMessage().Bytes())
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "threadId": id, "raw": data, "internalDate": "1700000000000", "historyId": "1000"})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"id": id, "threadId": id, "raw": data, "internalDate": "1700000000000", "historyId": "1000"}))
 		default:
 			http.Error(w, "unexpected provider request", http.StatusNotFound)
 		}
 	}))
-	provider.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
-	provider.StartTLS()
 	t.Cleanup(provider.Close)
-
-	var tunnels sync.WaitGroup
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != "gmail.googleapis.com:443" {
-			http.Error(w, "unexpected proxy request", http.StatusBadRequest)
-			return
+	// Only the CLI runs as a separate process. Route Gmail requests made by
+	// the daemon in this process to the synthetic provider.
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "gmail.googleapis.com" {
+			return nil, fmt.Errorf("unexpected host %q", r.URL.Host)
 		}
-		upstream, err := (&net.Dialer{}).DialContext(r.Context(), "tcp", provider.Listener.Addr().String())
-		if err != nil {
-			http.Error(w, "provider unavailable", http.StatusBadGateway)
-			return
-		}
-		hijacker, ok := w.(http.Hijacker)
-		if !ok {
-			_ = upstream.Close()
-			http.Error(w, "proxy cannot hijack connection", http.StatusInternalServerError)
-			return
-		}
-		client, buffered, err := hijacker.Hijack()
-		if err != nil {
-			_ = upstream.Close()
-			return
-		}
-		tunnels.Add(1)
-		defer tunnels.Done()
-		defer func() { _ = client.Close() }()
-		defer func() { _ = upstream.Close() }()
-		_, _ = io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		copied := make(chan struct{})
-		go func() {
-			_, _ = io.Copy(upstream, buffered)
-			_ = upstream.Close()
-			close(copied)
-		}()
-		_, _ = io.Copy(client, upstream)
-		_ = client.Close()
-		select {
-		case <-copied:
-		case <-ctx.Done():
-		}
-	}))
-	t.Cleanup(func() {
-		proxy.Close()
-		finished := make(chan struct{})
-		go func() { tunnels.Wait(); close(finished) }()
-		select {
-		case <-finished:
-		case <-time.After(5 * time.Second):
-			assert.Fail(t, "proxy tunnels did not close")
-		}
+		local := r.Clone(r.Context())
+		local.URL.Scheme = "http"
+		local.URL.Host = provider.Listener.Addr().String()
+		return original.RoundTrip(local)
 	})
-	for _, name := range []string{"HTTPS_PROXY", "https_proxy"} {
-		t.Setenv(name, proxy.URL)
-	}
-	for _, name := range []string{"NO_PROXY", "no_proxy"} {
-		t.Setenv(name, "127.0.0.1,localhost")
-	}
-	t.Setenv("SSL_CERT_FILE", caFile)
 
 	daemonHome := filepath.Join(root, "daemon")
 	require.NoError(t, os.MkdirAll(daemonHome, 0o700))
@@ -176,9 +107,6 @@ func TestInterruptedSyncCopiedCommandResumesCheckpoint(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, err := st.GetOrCreateSource("gmail", "reader@example.test")
 	require.NoError(t, err)
-	previousResolver := daemonCLIExecutableResolver
-	daemonCLIExecutableResolver = func() (string, error) { return binary, nil }
-	t.Cleanup(func() { daemonCLIExecutableResolver = previousResolver })
 	adapter := &storeAPIAdapter{store: st, config: cfg, options: invocationOptions{cfgFile: configFile, homeDir: daemonHome}, logger: slog.New(slog.DiscardHandler)}
 	server := api.NewServer(cfg, adapter, nil, slog.New(slog.DiscardHandler))
 	done := make(chan struct{}, 2)

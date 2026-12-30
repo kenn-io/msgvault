@@ -418,6 +418,10 @@ func TestImportUpdatesEditedMessageOnReimport(t *testing.T) {
 	assert.EqualValues(1, total)
 	require.Len(revised, 1)
 	assert.Contains(revised[0].Labels, "Keep")
+
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Sender", "Owner")
+	assert.Equal(map[string][]string{"Sender": {"user2:1"}}, before, "an edit keeps the archived sender")
+	assert.Equal(before, after)
 }
 
 func writeChatExport(t *testing.T, root string, messages ...string) {
@@ -674,7 +678,7 @@ func TestImportStaleEditCannotFillMissingPhoto(t *testing.T) {
 }
 
 func TestImportMediaFailureIsRetryable(t *testing.T) {
-	for _, kind := range []string{"directory", "symlink", "storage", "escape", "absolute"} {
+	for _, kind := range []string{"directory", "symlink", "linked folder", "storage", "escape", "absolute"} {
 		t.Run(kind, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
@@ -690,6 +694,11 @@ func TestImportMediaFailureIsRetryable(t *testing.T) {
 				target := filepath.Join(t.TempDir(), "photo.jpg")
 				require.NoError(os.WriteFile(target, []byte("photo"), 0600))
 				require.NoError(os.Symlink(target, media))
+			case "linked folder":
+				outside := t.TempDir()
+				require.NoError(os.WriteFile(filepath.Join(outside, "photo.jpg"), []byte("photo"), 0600))
+				require.NoError(os.Symlink(outside, filepath.Join(root, "files")))
+				path, media = "files/photo.jpg", filepath.Join(root, "files", "photo.jpg")
 			case "storage":
 				require.NoError(os.WriteFile(media, []byte("photo"), 0600))
 				require.NoError(os.WriteFile(opts.AttachmentsDir, []byte("blocked"), 0600))
@@ -711,10 +720,12 @@ func TestImportMediaFailureIsRetryable(t *testing.T) {
 				require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM attachments WHERE source_part_key = 'photo' AND (content_hash IS NULL OR content_hash = '')").Scan(&missing))
 				assert.Equal(1, missing)
 			}
-			if kind == "directory" || kind == "symlink" {
+			if reason := map[string]string{
+				"directory": "not a regular file", "symlink": "path escapes from parent", "linked folder": "path escapes from parent",
+			}[kind]; reason != "" {
 				assert.Contains(warnings.String(), "level=WARN")
 				assert.Contains(warnings.String(), media)
-				assert.Contains(warnings.String(), "not a regular file")
+				assert.Contains(warnings.String(), reason)
 			}
 			sourceMissing := kind != "storage"
 			if sourceMissing {
@@ -731,7 +742,12 @@ func TestImportMediaFailureIsRetryable(t *testing.T) {
 				testutil.WriteFile(t, root, "result.json", []byte(`{"id":2,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1","text":"","photo":"photo.jpg"}]}`))
 				require.NoError(os.WriteFile(media, []byte("photo"), 0600))
 			} else if sourceMissing {
-				require.NoError(os.Remove(media))
+				if kind == "linked folder" {
+					require.NoError(os.Remove(filepath.Dir(media)))
+					require.NoError(os.Mkdir(filepath.Dir(media), 0700))
+				} else {
+					require.NoError(os.Remove(media))
+				}
 				require.NoError(os.WriteFile(media, []byte("photo"), 0600))
 			} else {
 				require.NoError(os.Remove(opts.AttachmentsDir))
@@ -874,6 +890,9 @@ func TestImportParticipantNameBackfill(t *testing.T) {
 			var name string
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT p.display_name FROM participants p JOIN participant_identifiers pi ON pi.participant_id = p.id WHERE pi.identifier_type = 'telegram' AND pi.identifier_value = ?"), sender).Scan(&name))
 			assert.Equal("Example Sender", name)
+			before, after := testutil.SearchAroundFTSRebuild(t, st, "Sender")
+			assert.Equal([]string{"user2:1", "user2:2"}, before["Sender"], "the export names the sender only once")
+			assert.Equal(before, after)
 		})
 	}
 }
@@ -896,7 +915,7 @@ func TestImportSearchMatchesRebuiltIndex(t *testing.T) {
 		for _, tc := range []struct {
 			term string
 			want int64
-		}{{"Chatneedle", 0}, {"Senderneedle", 0}, {"Bodyneedle", 1}} {
+		}{{"Chatneedle", 0}, {"Senderneedle", 1}, {"Bodyneedle", 1}} {
 			_, total, err := st.SearchMessages(tc.term, 0, 100)
 			require.NoError(err)
 			assert.Equal(tc.want, total, "term %s, rebuilt %t", tc.term, rebuilt)
@@ -1371,4 +1390,19 @@ func TestImportOmittedFileKeepsSuppliedFilename(t *testing.T) {
 	found, _, err = st.SearchMessagesQueryContext(t.Context(), search.Parse("filename:Lease"), 0, 10)
 	require.NoError(err)
 	assert.Len(found, 2)
+}
+
+func TestImportUnnamedForward(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1","text":"Question?","forwarded_from":null,"forwarded_from_id":"channel42"}`,
+		`{"id":2,"type":"message","date_unixtime":"2","text":"Question?","forwarded_from":"","forwarded_from_id":"user3"}`)
+	_, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "1"})
+	require.NoError(t, err)
+	for id, want := range map[string]string{"user2:1": `{"forwarded_from":"channel42"}`, "user2:2": `{"forwarded_from":"user3"}`} {
+		var metadata string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT metadata FROM messages WHERE source_message_id = ?"), id).Scan(&metadata))
+		assert.JSONEq(t, want, metadata)
+	}
 }

@@ -46,6 +46,7 @@ import {
 
 const STATE_PARAMETER = 'explore';
 const FILTER_DIMENSIONS = new Set([
+  'conversation_scope',
   'inbox_state',
   'read_state',
   'account',
@@ -328,7 +329,7 @@ function widths(value: unknown): Partial<Record<ExploreColumn, number>> {
 function scrollAnchor(value: unknown): ExploreScrollAnchor | null {
   if (value === null) return null;
   return isRecord(value) && typeof value.key === 'string' && typeof value.offset === 'number'
-    ? { key: value.key, offset: value.offset }
+    ? { key: value.key, offset: value.offset, ...(typeof value.row === 'number' ? { row: value.row } : {}) }
     : null;
 }
 
@@ -796,13 +797,23 @@ export class ExploreState {
   // URL — still wins over the configured default.
   setConfiguredDefaultSearchMode(mode: ExploreSearchMode | undefined): void {
     this.configuredDefaultSearchMode = mode;
-    const resolved = resolveInitialSearchMode(
+    this.applySearchMode(resolveInitialSearchMode(
       explicitSearchModeFromURL(this.browser.location.search),
       mode
-    );
-    if (resolved === this.current.searchMode) return;
-    this.current.searchMode = resolved;
-    this.committed = normalize({ ...this.committed, searchMode: resolved });
+    ));
+  }
+
+  // Changes the mode in use; the URL and the remembered mode stay as they are.
+  applySearchMode(mode: ExploreSearchMode): void {
+    if (mode === this.current.searchMode) return;
+    this.current.searchMode = mode;
+    this.committed = normalize({ ...this.committed, searchMode: mode });
+  }
+
+  // Searching in the mode already in use is no choice to remember, so a fallback
+  // to full text never overwrites a saved Semantic or Hybrid mode.
+  private rememberChosenMode(mode: ExploreSearchMode): void {
+    if (!this.detached && mode !== this.current.searchMode) rememberSearchMode(mode);
   }
 
   replaceTransient(patch: Partial<ExploreURLState>): void {
@@ -830,7 +841,7 @@ export class ExploreState {
   }
 
   replaceSearchDraft(query: string, searchMode: ExploreSearchMode): void {
-    if (!this.detached) rememberSearchMode(searchMode);
+    this.rememberChosenMode(searchMode);
     this.pendingSearchPriorFocus ??= {
       activeRow: this.current.activeRow,
       scrollAnchor: this.current.scrollAnchor
@@ -841,7 +852,7 @@ export class ExploreState {
   }
 
   commitSearch(query: string, searchMode: ExploreSearchMode): void {
-    if (!this.detached) rememberSearchMode(searchMode);
+    this.rememberChosenMode(searchMode);
     this.navigate({ query, searchMode, selectedRow: null, conversationAnchor: null, activeRow: null, scrollAnchor: null }, 'push');
   }
 
@@ -867,7 +878,7 @@ export class ExploreState {
   }
 
   commitSearchIn(workspace: ExploreWorkspace, query: string, searchMode: ExploreSearchMode): void {
-    if (!this.detached) rememberSearchMode(searchMode);
+    this.rememberChosenMode(searchMode);
     this.navigate({
       workspace,
       query,
@@ -1090,6 +1101,10 @@ export class ExploreSelectionState {
 
   get count(): number {
     return this.mode === 'explicit' ? this.explicitKeys.size : 0;
+  }
+
+  get active(): boolean {
+    return this.mode === 'all_matching' || this.count > 0;
   }
 
   isSelected(key: string): boolean {

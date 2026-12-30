@@ -149,16 +149,13 @@ func migrate(ctx context.Context, db migrateExecer, defaultDim int, skipExtensio
 // pgvector stores float32 vectors beyond the vector_cosine_ops HNSW
 // limit. Keep their full width and rank by cosine distance without an ANN
 // index. See https://github.com/pgvector/pgvector#hnsw and #vector-type.
-const (
-	maxHNSWDimensions   = 2000
-	maxVectorDimensions = 16000
-)
+const maxVectorDimensions = 16000
 
 func useHNSW(dim int) (bool, error) {
 	if dim <= 0 || dim > maxVectorDimensions {
 		return false, fmt.Errorf("invalid dimension %d: pgvector supports 1 to %d", dim, maxVectorDimensions)
 	}
-	return dim <= maxHNSWDimensions, nil
+	return dim <= MaxHNSWDimensions, nil
 }
 
 // EnsureVectorIndex creates a partial HNSW cosine index restricted to

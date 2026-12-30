@@ -120,9 +120,7 @@ func TestAcquireSyncExecutionReservesSQLiteWriterBeforeReadingSource(t *testing.
 	assertions := assert.New(t)
 
 	path := filepath.Join(t.TempDir(), "sync-recovery-writer.db")
-	seed, err := OpenForTest(t.Context(), path)
-	requirements.NoError(err)
-	requirements.NoError(seed.InitSchema())
+	seed := sqliteTestStoreAt(t, path)
 
 	source, err := seed.GetOrCreateSource("meeting_import", "recovery-writer@example.test")
 	requirements.NoError(err)
@@ -167,7 +165,7 @@ func TestAcquireSyncExecutionReservesSQLiteWriterBeforeReadingSource(t *testing.
 	conn, err := st.db.Conn(t.Context())
 	requirements.NoError(err)
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		if !ok {
 			return fmt.Errorf("expected SQLite connection, got %T", driverConn)
 		}

@@ -23,6 +23,8 @@ import (
 	"go.kenn.io/msgvault/internal/mscontacts"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"golang.org/x/oauth2"
 )
@@ -376,7 +378,7 @@ func TestGoogleCardDAVRefreshFailuresReachAPIAndSyncHistory(t *testing.T) {
 				},
 			})
 			required.NoError(err)
-			_, syncErr := carddav.NewGoogleService(st, client).Sync(t.Context(), carddav.SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled})
+			_, syncErr := carddav.NewGoogleService(st, client).Sync(t.Context(), carddav.SyncOptions{Trigger: carddavrepo.SyncTriggerScheduled})
 			required.Error(syncErr)
 			if !tc.closeEndpoint {
 				// x/oauth2 may try both endpoint authentication styles. Two
@@ -384,7 +386,7 @@ func TestGoogleCardDAVRefreshFailuresReachAPIAndSyncHistory(t *testing.T) {
 				assertions.Equal(2, tokenRequests, "token failures are account-wide")
 			}
 			assertions.Zero(davDials)
-			runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 1, nil, store.AllCardDAVAccounts)
+			runs, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 1, nil, carddavrecord.AllAccounts)
 			required.NoError(err)
 			required.Len(runs, 1)
 			assertions.Equal(tc.runCode, runs[0].ErrorCode)
@@ -661,6 +663,7 @@ func TestGoogleCardDAVInvalidClientWithoutResponseRequiresRepair(t *testing.T) {
 }
 
 func TestGoogleCardDAVSignIn(t *testing.T) { //nolint:paralleltest // binds the fixed loopback callback port and swaps operationGateWaitLimit
+	lockGoogleCallbackPort(t)
 	oldLimit := operationGateWaitLimit
 	operationGateWaitLimit = 20 * time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })

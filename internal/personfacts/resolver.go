@@ -1132,11 +1132,9 @@ func resolverInputFingerprint(
 			TransactionTime: portableFactTime(item.TransactionTime).Format(time.RFC3339Nano), Declared: item.Declared,
 		}
 	}
-	sort.Slice(current, func(i, j int) bool {
-		left, _ := json.Marshal(current[i], json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-		right, _ := json.Marshal(current[j], json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-		return string(left) < string(right)
-	})
+	if err := sortByCanonicalJSON(current, func(item resolverFingerprintCurrent) any { return item }); err != nil {
+		return "", err
+	}
 
 	claims := make([]resolverFingerprintClaim, len(input.Claims))
 	for index, item := range input.Claims {
@@ -1168,11 +1166,9 @@ func resolverInputFingerprint(
 				},
 			})
 		}
-		sort.Slice(view.Evidence, func(i, j int) bool {
-			left, _ := json.Marshal(view.Evidence[i], json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-			right, _ := json.Marshal(view.Evidence[j], json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
-			return string(left) < string(right)
-		})
+		if err := sortByCanonicalJSON(view.Evidence, func(item resolverFingerprintEvidence) any { return item }); err != nil {
+			return "", err
+		}
 		claims[index] = view
 	}
 	sort.Slice(claims, func(i, j int) bool {

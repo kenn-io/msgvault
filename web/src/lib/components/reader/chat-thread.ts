@@ -77,5 +77,12 @@ export function linkify(text: string): TextPart[] {
 
 /** iMessage marks each attachment's place in the text with U+FFFC; all text is otherwise shown as written. */
 export function bubbleText(raw: string, message: Pick<ArchiveMessageDetail, 'messageType' | 'attachments'>): string {
-  return message.messageType === 'imessage' && message.attachments.length > 0 ? raw.replace(/\ufffc/g, '') : raw;
+  return (message.messageType === 'imessage' || message.messageType === 'rcs') && message.attachments.length > 0 ? raw.replace(/\ufffc/g, '') : raw;
+}
+
+/** Reactions with repeats counted, in the order first seen. */
+export function reactionText(reactions: ArchiveMessageDetail['reactions'] = []): string {
+  const counts = new Map<string, number>();
+  for (const { value } of reactions) counts.set(value, (counts.get(value) ?? 0) + 1);
+  return Array.from(counts, ([value, n]) => (n > 1 ? `${value} ×${n}` : value)).join(' ');
 }

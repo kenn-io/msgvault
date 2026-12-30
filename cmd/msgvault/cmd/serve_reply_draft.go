@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -85,105 +84,6 @@ func draftReplyError(code string, cause error) error {
 
 func draftReplyNotPermitted(cause error) error {
 	return draftReplyError("not_permitted", cause)
-}
-
-func invalidDraftReplyArgs(format string, args ...any) (draftReplyIntent, error) {
-	return draftReplyIntent{}, draftReplyError("invalid_args", fmt.Errorf(format, args...))
-}
-
-func parseDraftReplyArgs(args []string) (draftReplyIntent, error) {
-	if !api.IsCLIRunDraftReply(args) {
-		return invalidDraftReplyArgs("expected %s as the first argument", api.CLIRunDraftReplyCommand)
-	}
-	var intent draftReplyIntent
-	lintSeen := map[string]bool{}
-	var positional string
-	var fromSet, bodySet, jsonSet, allSet, accountSet, sourceIDSet bool
-	rest := args[1:]
-	for len(rest) > 0 {
-		arg := rest[0]
-		rest = rest[1:]
-		nameValue, ok := strings.CutPrefix(arg, "--")
-		if !ok {
-			if positional != "" {
-				return invalidDraftReplyArgs("expected exactly one message ID")
-			}
-			positional = arg
-			continue
-		}
-		name, value, hasValue := strings.Cut(nameValue, "=")
-		switch name {
-		case draftFromFlag, "body", "account", "source-id":
-			if !hasValue {
-				if len(rest) == 0 {
-					return invalidDraftReplyArgs("--%s requires a value", name)
-				}
-				value, rest = rest[0], rest[1:]
-			}
-			if (name == draftFromFlag && fromSet) || (name == "body" && bodySet) ||
-				(name == "account" && accountSet) || (name == "source-id" && sourceIDSet) {
-				return invalidDraftReplyArgs("--%s given more than once", name)
-			}
-			switch name {
-			case draftFromFlag:
-				intent.From, fromSet = value, true
-			case "body":
-				intent.Body, bodySet = value, true
-			case "account":
-				if strings.TrimSpace(value) == "" {
-					return invalidDraftReplyArgs("--account must not be empty")
-				}
-				intent.Account, accountSet = strings.TrimSpace(value), true
-			case "source-id":
-				id, parseErr := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-				if parseErr != nil || id <= 0 {
-					return invalidDraftReplyArgs("source ID must be a positive integer")
-				}
-				intent.SourceID, intent.SourceIDSet, sourceIDSet = id, true, true
-			}
-		case "all":
-			if allSet || (hasValue && value != "true") {
-				return invalidDraftReplyArgs("--all accepts one flag without a value")
-			}
-			intent.ReplyAll, allSet = true, true
-		case "strict", "validate-only":
-			if err := setDraftLintFlag(&intent.draftLintOptions, lintSeen, name, value, hasValue); err != nil {
-				return draftReplyIntent{}, err
-			}
-		case "json":
-			if jsonSet {
-				return invalidDraftReplyArgs("--json given more than once")
-			}
-			if hasValue && value != "true" {
-				return invalidDraftReplyArgs("--json accepts no value")
-			}
-			intent.JSON, jsonSet = true, true
-		case "log-level", "verbose", "log-sql", "log-sql-slow-ms":
-			// The client forwards root logging flags to every daemon command.
-			// This route runs in-process on the daemon's logger, so the flag
-			// has nothing to configure. Consume its value and move on.
-			if !hasValue && name != "verbose" && name != "log-sql" && len(rest) > 0 {
-				rest = rest[1:]
-			}
-		default:
-			return invalidDraftReplyArgs("unknown flag --%s", name)
-		}
-	}
-	if fromSet && intent.From == "" {
-		return invalidDraftReplyArgs("--from must not be empty")
-	}
-	if !bodySet {
-		return invalidDraftReplyArgs("--body is required")
-	}
-	id, err := strconv.ParseInt(positional, 10, 64)
-	if err != nil || id <= 0 {
-		return invalidDraftReplyArgs("message ID must be a positive integer")
-	}
-	intent.MessageID = id
-	if intent.SourceIDSet && intent.Account != "" {
-		return invalidDraftReplyArgs("--account and --source-id are mutually exclusive")
-	}
-	return intent, nil
 }
 
 func marshalDraftReplyOutput(output draftReplyOutput) []byte {
@@ -330,6 +230,37 @@ func (a *storeAPIAdapter) selectDraftSender(
 	return candidates[0], selfAddresses, nil
 }
 
+// draftParentRecipients returns every address the parent was sent to, from the
+// archive and from its original headers, along with the original email.
+func (a *storeAPIAdapter) draftParentRecipients(ctx context.Context, parentID int64) ([]store.MessageRecipient, []byte, error) {
+	var parentRecipients []store.MessageRecipient
+	for _, role := range []string{"to", "cc", "bcc"} {
+		recipients, err := a.store.GetMessageRecipientsContext(ctx, parentID, role)
+		if err != nil {
+			return nil, nil, draftReplyError("invalid_parent", fmt.Errorf("load parent %s recipients: %w", role, err))
+		}
+		parentRecipients = append(parentRecipients, recipients...)
+	}
+	raw, err := a.store.GetMessageRawContext(ctx, parentID)
+	if err != nil {
+		return nil, nil, draftReplyError("invalid_parent", fmt.Errorf("load raw MIME for message %d: %w", parentID, err))
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, draftReplyError("invalid_parent", fmt.Errorf("read parent headers: %w", err))
+	}
+	for _, role := range []string{"To", "Cc"} {
+		addresses, err := enmime.ParseAddressList(strings.Join(message.Header[role], ", "))
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			parentRecipients = append(parentRecipients, store.MessageRecipient{EnvelopeAddress: address.Address})
+		}
+	}
+	return parentRecipients, raw, nil
+}
+
 // resolveDraftTarget authorizes the parent and destination sources before it
 // reads parent recipients or original MIME, and it completes sender, policy,
 // and provider configuration checks before any IMAP or Gmail write.
@@ -372,6 +303,9 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			if err != nil || !allowed {
 				return draftReplyTarget{}, "", nil, draftReplyNotPermitted(errors.New("parent source is not available"))
 			}
+			if err := a.authorizeDelegatedDraftParent(ctx, grant, *parentID); err != nil {
+				return draftReplyTarget{}, "", nil, err
+			}
 		}
 	}
 
@@ -405,34 +339,23 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	var parentRecipients []store.MessageRecipient
 	var raw []byte
 	if isReply && parentID != nil && requestedFrom == "" {
-		for _, role := range []string{"to", "cc", "bcc"} {
-			recipients, err := a.store.GetMessageRecipientsContext(ctx, *parentID, role)
-			if err != nil {
-				return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load parent %s recipients: %w", role, err))
-			}
-			parentRecipients = append(parentRecipients, recipients...)
-		}
-		raw, err = a.store.GetMessageRawContext(ctx, *parentID)
+		parentRecipients, raw, err = a.draftParentRecipients(ctx, *parentID)
 		if err != nil {
-			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load raw MIME for message %d: %w", *parentID, err))
-		}
-		message, err := mail.ReadMessage(bytes.NewReader(raw))
-		if err != nil {
-			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("read parent headers: %w", err))
-		}
-		for _, role := range []string{"To", "Cc"} {
-			addresses, err := enmime.ParseAddressList(strings.Join(message.Header[role], ", "))
-			if err != nil {
-				continue
-			}
-			for _, address := range addresses {
-				parentRecipients = append(parentRecipients, store.MessageRecipient{EnvelopeAddress: address.Address})
-			}
+			return draftReplyTarget{}, "", nil, err
 		}
 	}
 	from, selfAddresses, err := a.selectDraftSender(identities, parentRecipients, requestedFrom, grant, source)
 	if err != nil {
 		return draftReplyTarget{}, "", nil, err
+	}
+	// Mail sent from the parent's account is also mine.
+	if parentSource != nil && parentSource.ID != source.ID {
+		own, err := a.store.ListAccountIdentitiesContext(ctx, parentSource.ID)
+		if err != nil {
+			return draftReplyTarget{}, "", nil, draftReplyError("invalid_from", fmt.Errorf("list identities for source %d: %w", parentSource.ID, err))
+		}
+		_, addresses := confirmedDraftIdentities(own)
+		selfAddresses = append(selfAddresses, addresses...)
 	}
 	var mailbox string
 	switch source.SourceType {
@@ -450,6 +373,17 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 		}
 		if imapConfig.Identifier() != source.Identifier {
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", fmt.Errorf("source %d sync config identifier does not match the source", source.ID))
+		}
+		sender, _, err := parseDraftSender(from)
+		if err != nil {
+			return draftReplyTarget{}, "", nil, draftReplyError("invalid_from", err)
+		}
+		if sender.Name == "" {
+			sender.Name, err = sentDisplayName(ctx, a.store, source.ID, sender.Address)
+			if err != nil {
+				return draftReplyTarget{}, "", nil, draftReplyError("draft_read_failed", err)
+			}
+			from = sender.String()
 		}
 	case sourceTypeGmail:
 		// A reply joins the parent's Gmail thread, so it must stay on the parent's
@@ -489,27 +423,19 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	return target, from, selfAddresses, nil
 }
 
-func (a *storeAPIAdapter) runCLIReplyDraft(
-	ctx context.Context,
-	req api.CLIRunRequest,
+func (a *storeAPIAdapter) runReplyDraft(
+	ctx context.Context, intent draftReplyIntent, grant *agentgrant.Grant,
 	emit func(api.CLIRunEvent) error,
 ) error {
-	if len(req.Env) != 0 || req.Cwd != "" {
-		return draftReplyError("invalid_args", errors.New("draft-reply accepts no environment or working directory"))
-	}
-	intent, err := parseDraftReplyArgs(req.Args)
-	if err != nil {
-		return err
-	}
 	target, from, selfAddresses, err := a.resolveDraftTarget(
 		ctx, &intent.MessageID, intent.Account, intent.SourceID, intent.SourceIDSet,
-		intent.From, req.Grant, true,
+		intent.From, grant, true,
 	)
 	if err != nil {
 		return err
 	}
 	reply, err := imaplib.BuildReplyWithOptions(target.raw, from, intent.Body, imaplib.ReplyOptions{
-		ReplyAll: intent.ReplyAll, SelfAddresses: selfAddresses,
+		ReplyAll: intent.ReplyAll, SelfAddresses: selfAddresses, Sent: a.store.MessageSentConfirmed(ctx, target.parent.ID),
 	}, time.Now(), "")
 	if err != nil {
 		return draftReplyError("invalid_reply_metadata", err)
@@ -557,6 +483,38 @@ func authorizeDelegatedDraftSource(grant *agentgrant.Grant, source *store.Source
 		return agentgrant.SourceRef{}, draftReplyNotPermitted(fmt.Errorf("source %d is not in grant %s", source.ID, grant.ID))
 	}
 	return selected, nil
+}
+
+// authorizeDelegatedDraftParent checks that the agent may read the message it
+// replies to, because the reply shows it the recipients and the subject.
+func (a *storeAPIAdapter) authorizeDelegatedDraftParent(ctx context.Context, grant *agentgrant.Grant, parentID int64) error {
+	if !grant.HasPermission(agentgrant.PermissionMessageRead) {
+		return draftReplyNotPermitted(errors.New("a reply shows the recipients and subject of the message, which needs message.read"))
+	}
+	if grant.HasPermission(agentgrant.PermissionVerificationRead) {
+		return nil
+	}
+	parent := []store.APIMessage{{ID: parentID}}
+	if err := a.store.PopulateMessageBodiesContext(ctx, parent); err != nil {
+		return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
+	}
+	if parent[0].BodyText == "" && parent[0].BodyHTML == "" {
+		// Reading the message would take the body from the original email.
+		raw, err := a.store.GetMessageRawContext(ctx, parentID)
+		if err == nil {
+			var parsed *mime.Message
+			if parsed, err = mime.Parse(raw); err == nil {
+				parent[0].BodyText, parent[0].BodyHTML = parsed.BodyText, parsed.BodyHTML
+			}
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
+		}
+	}
+	if store.HasVerificationContent(parent[0]) {
+		return draftReplyNotPermitted(errors.New("the message has verification content, which needs verification.read"))
+	}
+	return nil
 }
 
 func validateComposedDraftMetadata(draft imaplib.ReplyDraft) (string, error) {
@@ -793,4 +751,26 @@ func emitDraftReplyOutput(emit func(api.CLIRunEvent) error, stream string, asJSO
 
 func draftOperationRef(receipt store.IMAPDraftReceipt) string {
 	return fmt.Sprintf("%d:%s|%d:%d", receipt.SourceID, receipt.Mailbox, receipt.UIDValidity, receipt.UID)
+}
+
+// sentDisplayName returns the most frequent name used to send from this mailbox.
+func sentDisplayName(ctx context.Context, st *store.Store, sourceID int64, email string) (string, error) {
+	var dialect store.Dialect = &store.SQLiteDialect{}
+	if st.IsPostgreSQL() {
+		dialect = &store.PostgreSQLDialect{}
+	}
+	const address = `LOWER(TRIM(mr.email_address))`
+	var name string
+	query := `SELECT TRIM(mr.display_name) FROM message_recipients mr
+ JOIN messages m ON m.id=mr.message_id JOIN sources src ON src.id=m.source_id
+ WHERE m.source_id=? AND mr.recipient_type='from' AND ` + address + `=?
+ AND TRIM(mr.display_name)<>'' AND LOWER(TRIM(mr.display_name))<>` + address + `
+ AND ` + store.SentConfirmedSQL(dialect, "", "m", "src") + `
+ GROUP BY TRIM(mr.display_name)
+ ORDER BY COUNT(*) DESC, MAX(m.sent_at) DESC NULLS LAST, MAX(m.id) DESC LIMIT 1`
+	err := store.ReadDBContext(ctx, st.DB()).QueryRowContext(ctx, st.Rebind(query), sourceID, store.NormalizeIdentifierForCompare(email)).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return strings.Join(strings.Fields(name), " "), err
 }

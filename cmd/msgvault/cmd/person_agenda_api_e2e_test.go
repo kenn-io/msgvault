@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"io"
 	"log/slog"
 	"net/http"
@@ -91,7 +92,7 @@ func TestPersonAgendaEndpointServesThroughTheProductionAdapter(t *testing.T) {
 	require.Equalf(http.StatusOK, response.StatusCode,
 		"the daemon's own adapter must back the agenda route, not report it unavailable: %s %s",
 		response.Status, body)
-	var result api.PersonAgendaResult
+	var result directory.PersonAgendaResult
 	require.NoError(json.Unmarshal(body, &result), "decode agenda result")
 	assert.Equal(t, "msgvault", result.Project)
 	assert.Empty(t, result.Items)

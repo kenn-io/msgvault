@@ -55,6 +55,13 @@
       "groupSlug": "kenn-io-dependencies"
     },
     {
+      "description": ["gotd/td takes a reconnect policy of this version's type, so a new major version cannot replace it here."],
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/cenkalti/backoff/v4"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
       "matchPackageNames": ["j178/prek"],
       "groupName": "prek",
       "groupSlug": "prek"

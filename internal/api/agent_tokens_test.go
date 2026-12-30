@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -789,7 +790,7 @@ func TestAgentTokenManagementDisabled(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
-			var response ErrorResponse
+			var response apiwire.ErrorResponse
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
 			assert.Equal(t, "agent_access_disabled", response.Error)
 		})
@@ -863,4 +864,78 @@ func TestAgentTokenIncomingSendersIndependentOfDraftIdentities(t *testing.T) {
 			}
 		})
 	}
+}
+
+func endAllAgentTokens(t *testing.T, srv *Server) {
+	t.Helper()
+	finish, err := srv.agentGrants.Suspend(t.Context(), func(agentgrant.Grant) bool { return true })
+	if assert.NoError(t, err) {
+		finish(true)
+	}
+}
+
+// mergingGate lets another operation finish before a request gets its turn.
+type mergingGate struct{ finishOther func() }
+
+func (g mergingGate) BeginWork() (func(), bool) { return g.BeginWorkContext(context.Background()) }
+func (g mergingGate) BeginWorkContext(context.Context) (func(), bool) {
+	g.finishOther()
+	return func() {}, true
+}
+
+func TestAgentCommandRefusedWhenItsTokenEndedWhileItWaited(t *testing.T) {
+	var srv *Server
+	merge := func() {}
+	srv, secret := newDelegatedTestServerWithGate(t, mergingGate{func() { merge() }})
+	run := func() int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft",
+			strings.NewReader(`{"operation":"draft-reply","message_id":42,"from":"alice@example.com","body":"hi"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		return w.Code
+	}
+	require.Equal(t, http.StatusOK, run())
+	merge = func() { endAllAgentTokens(t, srv) }
+	assert.Equal(t, http.StatusUnauthorized, run())
+}
+
+// mergingSourceStore finishes an account merge while accounts are looked up.
+type mergingSourceStore struct {
+	*stubSourceStore
+
+	merge func()
+}
+
+func (s *mergingSourceStore) GetSourceByIDContext(ctx context.Context, id int64) (*store.Source, error) {
+	source, err := s.stubSourceStore.GetSourceByIDContext(ctx, id)
+	s.merge()
+	return source, err
+}
+
+func TestAgentTokenIsNotIssuedAcrossAMerge(t *testing.T) {
+	merge := func() {}
+	st := &mergingSourceStore{
+		stubSourceStore: &stubSourceStore{src: &store.Source{ID: 1, SourceType: "imap", Identifier: "alice@example.com"}},
+		merge:           func() { merge() },
+	}
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Server: config.ServerConfig{APIKey: "test-owner-key", AgentAccess: true}}, Store: st, Logger: testLogger(),
+	})
+	t.Cleanup(srv.agentGrants.Close)
+	issue := func() int {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens",
+			strings.NewReader(`{"label":"reader","permissions":["message.read"],"source_ids":[1]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Api-Key", "test-owner-key")
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		return w.Code
+	}
+	merge = func() { endAllAgentTokens(t, srv) }
+	assert.Equal(t, http.StatusConflict, issue())
+	assert.Empty(t, srv.agentGrants.List())
+	merge = func() {}
+	assert.Equal(t, http.StatusCreated, issue())
 }

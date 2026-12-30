@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -423,6 +424,14 @@ func (r *importRun) comments(ctx context.Context, p *phaseState, edge PostEdge) 
 	f := &p.Stack[index]
 	if !f.Loaded {
 		page, err := r.request(ctx, edge, f.After, func() (ObjectPage, error) { return r.readComments(ctx, *f) })
+		// The object can be deleted after it was listed or saved for a later
+		// run. Asking again would fail on every run, so skip its replies; the
+		// next full scan still reads any object that Meta lists.
+		if apiErr, ok := errors.AsType[*APIError](err); ok && apiErr.objectMissing() {
+			slog.WarnContext(ctx, "skipping comments of an object missing from Meta", "object_id", f.Parent, "reason", apiErr.Error())
+			p.Stack = p.Stack[:index]
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("%s comments for %q: %w", r.providerName(), f.Parent, err)
 		}

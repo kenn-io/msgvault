@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-06"
+last_edited: "2026-12-15"
 title: Person Briefs
 description: Remember what someone recently shared before your next conversation, with links to the archived sources.
 ---
@@ -11,8 +11,32 @@ memory on what was going on and what you might ask about next.
 Briefs draw from the person's own messages across supported chat and text
 sources: Apple Messages/iMessage, Beeper, Discord, Facebook Messenger, Google
 Messages, iMazing Messages, Inline, Matrix, Signal, Slack/Slackdump, SyncTech SMS,
-Teams, Telegram, and WhatsApp. Email, meeting transcripts, documents, and your
-own replies are excluded, and an email-only contact cannot receive a brief yet.
+Teams, Telegram, and WhatsApp. Meeting transcripts, documents, and your own
+replies stay excluded.
+
+To generate a brief for an email-only contact, [enable `verified_email` and
+pin a receiving server](../configuration.md#peoplesweepbrief). This sends
+eligible email text to your selected provider for briefs only. Profile
+extraction stays unchanged. The message's `From` address must match the
+archived sender's address. The receiver verifies only the domain, so another
+sender on a shared domain could pass the check using the same address.
+
+Email is off by default. Mail from unpinned sources stays out. A message can
+show a verified sender and still be ineligible if its headers are malformed
+or MIME parsing replaced its body with an error message. Rejected messages
+can use up the candidate limit, leaving a shorter brief or no eligible evidence.
+
+Restart the daemon after removing or replacing a pin or turning off verified
+email. When you read a brief or its history, msgvault checks only whether
+verified email is enabled and the cited message still names a pinned receiver.
+If either check fails, the citation appears unsupported. The next sweep
+fully rechecks the current brief locally and retires it if a citation has
+lost support, even when the provider profile blocks generation. A change
+confined to history does not trigger generation.
+
+Enabling `verified_email` or adding a pin takes effect after a restart. An
+existing chat-only brief picks up eligible email on its next qualifying
+refresh. Run `msgvault person brief generate` to refresh it immediately.
 
 ## Generate your first brief
 
@@ -124,6 +148,13 @@ or whose latest brief was rejected. Otherwise, they wait for new activity and
 either a brief at least seven days old or a planned contact date within three
 days. Retained temporary events can also refresh when their date becomes due,
 or on new activity under the 24-hour cooldown and three-refresh early cap.
+
+If a current email citation loses support, the sweep retires the brief before
+trying to replace it from the remaining evidence. This replacement skips
+`min_interval` and the activity and contact cadence checks. Provider consent
+and budgets still apply. If the provider fails or the budget runs out, the
+old version remains in history and there is no current brief.
+
 When allowed sources return after an automatic retirement, a scheduled sweep
 can generate a fresh brief without waiting for new activity; if the provider
 returns an empty replacement, the sweep waits out the normal seven-day interval

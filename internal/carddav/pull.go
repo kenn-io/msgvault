@@ -12,6 +12,8 @@ import (
 
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -33,19 +35,20 @@ type Service struct {
 	connectionGeneration             int64
 	conflictOperationMappingReadHook func()
 	store                            *store.Store
+	repo                             *carddavrepo.Repository
 	remote                           Remote
 }
 
 func NewService(st *store.Store, client *Client) *Service {
 	if client == nil {
-		return &Service{store: st}
+		return NewRemoteService(st, nil)
 	}
 	return NewRemoteService(st, &davRemote{client: client})
 }
 
 type SyncOptions struct {
 	Full    bool
-	Trigger store.CardDAVSyncTrigger
+	Trigger carddavrepo.SyncTrigger
 	// OnRunStarted lets an aggregate caller attribute this exact lease without
 	// racing a later sync when reading history. It runs before network work.
 	OnRunStarted func(int64)
@@ -87,13 +90,13 @@ func (s *Service) Sync(ctx context.Context, options SyncOptions) (result SyncRes
 	}
 	trigger := options.Trigger
 	if trigger == "" {
-		trigger = store.CardDAVSyncTriggerManual
+		trigger = carddavrepo.SyncTriggerManual
 	}
 	accountID, err := s.scopedAccountID(ctx)
 	if err != nil {
 		return SyncResult{}, err
 	}
-	run, err := s.store.StartCardDAVSyncRunContext(ctx, store.CardDAVSyncRunStart{
+	run, err := s.repo.StartSyncRun(ctx, carddavrepo.SyncRunStart{
 		AccountID: accountID,
 		Trigger:   trigger,
 		Full:      options.Full,
@@ -107,7 +110,7 @@ func (s *Service) Sync(ctx context.Context, options SyncOptions) (result SyncRes
 		if recovered != nil {
 			syncErr = fmt.Errorf("CardDAV sync panicked: %v", recovered)
 		}
-		_, finishErr := s.store.FinishCardDAVSyncRunContext(
+		_, finishErr := s.repo.FinishSyncRun(
 			context.WithoutCancel(ctx), run.ID, cardDAVSyncRunFinish(result, syncErr),
 		)
 		if recovered != nil {
@@ -148,6 +151,7 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 	if err != nil {
 		return total, err
 	}
+	var pulledTarget carddavrecord.AddressBook
 	for _, initial := range books {
 		if !initial.IsSubscribed && !initial.IsLookupSource {
 			continue
@@ -164,6 +168,9 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 		if applied == nil {
 			continue
 		}
+		if initial.IsWriteTarget && initial.IsSubscribed && initial.PublishPolicy == "all" {
+			pulledTarget = initial
+		}
 		total.Books++
 		total.Created += applied.Created
 		total.Updated += applied.Updated
@@ -175,8 +182,16 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 			return total, errors.Join(failures...)
 		}
 	}
-	if _, err := s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now()); err != nil {
+	if _, err := s.repo.SweepResolvedConflicts(operationCtx, time.Now()); err != nil {
 		failures = append(failures, err)
+	}
+	if pulledTarget.ID != 0 {
+		if err := s.publishByPolicy(ctx, pulledTarget); err != nil {
+			failures = append(failures, err)
+			if isGlobalSyncFailure(ctx, err) {
+				return total, errors.Join(failures...)
+			}
+		}
 	}
 	return total, errors.Join(failures...)
 }
@@ -197,9 +212,9 @@ func publicCardDAVSyncError(err error) error {
 	return &cardDAVSyncError{cause: err, message: message}
 }
 
-func cardDAVSyncRunFinish(result SyncResult, err error) store.CardDAVSyncRunFinish {
-	finish := store.CardDAVSyncRunFinish{
-		State:   store.CardDAVSyncRunSucceeded,
+func cardDAVSyncRunFinish(result SyncResult, err error) carddavrepo.SyncRunFinish {
+	finish := carddavrepo.SyncRunFinish{
+		State:   carddavrepo.SyncRunSucceeded,
 		Books:   int64(result.Books),
 		Created: int64(result.Created),
 		Updated: int64(result.Updated),
@@ -212,11 +227,11 @@ func cardDAVSyncRunFinish(result SyncResult, err error) store.CardDAVSyncRunFini
 	if err == nil {
 		return finish
 	}
-	finish.State = store.CardDAVSyncRunFailed
+	finish.State = carddavrepo.SyncRunFailed
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		finish.State = store.CardDAVSyncRunCancelled
+		finish.State = carddavrepo.SyncRunCancelled
 	} else if result.Books > 0 || result.Created > 0 || result.Updated > 0 || result.Removed > 0 {
-		finish.State = store.CardDAVSyncRunPartial
+		finish.State = carddavrepo.SyncRunPartial
 	}
 	finish.ErrorCode, finish.ErrorMessage = cardDAVSyncPublicFailure(err)
 	return finish
@@ -235,7 +250,7 @@ func cardDAVSyncPublicFailure(err error) (string, string) {
 	if errors.Is(err, ErrMicrosoftAuthorizationRequired) {
 		return "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection."
 	}
-	if errors.Is(err, store.ErrCardDAVRetryAfter) {
+	if errors.Is(err, carddavrecord.ErrRetryAfter) {
 		return "retry_after", "CardDAV sync is temporarily paused."
 	}
 	if errors.Is(err, ErrMicrosoftContactTooLarge) {
@@ -265,7 +280,7 @@ func isGlobalSyncFailure(ctx context.Context, err error) bool {
 		return false
 	}
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrOperationLimit) || errors.Is(err, store.ErrCardDAVRetryAfter) || errors.Is(err, ErrGoogleAuthorizationRequired) ||
+		errors.Is(err, ErrOperationLimit) || errors.Is(err, carddavrecord.ErrRetryAfter) || errors.Is(err, ErrGoogleAuthorizationRequired) ||
 		errors.Is(err, ErrMicrosoftAuthorizationRequired) || errors.Is(err, ErrGoogleTokenUnavailable) ||
 		errors.Is(err, ErrMicrosoftTokenUnavailable) {
 		return true
@@ -285,7 +300,7 @@ func (s *Service) syncBook(
 			return nil, err
 		}
 		if account == nil {
-			return nil, store.ErrCardDAVStalePlan
+			return nil, carddavrecord.ErrStalePlan
 		}
 		books, err := s.scopedBooks(ctx)
 		if err != nil {
@@ -293,7 +308,7 @@ func (s *Service) syncBook(
 		}
 		book, ok := findCardDAVBook(books, bookID)
 		if !ok {
-			return nil, store.ErrCardDAVStalePlan
+			return nil, carddavrecord.ErrStalePlan
 		}
 		if !book.IsSubscribed && !book.IsLookupSource {
 			return nil, nil //nolint:nilnil // A deliberately ignored book produces no apply result and no error.
@@ -309,31 +324,31 @@ func (s *Service) syncBook(
 		if err == nil {
 			return applied, nil
 		}
-		if !errors.Is(err, store.ErrCardDAVStalePlan) || attempt == 1 {
+		if !errors.Is(err, carddavrecord.ErrStalePlan) || attempt == 1 {
 			return nil, err
 		}
 	}
-	return nil, store.ErrCardDAVStalePlan
+	return nil, carddavrecord.ErrStalePlan
 }
 
 type bookSyncState struct {
 	invalidTokenReconciled bool
 }
 
-func findCardDAVBook(books []store.CardDAVAddressBook, id int64) (store.CardDAVAddressBook, bool) {
+func findCardDAVBook(books []carddavrecord.AddressBook, id int64) (carddavrecord.AddressBook, bool) {
 	for _, book := range books {
 		if book.ID == id {
 			return book, true
 		}
 	}
-	return store.CardDAVAddressBook{}, false
+	return carddavrecord.AddressBook{}, false
 }
 
 func (s *Service) fetchBookPlan(
-	ctx context.Context, account store.CardDAVAccount, book store.CardDAVAddressBook,
+	ctx context.Context, account carddavrecord.Account, book carddavrecord.AddressBook,
 	options SyncOptions, budget *Budget, state *bookSyncState,
-) (store.CardDAVSyncPlan, error) {
-	base := store.CardDAVSyncPlan{
+) (carddavrecord.SyncPlan, error) {
+	base := carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision,
 	}
@@ -343,7 +358,7 @@ func (s *Service) fetchBookPlan(
 	}
 	plan, err := s.fetchPlan(ctx, book, token, budget, state)
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return carddavrecord.SyncPlan{}, err
 	}
 	plan.AddressBookID = base.AddressBookID
 	plan.ConnectionGeneration = base.ConnectionGeneration
@@ -353,11 +368,11 @@ func (s *Service) fetchBookPlan(
 }
 
 func (s *Service) fetchPlan(
-	ctx context.Context, book store.CardDAVAddressBook, token string,
+	ctx context.Context, book carddavrecord.AddressBook, token string,
 	budget *Budget, state *bookSyncState,
-) (store.CardDAVSyncPlan, error) {
-	pull := func(token string) (store.CardDAVSyncPlan, error) {
-		var plan store.CardDAVSyncPlan
+) (carddavrecord.SyncPlan, error) {
+	pull := func(token string) (carddavrecord.SyncPlan, error) {
+		var plan carddavrecord.SyncPlan
 		err := s.gate(ctx, func(ctx context.Context) error {
 			var err error
 			plan, err = s.remote.Pull(ctx, book, token, budget)
@@ -373,10 +388,10 @@ func (s *Service) fetchPlan(
 	return plan, err
 }
 
-func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteResource, error) {
+func parseRemoteResource(href, etag string, body []byte) (carddavrecord.RemoteResource, error) {
 	envelope, err := vcard.ParseResourceEnvelope(body)
 	if err != nil {
-		return store.CardDAVRemoteResource{}, fmt.Errorf("parse remote CardDAV vCard: %w", err)
+		return carddavrecord.RemoteResource{}, fmt.Errorf("parse remote CardDAV vCard: %w", err)
 	}
 	// Check the parsed properties before projecting any contact fields. A
 	// group can have a display name and even share an email with a member.
@@ -386,23 +401,23 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 		case "KIND", "X-ADDRESSBOOKSERVER-KIND":
 			decoded, err := vcard.DecodeLegacyRawValue(property)
 			if err != nil {
-				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
+				return carddavrecord.RemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
 			}
 			property.RawValue = decoded
 			value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, property)
 			if err != nil {
-				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
+				return carddavrecord.RemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
 			}
 			if strings.EqualFold(strings.TrimSpace(value), "group") {
-				return store.CardDAVRemoteResource{}, ErrGroupCard
+				return carddavrecord.RemoteResource{}, ErrGroupCard
 			}
 		}
 	}
 	semanticHash, err := SemanticHash(body)
 	if err != nil {
-		return store.CardDAVRemoteResource{}, err
+		return carddavrecord.RemoteResource{}, err
 	}
-	resource := store.CardDAVRemoteResource{
+	resource := carddavrecord.RemoteResource{
 		Href: href, RemoteETag: etag, RemoteBody: append([]byte(nil), body...),
 		SemanticHash: semanticHash,
 	}
@@ -415,9 +430,9 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 			}
 		case "FN":
 			if resource.DisplayName == "" {
-				value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, property)
+				value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, property)
 				if err != nil {
-					return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV FN: %w", err)
+					return carddavrecord.RemoteResource{}, fmt.Errorf("decode CardDAV FN: %w", err)
 				}
 				resource.DisplayName = strings.TrimSpace(value)
 			}
@@ -431,7 +446,7 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 			property.RawValue = decoded
 			value, uri, err := vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
 			if err != nil {
-				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
+				continue
 			}
 			if value != "" {
 				if strings.EqualFold(property.Name, "EMAIL") {
@@ -444,6 +459,9 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 				}
 			}
 		}
+	}
+	if resource.DisplayName == "" {
+		resource.DisplayName = envelope.FallbackFullName()
 	}
 	return resource, nil
 }

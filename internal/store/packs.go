@@ -3,13 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/msgvault/internal/store/packdb"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // PackIndexEntry mirrors one kit pack.Entry for a packed attachment blob.
@@ -83,7 +83,7 @@ func validatePackIndexEntry(entry PackIndexEntry, flags, crc int64) error {
 }
 
 func scanPackIndexEntries(
-	rows *loggedRows,
+	rows *sqltrace.Rows,
 	description string,
 	expectedPackID string,
 ) ([]PackIndexEntry, error) {
@@ -105,19 +105,8 @@ func scanPackIndexEntries(
 	return entries, nil
 }
 
-func normalizeBlobHash(blobHash string) (string, error) {
-	normalized := strings.ToLower(blobHash)
-	if len(normalized) != 64 {
-		return "", fmt.Errorf("malformed blob hash %q: must be exactly 64 hex characters", blobHash)
-	}
-	if _, err := hex.DecodeString(normalized); err != nil {
-		return "", fmt.Errorf("malformed blob hash %q: contains non-hexadecimal characters", blobHash)
-	}
-	return normalized, nil
-}
-
 func validateCanonicalBlobHash(blobHash string) error {
-	normalized, err := normalizeBlobHash(blobHash)
+	normalized, err := packdb.NormalizeBlobHash(blobHash)
 	if err != nil {
 		return err
 	}
@@ -248,7 +237,7 @@ func (s *Store) recordPackedBlobs(
 			}
 		}
 		for _, alias := range aliases {
-			normalized, err := normalizeBlobHash(alias)
+			normalized, err := packdb.NormalizeBlobHash(alias)
 			if err != nil {
 				return fmt.Errorf("pack index entry %s alias: %w", e.BlobHash, err)
 			}
@@ -309,7 +298,7 @@ func (s *Store) CanonicalizeAttachmentBlobPaths(blobHash string) error {
 // local row's alias so loose reads remain consistent with the local path.
 func (s *Store) CanonicalizeAttachmentBlobAliases(blobHash string, originalHashes []string) error {
 	ctx := context.Background()
-	normalized, err := normalizeBlobHash(blobHash)
+	normalized, err := packdb.NormalizeBlobHash(blobHash)
 	if err != nil {
 		return err
 	}
@@ -317,7 +306,7 @@ func (s *Store) CanonicalizeAttachmentBlobAliases(blobHash string, originalHashe
 		return fmt.Errorf("canonicalize attachment blob %s: no original hash aliases", normalized)
 	}
 	for _, original := range originalHashes {
-		alias, err := normalizeBlobHash(original)
+		alias, err := packdb.NormalizeBlobHash(original)
 		if err != nil {
 			return fmt.Errorf("canonicalize attachment blob %s alias: %w", normalized, err)
 		}
@@ -476,13 +465,6 @@ func (s *Store) GetAttachmentPackEntry(ctx context.Context, blobHash string) (*P
 	return &entry, nil
 }
 
-const attachmentReferencedHashesSQL = `
-	SELECT LOWER(content_hash) FROM attachments
-	WHERE content_hash IS NOT NULL AND content_hash != ''
-	UNION
-	SELECT LOWER(thumbnail_hash) FROM attachments
-	WHERE thumbnail_hash IS NOT NULL AND thumbnail_hash != ''`
-
 const resolveAttachmentBlobSQL = `
 	WITH requested(blob_hash) AS (VALUES (CAST(? AS TEXT)))
 	SELECT CASE WHEN (
@@ -501,7 +483,7 @@ const resolveAttachmentBlobSQL = `
 // the liveness authority, so stale unreferenced index rows are never exposed
 // to the production read path.
 func (s *Store) ResolveAttachmentBlobContext(ctx context.Context, blobHash string) (AttachmentBlobLocation, error) {
-	canonicalHash, err := normalizeBlobHash(blobHash)
+	canonicalHash, err := packdb.NormalizeBlobHash(blobHash)
 	if err != nil {
 		return AttachmentBlobLocation{}, err
 	}
@@ -602,7 +584,7 @@ func (s *Store) PruneUnreferencedPackIndex(ctx context.Context) (int64, error) {
 
 const pruneUnreferencedPackIndexSQL = `
 	DELETE FROM attachment_pack_index
-	WHERE blob_hash NOT IN (` + attachmentReferencedHashesSQL + `
+	WHERE blob_hash NOT IN (` + packdb.ReferencedHashesSQL + `
 	)`
 
 // ListAttachmentPackEntriesContext returns the live blob index rows owned by one
@@ -664,7 +646,7 @@ func (s *Store) ListUnpackedBlobsContext(ctx context.Context) ([]UnpackedBlob, e
 			if err != nil {
 				return fmt.Errorf("scan unpacked blob: %w", err)
 			}
-			canonicalHash, normalizeErr := normalizeBlobHash(hash)
+			canonicalHash, normalizeErr := packdb.NormalizeBlobHash(hash)
 			key := "valid:" + canonicalHash
 			if normalizeErr != nil {
 				canonicalHash = hash

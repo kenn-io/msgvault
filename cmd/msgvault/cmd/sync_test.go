@@ -3,11 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,11 +19,43 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	imaplib "go.kenn.io/msgvault/internal/imap"
-	"go.kenn.io/msgvault/internal/sourceops"
+	"go.kenn.io/msgvault/internal/oauth"
+
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+func TestSyncFullCancellationAfterCompletion(t *testing.T) {
+	resetSyncFullFlagsForTest(t)
+	_, state := setupCommandOAuth(t)
+	state.cfg.Analytics.AutoBuildCache = false
+	const email = "user@example.com"
+	putCommandToken(t, state, email, []string{oauth.ScopeGmailReadonly})
+	saved := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = saved })
+	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+		body := `{"emailAddress":"user@example.com","historyId":"100","labels":[],"messages":[]}`
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})
+
+	ctx, cancel := context.WithCancel(withInvocation(t.Context(), state))
+	defer cancel()
+	state.logger = slog.New(slog.NewTextHandler(new(strings.Builder), &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+			if attr.Key == slog.MessageKey && attr.Value.String() == "sync completed" {
+				cancel()
+			}
+			return attr
+		},
+	}))
+	command := &cobra.Command{Use: "sync-full", RunE: syncFullFixture}
+	command.SetArgs([]string{email})
+	err := command.ExecuteContext(ctx)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.NoError(t, err)
+}
 
 func TestSyncFullCancellationRetainsEarlierSourceError(t *testing.T) {
 	resetSyncFullFlagsForTest(t)
@@ -52,7 +87,7 @@ func TestSyncFullCancellationRetainsEarlierSourceError(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
-	command := &cobra.Command{Use: "sync-full", RunE: runSyncFullLocalForTest}
+	command := &cobra.Command{Use: "sync-full", RunE: syncFullFixture}
 	command.SetContext(ctx)
 	output := captureStdout(t)
 	err = command.Execute()
@@ -60,6 +95,7 @@ func TestSyncFullCancellationRetainsEarlierSourceError(t *testing.T) {
 	_ = listener.Close()
 	<-done
 	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ErrSyncInterrupted)
 	require.ErrorContains(t, err, "bad@example.test")
 	assert.Contains(t, printed, "bad@example.test")
 }
@@ -76,11 +112,40 @@ const fakeClientSecrets = `{
   }
 }`
 
-func runSyncFullLocalForTest(cmd *cobra.Command, args []string) error {
-	if err := validateSyncFullFlags(cmd); err != nil {
+// The command fixtures use isolated on-disk archives. Open each fixture once
+// and exercise the same operation as the daemon, retaining the underlying errors.
+func syncFixture(cmd *cobra.Command, args []string, full bool) error {
+	state := invocationFromCommand(cmd)
+	selector, _, err := syncSourceSelector(cmd, args)
+	if err != nil {
 		return err
 	}
-	return runSyncFullLocal(cmd, args)
+	req := api.CLISyncRequest{Full: full, Email: selector.Account, SourceID: selector.SourceID, SourceIDSet: selector.SourceIDSet}
+	if full {
+		if err := validateSyncFullFlags(cmd); err != nil {
+			return err
+		}
+		req.RefreshLabels = syncRefreshLabels
+		req.Limit = syncLimit
+		req.Query = syncQuery
+		req.After = syncAfter
+		req.Before = syncBefore
+	} else {
+		req.RecoverExpiredHistory = syncRecoverExpiredHistory
+	}
+	st, closeStore, err := openConversationPolicyWriterForInvocation(cmd.Context(), state)
+	if err != nil {
+		return err
+	}
+	defer closeStore()
+	return runManualSync(withInvocation(cmd.Context(), state), st, req, os.Stdout, func() error {
+		return runServeMigrations(cmd.Context(), st, state)
+	})
+}
+
+func syncFullFixture(cmd *cobra.Command, args []string) error { return syncFixture(cmd, args, true) }
+func syncIncrementalFixture(cmd *cobra.Command, args []string) error {
+	return syncFixture(cmd, args, false)
 }
 
 func TestSyncCommandsEmptySourceGuidanceMatchesCapabilities(t *testing.T) {
@@ -93,24 +158,24 @@ func TestSyncCommandsEmptySourceGuidanceMatchesCapabilities(t *testing.T) {
 	}{
 		{
 			name: "sync",
-			run:  runSyncIncrementalLocal,
+			run:  syncIncrementalFixture,
 			want: []string{"add-o365", "file imports are not synced"},
 		},
 		{
 			name:    "sync with only file imports",
-			run:     runSyncIncrementalLocal,
+			run:     syncIncrementalFixture,
 			sources: []string{"mbox"},
 			want:    []string{"no email accounts to sync", "file imports are not synced"},
 		},
 		{
 			name:     "sync-full",
-			run:      runSyncFullLocal,
+			run:      syncFullFixture,
 			want:     []string{"add-account <gmail>", "add-imap", "msgvault sync", "file imports are not synced"},
 			unwanted: []string{"add-o365"},
 		},
 		{
 			name:    "sync-full with only file imports and Graph mail",
-			run:     runSyncFullLocal,
+			run:     syncFullFixture,
 			sources: []string{"mbox", sourceTypeMSMail},
 			want:    []string{"no Gmail or IMAP accounts to sync", "msgvault sync"},
 		},
@@ -207,7 +272,7 @@ func TestSyncCmd_DuplicateIdentifierRoutesCorrectly(t *testing.T) {
 	testCmd := &cobra.Command{
 		Use:  "sync [email]",
 		Args: cobra.MaximumNArgs(1),
-		RunE: runSyncIncrementalLocal,
+		RunE: syncIncrementalFixture,
 	}
 
 	root := newTestRootCmd()
@@ -241,25 +306,6 @@ func TestSyncCmd_DuplicateIdentifierRoutesCorrectly(t *testing.T) {
 		"Gmail error should originate from runIncrementalSync; output:\n%s", output)
 }
 
-func TestResolveSyncSourcesSourceIDIsExact(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-
-	f := storetest.New(t)
-	gmail, err := f.Store.GetOrCreateSource("gmail", "shared@example.test")
-	require.NoError(err)
-	_, err = f.Store.GetOrCreateSource("imap", "shared@example.test")
-	require.NoError(err)
-
-	sources, legacy, err := resolveSyncSources(f.Store, sourceops.Selector{
-		SourceID: gmail.ID, SourceIDSet: true,
-	})
-	require.NoError(err)
-	assert.False(legacy)
-	require.Len(sources, 1)
-	assert.Equal(gmail.ID, sources[0].ID)
-}
-
 func TestSyncFullSourceIDTreatsLegacyEmptyTypeAsGmail(t *testing.T) {
 	cfg := testConfigValue()
 	logger := testLoggerValue()
@@ -291,7 +337,7 @@ func TestSyncFullSourceIDTreatsLegacyEmptyTypeAsGmail(t *testing.T) {
 	command.SetContext(testCtx)
 	command.Flags().Int64("source-id", 0, "")
 	require.NoError(command.Flags().Set("source-id", strconv.FormatInt(legacy.ID, 10)))
-	err = runSyncFullLocal(command, nil)
+	err = syncFullFixture(command, nil)
 	require.Error(err)
 	require.ErrorContains(err, "1 account(s) failed")
 	require.NotErrorIs(err, store.ErrSourceNotFound)
@@ -302,45 +348,6 @@ func TestSyncFullSourceIDTreatsLegacyEmptyTypeAsGmail(t *testing.T) {
 	preserved, err := st.GetSourceByID(legacy.ID)
 	require.NoError(err)
 	assert.Empty(preserved.SourceType)
-}
-
-func TestResolveSyncSourcesNumericTokenDoesNotBecomeSourceID(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-
-	f := storetest.New(t)
-	numeric, err := f.Store.GetOrCreateSource("imap", "15551234567")
-	require.NoError(err)
-
-	sources, legacy, err := resolveSyncSources(f.Store, sourceops.Selector{Account: "15551234567"})
-	require.NoError(err)
-	assert.False(legacy)
-	require.Len(sources, 1)
-	assert.Equal(numeric.ID, sources[0].ID)
-}
-
-func TestSyncSelectionSkipsRetiredImplicitSourcesAndRejectsExplicitSelection(t *testing.T) {
-	require := require.New(t)
-	retired := &store.Source{ID: 3, SourceType: sourceTypeIMAP, Identifier: "history@example.test", MergedIntoSourceID: 8}
-	active := &store.Source{ID: 8, SourceType: sourceTypeIMAP, Identifier: "current@example.test"}
-
-	assert.Equal(t, []*store.Source{active}, activeSyncSources([]*store.Source{retired, active}))
-	err := rejectExplicitlyRetiredSyncSources([]*store.Source{retired}, sourceops.Selector{SourceID: retired.ID, SourceIDSet: true}, isIncrementalSyncableSource)
-	require.ErrorIs(err, store.ErrSourceRetired)
-	assert.Contains(t, err.Error(), "source ID 3")
-
-	activeImport := &store.Source{ID: 9, SourceType: "meeting_import", Identifier: "history@example.test"}
-	err = rejectExplicitlyRetiredSyncSources([]*store.Source{retired, activeImport}, sourceops.Selector{Account: retired.Identifier}, isIncrementalSyncableSource)
-	require.ErrorIs(err, store.ErrSourceRetired,
-		"an active non-syncable source must not mask a retired syncable match")
-
-	retiredGraph := &store.Source{ID: 10, SourceType: sourceTypeMSMail, Identifier: "history@example.test", MergedIntoSourceID: 11}
-	err = rejectExplicitlyRetiredSyncSources([]*store.Source{retiredGraph}, sourceops.Selector{Account: retiredGraph.Identifier}, isFullSyncableSource)
-	require.ErrorIs(err, store.ErrSourceRetired,
-		"sync-full must continue to reject a retired source that only sync can service")
-	err = rejectExplicitlyRetiredSyncSources([]*store.Source{retiredGraph, active}, sourceops.Selector{Account: retiredGraph.Identifier}, isFullSyncableSource)
-	require.NoError(err,
-		"an active full-syncable match must permit sync-full to skip a retired provider match")
 }
 
 func TestSyncExplicitAccountSkipsRetiredProviderWhenActiveMatchExists(t *testing.T) {
@@ -383,7 +390,7 @@ func TestSyncExplicitAccountSkipsRetiredProviderWhenActiveMatchExists(t *testing
 	testCmd := &cobra.Command{
 		Use:  "sync [email]",
 		Args: cobra.MaximumNArgs(1),
-		RunE: runSyncIncrementalLocal,
+		RunE: syncIncrementalFixture,
 	}
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
@@ -435,7 +442,7 @@ func TestSyncCmd_SingleSourceNoAmbiguity(t *testing.T) {
 	testCmd := &cobra.Command{
 		Use:  "sync [email]",
 		Args: cobra.MaximumNArgs(1),
-		RunE: runSyncIncrementalLocal,
+		RunE: syncIncrementalFixture,
 	}
 
 	root := newTestRootCmd()
@@ -502,8 +509,8 @@ func TestSyncCmd_MboxIdentifierDoesNotFallback(t *testing.T) {
 		name string
 		runE func(*cobra.Command, []string) error
 	}{
-		{"sync", runSyncIncrementalLocal},
-		{"sync-full", runSyncFullLocalForTest},
+		{"sync", syncIncrementalFixture},
+		{"sync-full", syncFullFixture},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testCmd := &cobra.Command{
@@ -565,7 +572,7 @@ func TestSyncFullCmd_OAuthSkipDoesNotBlockIMAP(t *testing.T) {
 	testCmd := &cobra.Command{
 		Use:  "sync-full [email]",
 		Args: cobra.MaximumNArgs(1),
-		RunE: runSyncFullLocalForTest,
+		RunE: syncFullFixture,
 	}
 
 	root := newTestRootCmd()
@@ -604,8 +611,8 @@ func TestSyncCmd_BrokenOAuthDoesNotBlockIMAP(t *testing.T) {
 		name string
 		runE func(*cobra.Command, []string) error
 	}{
-		{"sync", runSyncIncrementalLocal},
-		{"sync-full", runSyncFullLocalForTest},
+		{"sync", syncIncrementalFixture},
+		{"sync-full", syncFullFixture},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -751,7 +758,7 @@ func TestSyncFullCmd_MalformedDateRejectsBeforeSync(t *testing.T) {
 	testCmd := &cobra.Command{
 		Use:  "sync-full [email]",
 		Args: cobra.MaximumNArgs(1),
-		RunE: runSyncFullLocalForTest,
+		RunE: syncFullFixture,
 	}
 
 	root := newTestRootCmd()
@@ -826,7 +833,7 @@ func TestSyncFullCmd_MalformedIMAPDateFlagErrors(t *testing.T) {
 			testCmd := &cobra.Command{
 				Use:  "sync-full [email]",
 				Args: cobra.MaximumNArgs(1),
-				RunE: runSyncFullLocalForTest,
+				RunE: syncFullFixture,
 			}
 
 			root := newTestRootCmd()
@@ -855,8 +862,8 @@ func TestSyncCmd_GmailOnlyBrokenOAuthSurfacesError(t *testing.T) {
 		name string
 		runE func(*cobra.Command, []string) error
 	}{
-		{"sync", runSyncIncrementalLocal},
-		{"sync-full", runSyncFullLocalForTest},
+		{"sync", syncIncrementalFixture},
+		{"sync-full", syncFullFixture},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -993,7 +1000,7 @@ func TestSyncFullGraphAccountPointsToSync(t *testing.T) {
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	cmd.Flags().Int64("source-id", 0, "")
 	require.NoError(cmd.Flags().Set("source-id", strconv.FormatInt(src.ID, 10)))
-	err = runSyncFullLocal(cmd, nil)
+	err = syncFullFixture(cmd, nil)
 	require.Error(err)
 	assert.Contains(err.Error(), "msgvault sync --source-id "+strconv.FormatInt(src.ID, 10))
 }
@@ -1007,7 +1014,7 @@ func TestSyncRecoveryRejectsNonGmailSource(t *testing.T) {
 	source, err := s.GetOrCreateSource(sourceTypeIMAP, "user@example.com")
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
-	cmd := &cobra.Command{Use: "sync", RunE: runSyncIncrementalLocal}
+	cmd := &cobra.Command{Use: "sync", RunE: syncIncrementalFixture}
 	cmd.Flags().Int64("source-id", 0, "Source ID")
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	cmd.SetArgs([]string{"--source-id", strconv.FormatInt(source.ID, 10)})

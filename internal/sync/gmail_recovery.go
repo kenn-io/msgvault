@@ -49,21 +49,28 @@ type recoveryCounts struct {
 	Errors    int64 `json:"errors"`
 }
 
-func (state *syncState) durableCheckpoint() *store.Checkpoint {
+func (state *syncState) durableCheckpoint() (*store.Checkpoint, error) {
 	cp := *state.checkpoint
 	cp.HandoffCursor = state.handoffCursor
 	if state.recoveryPhase != "" {
-		encoded, _ := json.Marshal(recoveryCheckpoint{
+		encoded, err := json.Marshal(recoveryCheckpoint{
 			Phase: state.recoveryPhase, PageToken: cp.PageToken, Acquisition: state.acquisition,
 		})
+		if err != nil {
+			return nil, fmt.Errorf("encode Gmail recovery checkpoint: %w", err)
+		}
 		cp.PageToken = recoveryCheckpointPrefix + string(encoded)
 		cp.InheritFromSyncID = state.predecessorID
 	}
-	return &cp
+	return &cp, nil
 }
 
 func (s *Syncer) saveFullCheckpoint(ctx context.Context, state *syncState) error {
-	return s.store.UpdateSyncCheckpointContext(ctx, state.syncID, state.durableCheckpoint())
+	cp, err := state.durableCheckpoint()
+	if err != nil {
+		return err
+	}
+	return s.store.UpdateSyncCheckpointContext(ctx, state.syncID, cp)
 }
 
 // decodeRecoveryCheckpoint reads the phase envelope saved in cursor_before.

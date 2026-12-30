@@ -186,8 +186,16 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		args["etag"] = etag
 		disclosure, err := backend.OperationDisclosure(t.Context(), "patch_person_record", args)
 		require.NoError(t, err)
-		assert.Contains(t, disclosure, "Old address")
-		assert.Contains(t, disclosure, `"active_until":"2020-01-01T00:00:00Z"`)
+		var disclosed struct {
+			Current generated.StructuredPersonProfile `json:"current"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(disclosure), &disclosed))
+		require.Len(t, disclosed.Current.Addresses, 1)
+		address := disclosed.Current.Addresses[0]
+		require.NotNil(t, address.FreeText)
+		assert.Equal(t, "Old address", *address.FreeText)
+		require.NotNil(t, address.Envelope.ActiveUntil)
+		assert.Equal(t, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), address.Envelope.ActiveUntil.UTC())
 		patched, err := backend.ExecuteOperation(t.Context(), "patch_person_record", args)
 		require.NoError(t, err)
 		require.False(t, patched.IsError)
@@ -343,9 +351,11 @@ func TestPersonRecordLargeProfileAndSmallMedia(t *testing.T) {
 		initial := loopToolOutput[mcpserver.StructuredPersonRecord](t, call("get_person_record", map[string]any{"person_id": id}))
 		etag := initial.ETag
 		for batch := range 2 {
-			adds := make([]any, 200)
+			// JSON writes this control character as six bytes, so few addresses
+			// exceed the 1 MiB inline response limit.
+			adds := make([]any, 30)
 			for i := range adds {
-				adds[i] = map[string]any{"address_kind": "postal", "free_text": fmt.Sprintf("address-%d-%d-%s", batch, i, strings.Repeat("x", 3000)), "envelope": map[string]any{"source": "user"}}
+				adds[i] = map[string]any{"address_kind": "postal", "free_text": fmt.Sprintf("address-%d-%d-%s", batch, i, strings.Repeat("\x01", 3000)), "envelope": map[string]any{"source": "user"}}
 			}
 			result := call("patch_person_record", map[string]any{"person_id": id, "etag": etag, "patch": map[string]any{"addresses": map[string]any{"add": adds}}})
 			record := loopToolOutput[mcpserver.StructuredPersonRecord](t, result)
@@ -373,7 +383,7 @@ func TestPersonRecordLargeProfileAndSmallMedia(t *testing.T) {
 		assertions.JSONEq(string(raw.Data), assembled.String())
 		var profile generated.StructuredPersonProfile
 		requirements.NoError(json.Unmarshal(assembled.Bytes(), &profile))
-		requirements.Len(profile.Addresses, 400)
+		requirements.Len(profile.Addresses, 60)
 		history := call("get_person_record_history", map[string]any{"person_id": id})
 		assertions.Equal("operation_response_limit_exceeded", loopToolFailure(t, history)["error"])
 		superseded := profile.Addresses[0]

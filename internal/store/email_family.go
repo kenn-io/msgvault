@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const (
@@ -246,7 +248,7 @@ type emailFamilyWalk struct {
 // reading as soon as it has them, so a popular identifier costs limit rows
 // instead of every row that names it.
 func (w *emailFamilyWalk) collect(ctx context.Context, query string, binds []any, limit int, into *emailFamilyIDs) error {
-	err := queryInChunksContext(ctx, w.store.db, binds, w.scopeArgs, query, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, w.store.db, binds, w.scopeArgs, query, func(rows *sqltrace.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return err
@@ -391,7 +393,7 @@ func (s *Store) emailProviderThreads(ctx context.Context, ids []int64) (map[int6
 		COALESCE((SELECT original_conversation_id FROM source_merge_conversations smc WHERE smc.conversation_id = c.id), c.source_conversation_id)
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		JOIN conversations c ON c.id = m.conversation_id WHERE m.id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var conversation int64
 			var sourceType string
 			var sourceMessageID, threadKey sql.NullString
@@ -453,7 +455,7 @@ func (s *Store) emailFamilyNodes(ctx context.Context, ids []int64, scope string,
 		` + s.dialect.RFC822CanonicalIDExpr("m.rfc822_message_id") + `
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		WHERE ` + emailFamilyLiveClause + scope + ` AND m.id IN (%s) ORDER BY m.id`
-	err := queryInChunksContext(ctx, s.db, ids, scopeArgs, query, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, scopeArgs, query, func(rows *sqltrace.Rows) error {
 		node := &emailFamilyNode{keys: map[string][]string{}}
 		var sent sql.NullTime
 		var outcome sql.NullString
@@ -486,7 +488,7 @@ func (s *Store) emailFamilyNodes(ctx context.Context, ids []int64, scope string,
 	}
 	err = queryInChunksContext(ctx, s.db, ids, nil,
 		`SELECT message_id, kind, value FROM email_link_keys WHERE message_id IN (%s) ORDER BY message_id, kind, value`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id int64
 			var kind, value string
 			if err := rows.Scan(&id, &kind, &value); err != nil {

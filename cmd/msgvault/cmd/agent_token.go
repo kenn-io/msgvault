@@ -1,16 +1,15 @@
 package cmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -21,7 +20,6 @@ var (
 	agentTokenSourceIDs       string // comma-separated source IDs
 	agentTokenSenders         []string
 	agentTokenIncomingSenders []string
-	agentTokenJSON            bool
 )
 
 var agentTokenCmd = &cobra.Command{
@@ -40,61 +38,52 @@ var agentTokenIssueCmd = &cobra.Command{
 	Use:   "issue",
 	Short: "Issue a new agent grant token",
 	Args:  cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		if agentTokenLabel == "" {
-			return errors.New("--label is required")
-		}
-		sourceIDs, err := parseAgentTokenSourceIDs(agentTokenSourceIDs)
-		if err != nil {
-			return err
-		}
-		senderSelections, err := parseAgentTokenSenders(agentTokenSenders, "--sender")
-		if err != nil {
-			return err
-		}
-		incomingSenders, err := parseAgentTokenSenders(agentTokenIncomingSenders, "--incoming-sender")
-		if err != nil {
-			return err
-		}
-		expires, err := parseAgentTokenExpiry(agentTokenExpires, time.Now())
-		if err != nil {
-			return err
-		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		result, err := client.IssueAgentToken(cmd.Context(), agentTokenLabel, agentTokenPermissions, sourceIDs, senderSelections, incomingSenders, expires)
-		if err != nil {
-			return err
-		}
-		if agentTokenJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), result, json.Deterministic(true)) // issue output intentionally contains the one-time secret
-		}
-		printAgentTokenIssueResult(cmd, result)
-		return nil
-	},
+}
+
+func runAgentTokenIssue(cmd *cobra.Command, _ []string) (*generated.AgentTokenIssueResponse, error) {
+	if agentTokenLabel == "" {
+		return nil, errors.New("--label is required")
+	}
+	sourceIDs, err := parseAgentTokenSourceIDs(agentTokenSourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	senderSelections, err := parseAgentTokenSenders(agentTokenSenders, "--sender")
+	if err != nil {
+		return nil, err
+	}
+	incomingSenders, err := parseAgentTokenSenders(agentTokenIncomingSenders, "--incoming-sender")
+	if err != nil {
+		return nil, err
+	}
+	expires, err := parseAgentTokenExpiry(agentTokenExpires, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	client, _, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return nil, err
+	}
+	// The result intentionally contains the one-time secret.
+	return client.IssueAgentToken(cmd.Context(), agentTokenLabel, agentTokenPermissions, sourceIDs, senderSelections, incomingSenders, expires)
 }
 
 var agentTokenListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List agent grant tokens, including expired ones",
 	Args:  cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		tokens, err := client.ListAgentTokens(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if agentTokenJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), map[string]any{"tokens": tokens}, json.Deterministic(true))
-		}
-		printAgentTokenList(cmd, tokens)
-		return nil
-	},
+}
+
+func runAgentTokenList(cmd *cobra.Command, _ []string) (agentTokenListOutput, error) {
+	client, _, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return agentTokenListOutput{}, err
+	}
+	tokens, err := client.ListAgentTokens(cmd.Context())
+	if err != nil {
+		return agentTokenListOutput{}, err
+	}
+	return agentTokenListOutput{Tokens: tokens}, nil
 }
 
 var agentTokenRevokeCmd = &cobra.Command{
@@ -154,8 +143,7 @@ func parseAgentTokenSenders(values []string, flag string) (map[int64][]string, e
 	return result, nil
 }
 
-func printAgentTokenIssueResult(cmd *cobra.Command, r *generated.AgentTokenIssueResponse) {
-	w := cmd.OutOrStdout()
+func writeAgentTokenIssue(w io.Writer, r *generated.AgentTokenIssueResponse) error {
 	_, _ = fmt.Fprintf(w, "ID:          %s\n", r.ID)
 	_, _ = fmt.Fprintf(w, "Label:       %s\n", r.Label)
 	_, _ = fmt.Fprintf(w, "Permissions: %s\n", strings.Join(r.Permissions, ", "))
@@ -179,16 +167,21 @@ func printAgentTokenIssueResult(cmd *cobra.Command, r *generated.AgentTokenIssue
 		_, _ = fmt.Fprintf(w, "Daemon URL:  %s\n", r.DaemonURL)
 	}
 	_, _ = fmt.Fprintf(w, "\nSecret (store immediately — not shown again):\n%s\n", r.Secret)
+	return nil
 }
 
-func printAgentTokenList(cmd *cobra.Command, tokens []generated.AgentTokenView) {
-	if len(tokens) == 0 {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No agent tokens.")
-		return
+type agentTokenListOutput struct {
+	Tokens []generated.AgentTokenView `json:"tokens"`
+}
+
+func writeAgentTokenList(w io.Writer, list agentTokenListOutput) error {
+	if len(list.Tokens) == 0 {
+		_, _ = fmt.Fprintln(w, "No agent tokens.")
+		return nil
 	}
-	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	tw := newTableWriter(w)
 	_, _ = fmt.Fprintln(tw, "ID\tLABEL\tPERMISSIONS\tSOURCES\tCREATED\tEXPIRES")
-	for _, t := range tokens {
+	for _, t := range list.Tokens {
 		sourceParts := make([]string, len(t.Sources))
 		for i, s := range t.Sources {
 			sourceParts[i] = fmt.Sprintf("%d/%s/%s[%s]", s.ID, s.Type, s.Identifier, strings.Join(s.SenderKeys, ","))
@@ -205,7 +198,7 @@ func printAgentTokenList(cmd *cobra.Command, tokens []generated.AgentTokenView) 
 			agentExpiryLabel(t.ExpiresAt),
 		)
 	}
-	_ = tw.Flush()
+	return tw.Flush()
 }
 
 func init() {
@@ -223,8 +216,8 @@ func init() {
 		"Restrict one source's sender identity (repeat as SOURCE_ID=ADDRESS)")
 	agentTokenIssueCmd.Flags().StringArrayVar(&agentTokenIncomingSenders, "incoming-sender", nil,
 		"Restrict reads and archive writes to incoming From addresses (repeat as SOURCE_ID=ADDRESS)")
-	agentTokenIssueCmd.Flags().BoolVar(&agentTokenJSON, flagJSON, false, "Output as JSON")
-	agentTokenListCmd.Flags().BoolVar(&agentTokenJSON, flagJSON, false, "Output as JSON")
+	clioutput.BindResult(agentTokenIssueCmd, runAgentTokenIssue, clioutput.WriteCompactJSON, writeAgentTokenIssue)
+	clioutput.BindResult(agentTokenListCmd, runAgentTokenList, clioutput.WriteCompactJSON, writeAgentTokenList)
 }
 
 func parseAgentTokenExpiry(raw string, now time.Time) (time.Time, error) {

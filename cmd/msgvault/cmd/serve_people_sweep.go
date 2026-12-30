@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -17,6 +17,10 @@ import (
 )
 
 const peopleSweepJobName = "people-sweep"
+
+// peopleSweepMaxStartDelay keeps an overnight sweep that was missed while the
+// computer slept from starting local-model work during the day.
+const peopleSweepMaxStartDelay = time.Hour
 
 func addPeopleSweepJob(
 	s *scheduler.Scheduler,
@@ -26,7 +30,10 @@ func addPeopleSweepJob(
 	if !cfg.Enabled {
 		return nil
 	}
-	return s.AddJob(scheduler.Job{Name: peopleSweepJobName, Schedule: cfg.Schedule, Run: run})
+	return s.AddJob(scheduler.Job{
+		Name: peopleSweepJobName, Schedule: cfg.Schedule, Run: run,
+		MaxStartDelay: peopleSweepMaxStartDelay,
+	})
 }
 
 func newPeopleSweepScheduledRun(
@@ -51,18 +58,18 @@ func newPeopleSweepScheduledRun(
 // minimum interval and the new-activity check.
 func newPersonBriefManualRun(
 	cfg *config.Config, st *store.Store,
-) func(context.Context, int64) (api.PersonBriefRun, error) {
-	return func(ctx context.Context, personID int64) (api.PersonBriefRun, error) {
+) func(context.Context, int64) (directory.PersonBriefRun, error) {
+	return func(ctx context.Context, personID int64) (directory.PersonBriefRun, error) {
 		worker, err := newProductionPersonSweepWorker(cfg, st)
 		if err != nil {
-			return api.PersonBriefRun{}, err
+			return directory.PersonBriefRun{}, err
 		}
 		result, err := worker.Run(ctx, peoplesweep.RunRequest{
 			Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 			PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce,
 		})
 		if err != nil {
-			return api.PersonBriefRun{}, err
+			return directory.PersonBriefRun{}, err
 		}
 		return personBriefRunResult(personID, result), nil
 	}
@@ -72,8 +79,8 @@ func newPersonBriefManualRun(
 // about. A run that claimed no attempt for that person reports the run ID only.
 func personBriefRunResult(
 	personID int64, result peoplesweep.RunResult,
-) api.PersonBriefRun {
-	run := api.PersonBriefRun{RunID: result.RunID}
+) directory.PersonBriefRun {
+	run := directory.PersonBriefRun{RunID: result.RunID}
 	for _, person := range result.People {
 		if person.PersonID != personID {
 			continue
@@ -99,12 +106,13 @@ func newProductionPersonSweepWorker(
 	if err != nil {
 		return nil, err
 	}
-	sweepConfig := cfg.People.Sweep
+	sweepConfig, tiers := cfg.People.Sweep, cfg.People.Tiers
 	return &peoplesweep.Worker{
-		Config: sweepConfig, Store: st, Source: st,
+		Tiers: &tiers, Config: sweepConfig, Store: st, Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st,
 		Runner: runner, Catalog: st, Brief: st, Archive: st,
-		Clock: time.Now, NewID: uuid.NewString,
+		SenderAuthPins: cfg.SenderAuth.Pins(),
+		Clock:          time.Now, NewID: uuid.NewString,
 		WorkerID: peopleSweepJobName + "-" + uuid.NewString(),
 	}, nil
 }
@@ -123,5 +131,5 @@ func newProductionStructuredRunner(
 	credentials := peoplesweep.NewCredentialResolver(
 		peoplesweep.NewStoredCredentials(cfg.TokensDir()), os.LookupEnv,
 	)
-	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials)
+	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials, peoplesweep.WithSharedOffer(config.SharedOfferReader(cfg.ConfigFilePath())))
 }

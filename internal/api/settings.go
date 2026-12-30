@@ -9,17 +9,19 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -218,8 +220,6 @@ type settingDefinition struct {
 
 var settingsCatalog = []settingDefinition{
 	liveStringSetting("web.default_search_mode", "browser", []string{exploreSearchModeFullText, exploreSearchModeSemantic, exploreSearchModeHybrid}, func(c *config.Config) string { return c.Web.DefaultSearchMode }),
-	liveStringSetting("web.theme", "browser", []string{"system", "light", "dark"}, func(c *config.Config) string { return c.Web.Theme }),
-	liveStringSetting("web.density", "browser", []string{"compact", "comfortable"}, func(c *config.Config) string { return c.Web.Density }),
 	readOnlyStringSetting("server.bind_addr", "server", func(c *config.Config) string { return c.Server.BindAddr }),
 	readOnlyIntSetting("server.api_port", "server", func(c *config.Config) int { return c.Server.APIPort }),
 	readOnlySecretSetting("server.api_key", "server", func(s *Server, _ *config.Config) string { return s.cfg.Server.AuthenticationKey() }),
@@ -355,6 +355,8 @@ var settingsCatalog = []settingDefinition{
 	intSetting("teams.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.Teams.MaxMediaMB }),
 	intSetting("imessage.media_max_participants", settingsGroupAttachments, func(c *config.Config) int { return c.IMessage.MediaMaxParticipants }),
 	intSetting("imessage.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.IMessage.MaxMediaMB }),
+	configuredBoolSetting("telegram.media", settingsGroupAttachments, func(c *config.Config) bool { return c.Telegram.MediaEnabled() }, func(c *config.Config) bool { return c.Telegram.Media == nil }),
+	intSetting("telegram.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.Telegram.MaxMediaMB }),
 	stringSetting("activity.timezone", "archive", nil, func(c *config.Config) string { return c.Activity.Timezone }),
 	intSetting("activity.max_direct_counterparts", "archive", func(c *config.Config) int { return c.Activity.MaxDirectCounterparts }),
 	intSetting("activity.batch_size", "archive", func(c *config.Config) int { return c.Activity.BatchSize }),
@@ -383,23 +385,23 @@ var settingsCatalog = []settingDefinition{
 	stringSetting("integrations.kata.default_project", "integrations", nil, func(c *config.Config) string { return c.Integrations.Kata.DefaultProject }),
 }
 
-func (s *Server) registerSettingsRoutes(api huma.API) {
+func registerSettingsRoutes(api huma.API) {
 	get := rawAPIV1Operation("getSettings", http.MethodGet, "/settings", "Get browser-managed settings")
-	get.Responses = jsonResponsesFor[SettingsResponse](api)
-	addSettingsETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	addSettingsCredentialETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, get, s.handleGetSettings)
+	get.Responses = apiwire.JSONResponsesFor[SettingsResponse](api)
+	addSettingsETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	addSettingsCredentialETagHeader(get.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.RegisterRawRoute(api, get, withServer((*Server).handleGetSettings))
 
 	patch := rawAPIV1Operation("patchSettings", http.MethodPatch, "/settings", "Update browser-managed settings")
 	patch.Parameters = append(patch.Parameters, &huma.Param{
-		Name:        ifMatchHeaderName,
-		In:          headerParamLocation,
+		Name:        apiwire.IfMatchHeaderName,
+		In:          apiwire.HeaderParamLocation,
 		Description: "Strong ETag returned by the latest settings read",
 		Required:    true,
 		Schema:      &huma.Schema{Type: huma.TypeString},
 	})
-	patch.RequestBody = jsonRequestBodyFor[SettingsPatchRequest](api)
-	patch.Responses = jsonResponsesFor[SettingsResponse](api)
+	patch.RequestBody = apiwire.JSONRequestBodyFor[SettingsPatchRequest](api)
+	patch.Responses = apiwire.JSONResponsesFor[SettingsResponse](api)
 	for _, status := range []int{
 		http.StatusBadRequest,
 		http.StatusConflict,
@@ -407,19 +409,19 @@ func (s *Server) registerSettingsRoutes(api huma.API) {
 		http.StatusPreconditionRequired,
 		http.StatusUnprocessableEntity,
 	} {
-		patch.Responses[httpStatusKey(status)] = errorResponseFor(api)
+		patch.Responses[apiwire.HTTPStatusKey(status)] = apiwire.ErrorResponseFor(api)
 	}
-	addSettingsETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	addSettingsCredentialETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, patch, s.handlePatchSettings)
-	s.registerProviderCredentialSettingsRoutes(api)
-	s.registerPersonEnrichmentSettingsRoute(api)
-	s.registerPeopleInferenceSettingsRoute(api)
+	addSettingsETagHeader(patch.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	addSettingsCredentialETagHeader(patch.Responses[apiwire.HTTPStatusKey(http.StatusOK)])
+	apiwire.RegisterRawRoute(api, patch, withServer((*Server).handlePatchSettings))
+	registerProviderCredentialSettingsRoutes(api)
+	registerPersonEnrichmentSettingsRoute(api)
+	registerPeopleInferenceSettingsRoute(api)
 }
 
 func addSettingsETagHeader(response *huma.Response) {
 	response.Headers = map[string]*huma.Param{
-		etagHeaderName: {
+		apiwire.ETagHeaderName: {
 			Description: "Strong content hash for optimistic concurrency",
 			Schema:      &huma.Schema{Type: huma.TypeString},
 		},
@@ -566,97 +568,84 @@ func settingsDefinitionByKey() map[string]settingDefinition {
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	snapshot, cfg, err := s.readPersistedSettings()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	if err := validateSafePublicSettingsEndpoints(cfg); err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	credentials, err := providercredentials.Read(cfg.TokensDir())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	response, err := s.buildSettingsResponse(r.Context(), cfg, credentials, s.settingsPendingRestart.Load())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	w.Header().Set(etagHeaderName, snapshot.ETag)
+	w.Header().Set(apiwire.ETagHeaderName, snapshot.ETag)
 	w.Header().Set(settingsCredentialETagHeader, credentials.ETag)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
-	ifMatches := r.Header.Values(ifMatchHeaderName)
+	ifMatches := r.Header.Values(apiwire.IfMatchHeaderName)
 	if len(ifMatches) != 1 || strings.TrimSpace(ifMatches[0]) == "" {
-		writeError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
+		apiwire.WriteError(w, http.StatusPreconditionRequired, "if_match_required", "If-Match is required")
 		return
 	}
 	var request SettingsPatchRequest
 	decoder := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(decoder, &request); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
 		return
 	}
 	if err := json.UnmarshalDecode(decoder, &struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid settings request")
 		return
 	}
 	if len(request.Updates) == 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "At least one settings update is required")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "At least one settings update is required")
 		return
 	}
 	_, current, err := s.readPersistedSettings()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	if s.sharedTextProvider(r.Context(), current) {
 		for _, update := range request.Updates {
 			if sharedTextProviderSetting(update.Key) {
-				writeError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
+				apiwire.WriteError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
 				return
 			}
 		}
 	}
 	credentials, err := providercredentials.Read(current.TokensDir())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	edits, restartRequired, err := settingsEdits(current, request.Updates)
 	if err != nil {
 		if fieldErr, ok := errors.AsType[*vector.FieldError](err); ok {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
+			apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
 			return
 		}
 		if errors.Is(err, errInvalidSettingUpdate) {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
+			apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 			return
 		}
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	enabled, endpoint, touched := current.Integrations.Kata.Enabled, current.Integrations.Kata.Endpoint, false
-	for _, edit := range edits {
-		switch edit.Key {
-		case "integrations.kata.enabled":
-			enabled = edit.Value.(bool) //nolint:forcetypeassert // settingsEdits validates and converts the value.
-			touched = true
-		case "integrations.kata.endpoint":
-			endpoint = edit.Value.(string) //nolint:forcetypeassert // settingsEdits validates and converts the value.
-			touched = true
-		}
-	}
-	if touched && enabled && strings.TrimSpace(endpoint) == "" {
-		if _, err := taskclient.DiscoverLocalKata(r.Context()); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", taskclient.LocalKataMessage())
-			return
-		}
+	if message := connectionProblem(r.Context(), current.Integrations, edits); message != "" {
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", message)
+		return
 	}
 	suppressionEdits, updatedCredentials, generatedSuppression, err :=
 		prepareFirstEnrichmentEnable(current, request.Updates, credentials)
@@ -683,7 +672,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	loaded, err := s.cfg.ReloadConfigFile(snapshot)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
 	credentials, err = deleteStoredCredentials(current.TokensDir(), credentials,
@@ -694,25 +683,78 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	response, err := s.buildSettingsResponse(r.Context(), loaded, credentials, s.settingsPendingRestart.Load())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	w.Header().Set(etagHeaderName, snapshot.ETag)
+	w.Header().Set(apiwire.ETagHeaderName, snapshot.ETag)
 	w.Header().Set(settingsCredentialETagHeader, credentials.ETag)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
+}
+
+// connectionProblem says why an enabled task or Kata connection these edits
+// change can't work after a restart, or "" when nothing is known to stop it.
+func connectionProblem(ctx context.Context, current config.IntegrationsConfig, edits []config.Edit) string {
+	tasks, kata := current.Tasks, current.Kata
+	tasksEdited, kataEdited := false, false
+	for _, edit := range edits {
+		tasksEdited = tasksEdited || strings.HasPrefix(edit.Key, "integrations.tasks.")
+		kataEdited = kataEdited || strings.HasPrefix(edit.Key, "integrations.kata.")
+		switch value := edit.Value.(type) {
+		case bool:
+			switch edit.Key {
+			case "integrations.tasks.enabled":
+				tasks.Enabled = value
+			case "integrations.kata.enabled":
+				kata.Enabled = value
+			case "integrations.kata.trust_private_network":
+				kata.TrustPrivateNetwork = value
+			}
+		case string:
+			switch edit.Key {
+			case "integrations.tasks.endpoint":
+				tasks.Endpoint = value
+			case "integrations.tasks.api_key":
+				tasks.APIKey = value
+			case "integrations.kata.endpoint":
+				kata.Endpoint = value
+			case "integrations.kata.api_key":
+				kata.APIKey = value
+			}
+		}
+	}
+	needsKey := func(options taskclient.ClientOptions) bool {
+		_, err := taskclient.New(options)
+		return errors.Is(err, taskclient.ErrAuthenticationRequired)
+	}
+	if tasksEdited && tasks.Enabled && needsKey(taskclient.ClientOptions{Endpoint: tasks.Endpoint, APIKey: tasks.APIKey}) {
+		return taskclient.KeyRequiredMessage
+	}
+	if !kataEdited || !kata.Enabled {
+		return ""
+	}
+	if strings.TrimSpace(kata.Endpoint) == "" {
+		if _, err := taskclient.DiscoverLocalKata(ctx); err != nil {
+			return taskclient.NoLocalKataMessage
+		}
+		return ""
+	}
+	if needsKey(taskclient.ClientOptions{Endpoint: kata.Endpoint, APIKey: kata.APIKey, TrustPrivateNetwork: kata.TrustPrivateNetwork}) {
+		return taskclient.KeyRequiredMessage
+	}
+	return ""
 }
 
 func writeFirstEnrichmentEnableError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errSuppressionUnavailable):
-		writeError(w, http.StatusUnprocessableEntity, "suppression_key_unavailable",
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "suppression_key_unavailable",
 			"Person enrichment requires a valid host suppression key")
 	case errors.Is(err, providercredentials.ErrConflict):
-		writeError(w, http.StatusPreconditionFailed, "credential_conflict",
+		apiwire.WriteError(w, http.StatusPreconditionFailed, "credential_conflict",
 			"Provider credentials changed; reload settings and retry")
 	default:
-		writeError(w, http.StatusInternalServerError, "credential_store_unavailable",
+		apiwire.WriteError(w, http.StatusInternalServerError, "credential_store_unavailable",
 			"Provider credential store is unavailable")
 	}
 }
@@ -745,26 +787,26 @@ func (s *Server) commitSettingsEdits(
 func (s *Server) writeSettingsConfigError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errSuppressionRollbackFailed):
-		writeError(w, http.StatusInternalServerError, "credential_store_unavailable",
+		apiwire.WriteError(w, http.StatusInternalServerError, "credential_store_unavailable",
 			"Provider credential store is unavailable")
 	case errors.Is(err, config.ErrConfigChanged):
-		writeError(w, http.StatusInternalServerError, "settings_write_failed",
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_write_failed",
 			"Settings changed, but the write did not complete cleanly")
 	case errors.Is(err, config.ErrConfigConflict):
-		writeError(w, http.StatusPreconditionFailed, "settings_conflict", "The config file changed; reload settings and retry")
+		apiwire.WriteError(w, http.StatusPreconditionFailed, "settings_conflict", "The config file changed; reload settings and retry")
 	case errors.Is(err, config.ErrAmbiguousConfigTarget), errors.Is(err, config.ErrUnsafeConfigTarget):
-		writeError(w, http.StatusConflict, "settings_edit_rejected", "Settings could not be edited safely")
+		apiwire.WriteError(w, http.StatusConflict, "settings_edit_rejected", "Settings could not be edited safely")
 	case errors.Is(err, config.ErrInvalidConfigCandidate):
 		var fieldErr *vector.FieldError
 		if errors.As(err, &fieldErr) && errors.Is(fieldErr, vector.ErrRequired) {
 			if _, ok := settingsDefinitionByKey()[fieldErr.Key]; ok {
-				writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
+				apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
 				return
 			}
 		}
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 	default:
-		writeError(w, http.StatusInternalServerError, "settings_write_failed", "Could not write settings")
+		apiwire.WriteError(w, http.StatusInternalServerError, "settings_write_failed", "Could not write settings")
 	}
 }
 
@@ -790,10 +832,10 @@ func (s *Server) sharedTextProvider(ctx context.Context, saved *config.Config) b
 		return false
 	}
 	status, err := controller.Inspect(ctx)
-	if err != nil {
+	if err != nil || saved.Vector.ExplicitlyDisabled() {
 		return false
 	}
-	return status.Provider == "server" || (status.Provider == "builtin" && !saved.Vector.TextProviderConfigured())
+	return status.Provider == "server" && status.Enabled || (status.Provider == "builtin" && !saved.Vector.TextProviderConfigured())
 }
 
 // sharedTextProviderSettings are the settings the shared server supplies.
@@ -880,38 +922,28 @@ func (s *Server) buildSettingsResponse(
 	if err != nil {
 		return SettingsResponse{}, err
 	}
+	if len(providers) > 0 {
+		if reader, ok := s.store.(interface {
+			PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error)
+		}); ok {
+			states, err := reader.PersonEnrichmentProviderStatesContext(ctx, cfg.People.Enrichment)
+			if err != nil {
+				return SettingsResponse{}, err
+			}
+			for _, state := range states {
+				for i := range providers {
+					if providers[i].Name == state.Name && providers[i].Notice == "" {
+						providers[i].Notice = state.Notice
+					}
+				}
+			}
+		}
+	}
 	return SettingsResponse{
 		Groups: append([]SettingGroup(nil), settingsGroups...), Settings: settings,
 		PersonEnrichmentProviders: providers, CredentialETag: credentials.ETag,
 		PendingRestart: pendingRestart, InstanceID: s.instanceID,
 	}, nil
-}
-
-// credentialBinding ties an endpoint setting to the credential that gets sent
-// to it. When the endpoint's origin changes, the stored credential must not
-// silently follow: it is cleared unless the same PATCH explicitly provides a
-// replacement, so a retained secret can never be replayed to a new
-// destination after restart.
-type credentialBinding struct {
-	endpointKey     string
-	credentialKey   string
-	currentEndpoint func(*config.Config) string
-	credentialSet   func(*config.Config) bool
-}
-
-var credentialBindings = []credentialBinding{
-	{
-		endpointKey:     "integrations.tasks.endpoint",
-		credentialKey:   "integrations.tasks.api_key",
-		currentEndpoint: func(c *config.Config) string { return c.Integrations.Tasks.Endpoint },
-		credentialSet:   func(c *config.Config) bool { return c.Integrations.Tasks.APIKey != "" },
-	},
-	{
-		endpointKey:     "integrations.kata.endpoint",
-		credentialKey:   "integrations.kata.api_key",
-		currentEndpoint: func(c *config.Config) string { return c.Integrations.Kata.Endpoint },
-		credentialSet:   func(c *config.Config) bool { return c.Integrations.Kata.APIKey != "" },
-	},
 }
 
 // storedCredentialBinding ties an endpoint setting to the write-only provider
@@ -946,9 +978,13 @@ func staleStoredCredentialIDs(committed *config.Config, credentials providercred
 			ids = append(ids, binding.credentialID)
 		}
 	}
+	// Removal or a readable address elsewhere severs a key; invalid settings do not.
+	providers := committed.People.Enrichment.Providers
 	for _, id := range credentials.StoredPersonEnrichmentIDs() {
-		binding, ok := providerCredentialBindingForID(committed, id)
-		if !ok || storedCredentialOriginMismatch(credentials, id, binding.endpoint) {
+		if !slices.ContainsFunc(providers, func(p personenrichment.ProviderConfig) bool {
+			return providercredentials.PersonEnrichmentID(p.Name) == id &&
+				(safePublicProviderEndpoint(p.Endpoint) == "" || !storedCredentialOriginMismatch(credentials, id, p.Endpoint))
+		}) {
 			ids = append(ids, id)
 		}
 	}
@@ -981,59 +1017,6 @@ func deleteStoredCredentials(
 		credentials = next
 	}
 	return credentials, nil
-}
-
-// endpointOrigin reduces an endpoint to the destination that would receive
-// credentials: scheme plus host for URLs with a host, the socket or opaque
-// path otherwise, and the trimmed raw value when it is not a URL. Values that
-// cannot be proven to name the same destination compare as different, which
-// errs toward clearing the credential.
-func endpointOrigin(endpoint string) string {
-	trimmed := strings.TrimSpace(endpoint)
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" {
-		return trimmed
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if parsed.Host != "" {
-		// IPv6 interface zones are case-sensitive destination identities.
-		host, zone, zoned := strings.Cut(parsed.Host, "%")
-		origin := scheme + "://" + strings.ToLower(host)
-		if zoned {
-			origin += "%" + zone
-		}
-		return origin
-	}
-	return scheme + "://" + parsed.Opaque + parsed.Path
-}
-
-// credentialSeveranceEdits returns the extra edits that clear stored
-// credentials whose endpoint origin is being changed by this PATCH without an
-// explicit credential update alongside it.
-func credentialSeveranceEdits(current *config.Config, edits []config.Edit) []config.Edit {
-	byKey := make(map[string]any, len(edits))
-	for _, edit := range edits {
-		byKey[edit.Key] = edit.Value
-	}
-	var severance []config.Edit
-	for _, binding := range credentialBindings {
-		endpointValue, endpointEdited := byKey[binding.endpointKey]
-		if !endpointEdited {
-			continue
-		}
-		endpoint, ok := endpointValue.(string)
-		if !ok || endpointOrigin(endpoint) == endpointOrigin(binding.currentEndpoint(current)) {
-			continue
-		}
-		if _, credentialEdited := byKey[binding.credentialKey]; credentialEdited {
-			continue
-		}
-		if !binding.credentialSet(current) {
-			continue
-		}
-		severance = append(severance, config.Edit{Key: binding.credentialKey, Value: ""})
-	}
-	return severance
 }
 
 func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Edit, bool, error) {
@@ -1097,7 +1080,7 @@ func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Ed
 		}
 		restartRequired = restartRequired || definition.restartRequired
 	}
-	edits = append(edits, credentialSeveranceEdits(current, edits)...)
+	edits = append(edits, config.CredentialSeveranceEdits(current, edits)...)
 	return edits, restartRequired, nil
 }
 
@@ -1126,7 +1109,7 @@ func validateSettingUpdate(key string, value any, options []string) error {
 	case "log.sql_slow_ms", "beeper.media_max_participants", "beeper.max_media_mb",
 		"slack.media_max_participants", "slack.max_media_mb", "inline.media_max_participants", "inline.max_media_mb", "discord.media_max_participants",
 		"discord.max_media_mb", "teams.media_max_participants", "teams.max_media_mb",
-		"imessage.media_max_participants", "imessage.max_media_mb",
+		"imessage.media_max_participants", "imessage.max_media_mb", "telegram.max_media_mb",
 		"vector.search.max_page_size_hybrid":
 		integer, ok := value.(int)
 		if !ok || integer < 0 {

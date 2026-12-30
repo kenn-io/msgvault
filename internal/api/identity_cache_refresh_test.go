@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
@@ -128,7 +130,7 @@ func TestPersonMergeSlowRefresherReturnsStaleAndReleasesGate(t *testing.T) {
 		mergePath := fmt.Sprintf("/api/v1/people/%d/merge", survivor.ID)
 		mergeBody := fmt.Appendf(nil, `{"absorbed_person_id":%d}`, absorbed.ID)
 		mergeHeaders := map[string]string{
-			"If-Match":                    fmt.Sprintf(`%s, %s`, personETag(*survivor), personETag(*absorbed)),
+			"If-Match":                    fmt.Sprintf(`%s, %s`, directory.PersonETag(*survivor), directory.PersonETag(*absorbed)),
 			"Idempotency-Key":             "slow-refresh-merge-1",
 			apiprotocol.ClientClassHeader: apiprotocol.ClientClassCLI,
 		}
@@ -148,7 +150,7 @@ func TestPersonMergeSlowRefresherReturnsStaleAndReleasesGate(t *testing.T) {
 		_, _, held := gate.Holder()
 		assert.False(held, "operation gate must be released before waiting on derived cache refresh")
 
-		createResp := personMergeAPIRequest(t, srv, http.MethodPost, peoplePath,
+		createResp := personMergeAPIRequest(t, srv, http.MethodPost, directory.PeoplePath,
 			fmt.Appendf(nil, `{"participant_id":%d}`, unrelatedParticipant), nil)
 		require.Equal(http.StatusCreated, createResp.Code, createResp.Body.String())
 
@@ -163,7 +165,7 @@ func TestPersonMergeSlowRefresherReturnsStaleAndReleasesGate(t *testing.T) {
 		assert.Equal(survivor.ID, firstMerged.Person.ID)
 		assert.Positive(firstMerged.IdentityRevision)
 		assert.Equal(identityCacheStateStale, firstMerged.CacheState)
-		assert.Equal(personETag(firstMerged.Person), mergeResp.Header().Get("ETag"))
+		assert.Equal(directory.PersonETag(firstMerged.Person), mergeResp.Header().Get("ETag"))
 
 		// Confirm the merge committed durably while the refresher is still blocked.
 		persisted, getErr := st.GetPersonContext(t.Context(), survivor.ID)
@@ -296,7 +298,7 @@ func TestPersonSplitLinkMatchPatchAndBindingsSlowRefresherDoNotBlockGate(t *test
 		splitPath := fmt.Sprintf("/api/v1/people/%d/split", merged.Person.ID)
 		splitBody := fmt.Appendf(nil, `{"merge_id":%d,"participant_ids":[%d]}`, merged.Merge.ID, p2)
 		splitHeaders := map[string]string{
-			"If-Match":        personETag(merged.Person),
+			"If-Match":        directory.PersonETag(merged.Person),
 			"Idempotency-Key": "slow-refresh-split-1",
 		}
 		assertGateFreeDuringBlockedRefresh(
@@ -379,10 +381,10 @@ func TestPersonSplitLinkMatchPatchAndBindingsSlowRefresherDoNotBlockGate(t *test
 		assertGateFreeDuringBlockedRefresh(
 			func() *httptest.ResponseRecorder {
 				return personMergeAPIRequest(t, srv, http.MethodPatch,
-					fmt.Sprintf("%s/%d", peoplePath, current.ID),
+					fmt.Sprintf("%s/%d", directory.PeoplePath, current.ID),
 					[]byte(`{"display_name":"Renamed Survivor"}`),
 					map[string]string{
-						"If-Match":                    personETag(*current),
+						"If-Match":                    directory.PersonETag(*current),
 						apiprotocol.ClientClassHeader: apiprotocol.ClientClassCLI,
 					})
 			},
@@ -659,7 +661,7 @@ func TestRefreshIdentityCacheEndpointJoinsInFlightRefreshOffGate(t *testing.T) {
 				fmt.Sprintf("/api/v1/people/%d/merge", survivor.ID),
 				fmt.Appendf(nil, `{"absorbed_person_id":%d}`, absorbed.ID),
 				map[string]string{
-					"If-Match":        fmt.Sprintf(`%s, %s`, personETag(*survivor), personETag(*absorbed)),
+					"If-Match":        fmt.Sprintf(`%s, %s`, directory.PersonETag(*survivor), directory.PersonETag(*absorbed)),
 					"Idempotency-Key": "retry-join-merge",
 				})
 		}()
@@ -680,7 +682,7 @@ func TestRefreshIdentityCacheEndpointJoinsInFlightRefreshOffGate(t *testing.T) {
 		_, _, held := gate.Holder()
 		assert.False(held, "POST /api/v1/identity/cache-refresh must not hold the operation gate")
 
-		createResp := personMergeAPIRequest(t, srv, http.MethodPost, peoplePath,
+		createResp := personMergeAPIRequest(t, srv, http.MethodPost, directory.PeoplePath,
 			fmt.Appendf(nil, `{"participant_id":%d}`, p3), nil)
 		require.Equal(http.StatusCreated, createResp.Code, createResp.Body.String())
 
@@ -794,7 +796,7 @@ func TestBackupFreezeReturnsBusyWhenIdentityRefreshIgnoresCancel(t *testing.T) {
 		freezeResp := httptest.NewRecorder()
 		srv.Router().ServeHTTP(freezeResp, loopbackRequest(t.Context(), backupFreezeBeginPath, nil))
 		require.Equal(http.StatusServiceUnavailable, freezeResp.Code, freezeResp.Body.String())
-		var apiErr ErrorResponse
+		var apiErr apiwire.ErrorResponse
 		require.NoError(json.Unmarshal(freezeResp.Body.Bytes(), &apiErr))
 		assert.Equal("backup_readers_busy", apiErr.Error)
 

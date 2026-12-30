@@ -4,7 +4,9 @@ package senderauth
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"net/textproto"
+	"regexp"
 	"strings"
 
 	"github.com/emersion/go-msgauth/authres"
@@ -25,16 +27,58 @@ type Verdict struct {
 
 // Evaluate reads only the topmost Authentication-Results header.
 func Evaluate(block []byte, trusted []string, displayedFrom string) *Verdict {
+	// Single-message diagnostics can report headers parsed before a malformed line.
+	headers, _ := readHeaders(block)
+	verdict, _ := evaluate(headers, trusted, displayedFrom)
+	return verdict
+}
+
+// VerifiedMailbox requires a complete header parse and an archived From address
+// matching the participant receiving authorship. DMARC alone only checks the domain.
+func VerifiedMailbox(block []byte, trusted []string, displayedFrom string) bool {
+	headers, err := readHeaders(block)
+	if err != nil {
+		return false
+	}
+	verdict, from := evaluate(headers, trusted, displayedFrom)
+	if !verdict.Verified {
+		return false
+	}
+	// The verdict already compares IDNA domains. Match local parts as
+	// ingest does, preserving aliases, plus tags and embedded @ signs.
+	local, _, _ := strings.CutLast(from, "@")
+	displayed, _, _ := strings.CutLast(displayedFrom, "@")
+	return local != "" && strings.EqualFold(local, displayed)
+}
+
+var dmarcFailed = regexp.MustCompile(`(?i)(?:^|[;\s])dmarc\s*=\s*fail(?:[;\s]|$)`)
+
+// Failed reports whether the topmost Authentication-Results header says that the
+// domain of the From address did not send the message. It needs no pinned
+// receiver, because a sender has no reason to add such a result. The opposite
+// answer proves nothing.
+func Failed(results string) bool {
+	cleaned, ok := cleanResults(results)
+	return ok && dmarcFailed.MatchString(cleaned)
+}
+
+func readHeaders(block []byte) (textproto.MIMEHeader, error) {
+	headers, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(block))).ReadMIMEHeader()
+	if err != nil {
+		return headers, fmt.Errorf("read sender authentication headers: %w", err)
+	}
+	return headers, nil
+}
+
+func evaluate(headers textproto.MIMEHeader, trusted []string, displayedFrom string) (*Verdict, string) {
 	verdict := &Verdict{}
-	// Keep headers parsed before a malformed line in an archived message.
-	headers, _ := textproto.NewReader(bufio.NewReader(bytes.NewReader(block))).ReadMIMEHeader()
 	cleaned, ok := cleanResults(headers.Get("Authentication-Results"))
 	if !ok || cleaned == "" {
-		return verdict
+		return verdict, ""
 	}
 	id, results, err := authres.Parse(cleaned)
 	if err != nil {
-		return verdict
+		return verdict, ""
 	}
 	pinned := false
 	for _, pin := range trusted {
@@ -44,7 +88,7 @@ func Evaluate(block []byte, trusted []string, displayedFrom string) *Verdict {
 		}
 	}
 	if !pinned {
-		return verdict
+		return verdict, ""
 	}
 	verdict.AuthservID = id
 	seenSPF, seenDKIM, seenDMARC := false, false, false
@@ -77,8 +121,9 @@ func Evaluate(block []byte, trusted []string, displayedFrom string) *Verdict {
 		displayedDomain, displayedErr := idna.Lookup.ToASCII(mime.ExtractDomain(displayedFrom))
 		verdict.Verified = domainErr == nil && reportedErr == nil && displayedErr == nil &&
 			verdict.DMARC == "pass" && domain != "" && strings.EqualFold(reportedDomain, domain) && strings.EqualFold(domain, displayedDomain)
+		return verdict, from[0].Address
 	}
-	return verdict
+	return verdict, ""
 }
 
 // authres splits on semicolons and whitespace without recognizing quoted values.

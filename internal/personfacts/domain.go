@@ -13,6 +13,15 @@ import (
 // NormalizeDomain reduces a domain, URL, or email address to a lowercase
 // ASCII host suitable for deterministic organization matching.
 func NormalizeDomain(raw string) (string, error) {
+	return normalizeDomain(raw, true)
+}
+
+// NormalizeExactDomain preserves every host label, including www.
+func NormalizeExactDomain(raw string) (string, error) {
+	return normalizeDomain(raw, false)
+}
+
+func normalizeDomain(raw string, stripWWW bool) (string, error) {
 	candidate := strings.TrimSpace(raw)
 	if candidate == "" {
 		return "", errors.New("domain is required")
@@ -37,8 +46,8 @@ func NormalizeDomain(raw string) (string, error) {
 		return "", fmt.Errorf("convert domain to IDNA ASCII: %w", err)
 	}
 	ascii = strings.ToLower(strings.TrimSuffix(ascii, "."))
-	if withoutWWW, ok := strings.CutPrefix(ascii, "www."); ok {
-		ascii = withoutWWW
+	if stripWWW {
+		ascii = strings.TrimPrefix(ascii, "www.")
 	}
 	if err := validateDomainHost(ascii); err != nil {
 		return "", err

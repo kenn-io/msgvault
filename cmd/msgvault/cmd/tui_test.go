@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -25,7 +28,52 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/tui"
+	"go.uber.org/fx"
 )
+
+func openTestTUIBackend(ctx context.Context, t *testing.T) *tuiBackend {
+	t.Helper()
+	ctx, err := tuiClientContext(ctx, forceLocalTUI)
+	require.NoError(t, err)
+	var backend *tuiBackend
+	app, err := startCommandGraph(ctx, fx.Provide(openCommandClient, newTUIBackend), fx.Populate(&backend))
+	require.NoError(t, err)
+	// Release the backend even after the test context has ended.
+	t.Cleanup(func() { require.NoError(t, app.Stop(context.WithoutCancel(ctx))) })
+	return backend
+}
+
+func TestTUIExitJoinsInFlightNoticeRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		state := testInvocationWithConfig(lifecycleTestConfig(t.TempDir()))
+		var running, finished atomic.Bool
+		refreshing := make(chan struct{})
+		transport := testTransport(func(r *http.Request) (*http.Response, error) {
+			if running.Load() && r.URL.Path == "/health" {
+				close(refreshing)
+				<-r.Context().Done()
+				finished.Store(true)
+				return nil, r.Context().Err()
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"status":"ok","analytics_engine":"sql-fallback"}`)),
+			}, nil
+		})
+		client, err := daemonclient.New(daemonclient.Config{URL: "https://daemon.example", HTTPClient: &http.Client{Transport: transport}})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, client.Close()) })
+		failure := errors.New("terminal unavailable")
+		err = runClientCommand(t.Context(), func(context.Context, tuiSession) error {
+			running.Store(true)
+			<-refreshing
+			return failure
+		}, fx.Supply(state, client, HTTPStoreInfo{}), fx.Provide(newTUIBackend, newTUIGate, newTUIProgram))
+		require.ErrorIs(t, err, failure)
+		assert.True(t, finished.Load(), "the health request must finish before the session returns")
+	})
+}
 
 func TestOpenTUIEngineUsesConfiguredRemoteHTTP(t *testing.T) {
 	cfg := lifecycleTestConfig(t.TempDir())
@@ -34,17 +82,13 @@ func TestOpenTUIEngineUsesConfiguredRemoteHTTP(t *testing.T) {
 	require := require.New(t)
 
 	var requests atomic.Int32
-	srv := httptest.NewServer(tuiAccountsHandler(&requests, "remote@example.com"))
+	srv := httptest.NewServer(tuiAccountsHandler(t, &requests, "remote@example.com"))
 	t.Cleanup(srv.Close)
 	ctx := withTUIConfig(t, cfg)
 	cfg.Remote.URL = srv.URL
 	cfg.Remote.AllowInsecure = true
 
-	backend, err := openTUIBackend(ctx)
-	require.NoError(
-		err, "openTUIBackend")
-
-	t.Cleanup(backend.cleanup)
+	backend := openTestTUIBackend(ctx, t)
 
 	accounts, err := backend.engine.ListAccounts(t.Context())
 	require.NoError(
@@ -76,7 +120,7 @@ func TestOpenTUIEngineLocalFlagUsesLocalDaemonHTTP(t *testing.T) {
 	forceLocalTUI = true
 
 	var requests atomic.Int32
-	srv := httptest.NewServer(tuiAccountsHandler(&requests, "local@example.com"))
+	srv := httptest.NewServer(tuiAccountsHandler(t, &requests, "local@example.com"))
 	t.Cleanup(srv.Close)
 	host, portText, err := net.SplitHostPort(srv.Listener.Addr().String())
 	require.NoError(
@@ -99,16 +143,13 @@ func TestOpenTUIEngineLocalFlagUsesLocalDaemonHTTP(t *testing.T) {
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint(localCfg.Server.APIKey),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, srv, os.Getpid()),
 		},
 	})
 	require.NoError(
 		err, "write runtime")
 
-	backend, err := openTUIBackend(ctx)
-	require.NoError(
-		err, "openTUIBackend")
-
-	t.Cleanup(backend.cleanup)
+	backend := openTestTUIBackend(ctx, t)
 
 	accounts, err := backend.engine.ListAccounts(t.Context())
 	require.NoError(
@@ -136,7 +177,8 @@ func withTUIConfig(t *testing.T, c *config.Config) context.Context {
 	return testInvocationContext(t.Context(), c, invocationOptions{})
 }
 
-func tuiAccountsHandler(requests *atomic.Int32, email string) http.Handler {
+func tuiAccountsHandler(t *testing.T, requests *atomic.Int32, email string) http.Handler {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
 		Service: daemonService,
@@ -153,7 +195,7 @@ func tuiAccountsHandler(requests *atomic.Int32, email string) http.Handler {
 	mux.HandleFunc("/api/v1/cli/accounts", func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 			"accounts": []map[string]any{{
 				"id":            1,
 				"email":         email,
@@ -161,7 +203,7 @@ func tuiAccountsHandler(requests *atomic.Int32, email string) http.Handler {
 				"display_name":  "Test Account",
 				"message_count": 42,
 			}},
-		})
+		}))
 	})
 	return mux
 }
@@ -186,11 +228,11 @@ func TestTUISemanticSearcherFollowsIndexScope(t *testing.T) {
 				if tt.schemaVersion != "" {
 					body["api_schema_version"] = tt.schemaVersion
 				}
-				_ = json.NewEncoder(w).Encode(body)
+				assert.NoError(t, json.NewEncoder(w).Encode(body))
 			})
 			mux.HandleFunc("/api/v1/stats", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(tt.stats)
+				assert.NoError(t, json.NewEncoder(w).Encode(tt.stats))
 			})
 			srv := httptest.NewServer(mux)
 			t.Cleanup(srv.Close)
@@ -242,7 +284,7 @@ func TestAnalyticsCacheNotice(t *testing.T) {
 				if tt.mode != "" {
 					body["analytics_engine"] = tt.mode
 				}
-				_ = json.NewEncoder(w).Encode(body)
+				assert.NoError(t, json.NewEncoder(w).Encode(body))
 			})
 			srv := httptest.NewServer(mux)
 			t.Cleanup(srv.Close)
@@ -271,10 +313,10 @@ func TestAnalyticsCacheNoticeClearsAfterBackgroundSwap(t *testing.T) {
 			mode = api.AnalyticsModeDuckDB
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{
 			"status":           "ok",
 			"analytics_engine": mode,
-		})
+		}))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -308,7 +350,7 @@ func TestTUITimelineBackendRequiresTimelineSchema(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal("/api/v1/health", r.URL.Path)
-				_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": version})
+				assert.NoError(json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": version}))
 			}))
 			t.Cleanup(srv.Close)
 			client, err := daemonclient.New(daemonclient.Config{URL: srv.URL, AllowInsecure: true})

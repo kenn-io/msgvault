@@ -247,7 +247,7 @@ func (workerFailureSource) LoadPersonSweepWindow(_ context.Context, request Wind
 	return PersonWindow{Changes: []ArchiveChange{{Sequence: 1, PersonID: request.PersonID,
 		SourceLane: request.Lane}}, NextSequence: 1}, nil
 }
-func (workerFailureSource) LoadPersonFactState(context.Context, int64, personfacts.Catalog) (PersonFactState, error) {
+func (workerFailureSource) LoadPersonFactState(context.Context, int64, personfacts.Catalog, FactScope) (PersonFactState, error) {
 	return PersonFactState{}, nil
 }
 func (workerFailureSource) BuildPersonSweepEvidenceStatusChanges(context.Context, int64, []ArchiveChange) ([]personfacts.EvidenceStatusChange, error) {
@@ -293,6 +293,10 @@ type workerFailureSink struct{ err error }
 
 func (s workerFailureSink) ApplyPersonSweep(context.Context, ApplyRequest) (ApplyResult, error) {
 	return ApplyResult{}, s.err
+}
+
+func (workerFailureSink) RecheckPersonSweepEvidence(context.Context, Lease, personfacts.GenerationInput) (ApplyMutationMetadata, error) {
+	return ApplyMutationMetadata{}, nil
 }
 
 func (s workerFailureSink) ApplyPersonSweepStatusOnly(context.Context, StatusOnlyApplyRequest) (Lease, error) {
@@ -388,7 +392,7 @@ func (s *workerProductionSource) LoadPersonSweepWindow(_ context.Context, reques
 	}
 	return s.windows[request.Mode], nil
 }
-func (*workerProductionSource) LoadPersonFactState(context.Context, int64, personfacts.Catalog) (PersonFactState, error) {
+func (*workerProductionSource) LoadPersonFactState(context.Context, int64, personfacts.Catalog, FactScope) (PersonFactState, error) {
 	return PersonFactState{}, nil
 }
 func (*workerProductionSource) BuildPersonSweepEvidenceStatusChanges(context.Context, int64, []ArchiveChange) ([]personfacts.EvidenceStatusChange, error) {
@@ -477,6 +481,13 @@ func (a workerRepairAuthority) HasSuccessfulPersonInferenceCheck(context.Context
 
 func (a workerRepairAuthority) HasActivePersonInferenceConsent(context.Context, string) (bool, error) {
 	return a.consentErr == nil, a.consentErr
+}
+
+func (workerRepairAuthority) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (workerRepairAuthority) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
+	return true, nil
 }
 
 type workerRepairDriver struct {
@@ -892,6 +903,10 @@ type workerProductionSink struct {
 	briefErr     error
 }
 
+func (*workerProductionSink) RecheckPersonSweepEvidence(context.Context, Lease, personfacts.GenerationInput) (ApplyMutationMetadata, error) {
+	return ApplyMutationMetadata{}, nil
+}
+
 func (s *workerProductionSink) ApplyPersonSweepStatusOnly(_ context.Context, request StatusOnlyApplyRequest) (Lease, error) {
 	return request.Lease, s.err
 }
@@ -1295,4 +1310,10 @@ func TestPersonSweepWorkerNoChangedSeedAdvancesCursorWithoutProvider(t *testing.
 	requirements.Len(request.CursorAdvances, 1)
 	checks.Equal(int64(1), request.CursorAdvances[0].NextSequence)
 	checks.Equal(request.CursorAdvances, result.CursorAdvances)
+}
+
+func TestSharedOfferUnavailableIsPolicyFailure(t *testing.T) {
+	class, retry := classifyPersonSweepFailure(ErrSharedOfferUnavailable)
+	assert.Equal(t, FailurePolicy, class)
+	assert.Zero(t, retry)
 }

@@ -21,7 +21,7 @@ func TestOpenResolvesFileDirectoryAndBackup(t *testing.T) {
 	dir := linetest.Write(t, t.TempDir(), f)
 	backup := linetest.WriteBackup(t, t.TempDir(), f)
 	remapped := linetest.WriteBackup(t, t.TempDir(), f)
-	db, err := sql.Open("sqlite3", filepath.Join(remapped, "Manifest.db"))
+	db, err := sql.Open("sqlite3", filepath.Join(remapped, "Manifest.db")+"?_synchronous=OFF")
 	req.NoError(err)
 	var old string
 	req.NoError(db.QueryRowContext(t.Context(), `SELECT fileID FROM Files WHERE relativePath LIKE '%/Line.sqlite'`).Scan(&old))
@@ -162,7 +162,7 @@ func TestResumeTracksMessageStoreContents(t *testing.T) {
 			dir := linetest.Write(t, t.TempDir(), sampleFixture())
 			path := filepath.Join(dir, "Line.sqlite")
 			insert := func(path, id string, useWAL bool) *sql.DB {
-				db, err := sql.Open("sqlite3", path)
+				db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 				require.NoError(err)
 				if useWAL {
 					_, err = db.ExecContext(t.Context(), `PRAGMA journal_mode=WAL`)
@@ -229,14 +229,14 @@ func TestResumeTracksGroupStore(t *testing.T) {
 			dir := linetest.Write(t, t.TempDir(), f)
 			group := filepath.Join(dir, "UnifiedGroup.sqlite")
 			if change == "wal-appears" {
-				db, err := sql.Open("sqlite3", group)
+				db, err := sql.Open("sqlite3", group+"?_synchronous=OFF")
 				require.NoError(err)
 				_, err = db.ExecContext(t.Context(), `PRAGMA journal_mode=WAL`)
 				require.NoError(err)
 				require.NoError(db.Close())
 			}
 			if change == "same-size-wal" {
-				db, err := sql.Open("sqlite3", group)
+				db, err := sql.Open("sqlite3", group+"?_synchronous=OFF")
 				require.NoError(err)
 				defer func() { require.NoError(db.Close()) }()
 				_, err = db.ExecContext(t.Context(), `PRAGMA journal_mode=WAL`)
@@ -268,7 +268,7 @@ func TestResumeTracksGroupStore(t *testing.T) {
 			case "same-size":
 				before, err := os.Stat(group)
 				require.NoError(err)
-				db, err := sql.Open("sqlite3", group)
+				db, err := sql.Open("sqlite3", group+"?_synchronous=OFF")
 				require.NoError(err)
 				_, err = db.ExecContext(t.Context(), `UPDATE ZUNIFIEDGROUP SET ZNAME = 'New  club'`)
 				require.NoError(err)
@@ -283,7 +283,7 @@ func TestResumeTracksGroupStore(t *testing.T) {
 				require.NoError(err)
 				info, err := os.Stat(group)
 				require.NoError(err)
-				db, err := sql.Open("sqlite3", group)
+				db, err := sql.Open("sqlite3", group+"?_synchronous=OFF")
 				require.NoError(err)
 				defer func() { require.NoError(db.Close()) }()
 				_, err = db.ExecContext(t.Context(), `UPDATE ZUNIFIEDGROUP SET ZNAME = 'New  club'`)
@@ -300,7 +300,7 @@ func TestResumeTracksGroupStore(t *testing.T) {
 				info, err := os.Stat(wal)
 				require.NoError(err)
 				other := linetest.Write(t, t.TempDir(), f)
-				db, err := sql.Open("sqlite3", filepath.Join(other, "UnifiedGroup.sqlite"))
+				db, err := sql.Open("sqlite3", filepath.Join(other, "UnifiedGroup.sqlite")+"?_synchronous=OFF")
 				require.NoError(err)
 				defer func() { require.NoError(db.Close()) }()
 				_, err = db.ExecContext(t.Context(), `PRAGMA journal_mode=WAL`)
@@ -377,7 +377,7 @@ func TestChatsFindRenumberedOrMissingMemberTables(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			dir := linetest.Write(t, t.TempDir(), sampleFixture())
 			for file, list := range map[string][]string{"Line.sqlite": statements.store, "UnifiedGroup.sqlite": statements.groups} {
-				db, err := sql.Open("sqlite3", filepath.Join(dir, file))
+				db, err := sql.Open("sqlite3", filepath.Join(dir, file)+"?_synchronous=OFF")
 				require.NoError(err)
 				for _, statement := range list {
 					_, err := db.ExecContext(t.Context(), statement)

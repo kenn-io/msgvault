@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -49,14 +51,14 @@ type SearchCoverageResponse struct {
 	Actions           []SearchCoverageAction `json:"actions"`
 }
 
-func (s *Server) registerSearchCoverageRoute(api huma.API) {
+func registerSearchCoverageRoute(api huma.API) {
 	op := rawAPIV1Operation("getSearchCoverage", http.MethodPost, "/search/coverage", "Get semantic index coverage for an analytical context")
 	op.Tags = []string{"Exploration"}
-	op.RequestBody = jsonRequestBodyFor[SearchCoverageRequest](api)
-	op.Responses = jsonResponsesFor[SearchCoverageResponse](api)
-	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	op.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, op, s.handleSearchCoverage)
+	op.RequestBody = apiwire.JSONRequestBodyFor[SearchCoverageRequest](api)
+	op.Responses = apiwire.JSONResponsesFor[SearchCoverageResponse](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	op.Responses[apiwire.HTTPStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleSearchCoverage))
 }
 
 func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +70,7 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 	canonicalizeExploreRequest(&canonical)
 	ctx, err := exploreContext(canonical.Filters)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return
 	}
 	if err := s.resolveExploreIdentityContext(r.Context(), canonical.Filters, &ctx); err != nil {
@@ -77,11 +79,6 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	_, backend, cfg := s.vectorComponents()
 	ctx = semanticCoverageContext(ctx, cfg.Embed.Scope.BuildScope())
-	explorer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
-	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
-		return
-	}
 	response := SearchCoverageResponse{
 		Actions: make([]SearchCoverageAction, 0),
 	}
@@ -93,7 +90,12 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 		// this endpoint while semantic search is disabled or initializing).
 		response.Status, response.Detail = coverage.status, coverage.detail
 		response.Actions = s.searchCoverageActions(coverage.status, coverage.fullBuildAvailable)
-		writeJSON(w, http.StatusOK, response)
+		apiwire.WriteJSON(w, http.StatusOK, response)
+		return
+	}
+	explorer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
+	if !ok {
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	counter, _ := backend.(vector.FilteredCoverageBackend)
@@ -139,7 +141,7 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 			response.Status = SearchCoverageUnavailable
 			response.Detail = "Filtered semantic coverage could not be read"
 			response.Actions = s.searchCoverageActions(SearchCoverageUnavailable, false)
-			writeJSON(w, http.StatusOK, response)
+			apiwire.WriteJSON(w, http.StatusOK, response)
 			return
 		}
 		s.writeExploreError(r.Context(), w, err)
@@ -149,7 +151,7 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 		r.Context(), backend, cfg, coverage.resolvedStatus, coverage.detail,
 	)
 	if !sameCoverageGeneration(coverage.resolvedStatus, *generation, currentStatus, current) {
-		writeError(w, http.StatusServiceUnavailable, "vector_generation_changed",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_generation_changed",
 			"Vector generation changed while coverage was computed; retry")
 		return
 	}
@@ -218,7 +220,7 @@ func (s *Server) writeSearchCoverageCounts(
 		response.Status = SearchCoverageReady
 	}
 	response.Actions = s.searchCoverageActions(response.Status, coverage.fullBuildAvailable)
-	writeJSON(w, http.StatusOK, response)
+	apiwire.WriteJSON(w, http.StatusOK, response)
 }
 
 // searchCoverageCacheKey identifies one coverage computation: the canonical
@@ -285,26 +287,62 @@ func (s *Server) resolveSearchCoverageGeneration(
 		s.MarkVectorIndexStale(ctx, err)
 		_, detail = s.VectorStatus()
 		building, buildingErr := backend.BuildingGeneration(ctx)
-		fullBuildAvailable := buildingErr == nil && (building == nil ||
-			expectedFingerprint == "" || building.Fingerprint == expectedFingerprint)
+		fullBuildAvailable := buildingErr == nil && !s.embeddingBuildRequested() && !s.embeddingJobActive() &&
+			!vector.NewerGenerationPolicy(generation) && (building == nil || !vector.NewerGenerationPolicy(*building))
 		return SearchCoverageStale, detail, &generation, fullBuildAvailable && cachedStaleAdvice(detail) == vectorRebuildAdvice
-	case errors.Is(err, vector.ErrIndexBuilding):
+	case errors.Is(err, vector.ErrIndexBuilding), errors.Is(err, vector.ErrNotEnabled):
+		// An unfinished generation survives a failed pass or a daemon restart.
+		busy := s.embeddingBuildRequested()
+		if errors.Is(err, vector.ErrNotEnabled) {
+			if !busy {
+				return SearchCoverageUnavailable, "No vector generation has been initialized", nil, true
+			}
+			return SearchCoverageInitializing, "", nil, false
+		}
 		building, buildingErr := backend.BuildingGeneration(ctx)
 		if buildingErr != nil || building == nil {
 			return SearchCoverageUnavailable, "The building vector generation could not be read", nil, false
 		}
+		// A scheduled job can only continue a matching unfinished index.
+		if expectedFingerprint == "" || building.Fingerprint == expectedFingerprint {
+			busy = busy || s.embeddingJobActive()
+		}
+		if !busy {
+			if building.Fingerprint != expectedFingerprint && vector.NewerGenerationPolicy(*building) {
+				return SearchCoverageUnavailable, "This version of msgvault can't finish the semantic index. Update msgvault, then try again.", nil, false
+			}
+			return SearchCoverageUnavailable, "The first semantic index build stopped before it finished.", nil, true
+		}
 		if expectedFingerprint != "" && building.Fingerprint != expectedFingerprint {
-			return SearchCoverageUnavailable, "A vector build is running for a different embedding configuration", nil, false
+			return SearchCoverageInitializing, "A vector build is running for a different embedding configuration", nil, false
 		}
 		return SearchCoverageInitializing, "The first semantic index build is in progress", nil, false
-	case errors.Is(err, vector.ErrNotEnabled):
-		return SearchCoverageUnavailable, "No vector generation has been initialized", nil, true
 	default:
 		if detail == "" {
 			detail = "The vector generation state could not be read"
 		}
 		return SearchCoverageUnavailable, detail, nil, false
 	}
+}
+
+// embeddingBuildRequested reports local setup or a manual build, either of
+// which can create an index.
+func (s *Server) embeddingBuildRequested() bool {
+	s.importMu.Lock()
+	localSetupRunning := s.localSetup.Running
+	s.importMu.Unlock()
+	if localSetupRunning {
+		return true
+	}
+	// Manual builds yield the archive gate to sync between batches.
+	runner, ok := s.store.(interface{ EmbeddingsBuildRunning() bool })
+	return ok && runner.EmbeddingsBuildRunning()
+}
+
+func (s *Server) embeddingJobActive() bool {
+	var status vector.EmbeddingStatus
+	s.setEmbeddingSchedulerState(&status)
+	return status.Job.State != "idle"
 }
 
 func sameCoverageGeneration(

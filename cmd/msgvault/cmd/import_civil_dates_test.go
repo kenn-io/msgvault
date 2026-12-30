@@ -19,7 +19,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-// This test changes time.Local and command flag globals, so its subtests must remain serial.
 func TestChatImportCivilDateFlags(t *testing.T) {
 	for _, tc := range []struct{ zone, day, start string }{
 		{"America/Santiago", "2026-09-06", "2026-09-06T04:00:00Z"},
@@ -28,11 +27,9 @@ func TestChatImportCivilDateFlags(t *testing.T) {
 	} {
 		for _, flag := range []string{"after", "before"} {
 			t.Run(tc.zone+"/"+flag, func(t *testing.T) {
-				loc, err := time.LoadLocation(tc.zone)
-				require.NoError(t, err)
-				oldLocal := time.Local
-				t.Cleanup(func() { time.Local = oldLocal })
-				time.Local = loc
+				if runInTimezoneProcess(t, tc.zone) {
+					return
+				}
 
 				setImportDateFlag(t, importWhatsappCmd.Flags(), flag, tc.day)
 				after, before, whatsAppErr := parseWhatsAppDateWindow(importWhatsAppAfter, importWhatsAppBefore)

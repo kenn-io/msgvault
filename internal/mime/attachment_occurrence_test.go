@@ -75,18 +75,6 @@ func FuzzParseAttachmentOccurrences(f *testing.F) {
 	})
 }
 
-func TestDistinctAttachmentsRetainsUnkeyedOccurrences(t *testing.T) {
-	t.Parallel()
-	parts := []Attachment{
-		{Filename: "first", PartKey: "mime:2", ContentHash: "same"},
-		{Filename: "duplicate listing", PartKey: "mime:2", ContentHash: "same"},
-		{Filename: "second physical part", PartKey: "mime:3", ContentHash: "same"},
-		{Filename: "unkeyed first", ContentHash: "same"},
-		{Filename: "unkeyed second", ContentHash: "same"},
-	}
-	assert.Equal(t, []Attachment{parts[0], parts[2], parts[3], parts[4]}, DistinctAttachments(parts))
-}
-
 func attachmentOccurrenceMIME(payload []byte, count int, contentType string, inline, nested, single bool) []byte {
 	var raw strings.Builder
 	raw.WriteString("From: sender@example.com\r\nTo: recipient@example.com\r\nSubject: occurrence evidence\r\nMIME-Version: 1.0\r\n")

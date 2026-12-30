@@ -51,7 +51,9 @@ type Thread struct {
 	// `message_<N>.json` pattern. The parser skips them and records them
 	// here so the importer can log and count them without aborting the
 	// rest of the thread.
-	BadSiblings []string
+	BadSiblings       []string
+	UnreadDates       int
+	UnreadDateExample string
 }
 
 // Participant is a thread participant from the DYI export.
@@ -72,6 +74,9 @@ type Attachment struct {
 	MimeType string
 	// Filename is the base file name from the URI.
 	Filename string
+	// Unkeyed marks an attachment earlier parsers did not read, so a message
+	// archived without it updates in place.
+	Unkeyed bool
 }
 
 // Reaction is a reaction attached to a message.
@@ -92,7 +97,8 @@ type Message struct {
 	// Body is the rendered message body. Placeholders like "[sticker]" or
 	// "[call: 3m 12s]" are produced for non-text messages per plan D10.
 	Body string
-	// IdentityBody is the rendered body before reactions are appended.
+	// IdentityBody is the body used to key the message across reimports. It
+	// omits reactions and stays fixed when the rendering of Body changes.
 	IdentityBody string
 	// Attachments are any files referenced from this message.
 	Attachments []Attachment

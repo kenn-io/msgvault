@@ -67,8 +67,10 @@ This rotation gives accessible surfaces turns during persistent denial
 elsewhere. Completed surfaces rescan after real provider failures so later runs
 can find new comments on old organic posts. Missing or inaccessible objects
 never delete archived data. If a run hits the request budget, msgvault pauses
-and keeps the unfinished work for the next run. If a provider error happens,
-msgvault keeps partial writes and reports a failure.
+and keeps the unfinished work for the next run. If Meta reports that a post or
+comment no longer exists, msgvault keeps the archived copy, skips the replies it
+had not read yet, and continues. If any other provider error happens, msgvault
+keeps partial writes and reports a failure.
 
 The default budget is **1,000 API reads per Page per run**, which includes
 identity validation and nested reply reads. `--max-requests` must be positive:

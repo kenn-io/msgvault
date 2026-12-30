@@ -53,6 +53,8 @@ writes stay searchable, and unfinished work resumes on the next run. When a new
 complete cycle starts, it revisits old media with no creation-date cutoff to
 find late comments. To restart selected progress with fresh cursors under the
 same budget, run sync with `--full`; msgvault keeps and updates existing rows.
+If Meta reports that a media item or comment no longer exists, msgvault keeps
+the archived copy, skips the replies it had not read yet, and continues.
 Provider failures never reset progress automatically or delete archived history.
 
 Each media item becomes one Conversation, titled from its caption when one is

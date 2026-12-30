@@ -27,6 +27,7 @@ func TestTextParserHeaders(t *testing.T) {
 		{"android", "13/06/26, 21:25 - Mira: hello\nsecond\n\nlast\n", "dmy", "2026-06-13 21:25:00", "minute"},
 		{"ios", "\ufeff\u200e[6/13/2026, 9:25:15\u202fPM] Mira: hello\r\nsecond\r\n\r\nlast\r\n", "mdy", "2026-06-13 21:25:15", "second"},
 		{"ymd", "[2026/06/13, 21:25] Mira: hello\nsecond\n\nlast", "ymd", "2026-06-13 21:25:00", "minute"},
+		{"android-no-comma", "13/06/2026 21:25 - Mira: hello\nsecond\n\nlast\n", "dmy", "2026-06-13 21:25:00", "minute"},
 		{"dots", "13.06.2026, 9:25 p.m. - Mira: hello\nsecond\n\nlast", "dmy", "2026-06-13 21:25:00", "minute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,6 +77,15 @@ func TestTextParserNotices(t *testing.T) {
 	}
 }
 
+func TestTextParserConsecutiveNoComma(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	rows, _, err := parseTextForTest(t.Context(), strings.NewReader("13/06/2026 21:25 - Mira: hello\n13/06/2026 21:26 - Ivo: open"), "dmy", "UTC", textLimitsDefault)
+	require.NoError(err)
+	require.Len(rows, 2)
+	assert.Equal("Ivo", rows[1].Sender)
+	assert.Equal("open", rows[1].Body)
+}
+
 func TestTextParserRejects(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, order, zone, want string
@@ -83,10 +93,12 @@ func TestTextParserRejects(t *testing.T) {
 	}{
 		{"colon-separator", "13/6/26, 10:00 - Mira: one\n13/6/26, 10:01: Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"senderless-no-comma", "13/6/26, 10:00 - Mira: yes\n13/6/26 10:01 - Messages are encrypted", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
+		{"comma-in-no-comma-export", "13/6/26 10:00 - Mira: yes\n13/6/26, 10:01 - Ivo: no", "dmy", "UTC", "comma after the date differs", textLimitsDefault},
+		{"no-comma-dotted-agenda", "13/06/2026 21:25 - Maria: agenda\n12.05.2026 14:00 - Topic: details", "dmy", "UTC", "date separator differs", textLimitsDefault},
+		{"mixed-comma-and-delimiter", "13/6/26 10:00 - Mira: yes\n[13/6/26, 10:01 - Ivo: no", "dmy", "UTC", "line 2: mismatched header delimiter", textLimitsDefault},
 		{"day-month", "13/6/26, 10:00 - Mira: yes\n13 Jun 2026, 10:01 - Ivo: no", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"unicode-digits", "13/6/26, 10:00 - Mira: yes\n١٣/٦/٢٦، ١٠:٠١\u00a0–\u00a0Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header", textLimitsDefault},
 		{"dot-clock", "13/6/26, 10:00 - Mira: yes\n13/6/26 10.01 - Ivo: two", "dmy", "UTC", "line 2: unsupported or malformed TXT header; edit the line if it is message text", textLimitsDefault},
-		{"agenda-range", "13/6/26, 10:00 - Mira: agenda\n12.05.2026 14:00 - 16:00 appointment", "dmy", "UTC", "line 2: unsupported or malformed TXT header; edit the line if it is message text", textLimitsDefault},
 		{"preamble", "notes\n13/6/26, 10:00 - Mira: ok", "dmy", "UTC", "line 1: unsupported or malformed TXT header", textLimitsDefault},
 		{"invalid-date", "31/2/26, 10:00 - Mira: no", "dmy", "UTC", "day out of range", textLimitsDefault},
 		{"bad-clock", "13/6/26, 27:00 - Mira: no", "dmy", "UTC", "hour out of range", textLimitsDefault},

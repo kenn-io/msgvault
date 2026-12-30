@@ -30,13 +30,13 @@ Use --dry-run with an edit to preview it without writing.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil || id <= 0 {
-				return errors.New("message ID must be a positive archived message ID")
+				return validationErr(cmd, errors.New("message ID must be a positive archived message ID"))
 			}
 			var input *emailtags.MessageTagChange
 			if len(change.Add)+len(change.Remove) > 0 {
 				input = &change
 			} else if change.DryRun {
-				return errors.New("--dry-run requires --add or --remove")
+				return usageErr(cmd, errors.New("--dry-run requires --add or --remove"))
 			}
 			client := backend
 			if client == nil {

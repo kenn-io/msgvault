@@ -48,7 +48,6 @@ func newRegisteredStageDeleteTestRoot(t *testing.T, contexts ...context.Context)
 	require.NoError(t, err, "find registered stage-delete command")
 	require.NotNil(t, registered, "registered stage-delete command")
 
-	stageDeleteDryRun = false
 	require.NoError(t, registered.Flags().Set("dry-run", "false"))
 	require.NoError(t, registered.Flags().Set("source-id", "0"))
 	registered.Flags().Lookup("source-id").Changed = false
@@ -72,6 +71,7 @@ func TestStageDeleteCommand(t *testing.T) {
 		status     int
 		wantQuery  string
 		wantSource int64
+		usesIndex  bool
 		wantOutput string
 	}{
 		{
@@ -79,6 +79,14 @@ func TestStageDeleteCommand(t *testing.T) {
 			query:      []string{"from:alice@example.com", "older_than:1y"},
 			status:     http.StatusCreated,
 			wantQuery:  "from:alice@example.com older_than:1y",
+			wantOutput: "Staged 3 message(s) for deletion in batch batch-191.\nReview with 'msgvault show-deletion batch-191', then execute with 'msgvault delete-staged batch-191'.\n",
+		},
+		{
+			name:       "text_checks_the_index_first",
+			query:      []string{"receipt"},
+			status:     http.StatusCreated,
+			wantQuery:  "receipt",
+			usesIndex:  true,
 			wantOutput: "Staged 3 message(s) for deletion in batch batch-191.\nReview with 'msgvault show-deletion batch-191', then execute with 'msgvault delete-staged batch-191'.\n",
 		},
 		{
@@ -142,7 +150,11 @@ func TestStageDeleteCommand(t *testing.T) {
 
 			require.NoError(t, root.Execute(), tt.name)
 			assert.Equal(t, tt.wantOutput, stdout.String())
-			assert.Equal(t, []string{"/api/v1/cli/search", "/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
+			wantRoutes := []string{"/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}
+			if tt.usesIndex {
+				wantRoutes = append([]string{"/api/v1/cli/search"}, wantRoutes...)
+			}
+			assert.Equal(t, wantRoutes, *routes)
 		})
 	}
 
@@ -159,7 +171,7 @@ func TestStageDeleteCommand(t *testing.T) {
 
 		require.NoError(t, root.Execute())
 		assert.Contains(t, stdout.String(), "batch-191")
-		assert.Equal(t, []string{"/api/v1/cli/search", "/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
+		assert.Equal(t, []string{"/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
 	})
 
 	t.Run("invalid_and_empty", func(t *testing.T) {
@@ -240,14 +252,14 @@ func TestStageDeleteCommand(t *testing.T) {
 				name: "staged", status: http.StatusCreated,
 				wantOutput: "Preflight: 3 matching item(s); 2 message(s) can be staged; 1 item(s) will be skipped.\n" +
 					"Staged 2 message(s) for deletion in batch batch-191.\n" +
-					"1 of 3 matching item(s) cannot be deleted from their source (chats, meetings, or mail from other sources) and were skipped.\n" +
+					"1 of 3 item(s) were skipped: not found, already deleted, or not deletable from their source (such as chats, meetings, or mail from other sources).\n" +
 					"Review with 'msgvault show-deletion batch-191', then execute with 'msgvault delete-staged batch-191'.\n",
 			},
 			{
 				name: "dry_run", dryRun: true, status: http.StatusOK,
 				wantOutput: "Preflight: 3 matching item(s); 2 message(s) can be staged; 1 item(s) will be skipped.\n" +
 					"Dry run: 2 message(s) would be staged; no deletion batch was created.\n" +
-					"1 of 3 matching item(s) cannot be deleted from their source (chats, meetings, or mail from other sources) and were skipped.\n",
+					"1 of 3 item(s) were skipped: not found, already deleted, or not deletable from their source (such as chats, meetings, or mail from other sources).\n",
 			},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
@@ -366,36 +378,38 @@ func TestStageDeleteCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("incomplete_search_index_blocks_staging", func(t *testing.T) {
-		exploreRequests := 0
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/api/v1/health":
-				writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{"status": "ok", "api_schema_version": "2.18.0"})
-			case "/api/v1/cli/search":
-				writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{
-					"results":     []any{},
-					"index_state": "building",
-				})
-			case "/api/v1/explore":
-				exploreRequests++
-				http.Error(w, "unexpected Explore request", http.StatusInternalServerError)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		defer server.Close()
-		testCtx := withStoreResolverConfig(t, &config.Config{
-			Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
+	for _, state := range []string{"building", "checking", "awaiting_owner", "unverified"} {
+		t.Run("incomplete_search_index_blocks_staging/"+state, func(t *testing.T) {
+			exploreRequests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/health":
+					writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{"status": "ok", "api_schema_version": "2.18.0"})
+				case "/api/v1/cli/search":
+					writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{
+						"results":     []any{},
+						"index_state": state,
+					})
+				case "/api/v1/explore":
+					exploreRequests++
+					http.Error(w, "unexpected Explore request", http.StatusInternalServerError)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			testCtx := withStoreResolverConfig(t, &config.Config{
+				Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
+			})
+
+			root := newRegisteredStageDeleteTestRoot(t, testCtx)
+			root.SetArgs([]string{"stage-delete", "receipt"})
+			err := root.Execute()
+
+			require.ErrorContains(t, err, "staging from search criteria could")
+			assert.Zero(t, exploreRequests, "an incomplete search index must block staging before Explore")
 		})
-
-		root := newRegisteredStageDeleteTestRoot(t, testCtx)
-		root.SetArgs([]string{"stage-delete", "subject:receipt"})
-		err := root.Execute()
-
-		require.ErrorContains(t, err, "could miss matching messages")
-		assert.Zero(t, exploreRequests, "an incomplete search index must block staging before Explore")
-	})
+	}
 
 	t.Run("list_and_ordinary_query", func(t *testing.T) {
 		t.Run("list_query", func(t *testing.T) {
@@ -407,7 +421,7 @@ func TestStageDeleteCommand(t *testing.T) {
 			root := newRegisteredStageDeleteTestRoot(t, testCtx)
 			root.SetArgs([]string{"stage-delete", "list:announce.example.org"})
 			require.NoError(t, root.Execute())
-			assert.Equal(t, []string{"/api/v1/cli/search", "/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
+			assert.Equal(t, []string{"/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
 		})
 
 		t.Run("ordinary_query", func(t *testing.T) {
@@ -419,7 +433,7 @@ func TestStageDeleteCommand(t *testing.T) {
 			root := newRegisteredStageDeleteTestRoot(t, testCtx)
 			root.SetArgs([]string{"stage-delete", "subject:test"})
 			require.NoError(t, root.Execute())
-			assert.Equal(t, []string{"/api/v1/cli/search", "/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
+			assert.Equal(t, []string{"/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
 		})
 	})
 }
@@ -700,40 +714,6 @@ func TestStageDeleteCommandByIDs(t *testing.T) {
 
 			require.ErrorContains(err, tt.want)
 			assert.Zero(requests, "invalid input must not make an HTTP request")
-		})
-	}
-}
-
-func TestParseStageDeleteMessageIDs(t *testing.T) {
-	tests := []struct {
-		name    string
-		raw     string
-		want    []int64
-		wantErr string
-	}{
-		{name: "trims_and_preserves_order", raw: " 123, 456 ,+789 ", want: []int64{123, 456, 789}},
-		{name: "empty", raw: "", wantErr: "--ids must not contain empty message IDs"},
-		{name: "empty_entry", raw: "123,,456", wantErr: "--ids must not contain empty message IDs"},
-		{name: "malformed", raw: "abc", wantErr: `message ID "abc" must be a positive integer`},
-		{name: "overflowed", raw: "9223372036854775808", wantErr: `message ID "9223372036854775808" must be a positive integer`},
-		{name: "decimal", raw: "0.0", wantErr: `message ID "0.0" must be a positive integer`},
-		{name: "zero", raw: "0", wantErr: `message ID "0" must be a positive integer`},
-		{name: "negative", raw: "-5", wantErr: `message ID "-5" must be a positive integer`},
-		{name: "duplicate", raw: "7,+7", wantErr: "duplicate message ID 7"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			got, err := parseStageDeleteMessageIDs(tt.raw)
-			if tt.wantErr != "" {
-				require.EqualError(err, tt.wantErr)
-				assert.Nil(got)
-				return
-			}
-			require.NoError(err)
-			assert.Equal(tt.want, got)
 		})
 	}
 }

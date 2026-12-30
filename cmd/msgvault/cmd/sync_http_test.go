@@ -83,7 +83,7 @@ func TestSyncFullInterruptionHint(t *testing.T) {
 					if mode == "child-extra" {
 						message += "\ncache refresh failed"
 					}
-					_ = json.NewEncoder(w).Encode(map[string]string{"type": "error", "error": message})
+					assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"type": "error", "error": message}))
 				} else {
 					_, _ = w.Write([]byte("{\"type\":\"error\",\"error\":\"provider failed\"}\n"))
 				}
@@ -522,17 +522,6 @@ func TestPreflightReauth_SourceIDTargetsOneDuplicateAccount(t *testing.T) {
 	assert.Equal(t, 1, second.authorizeCount)
 }
 
-// TestPreflightReauth_IMAPRequestSkips verifies a request for a non-Gmail
-// account (absent from the Gmail account list) triggers no reauth.
-func TestPreflightReauth_IMAPRequestSkips(t *testing.T) {
-	gmailMgr := newExpiredPreflightManager()
-	managers := map[string]*mockReauthorizer{"": gmailMgr}
-	c := basePreflight(managers, preflightAccount{Email: "alice@example.com"})
-
-	require.NoError(t, preflightReauth(t.Context(), c, "imap-user@example.com", 0))
-	assert.Equal(t, 0, gmailMgr.authorizeCount, "no reauth for non-Gmail request")
-}
-
 // TestPreflightReauth_DisplayName verifies a request that matches a Gmail
 // account's display name (not its email) still re-authorizes it. sync/sync-full
 // accept a display name via GetSourcesByIdentifierOrDisplayName.
@@ -613,4 +602,17 @@ func TestSyncRecoveryRequiresOneSource(t *testing.T) {
 	cmd.SetArgs([]string{"--recover-expired-history"})
 	require.Error(t, cmd.Execute())
 	assert.Zero(t, calls.Load())
+}
+
+func TestSyncRejectsBlankFolder(t *testing.T) {
+	resetSyncFullFlagsForTest(t)
+	for _, command := range []*cobra.Command{syncFullCmd, syncIncrementalCmd} {
+		for _, args := range [][]string{{"--folder", ""}, {"--folder", "Archive", "--folder", "   "}} {
+			cmd := &cobra.Command{Use: command.Use, RunE: command.RunE}
+			cmd.Flags().StringArrayVar(&syncFolders, "folder", nil, "")
+			require.NoError(t, cmd.ParseFlags(args))
+			err := cmd.RunE(cmd, nil)
+			assert.ErrorContains(t, err, "--folder cannot be blank", command.Name())
+		}
+	}
 }

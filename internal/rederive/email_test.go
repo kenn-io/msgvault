@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -48,7 +49,12 @@ func TestEmailRebuildsArchivedText(t *testing.T) {
 	require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{sender}, []string{"Repaired"}))
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = 'chat', sender_id = ? WHERE id = ?"), sender, id)
 	require.NoError(err)
-	Heal(t.Context(), slog.New(slog.DiscardHandler), st, src)
+	logger := slog.New(slog.DiscardHandler)
+	Heal(t.Context(), logger, st, src)
+	old, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(err)
+	assert.Equal("HeizkÃ¶rper", old)
+	require.True(HealEmailText(t.Context(), logger, st, src))
 	var body, html string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT body_text, body_html FROM message_bodies WHERE message_id = ?"), id).Scan(&body, &html))
 	assert.Equal("Heizkörper", body)
@@ -58,6 +64,31 @@ func TestEmailRebuildsArchivedText(t *testing.T) {
 		require.NoError(err)
 		require.Len(matches, 1, query)
 	}
+}
+
+func TestEmailEmptySourceNeedsNoBackgroundRepair(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "new@example.net")
+	require.NoError(t, err)
+	logger := slog.New(slog.DiscardHandler)
+	Heal(t.Context(), logger, st, src)
+	assert.False(t, HealEmailText(t.Context(), logger, st, src))
+}
+
+func TestEmailSyncRetriesFailedBackgroundSave(t *testing.T) {
+	st, src, id := archiveEmailSource(t, "imap", "HeizkÃ¶rper")
+	logger := slog.New(slog.DiscardHandler)
+	drop := failEmailCheckpointWrite(t, st, "messages", "UPDATE OF snippet", fmt.Sprintf("NEW.id = %d", id))
+	require.True(t, HealEmailText(t.Context(), logger, st, src))
+	drop()
+	require.False(t, HealEmailText(t.Context(), logger, st, src))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "HeizkÃ¶rper", body)
+	Heal(t.Context(), logger, st, src)
+	body, err = st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "Heizkörper", body)
 }
 
 func TestEmailRetriesFailedRowsAndResumesAfterCancellation(t *testing.T) {
@@ -136,10 +167,10 @@ func TestEmailFirstSyncBoundsReadQueries(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
 	t.Cleanup(func() {
 		slog.SetDefault(previous)
-		store.ConfigureSQLLogging(store.SQLLogOptions{})
+		sqltrace.Configure(sqltrace.Options{})
 	})
 	sum, _, err := RunIfStale(t.Context(), st, src.SourceType, src.Identifier, src.ID, nil)
 	require.NoError(err)
@@ -147,7 +178,8 @@ func TestEmailFirstSyncBoundsReadQueries(t *testing.T) {
 	reads := strings.Count(logs.String(), `"kind":"query`)
 	// Each row needs its MIME/envelope scan and FTS comparison. Fixed reads
 	// cover the pending sweep, completion, retry phase, and scan exhaustion.
-	require.LessOrEqual(reads, 2*32+5, "first-sync repair must share stored-envelope reads with the bounded MIME scan")
+	// The one-time calendar text rebuild adds a completion lookup and a scan.
+	require.LessOrEqual(reads, 2*32+7, "first-sync repair must share stored-envelope reads with the bounded MIME scan")
 }
 
 func TestEmailPreservesProviderSnippets(t *testing.T) {
@@ -180,7 +212,7 @@ func TestEmailCurrentTextKeepsCache(t *testing.T) {
 	archiveCurrentEmail(t, st, src, "current")
 	beforeRevision := derivedDataRevision(t, st)
 	var logs bytes.Buffer
-	Heal(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), st, src)
+	HealEmailText(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), st, src)
 	assert.Contains(t, logs.String(), "checked archived message text")
 	assert.Equal(t, beforeRevision, derivedDataRevision(t, st))
 }
@@ -388,11 +420,11 @@ func TestEmailRederivationRetriesPostCommitInvite(t *testing.T) {
 func TestEmailRederivationExtractsMissingInvites(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	st, src, id := archiveEmailSource(t, "gmail", "Invitation")
-	raw := []byte("From: organizer@example.com\r\nContent-Type: multipart/alternative; boundary=invite\r\n\r\n--invite\r\nContent-Type: text/plain\r\n\r\nInvitation\r\n--invite\r\nContent-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:backfill@example.org\r\nDTSTART:20270302T120000Z\r\nSUMMARY:Archived invite\r\nORGANIZER:mailto:organizer@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--invite--\r\n")
-	// Represent retained MIME written before invitation extraction existed.
+	raw := []byte("From: organizer@example.com\r\nContent-Type: multipart/alternative; boundary=invite\r\n\r\n--invite\r\nContent-Type: text/plain\r\n\r\nInvitation\r\n--invite\r\nContent-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:backfill@example.org\r\nDTSTART:20270302\r\nSUMMARY:Archived invite\r\nORGANIZER:mailto:organizer@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--invite--\r\n")
+	// Represent retained MIME written when bare dates were ignored.
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_raw SET raw_data=?, compression=NULL WHERE message_id=?`), raw, id)
 	requirements.NoError(err)
-	requirements.NoError(st.MarkMigrationApplied(LedgerKey(src.SourceType, src.Identifier, "email-v2")))
+	requirements.NoError(st.MarkMigrationApplied(LedgerKey(src.SourceType, src.Identifier, "email-v4")))
 	sum, _, err := RunIfStale(t.Context(), st, src.SourceType, src.Identifier, src.ID, nil)
 	requirements.NoError(err)
 	assertions.Zero(sum.Errors)

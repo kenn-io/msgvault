@@ -80,6 +80,7 @@ there.`,
 			return runImportIMazingCSV(cmd, args[0], opts)
 		},
 	}
+	command.Flags().BoolVar(&opts.NoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	command.Flags().StringVar(&opts.Owner, "me", "", "your phone number or email address")
 	command.Flags().StringVar(&opts.ContactsPath, "contacts", "", "vCard file used to fill empty participant names")
 	command.Flags().StringVar(&opts.Timezone, "timezone", "",

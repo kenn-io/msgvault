@@ -447,9 +447,9 @@ func TestPreprocess(t *testing.T) {
 		},
 		{
 			// Regression: an oversized inline-image tag (long enough that
-			// reHTMLTag's 500-char ceiling does not match the whole tag)
+			// stripHTMLTags' value limit does not match the whole tag)
 			// must still come out clean. The fix relies on stripping the
-			// base64 payload *before* the HTML pass so reHTMLTag has a
+			// base64 payload *before* the HTML pass so stripHTMLTags has a
 			// small carcass left to sweep.
 			name:    "StripPipelineSweepsOversizedImgTag",
 			subject: "",

@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sqldialect"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 // TopicAuthor is one message with the contact that wrote it.
@@ -810,7 +811,7 @@ func (s *Store) participantHasAutomatedRawPayloadContext(
 		if err := rows.Scan(&compressed, &compression); err != nil {
 			return false, fmt.Errorf("scan declared person raw message: %w", err)
 		}
-		raw, err := decodeMessageRaw(compressed, sql.NullString{String: compression, Valid: compression != ""})
+		raw, err := rawmessage.Decode(compressed, sql.NullString{String: compression, Valid: compression != ""})
 		if err != nil || len(raw) == 0 {
 			continue
 		}

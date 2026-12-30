@@ -11,9 +11,9 @@ export interface CalendarRequest {
   account: string;
   action: CalendarRequestAction;
   add_attendees?: string[];
-  /** Required for event mutations. For freebusy or conflicts, use this as the target or omit it and provide calendar_ids. */
+  /** Required for event mutations. For freebusy, use this as the target or omit it and provide calendar_ids. conflicts needs calendar_ids. */
   calendar_id?: string;
-  /** Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted. */
+  /** Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted. conflicts needs at least two different calendars. */
   calendar_ids?: string[];
   destination?: string;
   dry_run?: boolean;

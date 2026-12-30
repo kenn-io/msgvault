@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // IdentityObservation is one address occurrence in message envelope metadata.
@@ -145,7 +147,7 @@ func (s *Store) ScanIdentityObservationsForSourceMessageIDsContext(
 		FROM messages m
 		WHERE `+FullMessageWhere("m")+` AND m.source_id = ? AND m.source_message_id IN (%s)
 		ORDER BY m.id
-	`, func(rows *loggedRows) error {
+	`, func(rows *sqltrace.Rows) error {
 		message, scanErr := scanIdentityDiscoveryMessage(rows)
 		if scanErr != nil {
 			return scanErr
@@ -165,7 +167,7 @@ func (s *Store) ScanIdentityObservationsForSourceMessageIDsContext(
 	return s.scanIdentityObservationsContext(ctx, sourceID, messages)
 }
 
-func scanIdentityDiscoveryMessages(rows *loggedRows) ([]identityDiscoveryMessage, error) {
+func scanIdentityDiscoveryMessages(rows *sqltrace.Rows) ([]identityDiscoveryMessage, error) {
 	defer func() { _ = rows.Close() }()
 	var messages []identityDiscoveryMessage
 	for rows.Next() {
@@ -252,7 +254,7 @@ func (s *Store) scanIdentityObservationsContext(
 		  AND mr.recipient_type IN ('from', 'to', 'cc', 'bcc')
 		  AND `+address+` IS NOT NULL
 		ORDER BY m.id, mr.id
-	`, func(rows *loggedRows) error {
+	`, func(rows *sqltrace.Rows) error {
 		var observation IdentityObservation
 		var identifier sql.NullString
 		if err := rows.Scan(
@@ -437,6 +439,11 @@ func (s *Store) addAccountIdentityConfirmationChunkOnce(
 	return outcomes, nil
 }
 
+// ParticipantIDsForAddressesContext returns the participants that have one of the addresses.
+func (s *Store) ParticipantIDsForAddressesContext(ctx context.Context, addresses []string) ([]int64, error) {
+	return participantIDsForAddressesContext(ctx, s.db, addresses)
+}
+
 // participantIDsForAddressesContext resolves only senders the ownership fallback can match.
 func participantIDsForAddressesContext(
 	ctx context.Context,
@@ -444,7 +451,7 @@ func participantIDsForAddressesContext(
 	addresses []string,
 ) ([]int64, error) {
 	participantIDs := make(map[int64]struct{})
-	scanParticipantID := func(rows *loggedRows) error {
+	scanParticipantID := func(rows *sqltrace.Rows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return fmt.Errorf("scan confirmation participant id: %w", err)

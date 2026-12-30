@@ -4,35 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/signal"
-	"slices"
+	"io"
 	"strings"
-	"syscall"
 	"time"
 
-	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/oauth"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
-	"golang.org/x/oauth2"
+	"go.kenn.io/msgvault/internal/synccmd"
 )
-
-// isIncrementalSyncSource reports whether 'msgvault sync' downloads src.
-func isIncrementalSyncSource(src *store.Source) bool {
-	switch src.SourceType {
-	case sourceTypeGmail, sourceTypeIMAP, sourceTypeMSMail:
-		return true
-	}
-	return false
-}
 
 var syncRecoverExpiredHistory bool
 
 var syncIncrementalCmd = &cobra.Command{
 	Use:     "sync [email]",
+	PreRunE: refuseBlankSelector("account", "skip-folder"),
 	Aliases: []string{"sync-incremental"},
 	Short:   "Sync new mail from Gmail, IMAP, and Microsoft accounts",
 	Long: `Fetch new and changed mail for email accounts. Gmail uses the History API
@@ -56,230 +47,109 @@ Accounts configured to stop require --recover-expired-history to recover.`,
   msgvault sync you@example.com   # Sync specific account`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if isDaemonCLISubprocess() {
-			return runSyncIncrementalLocal(cmd, args)
+		if err := validateSyncFolders(cmd); err != nil {
+			return err
 		}
 		return runSyncIncrementalHTTP(cmd, args)
 	},
 }
 
-func runSyncIncrementalLocal(cmd *cobra.Command, args []string) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil || state.logger == nil {
-		return errors.New("configuration is unavailable")
-	}
+func runManualSync(ctx context.Context, s *store.Store, req api.CLISyncRequest, out io.Writer, migrate func() error) error {
+	state := invocationFromContext(ctx)
 	cfg := state.cfg
-	logger := state.logger
-	selector, selectorSet, err := incrementalSyncSelector(cmd, args)
-	if err != nil {
-		return usageErr(cmd, err)
-	}
-	s, cleanup, err := openConversationPolicyWriterForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	dbPath := cfg.DatabaseDSN()
-
-	// Set up context with cancellation before any sync calls
-	// so Ctrl+C always saves checkpoints.
-	ctx, cancel := context.WithCancel(cmd.Context())
-	defer cancel()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		fmt.Println("\nInterrupted. Saving checkpoint...")
-		cancel()
-	}()
-
-	// Embedding is no longer driven by sync: newly-ingested messages
-	// get embed_gen = NULL by column default and the scan-and-fill
-	// embed worker (msgvault embeddings build / the serve daemon)
-	// picks them up.
-
-	getOAuthMgr := oauthManagerCache(invocationFromCommand(cmd))
-
-	// Determine which accounts to sync.
-	type syncTarget struct {
-		source *store.Source
-		email  string
-	}
-	var gmailTargets []syncTarget
-	var imapTargets []*store.Source
-	var msmailTargets []*store.Source
-	var syncErrors []string
-
-	if selectorSet {
-		// Resolve all sources for the identifier and route
-		// each by type, same as sync-full.
-		allMatches, legacy, lookupErr := resolveSyncSources(s, selector)
-		if lookupErr != nil {
-			return lookupErr
-		}
-		if err := validateIncrementalSyncSources(allMatches, selector); err != nil {
-			return err
-		}
-		for _, src := range activeSyncSources(allMatches) {
-			switch src.SourceType {
-			case sourceTypeGmail:
-				gmailTargets = append(gmailTargets, syncTarget{source: src, email: src.Identifier})
-			case sourceTypeIMAP:
-				imapTargets = append(imapTargets, src)
-			case sourceTypeMSMail:
-				msmailTargets = append(msmailTargets, src)
-			}
-		}
-		if len(gmailTargets) == 0 && len(imapTargets) == 0 && len(msmailTargets) == 0 {
-			if len(allMatches) > 0 {
-				return fmt.Errorf("%s exists but its source type cannot be synced (only gmail, imap and msmail are supported)", syncSelectorLabel(selector))
-			}
-			if legacy {
-				// Token not in DB — assume Gmail (legacy behaviour).
-				gmailTargets = []syncTarget{{email: selector.Account}}
-			}
-		}
-	} else {
-		// Discover all sources.
-		allSources, err := s.ListSources("")
-		if err != nil {
-			return fmt.Errorf("list sources: %w", err)
-		}
-		if !slices.ContainsFunc(allSources, isIncrementalSyncSource) {
-			return errors.New("no email accounts to sync; add one with 'msgvault add-account <gmail>', 'add-imap', or 'add-o365' (file imports are not synced)")
-		}
-		allSources = activeSyncSources(allSources)
-		for _, src := range allSources {
+	getOAuthMgr := oauthManagerCache(state)
+	mail := synccmd.Mail{
+		Store: s,
+		Out:   out,
+		SkipReason: func(ctx context.Context, src *store.Source) (string, error) {
 			switch src.SourceType {
 			case sourceTypeGmail:
 				if !cfg.OAuth.HasAnyConfig() {
-					fmt.Printf("Skipping %s (OAuth not configured)\n", src.Identifier)
-					continue
+					return fmt.Sprintf("Skipping %s (OAuth not configured)", src.Identifier), nil
 				}
-				appName := sourceOAuthApp(src)
-				if !src.SyncCursor.Valid || src.SyncCursor.String == "" {
-					fmt.Printf("Skipping %s (no history ID - run 'sync-full' first)\n", src.Identifier)
-					continue
+				if !req.Full && (!src.SyncCursor.Valid || src.SyncCursor.String == "") {
+					return fmt.Sprintf("Skipping %s (no history ID - run 'sync-full' first)", src.Identifier), nil
 				}
-				// Service accounts are always ready
-				if saKey := cfg.OAuth.ServiceAccountKeyFor(appName); saKey == "" {
-					mgr, mgrErr := getOAuthMgr(ctx, appName)
-					if mgrErr != nil {
-						syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, mgrErr))
-						continue
-					}
-					info, readErr := mgr.InspectToken(cmd.Context(), src.Identifier)
-					if readErr != nil && mgr.CommandTokens() {
-						syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, readErr))
-						continue
-					}
-					if !info.Exists {
-						fmt.Printf("Skipping %s (no OAuth token - run 'add-account' first)\n", src.Identifier)
-						continue
-					}
+				app := sourceOAuthApp(src)
+				if cfg.OAuth.ServiceAccountKeyFor(app) != "" {
+					return "", nil
 				}
-				gmailTargets = append(gmailTargets, syncTarget{source: src, email: src.Identifier})
+				mgr, err := getOAuthMgr(ctx, app)
+				if err != nil {
+					return "", err
+				}
+				info, err := mgr.InspectToken(ctx, src.Identifier)
+				if err != nil && mgr.CommandTokens() {
+					return "", err
+				}
+				if !info.Exists {
+					return fmt.Sprintf("Skipping %s (no OAuth token - run 'add-account' first)", src.Identifier), nil
+				}
 			case sourceTypeIMAP:
-				skipMsg, parseErr := imapSkipReason(src, cfg, logger)
-				if parseErr != nil {
-					syncErrors = append(syncErrors, fmt.Sprintf("%s: malformed sync_config: %v", src.Identifier, parseErr))
-					continue
+				reason, err := imapSkipReason(src, cfg, state.logger)
+				if err != nil {
+					return "", fmt.Errorf("malformed sync_config: %w", err)
 				}
-				if skipMsg != "" {
-					fmt.Println(skipMsg)
-					continue
-				}
-				imapTargets = append(imapTargets, src)
+				return reason, nil
 			case sourceTypeMSMail:
 				mgr, err := newGraphMailManager(state, src)
 				if err != nil {
-					syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
-					continue
+					return "", err
 				}
 				if !mgr.HasToken(src.Identifier) {
-					fmt.Printf("Skipping %s (no Microsoft Graph token - run 'add-o365 %s --graph' first)\n", src.Identifier, src.Identifier)
-					continue
+					return fmt.Sprintf("Skipping %s (no Microsoft Graph token - run 'add-o365 %s --graph' first)", src.Identifier, src.Identifier), nil
 				}
-				msmailTargets = append(msmailTargets, src)
-			default:
-				continue
 			}
-		}
-		if len(gmailTargets) == 0 && len(imapTargets) == 0 && len(msmailTargets) == 0 {
-			if len(syncErrors) > 0 {
-				// Surface the collected errors (e.g. broken OAuth config).
-				return fmt.Errorf("%s", syncErrors[0])
+			return "", nil
+		},
+		SyncAccount: func(ctx context.Context, src *store.Source) error {
+			if req.Full || src.SourceType == sourceTypeIMAP {
+				if !req.Full {
+					_, _ = fmt.Fprintf(out, "Note: IMAP account %s uses folder-based sync. Unchanged folders are skipped when high water marks are available.\n\n", src.Identifier)
+				}
+				return runFullSync(ctx, s, getOAuthMgr, src, state, req, out, migrate)
 			}
-			return errors.New("no accounts are ready to sync")
-		}
+			if src.SourceType == sourceTypeMSMail {
+				_, _ = fmt.Fprintf(out, "Syncing Microsoft Graph mail for %s\n", src.Identifier)
+				sum, err := runMSMailSync(ctx, s, src, func(line string) { _, _ = fmt.Fprintln(out, line) }, state)
+				if err != nil {
+					return err
+				}
+				writeMSMailSyncSummary(out, src.Identifier, sum)
+				return nil
+			}
+			if src.ID == 0 {
+				return errors.New("no source found - run 'sync-full' first")
+			}
+			return runIncrementalSync(ctx, s, getOAuthMgr, src, state, req.RecoverExpiredHistory, out)
+		},
 	}
-
-	// Sync IMAP sources via folder-based full sync.
-	for _, src := range imapTargets {
-		if ctx.Err() != nil {
-			break
-		}
-		fmt.Printf("Note: IMAP account %s uses folder-based sync. Unchanged folders are skipped when high water marks are available.\n\n", src.Identifier)
-		if err := runFullSync(ctx, s, getOAuthMgr, src, state, true); err != nil {
-			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
-		}
-	}
-
-	// Sync Microsoft Graph mail sources. The first run walks every folder.
-	for _, src := range msmailTargets {
-		if ctx.Err() != nil {
-			break
-		}
-		fmt.Printf("Syncing Microsoft Graph mail for %s\n", src.Identifier)
-		sum, err := runMSMailSync(ctx, s, src, func(line string) { fmt.Println(line) }, state)
-		if err != nil {
-			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
-			continue
-		}
-		writeMSMailSyncSummary(os.Stdout, src.Identifier, sum)
-	}
-
-	// Sync Gmail sources via incremental sync.
-	for _, target := range gmailTargets {
-		if ctx.Err() != nil {
-			break
-		}
-		if target.source == nil {
-			syncErrors = append(syncErrors, target.email+": no source found - run 'sync-full' first")
-			continue
-		}
-		if err := runIncrementalSync(ctx, s, getOAuthMgr, target.source, state, syncRecoverExpiredHistory); err != nil {
-			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", target.email, err))
-			continue
-		}
-	}
-
-	// Rebuild analytics cache.
-	cacheErr := rebuildCacheAfterManualSync(dbPath, state)
-
-	if len(syncErrors) > 0 {
-		fmt.Println()
-		fmt.Println("Errors:")
-		for _, e := range syncErrors {
-			fmt.Printf("  %s\n", e)
-		}
-		return errors.Join(
-			fmt.Errorf("%d account(s) failed to sync: %s", len(syncErrors), strings.Join(syncErrors, "; ")),
-			cacheErr,
-		)
-	}
-
-	return cacheErr
+	return mail.Run(ctx, synccmd.Options{
+		Selector:              sourceops.Selector{Account: strings.TrimSpace(req.Email), SourceID: req.SourceID, SourceIDSet: req.SourceIDSet},
+		Full:                  req.Full,
+		RefreshLabels:         req.RefreshLabels,
+		RecoverExpiredHistory: req.RecoverExpiredHistory,
+	})
 }
 
-func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), source *store.Source, state *invocation, recoverExpiredHistory bool) error {
-	if state == nil {
-		state = invocationFromContext(ctx)
+func gmailHistoryOptions(ctx context.Context, s *store.Store, source *store.Source, cfg *config.Config, recoverExpiredHistory bool) (*sync.Options, error) {
+	opts := sync.DefaultOptions()
+	var err error
+	opts.GmailSkipSpamTrash, err = gmailSkipsSpamTrash(ctx, cfg, s, source)
+	if err != nil {
+		return nil, err
 	}
-	if state == nil || state.cfg == nil || state.logger == nil {
-		return errors.New("configuration is unavailable")
+	if !recoverExpiredHistory {
+		opts.GmailStopOnExpiredHistory, err = gmailStopsOnExpiredHistory(ctx, cfg, s, source)
+		if err != nil {
+			return nil, err
+		}
 	}
+	opts.AttachmentsDir = cfg.AttachmentsDir()
+	return opts, nil
+}
+
+func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), source *store.Source, state *invocation, recoverExpiredHistory bool, out io.Writer) error {
 	cfg := state.cfg
 	logger := state.logger
 	if !source.SyncCursor.Valid || source.SyncCursor.String == "" {
@@ -287,91 +157,51 @@ func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ct
 	}
 
 	email := source.Identifier
-	appName := sourceOAuthApp(source)
-	var tokenSource oauth2.TokenSource
-	var tsErr error
-
-	if saKeyPath := cfg.OAuth.ServiceAccountKeyFor(appName); saKeyPath != "" {
-		saMgr, saErr := oauth.NewServiceAccountManager(saKeyPath, oauth.Scopes)
-		if saErr != nil {
-			return fmt.Errorf("service account: %w", saErr)
-		}
-		tokenSource, tsErr = saMgr.TokenSource(ctx, email)
-		if tsErr != nil {
-			return tsErr
-		}
-	} else {
-		oauthMgr, oaErr := getOAuthMgr(ctx, appName)
-		if oaErr != nil {
-			return oaErr
-		}
-		interactive := isatty.IsTerminal(os.Stdin.Fd()) ||
-			isatty.IsCygwinTerminal(os.Stdin.Fd())
-		tokenSource, tsErr = getTokenSourceWithReauth(ctx, oauthMgr, email, interactive, gmailReauthHint)
-		if tsErr != nil {
-			return tsErr
-		}
-	}
-
-	// Create Gmail client
-	rateLimiter := gmail.NewRateLimiter(float64(cfg.Sync.RateLimitQPS))
-	client := gmail.NewClient(tokenSource,
-		gmail.WithLogger(logger),
-		gmail.WithRateLimiter(rateLimiter),
-	)
-	defer func() { _ = client.Close() }()
-
-	// Set up sync options
-	opts := sync.DefaultOptions()
-	skipSpamTrash, err := gmailSkipsSpamTrash(ctx, cfg, s, source)
+	client, err := buildMailClient(ctx, source, getOAuthMgr, nil, false)
 	if err != nil {
 		return err
 	}
-	opts.GmailSkipSpamTrash = skipSpamTrash
-	if !recoverExpiredHistory {
-		opts.GmailStopOnExpiredHistory, err = gmailStopsOnExpiredHistory(ctx, cfg, s, source)
-		if err != nil {
-			return err
-		}
+	defer func() { _ = client.Close() }()
+	opts, err := gmailHistoryOptions(ctx, s, source, cfg, recoverExpiredHistory)
+	if err != nil {
+		return err
 	}
-	opts.AttachmentsDir = cfg.AttachmentsDir()
-
 	// Create syncer with progress reporter
 	syncer := newMessageSyncer(client, s, opts, state).
 		WithLogger(logger).
-		WithProgress(&CLIProgress{})
+		WithProgress(synccmd.NewProgress(out))
 
 	// Run incremental sync
 	startTime := time.Now()
-	fmt.Printf("Starting incremental sync for %s\n", email)
-	fmt.Printf("Last history ID: %s\n", source.SyncCursor.String)
+	_, _ = fmt.Fprintf(out, "Starting incremental sync for %s\n", email)
+	_, _ = fmt.Fprintf(out, "Last history ID: %s\n", source.SyncCursor.String)
 
 	summary, err := syncer.IncrementalWithHistoryRecovery(ctx, source, func(resumed bool) {
 		if resumed {
-			fmt.Println("Resuming complete mailbox reconciliation after interruption.")
+			_, _ = fmt.Fprintln(out, "Resuming complete mailbox reconciliation after interruption.")
 		} else {
-			fmt.Println("History ID has expired (Gmail keeps only ~7 days of history).")
-			fmt.Println("Reconciling the complete mailbox; already-archived messages are skipped.")
+			_, _ = fmt.Fprintln(out, "History ID has expired (Gmail keeps only ~7 days of history).")
+			_, _ = fmt.Fprintln(out, "Reconciling the complete mailbox; already-archived messages are skipped.")
 		}
-		fmt.Println()
+		_, _ = fmt.Fprintln(out)
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			fmt.Println("\nSync interrupted. Run again to resume.")
+			_, _ = fmt.Fprintln(out, "\nSync interrupted. Run again to resume.")
 			return nil
 		}
 		return fmt.Errorf("sync failed: %w", err)
 	}
 
 	// Print summary
-	fmt.Println()
-	fmt.Println("Sync complete!")
-	fmt.Printf("  Duration:      %s\n", summary.Duration.Round(time.Second))
-	fmt.Printf("  Changes:       %d processed, %d added\n",
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "Sync complete!")
+	_, _ = fmt.Fprintf(out, "  Duration:      %s\n", summary.Duration.Round(time.Second))
+	_, _ = fmt.Fprintf(out, "  Changes:       %d processed, %d added\n",
 		summary.MessagesFound, summary.MessagesAdded)
-	fmt.Printf("  Downloaded:    %.2f MB\n", float64(summary.BytesDownloaded)/(1024*1024))
+	_, _ = fmt.Fprintf(out, "  Downloaded:    %s\n", export.FormatBytesLong(summary.BytesDownloaded))
 	if summary.Errors > 0 {
-		fmt.Printf("  Errors:        %d\n", summary.Errors)
+		_, _ = fmt.Fprintf(out, "  Errors:        %d\n", summary.Errors)
 	}
 
 	elapsed := time.Since(startTime)

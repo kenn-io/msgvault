@@ -171,3 +171,10 @@ func renderWhoKnowsCitations(out *strings.Builder, citations []generated.WhoKnow
 		out.WriteString("\n")
 	}
 }
+
+func pointerString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}

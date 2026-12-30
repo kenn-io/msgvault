@@ -1,9 +1,12 @@
+ARG DUCKDB=prebuilt
+
 # Frontend build stage. Bun is present only here; the release image contains
 # neither a JavaScript runtime nor a filesystem web distribution.
 FROM oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS web-builder
 
 WORKDIR /src
 COPY web/package.json web/bun.lock ./web/
+COPY web/patches ./web/patches
 RUN cd web && bun install --frozen-lockfile
 COPY api/openapi.yaml ./api/openapi.yaml
 COPY web/ ./web/
@@ -11,7 +14,7 @@ RUN cd web && bun run generate && bun run build
 
 # Go build stage.
 # Pin by digest for reproducibility; update periodically.
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS duckdb-prebuilt
 
 # Install build dependencies for CGO (SQLite, DuckDB).
 # libsqlite3-dev provides sqlite3.h, required to compile the sqlite-vec
@@ -29,10 +32,26 @@ WORKDIR /src
 # Fall back to the module's source repo on any proxy error, not just 404/410.
 ENV GOPROXY=https://proxy.golang.org|direct
 
-# Download dependencies first (layer caching)
+# Reuse bounded Go compiler/module caches across candidate builds. These
+# mounts are build-only and do not become part of the runtime image.
+ARG TARGETARCH
+ARG GO_BUILD_PROCS=2
+ENV GOMAXPROCS=${GO_BUILD_PROCS} GOGC=35 GOMEMLIMIT=6GiB GOFLAGS=-p=1
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=locked go mod download
 
+# The prebuilt AMD64 library needs x86-64-v3. For older CPUs, rebuild the
+# same revision and extensions using the Go module's static extension loader.
+FROM duckdb-prebuilt AS duckdb-portable
+ARG DUCKDB_BUILD_JOBS=2
+RUN test "$TARGETARCH" = amd64 && apt-get update && apt-get install -y --no-install-recommends cmake ninja-build
+RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=locked \
+    --mount=type=bind,source=scripts/build-portable-duckdb.sh,target=/tmp/build-portable-duckdb.sh \
+    sh /tmp/build-portable-duckdb.sh
+ENV DUCKDB_TAG=duckdb_use_static_lib \
+    CGO_LDFLAGS="-L/build -lduckdb_bundle -lstdc++ -lm -ldl"
+
+FROM duckdb-${DUCKDB} AS builder
 # Copy source and build
 COPY . .
 # Never trust an ambient or host-staged frontend bundle. The pinned frontend
@@ -47,11 +66,13 @@ ARG BUILD_DATE=unknown
 # Note: Module path must match go.mod (go.kenn.io/msgvault)
 # posthog.projectKey is the public PostHog ingest key for anonymous telemetry;
 # builds without it send no telemetry.
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=locked \
+    --mount=type=cache,id=msgvault-build-${TARGETARCH},target=/root/.cache/go-build,sharing=locked \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false \
         -o /msgvault-codex-bridge ./cmd/msgvault-codex-bridge \
     && bridge_digest=$(sha256sum /msgvault-codex-bridge | cut -d' ' -f1) \
     && CGO_ENABLED=1 go build \
-    -tags "fts5 sqlite_vec" \
+    -tags "fts5 sqlite_vec ${DUCKDB_TAG}" \
     -trimpath \
     -ldflags="-s -w \
         -X go.kenn.io/msgvault/cmd/msgvault/cmd.Version=${VERSION} \

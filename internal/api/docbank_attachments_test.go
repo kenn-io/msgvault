@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -34,7 +35,7 @@ func TestDocbankAttachmentBackfillConsentAndRetry(t *testing.T) {
 	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), destination, store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{}, "forbidden"))
 	sched := newMockScheduler()
 	sched.scheduledJobs = map[string]bool{DocbankAttachmentMirrorJob: true}
-	reader := &DocbankAttachmentReader{Store: f.Store, Destination: destination, Folder: "/msgvault"}
+	reader := &mediasearch.DocbankAttachmentReader{Store: f.Store, Destination: destination, Folder: "/msgvault"}
 	server := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: slog.New(slog.DiscardHandler)})
 	router := server.Router()
 	post := func() *httptest.ResponseRecorder {
@@ -135,7 +136,7 @@ func TestDocbankAttachmentStatus(t *testing.T) {
 	sched := newMockScheduler()
 	sched.scheduledJobs = map[string]bool{DocbankAttachmentMirrorJob: true}
 	server = NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: slog.New(slog.DiscardHandler)})
-	server.docbankAttachments = &DocbankAttachmentReader{Store: f.Store, Destination: "destination", Folder: "/msgvault"}
+	server.docbankAttachments = &mediasearch.DocbankAttachmentReader{Store: f.Store, Destination: "destination", Folder: "/msgvault"}
 	get = func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		server.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/integrations/docbank/attachments", nil))
@@ -153,7 +154,7 @@ func TestDocbankAttachmentStatus(t *testing.T) {
 	sched.jobStatuses = []JobStatus{{Name: DocbankAttachmentMirrorJob, LastError: lastError}}
 	var withoutProfile DocbankAttachmentStatus
 	require.NoError(json.Unmarshal(get().Body.Bytes(), &withoutProfile))
-	assert.Empty(withoutProfile.LastError)
+	assert.Equal(lastError, withoutProfile.LastError)
 	assert.Nil(withoutProfile.Processing)
 
 	cfg.Integrations.Docbank.DocumentProfile = "documents"

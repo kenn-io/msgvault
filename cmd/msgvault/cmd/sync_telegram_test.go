@@ -35,24 +35,27 @@ func TestSyncTelegramUsesConfigForEveryAccount(t *testing.T) {
 		assert.Equal(t, []string{"channel1"}, opts.Chats)
 		assert.True(t, opts.Channels)
 		assert.Equal(t, 5, opts.Limit)
-		return &telegramsync.SyncSummary{Chats: 1, MessagesAdded: 2}, nil
+		assert.False(t, opts.NoMedia)
+		assert.Equal(t, cfg.AttachmentsDir(), opts.AttachmentsDir)
+		assert.Equal(t, cfg.Telegram.MediaPolicy(), opts.MediaPolicy)
+		return &telegramsync.SyncSummary{Chats: 1, MessagesAdded: 2, MediaDownloaded: 1, MediaFailed: 2}, nil
 	}
 
 	var out bytes.Buffer
-	paused, err := runTelegramSync(t.Context(), s, cfg, "", time.Time{}, 5, &out, syncer)
+	paused, err := runTelegramSync(t.Context(), s, cfg, telegramSyncFlags{limit: 5}, &out, syncer)
 	require.NoError(t, err)
 	assert.False(t, paused)
 	assert.ElementsMatch(t, []int64{42, 43}, synced)
-	assert.Contains(t, out.String(), "Telegram user42: 1 chat, 2 new messages\n")
-	assert.Contains(t, out.String(), "Telegram Ada Example (user43): 1 chat, 2 new messages\n")
+	assert.Contains(t, out.String(), "Telegram user42: 1 chat, 2 new messages, 1 media file\n2 media files failed to download. Failed downloads are not retried.\n")
+	assert.Contains(t, out.String(), "Telegram Ada Example (user43): 1 chat, 2 new messages, 1 media file\n")
 
 	synced = nil
-	paused, err = runTelegramSync(t.Context(), s, cfg, "user43", time.Time{}, 5, &out, syncer)
+	paused, err = runTelegramSync(t.Context(), s, cfg, telegramSyncFlags{account: "user43", limit: 5}, &out, syncer)
 	require.NoError(t, err)
 	assert.False(t, paused)
 	assert.Equal(t, []int64{43}, synced)
 
-	_, err = runTelegramSync(t.Context(), s, cfg, "user99", time.Time{}, 5, &out, syncer)
+	_, err = runTelegramSync(t.Context(), s, cfg, telegramSyncFlags{account: "user99", limit: 5}, &out, syncer)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not registered")
 }
@@ -60,16 +63,16 @@ func TestSyncTelegramUsesConfigForEveryAccount(t *testing.T) {
 func TestSyncTelegramPauseRepeatsFlagsAndSignalsDaemonPaused(t *testing.T) {
 	tests := []struct {
 		name    string
-		account string
-		after   time.Time
-		limit   int
+		flags   telegramSyncFlags
 		summary telegramsync.SyncSummary
 		want    string
 	}{
+		{name: "failed download", summary: telegramsync.SyncSummary{MediaFailed: 1, Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram to continue.\n"},
 		{name: "no flags", summary: telegramsync.SyncSummary{Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram to continue.\n"},
-		{name: "account and limit", account: "user42", limit: 5, summary: telegramsync.SyncSummary{LimitReached: true}, want: "Paused at --limit. Run msgvault sync-telegram --account user42 --limit 5 to continue.\n"},
-		{name: "date", after: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), limit: 5, summary: telegramsync.SyncSummary{LimitReached: true}, want: "Run msgvault sync-telegram --after 2026-11-01 --limit 5 to continue.\n"},
-		{name: "time", after: time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC), summary: telegramsync.SyncSummary{Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram --after 2026-11-01T09:30:00Z to continue.\n"},
+		{name: "account and limit", flags: telegramSyncFlags{account: "user42", limit: 5}, summary: telegramsync.SyncSummary{LimitReached: true}, want: "Paused at --limit. Run msgvault sync-telegram --account user42 --limit 5 to continue.\n"},
+		{name: "date", flags: telegramSyncFlags{after: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), limit: 5}, summary: telegramsync.SyncSummary{LimitReached: true}, want: "Run msgvault sync-telegram --after 2026-11-01 --limit 5 to continue.\n"},
+		{name: "time", flags: telegramSyncFlags{after: time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC)}, summary: telegramsync.SyncSummary{Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram --after 2026-11-01T09:30:00Z to continue.\n"},
+		{name: "no media", flags: telegramSyncFlags{noMedia: true}, summary: telegramsync.SyncSummary{Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram --no-media to continue.\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -82,10 +85,13 @@ func TestSyncTelegramPauseRepeatsFlagsAndSignalsDaemonPaused(t *testing.T) {
 			}
 
 			var out bytes.Buffer
-			paused, err := runTelegramSync(t.Context(), s, cfg, tt.account, tt.after, tt.limit, &out, syncer)
+			paused, err := runTelegramSync(t.Context(), s, cfg, tt.flags, &out, syncer)
 			require.NoError(t, err)
 			assert.True(t, paused)
 			assert.Contains(t, out.String(), tt.want)
+			if tt.summary.MediaFailed > 0 {
+				assert.Contains(t, out.String(), "1 media file failed to download. Failed downloads are not retried.\n")
+			}
 		})
 	}
 

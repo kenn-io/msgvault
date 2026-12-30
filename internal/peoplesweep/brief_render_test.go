@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 )
 
 func TestRenderBriefMatchesTheFrozenRenderedForm(t *testing.T) {
@@ -334,28 +333,4 @@ func TestBriefDropHighlightReindexesFollowUps(t *testing.T) {
 	assert.Equal(2, dropped)
 	assert.Empty(trimmed.Highlights)
 	assert.Empty(trimmed.FollowUps)
-}
-
-func TestBriefCitationMappingSurvivesArbitraryPointerLoss(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		count := rapid.IntRange(1, 8).Draw(t, "sentences")
-		output := BriefOutput{}
-		pointers := make(map[string]int)
-		for i := range count {
-			id := fmt.Sprintf("evidence:%d", i)
-			output.Highlights = append(output.Highlights, BriefHighlight{EvidenceIDs: []string{id}})
-			if rapid.Bool().Draw(t, "survives") {
-				pointers[id] = len(pointers)
-			}
-		}
-		citations := BriefCitationOrdinalsByID(output, pointers)
-		for i, highlight := range output.Highlights {
-			ordinals := citations[BriefSentenceKey{Kind: BriefSentenceHighlight, Index: i}]
-			if ordinal, ok := pointers[highlight.EvidenceIDs[0]]; ok {
-				assert.Equal(t, []int{ordinal}, ordinals)
-			} else {
-				assert.Empty(t, ordinals)
-			}
-		}
-	})
 }

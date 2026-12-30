@@ -2,6 +2,8 @@ package teams
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"go.kenn.io/msgvault/internal/msgraph"
 )
@@ -71,9 +73,37 @@ func (c *Client) ChannelMessagesDelta(ctx context.Context, teamID, channelID, de
 	return out, newDelta, truncated, err
 }
 
+func channelMessagesURL(teamID, channelID string) string {
+	return "/teams/" + teamID + "/channels/" + channelID + "/messages?$top=50"
+}
+
+// Graph orders threads by the latest modification to the post or any reply.
+func (c *Client) walkChannelThreads(ctx context.Context, teamID, channelID string, visit func(ChatMessage) bool) error {
+	stop := errors.New("stop paging channel threads")
+	stopped := false
+	get := func(ctx context.Context, url string) ([]byte, error) {
+		if stopped {
+			return nil, stop
+		}
+		return c.GetRaw(ctx, url)
+	}
+	_, err := msgraph.PageThroughFunc(ctx, channelMessagesURL(teamID, channelID), get, func(page []ChatMessage) {
+		for _, root := range page {
+			if !visit(root) {
+				stopped = true
+				break
+			}
+		}
+	})
+	if errors.Is(err, stop) {
+		return nil
+	}
+	return err
+}
+
 func (c *Client) ListChannelMessages(ctx context.Context, teamID, channelID string, limit int) ([]ChatMessage, bool, error) {
 	var out []ChatMessage
-	_, truncated, err := msgraph.PageThroughLimit[ChatMessage](ctx, c.Client, "/teams/"+teamID+"/channels/"+channelID+"/messages?$top=50", limit, func(p []ChatMessage) { out = append(out, p...) })
+	_, truncated, err := msgraph.PageThroughLimit[ChatMessage](ctx, c.Client, channelMessagesURL(teamID, channelID), limit, func(p []ChatMessage) { out = append(out, p...) })
 	return out, truncated, err
 }
 
@@ -91,6 +121,18 @@ func (c *Client) GetUser(ctx context.Context, id string) (*GraphUser, error) {
 		return nil, err
 	}
 	return &u, nil
+}
+
+// CurrentUserID returns the object ID of the signed-in user.
+func (c *Client) CurrentUserID(ctx context.Context) (string, error) {
+	var u GraphUser
+	if err := c.GetJSON(ctx, "/me?$select=id", &u); err != nil {
+		return "", fmt.Errorf("read signed-in user: %w", err)
+	}
+	if u.ID == "" {
+		return "", errors.New("read signed-in user: response has no ID")
+	}
+	return u.ID, nil
 }
 
 // ListChatMembers returns all members of the given chat.

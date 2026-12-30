@@ -19,12 +19,12 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/meetingcontent"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -855,7 +855,7 @@ func TestImportPausePreservesCheckpointAndWatermark(t *testing.T) {
 				conn, err := st.DB().Conn(t.Context())
 				require.NoError(err)
 				require.NoError(conn.Raw(func(driverConn any) error {
-					sqlite, ok := driverConn.(*sqlite3.SQLiteConn)
+					sqlite, ok := sqliteutil.SQLiteConnection(driverConn)
 					require.True(ok)
 					if err := sqlite.RegisterFunc("synthetic_archive_yield", func() int {
 						runtime.Gosched()
@@ -1088,4 +1088,63 @@ func TestImportLimitBeyondHistoryFinishes(t *testing.T) {
 			assert.Equal(store.SyncStatusCompleted, latest.Status)
 		})
 	}
+}
+
+func TestImportNamesUntitledConversationByLocalDate(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource(SourceType, "work")
+	require.NoError(err)
+	untitled := `{"id":"untitled","created_at":"2026-01-01T12:00:00Z","structured":{"title":"","overview":"Decision","action_items":[]},"transcript_segments":null}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveOmiPage(w, r, []Conversation{decodeFixture(t, untitled)})
+	}))
+	defer server.Close()
+	_, err = NewImporter(st, testOmiClient(t, server.URL, "omi_dev_synthetic")).WithLocation(time.FixedZone("east", 14*3600)).
+		Import(t.Context(), ImportOptions{Identifier: "work", AccountEmail: "owner@example.com"})
+	require.NoError(err)
+	ids, err := st.MessageExistsBatch(src.ID, []string{"untitled"})
+	require.NoError(err)
+	message, err := st.GetMessageContext(t.Context(), ids["untitled"])
+	require.NoError(err)
+	assert.Equal(t, "Meeting on "+time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).In(time.FixedZone("east", 14*3600)).Format(time.DateOnly), message.Subject)
+}
+
+func TestImportKeepsSavedScanWhenCheckpointCannotBeEncoded(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource(SourceType, "work")
+	require.NoError(err)
+	opts := ImportOptions{Identifier: "work", AccountEmail: "owner@example.com"}
+	rows := []Conversation{
+		decodeFixture(t, strings.ReplaceAll(fixture, "2026-01-01", "2026-01-02")),
+		decodeFixture(t, strings.ReplaceAll(fixture, "meeting-1", "meeting-2")),
+	}
+	broken := true
+	var saved string
+	imp := NewImporter(st, sourceFunc(func(_ context.Context, p ListParams) ([]Conversation, error) {
+		if broken && p.Offset == 2 {
+			run, err := st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, SourceType)
+			require.NoError(err)
+			saved = run.CursorBefore.String
+			return []Conversation{{ID: "invalid-\xff"}}, nil
+		}
+		return filterOmiPage(rows, p), nil
+	}))
+	imp.pageSize = 1
+
+	sum, err := imp.Import(t.Context(), opts)
+	require.ErrorContains(err, "encode Omi scan checkpoint")
+	assert.False(sum.CheckpointSaved)
+	require.NotEmpty(saved)
+	run, err := st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, SourceType)
+	require.NoError(err)
+	assert.Equal(store.SyncStatusFailed, run.Status)
+	assert.Equal(saved, run.CursorBefore.String)
+
+	broken = false
+	sum, err = imp.Import(t.Context(), opts)
+	require.NoError(err)
+	assert.Equal(int64(1), sum.MeetingsAdded, "the retry resumes after the archived meeting")
 }

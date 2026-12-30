@@ -10,7 +10,6 @@
   --msgvault-bg: #0a0a0a;
   --msgvault-bg-raised: #0f0f0f;
   --msgvault-panel: #111111;
-  --msgvault-panel-hover: #171717;
   --msgvault-border: #2a2a2a;
   --msgvault-border-strong: #555555;
   --msgvault-text: #e8e8e8;
@@ -124,21 +123,12 @@
   margin: 1.1rem 0 1.5rem;
 }
 
-.md-typeset figure.hero-shot,
 .md-typeset figure.screenshot {
   margin: 1.5rem 0;
   cursor: zoom-in;
 }
 
-.md-typeset figure.hero-shot {
-  margin-bottom: 2rem;
-}
-
-.md-typeset figure.hero-shot img,
-.md-typeset figure.screenshot img,
-.md-typeset img[src^="/assets/generated/tui-"],
-.md-typeset img[src="/assets/generated/stats.svg"],
-.md-typeset img[src="/assets/generated/list-senders.svg"] {
+.md-typeset figure.screenshot img {
   display: block;
   width: 100%;
   height: auto;
@@ -149,21 +139,15 @@
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.md-typeset figure.hero-shot img {
-  max-width: 980px;
-}
-
 .md-typeset figure.screenshot img {
   max-width: 860px;
 }
 
-.md-typeset figure.hero-shot:hover img,
 .md-typeset figure.screenshot:hover img {
   border-color: var(--msgvault-border-strong);
   box-shadow: 0 20px 52px rgba(0, 0, 0, 0.32);
 }
 
-.md-typeset figure.hero-shot img:focus-visible,
 .md-typeset figure.screenshot img:focus-visible {
   outline: 2px solid var(--msgvault-border-strong);
   outline-offset: 4px;
@@ -173,46 +157,6 @@
   margin-top: 0.5rem;
   color: var(--msgvault-muted);
   font-size: 0.78rem;
-}
-
-.md-typeset img.diagram-center,
-.md-typeset img[src="/assets/static/how-it-works.svg"],
-.md-typeset img[src="/assets/static/oauth-multi-account.svg"],
-.md-typeset img[src^="/assets/generated/concepts/"] {
-  display: block;
-  width: 100%;
-  max-width: 960px;
-  height: auto;
-  margin: 1.5rem auto;
-  border: 0;
-}
-
-.md-typeset .feature-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.9rem;
-  margin: 1rem 0 2rem;
-}
-
-.md-typeset .feature-grid section {
-  min-width: 0;
-  padding: 1rem;
-  background: var(--msgvault-panel);
-  border: 1px solid var(--msgvault-border);
-  border-radius: 0;
-}
-
-.md-typeset .feature-grid section:hover {
-  background: var(--msgvault-panel-hover);
-}
-
-.md-typeset .feature-grid h3 {
-  margin: 0 0 0.45rem;
-  font-size: 1rem;
-}
-
-.md-typeset .feature-grid p {
-  margin: 0;
 }
 
 .md-typeset .faq-question {
@@ -316,9 +260,5 @@
   .md-typeset .hero-actions .md-button {
     width: 100%;
     text-align: center;
-  }
-
-  .md-typeset .feature-grid {
-    grid-template-columns: 1fr;
   }
 }

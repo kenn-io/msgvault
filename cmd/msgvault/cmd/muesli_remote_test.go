@@ -19,11 +19,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/muesli"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 )
 
 func TestMuesliLocalReaderToRemoteArchive(t *testing.T) {
@@ -54,7 +56,7 @@ func TestMuesliLocalReaderToRemoteArchive(t *testing.T) {
 	options := muesli.ImportOptions{Identifier: source.Identifier, AccountEmail: source.AccountEmail, DBPath: path, LockDir: t.TempDir()}
 	audio := filepath.Join(filepath.Dir(path), "meeting-recordings", "synthetic.wav")
 	require.NoError(os.MkdirAll(filepath.Dir(audio), 0700))
-	require.NoError(os.WriteFile(audio, testWAV(), 0600))
+	require.NoError(os.WriteFile(audio, mediafixture.VoiceNoteWAV(), 0600))
 	old := time.Now().Add(-time.Minute)
 	require.NoError(os.Chtimes(audio, old, old))
 	_, err = db.ExecContext(t.Context(), `ALTER TABLE meetings ADD COLUMN saved_recording_path TEXT`)
@@ -99,7 +101,7 @@ func TestMuesliLocalReaderToRemoteArchive(t *testing.T) {
 	require.NoError(err)
 	require.NoError(response.Body.Close())
 	require.Equal(http.StatusOK, response.StatusCode, string(content))
-	assert.Equal(testWAV(), content)
+	assert.Equal(mediafixture.VoiceNoteWAV(), content)
 
 	_, err = db.ExecContext(t.Context(), `UPDATE meetings SET deleted_at='2026-09-02T00:00:00Z' WHERE id=42`)
 	require.NoError(err)
@@ -124,14 +126,14 @@ func TestMuesliDuplicateContactsRemoteReview(t *testing.T) {
 	cfg.Server.APIKey = "synthetic-owner-key"
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	modes := make(chan buildCacheMode, 10)
-	jobs := newCacheBuildJobs(ctx, nil, func(_ context.Context, mode buildCacheMode) error { modes <- mode; return nil })
+	modes := make(chan daemonanalytics.RefreshMode, 10)
+	jobs := daemonanalytics.NewJobs(ctx, nil, nil, func(_ context.Context, mode daemonanalytics.RefreshMode) error { modes <- mode; return nil })
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() {
 		cancel()
 		wait, stop := context.WithTimeout(context.WithoutCancel(t.Context()), serveLifecycleTestTimeout)
 		defer stop()
-		must.True(jobs.waitContext(wait))
+		must.True(jobs.WaitContext(wait))
 	})
 	adapter := &storeAPIAdapter{store: st, config: cfg, cacheJobs: jobs, logger: slog.New(slog.DiscardHandler)}
 	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Logger: adapter.logger, OperationGate: api.NewSerialOperationGate()}).Router())
@@ -175,7 +177,7 @@ func TestMuesliDuplicateContactsRemoteReview(t *testing.T) {
 	// A phone learned later creates review evidence from an unchanged meeting.
 	cfg.Analytics.AutoBuildCache = true
 	check.Zero(scan().MeetingsUpdated)
-	must.True(jobs.waitContext(t.Context()))
+	must.True(jobs.WaitContext(t.Context()))
 	check.Empty(modes, "candidate-only writes must not start an analytics build")
 	matches, err := st.ListIdentityMatchReviewsContext(t.Context(), nil, 100, 0)
 	must.NoError(err)

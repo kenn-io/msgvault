@@ -1,17 +1,25 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/enrichmentcmd"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/enrichmenttest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -54,7 +62,7 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"model":"test-model",
-			"choices":[{"message":{"content":"{\"ok\":true}"}}],
+			"choices":[{"message":{"content":"{\"claims\":[]}"}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":1}
 		}`)
 	}))
@@ -74,7 +82,7 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 	st := fixture.Store
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
-	enrichmentProvider, enrichmentProfile, _ := scheduleWorkerProfile(t, fixture, "legacy-enrichment", "TEST_LEGACY_ENRICHMENT_KEY")
+	enrichmentProvider, enrichmentProfile, _ := enrichmenttest.WorkerProfile(t, fixture, "legacy-enrichment", "TEST_LEGACY_ENRICHMENT_KEY")
 
 	_, err = st.DB().ExecContext(t.Context(), legacyConsentSchema)
 	require.NoError(err)
@@ -116,16 +124,24 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 		"last_revoked":{"id":1,"profile_fingerprint":"`+profile.Fingerprint+`","granted_by":"cli","granted_at":"2025-01-02T03:04:05Z","revoked_by":"web","revoked_at":"2025-01-03T04:05:06Z"}
 	}`, string(status.Consent))
 
-	enrichmentDeps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{
-		Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY",
-		Providers: []personenrichment.ProviderConfig{enrichmentProvider},
-	}, st)
-	enrichmentJSON, _, err := executePersonEnrichmentCommand(t, enrichmentDeps, "", "status", "--json")
-	require.NoError(err)
+	cfg := enrichmenttest.Config(t)
+	cfg.People.Enrichment = personenrichment.Config{
+		Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{enrichmentProvider},
+	}
+	cfg.People.Enrichment.ApplyDefaults()
+	t.Setenv("TEST_SUPPRESSION_KEY", strings.Repeat("s", 32))
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	runtime := personEnrichmentRuntime()
+	runtime.OpenStore = func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil }
+	enrichmentCmd := enrichmentcmd.NewCommand(runtime)
+	var enrichmentJSON bytes.Buffer
+	enrichmentCmd.SetOut(&enrichmentJSON)
+	enrichmentCmd.SetArgs([]string{"status", "--json"})
+	require.NoError(enrichmentCmd.ExecuteContext(testInvocationContext(t.Context(), cfg, invocationOptions{})))
 	var enrichment struct {
 		Consents []json.RawMessage `json:"consents"`
 	}
-	require.NoError(json.Unmarshal([]byte(enrichmentJSON), &enrichment))
+	require.NoError(json.Unmarshal(enrichmentJSON.Bytes(), &enrichment))
 	require.Len(enrichment.Consents, 1)
 	assert.JSONEq(`{
 		"fingerprint":"`+enrichmentProfile.Fingerprint+`","profile_exists":true,"active":true,

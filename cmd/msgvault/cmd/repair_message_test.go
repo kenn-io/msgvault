@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,11 +16,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	syncer "go.kenn.io/msgvault/internal/sync"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -41,13 +46,9 @@ func TestRepairMessageCommandValidatesModeAndSourceScope(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			opened := false
 			command := newRepairMessageCmd(repairMessageCommandDeps{
-				openWritableStore: func() (*store.Store, func(), error) {
+				openHTTPStore: func(context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
 					opened = true
-					return nil, func() {}, errors.New("must not open store")
-				},
-				openReadOnlyStore: func() (*store.Store, func(), error) {
-					opened = true
-					return nil, func() {}, errors.New("must not open store")
+					return nil, HTTPStoreInfo{}, errors.New("must not open store")
 				},
 			})
 			command.SetOut(&bytes.Buffer{})
@@ -62,28 +63,7 @@ func TestRepairMessageCommandValidatesModeAndSourceScope(t *testing.T) {
 	}
 }
 
-func TestRepairMessageCommandTreatsHyphenReferenceAfterTerminatorAsRepair(t *testing.T) {
-	storeErr := errors.New("writable store opened for repair")
-	auditOpened := false
-	command := newRepairMessageCmd(repairMessageCommandDeps{
-		isDaemonSubprocess: func() bool { return true },
-		openWritableStore: func() (*store.Store, func(), error) {
-			return nil, func() {}, storeErr
-		},
-		openReadOnlyStore: func() (*store.Store, func(), error) {
-			auditOpened = true
-			return nil, func() {}, errors.New("must not audit")
-		},
-	})
-	command.SetOut(&bytes.Buffer{})
-	command.SetErr(&bytes.Buffer{})
-	command.SetArgs([]string{"--", "--audit"})
-
-	require.ErrorIs(t, command.Execute(), storeErr)
-	assert.False(t, auditOpened, "a reference spelled like a flag must not select audit mode")
-}
-
-func TestRepairMessageCommandRunsProductionRepairAndPrintsStableResult(t *testing.T) {
+func TestDaemonRepairMessagePrintsStableResultAndDefersPacking(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	fixture := storetest.New(t)
@@ -93,41 +73,41 @@ func TestRepairMessageCommandRunsProductionRepairAndPrintsStableResult(t *testin
 	mock.Profile = &gmail.Profile{EmailAddress: fixture.Source.Identifier}
 	mock.AddMessage("gmail-42", testemail.NewMessage().
 		From("alice@example.com").To("bob@example.com").
-		Subject("Repaired subject").Body("Repaired body").Bytes(), []string{"INBOX"})
-	command := newRepairMessageCmd(repairMessageCommandDeps{
-		isDaemonSubprocess: func() bool { return true },
-		openWritableStore: func() (*store.Store, func(), error) {
-			return fixture.Store, func() { lifecycle = append(lifecycle, "store closed") }, nil
-		},
-		newGmailClient: func(context.Context, *store.Source) (gmail.API, error) {
+		Subject("Repaired \u202esubject").Body("Repaired body").Bytes(), []string{"INBOX"})
+	pack := packfixture.New(t, attachmentjobs.New, true)
+	hash := pack.AddLoose([]byte("repair attachment"))
+	adapter := &storeAPIAdapter{store: fixture.Store, attachmentMaintenance: pack.Maintenance}
+	archive := syncer.GmailArchive{
+		Store: fixture.Store,
+		OpenClient: func(_ context.Context, email string, source *store.Source) (gmail.API, error) {
+			assert.Equal(fixture.Source.Identifier, email)
+			assert.Equal(fixture.Source.ID, source.ID)
 			return mock, nil
 		},
-		refreshCache: func() error {
+		RefreshCache: func(context.Context) error {
 			lifecycle = append(lifecycle, "cache refreshed")
 			return nil
 		},
-		attachmentsDir: filepath.Join(t.TempDir(), "attachments"),
-	})
+		Options: syncer.Options{AttachmentsDir: filepath.Join(t.TempDir(), "attachments")},
+	}
 	var output bytes.Buffer
-	command.SetOut(&output)
-	command.SetErr(&bytes.Buffer{})
-	command.SetArgs([]string{"gmail-42", "--source-id", "1"})
-
-	require.NoError(command.Execute())
+	require.NoError(adapter.repairGmailMessage(t.Context(), archive, api.CLIRepairMessageRequest{Reference: "gmail-42", SourceID: fixture.Source.ID}, &output))
+	assert.Nil(pack.PackedEntry(hash))
+	assert.True(pack.Maintenance.PackPending())
 	assert.Equal(
 		"Repaired message "+jsonNumber(messageID)+" (source 1, Gmail gmail-42): Repaired subject\n",
 		output.String())
 	assert.Equal([]string{"gmail-42"}, mock.GetMessageCalls)
-	assert.Equal([]string{"store closed", "cache refreshed"}, lifecycle)
+	assert.Equal([]string{"cache refreshed"}, lifecycle)
 	var subject string
 	require.NoError(fixture.Store.DB().QueryRowContext(
 		t.Context(),
 		fixture.Store.Rebind(`SELECT subject FROM messages WHERE id = ?`), messageID,
 	).Scan(&subject))
-	assert.Equal("Repaired subject", subject)
+	assert.Equal("Repaired \u202esubject", subject)
 }
 
-func TestRepairMessageCommandPropagatesCacheRefreshFailure(t *testing.T) {
+func TestDaemonRepairMessagePropagatesCacheRefreshFailure(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	fixture := storetest.New(t)
@@ -137,28 +117,20 @@ func TestRepairMessageCommandPropagatesCacheRefreshFailure(t *testing.T) {
 	mock.AddMessage("gmail-42", testemail.NewMessage().
 		From("alice@example.com").To("bob@example.com").
 		Subject("Repaired subject").Body("Repaired body").Bytes(), []string{"INBOX"})
-	storeClosed := false
 	cacheErr := errors.New("synthetic cache refresh failure")
-	command := newRepairMessageCmd(repairMessageCommandDeps{
-		isDaemonSubprocess: func() bool { return true },
-		openWritableStore: func() (*store.Store, func(), error) {
-			return fixture.Store, func() { storeClosed = true }, nil
-		},
-		newGmailClient: func(context.Context, *store.Source) (gmail.API, error) {
-			return mock, nil
-		},
-		refreshCache: func() error {
-			assert.True(storeClosed, "writable store must close before cache refresh")
+	archive := syncer.GmailArchive{
+		Store:      fixture.Store,
+		OpenClient: func(context.Context, string, *store.Source) (gmail.API, error) { return mock, nil },
+		RefreshCache: func(ctx context.Context) error {
+			var subject string
+			require.NoError(fixture.Store.DB().QueryRowContext(ctx, "SELECT subject FROM messages WHERE source_message_id = 'gmail-42'").Scan(&subject))
+			assert.Equal("Repaired subject", subject)
 			return cacheErr
 		},
-	})
+	}
 	var output bytes.Buffer
-	command.SetOut(&output)
-	command.SetErr(&bytes.Buffer{})
-	command.SetArgs([]string{"gmail-42", "--source-id", "1"})
-
-	require.ErrorIs(command.Execute(), cacheErr)
-	assert.True(storeClosed)
+	adapter := &storeAPIAdapter{store: fixture.Store}
+	require.ErrorIs(adapter.repairGmailMessage(t.Context(), archive, api.CLIRepairMessageRequest{Reference: "gmail-42"}, &output), cacheErr)
 	assert.NotContains(output.String(), "Repaired message", "do not report complete success before cache refresh")
 }
 
@@ -170,6 +142,12 @@ func TestRepairMessageCommandUsesDedicatedRemoteEndpoint(t *testing.T) {
 		stdoutLine string
 		stderrLine string
 	}{
+		{
+			name:       "hyphen reference",
+			args:       []string{"--", "--audit"},
+			wantBody:   generated.CLIRepairMessageRequest{Reference: new("--audit")},
+			stdoutLine: "repair result\n",
+		},
 		{
 			name: "repair",
 			args: []string{"gmail-42", "--source-id", "7"},
@@ -225,7 +203,7 @@ func TestRepairMessageCommandUsesDedicatedRemoteEndpoint(t *testing.T) {
 				preflightCalls.Add(1)
 				return errors.New("configured remote must not run local OAuth preflight")
 			}
-			deps.openReadOnlyStore = func() (*store.Store, func(), error) {
+			deps.openReadOnlyStore = func(context.Context) (*store.Store, func(), error) {
 				readOnlyCalls.Add(1)
 				return nil, func() {}, errors.New("configured remote must not require the local archive")
 			}
@@ -264,7 +242,6 @@ func TestRepairMessageCommandPreflightsOAuthForSelectedLocalSource(t *testing.T)
 	var selectedSourceID int64
 	var preflightStep atomic.Int32
 	command := newRepairMessageCmd(repairMessageCommandDeps{
-		isDaemonSubprocess: func() bool { return false },
 		openHTTPStore: func(context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
 			return client, HTTPStoreInfo{Kind: HTTPStoreLocalDaemon}, nil
 		},
@@ -330,11 +307,10 @@ func TestRepairMessageCommandResolvesOmittedLocalSourceBeforeScopedOAuthPrefligh
 	var preflightStep atomic.Int32
 	readOnlyOpened := false
 	command := newRepairMessageCmd(repairMessageCommandDeps{
-		isDaemonSubprocess: func() bool { return false },
 		openHTTPStore: func(context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
 			return client, HTTPStoreInfo{Kind: HTTPStoreLocalDaemon}, nil
 		},
-		openReadOnlyStore: func() (*store.Store, func(), error) {
+		openReadOnlyStore: func(context.Context) (*store.Store, func(), error) {
 			readOnlyOpened = true
 			return fixture.Store, func() {}, nil
 		},
@@ -406,11 +382,10 @@ func TestRepairMessageCommandLocalResolutionFailsBeforeOAuthOrRepair(t *testing.
 
 			var preflightCalls atomic.Int32
 			command := newRepairMessageCmd(repairMessageCommandDeps{
-				isDaemonSubprocess: func() bool { return false },
 				openHTTPStore: func(context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
 					return client, HTTPStoreInfo{Kind: HTTPStoreLocalDaemon}, nil
 				},
-				openReadOnlyStore: func() (*store.Store, func(), error) {
+				openReadOnlyStore: func(context.Context) (*store.Store, func(), error) {
 					return fixture.Store, func() {}, nil
 				},
 				preflightReauth: func(context.Context, *daemonclient.Client, HTTPStoreInfo, int64) error {
@@ -429,7 +404,7 @@ func TestRepairMessageCommandLocalResolutionFailsBeforeOAuthOrRepair(t *testing.
 	}
 }
 
-func TestRepairMessageCommandAuditUsesReadOnlyStoreAndExactJSON(t *testing.T) {
+func TestDaemonRepairMessageAuditStreamsExactJSONWithoutPacking(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	fixture := storetest.New(t)
@@ -440,23 +415,21 @@ func TestRepairMessageCommandAuditUsesReadOnlyStoreAndExactJSON(t *testing.T) {
 	require.NoError(err)
 	require.NoError(fixture.Store.UpsertMessageRaw(messageID,
 		testemail.NewMessage().Subject("raw subject").Body("body").Bytes()))
-	readOnlyOpened := false
-	command := newRepairMessageCmd(repairMessageCommandDeps{
-		openWritableStore: func() (*store.Store, func(), error) {
-			return nil, func() {}, errors.New("audit must not open writable store")
-		},
-		openReadOnlyStore: func() (*store.Store, func(), error) {
-			readOnlyOpened = true
-			return fixture.Store, func() {}, nil
-		},
-	})
+	pack := packfixture.New(t, attachmentjobs.New, true)
+	adapter := &storeAPIAdapter{store: fixture.Store, attachmentMaintenance: pack.Maintenance}
+	server := api.NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, adapter, nil, slog.New(slog.DiscardHandler))
+	httpServer := httptest.NewServer(server.Router())
+	t.Cleanup(httpServer.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: httpServer.URL, AllowInsecure: true, RequestMode: daemonclient.RequestModeCLI})
+	require.NoError(err)
+	defer func() { _ = client.Close() }()
 	var output bytes.Buffer
-	command.SetOut(&output)
-	command.SetErr(&bytes.Buffer{})
-	command.SetArgs([]string{"--audit", "--source-id", "1", "--json"})
-
-	require.NoError(command.Execute())
-	assert.True(readOnlyOpened)
+	require.NoError(client.RunCLIRepairMessage(t.Context(), generated.CLIRepairMessageRequest{Audit: new(true), JSON: new(true), SourceID: &fixture.Source.ID}, func(stream, data string) error {
+		assert.Equal("stdout", stream)
+		output.WriteString(data)
+		return nil
+	}))
+	assert.False(pack.Maintenance.PackPending())
 	var result syncer.RepairAuditResult
 	require.NoError(json.Unmarshal(bytes.TrimSpace(output.Bytes()), &result))
 	assert.Equal(messageID, result.InternalID)
@@ -467,7 +440,7 @@ func TestRepairMessageCommandAuditUsesReadOnlyStoreAndExactJSON(t *testing.T) {
 		output.String())
 }
 
-func TestRepairMessageCommandSurfacesAmbiguousAndNonGmailTargetsBeforeProviderAccess(t *testing.T) {
+func TestDaemonRepairMessageChecksTargetBeforeProviderAccess(t *testing.T) {
 	requirements := require.New(t)
 	fixture := storetest.New(t)
 	otherSource, err := fixture.Store.GetOrCreateSource("gmail", "other@example.com")
@@ -490,9 +463,9 @@ func TestRepairMessageCommandSurfacesAmbiguousAndNonGmailTargetsBeforeProviderAc
 	})
 	requirements.NoError(err)
 	clientCalls := 0
-	deps := repairMessageCommandDeps{
-		openWritableStore: func() (*store.Store, func(), error) { return fixture.Store, func() {}, nil },
-		newGmailClient: func(context.Context, *store.Source) (gmail.API, error) {
+	archive := syncer.GmailArchive{
+		Store: fixture.Store,
+		OpenClient: func(context.Context, string, *store.Source) (gmail.API, error) {
 			clientCalls++
 			return gmail.NewMockAPI(), nil
 		},
@@ -507,11 +480,8 @@ func TestRepairMessageCommandSurfacesAmbiguousAndNonGmailTargetsBeforeProviderAc
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
-			command := newRepairMessageCmd(deps)
-			command.SetOut(&bytes.Buffer{})
-			command.SetErr(&bytes.Buffer{})
-			command.SetArgs([]string{test.arg})
-			require.ErrorContains(command.Execute(), test.want)
+			_, err := archive.Repair(t.Context(), syncer.RepairRequest{Reference: test.arg})
+			require.ErrorContains(err, test.want)
 		})
 	}
 	assert.Zero(t, clientCalls)
@@ -526,4 +496,33 @@ func marshalRepairCommandJSON(t *testing.T, value string) []byte {
 	encoded, err := json.Marshal(value)
 	require.NoError(t, err)
 	return encoded
+}
+
+func TestDaemonRepairMessageAuditStopsOnCancellationAndStreamFailure(t *testing.T) {
+	f := storetest.New(t)
+	f.CreateMessage("one")
+	f.CreateMessage("two")
+	adapter := &storeAPIAdapter{store: f.Store}
+	req := api.CLIRepairMessageRequest{Audit: true}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	count := 0
+	err := adapter.RunCLIRepairMessage(ctx, req, func(api.CLIRepairMessageEvent) error {
+		count++
+		cancel()
+		return nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, count)
+	disconnected := errors.New("stream disconnected")
+	err = adapter.RunCLIRepairMessage(t.Context(), req, func(api.CLIRepairMessageEvent) error { return disconnected })
+	require.ErrorIs(t, err, disconnected)
+}
+
+func TestDaemonRepairMessageTreatsFlagAsReference(t *testing.T) {
+	_, state := setupCommandOAuth(t)
+	f := storetest.New(t)
+	adapter := &storeAPIAdapter{store: f.Store, config: state.cfg, logger: state.logger}
+	err := adapter.RunCLIRepairMessage(t.Context(), api.CLIRepairMessageRequest{Reference: "--audit"}, nil)
+	require.EqualError(t, err, `repair message "--audit" not found`)
 }

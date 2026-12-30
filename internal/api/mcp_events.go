@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/mcpevents"
 )
 
@@ -15,22 +16,22 @@ const (
 	maxMCPEventsRequestBytes = 64 << 10
 )
 
-func (s *Server) registerMCPEventsRoutes(apiV1 huma.API) {
+func registerMCPEventsRoutes(apiV1 huma.API) {
 	registerMCPEventsMutation[mcpevents.MCPEventsSubscribeRequest, mcpevents.MCPEventsSubscribeResult](
 		apiV1, "mcpEventsSubscribe", http.MethodPost, "/mcp-events/subscribe",
-		"Subscribe to native MCP Events", s.handleMCPEventsSubscribe,
+		"Subscribe to native MCP Events", withServer((*Server).handleMCPEventsSubscribe),
 	)
 	registerMCPEventsMutation[mcpevents.MCPEventsUnsubscribeRequest, mcpevents.MCPEventsUnsubscribeResult](
 		apiV1, "mcpEventsUnsubscribe", http.MethodPost, "/mcp-events/unsubscribe",
-		"Unsubscribe from native MCP Events", s.handleMCPEventsUnsubscribe,
+		"Unsubscribe from native MCP Events", withServer((*Server).handleMCPEventsUnsubscribe),
 	)
 }
 
 func registerMCPEventsMutation[Req, Resp any](apiV1 huma.API, operationID, method, path, summary string, handler http.HandlerFunc) {
 	op := rawAPIV1Operation(operationID, method, path, summary)
-	op.RequestBody = jsonRequestBodyFor[Req](apiV1)
-	op.Responses = jsonResponsesFor[Resp](apiV1)
-	registerRawHumaRoute(apiV1, op, handler)
+	op.RequestBody = apiwire.JSONRequestBodyFor[Req](apiV1)
+	op.Responses = apiwire.JSONResponsesFor[Resp](apiV1)
+	apiwire.RegisterRawRoute(apiV1, op, handler)
 }
 
 func writeMCPEventsError(w http.ResponseWriter, err error) {
@@ -38,7 +39,7 @@ func writeMCPEventsError(w http.ResponseWriter, err error) {
 	if !ok {
 		eventErr = &mcpevents.Error{Status: http.StatusServiceUnavailable, Reason: "unavailable"}
 	}
-	writeJSON(w, eventErr.Status, ErrorResponse{Error: eventErr.Reason})
+	apiwire.WriteJSON(w, eventErr.Status, apiwire.ErrorResponse{Error: eventErr.Reason})
 }
 
 func readMCPEventsBody(r *http.Request) ([]byte, error) {
@@ -65,7 +66,7 @@ func (s *Server) handleMCPEventsSubscribe(w http.ResponseWriter, r *http.Request
 		writeMCPEventsError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	apiwire.WriteJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleMCPEventsUnsubscribe(w http.ResponseWriter, r *http.Request) {
@@ -83,5 +84,5 @@ func (s *Server) handleMCPEventsUnsubscribe(w http.ResponseWriter, r *http.Reque
 		writeMCPEventsError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, mcpevents.MCPEventsUnsubscribeResult{})
+	apiwire.WriteJSON(w, http.StatusOK, mcpevents.MCPEventsUnsubscribeResult{})
 }

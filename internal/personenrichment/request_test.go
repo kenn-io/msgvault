@@ -560,3 +560,30 @@ func requestTarget(key string, sensitive bool) personfacts.TargetDescriptor {
 func requestTime(day int) time.Time {
 	return time.Date(2026, 8, day, 0, 0, 0, 0, time.UTC)
 }
+
+func TestBuildRequestKeepsExaPeopleHashesAfterDescriptionEdit(t *testing.T) {
+	bio := requestTarget("attribute:bio", false)
+	var err error
+	bio.Revision, err = personfacts.DescriptorRevision(bio)
+	require.NoError(t, err)
+	profile := personenrichment.ProviderProfile{
+		Kind: personenrichment.ProviderExa, Mode: "people", Fingerprint: "profile",
+		AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL},
+		Targets:            []personfacts.TargetDescriptor{bio},
+	}
+	input := personenrichment.RequestInput{
+		PersonID: 1, PublicProfileURLs: []personenrichment.IdentityCandidate{{StableID: 1, Value: "https://example.com/alice"}},
+		Catalog: personfacts.Catalog{Targets: []personfacts.TargetDescriptor{bio}},
+		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "tracked:1"},
+	}
+	_, before, err := personenrichment.BuildRequest(input, profile)
+	require.NoError(t, err)
+	bio.Description = "Edited biography"
+	bio.Revision, err = personfacts.DescriptorRevision(bio)
+	require.NoError(t, err)
+	input.Catalog.Targets[0] = bio
+	request, after, err := personenrichment.BuildRequest(input, profile)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	assert.Equal(t, []personfacts.TargetDescriptor{bio}, request.Targets)
+}

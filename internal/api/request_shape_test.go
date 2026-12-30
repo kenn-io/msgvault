@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
@@ -32,7 +33,7 @@ func TestRequestLogsSanitizedSearchShape(t *testing.T) {
 		}))
 		handler.ServeHTTP(httptest.NewRecorder(), request)
 		for _, message := range []string{"http request in progress", "http request"} {
-			record := findJSONLogLine(t, buf.String(), message)
+			record := apitest.FindJSONLogLine(t, buf.String(), message)
 			assert.Equal(t, "192.0.2.1:4321", record["remote_addr"])
 			assert.Equal(t, []any{"after", "from", "limit", "source_id", "text"}, record["query_shape"])
 		}
@@ -51,7 +52,7 @@ func FuzzRequestQueryShapeVocabulary(f *testing.F) {
 		server := &Server{logger: slog.New(slog.NewJSONHandler(buf, nil))}
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search/fast?q="+url.QueryEscape(input), nil)
 		server.loggerMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), request)
-		record := findJSONLogLine(t, buf.String(), "http request")
+		record := apitest.FindJSONLogLine(t, buf.String(), "http request")
 		shape, ok := record["query_shape"].([]any)
 		require.True(t, ok)
 		allowed := strings.Fields("text from to cc bcc subject label list account received has before after larger smaller in conversation_id message_type")
@@ -72,7 +73,7 @@ func TestFastSearchFailureLogOmitsQueryValues(t *testing.T) {
 	response := httptest.NewRecorder()
 	server.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search/fast?q=subject:secret-value", nil))
 	require.Equal(t, http.StatusInternalServerError, response.Code)
-	record := findJSONLogLine(t, buf.String(), "fast search failed")
+	record := apitest.FindJSONLogLine(t, buf.String(), "fast search failed")
 	assert.NotContains(record, "query")
 	assert.Equal([]any{"subject"}, record["query_shape"])
 	assert.NotContains(buf.String(), "secret-value")

@@ -6,6 +6,8 @@ import (
 	"net/mail"
 	"slices"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/personscope"
 )
 
 // AccountScope is one account selection made by a picker or a structured API
@@ -135,10 +137,25 @@ func AccountScopeConditions(scopes []AccountScope, alias string) ([]string, []an
 	return conditions, args
 }
 
-// AccountScopeConditionsBound renders AccountScopeConditions for callers
-// that bind values themselves: bind returns the placeholder for one value.
-func AccountScopeConditionsBound(scopes []AccountScope, alias string, bind func(any) string) []string {
+// CandidateConditions applies structured filters before the search limit.
+func CandidateConditions(scopes []AccountScope, people [][]int64, domains [][]string, alias string) ([]string, []any) {
 	conditions, args := AccountScopeConditions(scopes, alias)
+	for _, ids := range people {
+		condition, values := personscope.MessagePredicate(personscope.MembershipScope(ids), alias, "")
+		conditions = append(conditions, condition)
+		args = append(args, values...)
+	}
+	for _, group := range domains {
+		condition, values := personscope.DomainPredicate(group, alias)
+		conditions = append(conditions, condition)
+		args = append(args, values...)
+	}
+	return conditions, args
+}
+
+// CandidateConditionsBound renders candidate filters with backend placeholders.
+func CandidateConditionsBound(scopes []AccountScope, people [][]int64, domains [][]string, alias string, bind func(any) string) []string {
+	conditions, args := CandidateConditions(scopes, people, domains, alias)
 	next := 0
 	for i, condition := range conditions {
 		// Scope SQL has no "?" outside placeholders.

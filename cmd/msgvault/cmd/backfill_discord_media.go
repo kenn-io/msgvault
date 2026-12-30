@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -57,13 +60,16 @@ const (
 func newBackfillDiscordMediaLocalCmd(deps discordCommandDeps) *cobra.Command {
 	opts := backfillDiscordMediaOptions{}
 	cmd := &cobra.Command{
-		Use:   "backfill-discord-media [guild-id-or-name]",
-		Short: "Retry pending Discord attachment downloads",
+		Use:     "backfill-discord-media [guild-id-or-name]",
+		PreRunE: refuseBlankSelector("guild"),
+		Short:   "Retry pending Discord attachment downloads",
 		Long: `Refresh Discord message attachment metadata and retry pending media.
 
 By default, every archived message with Discord attachments is scanned; already
 complete messages are counted but require no download work. --only-incomplete
 limits selection to messages that still have pending attachment rows.
+
+Channels left out by the guild's include and exclude settings are not scanned.
 
 With no guild argument, every registered guild is processed sequentially.
 Source URLs are treated as private provenance and are never printed.`,
@@ -169,6 +175,10 @@ func backfillDiscordSourceMedia(
 	if err != nil {
 		return summary, fmt.Errorf("list Discord media messages: %w", err)
 	}
+	messages, err = includedDiscordMediaMessages(ctx, st, source.ID, provider.Guilds[source.Identifier], messages)
+	if err != nil {
+		return summary, err
+	}
 	var errs []error
 	contextErrorRecorded := false
 	for _, message := range messages {
@@ -211,6 +221,34 @@ func backfillDiscordSourceMedia(
 		}
 	}
 	return summary, errors.Join(errs...)
+}
+
+// includedDiscordMediaMessages keeps the messages whose channel passes the
+// guild's include and exclude filters, using the same rules as sync.
+func includedDiscordMediaMessages(
+	ctx context.Context,
+	st *store.Store,
+	sourceID int64,
+	guild config.DiscordGuildConfig,
+	messages []store.DiscordAttachmentMessage,
+) ([]store.DiscordAttachmentMessage, error) {
+	if len(guild.Include) == 0 && len(guild.Exclude) == 0 {
+		return messages, nil
+	}
+	included := make(map[string]bool)
+	for _, message := range messages {
+		included[message.ChatID] = false
+	}
+	metadata, err := st.ConversationMetadataBatchContext(ctx, sourceID, slices.Collect(maps.Keys(included)))
+	if err != nil {
+		return nil, fmt.Errorf("load Discord channel metadata: %w", err)
+	}
+	for channelID := range included {
+		included[channelID] = discord.StoredContainerIncluded(guild, channelID, metadata[channelID])
+	}
+	return slices.DeleteFunc(messages, func(message store.DiscordAttachmentMessage) bool {
+		return !included[message.ChatID]
+	}), nil
 }
 
 func classifyDiscordMediaWarning(err error) discordMediaWarningKind {

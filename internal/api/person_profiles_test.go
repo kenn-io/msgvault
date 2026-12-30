@@ -15,9 +15,12 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/personsearch"
 )
@@ -32,8 +35,8 @@ type fakePersonSearchEngine struct {
 
 func TestPatchPersonRejectsInvalidDisplayName(t *testing.T) {
 	srv, st := newIdentityLinkTestServer(t)
-	person := createDirectoryHTTPPerson(t, st, "Alex Example", "alex@example.test", "friend", "Example", false)
-	path := fmt.Sprintf("%s/%d", peoplePath, person.ID)
+	person := apitest.MustDirectoryPerson(t, st.Store, "Alex Example", "alex@example.test", "friend", "Example", false)
+	path := fmt.Sprintf("%s/%d", directory.PeoplePath, person.ID)
 	response := personRequest(t, srv, http.MethodGet, path, nil, "")
 	require.Equal(t, http.StatusOK, response.Code)
 
@@ -51,12 +54,12 @@ func TestCreatePersonRejectsInvalidDisplayName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, st := newIdentityLinkTestServer(t)
 			participant := st.mustParticipant(t, "alex@example.com", "Alex", "example.com")
-			response := personRequest(t, srv, http.MethodPost, peoplePath,
+			response := personRequest(t, srv, http.MethodPost, directory.PeoplePath,
 				fmt.Appendf(nil, `{"participant_id":%d,"display_name":%s}`, participant, tc.displayName), "")
 			assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-			response = personRequest(t, srv, http.MethodGet, peoplePath, nil, "")
+			response = personRequest(t, srv, http.MethodGet, directory.PeoplePath, nil, "")
 			require.Equal(t, http.StatusOK, response.Code)
-			var listed PeopleResponse
+			var listed directory.PeopleResponse
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &listed))
 			assert.Empty(t, listed.People)
 		})
@@ -80,7 +83,7 @@ func TestPersonProfileHTTPPromoteListGetUpdateAndConflictingLink(t *testing.T) {
 	alice := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
 	bob := st.mustParticipant(t, "bob@example.com", "bob", "example.com")
 
-	createdResponse := personRequest(t, srv, http.MethodPost, peoplePath,
+	createdResponse := personRequest(t, srv, http.MethodPost, directory.PeoplePath,
 		fmt.Appendf(nil, `{"participant_id":%d}`, alice), "")
 	require.Equal(http.StatusCreated, createdResponse.Code)
 	var created store.Person
@@ -90,27 +93,27 @@ func TestPersonProfileHTTPPromoteListGetUpdateAndConflictingLink(t *testing.T) {
 	etag := createdResponse.Header().Get("ETag")
 	assert.NotEmpty(etag)
 
-	repromotedResponse := personRequest(t, srv, http.MethodPost, peoplePath,
+	repromotedResponse := personRequest(t, srv, http.MethodPost, directory.PeoplePath,
 		fmt.Appendf(nil, `{"participant_id":%d}`, alice), "")
 	require.Equal(http.StatusOK, repromotedResponse.Code)
 	var repromoted store.Person
 	require.NoError(json.Unmarshal(repromotedResponse.Body.Bytes(), &repromoted))
 	assert.Equal(created.ID, repromoted.ID)
 
-	listResponse := personRequest(t, srv, http.MethodGet, peoplePath, nil, "")
+	listResponse := personRequest(t, srv, http.MethodGet, directory.PeoplePath, nil, "")
 	require.Equal(http.StatusOK, listResponse.Code)
-	var listed PeopleResponse
+	var listed directory.PeopleResponse
 	require.NoError(json.Unmarshal(listResponse.Body.Bytes(), &listed))
 	require.Len(listed.People, 1)
 	assert.Equal(created.ID, listed.People[0].ID)
 
 	getResponse := personRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d", peoplePath, created.ID), nil, "")
+		fmt.Sprintf("%s/%d", directory.PeoplePath, created.ID), nil, "")
 	require.Equal(http.StatusOK, getResponse.Code)
 	assert.Equal(etag, getResponse.Header().Get("ETag"))
 
 	updatedResponse := personRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", peoplePath, created.ID),
+		fmt.Sprintf("%s/%d", directory.PeoplePath, created.ID),
 		[]byte(`{"display_name":"alice"}`), etag)
 	require.Equal(http.StatusOK, updatedResponse.Code)
 	var updated store.Person
@@ -119,7 +122,7 @@ func TestPersonProfileHTTPPromoteListGetUpdateAndConflictingLink(t *testing.T) {
 	assert.Equal("alice", *updated.DisplayName)
 
 	clearedResponse := personRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", peoplePath, created.ID),
+		fmt.Sprintf("%s/%d", directory.PeoplePath, created.ID),
 		[]byte(`{"display_name":null}`), updatedResponse.Header().Get("ETag"))
 	require.Equal(http.StatusOK, clearedResponse.Code)
 	var cleared store.Person
@@ -127,7 +130,7 @@ func TestPersonProfileHTTPPromoteListGetUpdateAndConflictingLink(t *testing.T) {
 	assert.Nil(cleared.DisplayName)
 
 	staleResponse := personRequest(t, srv, http.MethodPatch,
-		fmt.Sprintf("%s/%d", peoplePath, created.ID),
+		fmt.Sprintf("%s/%d", directory.PeoplePath, created.ID),
 		[]byte(`{"display_name":"alice stale"}`), etag)
 	assert.Equal(http.StatusConflict, staleResponse.Code)
 
@@ -146,7 +149,7 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 		remoteUID = "urn:uuid:77822e26-3cd5-40d0-a0fd-6f0ff63b204b"
 		email     = "person@example.test"
 	)
-	person := createDirectoryHTTPPerson(t, st, "Example Person", email, "friend", "Example", false)
+	person := apitest.MustDirectoryPerson(t, st.Store, "Example Person", email, "friend", "Example", false)
 	personUID := person.VCardUID
 	personID := person.ID
 	account, books, err := st.Store.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
@@ -161,10 +164,10 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 	require.Len(books, 1)
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + remoteUID +
 		"\r\nFN:Example Person\r\nEMAIL:" + email + "\r\nEND:VCARD\r\n")
-	_, err = st.Store.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.Store.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: books[0].ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: books[0].SyncRevision,
-		Upserts: []store.CardDAVRemoteResource{{
+		Upserts: []carddavrecord.RemoteResource{{
 			Href: books[0].CanonicalURL + "person.vcf", RemoteUID: remoteUID,
 			RemoteETag: `"one"`, RemoteBody: body, SemanticHash: "person-card",
 			DisplayName: "Example Person", Emails: []string{email},
@@ -173,7 +176,7 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 	require.NoError(err)
 
 	response := personRequest(t, srv, http.MethodGet,
-		fmt.Sprintf("%s/%d", peoplePath, personID), nil, "")
+		fmt.Sprintf("%s/%d", directory.PeoplePath, personID), nil, "")
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	var responsePerson struct {
 		VCardUID        string `json:"vcard_uid"`
@@ -192,10 +195,10 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 	assert.Equal("Personal", responsePerson.CardDAVBindings[0].Book)
 	assert.Equal(books[0].CanonicalURL+"person.vcf", responsePerson.CardDAVBindings[0].Href)
 	assert.Equal(remoteUID, responsePerson.CardDAVBindings[0].RemoteUID)
-	assert.Equal(string(store.CardDAVMappingMapped), responsePerson.CardDAVBindings[0].MappingStatus)
+	assert.Equal(string(carddavrecord.MappingMapped), responsePerson.CardDAVBindings[0].MappingStatus)
 
 	for _, uid := range []string{personUID, remoteUID} {
-		lookup := personRequest(t, srv, http.MethodGet, peoplePath+"/by-uid?uid="+url.QueryEscape(uid), nil, "")
+		lookup := personRequest(t, srv, http.MethodGet, directory.PeoplePath+"/by-uid?uid="+url.QueryEscape(uid), nil, "")
 		require.Equal(http.StatusOK, lookup.Code, lookup.Body.String())
 		var resolved struct {
 			ID       int64  `json:"id"`
@@ -206,8 +209,8 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 		assert.Equal(personUID, resolved.VCardUID)
 	}
 
-	directory := personRequest(t, srv, http.MethodGet, peoplePath+"/directory", nil, "")
-	require.Equal(http.StatusOK, directory.Code, directory.Body.String())
+	pageResponse := personRequest(t, srv, http.MethodGet, directory.PeoplePath+"/directory", nil, "")
+	require.Equal(http.StatusOK, pageResponse.Code, pageResponse.Body.String())
 	var directoryPage struct {
 		People []struct {
 			ID              int64  `json:"id"`
@@ -217,7 +220,7 @@ func TestPersonProfileHTTPExposesCardDAVBindingAndLooksUpEitherUID(t *testing.T)
 			} `json:"carddav_bindings"`
 		} `json:"people"`
 	}
-	require.NoError(json.Unmarshal(directory.Body.Bytes(), &directoryPage))
+	require.NoError(json.Unmarshal(pageResponse.Body.Bytes(), &directoryPage))
 	require.Len(directoryPage.People, 1)
 	assert.Equal(personID, directoryPage.People[0].ID)
 	assert.Equal(personUID, directoryPage.People[0].VCardUID)
@@ -258,34 +261,13 @@ func TestPersonUIDLookupReturnsConflictForAmbiguousCardDAVUID(t *testing.T) {
 	}
 
 	response := personRequest(t, srv, http.MethodGet,
-		peoplePath+"/by-uid?uid="+url.QueryEscape(remoteUID), nil, "")
+		directory.PeoplePath+"/by-uid?uid="+url.QueryEscape(remoteUID), nil, "")
 	require.Equal(http.StatusConflict, response.Code, response.Body.String())
 	var body struct {
 		Error string `json:"error"`
 	}
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	assert.Equal("person_uid_ambiguous", body.Error)
-}
-
-func TestDirectoryPeopleHTTPReturnsNoStorePage(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	srv, st := newIdentityLinkTestServer(t)
-	participant := st.mustParticipant(t, "alice@example.test", "Alice Example", "example.test")
-	person, _, err := st.Store.CreatePersonFromParticipant(participant)
-	require.NoError(err)
-	name := "Alice Example"
-	person, err = st.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, &name)
-	require.NoError(err)
-	_, err = st.Store.AddPersonCategoryContext(t.Context(), person.ID, store.PersonCategoryInput{
-		OriginalValue: "friend", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-	})
-	require.NoError(err)
-
-	response := personRequest(t, srv, http.MethodGet,
-		peoplePath+"/directory?q=alcie&category=friend&limit=1", nil, "")
-	require.Equal(http.StatusOK, response.Code)
-	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
 }
 
 type failingPersonCeilingStore struct {
@@ -303,15 +285,15 @@ func (s failingPersonCeilingStore) SenderClassCeilingsContext(ctx context.Contex
 
 func TestPersonProfileHTTPCeilingOmittedOnLookupLimit(t *testing.T) {
 	_, st := newIdentityLinkTestServer(t)
-	oversized := createDirectoryHTTPPerson(t, st, "Large Example", "large@example.test", "friend", "Example", false)
-	ordinary := createDirectoryHTTPPerson(t, st, "Ordinary Example", "ordinary@example.test", "friend", "Example", false)
+	oversized := apitest.MustDirectoryPerson(t, st.Store, "Large Example", "large@example.test", "friend", "Example", false)
+	ordinary := apitest.MustDirectoryPerson(t, st.Store, "Ordinary Example", "ordinary@example.test", "friend", "Example", false)
 	wrapped := struct {
 		*stubIdentityCacheStore
 		senderCeilingStore
 	}{st, failingPersonCeilingStore{st.Store, oversized.ID}}
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, wrapped, nil, testLogger())
 
-	oversizedResp := personRequest(t, srv, http.MethodGet, fmt.Sprintf("%s/%d", peoplePath, oversized.ID), nil, "")
+	oversizedResp := personRequest(t, srv, http.MethodGet, fmt.Sprintf("%s/%d", directory.PeoplePath, oversized.ID), nil, "")
 	require.Equal(t, http.StatusOK, oversizedResp.Code, oversizedResp.Body.String())
 	var oversizedBody map[string]any
 	require.NoError(t, json.Unmarshal(oversizedResp.Body.Bytes(), &oversizedBody))
@@ -319,8 +301,8 @@ func TestPersonProfileHTTPCeilingOmittedOnLookupLimit(t *testing.T) {
 	assert.NotContains(t, oversizedBody, "sender_class_ceiling_basis")
 
 	for _, path := range []string{
-		fmt.Sprintf("%s/%d", peoplePath, ordinary.ID),
-		peoplePath + "/by-uid?uid=" + url.QueryEscape(ordinary.VCardUID),
+		fmt.Sprintf("%s/%d", directory.PeoplePath, ordinary.ID),
+		directory.PeoplePath + "/by-uid?uid=" + url.QueryEscape(ordinary.VCardUID),
 	} {
 		ordinaryResp := personRequest(t, srv, http.MethodGet, path, nil, "")
 		require.Equal(t, http.StatusOK, ordinaryResp.Code, ordinaryResp.Body.String())
@@ -331,263 +313,6 @@ func TestPersonProfileHTTPCeilingOmittedOnLookupLimit(t *testing.T) {
 	}
 }
 
-func TestDirectoryPeopleHTTPMapsEveryQueryParameter(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	srv, st := newIdentityLinkTestServer(t)
-	alice := createDirectoryHTTPPerson(t, st, "Alice Example", "alice@example.test", "friend", "Acme", true)
-	bob := createDirectoryHTTPPerson(t, st, "Bob Example", "bob@example.test", "colleague", "Other", false)
-
-	for _, tc := range []struct {
-		name string
-		path string
-	}{
-		{name: "query", path: peoplePath + "/directory?q=alcie"},
-		{name: "address", path: peoplePath + "/directory?address=ALICE%40example.test"},
-		{name: "combined query and address", path: peoplePath + "/directory?q=alcie&address=alice%40example.test"},
-		{name: "contact state", path: peoplePath + "/directory?contact_state=active"},
-		{name: "category", path: peoplePath + "/directory?category=friend"},
-		{name: "organization", path: peoplePath + "/directory?organization=Acme"},
-		{name: "primary channel", path: peoplePath + "/directory?primary_channel=email"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			response := personRequest(t, srv, http.MethodGet, tc.path, nil, "")
-			require.Equal(http.StatusOK, response.Code)
-			assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-			assertDirectoryPeopleResponseIDs(t, response, alice.ID)
-		})
-	}
-
-	first := personRequest(t, srv, http.MethodGet, peoplePath+"/directory?limit=1", nil, "")
-	require.Equal(http.StatusOK, first.Code)
-	var page DirectoryPeopleResponse
-	require.NoError(json.Unmarshal(first.Body.Bytes(), &page))
-	require.NotEmpty(page.NextCursor)
-	second := personRequest(t, srv, http.MethodGet,
-		peoplePath+"/directory?limit=1&cursor="+page.NextCursor, nil, "")
-	require.Equal(http.StatusOK, second.Code)
-	assertDirectoryPeopleResponseIDs(t, second, bob.ID)
-}
-
-func TestDirectoryPeopleHTTPFiltersSortsAndReturnsLastContact(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	srv, st := newIdentityLinkTestServer(t)
-	recent := createDirectoryHTTPPerson(t, st, "Alpha Recent", "recent@example.test", "friend", "Acme", true)
-	older := createDirectoryHTTPPerson(t, st, "Zulu Older", "older@example.test", "friend", "Acme", true)
-	never := createDirectoryHTTPPerson(t, st, "Bravo Never", "never@example.test", "friend", "Acme", false)
-	_, err := st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`UPDATE person_contact_state SET last_contact_at = ? WHERE person_id = ?`), "2026-08-20T10:00:00Z", recent.ID)
-	require.NoError(err)
-	_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`UPDATE person_contact_state SET last_contact_at = ? WHERE person_id = ?`), "2026-01-10T09:00:00Z", older.ID)
-	require.NoError(err)
-
-	after := url.QueryEscape("2026-06-01T00:00:00Z")
-	filtered := personRequest(t, srv, http.MethodGet,
-		peoplePath+"/directory?sort=last_contact_desc&last_contact_after="+after, nil, "")
-	require.Equal(http.StatusOK, filtered.Code, filtered.Body.String())
-	var filteredPage struct {
-		People []struct {
-			ID            int64   `json:"id"`
-			LastContactAt *string `json:"last_contact_at"`
-		} `json:"people"`
-	}
-	require.NoError(json.Unmarshal(filtered.Body.Bytes(), &filteredPage))
-	require.Len(filteredPage.People, 1)
-	assert.Equal(recent.ID, filteredPage.People[0].ID)
-	require.NotNil(filteredPage.People[0].LastContactAt)
-	assert.Equal("2026-08-20T10:00:00Z", *filteredPage.People[0].LastContactAt)
-
-	first := personRequest(t, srv, http.MethodGet,
-		peoplePath+"/directory?contact_state=active&sort=last_contact_asc&limit=1", nil, "")
-	require.Equal(http.StatusOK, first.Code, first.Body.String())
-	var firstPage DirectoryPeopleResponse
-	require.NoError(json.Unmarshal(first.Body.Bytes(), &firstPage))
-	assert.Equal([]int64{older.ID}, directoryHTTPPersonIDs(firstPage.People))
-	require.NotEmpty(firstPage.NextCursor)
-
-	second := personRequest(t, srv, http.MethodGet,
-		peoplePath+"/directory?contact_state=active&sort=last_contact_asc&limit=1&cursor="+url.QueryEscape(firstPage.NextCursor), nil, "")
-	require.Equal(http.StatusOK, second.Code, second.Body.String())
-	var secondPage DirectoryPeopleResponse
-	require.NoError(json.Unmarshal(second.Body.Bytes(), &secondPage))
-	assert.Equal([]int64{recent.ID}, directoryHTTPPersonIDs(secondPage.People))
-	assert.Empty(secondPage.NextCursor)
-	assert.NotEqual(never.ID, secondPage.People[0].ID)
-}
-
-func TestDirectoryPeopleHTTPRejectsInvalidLastContactQuery(t *testing.T) {
-	t.Parallel()
-	srv, _ := newIdentityLinkTestServer(t)
-	for _, test := range []struct {
-		path string
-		code string
-	}{
-		{path: peoplePath + "/directory?sort=oldestish", code: "invalid_query"},
-		{path: peoplePath + "/directory?last_contact_after=yesterday", code: "invalid_parameter"},
-		{path: peoplePath + "/directory?last_contact_before=tomorrow", code: "invalid_parameter"},
-	} {
-		response := personRequest(t, srv, http.MethodGet, test.path, nil, "")
-		assert.Equal(t, http.StatusBadRequest, response.Code, test.path)
-		assertDirectoryPeopleError(t, response, test.code)
-	}
-}
-
-func TestDirectoryPeopleHTTPRejectsInvalidParametersAndStaleProjection(t *testing.T) {
-	t.Parallel()
-	srv, _ := newIdentityLinkTestServer(t)
-	for _, tc := range []struct {
-		name string
-		path string
-		code string
-	}{
-		{name: "cursor", path: peoplePath + "/directory?cursor=not-a-cursor", code: "invalid_cursor"},
-		{name: "query", path: peoplePath + "/directory?contact_state=unknown", code: "invalid_query"},
-		{name: "limit", path: peoplePath + "/directory?limit=many", code: "invalid_limit"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			response := personRequest(t, srv, http.MethodGet, tc.path, nil, "")
-			require.Equal(t, http.StatusBadRequest, response.Code)
-			assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-			assertDirectoryPeopleError(t, response, tc.code)
-		})
-	}
-
-	staleServer := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		&staleDirectoryPeopleStore{stubIdentityCacheStore: newDirectoryTestStore(t)}, nil, testLogger())
-	stale := personRequest(t, staleServer, http.MethodGet, peoplePath+"/directory", nil, "")
-	require.Equal(t, http.StatusServiceUnavailable, stale.Code)
-	assert.Equal(t, "no-store", stale.Header().Get("Cache-Control"))
-	assertDirectoryPeopleError(t, stale, "directory_projection_stale")
-}
-
-func TestDirectoryPeopleHTTPAcceptsEveryPublishedContactState(t *testing.T) {
-	t.Parallel()
-	srv, _ := newIdentityLinkTestServer(t)
-	for _, state := range []string{"", "active", "inactive"} {
-		path := peoplePath + "/directory"
-		if state != "" {
-			path += "?contact_state=" + state
-		}
-		response := personRequest(t, srv, http.MethodGet, path, nil, "")
-		require.Equal(t, http.StatusOK, response.Code, state)
-	}
-}
-
-type staleDirectoryPeopleStore struct {
-	*stubIdentityCacheStore
-}
-
-func (s *staleDirectoryPeopleStore) DirectoryPeoplePageContext(
-	context.Context, store.DirectoryPeopleQuery,
-) (*store.DirectoryPeoplePage, error) {
-	return nil, store.ErrDirectoryProjectionStale
-}
-
-func newDirectoryTestStore(t *testing.T) *stubIdentityCacheStore {
-	t.Helper()
-	return newStubIdentityCacheStore(testutil.NewTestStore(t))
-}
-
-func createDirectoryHTTPPerson(
-	t *testing.T,
-	st *stubIdentityCacheStore,
-	displayName, email, category, organizationName string,
-	active bool,
-) *store.Person {
-	t.Helper()
-	participantID, err := st.Store.EnsureParticipantByIdentifier("email", email, displayName)
-	require.NoError(t, err)
-	person, _, err := st.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
-	require.NoError(t, err)
-	person, err = st.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, &displayName)
-	require.NoError(t, err)
-	_, err = st.Store.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
-		AddressKind: store.ContactAddressEmail, OriginalValue: email,
-		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-	})
-	require.NoError(t, err)
-	_, err = st.Store.AddPersonCategoryContext(t.Context(), person.ID, store.PersonCategoryInput{
-		OriginalValue: category, Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-	})
-	require.NoError(t, err)
-	organization, err := st.CreateOrganizationContext(t.Context(), store.OrganizationInput{
-		Name: organizationName, Kind: store.OrganizationKindCompany,
-	})
-	require.NoError(t, err)
-	_, err = st.AddEmploymentContext(t.Context(), store.EmploymentInput{
-		PersonID: person.ID, OrganizationID: organization.ID, Source: store.ProvenanceUser,
-	})
-	require.NoError(t, err)
-	if active {
-		_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`INSERT INTO person_contact_state (
-			person_id, last_contact_channel, last_contact_at, interaction_count
-		) VALUES (?, 'email', CURRENT_TIMESTAMP, 1)`), person.ID)
-		require.NoError(t, err)
-	}
-	return person
-}
-
-func assertDirectoryPeopleResponseIDs(t *testing.T, response *httptest.ResponseRecorder, want ...int64) {
-	t.Helper()
-	var page DirectoryPeopleResponse
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
-	got := make([]int64, len(page.People))
-	for i, person := range page.People {
-		got[i] = person.ID
-	}
-	assert.Equal(t, want, got)
-}
-
-func directoryHTTPPersonIDs(people []store.DirectoryPersonSummary) []int64 {
-	ids := make([]int64, 0, len(people))
-	for _, person := range people {
-		ids = append(ids, person.ID)
-	}
-	return ids
-}
-
-func TestDirectoryPeopleHTTPAlwaysEmitsArrays(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	srv, st := newIdentityLinkTestServer(t)
-	participantID, err := st.Store.EnsureParticipantByIdentifier("email", "arrays@example.test", "Array Person")
-	require.NoError(err)
-	_, _, err = st.Store.CreatePersonFromParticipantContext(t.Context(), participantID)
-	require.NoError(err)
-	response := personRequest(t, srv, http.MethodGet, peoplePath+"/directory", nil, "")
-	require.Equal(http.StatusOK, response.Code)
-	var body struct {
-		People []struct {
-			Categories    []string `json:"categories"`
-			Organizations []string `json:"organizations"`
-		} `json:"people"`
-	}
-	require.NoError(json.Unmarshal(response.Body.Bytes(), &body))
-	require.Len(body.People, 1)
-	assert.NotNil(body.People)
-	assert.NotNil(body.People[0].Categories)
-	assert.NotNil(body.People[0].Organizations)
-	assert.Empty(body.People[0].Categories)
-	assert.Empty(body.People[0].Organizations)
-}
-
-func TestListPeopleHTTPEncodesNilSliceAsArray(t *testing.T) {
-	t.Parallel()
-	srv, _ := newIdentityLinkTestServer(t)
-	response := personRequest(t, srv, http.MethodGet, peoplePath, nil, "")
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.JSONEq(t, `{"people":[]}`, response.Body.String())
-}
-
-func assertDirectoryPeopleError(t *testing.T, response *httptest.ResponseRecorder, want string) {
-	t.Helper()
-	var body ErrorResponse
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
-	assert.Equal(t, want, body.Error)
-}
-
 func TestPersonProfileHTTPDelete(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -596,7 +321,7 @@ func TestPersonProfileHTTPDelete(t *testing.T) {
 	alice := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
 	person, _, err := st.Store.CreatePersonFromParticipant(alice)
 	require.NoError(err)
-	path := fmt.Sprintf("%s/%d", peoplePath, person.ID)
+	path := fmt.Sprintf("%s/%d", directory.PeoplePath, person.ID)
 	etag := fmt.Sprintf(`"person-%d-r%d"`, person.ID, person.Revision)
 
 	missingIfMatch := personRequest(t, srv, http.MethodDelete, path, nil, "")
@@ -616,31 +341,11 @@ func TestPersonProfileHTTPDelete(t *testing.T) {
 	assert.Equal(http.StatusNotFound, deletedAgain.Code)
 }
 
-func TestPersonProfileHTTPDeleteReportsConflicts(t *testing.T) {
-	t.Parallel()
-	srv, _ := newIdentityLinkTestServer(t)
-	for _, test := range []struct {
-		name string
-		err  error
-		code string
-	}{
-		{name: "CardDAV publication", err: store.ErrPersonCardDAVPublished, code: "person_carddav_published"},
-		{name: "enrichment dispatch", err: store.ErrPersonEnrichmentDispatchInProgress, code: "person_enrichment_dispatch_in_progress"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			response := httptest.NewRecorder()
-			srv.writePersonError(response, test.err)
-			assert.Equal(t, http.StatusConflict, response.Code)
-			assert.Contains(t, response.Body.String(), `"`+test.code+`"`)
-		})
-	}
-}
-
 func TestPersonPatchSchemaRequiresNullableDisplayName(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), OpenAPIClientDocument()} {
 		schema := document.Components.Schemas.Map()["PatchPersonRequest"]
 		require.NotNil(schema)
 		assert.Contains(schema.Required, "display_name")
@@ -662,7 +367,7 @@ func TestSemanticPersonSearchReturnsRankedDurableRootsWithScores(t *testing.T) {
 			CardDAVBindings: []store.CardDAVBinding{{
 				Connection: "personal", Book: "Personal",
 				Href:      "https://contacts.example.test/book/person.vcf",
-				RemoteUID: "urn:uuid:remote-22", MappingStatus: store.CardDAVMappingMapped,
+				RemoteUID: "urn:uuid:remote-22", MappingStatus: carddavrecord.MappingMapped,
 			}},
 		}, Score: 0.91},
 		{Person: store.Person{
@@ -772,7 +477,7 @@ func TestSemanticPersonSearchReportsEveryVectorStatusState(t *testing.T) {
 			response := semanticPersonSearchRequest(t, srv,
 				[]byte(`{"query":"synthetic"}`), "")
 			require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assert.Equal(test.wantCode, body.Error)
 			assert.Empty(engine.queries)
@@ -858,7 +563,7 @@ func TestSemanticPersonSearchMapsGenerationAndEmbeddingErrors(t *testing.T) {
 			response := semanticPersonSearchRequest(t, srv,
 				[]byte(`{"query":"synthetic"}`), "")
 			requirements.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assertions.Equal(test.wantCode, body.Error)
 			if test.wantMessage != "" {
@@ -898,7 +603,7 @@ func TestSemanticPersonSearchDistinguishesIndexStaleFromProviderRuntimeStale(t *
 
 			response := semanticPersonSearchRequest(t, srv, []byte(`{"query":"synthetic"}`), "")
 			require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-			var body ErrorResponse
+			var body apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assert.Equal("index_stale", body.Error)
 			assert.Equal([]string{"synthetic"}, engine.queries)
@@ -926,7 +631,7 @@ func semanticPersonSearchRequest(
 	t *testing.T, srv *Server, body []byte, apiKey string,
 ) *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, peoplePath+"/search", bytes.NewReader(body))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, directory.PeoplePath+"/search", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	if apiKey != "" {
 		request.Header.Set("X-Api-Key", apiKey)

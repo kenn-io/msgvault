@@ -9,7 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -76,7 +78,7 @@ func TestRelationshipCalendarMatchesPublishedPeopleTemperatureEndToEnd(t *testin
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	now := time.Date(2026, time.January, 10, 12, 0, 0, 0, time.UTC)
+	now := time.Date(2026, time.January, 10, 23, 58, 0, 0, time.UTC) // shared with the cursor tests
 	srv := newTestServerWithEngine(t, newRelationshipsDuckDBFixture(t, now))
 
 	directoryResponse := postExploreJSON(t, srv, "/api/v1/participants/search",
@@ -141,7 +143,7 @@ func TestRelationshipCalendarReturnsStableInputAndPersonErrors(t *testing.T) {
 			}
 			response := postExploreJSON(t, newTestServerWithEngine(t, engine), test.path, test.body)
 			require.Equal(t, test.statusCode, response.Code, response.Body.String())
-			var apiErr ErrorResponse
+			var apiErr apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &apiErr))
 			assert.Equal(t, test.code, apiErr.Error)
 		})
@@ -160,8 +162,8 @@ func TestRelationshipCalendarReportsCacheReadiness(t *testing.T) {
 	t.Parallel()
 	engine := &relationshipCalendarAPIEngine{
 		MockEngine: &querytest.MockEngine{},
-		calendarErr: &query.CacheUnavailableError{
-			Readiness: query.CacheStaleSchema,
+		calendarErr: &cachepub.CacheUnavailableError{
+			Readiness: cachepub.CacheStaleSchema,
 		},
 	}
 	response := postExploreJSON(t, newTestServerWithEngine(t, engine),
@@ -169,7 +171,7 @@ func TestRelationshipCalendarReportsCacheReadiness(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
 	var body ExploreCacheUnavailableResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
-	assert.Equal(t, query.CacheStaleSchema, body.Readiness)
+	assert.Equal(t, cachepub.CacheStaleSchema, body.Readiness)
 }
 
 func TestRelationshipCalendarRequestRejectsTrailingJSON(t *testing.T) {

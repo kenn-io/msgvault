@@ -268,6 +268,21 @@ func (s *Store) reconcileSeededInverseTypeTx(
 		`, seed.InverseSlug, seed.UniversalID, seed.InverseSlug)
 		return err
 	}
+	// SQLite takes the writer lock even when an UPDATE matches no rows.
+	// Keep opening an already seeded archive read-only during an import.
+	var linked bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM relationship_types current_type
+			JOIN relationship_types inverse ON inverse.id = current_type.inverse_type_id
+			WHERE current_type.universal_id = ? AND inverse.slug = ?
+		)
+	`, seed.UniversalID, seed.InverseSlug).Scan(&linked); err != nil {
+		return err
+	}
+	if linked {
+		return nil
+	}
 	result, err := tx.ExecContext(ctx, fmt.Sprintf(`
 		UPDATE relationship_types
 		SET inverse_type_id = (

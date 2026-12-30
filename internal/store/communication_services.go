@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/textimport"
 )
 
@@ -164,7 +165,7 @@ func (s *Store) ListCommunicationServicesContext(ctx context.Context, includeIna
 }
 
 func listCommunicationServicesContext(ctx context.Context, reader interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
 }, includeInactive bool) ([]CommunicationService, error) {
 	query := serviceSelect
 	if !includeInactive {
@@ -647,7 +648,7 @@ func loadServiceAliasesTx(ctx context.Context, tx *loggedTx, serviceID int64) ([
 	return scanAliases(rows)
 }
 
-func scanAliases(rows *loggedRows) ([]string, error) {
+func scanAliases(rows *sqltrace.Rows) ([]string, error) {
 	defer func() { _ = rows.Close() }()
 	aliases := make([]string, 0)
 	for rows.Next() {

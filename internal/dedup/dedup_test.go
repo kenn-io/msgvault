@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/dedup"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/loops"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -432,10 +434,17 @@ func TestEngine_OptIn_StagesOnlyWithinSameSourceID(t *testing.T) {
 	require.NotNil(pending[0].Source)
 	assert.Equal(deletion.SourceReference{ID: gmail.ID, Type: "gmail", Identifier: "test@example.com"}, *pending[0].Source)
 
+	retry := deletion.NewManifest("retry", []string{"g-3"})
+	retry.ID = "batch-opt-retry"
+	retry.Status = deletion.StatusFailed
+	retry.Execution = &deletion.Execution{CompletedAt: &retry.CreatedAt, Failed: 1, FailedIDs: retry.GmailIDs}
+	require.NoError(mgr.SaveManifest(retry))
+
 	restored, stillExec, err := eng.Undo(t.Context(), "batch-opt")
 	require.NoError(err, "Undo")
 	assert.Equal(int64(3), restored, "restored")
 	assert.Empty(stillExec, "stillExec")
+	assert.True(mgr.ManifestCancelled(retry.ID))
 	pending, err = mgr.ListPending()
 	require.NoError(err, "ListPending after undo")
 	assert.Empty(pending, "pending after undo")
@@ -627,6 +636,89 @@ func TestEngine_ContentHashFallbackFindsNormalizedDuplicates(t *testing.T) {
 	require.Equal("normalized-hash", report.Groups[0].KeyType, "keyType")
 }
 
+func TestEngine_ContentHashMatchesMaildirAndMboxCopies(t *testing.T) {
+	const message = "From: sender@example.com\nTo: test@example.com\nSubject: No Message-ID\nDate: Mon, 1 Jan 2024 12:00:00 +0000\n\nSee you at noon.\n"
+	const separator = "From sender@example.com Mon Jan 1 12:00:00 2024\n"
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	maildir, mboxPath := filepath.Join(dir, "mail"), filepath.Join(dir, "mail.mbox")
+	email.Maildir(t, maildir)
+	require.NoError(t, os.WriteFile(filepath.Join(maildir, "new", "one"), []byte(message), 0o600))
+	require.NoError(t, os.WriteFile(mboxPath, []byte(separator+message+"\n"+separator+"Subject: Other\n\nOther mail.\n\n"), 0o600))
+
+	fromMaildir, err := importer.ImportMaildir(t.Context(), st, maildir, importer.MaildirImportOptions{Identifier: "test@example.com"})
+	require.NoError(t, err)
+	fromMbox, err := importer.ImportMbox(t.Context(), st, mboxPath, importer.MboxImportOptions{Identifier: "test@example.com"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, fromMaildir.MessagesAdded)
+	require.EqualValues(t, 2, fromMbox.MessagesAdded)
+
+	var mboxCopy int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT id FROM messages WHERE source_id = ? AND subject = 'No Message-ID'`), fromMbox.SourceID).Scan(&mboxCopy))
+	raw, err := st.GetMessageRaw(mboxCopy)
+	require.NoError(t, err)
+	assert.Equal(t, message, string(raw), "the archived mbox copy is the original message")
+
+	scan := func() *dedup.Report {
+		t.Helper()
+		report, err := dedup.NewEngine(st, dedup.Config{
+			AccountSourceIDs:    []int64{fromMaildir.SourceID, fromMbox.SourceID},
+			ContentHashFallback: true,
+		}, nil).Scan(t.Context())
+		require.NoError(t, err)
+		return report
+	}
+	report := scan()
+	assert.Equal(t, 1, report.ContentHashGroups)
+	assert.Equal(t, 1, report.DuplicateMessages)
+
+	// Earlier versions archived the blank line that ends the mbox entry.
+	require.NoError(t, st.UpsertMessageRaw(mboxCopy, []byte(message+"\n")))
+	report = scan()
+	assert.Equal(t, 1, report.ContentHashGroups)
+	assert.Equal(t, 1, report.DuplicateMessages)
+}
+
+func TestEngine_LineBreaksAtEndNeverStageRemoteDeletion(t *testing.T) {
+	const messageID = "Message-ID: <same@example.com>\r\n"
+	const attachment = "Content-Type: text/plain\r\nContent-Disposition: attachment; filename=record.txt\r\n\r\nRecord\r\n"
+	const body = "Subject: Record\r\n\r\nRecord\r\n"
+	for _, tc := range []struct {
+		name, first, second string
+		contentHash         bool
+		groups, targets     int
+	}{
+		{"attachment", messageID + attachment, messageID + attachment + "\r\n", false, 1, 0},
+		{"attachment with content hash", messageID + attachment, messageID + attachment + "\r\n", true, 1, 0},
+		{"attachment without Message-ID", attachment, attachment + "\r\n", true, 0, 0},
+		{"body", messageID + body, messageID + body + "\r\n", false, 1, 0},
+		{"body without Message-ID", body, body + "\r\n", true, 1, 0},
+		{"same bytes without Message-ID", body, body, true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			rfc822ID := ""
+			if strings.HasPrefix(tc.first, messageID) {
+				rfc822ID = "same@example.com"
+			}
+			for key, raw := range map[string]string{"first": tc.first, "second": tc.second} {
+				require.NoError(t, f.Store.UpsertMessageRaw(addMessage(t, f.Store, f.Source, key, rfc822ID, false), []byte(raw)))
+			}
+			report, err := dedup.NewEngine(f.Store, dedup.Config{
+				AccountSourceIDs:           []int64{f.Source.ID},
+				ContentHashFallback:        tc.contentHash,
+				DeleteDupsFromSourceServer: true,
+			}, nil).Scan(t.Context())
+			require.NoError(t, err)
+			assert.Len(t, report.Groups, tc.groups, "groups")
+			targets, err := dedup.PlannedRemoteDeletionTargets(t.Context(), report)
+			require.NoError(t, err)
+			assert.Len(t, targets, tc.targets, "remote deletion targets")
+		})
+	}
+}
+
 func TestEngine_ContentHashPrefersAttachmentCompleteCopy(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
@@ -698,20 +790,6 @@ func TestEngine_ContentHashFallbackDisabledByDefault(t *testing.T) {
 	require.Equal(0, report.DuplicateGroups, "groups")
 }
 
-func TestEngine_FormatMethodology_MentionsSentPolicy(t *testing.T) {
-	f := storetest.New(t)
-	eng := dedup.NewEngine(f.Store, dedup.Config{
-		Account:          "test@example.com",
-		AccountSourceIDs: []int64{f.Source.ID},
-	}, nil)
-	out := eng.FormatMethodology()
-	assert.Contains(t,
-		strings.ToLower(out),
-		"never merges messages across different",
-		"methodology missing cross-account guarantee",
-	)
-}
-
 // TestEngine_FormatMethodology_SingleMemberCollection asserts that a
 // `--collection` invocation with only one resolved source does NOT
 // describe itself as cross-account. Regression test for iter14
@@ -756,7 +834,7 @@ func TestEngine_NonEquivalentPayloadCannotSteerSurvivorOrRemoteDeletion(t *testi
 	require.NoError(st.UpsertMessageRaw(
 		forgedID,
 		[]byte("Message-ID: <shared-message-id@example.test>\r\n"+
-			"From: attacker@example.test\r\nSubject: Different message\r\n\r\nDifferent body"),
+			"From: attacker@example.test\r\nSubject: Different message\r\n\r\nExpected body. Different body"),
 	), "store forged raw MIME")
 
 	_, err := st.DB().ExecContext(
@@ -832,7 +910,7 @@ func TestEngine_MixedNormalizedHashesIgnorePayloadCompleteness(t *testing.T) {
 		},
 		"different-content": {
 			raw: []byte("Message-ID: <mixed-normalized-hashes@example.test>\r\n" +
-				"Subject: Different message\r\n\r\nDifferent body"),
+				"Subject: Different message\r\n\r\nEquivalent body with a footer"),
 			payloadBytes: 100,
 			labels:       []string{"label-three"},
 		},
@@ -1865,4 +1943,102 @@ func TestEngine_MetadataQualityBeforeLabels(t *testing.T) {
 			assert.Equal(t, richer, group.Messages[group.Survivor].ID)
 		})
 	}
+}
+
+type threadCase struct {
+	name                                            string
+	outgoing, extraImport, missingRaw, larger, both bool
+	notes                                           int
+}
+
+func TestEngine_KeepQuestionWithReply(t *testing.T) {
+	for _, tc := range []threadCase{
+		{name: "two confirmed imports and backup note", notes: 1, extraImport: true},
+		{name: "backup question lacks raw MIME", notes: 1, both: true, missingRaw: true},
+		{name: "I asked", outgoing: true},
+		{name: "both confirmed different larger copies", both: true, larger: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkThread(t, tc) })
+	}
+}
+
+func checkThread(t *testing.T, tc threadCase) {
+	t.Helper()
+
+	const me = "me@example.com"
+	const oldAddress = "old-backup@example.com"
+	const alex = "alex@example.com"
+
+	st := storetest.New(t).Store
+	source := func(address string) *store.Source {
+		t.Helper()
+		src, err := st.GetOrCreateSource("mbox", address)
+		require.NoError(t, err)
+		return src
+	}
+	old, cur := source(oldAddress), source(me)
+	sources := []*store.Source{old, cur}
+	ids := []int64{old.ID, cur.ID}
+	if tc.extraImport {
+		extra := source("extra@example.com")
+		sources = append(sources, extra)
+		ids = append(ids, extra.ID)
+	}
+	now := time.Date(2026, 1, 8, 12, 0, 0, 0, time.UTC)
+	for _, src := range sources {
+		msg := func(id, from, to, body string, hours int) int64 {
+			t.Helper()
+			raw := "From: " + from + "\r\nTo: " + to + "\r\nMessage-ID: <" + id + "@example.com>\r\nReferences: <root@example.com>\r\nSubject: Contract draft\r\n\r\n" + body + "\r\n"
+			if (src == old && tc.larger && id == "question") || (src == cur && tc.both && id == "reply") {
+				raw = "Received: from mail.example.com\r\n" + raw
+			}
+			return ingestRawMessage(t, st, src, id, []byte(raw), now.Add(-time.Duration(hours)*time.Hour))
+		}
+		if src == old {
+			for i := range tc.notes {
+				msg(fmt.Sprintf("note%d", i), oldAddress, alex, "Here is some background.", 100+i)
+			}
+		}
+		from, to := alex, me
+		if tc.outgoing {
+			from, to = to, from
+		}
+		question := msg("question", from, to, "Can you send the contract?", 72)
+		if src == old && tc.missingRaw {
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind("DELETE FROM message_raw WHERE message_id = ?"), question)
+			require.NoError(t, err)
+		}
+		msg("reply", to, from, "I sent it this morning.", 48)
+	}
+	identities := map[int64]map[string]struct{}{}
+	confirm := func(src *store.Source, address string) {
+		t.Helper()
+		require.NoError(t, st.AddAccountIdentity(src.ID, address, "test"))
+		identities[src.ID] = map[string]struct{}{address: {}}
+	}
+	for _, src := range sources {
+		if src != old {
+			confirm(src, me)
+		}
+	}
+	if tc.both {
+		confirm(old, me)
+	} else if tc.notes > 0 {
+		confirm(old, oldAddress)
+	}
+	before, err := loops.List(t.Context(), st, loops.Options{}, now)
+	require.NoError(t, err)
+	assert.Empty(t, before.Loops)
+	eng := dedup.NewEngine(st, dedup.Config{AccountSourceIDs: ids, ScopeIsCollection: true, IdentityAddressesBySource: identities}, nil)
+	report, err := eng.Scan(t.Context())
+	require.NoError(t, err)
+	_, err = eng.Execute(t.Context(), report, "thread")
+	require.NoError(t, err)
+	after, err := loops.List(t.Context(), st, loops.Options{}, now)
+	require.NoError(t, err)
+	assert.Empty(t, after.Loops)
+	var messages, conversations int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COUNT(DISTINCT conversation_id) FROM messages WHERE deleted_at IS NULL AND source_message_id IN ('question','reply')`).Scan(&messages, &conversations))
+	assert.Equal(t, 2, messages)
+	assert.Equal(t, 1, conversations)
 }

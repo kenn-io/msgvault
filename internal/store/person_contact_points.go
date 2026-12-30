@@ -35,6 +35,7 @@ type PersonContactPointVCardProjection struct {
 	Value       string  `json:"value"`
 	ServiceType *string `json:"service_type"`
 	ValueType   *string `json:"value_type"`
+	XUser       *string `json:"-"`
 }
 
 // VCardValue returns the unescaped export value, or empty when the contact
@@ -44,29 +45,25 @@ func (p PersonContactPoint) VCardValue() string {
 		return ""
 	}
 	value := strings.TrimSpace(p.OriginalValue)
-	if p.URI != nil && strings.TrimSpace(*p.URI) != "" {
-		value = strings.TrimSpace(*p.URI)
-	}
-	if value == "" {
-		return ""
+	uri := strings.TrimSpace(derefString(p.URI))
+	if uri != "" && p.AddressKind != ContactAddressPhone {
+		value = uri
 	}
 	switch p.AddressKind {
 	case ContactAddressEmail, ContactAddressSocial, ContactAddressLanguage:
 		return value
+	case ContactAddressPhone:
+		// Imported tel: text can contain spaces and carry an extension.
+		if vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") && vcard.TelephoneNumber(uri) == value {
+			return uri
+		}
+		return strings.ReplaceAll(strings.ReplaceAll(value, `\,`, ","), `\;`, ";")
 	case ContactAddressProviderIdentity, ContactAddressDisplayName:
 		return ""
 	case ContactAddressUsername, ContactAddressIMPP, ContactAddressURL,
 		ContactAddressCalendar, ContactAddressContactURI, ContactAddressOrgDirectory:
 		if !vcard.IsURIValue(value) {
 			return ""
-		}
-	case ContactAddressPhone:
-		if !vcard.IsURIValue(value) {
-			phone := strings.TrimSpace(p.NormalizedValue)
-			if phone == "" {
-				phone = strings.ReplaceAll(value, " ", "")
-			}
-			return "tel:" + phone
 		}
 	}
 	return value
@@ -83,6 +80,15 @@ func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection
 		projection.Property, projection.Value = "EMAIL", vcard.EscapeText(value)
 	case ContactAddressPhone:
 		projection.Property = "TEL"
+		if p.URI != nil && vcard.IsURIValue(strings.TrimSpace(*p.URI)) ||
+			len(value) >= 4 && strings.EqualFold(value[:4], "tel:") && vcard.IsURIValue(value) {
+			projection.ValueType = new("uri")
+		} else {
+			if vcard.IsURIValue(value) {
+				projection.ValueType = new("text")
+			}
+			projection.Value = vcard.EscapeText(value)
+		}
 	case ContactAddressUsername, ContactAddressIMPP:
 		projection.Property = "IMPP"
 	case ContactAddressURL:
@@ -138,14 +144,6 @@ type PersonContactPointInput struct {
 	Envelope      ValueEnvelopeInput `json:"envelope"`
 }
 
-type ContactPointQuery struct {
-	AddressKind     ContactAddressKind
-	ServiceSlug     *string
-	ScopeKind       *string
-	ScopeValue      *string
-	NormalizedValue string
-}
-
 var (
 	ErrInvalidContactAddressKind     = errors.New("invalid contact address kind")
 	ErrContactPointValueMissing      = errors.New("contact point requires a non-empty value")
@@ -191,54 +189,6 @@ func (s *Store) ListPersonContactPointsContext(
 	return points, err
 }
 
-func (s *Store) FindPersonContactPointsContext(
-	ctx context.Context, query ContactPointQuery,
-) ([]PersonContactPoint, error) {
-	if !query.AddressKind.Valid() {
-		return nil, ErrInvalidContactAddressKind
-	}
-	query.ScopeKind = trimmedOrNil(query.ScopeKind)
-	query.ScopeValue = trimmedOrNil(query.ScopeValue)
-	service, hasService, err := s.resolveOptionalCommunicationServiceContext(ctx, query.ServiceSlug)
-	if err != nil {
-		return nil, err
-	}
-	var serviceID any
-	if hasService {
-		serviceID = service.ID
-	}
-	rows, err := s.db.QueryContext(ctx, personContactPointSelect+`
-		WHERE p.address_kind = ?
-		  AND (p.service_id = ? OR (p.service_id IS NULL AND CAST(? AS BIGINT) IS NULL))
-		  AND (p.scope_kind = ? OR (p.scope_kind IS NULL AND CAST(? AS TEXT) IS NULL))
-		  AND (p.scope_value = ? OR (p.scope_value IS NULL AND CAST(? AS TEXT) IS NULL))
-		  AND p.normalized_value = ?
-		  AND p.active_until IS NULL AND p.superseded_at IS NULL
-		ORDER BY p.person_id, p.id`,
-		query.AddressKind,
-		serviceID, serviceID,
-		stringValue(query.ScopeKind), stringValue(query.ScopeKind),
-		stringValue(query.ScopeValue), stringValue(query.ScopeValue),
-		query.NormalizedValue,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("find person contact points: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	points := make([]PersonContactPoint, 0)
-	for rows.Next() {
-		point, err := scanPersonContactPoint(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan person contact point: %w", err)
-		}
-		points = append(points, *point)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("find person contact points: %w", err)
-	}
-	return points, nil
-}
-
 func (s *Store) SupersedePersonContactPointContext(
 	ctx context.Context, personID, contactPointID int64, activeUntil *time.Time,
 ) error {
@@ -249,6 +199,9 @@ func (s *Store) SupersedePersonContactPointContext(
 		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
 			return s.supersedePersonContactPointTx(ctx, tx, personID, contactPointID, activeUntil)
 		}); err != nil {
+			return err
+		}
+		if err := s.releaseMatchedMembersTx(ctx, tx, personID); err != nil {
 			return err
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {

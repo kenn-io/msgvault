@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"golang.org/x/text/cases"
@@ -120,7 +121,7 @@ type whoKnowsCandidate struct {
 
 func (c whoKnowsCandidate) id() int64 { return cmp.Or(c.personID, c.participantID) }
 
-func (s *Server) registerWhoKnowsRoutes(api huma.API) {
+func registerWhoKnowsRoutes(api huma.API) {
 	op := rawAPIV1Operation("findPeopleWhoKnow", http.MethodGet, "/people/who-knows",
 		"Find people who wrote about a topic")
 	op.Description = "Ranks saved people, then unsaved contacts, by how many recent full-text matching messages they wrote " +
@@ -129,15 +130,15 @@ func (s *Server) registerWhoKnowsRoutes(api huma.API) {
 		"and fell back to subjects and snippets, and declared_truncated when declared topics were searched only in part. " +
 		"A message's From address is not a verified identity unless its citation has sender_authenticated."
 	op.Parameters = []*huma.Param{
-		queryStringParam("topic", "Plain words; search operators are refused", true),
-		queryIntegerParam("limit", "Saved people to return, 1-50; default 10"),
-		queryIntegerParam("evidence", "Citations per person, 1-10; default 3"),
-		queryStringParam("after", "Messages at or after this time (RFC3339 or YYYY-MM-DD)", false),
-		queryStringParam("before", "Messages before this time (RFC3339 or YYYY-MM-DD)", false),
+		apiwire.QueryStringParam("topic", "Plain words; search operators are refused", true),
+		apiwire.QueryIntegerParam("limit", "Saved people to return, 1-50; default 10"),
+		apiwire.QueryIntegerParam("evidence", "Citations per person, 1-10; default 3"),
+		apiwire.QueryStringParam("after", "Messages at or after this time (RFC3339 or YYYY-MM-DD)", false),
+		apiwire.QueryStringParam("before", "Messages before this time (RFC3339 or YYYY-MM-DD)", false),
 	}
-	op.Responses = jsonResponsesFor[WhoKnowsResponse](api)
-	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleWhoKnows)
+	op.Responses = apiwire.JSONResponsesFor[WhoKnowsResponse](api)
+	apiwire.AddErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	apiwire.RegisterRawRoute(api, op, withServer((*Server).handleWhoKnows))
 }
 
 func parseWhoKnowsParams(r *http.Request) (whoKnowsParams, error) {
@@ -150,7 +151,7 @@ func parseWhoKnowsParams(r *http.Request) (whoKnowsParams, error) {
 		name   string
 		target *int
 	}{{"limit", &p.limit}, {"evidence", &p.evidence}} {
-		value, ok, err := queryInt(r, field.name)
+		value, ok, err := apiwire.QueryInt(r, field.name)
 		if err != nil {
 			return p, err
 		}
@@ -162,7 +163,7 @@ func parseWhoKnowsParams(r *http.Request) (whoKnowsParams, error) {
 		name   string
 		target **time.Time
 	}{{"after", &p.after}, {"before", &p.before}} {
-		value, ok, err := queryDate(r, field.name)
+		value, ok, err := apiwire.QueryDate(r, field.name)
 		if err != nil {
 			return p, err
 		}
@@ -197,45 +198,45 @@ func (s *Server) handleWhoKnows(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, errWhoKnowsMissingFreeText):
-			writeError(w, http.StatusBadRequest, "missing_free_text", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "missing_free_text", err.Error())
 		case errors.Is(err, errWhoKnowsInvalidParameter):
-			writeError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_parameter", err.Error())
 		default:
-			s.rejectBadParam(w, err)
+			apiwire.RejectBadParam(w, err)
 		}
 		return
 	}
 	reader, ok := s.store.(WhoKnowsStore)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "who_knows_unavailable", "Who-knows is unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "who_knows_unavailable", "Who-knows is unavailable")
 		return
 	}
 	ctx := r.Context()
 	owner, err := reader.OwnerFamilyContext(ctx)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("who-knows owner lookup failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to look up topic authors")
+		apiwire.WriteError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to look up topic authors")
 		return
 	}
 	ids, total, usedFTS, err := reader.SearchTopicMessageIDsContext(ctx, params.terms, params.after, params.before, whoKnowsSearchScan)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("who-knows search failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to search topic messages")
+		apiwire.WriteError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to search topic messages")
 		return
 	}
 	ids, authors, err := whoKnowsPool(ctx, reader, ids, owner, WhoKnowsSearchPool)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("who-knows author lookup failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to resolve topic authors")
+		apiwire.WriteError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to resolve topic authors")
 		return
 	}
 	candidates := buildWhoKnowsCandidates(ids, authors)
@@ -252,11 +253,11 @@ func (s *Server) handleWhoKnows(w http.ResponseWriter, r *http.Request) {
 		return whoKnowsCovers(v.Value, params.freeText)
 	})
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if apiwire.WriteIfContextError(w, err) {
 			return
 		}
 		s.logger.Error("who-knows declared lookup failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to read declared topics")
+		apiwire.WriteError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to read declared topics")
 		return
 	}
 	candidates = mergeWhoKnowsDeclared(candidates, declared, params.freeText)
@@ -276,7 +277,7 @@ func (s *Server) handleWhoKnows(w http.ResponseWriter, r *http.Request) {
 	if truncated {
 		limits = append(limits, WhoKnowsLimitDeclaredTruncated)
 	}
-	writeJSON(w, http.StatusOK, WhoKnowsResponse{
+	apiwire.WriteJSON(w, http.StatusOK, WhoKnowsResponse{
 		Topic:           params.topic,
 		Limits:          limits,
 		People:          people,

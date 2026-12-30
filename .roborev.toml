@@ -69,12 +69,17 @@ The Jev adapter passes a plain http.Client to Docbank's TypeSafe client,
 which refuses redirects on its own copy. Do not flag redirect handling
 in internal/vector/rerank/jev.go.
 
-The CLI and the daemon it talks to run the same msgvault version. A
-newer CLI never calls an older daemon's API, so an API change does not
-need handling for older daemons. Do not flag a removed or changed
-response field, header, or route because an older daemon would still
-send or expect it, and do not ask for version checks, fallbacks, or
-upgrade errors for that case.
+The CLI and its daemon ship in the same release. An additive API change
+(a new route, optional parameter, or response field, or a behavior change
+that keeps what existing routes and fields mean) needs no API schema
+version bump unless an older server would widen results or actions (for
+example, by ignoring a new filter), which takes the next minor. A newer
+CLI can therefore reach an older server that lacks an addition. A change
+in what an existing route or field means is breaking and takes the next
+major. Do not flag a removed or changed response field, header, or route
+because an older daemon would still send or expect it. Do not ask for
+version checks, fallbacks, or upgrade errors for older daemons unless an
+older server would widen results or actions.
 
 The hidden-text flag (internal/mime/hidden_html.go) is a best-effort
 heuristic, not a security boundary. It reads only inline styles and

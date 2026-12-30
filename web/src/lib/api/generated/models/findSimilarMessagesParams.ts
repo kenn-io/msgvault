@@ -12,6 +12,10 @@ export type FindSimilarMessagesParams = {
    */
   limit?: number;
   /**
+   * Restrict to one archived source
+   */
+  source_id?: number;
+  /**
    * Account email or configured source identifier
    */
   account?: string;

@@ -380,7 +380,8 @@ describe('OperationsController', () => {
       detailLoading: false,
       actionPending: null,
       actionConflict: null,
-      actionError: null
+      actionError: null,
+      actionNotice: null
     });
     controller.destroy();
   });
@@ -464,7 +465,7 @@ describe('OperationsController', () => {
     expect(requests.some(request => request.method === 'POST')).toBe(false);
     expect(controller.snapshot.actionError).toBe('This operation is not currently available.');
 
-    const outcome = await controller.runAction(action);
+    const outcome = await controller.runAction(action, true);
 
     const actionRequest = requests.find((request) => request.method === 'POST')!;
     expect(new URL(actionRequest.url).pathname).toBe(actionPath);

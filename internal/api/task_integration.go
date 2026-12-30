@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/taskclient"
 )
 
@@ -24,14 +25,14 @@ type TaskIntegrationStatusResponse struct {
 	SecurityNote string           `json:"security_note,omitempty" doc:"Platform-specific local socket security limitation"`
 }
 
-func (s *Server) registerTaskIntegrationRoutes(api huma.API) {
+func registerTaskIntegrationRoutes(api huma.API) {
 	registerAPIV1RawHumaJSONRoute[TaskIntegrationStatusResponse](
 		api,
 		"getTaskIntegrationStatus",
 		http.MethodGet,
 		"/integrations/tasks/status",
 		"Get task integration capability status",
-		s.handleTaskIntegrationStatus,
+		withServer((*Server).handleTaskIntegrationStatus),
 	)
 	registerAPIV1RawHumaJSONRoute[TaskIntegrationStatusResponse](
 		api,
@@ -39,7 +40,7 @@ func (s *Server) registerTaskIntegrationRoutes(api huma.API) {
 		http.MethodPost,
 		"/integrations/tasks/test",
 		"Test task integration discovery, authentication, capabilities, and project",
-		s.handleTaskIntegrationStatus,
+		withServer((*Server).handleTaskIntegrationStatus),
 	)
 }
 
@@ -52,10 +53,20 @@ func (s *Server) handleTaskIntegrationStatus(w http.ResponseWriter, r *http.Requ
 		DefaultProject: cfg.DefaultProject,
 	})
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, TaskIntegrationStatusResponse{
+	apiwire.WriteJSON(w, http.StatusOK, TaskIntegrationStatusResponse{
 		State:        status.State,
 		Project:      status.Project,
 		Message:      status.Message,
 		SecurityNote: status.SecurityNote,
 	})
+}
+
+func (s *Server) handleKataIntegrationStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfg.Integrations.Kata
+	status := taskclient.EvaluateKata(r.Context(), taskclient.IntegrationConfig{
+		TrustPrivateNetwork: cfg.TrustPrivateNetwork,
+		Enabled:             cfg.Enabled, Endpoint: cfg.Endpoint, APIKey: cfg.APIKey, DefaultProject: cfg.DefaultProject,
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	apiwire.WriteJSON(w, http.StatusOK, TaskIntegrationStatusResponse{State: status.State, Project: status.Project, Message: status.Message, SecurityNote: status.SecurityNote})
 }

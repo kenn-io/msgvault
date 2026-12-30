@@ -66,6 +66,38 @@ function baseProps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('PersonAddresses', () => {
+  it('hides a saved local phone also present as an archived address', () => {
+    const detail = person();
+    detail.identifiers = [{ type: 'phone', value: '(202) 555-0101', participant_id: 12, is_primary: true, provenance: 'participants' }];
+    render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'phone', original_value: '202-555-0101', normalized_value: '+12025550101' }] }));
+    expect(screen.queryByLabelText('Identity (202) 555-0101')).toBeNull();
+  });
+
+  it('shows the linked phone as archived and hides the saved profile’s duplicate', () => {
+    const value = '+44 (0)20 7946 0018';
+    const detail = clusteredPerson();
+    detail.identifiers = [12, 34].map(participant_id => ({
+      type: 'phone', value, participant_id, is_primary: true, provenance: 'participants'
+    }));
+    render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'phone', normalized_value: '+442079460018' }] }));
+    expect(screen.getByRole('button', { name: `Copy ${value}` }).textContent).toContain(value);
+    expect(screen.getByRole('button', { name: `Unlink ${value}` })).toBeDefined();
+  });
+
+  it('shows archived linked email and suppresses a mixed-case saved email', async () => {
+    const detail = clusteredPerson();
+    detail.identifiers[0] = { ...detail.identifiers[0]!, value: 'Alice@EXAMPLE.com' };
+    detail.identifiers[2] = { ...detail.identifiers[2]!, provenance: 'participants' };
+    render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'email', normalized_value: 'alice@example.com' }] }));
+    expect(screen.queryByLabelText('Identity Alice')).toBeNull();
+    const email = screen.getByLabelText('Identity carol@example.com');
+    expect(within(email).getByRole('button', { name: 'Copy carol@example.com' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Unlink carol@example.com' })).toBeDefined();
+    await fireEvent.click(within(email).getByText('Details'));
+    expect(email.textContent).toContain('archived address');
+    expect(email.textContent).not.toContain('participants');
+  });
+
   it('shows each address and its source once when expanded', async () => {
     const detail = person();
     detail.identifiers.push({ ...detail.identifiers[1]!, value: '+15550100002', display_value: 'Work phone' });
@@ -221,6 +253,17 @@ describe('PersonAddresses', () => {
       await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
       expect(onUnlinkParticipants.mock.calls).toEqual([[34, 56], [34, 56]]);
     }
+  });
+
+  it.each([
+    { profile: { id: 7, revision: 1 }, profileParticipants: [12, 56], text: 'Unlink this address? Both contacts will still share one saved profile.' },
+    { profile: { id: 7, revision: 1 }, profileParticipants: [12], text: 'Unlink this address?' },
+    { profile: { id: 7, revision: 1 }, profileParticipants: [56, 99], text: 'Unlink this address?' },
+    { profile: undefined, profileParticipants: [], text: 'Unlink this address?' },
+  ])('says what stays shared before unlinking: $text', async ({ profile, profileParticipants, text }) => {
+    render(PersonAddresses, baseProps({ profileParticipants, detail: { ...clusteredPerson(), profile } }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Unlink carol@example.com' }));
+    expect(screen.getByRole('group', { name: 'Confirm unlinking carol@example.com' }).querySelector('span')?.textContent).toBe(text);
   });
 
   it.each(['second edge fails', 'first edge is pending'])('finishes captured unlinks after navigation when %s', async outcome => {

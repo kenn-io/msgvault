@@ -41,10 +41,7 @@ func TestEscapeLike(t *testing.T) {
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
-	st, err := Open(dbPath)
-	require.NoError(t, err, "Open")
-	require.NoError(t, st.InitSchema(), "InitSchema")
-	t.Cleanup(func() { _ = st.Close() })
+	st := sqliteTestStoreAt(t, dbPath)
 	return st
 }
 
@@ -452,7 +449,7 @@ func TestListAndSearchSurfacePhoneAndIdentifierParticipants(t *testing.T) {
 	for _, m := range msgs {
 		row, err := st.GetMessage(m.ID)
 		require.NoError(err, "GetMessage(%d)", m.ID)
-		// Detail call populates To from getRecipients; pull both for
+		// Detail call populates To from batchGetRecipients; pull both for
 		// per-key assertions.
 		m.To = row.To
 		gotByID[sourceMessageIDForTest(t, st, m.ID)] = m

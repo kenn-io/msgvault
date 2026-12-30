@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
@@ -319,7 +320,7 @@ func TestAttachmentRepairPreservesPackedBlob(t *testing.T) {
 	require.Len(refs, 1)
 	layout, err := packstore.NewLayout(dir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err)
-	maintainer, err := packstore.NewMaintainer(store.NewMaintenancePackCatalog(e.Store, dir), layout, packstore.MaintainerOptions{})
+	maintainer, err := packstore.NewMaintainer(packcatalog.NewMaintenance(e.Store, dir), layout, packstore.MaintainerOptions{})
 	require.NoError(err)
 	defer func() { require.NoError(maintainer.Close()) }()
 	stats, err := maintainer.Pack(t.Context(), packstore.PackOptions{})

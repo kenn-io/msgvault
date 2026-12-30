@@ -47,6 +47,9 @@ func Fingerprint(ctx context.Context, path string) (string, bool, error) {
 	}
 	dep := attachmentsDir(abs)
 	if dep != "" {
+		// Revisit partial files imported before nested restoration, retaining
+		// their existing top-level contribution receipts.
+		_, _ = fmt.Fprint(h, "nested-parts\n")
 		if ok, err := plainAncestors(ctx, dep, true); err != nil || !ok {
 			return "", false, err
 		}

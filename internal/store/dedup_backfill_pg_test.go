@@ -78,10 +78,7 @@ func newRFC822IDBackfillBackendStore(t *testing.T) *Store {
 	if dbURL := os.Getenv("MSGVAULT_TEST_DB"); IsPostgresURL(dbURL) {
 		return newPGStoreInternal(t)
 	}
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "bounded-rfc822-backfill.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchemaContext(t.Context()))
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "bounded-rfc822-backfill.db"))
 	return st
 }
 
@@ -394,9 +391,7 @@ func newRFC822IDBackfillSQLiteGateStore(
 ) *Store {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "rfc822-id-backfill-lock-order.db")
-	setup, err := OpenForTest(t.Context(), path)
-	require.NoError(t, err)
-	require.NoError(t, setup.InitSchemaContext(t.Context()))
+	setup := sqliteTestStoreAt(t, path)
 	require.NoError(t, setup.Close())
 
 	sqliteDriver := &sqlite3.SQLiteDriver{ConnectHook: sqliteutil.RegisterFunctions}

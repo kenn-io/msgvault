@@ -88,6 +88,9 @@ func TestInitSchemaRegistersLegacyMatrixPlaceholders(t *testing.T) {
 	encryptedID := persist("$encrypted", encrypted)
 	// A plaintext message can contain the placeholder text; it has nothing to recover.
 	persist("$typed", `{"type":"m.room.message","event_id":"$typed","content":{"msgtype":"m.text","body":"[encrypted message — keys unavailable]"}}`)
+	// No key can match these session IDs, and PostgreSQL cannot store them.
+	persist("$nul", `{"type":"m.room.encrypted","event_id":"$nul","content":{"session_id":"bad\u0000session"}}`)
+	persist("$long", `{"type":"m.room.encrypted","event_id":"$long","content":{"session_id":"`+unindexableText("session")+`"}}`)
 	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM applied_migrations WHERE name = ?`), "matrix_encrypted_events_v1")
 	req.NoError(err)
 
@@ -101,4 +104,26 @@ func TestInitSchemaRegistersLegacyMatrixPlaceholders(t *testing.T) {
 	req.Len(due, 1)
 	check.Equal(encryptedID, due[0].MessageID)
 	check.JSONEq(encrypted, string(due[0].Ciphertext))
+}
+
+func TestPersistMatrixMessageWithUnusableSession(t *testing.T) {
+	for name, session := range map[string]string{"NUL": "bad\x00session", "oversized": unindexableText("session")} {
+		t.Run(name, func(t *testing.T) {
+			req := require.New(t)
+			s := testutil.NewTestStore(t)
+			source, err := s.GetOrCreateSource("matrix", "@archive:example.org")
+			req.NoError(err)
+			convID, err := s.EnsureConversation(t.Context(), source.ID, "!room:example.org", "Room")
+			req.NoError(err)
+			id, err := s.PersistMatrixMessageContext(t.Context(), &store.MessagePersistData{
+				Message: &store.Message{SourceID: source.ID, ConversationID: convID, SourceMessageID: "$event", MessageType: "matrix"},
+				RawMIME: []byte(`{}`), RawFormat: "matrix_json",
+			}, store.MatrixPersist{SessionID: session})
+			req.NoError(err)
+			req.NotZero(id)
+			pending, err := s.CountMatrixPending(t.Context(), source.ID, nil, nil)
+			req.NoError(err)
+			assert.Zero(t, pending, "an event that no key can recover must not wait for one")
+		})
+	}
 }

@@ -2,9 +2,6 @@ package carddav
 
 import (
 	"bytes"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +10,12 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func TestLegacyPendingCreateRequiresExactApproval(t *testing.T) {
@@ -27,9 +30,9 @@ func TestLegacyPendingCreateRequiresExactApproval(t *testing.T) {
 	require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
 	assert.Equal(1, fixture.puts)
 	assert.Equal(1, fixture.gets)
-	pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	pending, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVMutationCreate, pending.PendingOperation)
+	assert.Equal(carddavrecord.MutationCreate, pending.PendingOperation)
 }
 
 func TestInferenceMigrationV2RequiresReviewBeforeRetryingPendingCreate(t *testing.T) {
@@ -62,7 +65,7 @@ func TestInferenceMigrationV2RequiresReviewBeforeRetryingPendingCreate(t *testin
 			require.NoError(err)
 			require.Error(service.PublishPerson(t.Context(), personID))
 			require.Equal(1, fixture.puts)
-			pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			pending, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
 			require.True(pending.HasExactBodyApproval())
 			if tc.kind == store.ContactAddressEmail {
@@ -93,7 +96,7 @@ func TestInferenceMigrationV2RequiresReviewBeforeRetryingPendingCreate(t *testin
 	}
 }
 
-func TestEquivalentRenderedInferredProfileEditsKeepPublicationApproval(t *testing.T) {
+func TestInferredProfileEditsRequireApprovalOnlyWhenRenderingChanges(t *testing.T) {
 	for _, kind := range []string{"phone formatting", "unused name original", "unused postal original"} {
 		t.Run(kind, func(t *testing.T) {
 			require := require.New(t)
@@ -106,7 +109,7 @@ func TestEquivalentRenderedInferredProfileEditsKeepPublicationApproval(t *testin
 			var patch store.PersonProfilePatch
 			switch kind {
 			case "phone formatting":
-				want = "TEL:+12025550123\r\n"
+				want = "TEL:+1 (202) 555-0123\r\n"
 				original, err := st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
 					AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550123",
 					Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
@@ -165,6 +168,10 @@ func TestEquivalentRenderedInferredProfileEditsKeepPublicationApproval(t *testin
 			after, err := service.PreviewPublication(t.Context(), personID)
 			require.NoError(err)
 			assert.Contains(after.VCard, want)
+			if kind == "phone formatting" {
+				assert.True(after.ReviewRequired)
+				return
+			}
 			assert.False(after.ReviewRequired)
 			require.NoError(service.PublishPerson(t.Context(), personID))
 			view, err := service.PublicationView(t.Context(), personID)
@@ -179,13 +186,16 @@ func TestUnpublishCancelsAbsentPendingCreate(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	fixture := &mutationFixture{putFailures: 1}
-	service, st, personID, _ := seededMutationService(t, fixture)
+	service, st, personID, book := seededMutationService(t, fixture)
 	require.Error(service.PublishPerson(t.Context(), personID))
 	require.NoError(service.UnpublishPerson(t.Context(), personID))
+	setPublishPolicy(t, service, book.ID, "all")
+	_, syncErr := service.Sync(t.Context(), SyncOptions{})
+	require.NoError(syncErr)
 	assert.Equal(1, fixture.puts)
 	assert.Zero(fixture.deletes)
-	_, err := st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 }
 
 func TestPendingCreateGroupCollision(t *testing.T) {
@@ -197,9 +207,9 @@ func TestPendingCreateGroupCollision(t *testing.T) {
 			fixture := &mutationFixture{putStatus: http.StatusPreconditionFailed, missingStatus: http.StatusGatewayTimeout}
 			service, st, personID, book := seededMutationService(t, fixture)
 			require.Error(service.PublishPerson(t.Context(), personID))
-			pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			pending, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
-			require.Equal(store.CardDAVMutationCreate, pending.PendingOperation)
+			require.Equal(carddavrecord.MutationCreate, pending.PendingOperation)
 			require.Equal(1, fixture.gets)
 
 			group := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Family\r\nKIND:group\r\nEND:VCARD\r\n")
@@ -211,10 +221,10 @@ func TestPendingCreateGroupCollision(t *testing.T) {
 				_, err = service.PreviewPublication(t.Context(), personID)
 				require.ErrorIs(err, ErrGroupCard)
 			}
-			_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, pending.Href)
-			require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
-			_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-			require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+			_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, pending.Href)
+			require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
+			_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+			require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 			require.NoError(service.UnpublishPerson(t.Context(), personID))
 			assert.Equal(t, 2, fixture.gets)
 			assert.Equal(t, 1, fixture.puts)
@@ -237,7 +247,7 @@ func TestPendingPreviewApprovesImmutableBytesLeavingNewInference(t *testing.T) {
 			preview, err := service.PreviewPublication(t.Context(), personID)
 			require.NoError(err)
 			require.Error(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
-			pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			pending, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
 			require.NotNil(pending.ApprovedInferenceRevision)
 			approvedRevision := *pending.ApprovedInferenceRevision
@@ -257,7 +267,7 @@ func TestPendingPreviewApprovesImmutableBytesLeavingNewInference(t *testing.T) {
 			assert.NotContains(preview.VCard, "Later private detail")
 			assert.True(preview.ReviewRequired)
 			require.Error(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
-			approved, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			approved, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
 			require.NotNil(approved.ApprovedInferenceRevision)
 			assert.Equal(approvedRevision, *approved.ApprovedInferenceRevision)
@@ -333,9 +343,9 @@ func TestConflictPublicationPreviewRefreshesWithoutResolving(t *testing.T) {
 	puts := fixture.puts
 	require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
 	assert.Equal(puts, fixture.puts)
-	conflict, err := st.GetCardDAVConflictContext(t.Context(), conflictErr.ID)
+	conflict, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflictErr.ID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVConflictUnresolved, conflict.Status)
+	assert.Equal(carddavrecord.ConflictUnresolved, conflict.Status)
 	assert.Equal(preview.VCard, string(conflict.LocalBody))
 	require.NoError(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
 	assert.Equal(puts+1, fixture.puts)
@@ -358,7 +368,7 @@ func TestLegacyPendingCanonicalSuccessDoesNotApproveNewInference(t *testing.T) {
 	view, err := service.PublicationView(t.Context(), personID)
 	require.NoError(err)
 	assert.True(view.InferenceReviewRequired)
-	pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	pending, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(pending.PendingOperation)
 }
@@ -381,9 +391,9 @@ func TestLegacyPendingReviewFlagAndBothRecoveryLoops(t *testing.T) {
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
 	assert.Equal(1, fixture.puts)
-	pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	pending, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVMutationCreate, pending.PendingOperation)
+	assert.Equal(carddavrecord.MutationCreate, pending.PendingOperation)
 }
 
 func TestPendingRecoveryAndCancellationShareHTTPBarrierAcrossServices(t *testing.T) {
@@ -438,8 +448,8 @@ func TestPendingRecoveryAndCancellationShareHTTPBarrierAcrossServices(t *testing
 		assert.Equal(2, fixture.puts)
 		assert.Zero(fixture.deletes)
 		fixture.mu.Unlock()
-		_, err := st.GetCardDAVPublicationContext(t.Context(), personID)
-		require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+		_, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+		require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 	})
 }
 
@@ -471,29 +481,29 @@ func TestConflictReviewSupportsTwoSubscribedNonWriteBooks(t *testing.T) {
 	for _, book := range books {
 		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 	}
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	for _, book := range books {
 		body := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:person\r\nFN:Shared Person\r\nEND:VCARD\r\n")
 		hash, err := SemanticHash(body)
 		require.NoError(err)
-		_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{{Href: book.CanonicalURL + "shared.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: body, SemanticHash: hash}}})
+		_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{{Href: book.CanonicalURL + "shared.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: body, SemanticHash: hash}}})
 		require.NoError(err)
-		mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"shared.vcf")
+		mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"shared.vcf")
 		require.NoError(err)
 		require.Equal(&personID, mapping.PersonID)
 	}
 	appendInferenceReviewNote(t, st, personID, "Shared inferred detail")
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err = carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	var previews []*PublicationPreview
 	for _, book := range books {
-		mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"shared.vcf")
+		mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"shared.vcf")
 		require.NoError(err)
 		body := bytes.Replace(mapping.RemoteBody, []byte("Shared Person"), []byte("Remote Person"), 1)
 		hash, err := SemanticHash(body)
 		require.NoError(err)
-		remote := store.CardDAVRemoteResource{Href: mapping.Href, RemoteUID: "person", RemoteETag: `"changed"`, RemoteBody: body, SemanticHash: hash}
+		remote := carddavrecord.RemoteResource{Href: mapping.Href, RemoteUID: "person", RemoteETag: `"changed"`, RemoteBody: body, SemanticHash: hash}
 		capture, needed, err := service.prepareMappingConflict(t.Context(), book, *mapping, &remote, false)
 		require.NoError(err)
 		require.True(needed)
@@ -511,9 +521,9 @@ func TestConflictReviewSupportsTwoSubscribedNonWriteBooks(t *testing.T) {
 	// Both independent artifacts are approved before either publication exists.
 	for _, preview := range previews {
 		require.NoError(service.ResolveConflict(t.Context(), *preview.ConflictID, ResolutionKeepLocal))
-		conflict, err := st.GetCardDAVConflictContext(t.Context(), *preview.ConflictID)
+		conflict, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), *preview.ConflictID)
 		require.NoError(err)
-		assert.Equal(store.CardDAVConflictResolved, conflict.Status)
+		assert.Equal(carddavrecord.ConflictResolved, conflict.Status)
 		fixture := fixtures["/books/personal/"]
 		if preview.AddressBook.ID != first.ID {
 			fixture = fixtures["/books/second/"]
@@ -521,8 +531,8 @@ func TestConflictReviewSupportsTwoSubscribedNonWriteBooks(t *testing.T) {
 		assert.Equal(1, fixture.puts)
 		assert.Equal(preview.VCard, string(fixture.body))
 	}
-	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound, "standalone conflicts must not enroll ordinary publication")
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound, "standalone conflicts must not enroll ordinary publication")
 	require.NoError(service.ReconcilePublications(t.Context()))
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
@@ -592,7 +602,7 @@ func TestConflictKeepRemoteDoesNotGrantArtifactInferenceApproval(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(before.Inference.ApprovedRevision, after.Inference.ApprovedRevision)
 	require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
-	conflict, err := st.GetCardDAVConflictContext(t.Context(), conflictErr.ID)
+	conflict, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflictErr.ID)
 	require.NoError(err)
 	assert.Nil(conflict.ApprovedConflictRevision)
 	assert.Nil(conflict.ApprovedLocalBodySHA256)
@@ -607,26 +617,26 @@ func TestCancelAbsentPendingCreateAfterPullMaterializedMapping(t *testing.T) {
 	service, st, personID, book := seededMutationService(t, fixture)
 	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	require.Error(service.PublishPerson(t.Context(), personID))
-	pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	pending, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	remote, absent, err := service.fetchCanonical(t.Context(), pending.Href)
 	require.NoError(err)
 	require.False(absent)
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{remote}})
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{remote}})
 	require.NoError(err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, pending.Href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, pending.Href)
 	require.NoError(err)
 	require.Equal(&personID, mapping.PersonID)
 	fixture.body = nil
 	require.NoError(service.UnpublishPerson(t.Context(), personID))
 	assert.Zero(fixture.deletes)
 	assert.Equal(1, fixture.puts)
-	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, pending.Href)
-	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, pending.Href)
+	require.ErrorIs(err, carddavrecord.ErrResourceNotFound)
 }
 
 func TestApprovedConflictRemoteChangeRequiresRefreshBeforeResolution(t *testing.T) {
@@ -648,12 +658,12 @@ func TestApprovedConflictRemoteChangeRequiresRefreshBeforeResolution(t *testing.
 	preview, err := service.PreviewConflictPublication(t.Context(), conflictErr.ID)
 	require.NoError(err)
 	require.NoError(service.ApproveConflictPublication(t.Context(), conflictErr.ID, preview.ApprovalToken))
-	approved, err := st.GetCardDAVConflictContext(t.Context(), conflictErr.ID)
+	approved, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflictErr.ID)
 	require.NoError(err)
 	require.NotNil(approved.ApprovedConflictRevision)
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
-	unchanged, err := st.GetCardDAVConflictContext(t.Context(), conflictErr.ID)
+	unchanged, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflictErr.ID)
 	require.NoError(err)
 	assert.Equal(approved, unchanged)
 	fixture.body = conflictCard("person", "Newest Remote Person")
@@ -661,7 +671,7 @@ func TestApprovedConflictRemoteChangeRequiresRefreshBeforeResolution(t *testing.
 	puts := fixture.puts
 	require.ErrorIs(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal), store.ErrCardDAVReviewStale)
 	assert.Equal(puts, fixture.puts)
-	refreshed, err := st.GetCardDAVConflictContext(t.Context(), conflictErr.ID)
+	refreshed, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflictErr.ID)
 	require.NoError(err)
 	assert.Equal(fixture.etag, refreshed.RemoteETag)
 	assert.Nil(refreshed.ApprovedConflictRevision)

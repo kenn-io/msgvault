@@ -94,13 +94,14 @@ type OpenLoop struct {
 }
 
 type Action struct {
-	MessageID  int64
-	Ordinal    int
-	Status     string
-	Text       string
-	Assignee   string
-	DueDate    string
-	OccurredAt time.Time
+	MessageID     int64
+	Ordinal       int
+	Status        string
+	Text          string
+	Assignee      string
+	AssigneeEmail string
+	DueDate       string
+	OccurredAt    time.Time
 }
 
 type FactChange struct {

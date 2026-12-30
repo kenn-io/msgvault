@@ -32,7 +32,8 @@ type fakeAPI struct {
 	cursor              string
 }
 
-func (f *fakeAPI) handler() http.Handler {
+func (f *fakeAPI) handler(t *testing.T) http.Handler {
+	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -82,7 +83,10 @@ func (f *fakeAPI) handler() http.Handler {
 				}
 				summaries = append(summaries, raw)
 			}
-			resp, _ := json.Marshal(map[string]any{"notes": summaries, "hasMore": f.hasMore, "cursor": f.cursor})
+			resp, err := json.Marshal(map[string]any{"notes": summaries, "hasMore": f.hasMore, "cursor": f.cursor})
+			if !assert.NoError(t, err) {
+				return
+			}
 			_, _ = w.Write(resp)
 			return
 		}
@@ -123,7 +127,7 @@ func noteFixtureAt(t *testing.T, id string, updatedAt time.Time) []byte {
 
 func newTestImporter(t *testing.T, api *fakeAPI) (*Importer, *store.Store) {
 	t.Helper()
-	srv := httptest.NewServer(api.handler())
+	srv := httptest.NewServer(api.handler(t))
 	t.Cleanup(srv.Close)
 	st := testutil.NewTestStore(t)
 	return NewImporter(st, NewClient(srv.URL, "grn_testkey")), st
@@ -440,6 +444,23 @@ func TestImport_NormalizesSentAtToUTC(t *testing.T) {
 	var sentAt time.Time
 	require.NoError(st.DB().QueryRow(`SELECT sent_at FROM messages`).Scan(&sentAt))
 	assert.Equal(time.Date(2026, 6, 1, 20, 0, 0, 0, time.UTC), sentAt.UTC())
+}
+
+func TestImport_DateOnlyStartIsArchivedOnThatLocalDay(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	raw := `{"id":"not_Ab12Cd34Ef56Gh","calendar_event":{"scheduled_start_time":"2026-12-23"}}`
+	api := &fakeAPI{notes: map[string][]byte{"not_Ab12Cd34Ef56Gh": []byte(raw)}}
+	imp, st := newTestImporter(t, api)
+	imp.WithLocation(time.FixedZone("EST", -5*3600))
+
+	_, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com"})
+	require.NoError(err)
+	var subject string
+	var sentAt time.Time
+	require.NoError(st.DB().QueryRow(`SELECT subject, sent_at FROM messages`).Scan(&subject, &sentAt))
+	assert.Equal("Meeting on 2026-12-23", subject)
+	assert.Equal(time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC), sentAt.UTC())
 }
 
 func TestImport_RefetchedUnchangedNoteIsNotAnUpdate(t *testing.T) {

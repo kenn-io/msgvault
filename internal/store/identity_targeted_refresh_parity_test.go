@@ -20,7 +20,7 @@ type attributionParityFixture struct {
 func buildAttributionParityFixture(t *testing.T) attributionParityFixture {
 	t.Helper()
 	require := require.New(t)
-	f, mergedID := mergedAliasEnvelopeFixture(t)
+	f, mergedID := storetest.MergedAliasEnvelopeFixture(t)
 	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
 	require.NoError(err)
 	otherConv, err := f.Store.EnsureConversation(t.Context(), other.ID, "other-thread", "Other")

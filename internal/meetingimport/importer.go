@@ -3,6 +3,7 @@ package meetingimport
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"go.kenn.io/msgvault/internal/apiimport"
 	"go.kenn.io/msgvault/internal/meetingarchive"
@@ -24,10 +25,19 @@ var ErrUnavailable = apiimport.ErrUnavailable
 
 type Importer struct {
 	base *apiimport.Importer
+	// location is the time zone for the date in an untitled meeting's name.
+	location *time.Location
 }
 
 func NewImporter(s *store.Store, hooks Hooks) *Importer {
-	return &Importer{base: apiimport.NewImporter(s, "meeting import", hooks)}
+	return &Importer{base: apiimport.NewImporter(s, "meeting import", hooks), location: time.Local}
+}
+
+// WithLocation sets the time zone for the date in an untitled meeting's name.
+// The default is the computer's.
+func (i *Importer) WithLocation(loc *time.Location) *Importer {
+	i.location = loc
+	return i
 }
 
 // WithLogger sets the logger used for best-effort post-import work.
@@ -47,7 +57,7 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	snapshot, err := BuildSnapshot(normalized)
+	snapshot, err := BuildSnapshot(normalized, i.location)
 	if err != nil {
 		return Result{}, err
 	}

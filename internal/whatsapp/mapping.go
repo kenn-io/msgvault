@@ -1,11 +1,13 @@
 package whatsapp
 
 import (
+	"cmp"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -38,7 +40,7 @@ func mapConversation(chat waChat) (sourceConvID, convType, title string) {
 
 // mapMessage maps a WhatsApp message to a msgvault Message struct.
 // The conversationID and sourceID must be resolved before calling.
-func mapMessage(msg waMessage, conversationID, sourceID int64, senderID sql.NullInt64) store.Message {
+func mapMessage(msg waMessage, caption sql.NullString, conversationID, sourceID int64, senderID sql.NullInt64) store.Message {
 	sentAt := sql.NullTime{}
 	if msg.Timestamp > 0 {
 		// WhatsApp timestamps are in milliseconds since epoch.
@@ -52,91 +54,69 @@ func mapMessage(msg waMessage, conversationID, sourceID int64, senderID sql.Null
 		}
 	}
 
-	snippet := sql.NullString{}
-	if msg.TextData.Valid && msg.TextData.String != "" {
-		s := msg.TextData.String
-		if utf8.RuneCountInString(s) > 100 {
-			// Truncate to 100 runes, preserving multi-byte characters.
-			runes := []rune(s)
-			s = string(runes[:100])
-		}
-		snippet = sql.NullString{String: s, Valid: true}
-	}
+	text := cmp.Or(msg.TextData.String, caption.String)
+	snippet := sql.NullString{String: textcut.PrefixRunes(text, 100), Valid: text != ""}
 
 	return store.Message{
-		ConversationID:  conversationID,
-		SourceID:        sourceID,
-		SourceMessageID: msg.KeyID,
-		MessageType:     "whatsapp",
-		SentAt:          sentAt,
-		SenderID:        senderID,
-		IsFromMe:        msg.FromMe == 1,
-		Snippet:         snippet,
-		HasAttachments:  isMediaType(msg.MessageType),
-		AttachmentCount: boolToInt(isMediaType(msg.MessageType)),
-		ArchivedAt:      time.Now(),
+		ConversationID:          conversationID,
+		SourceID:                sourceID,
+		SourceMessageID:         msg.KeyID,
+		MessageType:             "whatsapp",
+		SentAt:                  sentAt,
+		SenderID:                senderID,
+		IsFromMe:                msg.FromMe == 1,
+		Snippet:                 snippet,
+		PreserveAttachmentStats: true,
+		ArchivedAt:              time.Now(),
 	}
 }
 
-// mapMediaType maps a WhatsApp message_type integer to a media type string.
+// mapMediaType maps an Android WhatsApp message_type integer to a media type string.
 // Returns empty string for non-media types.
 func mapMediaType(waMessageType int) string {
 	switch waMessageType {
 	case 1:
 		return "image"
-	case 2:
-		return "video"
-	case 3:
+	case 2: // includes voice notes
 		return "audio"
-	case 4:
-		return "gif"
-	case 5:
-		return "voice_note"
-	case 13:
+	case 3:
+		return "video"
+	case 9:
 		return "document"
-	case 90:
+	case 13:
+		return "gif"
+	case 20:
 		return "sticker"
 	default:
 		return ""
 	}
 }
 
-// isMediaType returns true if the WhatsApp message_type represents media.
-func isMediaType(waMessageType int) bool {
-	return mapMediaType(waMessageType) != ""
+// skippedTypes are the message types that the import does not archive.
+var skippedTypes = []int{
+	7,  // system message
+	10, // missed call
+	11, // status/story
+	15, // deleted message
+	64, // deleted message
+	66, // poll
+	99, // album
 }
 
 // isSkippedType returns true if the message type should be skipped during import.
-// System messages, calls, locations, contacts, and polls are not imported.
 func isSkippedType(waMessageType int) bool {
-	switch waMessageType {
-	case 7: // system message
-		return true
-	case 9: // location share
-		return true
-	case 10: // contact card
-		return true
-	case 15: // voice/video call
-		return true
-	case 64: // call (missed)
-		return true
-	case 66: // call (group)
-		return true
-	case 99: // poll
-		return true
-	case 11: // status/story
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(skippedTypes, waMessageType)
 }
+
+// lidServer is the WhatsApp JID server value for Linked Device IDs (LIDs).
+const lidServer = "lid"
 
 // NormalizePhone normalizes a WhatsApp JID user+server to an E.164 phone number.
 // Input: user="447700900000", server="s.whatsapp.net"
 // Output: "+447700900000"
 // Returns empty string for non-phone JIDs (e.g., lid:..., status@broadcast).
 func NormalizePhone(user, server string) string {
-	if user == "" {
+	if user == "" || server == lidServer {
 		return ""
 	}
 
@@ -170,7 +150,7 @@ func NormalizePhone(user, server string) string {
 // jid_map lookup table. Only activates when the sender's server is "lid".
 // Returns a normalised E.164 phone number, or empty string if unresolvable.
 func resolveLidSender(jidRowID sql.NullInt64, server string, lidMap map[int64]waLidMapping) string {
-	if server != "lid" || !jidRowID.Valid {
+	if server != lidServer || !jidRowID.Valid {
 		return ""
 	}
 	mapping, ok := lidMap[jidRowID.Int64]
@@ -178,6 +158,28 @@ func resolveLidSender(jidRowID sql.NullInt64, server string, lidMap map[int64]wa
 		return ""
 	}
 	return NormalizePhone(mapping.PhoneUser, mapping.PhoneServer)
+}
+
+// resolveLidConversationID returns the phone-based WhatsApp JID for a mapped
+// "lid" direct chat (e.g., "447700900000@s.whatsapp.net"), or empty string if
+// the lid does not map to a valid phone JID.
+func resolveLidConversationID(jidRowID int64, lidMap map[int64]waLidMapping) string {
+	mapping, ok := lidMap[jidRowID]
+	if !ok {
+		return ""
+	}
+	phone := NormalizePhone(mapping.PhoneUser, mapping.PhoneServer)
+	if phone == "" {
+		return ""
+	}
+	if mapping.PhoneRawString != "" {
+		return mapping.PhoneRawString
+	}
+	server := mapping.PhoneServer
+	if server == "" {
+		server = "s.whatsapp.net"
+	}
+	return strings.TrimPrefix(phone, "+") + "@" + server
 }
 
 // reactionTypeEmoji is the only reaction_type WhatsApp exports; every
@@ -210,15 +212,8 @@ func chatTitle(chat waChat) string {
 	if chat.Subject.Valid && chat.Subject.String != "" {
 		return chat.Subject.String
 	}
-	if chat.User != "" {
+	if chat.User != "" && chat.Server != lidServer {
 		return NormalizePhone(chat.User, chat.Server)
 	}
 	return chat.RawString
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }

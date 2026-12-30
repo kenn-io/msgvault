@@ -36,7 +36,7 @@ func TestSearch_MessageTypeFilterCoversMultipleTypes(t *testing.T) {
 	smsID := env.AddMessage(dbtest.MessageOpts{
 		Subject:     term + " sms edition",
 		SentAt:      "2024-05-03 10:00:00",
-		MessageType: messageTypeSMS,
+		MessageType: MessageTypeSMS,
 	})
 
 	// Index everything (one-time populate, so add rows first).
@@ -80,7 +80,7 @@ func TestSearch_MessageTypeFilterCoversMultipleTypes(t *testing.T) {
 		assert := assert.New(t)
 		results := env.MustSearch(&search.Query{
 			TextTerms:    []string{term},
-			MessageTypes: []string{"calendar_event", messageTypeSMS},
+			MessageTypes: []string{"calendar_event", MessageTypeSMS},
 		}, 100, 0)
 		ids := idsOf(results)
 		assert.Len(results, 2)
@@ -116,16 +116,16 @@ func TestMergeFilterIntoQuery_MessageType(t *testing.T) {
 	})
 	smsID := env.AddMessage(dbtest.MessageOpts{
 		Subject:     term + " text",
-		MessageType: messageTypeSMS,
+		MessageType: MessageTypeSMS,
 	})
 	env.EnableFTS()
 
 	base := &search.Query{TextTerms: []string{term}}
-	merged := MergeFilterIntoQuery(base, MessageFilter{MessageType: messageTypeSMS})
+	merged := MergeFilterIntoQuery(base, MessageFilter{MessageType: MessageTypeSMS})
 
 	// The original query must not be mutated.
 	assert.Empty(base.MessageTypes, "base query MessageTypes must not be mutated")
-	require.Equal([]string{messageTypeSMS}, merged.MessageTypes)
+	require.Equal([]string{MessageTypeSMS}, merged.MessageTypes)
 
 	results := env.MustSearch(merged, 100, 0)
 	require.Len(results, 1)
@@ -134,12 +134,12 @@ func TestMergeFilterIntoQuery_MessageType(t *testing.T) {
 
 func TestMergeFilterIntoQuery_MessageTypeIntersectsExistingQueryTypes(t *testing.T) {
 	t.Parallel()
-	base := &search.Query{MessageTypes: []string{"email", messageTypeSMS}}
-	merged := MergeFilterIntoQuery(base, MessageFilter{MessageType: messageTypeSMS})
+	base := &search.Query{MessageTypes: []string{"email", MessageTypeSMS}}
+	merged := MergeFilterIntoQuery(base, MessageFilter{MessageType: MessageTypeSMS})
 
-	assert.Equal(t, []string{"email", messageTypeSMS}, base.MessageTypes,
+	assert.Equal(t, []string{"email", MessageTypeSMS}, base.MessageTypes,
 		"base query MessageTypes must not be mutated")
-	assert.Equal(t, []string{messageTypeSMS}, merged.MessageTypes)
+	assert.Equal(t, []string{MessageTypeSMS}, merged.MessageTypes)
 }
 
 func TestSearchFast_MessageTypeConflictReturnsNoMatches(t *testing.T) {
@@ -153,7 +153,7 @@ func TestSearchFast_MessageTypeConflictReturnsNoMatches(t *testing.T) {
 	})
 	_ = env.AddMessage(dbtest.MessageOpts{
 		Subject:     term + " sms",
-		MessageType: messageTypeSMS,
+		MessageType: MessageTypeSMS,
 	})
 	env.EnableFTS()
 
@@ -161,7 +161,7 @@ func TestSearchFast_MessageTypeConflictReturnsNoMatches(t *testing.T) {
 		TextTerms:    []string{term},
 		MessageTypes: []string{"email"},
 	}
-	results, err := env.Engine.SearchFast(env.Ctx, q, MessageFilter{MessageType: messageTypeSMS}, 100, 0)
+	results, err := env.Engine.SearchFast(env.Ctx, q, MessageFilter{MessageType: MessageTypeSMS}, 100, 0)
 
 	require.NoError(t, err)
 	assert.Empty(t, results)

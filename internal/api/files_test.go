@@ -17,8 +17,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -82,7 +84,7 @@ type fileCatalogStore struct {
 type clusterFileCatalogStoreBackend interface {
 	MessageStore
 	ClusterLookupStore
-	PersonProfileStore
+	directory.PersonProfileStore
 }
 
 type clusterFileCatalogStore struct {
@@ -878,7 +880,7 @@ func TestFileGroupsNamesUnavailableCacheWithoutGenericFallback(t *testing.T) {
 	t.Parallel()
 	engine := &fileSearchEngine{
 		MockEngine: &querytest.MockEngine{},
-		groupErr:   &query.CacheUnavailableError{Readiness: query.CacheStaleSchema},
+		groupErr:   &cachepub.CacheUnavailableError{Readiness: cachepub.CacheStaleSchema},
 	}
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},

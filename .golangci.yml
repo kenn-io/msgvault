@@ -226,6 +226,8 @@ linters:
         - encoding/csv
         - net/http
         - path/filepath
+        # Atomic pointers return the error this program stored in them.
+        - sync/atomic
       extra-ignore-sigs:
         # ctx.Err() returns context.Canceled / context.DeadlineExceeded; callers
         # use errors.Is to distinguish, which wrapping would break.
@@ -245,6 +247,14 @@ linters:
         description: Kit sleeptest, deadlinetest, and benchtest checks in tests.
         original-url: go.kenn.io/kit/lint
         settings:
+          enable: [packagesize]
+          packagesize:
+            max-lines: 100000
+            # Larger packages, until they are split. Then they get the general limit.
+            ceilings:
+              - go.kenn.io/msgvault/cmd/msgvault/cmd=300000
+              - go.kenn.io/msgvault/internal/api=200000
+              - go.kenn.io/msgvault/internal/store=300000
           benchtest:
             enabled: true
           disable:
@@ -258,6 +268,10 @@ linters:
 
   exclusions:
     rules:
+      # `<-done` waits for a goroutine to finish. Its error is dropped on purpose.
+      - linters: [errcheck]
+        source: '(^|[\s;])<-[\w.]+(:|;|\s*$|\s\})'
+
       # Workspace varies in Linux enrollment tests excluded from Windows builds.
       - linters: [unparam]
         path: internal/peoplesweep/codex_app_server_test\.go

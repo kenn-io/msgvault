@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
@@ -141,6 +144,9 @@ func TestImportContractActorsSendersAndRecipients(t *testing.T) {
 		_, matches, err := st.SearchMessages("staffquartz", 0, 10)
 		require.NoError(err)
 		assert.Zero(matches, "staff observations stay outside the sender-address index before and after rebuilding")
+		_, matches, err = st.SearchMessages("Assistant", 0, 10)
+		require.NoError(err)
+		assert.EqualValues(2, matches, "rebuilt: %t", rebuilt)
 	}
 }
 
@@ -274,15 +280,15 @@ func TestImportContractSelfAgentOwnershipFollowsIdentities(t *testing.T) {
 
 func TestImportContractPrivateExclusionKeepsActivityAndResumes(t *testing.T) {
 	t.Parallel()
-	for _, cap := range []int{1, 20} {
-		t.Run(strconv.Itoa(cap), func(t *testing.T) {
+	for _, pageSize := range []int{1, 20} {
+		t.Run(strconv.Itoa(pageSize), func(t *testing.T) {
 			t.Parallel()
 			assert, require := assert.New(t), require.New(t)
 			messages := []map[string]any{chatwootapi.Message(101, 1767225600, nil), chatwootapi.Message(102, 1767225601, nil), chatwootapi.Message(103, 1767225602, nil)}
 			messages[0]["private"] = true
 			messages[0]["content"] = "excluded-private-message"
 			messages[2]["message_type"] = 2
-			api := newContractAPI(t, cap, messages)
+			api := newContractAPI(t, pageSize, messages)
 			st := testutil.NewTestStore(t)
 			imp, _ := contractRegister(t, st, api)
 			sum, err := imp.Import(t.Context(), ImportOptions{InboxID: 7, Limit: 1})
@@ -319,6 +325,7 @@ func TestImportContractEmailSubjectAndHTMLBody(t *testing.T) {
 		name, content, body string
 		email               map[string]any
 	}{
+		{"link", `<a href="https://example.org">guide</a>`, "guide (https://example.org)", map[string]any{"html_content": map[string]any{"reply": `<a href="https://example.org">guide</a>`}}},
 		{"html", "<div>Hello &amp; goodbye</div>", "Hello & goodbye", map[string]any{"html_content": map[string]any{"reply": "<div>Hello &amp; goodbye</div>"}}},
 		{"plain_text_address", "Contact <support@example.com> for help.", "Contact <support@example.com> for help.", map[string]any{"text_content": map[string]any{"full": "Contact <support@example.com> for help."}, "html_content": map[string]any{"full": "<p>Contact support for help.</p>"}}},
 		{"empty_plain_reply", "<div>Review &amp; confirm</div>", "Review & confirm", map[string]any{"text_content": map[string]any{"reply": ""}, "html_content": map[string]any{"reply": "<div>Review &amp; confirm</div>"}}},
@@ -375,6 +382,7 @@ func TestImportContractCallFallbackAndLifecycleKeepsOneLinkedMeeting(t *testing.
 		"accepted_by": map[string]any{"id": 7, "name": "Example Agent"},
 	}}
 	api := newContractAPI(t, 3, []map[string]any{message})
+	api.Channel = "Channel::Voice"
 	st := testutil.NewTestStore(t)
 	importer, source := contractRegister(t, st, api)
 	_, err := importer.Import(t.Context(), ImportOptions{InboxID: 7, IncludePrivate: true})
@@ -680,9 +688,9 @@ func TestImportContractRelatedMessageAvailability(t *testing.T) {
 			checks.Equal(new(meetingID), item.RelatedMessageID)
 		}
 	}
-	var dialect query.Dialect = query.SQLiteQueryDialect{}
+	var dialect querydialect.Dialect = querydialect.SQLite{}
 	if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
-		dialect = query.PostgreSQLQueryDialect{}
+		dialect = querydialect.PostgreSQL{}
 	}
 	engine := query.NewEngineWithDialect(st.DB(), dialect)
 	for _, pair := range [][2]int64{{chatID, meetingID}, {meetingID, chatID}} {
@@ -759,8 +767,142 @@ func TestImportContractRelatedMessageSubset(t *testing.T) {
 	detail, err := subset.GetMessage(id)
 	must.NoError(err)
 	checks.Nil(detail.RelatedMessageID)
-	engine := query.NewEngineWithDialect(subset.DB(), query.SQLiteQueryDialect{})
+	engine := query.NewEngineWithDialect(subset.DB(), querydialect.SQLite{})
 	queried, err := engine.GetMessage(t.Context(), id)
 	must.NoError(err)
 	checks.Nil(queried.RelatedMessageID)
+}
+
+func TestImportContractShortPhone(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"fresh", "previously_failed"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			contact := map[string]any{"id": int64(8), "type": "contact", "phone_number": "+12345"}
+			api := newContractAPI(t, 100, []map[string]any{chatwootapi.Message(101, 1767225601, contact)})
+			api.AddMessage(43, 102, now())
+			st := testutil.NewTestStore(t)
+			imp, _ := contractRegister(t, st, api)
+			identifier := imp.actorIdentifier(Actor{ID: 8, Type: "contact"})
+			var previousID int64
+			if name == "previously_failed" {
+				// Older imports bound the participant before the phone observation failed.
+				var err error
+				previousID, err = st.EnsureParticipantByPhone(ctx, "+12345", "", SourceType)
+				require.NoError(t, err)
+				require.NoError(t, st.SetParticipantIdentifierContext(ctx, previousID, SourceType, identifier))
+			}
+			_, err := imp.Import(ctx, ImportOptions{InboxID: 7})
+			require.NoError(t, err)
+			assert.Equal(t, []int64{101, 102}, contractMessageIDs(t, st))
+			sender := contractSender(t, st, contractArchivedMessageID(t, st, "101"))
+			require.True(t, sender.Valid)
+			if previousID != 0 {
+				assert.Equal(t, previousID, sender.Int64)
+			} else {
+				id, hasPhone, err := st.ParticipantByIdentifierContext(ctx, SourceType, identifier)
+				require.NoError(t, err)
+				require.Equal(t, sender.Int64, id)
+				assert.False(t, hasPhone)
+			}
+		})
+	}
+}
+
+func TestImportContractJoinsContactsOnlyByProvenAddress(t *testing.T) {
+	const email, phone = "alice@example.com", "+12025550101"
+	for channel, joined := range map[string]string{
+		"Channel::WebWidget": "", "Channel::Api": "", "": "",
+		"Channel::Email": email, "Channel::Whatsapp": phone, "Channel::TwilioSms": phone,
+	} {
+		t.Run(channel, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			known := map[string]int64{}
+			var err error
+			known[email], err = st.EnsureParticipantContext(t.Context(), email, "Alice", "example.com")
+			require.NoError(t, err)
+			known[phone], err = st.EnsureParticipantByPhone(t.Context(), phone, "Bob", "whatsapp")
+			require.NoError(t, err)
+			contact := map[string]any{"id": int64(9), "type": "contact", "name": "Visitor", "email": email, "phone_number": phone}
+			api := newContractAPI(t, 3, []map[string]any{chatwootapi.Message(101, 1767225601, contact)})
+			api.Contact, api.Channel = contact, channel
+			importer, _ := contractRegister(t, st, api)
+			_, err = importer.Import(t.Context(), ImportOptions{InboxID: 7})
+			require.NoError(t, err)
+
+			id := contractArchivedMessageID(t, st, "101")
+			sender := contractSender(t, st, id).Int64
+			from := contractRecipients(t, st, id, "from")
+			require.Len(t, from, 1)
+			for address, participant := range known {
+				assert.Equal(t, address == joined, participant == sender, address)
+			}
+			assert.Equal(t, joined == email, from[0].EmailAddress == email, "only a proven address is shown as the sender")
+			observed, err := st.ListParticipantObservationsContext(t.Context(), sender, true)
+			require.NoError(t, err)
+			assert.True(t, slices.ContainsFunc(observed, func(o store.ParticipantContactObservation) bool { return o.NormalizedValue == email }), "the contact keeps the address that the visitor entered")
+		})
+	}
+}
+
+func TestImportContractStoredEmailSearch(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+	contact := map[string]any{"id": int64(7), "type": "contact", "phone_number": "+12025550101", "email": "ann@example.org"}
+	api := newContractAPI(t, 3, []map[string]any{chatwootapi.Message(101, 1767225601, contact)})
+	api.Contact, api.Channel = contact, "Channel::Whatsapp"
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, api.client(t))
+	_, err := importer.Register(t.Context(), []Inbox{{ID: 7}, {ID: 8}})
+	require.NoError(err)
+	_, err = importer.Import(t.Context(), ImportOptions{InboxID: 7})
+	require.NoError(err)
+
+	in := chatwootapi.Message(102, 1767225602, contact)
+	out := chatwootapi.Message(103, 1767225603, api.Assignee)
+	in["inbox_id"], out["inbox_id"], out["message_type"] = 8, 8, 1
+	api.Mu.Lock()
+	api.Channel, api.ConversationInboxID = "Channel::Email", 8
+	api.Conversations[42] = []map[string]any{in, out}
+	api.Mu.Unlock()
+	_, err = importer.Import(t.Context(), ImportOptions{InboxID: 8})
+	require.NoError(err)
+
+	whatsapp := contractArchivedMessageID(t, st, "101")
+	incoming := contractArchivedMessageID(t, st, "102")
+	outgoing := contractArchivedMessageID(t, st, "103")
+	sender := contractSender(t, st, incoming)
+	require.True(sender.Valid)
+	assert.Equal(contractSender(t, st, whatsapp), sender)
+	var email sql.NullString
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT email_address FROM participants WHERE id = ?`), sender.Int64).Scan(&email))
+	assert.Empty(email.String)
+
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	for _, tc := range []struct {
+		input string
+		want  []int64
+	}{
+		{"from:ann@example.org", []int64{incoming}},
+		{"to:ann@example.org", []int64{outgoing}},
+		{"-from:ann@example.org", []int64{whatsapp, outgoing}},
+	} {
+		q := search.Parse(tc.input)
+		rows, err := engine.Search(t.Context(), q, 10, 0)
+		require.NoError(err)
+		var got []int64
+		for _, row := range rows {
+			got = append(got, row.ID)
+		}
+		assert.ElementsMatch(tc.want, got, tc.input)
+		hits, _, err := st.SearchMessagesQueryContext(t.Context(), q, 0, 10)
+		require.NoError(err)
+		got = nil
+		for _, hit := range hits {
+			got = append(got, hit.ID)
+		}
+		assert.ElementsMatch(tc.want, got, tc.input)
+	}
 }

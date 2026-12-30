@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -31,10 +32,10 @@ func TestMCPOperationResponseFailures(t *testing.T) {
 		return readMCPOperationJSON[slackSettingsResponse](ctx, client, method, path, nil, http.StatusOK)
 	}
 	for _, tt := range []struct {
-		name, method, body, want, path string
-		status                         int
-		interrupted, wantErr           bool
-		read                           func(context.Context, *daemonclient.Client, string, string) (*mcpserver.OperationResult, error)
+		name, method, body, want, path, text string
+		status                               int
+		interrupted, wantErr                 bool
+		read                                 func(context.Context, *daemonclient.Client, string, string) (*mcpserver.OperationResult, error)
 	}{
 		{
 			name: "post-commit credential conflict", method: http.MethodPatch,
@@ -89,6 +90,12 @@ func TestMCPOperationResponseFailures(t *testing.T) {
 			path: "/api/v1/settings", status: http.StatusOK, read: settings,
 		},
 		{
+			name: "busy archive", method: http.MethodGet,
+			body: `{"error":"operation_in_progress","message":"msgvault import-mbox has been running for 19s"}`, want: `{"error":"operation_in_progress","operation_may_have_completed":false}`,
+			text: "daemon busy: msgvault import-mbox has been running for 19s; retry later",
+			path: "/api/v1/settings", status: http.StatusServiceUnavailable, read: settings,
+		},
+		{
 			name: "read validation failure", method: http.MethodGet,
 			body: `{"error":"validation_failed"}`, want: `{"error":"validation_failed","operation_may_have_completed":false}`,
 			path: "/api/v1/settings", status: http.StatusUnprocessableEntity, read: settings,
@@ -119,6 +126,7 @@ func TestMCPOperationResponseFailures(t *testing.T) {
 			encoded, err := json.Marshal(result.Output)
 			requirements.NoError(err)
 			assertions.JSONEq(tt.want, string(encoded))
+			assertions.Equal(tt.text, result.Text)
 		})
 	}
 }
@@ -172,7 +180,7 @@ func TestDaemonMCPOperationsDiscoverAndReadRealScheduler(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	sched := scheduler.New(func(context.Context, string) error { return nil })
 	requirements.NoError(sched.AddAccount("sender@example.com", "0 2 * * *"))
-	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)})
+	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler)})
 	server := httptest.NewServer(fixture.Router())
 	t.Cleanup(server.Close)
 	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
@@ -226,7 +234,7 @@ func TestDaemonMCPOperationsRealSyncAcceptance(t *testing.T) {
 	sched := scheduler.New(func(_ context.Context, account string) error { started <- account; return nil })
 	requirements.NoError(sched.AddAccount("sender@example.com", "0 2 * * *"))
 	t.Cleanup(func() { sched.Stop() })
-	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)})
+	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler)})
 	server := httptest.NewServer(fixture.Router())
 	t.Cleanup(server.Close)
 	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
@@ -286,7 +294,7 @@ func TestMCPSyncSourceConfirmsRunningAndQueuedJobs(t *testing.T) {
 			t.Cleanup(func() { release(); <-sched.Stop().Done() })
 			backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
 				Config: &config.Config{}, Store: &storeAPIAdapter{store: st},
-				Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler),
+				Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler),
 			}))
 			var approvals atomic.Int32
 			session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilySources}, &sdkmcp.ClientOptions{
@@ -352,7 +360,7 @@ func TestMCPSyncSourceRejectsUnavailableSourcesBeforeConfirmation(t *testing.T) 
 			requirements.NoError(sched.AddAccount("sender@example.com", "0 2 * * *"))
 			backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
 				Config: &config.Config{}, Store: &storeAPIAdapter{store: st},
-				Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler),
+				Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler),
 			}))
 			var approvals atomic.Int32
 			session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilySources}, &sdkmcp.ClientOptions{
@@ -403,4 +411,80 @@ func TestMCPOperationsLocalRecoveryFailure(t *testing.T) {
 	data, err := json.Marshal(result.Output)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"error":"daemon_unavailable","operation_may_have_completed":false}`, string(data))
+}
+
+func TestMCPBusyDisclosure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    map[string]any
+		history bool
+	}{
+		{"sync_source", map[string]any{"account": "sender@example.com", "source_type": "gmail"}, false},
+		{"set_person_attribute", map[string]any{"person_id": 1, "slug": "channel", "value": map[string]any{"type": "text", "text": "email"}}, false},
+		{"clear_person_attribute", map[string]any{"person_id": 1, "slug": "channel"}, false},
+		{"delete_attribute_definition", map[string]any{"definition_id": 1, "etag": "x"}, false},
+		{"delete_person_relationship", map[string]any{"id": 1, "etag": "x"}, false},
+		{"update_slack_sync_policy", map[string]any{"etag": "x", "dms": false}, false},
+		{"set_person_display_name", map[string]any{"person_id": 1, "etag": "x", "display_name": "Alex"}, false},
+		{"update_enrichment_policy", map[string]any{"name": "example", "etag": "x", "enabled": false}, false},
+		{"resolve_carddav_conflict", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
+		{"unpublish_carddav_person", map[string]any{"person_id": 1}, false},
+		{"update_carddav_book_roles", map[string]any{"book_id": 1}, false},
+		{"decide_person_merge_candidate", map[string]any{"person_id": 1, "merge_id": 2, "candidate_id": 3, "decision": "reject", "etag": "x"}, false},
+		{"patch_person_record", map[string]any{"person_id": 1, "etag": "x", "patch": map[string]any{"names": map[string]any{"supersede": []int64{2}}}}, false},
+		{"patch_person_record", map[string]any{"person_id": 1, "etag": "x", "patch": map[string]any{"names": map[string]any{"supersede": []int64{2}}}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if tc.history && strings.HasSuffix(r.URL.Path, "/profile") {
+					w.Header().Set("ETag", "x")
+					_, _ = w.Write([]byte("{}"))
+					return
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"backup running for 19s"}`))
+			})
+			client.SetBusyWaitLimit(-1)
+			backend := &daemonMCPOperations{client: client, supported: []string{tc.name}}
+			_, err := backend.OperationDisclosure(t.Context(), tc.name, tc.args)
+			var refusal *mcpserver.OperationRefusalError
+			require.ErrorAs(t, err, &refusal)
+			assert.Equal(t, "operation_in_progress", refusal.Code)
+			assert.Equal(t, "daemon busy: backup running for 19s; retry later", refusal.Text)
+		})
+	}
+}
+
+func TestMCPBusyExecution(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"export_person_messages", map[string]any{"person_id": 1, "start": "2026-07-20T00:00:00Z", "end": "2026-07-21T00:00:00Z"}},
+		{"update_enrichment_policy", map[string]any{"name": "example", "etag": "x", "enabled": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"backup running for 19s"}`))
+			})
+			client.SetBusyWaitLimit(-1)
+			backend := &daemonMCPOperations{client: client, supported: []string{tc.name}}
+			result, err := backend.ExecuteOperation(t.Context(), tc.name, tc.args)
+			require.NoError(t, err)
+			assert.Equal(t, operationFailureOutput{Error: "operation_in_progress"}, result.Output)
+			assert.Equal(t, "daemon busy: backup running for 19s; retry later", result.Text)
+		})
+	}
+}
+
+func TestMCPBusyMissingMessage(t *testing.T) {
+	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"operation_in_progress"}`))
+	})
+	result, err := readMCPOperationJSON[slackSettingsResponse](t.Context(), client, http.MethodGet, "/api/v1/settings", nil, http.StatusOK)
+	require.NoError(t, err)
+	assert.Equal(t, operationFailureOutput{Error: "operation_in_progress"}, result.Output)
+	assert.Empty(t, result.Text)
 }

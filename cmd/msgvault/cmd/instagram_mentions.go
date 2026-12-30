@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -54,10 +55,10 @@ func runConfiguredInstagramMentionsSync(ctx context.Context, st *store.Store, so
 	return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), job))
 }
 
-func registerScheduledInstagramMentionsJob(sched *scheduler.Scheduler, source config.InstagramCommentsSource, maintenance *attachmentMaintenance, run func(context.Context) error) error {
+func registerScheduledInstagramMentionsJob(sched *scheduler.Scheduler, source config.InstagramCommentsSource, maintenance *attachmentjobs.Maintenance, run func(context.Context) error) error {
 	job, _ := api.SchedulerJobNameForSource(meta.MentionsSourceType, meta.InstagramSourceIdentifier(source.AppID, source.PageID, source.InstagramAccountID))
 	return sched.AddJob(scheduler.Job{Name: job, Schedule: source.Schedule, Run: func(ctx context.Context) error {
-		return runScheduledSource(ctx, maintenance, false, run)
+		return attachmentjobs.RunScheduledSource(ctx, maintenance, false, run)
 	}})
 }
 

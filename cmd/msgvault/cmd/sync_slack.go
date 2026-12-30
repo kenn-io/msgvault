@@ -29,8 +29,9 @@ var (
 func newSyncSlackCmd() *cobra.Command {
 	var syncPrivateChannels, syncDMs, syncGroupDMs bool
 	cmd := &cobra.Command{
-		Use:   "sync-slack [team-id]",
-		Short: "Sync Slack conversations (channels, group DMs, DMs)",
+		Use:     "sync-slack [team-id]",
+		PreRunE: refuseBlankSelector("team ID"),
+		Short:   "Sync Slack conversations (channels, group DMs, DMs)",
 		Long: `Sync Slack conversations for registered workspaces.
 
 The first run backfills each conversation's full history; later runs are
@@ -82,7 +83,7 @@ Examples:
 				if ctx.Err() != nil {
 					break
 				}
-				teamID, userID, ok := splitSlackIdentifier(src.Identifier)
+				teamID, userID, ok := slack.SplitIdentifier(src.Identifier)
 				if !ok {
 					syncErrors = append(syncErrors, src.Identifier+": malformed slack identifier")
 					continue
@@ -186,12 +187,6 @@ func printSlackSummary(cmd *cobra.Command, teamID string, sum *slack.ImportSumma
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
 }
 
-// splitSlackIdentifier parses a slack source identifier ("<team>:<user>").
-func splitSlackIdentifier(identifier string) (teamID, userID string, ok bool) {
-	teamID, userID, ok = strings.Cut(identifier, ":")
-	return teamID, userID, ok && teamID != "" && userID != ""
-}
-
 // resolveSlackSyncSources returns the slack sources to sync: the one for the
 // given team ID, or all registered workspaces.
 func resolveSlackSyncSources(ctx context.Context, s *store.Store, flagTeam string) ([]*store.Source, error) {
@@ -211,7 +206,7 @@ func resolveSlackSyncSources(ctx context.Context, s *store.Store, flagTeam strin
 	}
 	var matched []*store.Source
 	for _, src := range sources {
-		if teamID, _, ok := splitSlackIdentifier(src.Identifier); ok && teamID == flagTeam {
+		if teamID, _, ok := slack.SplitIdentifier(src.Identifier); ok && teamID == flagTeam {
 			matched = append(matched, src)
 		}
 	}
@@ -278,7 +273,7 @@ func runConfiguredSlackSync(ctx context.Context, s *store.Store) error {
 	}
 	return runScheduledSlackAttempts(ctx, sources, scheduledSlackRotation,
 		func(src *store.Source) (bool, error) {
-			teamID, userID, ok := splitSlackIdentifier(src.Identifier)
+			teamID, userID, ok := slack.SplitIdentifier(src.Identifier)
 			if !ok {
 				return false, fmt.Errorf("slack %s: malformed identifier", src.Identifier)
 			}

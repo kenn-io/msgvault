@@ -4,32 +4,17 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
+	"go.kenn.io/msgvault/internal/testutil/logtest"
 )
-
-// captureSlog installs a JSON handler over buf as the default slog logger at
-// debug level for the duration of a test. Returns a cleanup closure that
-// restores the previous default.
-func captureSlog(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(
-		&buf, &slog.HandlerOptions{Level: slog.LevelDebug},
-	)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &buf
-}
 
 // openLoggedMem opens an in-memory sqlite DB wrapped by loggedDB.
 func openLoggedMem(t *testing.T) *loggedDB {
@@ -46,16 +31,16 @@ func openLoggedMem(t *testing.T) *loggedDB {
 }
 
 // TestLoggedDB_RequestIDFromContext proves the request id stashed via
-// WithRequestID flows through loggedDB into the emitted log line, so a slow or
+// sqltrace.WithRequestID flows through loggedDB into the emitted log line, so a slow or
 // failing query can be correlated with the API request that issued it.
 func TestLoggedDB_RequestIDFromContext(t *testing.T) {
-	ConfigureSQLLogging(SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 
-	ctx := WithRequestID(t.Context(), "msgvault-99")
+	ctx := sqltrace.WithRequestID(t.Context(), "msgvault-99")
 	rows, err := db.QueryContext(ctx, "SELECT id FROM t")
 	require.NoError(t, err, "query")
 	for rows.Next() {
@@ -70,10 +55,10 @@ func TestLoggedDB_RequestIDFromContext(t *testing.T) {
 func TestLoggedDB_ExecLogsStatement(t *testing.T) {
 	assert := assert.New(t)
 	// Force full trace so every exec shows up at INFO.
-	ConfigureSQLLogging(SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 
 	res, err := db.Exec(
@@ -91,16 +76,28 @@ func TestLoggedDB_ExecLogsStatement(t *testing.T) {
 	assert.InDelta(float64(1), rec["nargs"], 1e-9, "nargs")
 }
 
+func TestLoggedDB_OperationTrace(t *testing.T) {
+	daemon := logtest.Capture(t)
+	var stream bytes.Buffer
+	ctx := sqltrace.WithLogger(t.Context(), slog.New(slog.NewTextHandler(&stream, nil)), sqltrace.Options{SlowMs: 5})
+	sqltrace.FromContext(ctx).Statement("exec", "SELECT 1", nil, nil, 10*time.Millisecond)
+	assert.Contains(t, stream.String(), "sql slow")
+	assert.Empty(t, daemon.String())
+	sqltrace.FromContext(t.Context()).Statement("exec", "SELECT 2", nil, nil, time.Second)
+	assert.Contains(t, daemon.String(), "SELECT 2")
+	assert.NotContains(t, stream.String(), "SELECT 2")
+}
+
 func TestLogStmt_SlowQueryLogsAtInfo(t *testing.T) {
 	assert := assert.New(t)
 	// Drive the emitter directly with a synthetic elapsed time
 	// to avoid flakiness from "actually make a query slow".
-	ConfigureSQLLogging(SQLLogOptions{SlowMs: 50})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{SlowMs: 50})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
-	logStmtWith(
-		"exec", "msgvault-42", "INSERT INTO t VALUES (?)", []any{"v"},
+	buf := logtest.Capture(t)
+	sqltrace.FromContext(sqltrace.WithRequestID(t.Context(), "msgvault-42")).Statement(
+		"exec", "INSERT INTO t VALUES (?)", []any{"v"},
 		nil, 100*time.Millisecond,
 	)
 
@@ -115,12 +112,12 @@ func TestLogStmt_SlowQueryLogsAtInfo(t *testing.T) {
 
 func TestLogStmt_VerySlowQueryPromotedToWarn(t *testing.T) {
 	assert := assert.New(t)
-	ConfigureSQLLogging(SQLLogOptions{SlowMs: 50})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{SlowMs: 50})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
-	logStmtWith(
-		"exec", "msgvault-42", "INSERT INTO t VALUES (?)", []any{"v"},
+	buf := logtest.Capture(t)
+	sqltrace.FromContext(sqltrace.WithRequestID(t.Context(), "msgvault-42")).Statement(
+		"exec", "INSERT INTO t VALUES (?)", []any{"v"},
 		nil, 500*time.Millisecond, // 10x the 50ms threshold
 	)
 
@@ -133,8 +130,8 @@ func TestLogStmt_VerySlowQueryPromotedToWarn(t *testing.T) {
 func TestLoggedDB_ErrorAlwaysLogged(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ConfigureSQLLogging(SQLLogOptions{})
-	buf := captureSlog(t)
+	sqltrace.Configure(sqltrace.Options{})
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 
 	_, err := db.ExecContext(
@@ -152,10 +149,10 @@ func TestLoggedDB_ErrorAlwaysLogged(t *testing.T) {
 func TestLoggedDB_QueryRowLogsButNoError(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ConfigureSQLLogging(SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 
 	_, err := db.Exec(
@@ -170,7 +167,7 @@ func TestLoggedDB_QueryRowLogsButNoError(t *testing.T) {
 
 	// Expect to see both an exec line and a queryrow line.
 	seen := map[string]bool{}
-	for _, rec := range decodeAll(t, buf) {
+	for _, rec := range logtest.Decode(t, buf) {
 		if kind, ok := rec["kind"].(string); ok {
 			seen[kind] = true
 		}
@@ -184,10 +181,10 @@ func TestLoggedDB_QueryRowLogsButNoError(t *testing.T) {
 // honest duration_ms numbers.
 func TestLoggedRows_LogsAtClose(t *testing.T) {
 	require := require.New(t)
-	ConfigureSQLLogging(SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 	_, err := db.Exec(
 		"INSERT INTO t (val) VALUES ('a'), ('b'), ('c')",
@@ -216,10 +213,10 @@ func TestLoggedRows_LogsAtClose(t *testing.T) {
 // (e.g. an early-return defer plus an explicit close) does not
 // emit two log lines.
 func TestLoggedRows_CloseIdempotent(t *testing.T) {
-	ConfigureSQLLogging(SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 	rows, err := db.Query("SELECT 1")
 	require.NoError(t, err, "query")
@@ -231,7 +228,7 @@ func TestLoggedRows_CloseIdempotent(t *testing.T) {
 	_ = rows.Close()
 
 	count := 0
-	for _, rec := range decodeAll(t, buf) {
+	for _, rec := range logtest.Decode(t, buf) {
 		if rec["msg"] == "sql" && rec["kind"] == "query" {
 			count++
 		}
@@ -245,8 +242,8 @@ func TestLoggedRows_CloseIdempotent(t *testing.T) {
 // Close call that would never happen because no rows handle
 // is returned.
 func TestLoggedRows_QueryErrorLogsImmediately(t *testing.T) {
-	ConfigureSQLLogging(SQLLogOptions{})
-	buf := captureSlog(t)
+	sqltrace.Configure(sqltrace.Options{})
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 
 	_, err := db.Query("SELECT * FROM no_such_table")
@@ -267,10 +264,10 @@ func TestLoggedRows_FinalizesAtEndOfScan(t *testing.T) {
 	assert := assert.New(t)
 	// Keep this test about finalization timing, independent of whether a busy
 	// CI host would classify the tiny query as slow.
-	ConfigureSQLLogging(SQLLogOptions{FullTrace: true, SlowMs: 60_000})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true, SlowMs: 60_000})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 	_, err := db.Exec(
 		"INSERT INTO t (val) VALUES ('a'), ('b'), ('c')",
@@ -296,7 +293,7 @@ func TestLoggedRows_FinalizesAtEndOfScan(t *testing.T) {
 
 	count := 0
 	var lastDuration float64
-	for _, r := range decodeAll(t, buf) {
+	for _, r := range logtest.Decode(t, buf) {
 		if r["msg"] == "sql" && r["kind"] == "query" {
 			count++
 			dur, ok := r["duration_ms"].(float64)
@@ -315,10 +312,10 @@ func TestLoggedRows_FinalizesAtEndOfScan(t *testing.T) {
 // is still emitted exactly once.
 func TestLoggedRows_EarlyExitFinalizesOnClose(t *testing.T) {
 	require := require.New(t)
-	ConfigureSQLLogging(SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 	_, err := db.Exec(
 		"INSERT INTO t (val) VALUES ('a'), ('b'), ('c')",
@@ -346,8 +343,8 @@ func TestLoggedRows_EarlyExitFinalizesOnClose(t *testing.T) {
 // as a successful query.
 func TestLoggedRows_IterationErrorSurfacedOnClose(t *testing.T) {
 	require := require.New(t)
-	ConfigureSQLLogging(SQLLogOptions{})
-	buf := captureSlog(t)
+	sqltrace.Configure(sqltrace.Options{})
+	buf := logtest.Capture(t)
 	db := openLoggedMem(t)
 	_, err := db.Exec(
 		"INSERT INTO t (val) VALUES ('a'), ('b'), ('c')",
@@ -365,10 +362,11 @@ func TestLoggedRows_IterationErrorSurfacedOnClose(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	rec := findLogLineByMsg(t, buf, "sql error")
-	require.NotNil(rec, "expected sql error line for cancelled scan; buf=%s", buf.String())
-	errStr, _ := rec["error"].(string)
-	assert.NotEmpty(t, errStr, "error attr missing or empty: %v", rec)
+	records := logtest.Decode(t, buf)
+	require.Len(records, 1)
+	assert.Equal(t, "DEBUG", records[0]["level"])
+	assert.Equal(t, "sql benign error", records[0]["msg"])
+	assert.Equal(t, context.Canceled.Error(), records[0]["error"])
 }
 
 // TestLogStmt_SlowQueryIncludesArgsShape verifies that a slow
@@ -379,12 +377,12 @@ func TestLoggedRows_IterationErrorSurfacedOnClose(t *testing.T) {
 func TestLogStmt_SlowQueryIncludesArgsShape(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ConfigureSQLLogging(SQLLogOptions{SlowMs: 50})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{SlowMs: 50})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
-	logStmtWith(
-		"query", "", "SELECT * FROM t WHERE id = ? AND src = ?",
+	buf := logtest.Capture(t)
+	sqltrace.FromContext(t.Context()).Statement(
+		"query", "SELECT * FROM t WHERE id = ? AND src = ?",
 		[]any{int64(42), "gmail"},
 		nil, 100*time.Millisecond,
 	)
@@ -408,12 +406,12 @@ func TestLogStmt_SlowQueryIncludesArgsShape(t *testing.T) {
 // does not attach args or args_shape. nargs is enough at
 // high-volume Info level.
 func TestLogStmt_FullTraceOmitsArgs(t *testing.T) {
-	ConfigureSQLLogging(SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 
-	buf := captureSlog(t)
-	logStmtWith(
-		"query", "", "SELECT * FROM t WHERE id = ?",
+	buf := logtest.Capture(t)
+	sqltrace.FromContext(t.Context()).Statement(
+		"query", "SELECT * FROM t WHERE id = ?",
 		[]any{int64(42)},
 		nil, 1*time.Millisecond,
 	)
@@ -426,91 +424,6 @@ func TestLogStmt_FullTraceOmitsArgs(t *testing.T) {
 	assert.InDelta(t, float64(1), rec["nargs"], 1e-9, "nargs")
 }
 
-// TestFormatArgsShape_RedactsValues ensures the shape formatter
-// emits type and length only, never raw values, even for long
-// strings that could carry sensitive content.
-func TestFormatArgsShape_RedactsValues(t *testing.T) {
-	assert := assert.New(t)
-	long := strings.Repeat("x", 200)
-	got := formatArgsShape([]any{long, "secret-token", []byte("hello world"), nil, int64(42)})
-	assert.NotContains(got, "x", "shape leaked raw string")
-	assert.NotContains(got, "secret-token", "shape leaked raw string")
-	assert.NotContains(got, "hello world", "shape leaked raw bytes")
-	assert.NotContains(got, "42", "shape leaked raw numeric")
-	for _, want := range []string{
-		"string(len=200)",
-		"string(len=12)",
-		"bytes(len=11)",
-		"nil",
-		"int64",
-	} {
-		assert.Contains(got, want, "shape missing %q", want)
-	}
-}
-
-func TestNormalizeStmt_CollapsesWhitespace(t *testing.T) {
-	in := "SELECT\n  *\nFROM\n\tt WHERE id = ?"
-	got := normalizeStmt(in, 0)
-	want := "SELECT * FROM t WHERE id = ?"
-	assert.Equal(t, want, got)
-}
-
-func TestNormalizeStmt_TruncatesLong(t *testing.T) {
-	// Long uniform input gets a head + " ... " + tail split.
-	// The truncation budget includes the separator, so the
-	// final string is exactly maxChars long.
-	in := strings.Repeat("a", 500)
-	got := normalizeStmt(in, 100)
-	const sep = " ... "
-	assert.Contains(t, got, sep, "missing separator")
-	assert.Len(t, got, 100, "bad length")
-}
-
-// TestNormalizeStmt_KeepsWhereClause is the guard for the bug
-// that motivated head+tail truncation: a long SELECT whose only
-// distinguishing feature is the WHERE clause must remain
-// distinguishable in the logs.
-func TestNormalizeStmt_KeepsWhereClause(t *testing.T) {
-	in := "SELECT m.id, m.source_id, s.source_type, s.identifier, " +
-		"m.source_message_id, COALESCE(m.subject, ''), m.sent_at, " +
-		"m.archived_at, (CASE WHEN mr.message_id IS NOT NULL THEN 1 " +
-		"ELSE 0 END) AS has_raw, (SELECT COUNT(*) FROM message_labels " +
-		"ml WHERE ml.message_id = m.id) AS label_count, " +
-		"COALESCE(m.is_from_me, 0) AS is_from_me " +
-		"FROM messages m JOIN sources s ON s.id = m.source_id " +
-		"WHERE m.rfc822_message_id = ? AND m.deleted_at IS NULL"
-	got := normalizeStmt(in, 300)
-	assert.Contains(t, got, "WHERE m.rfc822_message_id",
-		"WHERE clause missing from truncated stmt")
-}
-
-// TestNormalizeStmt_TinyBudgetFallsBackToHead protects the
-// edge case where the budget is too small for a meaningful
-// head+tail split.
-func TestNormalizeStmt_TinyBudgetFallsBackToHead(t *testing.T) {
-	in := strings.Repeat("a", 50)
-	got := normalizeStmt(in, 8)
-	assert.True(t, strings.HasSuffix(got, "..."),
-		"expected trailing ellipsis on tiny budget; got %q", got)
-	assert.NotContains(t, got, " ... ",
-		"did not expect head+tail split on tiny budget")
-}
-
-// TestNormalizeStmt_UTF8Safe ensures truncation respects rune
-// boundaries — multi-byte characters in SQL literals or comments
-// must not be split, which would emit invalid UTF-8 to logs.
-func TestNormalizeStmt_UTF8Safe(t *testing.T) {
-	// Each "café — 漢" is 13 bytes / 7 runes; repeat to exceed
-	// any reasonable budget.
-	in := strings.Repeat("café — 漢 ", 30)
-	got := normalizeStmt(in, 50)
-	assert.True(t, utf8.ValidString(got), "normalizeStmt returned invalid UTF-8: %q", got)
-	// Tiny-budget head-only path.
-	got2 := normalizeStmt(in, 8)
-	assert.True(t, utf8.ValidString(got2),
-		"tiny-budget normalizeStmt returned invalid UTF-8: %q", got2)
-}
-
 // ---- test helpers ----
 
 // findLogLine returns the first record whose msg is exactly "sql".
@@ -519,7 +432,7 @@ func findLogLine(
 ) map[string]any {
 	t.Helper()
 	const msg = "sql"
-	for _, rec := range decodeAll(t, buf) {
+	for _, rec := range logtest.Decode(t, buf) {
 		if rec["msg"] == msg {
 			return rec
 		}
@@ -534,7 +447,7 @@ func findLogLineByMsg(
 	t *testing.T, buf *bytes.Buffer, msg string,
 ) map[string]any {
 	t.Helper()
-	for _, rec := range decodeAll(t, buf) {
+	for _, rec := range logtest.Decode(t, buf) {
 		if rec["msg"] == msg {
 			return rec
 		}
@@ -542,16 +455,24 @@ func findLogLineByMsg(
 	return nil
 }
 
-func decodeAll(t *testing.T, buf *bytes.Buffer) []map[string]any {
-	t.Helper()
-	var out []map[string]any
-	dec := json.NewDecoder(bytes.NewReader(buf.Bytes()))
-	for {
-		var rec map[string]any
-		if err := dec.Decode(&rec); err != nil {
-			break
-		}
-		out = append(out, rec)
-	}
-	return out
+func TestCanceledStatementLogsAtDebug(t *testing.T) {
+	buf := logtest.Capture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := openLoggedMem(t).ExecContext(ctx, "DELETE FROM t")
+	require.ErrorIs(t, err, context.Canceled)
+	records := logtest.Decode(t, buf)
+	require.Len(t, records, 1)
+	require.Equal(t, "DEBUG", records[0]["level"])
+}
+
+func TestFinishedRollbackDoesNotWarn(t *testing.T) {
+	st := openTestStore(t)
+	buf := logtest.Capture(t)
+	err := st.withTxContext(t.Context(), func(tx *loggedTx) error {
+		require.NoError(t, tx.Rollback())
+		return context.Canceled
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, buf.String(), "sql tx rollback failed")
 }

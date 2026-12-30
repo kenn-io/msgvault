@@ -2,12 +2,17 @@ package pst
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"mime"
 	"mime/multipart"
+	"net/mail"
 	"net/textproto"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,8 +22,8 @@ import (
 //
 // Strategy:
 //  1. If TransportHeaders is non-empty, use those verbatim as the message
-//     headers, filling missing threading headers from MAPI and stripping
-//     existing MIME content headers we will replace.
+//     headers, filling a missing Subject and missing threading headers from
+//     MAPI and stripping existing MIME content headers we will replace.
 //  2. Otherwise, synthesize headers from MAPI properties.
 //  3. Build the body as multipart/alternative when both text and HTML are
 //     present, or as a simple text/plain or text/html part when only one
@@ -32,6 +37,9 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 	// Write message-identifying headers.
 	if msg.TransportHeaders != "" {
 		present := writeTransportHeaders(&headerBuf, msg.TransportHeaders)
+		if !present["subject"] {
+			writeSubjectHeader(&headerBuf, msg.Subject)
+		}
 		writeThreadingHeaders(&headerBuf, msg, present)
 	} else {
 		writeSynthesizedHeaders(&headerBuf, msg)
@@ -77,25 +85,18 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 		for i := range attachments {
 			att := &attachments[i]
 			ah := make(textproto.MIMEHeader)
-			ct := att.MIMEType
-			if ct == "" {
-				ct = "application/octet-stream"
-			} else if _, _, err := mime.ParseMediaType(ct); err != nil {
-				ct = "application/octet-stream"
-			}
 			fname := sanitizeFilename(att.Filename)
-			if fname != "" {
-				ah.Set("Content-Type", mime.FormatMediaType(ct, map[string]string{"name": fname}))
-			} else {
-				ah.Set("Content-Type", ct)
+			if fname == "" && att.ContentID != "" && strings.HasPrefix(attachmentContentType(att.MIMEType, ""), "text/") {
+				fname = "attachment" // parsers take unnamed inline text for the body
 			}
+			ah.Set("Content-Type", attachmentContentType(att.MIMEType, fname))
+			disposition := "attachment"
 			if att.ContentID != "" {
 				cid := sanitizeContentID(att.ContentID)
 				ah.Set("Content-Id", "<"+cid+">")
-				ah.Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", fname))
-			} else {
-				ah.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+				disposition = "inline"
 			}
+			ah.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": fname}))
 			ah.Set("Content-Transfer-Encoding", "base64")
 			pw, _ := mw.CreatePart(ah)
 			enc := base64.NewEncoder(base64.StdEncoding, pw)
@@ -125,6 +126,30 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 	return append(headerBuf.Bytes(), bodyBuf.Bytes()...), nil
 }
 
+// attachmentContentType adds filename to the media type stored in the PST,
+// keeping its other parameters, such as a calendar invitation's method.
+func attachmentContentType(stored, filename string) string {
+	mediaType, params, err := mime.ParseMediaType(stored)
+	if err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter) {
+		mediaType = "application/octet-stream"
+	}
+	// The content is written as one base64 part, which MIME forbids for a
+	// multipart type (RFC 2045 section 6.4). Its parameters describe that type.
+	if strings.HasPrefix(mediaType, "multipart/") {
+		mediaType, params = "application/octet-stream", nil
+	}
+	if params == nil {
+		params = make(map[string]string)
+	}
+	// On any other type, a boundary would still make parsers look for nested
+	// parts in the content and lose the attachment.
+	delete(params, "boundary")
+	if filename != "" {
+		params["name"] = filename
+	}
+	return mime.FormatMediaType(mediaType, params)
+}
+
 // writeTextPart writes a text/plain MIME part to mw.
 func writeTextPart(mw *multipart.Writer, text string) {
 	th := make(textproto.MIMEHeader)
@@ -144,7 +169,8 @@ func writeHTMLPart(mw *multipart.Writer, html string) {
 }
 
 // writeTransportHeaders writes the original transport headers to buf,
-// stripping any existing MIME content headers that we will replace.
+// stripping any existing MIME content headers that we will replace. It reports
+// which of the headers that MAPI can fill were supplied.
 func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 	headers = strings.ReplaceAll(headers, "\r\n", "\n")
 	headers = strings.ReplaceAll(headers, "\r", "\n")
@@ -155,7 +181,7 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 			return
 		}
 		name, value, _ := strings.Cut(field[0], ":")
-		name = strings.ToLower(name)
+		name = strings.ToLower(strings.TrimSpace(name))
 		switch name {
 		case "mime-version", "content-type", "content-transfer-encoding":
 			return
@@ -164,6 +190,9 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 				return
 			}
 			present[name] = true
+		case "subject":
+			// An empty Subject is what the sender sent, so it counts as supplied.
+			present[name] = true
 		}
 		for _, line := range field {
 			buf.WriteString(line)
@@ -171,6 +200,9 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 		}
 	}
 	for line := range strings.SplitSeq(headers, "\n") {
+		if len(field) == 0 && line != "" && !strings.Contains(line, ":") {
+			continue
+		}
 		if line == "" {
 			break
 		}
@@ -188,16 +220,24 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 // writeSynthesizedHeaders writes RFC 5322 headers synthesized from MAPI
 // properties when TransportMessageHeaders is absent.
 func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
-	writeHeader(buf, "From", formatAddr(msg.SenderName, msg.SenderEmail))
+	if email := unquoteBareAddress(msg.SenderEmail); strings.Contains(email, "@") {
+		writeHeader(buf, "From", formatAddr(msg.SenderName, email))
+	} else {
+		name := strings.TrimSpace(msg.SenderName)
+		if name == "" {
+			name = email
+		}
+		writeHeader(buf, "From", formatNamedParticipant(name))
+	}
 
-	if msg.DisplayTo != "" {
-		writeHeader(buf, "To", formatDisplayList(msg.DisplayTo))
+	if list := formatDisplayList(msg.DisplayTo, msg.to); list != "" {
+		writeHeader(buf, "To", list)
 	}
-	if msg.DisplayCc != "" {
-		writeHeader(buf, "Cc", formatDisplayList(msg.DisplayCc))
+	if list := formatDisplayList(msg.DisplayCc, msg.cc); list != "" {
+		writeHeader(buf, "Cc", list)
 	}
-	if msg.DisplayBcc != "" {
-		writeHeader(buf, "Bcc", formatDisplayList(msg.DisplayBcc))
+	if list := formatDisplayList(msg.DisplayBcc, msg.bcc); list != "" {
+		writeHeader(buf, "Bcc", list)
 	}
 
 	t := msg.SentAt
@@ -211,13 +251,39 @@ func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
 		writeHeader(buf, "Date", t.Format(time.RFC1123Z))
 	}
 
-	if msg.Subject != "" {
-		writeHeader(buf, "Subject", mime.QEncoding.Encode("utf-8", msg.Subject))
-	}
-
+	writeSubjectHeader(buf, msg.Subject)
 	writeThreadingHeaders(buf, msg, nil)
 	writeHeader(buf, "X-Msgvault-Source", "pst")
 	writeHeader(buf, "X-Msgvault-Synthesized", "true")
+}
+
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
+// maxHeaderLine is the RFC 5322 line limit, not counting the CRLF.
+const maxHeaderLine = 998
+
+// writeSubjectHeader writes the PST subject with a space for each line break,
+// so the words around it stay separate. A subject too long for one line is
+// folded between encoded words, where parsers ignore the added whitespace.
+func writeSubjectHeader(buf *bytes.Buffer, subject string) {
+	if subject == "" {
+		return
+	}
+	subject = lineBreaks.Replace(subject)
+	value := mime.QEncoding.Encode("utf-8", subject)
+	if len("Subject: ")+len(value) > maxHeaderLine {
+		// Encode returns plain ASCII unchanged. Folding that at its own spaces
+		// would lose repeated spaces and tabs, and it may have no spaces at all.
+		if value == subject {
+			var words []string
+			for chunk := range slices.Chunk([]byte(subject), 45) {
+				words = append(words, "=?utf-8?b?"+base64.StdEncoding.EncodeToString(chunk)+"?=")
+			}
+			value = strings.Join(words, " ")
+		}
+		value = strings.ReplaceAll(value, " ", "\r\n ")
+	}
+	writeHeader(buf, "Subject", value)
 }
 
 // writeThreadingHeaders fills only fields not supplied by transport headers.
@@ -296,22 +362,114 @@ func formatAddr(name, email string) string {
 	if email == "" {
 		return mime.QEncoding.Encode("utf-8", name)
 	}
-	return fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("utf-8", name), email)
+	// Take only the quoted or encoded name from mail.Address. Its String method
+	// would also rewrite the address, which breaks Exchange aliases without "@"
+	// and local parts that are already quoted.
+	name = sanitizeHeaderValue(name)
+	phrase := strings.TrimSuffix((&mail.Address{Name: name}).String(), "<@>")
+	// mail.Address leaves a backslash bare in Q-encoded names, and parsers then
+	// drop the name. Base64 hides it. Encode returns ASCII names unchanged, and
+	// those are already quoted correctly.
+	if strings.Contains(name, `\`) {
+		if encoded := mime.BEncoding.Encode("utf-8", name); encoded != name {
+			phrase = encoded + " "
+		}
+	}
+	return phrase + "<" + email + ">"
 }
 
-// formatDisplayList converts a semicolon-separated PST display list to a
-// comma-separated header value. PST DisplayTo/Cc/Bcc fields contain display
-// names only (not email addresses), so we emit them without angle brackets.
-func formatDisplayList(display string) string {
-	parts := strings.Split(display, ";")
-	cleaned := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			cleaned = append(cleaned, mime.QEncoding.Encode("utf-8", p))
+func unquoteBareAddress(p string) string {
+	if len(p) >= 2 && (p[0] == '\'' || p[0] == '"') && p[0] == p[len(p)-1] {
+		inner := p[1 : len(p)-1]
+		if addr, err := mail.ParseAddress(inner); err == nil && addr.Address == inner {
+			return inner
+		}
+	}
+	return p
+}
+
+func formatNamedParticipant(name string) string {
+	if addr, err := mail.ParseAddress(unquoteBareAddress(name)); err == nil {
+		return formatMailbox(addr.Name, addr.Address)
+	}
+	return formatUnparsedParticipant(sanitizeHeaderValue(name))
+}
+
+func formatUnparsedParticipant(name string) string {
+	if _, err := mail.ParseAddressList(name); name == "" || err == nil {
+		return name
+	}
+	label, address, _ := strings.Cut(name, "<")
+	if addr, err := mail.ParseAddress("<" + address); err == nil {
+		return formatMailbox(strings.TrimSpace(label), addr.Address)
+	}
+	return synthesizeMailbox(name)
+}
+
+var addressWord = regexp.MustCompile(`\S@\S`)
+
+// synthesizeMailbox gives a name a placeholder address, leaving text that
+// already holds an address as it is.
+func synthesizeMailbox(name string) string {
+	if addressWord.MatchString(name) {
+		return name
+	}
+	return formatMailbox(name, name+"@pst.invalid")
+}
+
+func formatMailbox(name, address string) string {
+	quoted := (&mail.Address{Address: address}).String()
+	return formatAddr(name, quoted[1:len(quoted)-1])
+}
+
+// formatDisplayList formats the recipient table's rows. The display names fill
+// in when there are no rows, or for the rows that hold neither name nor address.
+func formatDisplayList(display string, recipients []mail.Address) string {
+	names := splitDisplayNames(display)
+	cleaned := make([]string, 0, len(names))
+	useNames := len(recipients) == 0
+	for _, r := range recipients {
+		names = withoutDisplayName(names, cmp.Or(r.Name, r.Address))
+		switch {
+		case r.Address != "":
+			if strings.EqualFold(unquoteBareAddress(r.Name), r.Address) {
+				r.Name = ""
+			}
+			cleaned = append(cleaned, formatMailbox(r.Name, r.Address))
+		case r.Name != "":
+			cleaned = append(cleaned, formatNamedParticipant(r.Name))
+		default:
+			useNames = true
+		}
+	}
+	if useNames {
+		for _, name := range names {
+			cleaned = append(cleaned, formatNamedParticipant(name))
 		}
 	}
 	return strings.Join(cleaned, ", ")
+}
+
+func splitDisplayNames(display string) []string {
+	var names []string
+	for part := range strings.SplitSeq(display, ";") {
+		if part = strings.TrimSpace(part); part != "" {
+			names = append(names, part)
+		}
+	}
+	return names
+}
+
+// withoutDisplayName removes the first match of name, which can itself contain
+// semicolons.
+func withoutDisplayName(names []string, name string) []string {
+	parts := splitDisplayNames(name)
+	for i := 0; len(parts) > 0 && i+len(parts) <= len(names); i++ {
+		if slices.EqualFunc(names[i:i+len(parts)], parts, strings.EqualFold) {
+			return slices.Delete(names, i, i+len(parts))
+		}
+	}
+	return names
 }
 
 // writeQP writes s as quoted-printable text to dst.

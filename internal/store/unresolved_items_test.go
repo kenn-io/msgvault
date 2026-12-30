@@ -282,6 +282,7 @@ func TestSummarizeUnresolvedSeparatesPstOmissions(t *testing.T) {
 		{SourceMessageID: "pst-a-3#attachments", ErrorKind: "pst_attachments_too_large", ErrorMessage: `a.pst › "Same" in Inbox`},
 		{SourceMessageID: "pst-a-1#attachments", ErrorKind: "pst_attachments_too_large", ErrorMessage: `a.pst › "Big" in Inbox`},
 		{SourceMessageID: "pst-a-4#attachments", ErrorKind: "pst_attachments_unreadable", ErrorMessage: `a.pst › "Pics" in Inbox`},
+		{SourceMessageID: "pst-a-5#attachments", ErrorKind: "pst_attachments_mixed", ErrorMessage: `a.pst › "Files" in Inbox`},
 		{SourceMessageID: "pst-folder-a-Archive", ErrorKind: "pst_folder_unreadable", ErrorMessage: "a.pst › Archive"},
 	} {
 		item.SyncRunID, item.Phase, item.Status = run, "ingest", "error"
@@ -293,9 +294,9 @@ func TestSummarizeUnresolvedSeparatesPstOmissions(t *testing.T) {
 		{Cause: store.UnresolvedCauseFolders, Count: 1, Examples: []string{"a.pst › Archive"}},
 		{Cause: store.UnresolvedCauseTooLarge, Count: 1, Examples: []string{`a.pst › "Big" in Inbox`}},
 		{Cause: store.UnresolvedCauseAttachmentsTooLarge, Count: 3, Examples: []string{`a.pst › "Same" in Inbox`, `a.pst › "Big" in Inbox`}},
-		{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}},
+		{Cause: store.UnresolvedCauseAttachments, Count: 2, Examples: []string{`a.pst › "Pics" in Inbox`, `a.pst › "Files" in Inbox`}},
 	}, summary.Groups)
-	assert.Equal(t, int64(4), summary.Messages, "a message in two groups counts once, and folders are not messages")
+	assert.Equal(t, int64(5), summary.Messages, "a message in two groups counts once, and folders are not messages")
 	assert.False(t, summary.FromImports, "PST omissions are apart from other file imports")
 	assert.False(t, summary.FromSyncs)
 	assert.True(t, summary.FromPst)
@@ -353,6 +354,10 @@ func TestSummarizeUnresolvedCountsPendingPstSaveAsItsMessage(t *testing.T) {
 		{"mbox marker alone", "import-mbox", "mail.mbox, message 1", []store.SyncRunItem{
 			{SourceMessageID: "mbox:/mail.mbox#1#" + hash + "#saving", ErrorKind: "mbox_ingest"},
 		}, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{"mail.mbox, message 1"}}}},
+		{"mbox failure and marker for the message alone", "import-mbox", "mail.mbox, message 1", []store.SyncRunItem{
+			{SourceMessageID: "mbox:/mail.mbox#1", ErrorKind: "mbox_attachment"},
+			{SourceMessageID: "mbox:/mail.mbox#1#" + hash + store.MboxKeySuffix + "#saving", ErrorKind: "mbox_ingest"},
+		}, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"mail.mbox, message 1"}}}},
 		{"directory failure and marker", "import-eml", "/mail/a.eml", []store.SyncRunItem{
 			{SourceMessageID: "/mail/a.eml", ErrorKind: "directory_attachment"},
 			{SourceMessageID: "/mail/a.eml#saving", ErrorKind: "directory_ingest_error+attachment"},

@@ -13,6 +13,7 @@ func TestSyncStateRoundTrip(t *testing.T) {
 	s := NewSyncState()
 	s.SetChatCursor("19:abc@thread.v2", "2026-01-01T00:00:00Z")
 	s.SetChannelDelta("team1/chanA", "https://graph/delta?token=xyz")
+	s.SetChannelReplyCursor("team1/chanA", "2025-01-02T00:00:00.123Z")
 
 	blob, err := s.Marshal()
 	require.NoError(err)
@@ -21,6 +22,7 @@ func TestSyncStateRoundTrip(t *testing.T) {
 	require.NoError(err)
 	assert.Equal("2026-01-01T00:00:00Z", got.ChatCursor("19:abc@thread.v2"))
 	assert.Equal("https://graph/delta?token=xyz", got.ChannelDelta("team1/chanA"))
+	assert.Equal("2025-01-02T00:00:00.123Z", got.ChannelReplyCursor("team1/chanA"))
 	assert.Empty(got.ChatCursor("unknown"))
 }
 

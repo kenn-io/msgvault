@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -47,7 +48,7 @@ func TestToolSummariesCoverRegistries(t *testing.T) {
 	for _, name := range []string{"list_deletions", "get_deletion", "get_docbank_attachment_status"} {
 		assertions.Equal("owner-only", byName[name].GrantPermission)
 	}
-	assertions.Equal("message.read", byName[ToolGetMessage].GrantPermission)
+	assertions.Equal("message.read", byName[messages.ToolGetMessage].GrantPermission)
 	assertions.Equal("--allow-profile-writes", byName[ToolPromotePerson].Flag)
 	tools := rawListTools(t, ServeOptions{Engine: &querytest.MockEngine{}}, false)
 	requirements.NotEmpty(tools)

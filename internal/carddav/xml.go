@@ -39,6 +39,7 @@ func (kind collectionKind) parseMultiStatus(body []byte, limits XMLLimits) (Mult
 	if int64(len(body)) > limits.MaxBytes {
 		return MultiStatus{}, ErrXMLLimit
 	}
+	body = replaceInvalidXMLCharacters(body)
 	decoder := xml.NewDecoder(bytes.NewReader(body))
 	depth := 0
 	elements := 0
@@ -279,6 +280,50 @@ func trimmedNonempty(values []string) []string {
 		}
 	}
 	return result
+}
+
+var numericXMLReference = regexp.MustCompile(`&#(?:[xX][0-9a-fA-F]+|[0-9]+);`)
+
+// replaceInvalidXMLCharacters puts U+FFFD in place of each character that XML
+// cannot hold, raw or as a numeric reference. Some servers copy control
+// characters from a contact or an invitation into the response. Decoding would
+// then fail for every other member in it.
+func replaceInvalidXMLCharacters(body []byte) []byte {
+	invalid := func(r rune) bool { return !validXMLRune(r) }
+	if !utf8.Valid(body) || bytes.ContainsFunc(body, invalid) {
+		body = bytes.Map(func(r rune) rune {
+			if invalid(r) {
+				return utf8.RuneError
+			}
+			return r
+		}, body)
+	}
+	if !bytes.Contains(body, []byte("&#")) {
+		return body
+	}
+	replaceReferences := func(text []byte) []byte {
+		return numericXMLReference.ReplaceAllFunc(text, func(reference []byte) []byte {
+			if _, err := decodeXMLEntity(reference[1 : len(reference)-1]); err != nil {
+				return []byte("\uFFFD")
+			}
+			return reference
+		})
+	}
+	// CDATA holds no references, so its text stays as it is.
+	var out []byte
+	for {
+		start := bytes.Index(body, []byte("<![CDATA["))
+		if start < 0 {
+			return append(out, replaceReferences(body)...)
+		}
+		out = append(out, replaceReferences(body[:start])...)
+		end := bytes.Index(body[start:], []byte("]]>"))
+		if end < 0 {
+			return append(out, body[start:]...)
+		}
+		out = append(out, body[start:start+end]...)
+		body = body[start+end:]
+	}
 }
 
 func decodeXMLText(raw []byte) (string, error) {

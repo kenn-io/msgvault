@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
@@ -83,11 +84,11 @@ func runPersonIdentitiesCommand(t *testing.T, fixture draftReplyFixture, args ..
 	return output.String(), err
 }
 
-func listPersonIdentitiesJSON(t *testing.T, fixture draftReplyFixture, personID int64) []api.PersonIdentity {
+func listPersonIdentitiesJSON(t *testing.T, fixture draftReplyFixture, personID int64) []directory.PersonIdentity {
 	t.Helper()
 	output, err := runPersonIdentitiesCommand(t, fixture, strconv.FormatInt(personID, 10), "--json")
 	require.NoError(t, err)
-	var response api.PersonIdentitiesResponse
+	var response directory.PersonIdentitiesResponse
 	require.NoError(t, json.Unmarshal([]byte(output), &response))
 	require.Equal(t, personID, response.PersonID)
 	return response.Identities
@@ -98,7 +99,7 @@ func TestPersonIdentitiesListsArchivedIdentities(t *testing.T) {
 	require := require.New(t)
 	fixture, personID := newPersonIdentityFixture(t)
 
-	assert.ElementsMatch([]api.PersonIdentity{
+	assert.ElementsMatch([]directory.PersonIdentity{
 		{Kind: "email", Value: "carol@example.com", Supported: true},
 		{Kind: "email", Value: "carol.alt@example.com", Supported: true},
 		{Kind: "phone", Value: "+15555550100"},
@@ -152,7 +153,7 @@ func TestPersonIdentitiesKeepsCaseDistinctIdentifiers(t *testing.T) {
 
 	identities, err := fixture.grantedAdapter().ListPersonIdentitiesContext(t.Context(), personID)
 	require.NoError(err)
-	assert.Subset(t, identities, []api.PersonIdentity{
+	assert.Subset(t, identities, []directory.PersonIdentity{
 		{Kind: "matrix", Value: "@Carol:example.org"},
 		{Kind: "matrix", Value: "@carol:example.org"},
 	})
@@ -201,13 +202,13 @@ func TestPersonIdentitiesListImportedQuotedMailbox(t *testing.T) {
 			require.NoError(err)
 
 			identities := listPersonIdentitiesJSON(t, fixture, person.ID)
-			require.Equal([]api.PersonIdentity{{Kind: "email", Value: mailbox, Supported: true}}, identities)
+			require.Equal([]directory.PersonIdentity{{Kind: "email", Value: mailbox, Supported: true}}, identities)
 
 			var events []api.CLIRunEvent
-			err = fixture.grantedAdapter().runCLIComposeDraft(t.Context(), api.CLIRunRequest{Args: []string{
-				api.CLIRunDraftComposeCommand, "--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			err = fixture.grantedAdapter().RunDraft(t.Context(), testDraftRequest(t, []string{
+				api.DraftCompose, "--source-id", strconv.FormatInt(fixture.source.ID, 10),
 				"--from", testutil.IMAPTestUsername, "--to", identities[0].Value, "--body", "x", "--json",
-			}}, func(event api.CLIRunEvent) error {
+			}), nil, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				return nil
 			})

@@ -1,5 +1,3 @@
-//go:build !windows
-
 package taskclient
 
 import (
@@ -12,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,6 +19,9 @@ import (
 )
 
 func TestLocalKataDiscoveryAndProject(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a Unix socket")
+	}
 	home := t.TempDir()
 	require.NoError(t, os.Chmod(home, 0700))
 	t.Setenv("KATA_HOME", home)
@@ -125,7 +127,7 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 				case "/api/v1/ping":
 					writeTestJSON(t, w, map[string]any{"ok": true, "service": "kata", "pid": os.Getpid()})
 				case "/api/v1/health":
-					writeTestJSON(t, w, map[string]any{"api_schema_version": "0.21.0"})
+					writeTestJSON(t, w, map[string]any{"api_schema_version": "0.21.0", "docbank_config": map[string]any{}})
 				case "/api/v1/projects":
 					if r.Method == http.MethodGet {
 						projects := []any{}

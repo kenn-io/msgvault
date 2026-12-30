@@ -599,9 +599,6 @@ func (m *MediaArchiver) replaceMetadata(ctx context.Context, messageID int64, re
 	if err := m.store.ReplaceMessageDiscordAttachmentsContext(ctx, messageID, refs); err != nil {
 		return fmt.Errorf("persist Discord attachment metadata: %w", err)
 	}
-	if err := m.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-		return fmt.Errorf("recompute Discord attachment metadata: %w", err)
-	}
 	return nil
 }
 

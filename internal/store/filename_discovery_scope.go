@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -156,7 +157,7 @@ func (s *Store) FilenameSuggestionRowsContext(ctx context.Context, ids []int64, 
 	}
 	conditions, scopeArgs := s.filenameScopeConditions(scope)
 	args = append(args, scopeArgs...)
-	mime := filemeta.MIMEFamilySQL("a.mime_type")
+	mime := filemeta.MIMEFamilySQL("a.mime_type", "a.filename")
 	roots := `FROM attachments a JOIN messages m ON m.id=a.message_id JOIN conversations c ON c.id=m.conversation_id`
 	if s.IsPostgreSQL() {
 		values := make([]string, len(ids))
@@ -292,7 +293,7 @@ func (s *Store) filenameScopeConditions(scope FilenameSuggestionScope) ([]string
 		args = append(args, scope.Before.UTC())
 	}
 	if len(scope.MIMEFamilies) > 0 {
-		conditions = append(conditions, "("+filemeta.MIMEFamilySQL("a.mime_type")+") IN ("+placeholders(len(scope.MIMEFamilies))+")")
+		conditions = append(conditions, "("+filemeta.MIMEFamilySQL("a.mime_type", "a.filename")+") IN ("+placeholders(len(scope.MIMEFamilies))+")")
 		for _, family := range scope.MIMEFamilies {
 			args = append(args, family)
 		}
@@ -338,6 +339,10 @@ func (s *Store) filenamePersonProvenanceContext(ctx context.Context, messageIDs 
 		JOIN LATERAL (SELECT id,conversation_id,sender_id,is_from_me FROM messages WHERE id=sm.message_id OFFSET 0) m ON TRUE
 		JOIN LATERAL (SELECT id,conversation_type FROM conversations WHERE id=m.conversation_id OFFSET 0) c ON TRUE`
 	}
+	budget := filenameProvenanceBudget
+	if s.filenameProvenanceLimitOverride > 0 {
+		budget = s.filenameProvenanceLimitOverride
+	}
 	query := `WITH selected_messages(message_id) AS (VALUES ` + strings.Join(messageValues, ",") + `),
  person_ids(participant_id) AS (VALUES ` + strings.Join(personValues, ",") + `),
  filename_roles(role) AS (VALUES ('from'),('to'),('cc'),('bcc'),('conversation_member')),
@@ -352,7 +357,7 @@ func (s *Store) filenamePersonProvenanceContext(ctx context.Context, messageIDs 
    AND NOT EXISTS(SELECT 1 FROM person_ids sender_person WHERE sender_person.participant_id=m.sender_id OR (
      m.sender_id IS NULL AND EXISTS(SELECT 1 FROM message_recipients mr_from WHERE mr_from.message_id=m.id AND mr_from.participant_id=sender_person.participant_id AND LOWER(mr_from.recipient_type)='from' LIMIT 1 OFFSET 0))))
  OR (r.role='conversation_member' AND ` + roster + ` AND EXISTS(SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id=m.conversation_id AND cp.participant_id=p.participant_id LIMIT 1 OFFSET 0))
- ) SELECT message_id,participant_id,role FROM filename_edges LIMIT 4097`
+ ) SELECT message_id,participant_id,role FROM filename_edges LIMIT ` + strconv.Itoa(budget+1)
 	rows, err := ReadDBContext(ctx, s.db.DB).QueryContext(ctx, s.dialect.Rebind(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("read filename person provenance: %w", err)
@@ -366,7 +371,7 @@ func (s *Store) filenamePersonProvenanceContext(ctx context.Context, messageIDs 
 			return nil, err
 		}
 		count++
-		if count > filenameProvenanceBudget {
+		if count > budget {
 			return nil, ErrFilenameScopeTooLarge
 		}
 		var message, participant int64

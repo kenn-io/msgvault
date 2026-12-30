@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -128,7 +128,7 @@ func TestFullImportProgressAcrossMidPagePauses(t *testing.T) {
 					conn, err := st.DB().Conn(t.Context())
 					require.NoError(err)
 					require.NoError(conn.Raw(func(driverConn any) error {
-						sqlite, ok := driverConn.(*sqlite3.SQLiteConn)
+						sqlite, ok := sqliteutil.SQLiteConnection(driverConn)
 						require.True(ok)
 						if err := sqlite.RegisterFunc("synthetic_full_scan_yield", func() int {
 							runtime.Gosched()

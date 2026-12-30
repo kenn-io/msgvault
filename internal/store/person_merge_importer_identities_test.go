@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func assertPersonMergeIdentityFixture(t *testing.T, detail *store.PersonMergeDetail, kind string) {
@@ -37,7 +38,7 @@ func beeperPhoneMergePeople(t *testing.T, st *store.Store) (*store.Person, *stor
 	require.NoError(st.MergeParticipantsContext(t.Context(), email, phone))
 	guest, _, err := st.CreatePersonFromParticipant(phone)
 	require.NoError(err)
-	return mustPromotedPerson(t.Context(), t, st, "owner@example.org", "Owner"), guest
+	return storetest.MustPromotedPerson(t.Context(), t, st, "owner@example.org", "Owner"), guest
 }
 
 func mailboxCaseMergePeople(t *testing.T, st *store.Store) (*store.Person, *store.Person) {
@@ -54,5 +55,5 @@ func mailboxCaseMergePeople(t *testing.T, st *store.Store) (*store.Person, *stor
 	require.NoError(err)
 	guest, _, err := st.CreatePersonFromParticipant(participants[0])
 	require.NoError(err)
-	return mustPromotedPerson(t.Context(), t, st, "owner@example.org", "Owner"), guest
+	return storetest.MustPromotedPerson(t.Context(), t, st, "owner@example.org", "Owner"), guest
 }

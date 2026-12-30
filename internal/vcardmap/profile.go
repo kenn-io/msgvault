@@ -1,6 +1,7 @@
 package vcardmap
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"strconv"
@@ -79,6 +80,7 @@ var (
 	ownerNamePhonetic    = ownerField{tablePersonNames, "phonetic"}
 	ownerNameNickname    = ownerField{tablePersonNames, "nickname"}
 	ownerNameDerivedFN   = ownerField{tablePersonNames, "derived_fn"}
+	ownerChatHandle      = ownerField{"participant_contact_observations", "original_value"}
 	ownerContactPoint    = ownerField{"person_contact_points", "original_value"}
 	ownerAddress         = ownerField{"person_addresses", fieldValue}
 	ownerDate            = ownerField{"person_dates", "date"}
@@ -94,7 +96,7 @@ var (
 	managedOwnerFields = map[ownerField]struct{}{
 		ownerDisplayName: {}, ownerNameFormatted: {}, ownerNameStructured: {},
 		ownerNamePhonetic: {}, ownerNameNickname: {}, ownerNameDerivedFN: {},
-		ownerContactPoint: {}, ownerAddress: {}, ownerDate: {}, ownerCategory: {},
+		ownerChatHandle: {}, ownerContactPoint: {}, ownerAddress: {}, ownerDate: {}, ownerCategory: {},
 		ownerMedia: {}, ownerAttributeValue: {}, ownerEmploymentOrg: {},
 		ownerEmploymentTitle: {}, ownerEmploymentRole: {}, ownerRelationship: {},
 		ownerReview: {},
@@ -153,6 +155,7 @@ type projectedProperty struct {
 	// are copied from the occurrence the owner binds to, so an imported value
 	// survives a re-render instead of being dropped.
 	CarriedParameters []string
+	ImportedPhoneText string
 	// FullNameFallback marks the derived FN. It is rendered only when the card
 	// would otherwise carry no FN, which is decided where the tree is visible.
 	FullNameFallback bool
@@ -186,7 +189,7 @@ var projectionSections = []projectionSection{
 // mapping table is extended in the structured mapping layer; portable scalar
 // attributes are handled here because their property name is data-driven.
 func projectPersonProperties(
-	snapshot store.PersonVCardSnapshot,
+	snapshot store.PersonVCardSnapshot, version ...vcard.Version,
 ) ([]projectedProperty, []retainedOwner, error) {
 	properties := make([]projectedProperty, 0)
 	retained := make([]retainedOwner, 0)
@@ -197,6 +200,17 @@ func projectPersonProperties(
 		}
 		properties = append(properties, sectionProperties...)
 		retained = append(retained, sectionRetained...)
+	}
+	for _, handle := range snapshot.ChatHandles {
+		projection, serviceParam := handle.VCardProjection(cmp.Or(version...))
+		property, err := contactProperty(projection, serviceParam, store.ValueEnvelope{})
+		if err != nil {
+			return nil, nil, err
+		}
+		properties = append(properties, projectedProperty{
+			Owner: ownerChatHandle.row(handle.ObservationID), Property: property,
+			OwnedParameters: []string{"VALUE", strings.ToUpper(serviceParam), "X-USER"},
+		})
 	}
 	if !hasProjectedProperty(properties, "FN") {
 		derived, ok, err := derivedFullName(snapshot.Profile)
@@ -356,26 +370,45 @@ func projectContactPoints(
 	return properties, retained, nil
 }
 
+func contactProperty(projection store.PersonContactPointVCardProjection, serviceParam string, envelope store.ValueEnvelope) (vcard.Property, error) {
+	property, err := newOwnedProperty(projection.Property, projection.Value, envelope)
+	if err != nil {
+		return vcard.Property{}, err
+	}
+	if err := appendOptionalParameter(&property, serviceParam, projection.ServiceType); err != nil {
+		return vcard.Property{}, err
+	}
+	if err := appendOptionalParameter(&property, "x-user", projection.XUser); err != nil {
+		return vcard.Property{}, err
+	}
+	if err := appendOptionalParameter(&property, "VALUE", projection.ValueType); err != nil {
+		return vcard.Property{}, err
+	}
+	return property, nil
+}
+
 func projectContactPoint(point store.PersonContactPoint) (projectedProperty, bool, error) {
 	projection, ok := point.VCardProjection()
 	if !ok {
 		return projectedProperty{}, false, nil
 	}
-	property, err := newOwnedProperty(projection.Property, projection.Value, point.Envelope)
+	property, err := contactProperty(projection, "SERVICE-TYPE", point.Envelope)
 	if err != nil {
-		return projectedProperty{}, false, err
-	}
-	if err := appendOptionalParameter(&property, "SERVICE-TYPE", projection.ServiceType); err != nil {
-		return projectedProperty{}, false, err
-	}
-	if err := appendOptionalParameter(&property, "VALUE", projection.ValueType); err != nil {
 		return projectedProperty{}, false, err
 	}
 	projected := ownedProjection(ownerContactPoint, point.Envelope, valueOwnedParameters, property)
 	if point.Envelope.Source == store.ProvenanceCardDAVImport {
 		projected.CarriedParameters = []string{"TYPE", "PREF"}
+		if point.AddressKind == store.ContactAddressPhone && projection.ValueType == nil {
+			projected.carryPhoneValue(point.OriginalValue)
+		}
 	}
 	return projected, true, nil
+}
+
+func (p *projectedProperty) carryPhoneValue(value string) {
+	p.CarriedParameters = append(p.CarriedParameters, "VALUE")
+	p.ImportedPhoneText = value
 }
 
 func projectAddresses(

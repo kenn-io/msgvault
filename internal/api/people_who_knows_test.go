@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -195,7 +196,7 @@ func TestWhoKnowsHTTPValidationAndOwnerOnlyResults(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := get(tc.path)
 			require.Equal(http.StatusBadRequest, rec.Code, rec.Body.String())
-			var errResp ErrorResponse
+			var errResp apiwire.ErrorResponse
 			require.NoError(json.Unmarshal(rec.Body.Bytes(), &errResp))
 			assert.Equal(tc.code, errResp.Error)
 		})

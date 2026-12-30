@@ -12,8 +12,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/store"
@@ -595,7 +597,7 @@ func TestPersonContextSummaryWidensScopeToIdentityCluster(t *testing.T) {
 func TestPeopleEndpointsNameUnavailableCacheInsteadOfReturningEmpty(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	engine := &peopleAPIEngine{MockEngine: &querytest.MockEngine{}, peopleErr: &query.CacheUnavailableError{Readiness: query.CacheStaleSchema}}
+	engine := &peopleAPIEngine{MockEngine: &querytest.MockEngine{}, peopleErr: &cachepub.CacheUnavailableError{Readiness: cachepub.CacheStaleSchema}}
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/participants/search", bytes.NewBufferString(`{}`))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -612,7 +614,7 @@ func TestParticipantDetailUsesParticipantNotFoundError(t *testing.T) {
 		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/participants/7", nil))
 
 	require.Equal(t, http.StatusNotFound, response.Code)
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
 	assert.Equal(t, "participant_not_found", body.Error)
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const MatrixEncryptedPlaceholder = "[encrypted message — keys unavailable]"
@@ -73,6 +75,14 @@ func (d MatrixRecoveryDue) where() (string, []any) {
 // while its event was being decrypted.
 var ErrMatrixPlaceholderGone = errors.New("matrix placeholder is no longer pending")
 
+// usableMatrixSession reports whether a session ID can name a real key. The
+// sender chooses the text. Matrix session IDs are 43 characters of base64, and
+// PostgreSQL cannot index one of several kilobytes. An event with any other
+// session stays archived as a placeholder, but no key can ever recover it.
+func usableMatrixSession(sessionID string) bool {
+	return sessionID != "" && len(sessionID) <= 255 && dbcore.PostgresText(sessionID) == sessionID
+}
+
 // MatrixPersist adds recovery bookkeeping to a Matrix message write.
 type MatrixPersist struct {
 	// SessionID registers a new encrypted event, with the raw event as its ciphertext.
@@ -112,7 +122,7 @@ func (s *Store) PersistMatrixMessageContext(ctx context.Context, data *MessagePe
 				return err
 			}
 		}
-		if matrix.SessionID == "" {
+		if !usableMatrixSession(matrix.SessionID) {
 			return nil
 		}
 		// A row left by a deleted message whose ID was reused is replaced.
@@ -439,7 +449,7 @@ func (s *Store) registerLegacyMatrixPlaceholders(ctx context.Context) error {
 				return err
 			}
 			afterID = row.messageID
-			if row.raw, err = decodeMessageRaw(raw, compression); err != nil {
+			if row.raw, err = rawmessage.Decode(raw, compression); err != nil {
 				continue
 			}
 			var evt struct {
@@ -448,7 +458,7 @@ func (s *Store) registerLegacyMatrixPlaceholders(ctx context.Context) error {
 					SessionID string `json:"session_id"`
 				} `json:"content"`
 			}
-			if json.Unmarshal(row.raw, &evt) != nil || evt.Type != "m.room.encrypted" || evt.Content.SessionID == "" {
+			if json.Unmarshal(row.raw, &evt) != nil || evt.Type != "m.room.encrypted" || !usableMatrixSession(evt.Content.SessionID) {
 				continue
 			}
 			row.session = evt.Content.SessionID
