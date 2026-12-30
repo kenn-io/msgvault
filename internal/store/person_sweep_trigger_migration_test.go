@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 func TestPersonSweepTriggerMigrationRepairsOldDefinition(t *testing.T) {
@@ -36,7 +37,7 @@ func TestPersonSweepTriggerMigrationRepairsOldDefinition(t *testing.T) {
 
 	messageID := f.insertMessage(t, "trigger-repair", "email", f.bobID,
 		time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address)
 		VALUES (?, ?, 'to', ?)`), messageID, f.aliceID, "alice@example.test")

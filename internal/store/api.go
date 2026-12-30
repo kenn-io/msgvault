@@ -1459,8 +1459,6 @@ func (s *Store) searchMessagesLike(query string, offset, limit int) ([]APIMessag
 
 type nullableTimestamp = sqliteutil.NullableTimestamp
 
-type requiredTimestamp = sqliteutil.RequiredTimestamp
-
 // scanMessageRows scans the standard message row set
 // (id, source_id, source_message_id, conversation_id, source_conversation_id, subject,
 // message_type, from_email, from_name, from_identifier, from_phone, sent_at,
@@ -2014,7 +2012,7 @@ func (s *Store) ListChangedMessages(
 		var sentAt, receivedAt, internalDate nullableTimestamp
 		var deletedAt, deletedFromSourceAt nullableTimestamp
 		var listID sql.NullString
-		var contentChangedAt requiredTimestamp
+		var contentChangedAt sqliteutil.RequiredTimestamp
 		if err := rows.Scan(
 			&m.ID,
 			&m.SourceID,

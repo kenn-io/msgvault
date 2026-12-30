@@ -14,9 +14,10 @@ import (
 )
 
 func TestMeetingRecordICSNotes(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, mode := range []string{"file", "email"} {
 		t.Run(mode, func(t *testing.T) {
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			source := icsSource(t, st)
 			raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nORGANIZER:mailto:organizer@example.com")
 			if mode == "email" {
@@ -43,9 +44,10 @@ func TestMeetingRecordICSNotes(t *testing.T) {
 }
 
 func TestMeetingRecordICSRangeEdit(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, withMaster := range []bool{false, true} {
 		t.Run(strconv.FormatBool(withMaster), func(t *testing.T) {
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			source := icsSource(t, st)
 			if withMaster {
 				_, err := importICalendarForTest(t, st, source, calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=20"))
@@ -205,6 +207,7 @@ func TestFrozenICSAllDayOriginalZone(t *testing.T) {
 }
 
 func TestFrozenICSArchivedExceptions(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, method, properties, original, noteTime string
 		allDay, bounds, isRange                      bool
@@ -216,7 +219,7 @@ func TestFrozenICSArchivedExceptions(t *testing.T) {
 	} {
 		for _, withMaster := range []bool{false, true} {
 			t.Run(tc.name+"/master="+strconv.FormatBool(withMaster), func(t *testing.T) {
-				st := newRFC822IDBackfillBackendStore(t)
+				EmptyArchiveForTest(t, st)
 				source := icsSource(t, st)
 				if withMaster {
 					props := "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=20"

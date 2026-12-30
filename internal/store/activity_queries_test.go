@@ -725,15 +725,11 @@ func TestAttachActivityCounterpartsChunksLargeBatches(t *testing.T) {
 	recipient := f.EnsureParticipant(
 		"chunk-recipient@example.com", "Chunk Recipient", "example.com")
 	const total = 520
-	ids := make([]int64, 0, total)
-	for i := range total {
-		messageID := f.NewMessage().
-			WithSourceMessageID(fmt.Sprintf("chunk-batch-%d", i)).
-			Create(t, f.Store)
-		require.NoError(f.Store.ReplaceMessageRecipients(
-			messageID, "to", []int64{recipient}, []string{"Chunk Recipient"}))
-		ids = append(ids, messageID)
-	}
+	ids := insertFillerMessages(t, f, total)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
+		INSERT INTO message_recipients (message_id, participant_id, recipient_type)
+		SELECT id, CAST(? AS BIGINT), 'to' FROM messages`), recipient)
+	require.NoError(err)
 
 	candidates, err := f.Store.LoadActivityCandidatesByIDContext(t.Context(), ids)
 	require.NoError(err)

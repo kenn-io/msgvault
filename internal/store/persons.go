@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 var (
@@ -336,7 +337,7 @@ func (s *Store) DeletePersonWithEnrichmentSuppressionsContext(
 	default:
 		return fmt.Errorf("invalid person enrichment deletion reason %q", input.Reason)
 	}
-	if input.ConfiguredKeyID != "" && !validLowerSHA256(input.ConfiguredKeyID) {
+	if input.ConfiguredKeyID != "" && !dbcore.ValidLowerSHA256(input.ConfiguredKeyID) {
 		return personenrichment.ErrSuppressionKeyMismatch
 	}
 	validated := make([]PersonEnrichmentSuppressionInput, len(input.CurrentIdentifiers))

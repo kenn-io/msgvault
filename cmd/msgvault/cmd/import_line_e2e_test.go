@@ -1,16 +1,12 @@
 package cmd
 
 import (
-	"bytes"
 	"io"
-	"path/filepath"
 	"testing"
 
-	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/line/linetest"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 func lineE2EFixture() linetest.Fixture {
@@ -32,47 +28,20 @@ func lineE2EFixture() linetest.Fixture {
 func TestImportLineEndToEnd(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	markDaemonCLISubprocessForTest(t)
-	command, _, err := rootCmd.Find([]string{"import-line"})
-	require.NoError(err)
-	homeFlag := rootCmd.PersistentFlags().Lookup("home")
-	previousHome, previousHomeChanged := homeFlag.Value.String(), homeFlag.Changed
-	t.Cleanup(func() {
-		command.Flags().VisitAll(func(flag *pflag.Flag) {
-			require.NoError(flag.Value.Set(flag.DefValue))
-			flag.Changed = false
-		})
-		require.NoError(homeFlag.Value.Set(previousHome))
-		homeFlag.Changed = previousHomeChanged
-	})
-	tmp := t.TempDir()
-	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
-	t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
+	f := newDaemonImportFixture(t)
 	fixture := linetest.Write(t, t.TempDir(), lineE2EFixture())
-	var stdout bytes.Buffer
-	rootCmd.SetOut(&stdout)
-	rootCmd.SetErr(io.Discard)
-	rootCmd.SetArgs([]string{"--home", tmp, "import-line", "--limit", "3", fixture})
-	require.NoError(rootCmd.ExecuteContext(t.Context()))
-	assert.Contains(stdout.String(), "Import paused at --limit.")
-	assert.Contains(stdout.String(), "Owner:            u0000000000000000000000000000000a (from the store's Keep Memo chat)")
-	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	var n int
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE message_type = 'line'").Scan(&n))
-	assert.Equal(3, n)
-	var sourceID int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM sources WHERE source_type = 'line'").Scan(&sourceID))
-	identities, err := st.ListAccountIdentitiesContext(t.Context(), sourceID)
-	require.NoError(err)
-	assert.NotEmpty(identities, "the owner's default identity is recorded")
+	stdout, stderr, err := f.run(t.Context(), "import-line", "--limit=3", fixture)
+	require.NoError(err, stderr)
+	assert.Contains(stdout, "Import paused at --limit.")
+	assert.Contains(stdout, "Owner:            u0000000000000000000000000000000a (from the store's Keep Memo chat)")
+	assert.Equal(3, f.count(t, "messages WHERE message_type = 'line'"))
+	assert.Equal(1, f.count(t, "account_identities"), "the owner's default identity is recorded")
 }
 
 func TestImportLineRejectsClientFilesOnRemote(t *testing.T) {
 	server, requests := newDaemonCLIRunnerTestServer(t, nil, `{"type":"complete"}`)
 	ctx := configureRemoteDaemonForTest(t, server.URL)
-	command := newImportLineCmd()
+	command := newImportLineCmd(forwardImport)
 	command.SetContext(ctx)
 	command.SetOut(io.Discard)
 	command.SetErr(io.Discard)
@@ -83,7 +52,7 @@ func TestImportLineRejectsClientFilesOnRemote(t *testing.T) {
 }
 
 func TestImportLineRejectsNegativeLimit(t *testing.T) {
-	command := newImportLineCmd()
+	command := newImportLineCmd(forwardImport)
 	command.SetOut(io.Discard)
 	command.SetErr(io.Discard)
 	command.SetArgs([]string{"--limit=-1", "backup"})

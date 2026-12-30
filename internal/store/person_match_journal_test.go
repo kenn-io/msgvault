@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -208,8 +209,10 @@ func TestIdentityMatchJudgmentBoundedScanCompletesAndRescoresChangedInput(t *tes
 	assert := assert.New(t)
 	require := require.New(t)
 	st := storetest.New(t).Store
+	const budget = 4
+	st.SetScoringCandidatesPerClaimForTest(budget)
 	var firstID int64
-	for i := range 129 {
+	for i := range budget + 1 {
 		id := createScoringCandidate(t, st, fmt.Sprintf("scan-%d", i))
 		if i == 0 {
 			firstID = id
@@ -459,8 +462,7 @@ func TestIdentityMatchJudgmentWithdrawalPreservesPriorProviderFailures(t *testin
 
 // Ending an unclaimable suffix must not hide eligible work below its cursor.
 func TestIdentityMatchJudgmentWrapsBeforeReportingDone(t *testing.T) {
-	// TestIdentityMatchJudgmentBoundedScanCompletesAndRescoresChangedInput
-	// covers the real budget.
+	shared := testutil.NewTestStore(t)
 	const budget = 4
 	for _, count := range []int{3, 2*budget + 2, 2*budget + 4} {
 		for _, eligibility := range []string{"changed_evidence", "expired_backoff", "expired_lease"} {
@@ -470,7 +472,7 @@ func TestIdentityMatchJudgmentWrapsBeforeReportingDone(t *testing.T) {
 			t.Run(fmt.Sprintf("%d/%s", count, eligibility), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
-				st := storetest.New(t).Store
+				st := emptiedFixture(t, shared).Store
 				st.SetScoringCandidatesPerClaimForTest(budget)
 				ids := createScoringCandidates(t, st, count)
 				for i := range count {

@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/stacktest"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -393,7 +393,17 @@ func TestImporterUnchangedRetryRepairsStatsAfterPostPersistFailure(t *testing.T)
 
 	testutil.SkipIfPostgres(t, "uses a SQLite trigger to inject a stats failure")
 	st := testutil.NewTestStore(t)
-	importer := NewImporter(st, Hooks{})
+	var refreshedAfter []string
+	importer := NewImporter(st, Hooks{RefreshCache: func(ctx context.Context, _ string) error {
+		source, err := st.GetOrCreateSource(SourceType, "local-meetings")
+		require.NoError(err)
+		run, err := st.GetLatestSync(source.ID)
+		require.NoError(err)
+		refreshedAfter = append(refreshedAfter, run.Status)
+		execution, err := st.AcquireSyncExecutionContext(ctx, source.ID)
+		require.NoError(err, "the source must be free")
+		return execution.Release()
+	}})
 	_, err := st.DB().ExecContext(t.Context(), `
 		CREATE TRIGGER fail_meeting_import_stats
 		BEFORE UPDATE OF message_count ON conversations
@@ -447,6 +457,7 @@ func TestImporterUnchangedRetryRepairsStatsAfterPostPersistFailure(t *testing.T)
 	assert.Equal(int64(1), latest.MessagesProcessed)
 	assert.Zero(latest.MessagesAdded)
 	assert.Zero(latest.MessagesUpdated)
+	assert.Equal([]string{store.SyncStatusFailed, store.SyncStatusCompleted}, refreshedAfter)
 }
 
 func TestImporterStatsRecomputeDoesNotTouchSiblingConversations(t *testing.T) {
@@ -828,7 +839,7 @@ func TestImporterCancellationDuringParticipantResolutionRollsBackParticipants(t 
 	conn, err := st.DB().Conn(t.Context())
 	require.NoError(err, "get SQLite connection")
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok, "driver connection is SQLite")
 		return sqliteConn.RegisterFunc("wait_for_participant_cancel", func() int {
 			close(participantStarted)

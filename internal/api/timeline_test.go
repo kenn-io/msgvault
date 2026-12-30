@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/timeline"
 )
@@ -38,11 +38,7 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 	t.Helper()
 	require := require.New(t)
 
-	dbPath := filepath.Join(t.TempDir(), "timeline-api.db")
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStore(t)
 
 	ctx := t.Context()
 	src1, err := st.GetOrCreateSource("gmail", "owner@example.test")

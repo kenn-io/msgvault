@@ -1,4 +1,4 @@
-// Package dbcore binds portable SQL statements and normalizes PostgreSQL text values.
+// Package dbcore provides logged SQL execution and transaction access for archive repositories.
 package dbcore
 
 import (

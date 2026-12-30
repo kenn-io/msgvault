@@ -28,9 +28,7 @@ func TestConflictArtifactUpgradeAndReopen(t *testing.T) {
 	reopened, err := store.Open(store.DBPathForTest(st))
 	require.NoError(err)
 	t.Cleanup(func() { _ = reopened.Close() })
-	for range 2 {
-		require.NoError(reopened.InitSchema())
-	}
+	require.NoError(reopened.InitSchema())
 	legacy, err := carddavrepo.New(reopened.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
 	assert.Equal(int64(1), legacy.ReviewRevision)

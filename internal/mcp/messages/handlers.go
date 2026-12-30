@@ -348,6 +348,8 @@ func TranslateDaemonRequestError(err error) *contract.Result {
 		message = "vector_initializing: vector search is still initializing"
 	case "vector_init_failed":
 		message = "vector_init_failed: vector search failed to initialize"
+	case "rerank_unavailable":
+		message = rerankUnavailableMessage
 	case "invalid_query":
 		message = "invalid_query: search query is invalid"
 	case "unsupported_filter_mode":
@@ -792,6 +794,7 @@ type hybridScoreBreakdown struct {
 	RRF            *float64 `json:"rrf,omitzero"`
 	BM25           *float64 `json:"bm25,omitzero"`
 	Vector         *float64 `json:"vector,omitzero"`
+	Rerank         *float64 `json:"rerank,omitzero"`
 	SubjectBoosted bool     `json:"subject_boosted,omitzero"`
 }
 
@@ -812,6 +815,7 @@ type BodySearchPage[T any] struct {
 	Generation    searchapi.HybridGeneration    `json:"generation"`
 	TookMS        int64                         `json:"took_ms"`
 	Timings       searchapi.HybridSearchTimings `json:"timings"`
+	Rerank        *searchapi.HybridRerank       `json:"rerank,omitempty"`
 }
 
 // searchMessageBodiesHybrid runs vector or hybrid search via the configured
@@ -915,6 +919,10 @@ func (h *Handlers) searchMessageBodiesHybrid(
 		}
 	}
 
+	useRerank, explicit := rerankArg(args)
+	if !explicit {
+		useRerank = h.VectorCfg.Rerank.Enabled && h.VectorCfg.Rerank.Default && h.HybridEngine.RerankAvailable()
+	}
 	req := hybrid.SearchRequest{
 		Mode:     hybrid.Mode(mode),
 		FreeText: freeText,
@@ -922,9 +930,13 @@ func (h *Handlers) searchMessageBodiesHybrid(
 		Limit:    fetchLimit,
 		Terms:    parsed.TextTerms,
 		Explain:  explain,
+		Rerank:   useRerank,
 	}
 
 	hits, meta, err := h.HybridEngine.Search(ctx, req)
+	if errors.Is(err, hybrid.ErrRerankNotConfigured) {
+		return contract.ErrorResult(rerankUnavailableMessage), nil
+	}
 	if err != nil {
 		phase := meta.FailedPhase
 		if phase == "" {
@@ -990,6 +1002,7 @@ func (h *Handlers) searchMessageBodiesHybrid(
 				v := hit.VectorScore
 				sb.Vector = &v
 			}
+			sb.Rerank = hit.RerankScore
 			item.Score = sb
 		}
 		items = append(items, item)
@@ -1044,8 +1057,30 @@ func (h *Handlers) searchMessageBodiesHybrid(
 			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
 			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
 			HydrationMS:      hydrationDuration.Milliseconds(),
+			RerankMS:         meta.Rerank.Duration.Milliseconds(),
 		},
+		Rerank: hybridRerankFromMeta(meta.Rerank),
 	})
+}
+
+const rerankUnavailableMessage = "rerank_unavailable: search reranking is not configured on this server; " +
+	"enable [vector.rerank] and configure its API key, or omit rerank"
+
+func rerankArg(args map[string]any) (value, explicit bool) {
+	value, explicit = args[contract.ArgRerank].(bool)
+	return value, explicit
+}
+
+func hybridRerankFromMeta(meta hybrid.RerankMeta) *searchapi.HybridRerank {
+	if !meta.Requested {
+		return nil
+	}
+	return &searchapi.HybridRerank{
+		Applied:    meta.Applied,
+		Model:      meta.Model,
+		Candidates: meta.Candidates,
+		Fallback:   meta.Fallback,
+	}
 }
 
 func (h *Handlers) searchMessageBodiesHybridViaSearcher(
@@ -1075,6 +1110,10 @@ func (h *Handlers) searchMessageBodiesHybridViaSearcher(
 		collection = contract.StringArgument(args, "collection")
 	}
 	scoped := selection.SourceID != nil || account != "" || len(accountScopes) > 0 || collection != ""
+	var rerank *bool
+	if value, explicit := rerankArg(args); explicit {
+		rerank = &value
+	}
 	forwardStarted := time.Now()
 	result, err := h.HybridSearcher.SearchHybrid(ctx, searchapi.HybridSearchRequest{
 		SourceID:       selection.SourceID,
@@ -1087,6 +1126,7 @@ func (h *Handlers) searchMessageBodiesHybridViaSearcher(
 		Offset:         offset,
 		IncludeMatches: true,
 		MinScore:       floatArg(args, contract.ArgMinScore, 0),
+		Rerank:         rerank,
 	})
 	forwardDuration := time.Since(forwardStarted)
 	if err != nil {
@@ -1152,6 +1192,7 @@ func (h *Handlers) searchMessageBodiesHybridViaSearcher(
 				RRF:            hit.RRFScore,
 				BM25:           hit.BM25Score,
 				Vector:         hit.VectorScore,
+				Rerank:         hit.RerankScore,
 				SubjectBoosted: hit.SubjectBoosted,
 			}
 		}
@@ -1187,6 +1228,7 @@ func (h *Handlers) searchMessageBodiesHybridViaSearcher(
 		Generation:        result.Generation,
 		TookMS:            tookMS,
 		Timings:           timings,
+		Rerank:            result.Rerank,
 	})
 }
 

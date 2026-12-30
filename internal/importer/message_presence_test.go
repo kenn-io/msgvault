@@ -135,6 +135,7 @@ func TestPlanMissingKeepsMailTheListingNamesDifferently(t *testing.T) {
 	foldedLongParsed := strings.Repeat("d", 100) + " " + strings.Repeat("e", 80) + "@example.com"
 	foldedLongHash := testNotmuchSHA1(append([]byte(foldedLongParsed), 0))
 
+	st, tmp := openTestStore(t) // each case has its own source
 	for _, tc := range []struct {
 		name      string
 		messageID string
@@ -160,14 +161,13 @@ func TestPlanMissingKeepsMailTheListingNamesDifferently(t *testing.T) {
 		{"folded long ID with double continuation space", foldedLongRaw, foldedLongHash},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st, tmp := openTestStore(t)
-			root := filepath.Join(tmp, "mail")
+			root := filepath.Join(tmp, strings.ReplaceAll(tc.name, " ", "-"))
 			email.Maildir(t, root)
 			raw := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: kept\r\nMessage-ID: " + tc.messageID + "\r\n\r\nBody.\r\n"
 			require.NoError(t, os.WriteFile(filepath.Join(root, "new", "kept"), []byte(raw), 0o600))
-			_, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "alice@example.com"})
+			_, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: tc.name})
 			require.NoError(t, err)
-			src, err := st.GetOrCreateSource("maildir", "alice@example.com")
+			src, err := st.GetOrCreateSource("maildir", tc.name)
 			require.NoError(t, err)
 			listed, err := ReadMessageIDs(strings.NewReader(tc.listed), strings.HasPrefix(tc.listed, "id:"))
 			require.NoError(t, err)

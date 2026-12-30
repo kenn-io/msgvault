@@ -78,7 +78,7 @@ func TestRelationshipCalendarMatchesPublishedPeopleTemperatureEndToEnd(t *testin
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	now := time.Date(2026, time.January, 10, 12, 0, 0, 0, time.UTC)
+	now := time.Date(2026, time.January, 10, 23, 58, 0, 0, time.UTC) // shared with the cursor tests
 	srv := newTestServerWithEngine(t, newRelationshipsDuckDBFixture(t, now))
 
 	directoryResponse := postExploreJSON(t, srv, "/api/v1/participants/search",

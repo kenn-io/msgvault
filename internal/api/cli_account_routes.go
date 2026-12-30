@@ -88,7 +88,7 @@ func registerCLIAccountHumaRoutes(api huma.API) {
 		// A committed merge moves data read by the analytics cache and bumps
 		// account-identity revision. Dry runs and journaled retries do neither.
 		if !result.DryRun && !result.AlreadyMerged {
-			s.scheduleAccountIdentityCacheRebuild(ctx)
+			s.scheduleAccountIdentityCacheRebuild()
 			s.pokeSyncAlerts()
 		}
 		return &cliAccountMergeOutput{Body: result}, nil

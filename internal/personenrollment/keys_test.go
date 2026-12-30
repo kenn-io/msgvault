@@ -41,10 +41,12 @@ func TestServiceReplaceKeyRevisionConflicts(t *testing.T) {
 	service := NewService(cfg, st, "web")
 	keys := peoplesweep.NewStoredCredentials(cfg.TokensDir())
 	fp := created.Fingerprint
+	_, _, err := st.GrantPersonCommitmentConsent(ctx, fp, "test")
+	require.NoError(t, err)
 
 	// A stale request must not even consume the secret.
 	read := false
-	err := service.ReplaceKey(ctx, "remote", "stale", func() (string, error) {
+	err = service.ReplaceKey(ctx, "remote", "stale", func() (string, error) {
 		read = true
 		return "unused", nil
 	})
@@ -78,6 +80,9 @@ func TestServiceReplaceKeyRevisionConflicts(t *testing.T) {
 	checked, err = st.HasSuccessfulPersonInferenceCheck(ctx, fp)
 	require.NoError(t, err)
 	assert.False(t, checked)
+	active, err = st.HasActivePersonCommitmentConsent(ctx, fp)
+	require.NoError(t, err)
+	assert.False(t, active, "a new key must not inherit consent to read promises")
 }
 
 type failedCheckDeletion struct{ *store.Store }

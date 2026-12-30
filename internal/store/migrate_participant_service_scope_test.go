@@ -16,10 +16,7 @@ func TestParticipantIdentifiersServiceScopeBackfillClassifiesLegacyIdentifiers(t
 	}
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "legacy.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "legacy.db"))
 	for _, identifier := range []struct{ kind, value string }{
 		{"email", "alice@example.com"},
 		{"phone", "+12025550123"},
@@ -32,7 +29,7 @@ func TestParticipantIdentifiersServiceScopeBackfillClassifiesLegacyIdentifiers(t
 		)
 		require.NoError(err)
 	}
-	_, err = st.db.Exec(`UPDATE participant_identifiers
+	_, err := st.db.Exec(`UPDATE participant_identifiers
 		SET service_id = NULL, scope_kind = NULL, scope_value = NULL`)
 	require.NoError(err)
 	_, err = st.db.Exec(
@@ -57,11 +54,8 @@ func TestInitSchemaContext_ParticipantIdentifiersServiceScopeBackfillStopsWhenCo
 	}
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "cancelled-backfill.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
-	_, err = st.EnsureParticipantByIdentifier(
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "cancelled-backfill.db"))
+	_, err := st.EnsureParticipantByIdentifier(
 		"imessage", "+12025550125", "Cancellation Test",
 	)
 	require.NoError(err)
@@ -101,12 +95,9 @@ func TestInitSchemaContext_CommunicationServiceSeedStopsWhenContextIsCancelled(t
 	}
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "cancelled-seed.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "cancelled-seed.db"))
 
-	_, err = st.db.Exec(
+	_, err := st.db.Exec(
 		`DELETE FROM applied_migrations WHERE name = ?`, communicationServicesSeedV1,
 	)
 	require.NoError(err)

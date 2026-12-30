@@ -11,12 +11,10 @@ import (
 	"os"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
@@ -84,33 +82,17 @@ func TestConfiguredRemoteImageFetcherDefaultsOff(t *testing.T) {
 func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
-	configuration := lifecycleTestConfig(t.TempDir())
+	configuration, st := singleMessageArchive.open(t)
 	testCtx := withStoreResolverConfig(t, configuration)
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
-	st := testutil.NewSQLiteTestStoreAt(t, configuration.DatabaseDSN())
-	src, err := st.GetOrCreateSource("eml", "user@example.com")
-	require.NoError(err)
-	conv, err := st.EnsureConversation(t.Context(), src.ID, "remote-images", "Images")
-	require.NoError(err)
+	const id = 1
 	target := "https://images.example/chart.png"
 	key := fmt.Sprintf("remote-image:%x", sha256.Sum256([]byte(target)))
-	id, err := st.PersistMessage(&store.MessagePersistData{
-		Message: &store.Message{
-			SourceID: src.ID, SourceMessageID: "remote-image", ConversationID: conv, MessageType: "email",
-			SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), Valid: true},
-		},
-		BodyHTML: sql.NullString{String: `<img src="` + target + `">`, Valid: true},
-	})
-	require.NoError(err)
-	require.NoError(st.Close())
-	_, err = cachebuild.Build(t.Context(), configuration.DatabaseDSN(), configuration.AnalyticsDir(), true)
-	require.NoError(err)
+	require.NoError(st.UpsertMessageBody(id, sql.NullString{}, sql.NullString{String: `<img src="` + target + `">`, Valid: true}))
 
 	// Model an interrupted backfill: bytes and rows exist, but the cache
 	// still represents the message before remote images were archived.
-	st, err = store.Open(configuration.DatabaseDSN())
-	require.NoError(err)
 	content := []byte("\x89PNG\r\n\x1a\nimage")
 	receipt, err := export.StoreAttachmentFileDurable(t.Context(), configuration.AttachmentsDir(), &mime.Attachment{ContentType: "image/png", Content: content})
 	require.NoError(err)

@@ -310,6 +310,7 @@ func TestRunSavedViewMapsDaemonRunFailuresToActionableToolErrors(t *testing.T) {
 		{code: "archive_revision_changed", want: "run the Saved View again without a cursor"},
 		{code: "search_revision_changed", want: "run the Saved View again without a cursor"},
 		{code: "analytical_cache_unavailable", want: "retry after it finishes preparing"},
+		{code: "analytical_cache_unsupported", want: "Saved View execution failed"},
 		{code: "invalid_cursor", want: "Saved View execution failed"},
 	}
 	for _, tc := range cases {

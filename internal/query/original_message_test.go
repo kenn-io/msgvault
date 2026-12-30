@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -488,10 +489,26 @@ func TestListThreadAll(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)
 	f := storetest.New(t)
-	ids := f.CreateMessages(501)
+	// One statement inserts enough messages to need a second participant batch.
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
+		WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 501)
+		INSERT INTO messages (conversation_id, source_id, source_message_id, message_type)
+		SELECT CAST(? AS BIGINT), CAST(? AS BIGINT), 'msg-' || n, 'email' FROM numbers ORDER BY n`), f.ConvID, f.Source.ID)
+	must.NoError(err)
+	rows, err := f.Store.DB().QueryContext(t.Context(), `SELECT id FROM messages ORDER BY id`)
+	must.NoError(err)
+	defer func() { must.NoError(rows.Close()) }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		must.NoError(rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	must.NoError(rows.Err())
+	must.Len(ids, 501)
 	sender := f.EnsureParticipant("sender@example.com", "Sender", "example.com")
 	recipient := f.EnsureParticipant("recipient@example.com", "Recipient", "example.com")
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), sender, ids[500])
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), sender, ids[500])
 	must.NoError(err)
 	must.NoError(f.Store.ReplaceMessageRecipients(ids[500], "to", []int64{recipient}, []string{"Recipient"}))
 
@@ -501,7 +518,7 @@ func TestListThreadAll(t *testing.T) {
 		conn, err := f.Store.DB().Conn(t.Context())
 		must.NoError(err)
 		must.NoError(conn.Raw(func(driverConn any) error {
-			sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+			sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 			must.True(ok)
 			sqliteConn.SetLimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 1000)
 			return nil

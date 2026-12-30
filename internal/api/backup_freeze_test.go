@@ -1043,6 +1043,11 @@ func (c *routerFreezeCoordinator) End(ctx context.Context) error {
 
 func TestBackupFreezeCheckpointsRealSQLiteWALWhenAPIReadBlocksCheckpoint(t *testing.T) {
 	t.Parallel()
+	// The freeze gives running reads a grace period before it cancels them.
+	synctest.Test(t, testBackupFreezeCheckpointsRealSQLiteWAL)
+}
+
+func testBackupFreezeCheckpointsRealSQLiteWAL(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
