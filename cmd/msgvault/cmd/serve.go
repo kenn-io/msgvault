@@ -538,18 +538,7 @@ type serveSchedule struct {
 	beeperRegistered bool
 }
 
-func (a *serveAnalytics) refreshPending(dir string) bool {
-	if a.refresher.Outstanding() {
-		return true
-	}
-	if !a.jobs.Outstanding() {
-		return false
-	}
-	state, err := cachepub.ReadCacheSyncState(dir)
-	return err == nil && state.LastMessageID == 0
-}
-
-func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, analytics *serveAnalytics, attachmentMaint *attachmentjobs.Maintenance,
+func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, attachmentMaint *attachmentjobs.Maintenance,
 	idleTracker *idletrack.Tracker, operationGate *api.SerialOperationGate, telemetryReporter *posthog.Reporter,
 	getOAuthMgr func(context.Context, string) (*oauth.Manager, error)) *serveSchedule {
 	cfg, logger, s := state.cfg, state.logger, a.store
@@ -560,7 +549,6 @@ func newServeSchedule(ctx context.Context, state *invocation, a *serveArchive, a
 	// the sync path no longer threads the vector features.
 	var sched *scheduler.Scheduler
 	syncFunc := func(ctx context.Context, email string) error {
-		defer analytics.jobs.Expect()()
 		ctx = withInvocation(ctx, state)
 		err := attachmentjobs.RunScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 			return runScheduledSync(ctx, email, s, getOAuthMgr, state)
@@ -1413,7 +1401,7 @@ func newServeRuntime(ctx context.Context, lc fx.Lifecycle, in serveInputs, start
 		DaemonVersion:                 Version,
 		AnalyticsMode:                 in.Analytics.mode,
 		AnalyticsInitializationActive: in.Analytics.async,
-		AnalyticsRefreshPending:       func() bool { return in.Analytics.refreshPending(cfg.AnalyticsDir()) },
+		AnalyticsRefreshPending:       in.Analytics.refresher.Outstanding,
 		IdleTracker:                   idleTracker,
 		OperationGate:                 operationGate,
 		ArchiveUpgradePending:         in.Archive.upgradePending.Load,
@@ -2352,7 +2340,6 @@ func (a *storeAPIAdapter) RunCLISync(
 	req api.CLISyncRequest,
 	emit func(api.CLISyncEvent) error,
 ) error {
-	defer a.cacheJobs.Expect()()
 	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
 	var err error
 	for {

@@ -1415,6 +1415,7 @@ func TestExploreFirstSyncWithEmptyCache(t *testing.T) {
 		require.Len(t, result.Rows, len(want))
 		for i, id := range want {
 			assert.Equal(t, &id, result.Rows[i].AnchorMessageID)
+			assert.True(t, result.Rows[i].NotInCache)
 		}
 		return result
 	}
@@ -1425,11 +1426,22 @@ func TestExploreFirstSyncWithEmptyCache(t *testing.T) {
 	assert.True(t, strings.HasPrefix(first.CacheRevision, "live-"))
 	require.NotEmpty(t, first.NextCursor)
 	next := fmt.Sprintf(`{"limit":2,"cursor":%q}`, first.NextCursor)
-	save(-1, "Oldest")
-	last := page(next, 1, 4)
+	last := page(next, 1)
 	assert.Equal(t, first.CacheRevision, last.CacheRevision)
 	assert.Empty(t, last.NextCursor)
+	save(-1, "Oldest")
+	stale := postExploreJSON(t, srv, "/api/v1/explore", next)
+	assert.Equal(t, http.StatusConflict, stale.Code)
+	assert.Contains(t, stale.Body.String(), "archive_revision_changed")
 	page(`{"query":"Invoice","search_mode":"full_text"}`, 2)
+
+	for _, body := range []string{
+		`{"filters":[{"dimension":"participant","values":["1"]}]}`,
+		`{"timezone":"America/New_York","filters":[{"dimension":"after","values":["2026-07-17T10:00:00Z"]}]}`,
+	} {
+		response := postExploreJSON(t, srv, "/api/v1/explore", body)
+		assert.Equal(t, http.StatusOK, response.Code, "%s: %s", body, response.Body.String())
+	}
 
 	srv.SetAnalyticsEngine(newExploreDuckDBFixture(t), AnalyticsModeDuckDB)
 	response := postExploreJSON(t, srv, "/api/v1/explore", next)

@@ -336,10 +336,14 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	canonicalizeExploreRequest(&request)
+	prepared, ok := s.prepareExploreRequest(w, r, request, scope)
+	if !ok {
+		return
+	}
 	engine := s.queryEngineForContext(r.Context())
 	vectorSearch := request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid
 	emptyCache := false
-	if cache, ok := engine.(*analytics.Engine); ok && scope == nil && !vectorSearch {
+	if cache, ok := engine.(*analytics.Engine); ok && scope == nil && !vectorSearch && analytics.SupportsLiveExploreFilters(prepared.query.Context) {
 		if archive := cache.ArchiveWhileCacheEmpty(); archive != nil {
 			engine = archive
 			emptyCache = true
@@ -366,10 +370,6 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		releaseSnapshot = release
 		r = r.WithContext(ctx)
 		entries = reader
-	}
-	prepared, ok := s.prepareExploreRequest(w, r, request, scope)
-	if !ok {
-		return
 	}
 	if prepared.request.Cursor != "" && (prepared.request.SearchMode == exploreSearchModeSemantic || prepared.request.SearchMode == exploreSearchModeHybrid) {
 		cursor, err := s.decodeExploreCursor(prepared.request.Cursor)
@@ -422,9 +422,11 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	}
 	if live && searchSpec.Mode == query.SearchNone && upgradeRevision != "" && upgradeRevision == s.archiveUpgradeExploreRevision(r.Context()) {
 		result.CacheRevision = upgradeRevision
-	} else if emptyCache && searchSpec.Mode == query.SearchNone {
-		// Keep paging through sync writes until a published cache takes over.
-		result.CacheRevision = "live-first-sync"
+	}
+	if emptyCache {
+		for i := range result.Rows {
+			result.Rows[i].NotInCache = true
+		}
 	}
 	if snapshotID != "" {
 		s.enrichExploreSemanticRows(result.Rows, prepared.request, snapshotID)

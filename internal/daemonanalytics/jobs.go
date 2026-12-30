@@ -29,7 +29,6 @@ type Jobs struct {
 	idle                *idletrack.Tracker
 	logger              *slog.Logger
 	run                 func(context.Context, RefreshMode) error
-	expected            int
 	current             string
 	pending             string
 	pendingMode         RefreshMode
@@ -352,31 +351,6 @@ func (m *Jobs) Status(id string) (api.CacheBuildStatus, bool) {
 	defer m.mu.Unlock()
 	job, ok := m.jobs[id]
 	return job, ok
-}
-
-// Expect keeps a refresh pending until the caller finishes queuing its build.
-func (m *Jobs) Expect() func() {
-	if m == nil {
-		return func() {}
-	}
-	m.mu.Lock()
-	m.expected++
-	m.mu.Unlock()
-	return func() {
-		m.mu.Lock()
-		m.expected--
-		m.mu.Unlock()
-	}
-}
-
-// Outstanding reports whether a build is expected, queued, or running.
-func (m *Jobs) Outstanding() bool {
-	if m == nil {
-		return false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.expected > 0 || m.current != "" || m.pending != ""
 }
 
 func (m *Jobs) Active() bool {
