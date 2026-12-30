@@ -91,6 +91,13 @@ func writeFakeEmbeddingResponse(w http.ResponseWriter, inputs, dimension int) er
 	return json.MarshalWrite(w, map[string]any{"data": data, "model": "test-model"})
 }
 
+// orchardArchive holds one indexed message to embed.
+var orchardArchive = seededArchive{seed: func(t *testing.T, st *store.Store) {
+	t.Helper()
+	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "Orchard", "The orchard has apples.")
+	require.NoError(t, err)
+}}
+
 func newLocalActivationFixture(t *testing.T, model string) *localActivationFixture {
 	t.Helper()
 	f := &localActivationFixture{ollamaTags: model != ""}
@@ -173,9 +180,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 	f.cfg, err = config.LoadConfigFile(snapshot, dir)
 	require.NoError(t, err)
 	f.cfg.Server.APIKey = "owner"
-	f.store = testutil.NewSQLiteTestStoreAt(t, f.cfg.DatabaseDSN())
-	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "first", "Orchard", "The orchard has apples.")
-	require.NoError(t, err)
+	f.store = orchardArchive.open(t, f.cfg.DatabaseDSN())
 	f.initDaemon(t)
 	t.Cleanup(func() {
 		<-f.scheduler.Stop().Done()

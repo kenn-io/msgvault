@@ -25,6 +25,36 @@ type cachedArchive struct {
 	files []cachedArchiveFile
 }
 
+// seededArchive is an archive without a cache that many tests start from. Copying
+// it saves each test from compiling and running the same inserts.
+type seededArchive struct {
+	seed func(*testing.T, *store.Store)
+	once sync.Once
+	data []byte
+}
+
+// open returns a private copy at dbPath, which must not exist yet.
+func (a *seededArchive) open(t *testing.T, dbPath string) *store.Store {
+	t.Helper()
+	a.once.Do(func() {
+		source := filepath.Join(t.TempDir(), "msgvault.db")
+		st := testutil.NewSQLiteTestStoreAt(t, source)
+		a.seed(t, st)
+		// Closing the only connection folds the write-ahead log into the archive file.
+		require.NoError(t, st.Close())
+		var err error
+		a.data, err = os.ReadFile(source)
+		require.NoError(t, err)
+	})
+	require.NotEmpty(t, a.data, "the test that seeded this archive failed")
+	require.NoFileExists(t, dbPath)
+	require.NoError(t, os.WriteFile(dbPath, a.data, 0o600))
+	st, err := store.OpenForTest(t.Context(), dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
 type cachedArchiveFile struct {
 	path     string
 	content  []byte
@@ -101,8 +131,8 @@ var singleMessageArchive = cachedArchive{seed: func(t *testing.T, st *store.Stor
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
 		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
 			VALUES (1, 1, 'thread-1', 'email_thread');
-		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-			VALUES (1, 1, 'message-1', 1, 'email', '2024-01-01 00:00:00');
+		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at, size_estimate)
+			VALUES (1, 1, 'message-1', 1, 'email', '2024-01-01 00:00:00', 10);
 		INSERT INTO labels (id, name) VALUES (1, 'synthetic');`)
 	require.NoError(t, err)
 }}
