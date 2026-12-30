@@ -109,7 +109,7 @@
   const CARD_HEIGHT = 88;
   const rowHeight = $derived(cards ? (geometry.height === undefined ? undefined : CARD_HEIGHT) : geometry.height);
   const OVERSCAN = 6;
-  const NOT_IN_CACHE_REASON = 'Not in the cache yet. Reload after it updates to select this email.';
+  const NOT_IN_CACHE_REASON = 'Not in the cache yet.';
   // Ask for the next page while this many rows still lie ahead.
   const LOAD_AHEAD_ROWS = 200;
 
