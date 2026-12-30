@@ -1386,7 +1386,7 @@ func writeSetupProvidersResult(
 	if applied {
 		_, _ = fmt.Fprintf(out, "Configuration written to %s\n\n", loaded.ConfigFilePath())
 	}
-	if err := writeLaneReport(out, report, false); err != nil {
+	if err := writeLaneReport(out, report); err != nil {
 		return err
 	}
 	if len(followUps) > 0 {
@@ -1505,10 +1505,11 @@ func onboardSetupInferenceProfile(
 	}
 	useDeps := deps
 	useDeps.config = func() peoplesweep.Config { return sweep }
-	if err := runPersonProviderUse(target, useDeps, plan.name, false); err != nil {
+	selection, err := runPersonProviderUse(target, useDeps, plan.name)
+	if err != nil {
 		return fmt.Errorf("select people provider %q: %w", plan.name, err)
 	}
-	return nil
+	return writePersonProviderUse(target.OutOrStdout(), selection)
 }
 
 // silentSetupCommand mirrors command's context and stdin with discarded

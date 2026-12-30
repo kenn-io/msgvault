@@ -2,8 +2,6 @@ package deletioncmd
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -35,7 +34,6 @@ func openManager(dataDir string) (*deletion.Manager, error) {
 }
 
 func (r Runtime) List() *cobra.Command {
-	var jsonOutput bool
 	cmd := &cobra.Command{
 		Use:   "list-deletions",
 		Short: "List pending and recent deletion batches",
@@ -45,52 +43,62 @@ Shows pending, in-progress, completed, and failed deletion batches
 with their ID, status, message count, and creation date. Use --json for
 full, untruncated batch IDs suitable for show-deletion and delete-staged.`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := r.DataDir(cmd)
-			if err != nil {
-				return err
-			}
-			if r.RunDaemon != nil {
-				return r.RunDaemon(cmd, args)
-			}
-			manager, err := openManager(dataDir)
-			if err != nil {
-				return err
-			}
-			return listBatches(manager, cmd.OutOrStdout(), jsonOutput)
-		},
 	}
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON with full batch IDs")
+	clioutput.BindResult(cmd, func(cmd *cobra.Command, _ []string) (deletionBatches, error) {
+		dataDir, err := r.DataDir(cmd)
+		if err != nil {
+			return deletionBatches{}, err
+		}
+		manager, err := openManager(dataDir)
+		if err != nil {
+			return deletionBatches{}, err
+		}
+		return listBatches(manager)
+	}, writeDeletionsJSON, writeDeletionsTable)
+	cmd.Flags().Lookup("json").Usage = "Output as JSON with full batch IDs"
+	if r.RunDaemon != nil {
+		clioutput.RunFirst(cmd, func(cmd *cobra.Command, args []string) (bool, error) {
+			if _, err := r.DataDir(cmd); err != nil {
+				return false, err
+			}
+			return true, r.RunDaemon(cmd, args)
+		})
+	}
 	return cmd
 }
 
-func listBatches(mgr *deletion.Manager, w io.Writer, jsonOutput bool) error {
+// deletionBatches holds every deletion batch, grouped by status.
+type deletionBatches struct {
+	pending, inProgress, completed, failed, cancelled []*deletion.Manifest
+}
+
+func listBatches(mgr *deletion.Manager) (deletionBatches, error) {
 	pending, err := mgr.ListPending()
 	if err != nil {
-		return fmt.Errorf("list pending deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list pending deletions: %w", err)
 	}
 	inProgress, err := mgr.ListInProgress()
 	if err != nil {
-		return fmt.Errorf("list in-progress deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list in-progress deletions: %w", err)
 	}
 	completed, err := mgr.ListCompleted()
 	if err != nil {
-		return fmt.Errorf("list completed deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list completed deletions: %w", err)
 	}
 	failed, err := mgr.ListFailed()
 	if err != nil {
-		return fmt.Errorf("list failed deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list failed deletions: %w", err)
 	}
 	cancelled, err := mgr.ListCancelled()
 	if err != nil {
-		return fmt.Errorf("list cancelled deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list cancelled deletions: %w", err)
 	}
 
-	if jsonOutput {
-		return writeDeletionsJSON(w, pending, inProgress, completed, failed, cancelled)
-	}
+	return deletionBatches{pending: pending, inProgress: inProgress, completed: completed, failed: failed, cancelled: cancelled}, nil
+}
 
-	if len(pending) == 0 && len(inProgress) == 0 && len(completed) == 0 && len(failed) == 0 && len(cancelled) == 0 {
+func writeDeletionsTable(w io.Writer, batches deletionBatches) error {
+	if len(batches.pending) == 0 && len(batches.inProgress) == 0 && len(batches.completed) == 0 && len(batches.failed) == 0 && len(batches.cancelled) == 0 {
 		_, _ = fmt.Fprintln(w, "No deletion batches found.")
 		_, _ = fmt.Fprintln(w, "\nTo stage messages for deletion, use the TUI or create a manifest manually.")
 		return nil
@@ -118,11 +126,11 @@ func listBatches(mgr *deletion.Manager, w io.Writer, jsonOutput bool) error {
 		_ = tw.Flush()
 	}
 
-	printManifestTable("Pending", pending)
-	printManifestTable("In Progress", inProgress)
-	printManifestTable("Completed (recent)", limitManifests(completed, 10))
-	printManifestTable("Failed", failed)
-	printManifestTable("Cancelled (recent)", limitManifests(cancelled, 10))
+	printManifestTable("Pending", batches.pending)
+	printManifestTable("In Progress", batches.inProgress)
+	printManifestTable("Completed (recent)", limitManifests(batches.completed, 10))
+	printManifestTable("Failed", batches.failed)
+	printManifestTable("Cancelled (recent)", limitManifests(batches.cancelled, 10))
 
 	return nil
 }
@@ -130,7 +138,8 @@ func listBatches(mgr *deletion.Manager, w io.Writer, jsonOutput bool) error {
 // writeDeletionsJSON emits every deletion batch as a JSON array with full
 // (untruncated) IDs so the output can be fed directly to show-deletion or
 // delete-staged. Unlike the table view it is not limited to recent batches.
-func writeDeletionsJSON(w io.Writer, groups ...[]*deletion.Manifest) error {
+func writeDeletionsJSON(w io.Writer, batches deletionBatches) error {
+	groups := [][]*deletion.Manifest{batches.pending, batches.inProgress, batches.completed, batches.failed, batches.cancelled}
 	out := make([]map[string]any, 0)
 	for _, manifests := range groups {
 		for _, m := range manifests {
@@ -149,9 +158,7 @@ func writeDeletionsJSON(w io.Writer, groups ...[]*deletion.Manifest) error {
 			out = append(out, row)
 		}
 	}
-	enc := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-
-	return json.MarshalEncode(enc, out, json.Deterministic(true))
+	return clioutput.WriteIndentedJSON(w, out)
 }
 
 func (r Runtime) Show() *cobra.Command {

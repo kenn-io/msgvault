@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/clitest"
 	"go.kenn.io/msgvault/internal/testutil/packfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
+	"go.uber.org/fx"
 )
 
 func stubMaintenanceCache(t *testing.T, build func(context.Context, func(api.CLICacheBuildEvent) error) error) {
@@ -39,6 +40,60 @@ func maintenanceOutput(ctx context.Context, a *storeAPIAdapter, args ...string) 
 		return nil
 	})
 	return out.String(), err
+}
+
+func TestMaintenanceDeduplicateAfterIdentityMigration(t *testing.T) {
+	clearServerKeyEnvironment(t)
+	const alias = "alias@example.test"
+	for _, tc := range []struct {
+		name      string
+		addresses []string
+		want      string
+	}{
+		{"no alias", nil, "inbox"},
+		{"legacy alias", []string{alias}, "sent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cfg, st := openTestDaemonAnalyticsStore(t)
+			cfg.Server.APIPort = 0
+			cfg.Identity.Addresses = tc.addresses
+			src, err := st.GetOrCreateSource("gmail", "primary@example.test")
+			require.NoError(t, err)
+			conv, err := st.EnsureConversation(ctx, src.ID, "thread", "")
+			require.NoError(t, err)
+			// Without the alias the older copy wins. Neither copy has a SENT label.
+			for _, key := range []string{"inbox", "sent"} {
+				msg := storetest.NewMessage(src.ID, conv).WithSourceMessageID(key).Build()
+				msg.RFC822MessageID = sql.NullString{String: "shared@example.test", Valid: true}
+				id, err := st.UpsertMessage(msg)
+				require.NoError(t, err)
+				if key == "sent" {
+					from, err := st.EnsureParticipant(alias, "Owner", "example.test")
+					require.NoError(t, err)
+					require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, id, "from", []int64{from}, nil))
+				}
+			}
+			require.NoError(t, st.Close())
+
+			var archive *serveArchive
+			state := testInvocationWithConfig(cfg)
+			app, err := startCommandGraph(ctx, fx.Supply(state),
+				fx.Provide(openServeEndpoint, openServeArchive), fx.Populate(&archive))
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, app.Stop(context.WithoutCancel(ctx))) })
+
+			a := &storeAPIAdapter{store: archive.store, config: cfg, logger: state.logger}
+			out, err := maintenanceOutput(ctx, a, "deduplicate", "--yes", "--no-backup")
+			require.NoError(t, err, out)
+			var count int
+			var survivor string
+			require.NoError(t, archive.store.DB().QueryRowContext(ctx,
+				"SELECT COUNT(*), MIN(source_message_id) FROM messages WHERE deleted_at IS NULL").Scan(&count, &survivor))
+			assert.Equal(t, 1, count, out)
+			assert.Equal(t, tc.want, survivor)
+		})
+	}
 }
 
 func TestMaintenanceRemovalRepack(t *testing.T) {
