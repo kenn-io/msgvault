@@ -26,6 +26,58 @@ type syncExecutionLock interface {
 type syncRunExecutionLock struct {
 	lock            syncExecutionLock
 	releaseWhenDone bool
+	owner           *syncRunOwner
+}
+
+// syncRunOwner identifies one OwnSyncRuns call.
+type syncRunOwner struct {
+	_ byte // distinct pointers need a size
+}
+
+type syncRunOwnerKey struct{}
+
+// OwnSyncRuns calls fn and then ends every sync run that fn started through its
+// context and left open, however fn returns. The daemon keeps running after a
+// request panics, so an open run would hold its source until a restart. The
+// request entry points own the release so that no importer can forget it.
+func (s *Store) OwnSyncRuns(ctx context.Context, fn func(context.Context) error) (err error) {
+	owner := &syncRunOwner{}
+	defer func() {
+		// Callers compare some errors directly, so join only a real failure.
+		if endErr := s.endOwnedSyncRuns(ctx, owner); endErr != nil {
+			err = errors.Join(err, endErr)
+		}
+	}()
+	return fn(context.WithValue(ctx, syncRunOwnerKey{}, owner))
+}
+
+func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner) error {
+	base := s.withoutSyncScope()
+	state := base.syncExecutionLocks
+	if state == nil {
+		return nil
+	}
+	var open []int64
+	state.mu.Lock()
+	for runID, run := range state.byRun {
+		if run.owner == owner && run.releaseWhenDone {
+			open = append(open, runID)
+		}
+	}
+	state.mu.Unlock()
+	ctx = context.WithoutCancel(ctx) // a canceled request must still end its runs
+	var err error
+	for _, runID := range open {
+		var status string
+		statusErr := base.db.QueryRowContext(ctx, `SELECT status FROM sync_runs WHERE id = ?`, runID).Scan(&status)
+		if statusErr == nil && status != SyncStatusRunning {
+			// The outcome is recorded and only the release failed earlier.
+			err = errors.Join(err, base.finalizeSyncExecution(runID, nil))
+			continue
+		}
+		err = errors.Join(err, base.FailSyncContext(ctx, runID, ErrSyncPanicked.Error()))
+	}
+	return err
 }
 
 type syncExecutionLockState struct {
@@ -250,7 +302,7 @@ func (s *Store) acquireBackendSyncExecutionLock(
 }
 
 func (s *Store) registerSyncExecutionLock(
-	sourceID, runID int64, lock syncExecutionLock, releaseWhenDone bool,
+	ctx context.Context, sourceID, runID int64, lock syncExecutionLock, releaseWhenDone bool,
 ) {
 	if lock == nil {
 		return
@@ -259,10 +311,12 @@ func (s *Store) registerSyncExecutionLock(
 	if state == nil {
 		return
 	}
+	owner, _ := ctx.Value(syncRunOwnerKey{}).(*syncRunOwner)
 	state.mu.Lock()
 	state.byRun[runID] = syncRunExecutionLock{
 		lock:            lock,
 		releaseWhenDone: releaseWhenDone,
+		owner:           owner,
 	}
 	if releaseWhenDone {
 		state.bySource[sourceID] = lock

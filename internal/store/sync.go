@@ -723,7 +723,7 @@ func (s *Store) startSyncOnce(
 		return 0, fmt.Errorf("commit: %w", err)
 	}
 	committed = true
-	s.registerSyncExecutionLock(sourceID, syncRunID, executionLock, releaseWhenDone)
+	s.registerSyncExecutionLock(ctx, sourceID, syncRunID, executionLock, releaseWhenDone)
 	return syncRunID, nil
 }
 

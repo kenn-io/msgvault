@@ -96,7 +96,7 @@ func TestSyncExecutionCleanupRetainsOnlyUnreleasedSources(t *testing.T) {
 			require.NoError(err)
 			cleanupErr := errors.New("backend cleanup failed")
 			lock := &failingSyncExecutionLock{err: cleanupErr}
-			st.registerSyncExecutionLock(source.ID, 101, lock, true)
+			st.registerSyncExecutionLock(t.Context(), source.ID, 101, lock, true)
 			release := func() error {
 				switch cleanup {
 				case "run":
@@ -134,8 +134,8 @@ func TestReleaseOwnedNoOpSyncExecutionLockPreservesOtherSource(t *testing.T) {
 
 	st.syncExecutionLocks.bySource[1] = firstLock
 	st.syncExecutionLocks.bySource[2] = secondLock
-	st.registerSyncExecutionLock(1, 101, firstLock, false)
-	st.registerSyncExecutionLock(2, 202, secondLock, false)
+	st.registerSyncExecutionLock(t.Context(), 1, 101, firstLock, false)
+	st.registerSyncExecutionLock(t.Context(), 2, 202, secondLock, false)
 
 	released, err := st.releaseOwnedSyncExecutionLock(1, firstLock)
 	requirements.NoError(err)
@@ -261,4 +261,67 @@ func TestAcquireSyncExecutionReservesSQLiteWriterBeforeReadingSource(t *testing.
 	_, err = st.AcquireSyncExecutionContext(t.Context(), source.ID+99999)
 	requirements.ErrorIs(err, ErrSourceNotFound)
 	assertWriterAvailable()
+}
+
+// A daemon request keeps the daemon running after a panic, so a run it leaves
+// open must not keep its source.
+func TestOwnSyncRunsEndsRunsLeftOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+		finish func(*Store, int64) error
+		want   string
+	}{
+		{name: "returns without an outcome", want: SyncStatusFailed},
+		{name: "canceled", cancel: true, want: SyncStatusFailed},
+		{name: "panics", finish: func(*Store, int64) error { panic("synthetic failure") }, want: SyncStatusFailed},
+		{name: "completes", finish: func(st *Store, id int64) error { return st.CompleteSyncContext(t.Context(), id, "") }, want: SyncStatusCompleted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			st := openTransactionTestStore(t)
+			source, err := st.GetOrCreateSourceContext(t.Context(), "mbox", "owned@example.com")
+			require.NoError(err)
+			other, err := st.GetOrCreateSourceContext(t.Context(), "mbox", "other@example.com")
+			require.NoError(err)
+			otherRun, err := st.StartSyncContext(t.Context(), other.ID, "full")
+			require.NoError(err)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			var runID int64
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						assert.Equal(t, "synthetic failure", recovered)
+					}
+				}()
+				err := st.OwnSyncRuns(ctx, func(ctx context.Context) error {
+					var err error
+					if runID, err = st.StartSyncContext(ctx, source.ID, "full"); err != nil {
+						return err
+					}
+					if tc.cancel {
+						cancel()
+					}
+					if tc.finish != nil {
+						return tc.finish(st, runID)
+					}
+					return nil
+				})
+				require.NoError(err)
+			}()
+
+			var status string
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT status FROM sync_runs WHERE id = ?`), runID).Scan(&status))
+			assert.Equal(t, tc.want, status)
+			next, err := st.StartSyncContext(t.Context(), source.ID, "full")
+			require.NoError(err, "the source must be free for the next run")
+			require.NoError(st.CompleteSyncContext(t.Context(), next, ""))
+
+			_, err = st.StartSyncContext(t.Context(), other.ID, "full")
+			require.ErrorIs(err, ErrSyncAlreadyActive, "another caller's run keeps its source")
+			require.NoError(st.CompleteSyncContext(t.Context(), otherRun, ""))
+		})
+	}
 }

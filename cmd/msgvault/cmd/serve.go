@@ -2399,7 +2399,9 @@ func (a *storeAPIAdapter) RunCLICommand(
 	emit func(api.CLIRunEvent) error,
 ) error {
 	ctx = a.invocationContext(ctx)
-	return a.runCLICommandWithRunner(ctx, req, emit, a.runChild)
+	return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+		return a.runCLICommandWithRunner(ctx, req, emit, a.runChild)
+	})
 }
 
 func (a *storeAPIAdapter) runChild(ctx context.Context, args []string, env map[string]string, cwd string, emit func(string, string) error) error {
