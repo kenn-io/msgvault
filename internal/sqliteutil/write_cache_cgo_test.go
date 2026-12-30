@@ -57,6 +57,19 @@ func TestRepeatedWritesCompileOnce(t *testing.T) {
 		assert.Equal(t, want, id)
 	}
 	assert.Equal(t, 1, *compiles, "a write that returns rows is reused too")
+
+	*compiles = 0
+	assert.False(t, singleWrite("WITH attribution AS (SELECT ? AS parent_id) SELECT parent_id FROM attribution"))
+	const upsert = `
+		WITH attribution AS (SELECT ? AS parent_id)
+		INSERT INTO child(id, parent_id)
+		SELECT 1, parent_id FROM attribution WHERE TRUE
+		ON CONFLICT(id) DO UPDATE SET parent_id = excluded.parent_id`
+	for range 3 {
+		_, err := conn.ExecContext(t.Context(), upsert, 1)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, *compiles)
 }
 
 func TestReusedWriteChecksForeignKeys(t *testing.T) {
