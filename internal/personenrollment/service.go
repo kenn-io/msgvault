@@ -19,6 +19,8 @@ var (
 	ErrInvalidProfile  = errors.New("people provider profile is invalid")
 	ErrProfileActive   = errors.New("active people provider must be disabled before removal")
 	ErrOnlyProfile     = errors.New("selected people provider is the only remaining profile")
+	// ErrConsentRevoked accompanies a removal that failed after revoking consent.
+	ErrConsentRevoked = errors.New("exact people provider consent remains revoked")
 )
 
 // ProfileRevocationStore also lists saved policies, so authority can be
@@ -323,7 +325,7 @@ func (s *Service) RemoveProfile(
 		}
 		revision, present, err = credentials.Revision(name, provider.Endpoint)
 		if err != nil {
-			return Selection{}, err
+			return Selection{}, fmt.Errorf("preflight stored people provider credential deletion: %w", err)
 		}
 	}
 	if s.store == nil {
@@ -338,12 +340,12 @@ func (s *Service) RemoveProfile(
 	}
 	written, err := config.EditConfigTables(s.running.ConfigFilePath(), snapshot.ETag, edits)
 	if err != nil {
-		return Selection{}, err
+		return Selection{}, errors.Join(err, ErrConsentRevoked)
 	}
 	if present {
 		if _, err := credentials.DeleteIfRevision(name, revision); err != nil {
 			_, restoreErr := config.RestoreConfigFile(s.running.ConfigFilePath(), written, snapshot)
-			return Selection{}, errors.Join(err, restoreErr)
+			return Selection{}, errors.Join(err, restoreErr, ErrConsentRevoked)
 		}
 	}
 	return Selection{Name: name, Fingerprint: profile.Fingerprint, ETag: written.ETag}, nil

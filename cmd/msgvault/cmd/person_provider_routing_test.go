@@ -219,24 +219,22 @@ func TestPersonProviderRemoveCompletesLocalPreflightBeforeRevoke(t *testing.T) {
 			if test.mutateFile != nil {
 				test.mutateFile(t, path)
 			}
-			edits := 0
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			st := testutil.NewSQLiteTestStore(t)
 			deps := personProviderCommandDeps{
 				config:                     func() peoplesweep.Config { return test.configured },
+				openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
 				isDaemonSubprocess:         func() bool { return false },
 				providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 				readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
-				editConfigTables: func(etag string, planned []config.TableEdit) (config.ConfigFile, error) {
-					edits++
-					return config.EditConfigTables(path, etag, planned)
-				},
-				restoreConfigFile: func(published, before config.ConfigFile) (config.ConfigFile, error) {
-					return config.RestoreConfigFile(path, published, before)
-				},
 			}
 
-			_, err := executePersonProviderCommand(t, deps, "remove", test.configured.Provider.Name)
+			_, err = executePersonProviderCommand(t, deps, "remove", test.configured.Provider.Name)
 			require.ErrorContains(t, err, test.wantError)
-			assert.Zero(t, edits)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
 		})
 	}
 }
@@ -257,25 +255,18 @@ func TestPersonProviderLocalRemovePreflightsStoredCredentialBeforeRevoke(t *test
 	credentialPath := filepath.Join(tokensDir, "provider-credentials.json")
 	unreadable := []byte(`{"version":1,"credentials":` + providerSetupSecretCanary)
 	require.NoError(os.WriteFile(credentialPath, unreadable, 0o600))
-	edits := 0
+	st := testutil.NewSQLiteTestStore(t)
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
+		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
 		isDaemonSubprocess:         func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
-		editConfigTables: func(etag string, planned []config.TableEdit) (config.ConfigFile, error) {
-			edits++
-			return config.EditConfigTables(path, etag, planned)
-		},
-		restoreConfigFile: func(published, before config.ConfigFile) (config.ConfigFile, error) {
-			return config.RestoreConfigFile(path, published, before)
-		},
-		setup: personProviderSetupDeps{credentials: credentials},
+		setup:                      personProviderSetupDeps{credentials: credentials},
 	}
 
 	output, err := executePersonProviderCommand(t, deps, "remove", "beta")
 	require.Error(err)
-	assert.Zero(edits)
 	assert.NotContains(output, providerSetupSecretCanary)
 	assert.NotContains(err.Error(), providerSetupSecretCanary)
 	retained, readErr := os.ReadFile(credentialPath)
@@ -286,7 +277,7 @@ func TestPersonProviderLocalRemovePreflightsStoredCredentialBeforeRevoke(t *test
 	assert.Contains(finalConfig.People.Sweep.Providers, "beta")
 }
 
-func TestPersonProviderLocalRemoveMissingCredentialRootHasZeroSideEffects(t *testing.T) {
+func TestPersonProviderLocalRemoveSucceedsWithoutStoredKey(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	configured := personProviderTestConfig()
@@ -306,28 +297,20 @@ func TestPersonProviderLocalRemoveMissingCredentialRootHasZeroSideEffects(t *tes
 	require.NoError(statErr)
 	beforeEntries, readErr := os.ReadDir(tokensParent)
 	require.NoError(readErr)
-	edits := 0
+	st := testutil.NewSQLiteTestStore(t)
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
+		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
 		isDaemonSubprocess:         func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
-		editConfigTables: func(etag string, planned []config.TableEdit) (config.ConfigFile, error) {
-			edits++
-			return config.EditConfigTables(path, etag, planned)
-		},
-		restoreConfigFile: func(published, before config.ConfigFile) (config.ConfigFile, error) {
-			return config.RestoreConfigFile(path, published, before)
-		},
-		setup: personProviderSetupDeps{credentials: credentials},
+		setup:                      personProviderSetupDeps{credentials: credentials},
 	}
 
 	output, err := executePersonProviderCommand(t, deps, "remove", "beta")
-	require.ErrorContains(err, "preflight stored people provider credential deletion")
-	assert.Zero(edits)
+	require.NoError(err)
+	assert.Contains(output, `Removed people provider profile "beta"`)
 	assert.Zero(credentials.deletes)
-	assert.NotContains(output, providerSetupSecretCanary)
-	assert.NotContains(err.Error(), providerSetupSecretCanary)
 	assert.NoDirExists(tokensDir)
 	afterTokensParent, statErr := os.Stat(tokensParent)
 	require.NoError(statErr)
@@ -338,7 +321,7 @@ func TestPersonProviderLocalRemoveMissingCredentialRootHasZeroSideEffects(t *tes
 	assert.Equal(beforeEntries, afterEntries)
 	finalConfig, loadErr := config.Load(path, "")
 	require.NoError(loadErr)
-	assert.Contains(finalConfig.People.Sweep.Providers, "beta")
+	assert.NotContains(finalConfig.People.Sweep.Providers, "beta")
 }
 
 func TestPersonProviderLocalRemoveValidReplacementRaceRollsBackExactConfig(t *testing.T) {
@@ -366,8 +349,6 @@ func TestPersonProviderLocalRemoveValidReplacementRaceRollsBackExactConfig(t *te
 			return err
 		},
 	}
-	edits := 0
-	restores := 0
 	st := testutil.NewSQLiteTestStore(t)
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
@@ -375,22 +356,12 @@ func TestPersonProviderLocalRemoveValidReplacementRaceRollsBackExactConfig(t *te
 		isDaemonSubprocess:         func() bool { return false },
 		providerStoreOwnedByDaemon: func(context.Context) (bool, error) { return false, nil },
 		readConfigFile:             func() (config.ConfigFile, error) { return config.ReadConfigFile(path) },
-		editConfigTables: func(etag string, planned []config.TableEdit) (config.ConfigFile, error) {
-			edits++
-			return config.EditConfigTables(path, etag, planned)
-		},
-		restoreConfigFile: func(published, before config.ConfigFile) (config.ConfigFile, error) {
-			restores++
-			return config.RestoreConfigFile(path, published, before)
-		},
-		setup: personProviderSetupDeps{credentials: credentials},
+		setup:                      personProviderSetupDeps{credentials: credentials},
 	}
 
 	output, err := executePersonProviderCommand(t, deps, "remove", "beta")
 	require.ErrorIs(err, peoplesweep.ErrCredentialRevisionConflict)
 	require.ErrorContains(err, "exact people provider consent remains revoked")
-	assert.Equal(1, edits)
-	assert.Equal(1, restores)
 	assert.NotContains(output, providerSetupSecretCanary)
 	if err != nil {
 		assert.NotContains(err.Error(), providerSetupSecretCanary)
