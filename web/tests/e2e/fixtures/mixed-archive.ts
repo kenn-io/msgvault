@@ -104,8 +104,6 @@ export async function installMixedArchive(page: Page, size: ArchiveSize = 'small
       json: {
         groups: [{ id: 'browser', label: 'Browser' }],
         settings: [
-          { key: 'web.theme', group: 'browser', kind: 'string', label: 'Theme', value: { string: 'light' }, options: ['system', 'light', 'dark'], restart_required: false },
-          { key: 'web.density', group: 'browser', kind: 'string', label: 'Density', value: { string: 'compact' }, options: ['compact', 'comfortable'], restart_required: false },
         ],
         person_enrichment_providers: [],
         pending_restart: false,

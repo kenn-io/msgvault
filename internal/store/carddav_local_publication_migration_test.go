@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 func TestCardDAVLocalPublicationOriginMigrationUsesOrderingEvidence(t *testing.T) {
@@ -38,7 +39,7 @@ func TestCardDAVLocalPublicationOriginMigrationUsesOrderingEvidence(t *testing.T
 				address_book_id, href, remote_uid, remote_etag, remote_body, remote_semantic_hash,
 				local_hash, mapping_status, governance, person_id, created_at, updated_at
 			) VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?)`), book.ID, href, tc.cardUID, `"etag"`, []byte("card"), "semantic",
-				"local", CardDAVMappingMapped, CardDAVGovernanceLocal, personID, tc.resourceCreatedAt, tc.resourceCreatedAt)
+				"local", carddavrecord.MappingMapped, carddavrecord.GovernanceLocal, personID, tc.resourceCreatedAt, tc.resourceCreatedAt)
 			require.NoError(err)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_publications (
 				person_id, desired, address_book_id, href, pending_operation, local_hash,

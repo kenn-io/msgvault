@@ -57,7 +57,7 @@ func TestIMAPLegacyMessageIDFullSyncPersistsMemberships(t *testing.T) {
 				// After a filtered import, both a full scan and a repeated refresh must
 				// publish the same two mailbox memberships.
 				for attempt := range 2 {
-					client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, true, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
+					client := newScriptedRFC7162Client(t, addr, FolderStateOptions(t.Context(), st, source, true, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 					options := msgsync.DefaultOptions()
 					options.SourceType = sourceTypeIMAP
 					options.NoResume = true
@@ -87,7 +87,7 @@ func TestIMAPLegacyMessageIDFullSyncPersistsMemberships(t *testing.T) {
 					storedRaw, err := st.GetMessageRaw(folderID)
 					require.NoError(err)
 					assert.Equal(raw, storedRaw)
-					states, err := loadFolderStates(st, source.ID)
+					states, err := loadFolderStates(t.Context(), st, source.ID)
 					require.NoError(err)
 					assert.Len(states, 2)
 					require.NoError(client.Close())

@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 type recordingPeopleBackend struct {
@@ -397,7 +398,7 @@ func TestMCPSearchPeopleIncludesCuratedOnlyDisplayNameAndProfileID(t *testing.T)
 			ParticipantIDs: []int64{11}, CreatedAt: now, UpdatedAt: now,
 			CardDAVBindings: []store.CardDAVBinding{{
 				Connection: "personal", Book: "Personal", Href: "https://contacts.example.test/book/person.vcf",
-				RemoteUID: "urn:uuid:remote-7", MappingStatus: store.CardDAVMappingMapped,
+				RemoteUID: "urn:uuid:remote-7", MappingStatus: carddavrecord.MappingMapped,
 			}},
 		}},
 		contact: &query.PersonSummary{

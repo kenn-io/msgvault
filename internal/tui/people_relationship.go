@@ -12,6 +12,8 @@ import (
 	"go.kenn.io/msgvault/internal/tui/relationship"
 )
 
+const peopleSaveSettleDelay = 100 * time.Millisecond
+
 type peopleRelationshipLoadedMsg struct {
 	response               *query.RelationshipCalendarResponse
 	err                    error
@@ -80,6 +82,11 @@ func (m Model) handlePeopleRelationshipLoaded(msg peopleRelationshipLoadedMsg) (
 		msg.year != m.peopleState.relationship.Year ||
 		msg.timezone != timezone {
 		return m, nil
+	}
+	if m.peopleState.form.Submitting {
+		// A changed revision reloads the contact, which would drop the reply
+		// to the save the open form is waiting for. Apply it afterwards.
+		return m, tea.Tick(peopleSaveSettleDelay, func(time.Time) tea.Msg { return msg })
 	}
 	m.peopleState.relationship.Loading = false
 	if msg.err != nil {

@@ -50,7 +50,7 @@ func TestSyncFullGmailSkipsSpamTrashBeforeAccountRegistration(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})
 
-	cmd := &cobra.Command{Use: "sync-full [account]", RunE: runSyncFullLocalForTest}
+	cmd := &cobra.Command{Use: "sync-full [account]", RunE: syncFullFixture}
 	cmd.SetArgs([]string{email})
 	require.NoError(t, cmd.ExecuteContext(withInvocation(t.Context(), state)))
 	assert.Equal(t, []string{"false"}, includeSpamTrash)

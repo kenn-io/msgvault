@@ -72,6 +72,8 @@ type ExecuteCLIDeletionPurgeBody = CliDeletionPurgeExecuteRequest
 
 type PlanCLIDeletionPurgeBody = CliDeletionPurgePlanRequest
 
+type RunDraftBody = DraftRequest
+
 type PlanCLIEmbeddingsBody = CLIEmbeddingsPlanRequest
 
 type RemoveCLIIdentityBody = RemoveRequest

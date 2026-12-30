@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -771,7 +772,7 @@ func TestOperationRunsCardDAVProjectsNativeStatesTriggersAndCounters(t *testing.
 		{
 			name: "running manual",
 			seed: cardDAVOperationRunSeed{
-				trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunRunning,
+				trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunRunning,
 				startedAt: base, books: 1,
 			},
 			wantState: operations.StateRunning,
@@ -779,7 +780,7 @@ func TestOperationRunsCardDAVProjectsNativeStatesTriggersAndCounters(t *testing.
 		{
 			name: "succeeded scheduled",
 			seed: cardDAVOperationRunSeed{
-				trigger: store.CardDAVSyncTriggerScheduled, state: store.CardDAVSyncRunSucceeded,
+				trigger: carddavrepo.SyncTriggerScheduled, state: carddavrepo.SyncRunSucceeded,
 				startedAt: base.Add(time.Minute), books: 2, created: 3, updated: 4, removed: 5,
 			},
 			wantState: operations.StateSucceeded,
@@ -787,7 +788,7 @@ func TestOperationRunsCardDAVProjectsNativeStatesTriggersAndCounters(t *testing.
 		{
 			name: "partial",
 			seed: cardDAVOperationRunSeed{
-				trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunPartial,
+				trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunPartial,
 				startedAt: base.Add(2 * time.Minute), books: 2, created: 1,
 				errorCode: "sync_failed", errorMessage: "private-partial-message",
 			},
@@ -799,7 +800,7 @@ func TestOperationRunsCardDAVProjectsNativeStatesTriggersAndCounters(t *testing.
 		{
 			name: "failed",
 			seed: cardDAVOperationRunSeed{
-				trigger: store.CardDAVSyncTriggerScheduled, state: store.CardDAVSyncRunFailed,
+				trigger: carddavrepo.SyncTriggerScheduled, state: carddavrepo.SyncRunFailed,
 				startedAt: base.Add(3 * time.Minute), books: 1,
 				errorCode: "authentication_failed", errorMessage: "private-failed-message",
 			},
@@ -811,7 +812,7 @@ func TestOperationRunsCardDAVProjectsNativeStatesTriggersAndCounters(t *testing.
 		{
 			name: "cancelled",
 			seed: cardDAVOperationRunSeed{
-				trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunCancelled,
+				trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunCancelled,
 				startedAt: base.Add(4 * time.Minute), books: 1,
 				errorCode: "cancelled", errorMessage: "private-cancelled-message",
 			},
@@ -867,21 +868,21 @@ func TestOperationRunsCardDAVProjectsOnlyFixedFailureMessages(t *testing.T) {
 	base := time.Date(2026, 8, 28, 13, 0, 0, 0, time.UTC)
 	tests := []struct {
 		code        string
-		state       store.CardDAVSyncRunState
+		state       carddavrepo.SyncRunState
 		wantCode    operations.PublicErrorCode
 		wantMessage string
 	}{
-		{"cancelled", store.CardDAVSyncRunCancelled, operations.PublicErrorCancelled, "CardDAV sync was cancelled."},
-		{"retry_after", store.CardDAVSyncRunFailed, operations.PublicErrorRetryAfter, "CardDAV sync is temporarily paused."},
-		{"authentication_failed", store.CardDAVSyncRunFailed, operations.PublicErrorAuthenticationFailed, "CardDAV authentication failed."},
-		{"google_authorization_required", store.CardDAVSyncRunFailed, operations.PublicErrorGoogleAuthorizationRequired, "Google Contacts authorization is required. Connect Google in CardDAV account settings."},
-		{"microsoft_authorization_required", store.CardDAVSyncRunFailed, operations.PublicErrorMicrosoftAuthorizationRequired, "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection."},
-		{"microsoft_contact_too_large", store.CardDAVSyncRunFailed, operations.PublicErrorMicrosoftContactTooLarge, "A published contact is over Outlook's 4 MB limit, and each sync reports it until it fits. The daemon log names its person ID. Removing stored photos or other media currently needs the profile API; the CLI and Web UI have no control for it."},
-		{"upstream_failed", store.CardDAVSyncRunFailed, operations.PublicErrorUpstreamFailed, "CardDAV server request failed."},
-		{"safety_limit", store.CardDAVSyncRunFailed, operations.PublicErrorSafetyLimit, "CardDAV sync exceeded its safety limits."},
-		{"sync_failed", store.CardDAVSyncRunFailed, operations.PublicErrorSyncFailed, "CardDAV sync failed."},
-		{"unsafe_error_redacted", store.CardDAVSyncRunFailed, operations.PublicErrorUnsafeErrorRedacted, "CardDAV sync failed; sensitive details were removed."},
-		{"daemon_restarted", store.CardDAVSyncRunFailed, operations.PublicErrorDaemonRestarted, "CardDAV sync stopped because the daemon restarted."},
+		{"cancelled", carddavrepo.SyncRunCancelled, operations.PublicErrorCancelled, "CardDAV sync was cancelled."},
+		{"retry_after", carddavrepo.SyncRunFailed, operations.PublicErrorRetryAfter, "CardDAV sync is temporarily paused."},
+		{"authentication_failed", carddavrepo.SyncRunFailed, operations.PublicErrorAuthenticationFailed, "CardDAV authentication failed."},
+		{"google_authorization_required", carddavrepo.SyncRunFailed, operations.PublicErrorGoogleAuthorizationRequired, "Google Contacts authorization is required. Connect Google in CardDAV account settings."},
+		{"microsoft_authorization_required", carddavrepo.SyncRunFailed, operations.PublicErrorMicrosoftAuthorizationRequired, "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection."},
+		{"microsoft_contact_too_large", carddavrepo.SyncRunFailed, operations.PublicErrorMicrosoftContactTooLarge, "A published contact is over Outlook's 4 MB limit, and each sync reports it until it fits. The daemon log names its person ID. Removing stored photos or other media currently needs the profile API; the CLI and Web UI have no control for it."},
+		{"upstream_failed", carddavrepo.SyncRunFailed, operations.PublicErrorUpstreamFailed, "CardDAV server request failed."},
+		{"safety_limit", carddavrepo.SyncRunFailed, operations.PublicErrorSafetyLimit, "CardDAV sync exceeded its safety limits."},
+		{"sync_failed", carddavrepo.SyncRunFailed, operations.PublicErrorSyncFailed, "CardDAV sync failed."},
+		{"unsafe_error_redacted", carddavrepo.SyncRunFailed, operations.PublicErrorUnsafeErrorRedacted, "CardDAV sync failed; sensitive details were removed."},
+		{"daemon_restarted", carddavrepo.SyncRunFailed, operations.PublicErrorDaemonRestarted, "CardDAV sync stopped because the daemon restarted."},
 	}
 	for index, test := range tests {
 		t.Run(test.code, func(t *testing.T) {
@@ -889,7 +890,7 @@ func TestOperationRunsCardDAVProjectsOnlyFixedFailureMessages(t *testing.T) {
 			assert := assert.New(t)
 			privateMessage := "private-stored-message-" + test.code
 			id := insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-				trigger: store.CardDAVSyncTriggerManual,
+				trigger: carddavrepo.SyncTriggerManual,
 				state:   test.state, startedAt: base.Add(time.Duration(index) * time.Minute),
 				errorCode: test.code, errorMessage: privateMessage,
 			})
@@ -905,7 +906,7 @@ func TestOperationRunsCardDAVProjectsOnlyFixedFailureMessages(t *testing.T) {
 
 	privateMarker := "credential=private-unknown-code-marker"
 	unknownID := insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-		trigger: store.CardDAVSyncTriggerScheduled, state: store.CardDAVSyncRunFailed,
+		trigger: carddavrepo.SyncTriggerScheduled, state: carddavrepo.SyncRunFailed,
 		startedAt: base.Add(20 * time.Minute), errorCode: "new_safe_code", errorMessage: privateMarker,
 	})
 	unknown, err := store.GetCardDAVOperationRunForTest(
@@ -922,7 +923,7 @@ func TestOperationRunsCardDAVPagesSameSecondByNumericID(t *testing.T) {
 	instant := time.Date(2026, 8, 28, 14, 15, 16, 0, time.UTC)
 	for range 10 {
 		insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-			trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunSucceeded,
+			trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunSucceeded,
 			startedAt: instant,
 		})
 	}
@@ -950,11 +951,11 @@ func TestOperationRunsCardDAVPagesAfterFractionalCrossKindCursor(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	instant := time.Date(2026, 8, 28, 14, 15, 16, 0, time.UTC)
 	lowerID := insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-		trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunSucceeded,
+		trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunSucceeded,
 		startedAt: instant,
 	})
 	higherID := insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-		trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunSucceeded,
+		trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunSucceeded,
 		startedAt: instant,
 	})
 	personCursorID, err := operations.NewTextID(operations.KindPersonSweep, "person-sweep-cursor")
@@ -1000,15 +1001,15 @@ func TestOperationRunsCardDAVDetailAndStatusMatchListProjection(t *testing.T) {
 
 	base := time.Date(2026, 8, 28, 15, 0, 0, 0, time.UTC)
 	succeededID := insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-		trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunSucceeded,
+		trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunSucceeded,
 		startedAt: base, books: 1, created: 1,
 	})
 	insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-		trigger: store.CardDAVSyncTriggerScheduled, state: store.CardDAVSyncRunFailed,
+		trigger: carddavrepo.SyncTriggerScheduled, state: carddavrepo.SyncRunFailed,
 		startedAt: base.Add(time.Minute), errorCode: "upstream_failed", errorMessage: "private-status-message",
 	})
 	runningID := insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-		trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunRunning,
+		trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunRunning,
 		startedAt: base.Add(2 * time.Minute), books: 2,
 	})
 
@@ -1068,7 +1069,7 @@ func TestOperationRunsCardDAVExcludesPrivateCardDAVData(t *testing.T) {
 	require.NoError(err)
 
 	id := insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-		trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunFailed,
+		trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunFailed,
 		startedAt: time.Date(2026, 8, 28, 16, 0, 0, 0, time.UTC), full: true,
 		errorCode:    "new_safe_code",
 		errorMessage: "credential=private-credential-marker private-stored-message-marker",
@@ -1095,7 +1096,7 @@ func TestOperationRunsCardDAVRejectsMalformedSQLiteFinishedTimestamp(t *testing.
 	st := testutil.NewSQLiteTestStore(t)
 	st.DB().SetMaxOpenConns(1)
 	runningID := insertCardDAVOperationRun(t, st, cardDAVOperationRunSeed{
-		trigger: store.CardDAVSyncTriggerManual, state: store.CardDAVSyncRunRunning,
+		trigger: carddavrepo.SyncTriggerManual, state: carddavrepo.SyncRunRunning,
 		startedAt: time.Date(2026, 8, 28, 17, 0, 0, 0, time.UTC),
 	})
 
@@ -1111,9 +1112,9 @@ func TestOperationRunsCardDAVRejectsMalformedSQLiteFinishedTimestamp(t *testing.
 }
 
 type cardDAVOperationRunSeed struct {
-	trigger      store.CardDAVSyncTrigger
+	trigger      carddavrepo.SyncTrigger
 	full         bool
-	state        store.CardDAVSyncRunState
+	state        carddavrepo.SyncRunState
 	startedAt    time.Time
 	books        int64
 	created      int64
@@ -1128,7 +1129,7 @@ func insertCardDAVOperationRun(
 ) int64 {
 	t.Helper()
 	var finishedAt any
-	if seed.state != store.CardDAVSyncRunRunning {
+	if seed.state != carddavrepo.SyncRunRunning {
 		finishedAt = cardDAVOperationTimestampArg(st, seed.startedAt.Add(time.Second))
 	}
 	var id int64

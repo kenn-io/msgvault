@@ -13,6 +13,8 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -1206,12 +1208,12 @@ func TestCardDAVProjectionRetirementInvalidatesEnrichment(t *testing.T) {
 	st, account, book := storetest.NewCardDAVStore(t)
 	input := carddavfixture.RemoteResource(book.CanonicalURL+"retired.vcf", "remote-retired",
 		"Retired Person", "retired@example.test", `"one"`)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{input},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{input},
 	})
 	require.NoError(err)
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, input.Href)
 	require.NoError(err)
 	require.NotNil(resource.PersonID)
 	personID := *resource.PersonID
