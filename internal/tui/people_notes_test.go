@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/contactform"
+	"go.kenn.io/msgvault/internal/tui/relationship"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
@@ -360,22 +361,33 @@ func TestPeopleNotesShortcutAbandonsStaleLoadAndSaveOwners(t *testing.T) {
 		assert.False(t, model.peopleState.attributesLoaded)
 	})
 
-	t.Run("tab abandons save after editor closes", func(t *testing.T) {
+	t.Run("revision change during a save waits for it", func(t *testing.T) {
+		assert := assert.New(t)
 		backend := &fakePeopleAttributesBackend{}
 		model := peopleOverviewNotesModel(backend, true)
 		model.peopleState.attributes = page
 		model.peopleState.attributesLoaded = true
+		model.peopleState.contact.CacheRevision = "cache-1"
 		model, _ = sendKey(t, model, key('n'))
 		model, _ = sendKey(t, model, key('x'))
 		model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-		stale := tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
+		saved := tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
+		timezone, _ := relationship.Zone(model.peopleState.location, model.localTimezone)
+		updated, deferred := model.Update(peopleRelationshipLoadedMsg{
+			response:               &query.RelationshipCalendarResponse{CacheRevision: "cache-2"},
+			relationshipGeneration: model.peopleState.relationship.Generation,
+			participantID:          model.peopleState.participantID,
+			year:                   model.peopleState.relationship.Year,
+			timezone:               timezone,
+			presentationGeneration: model.presentationGeneration,
+		})
+		model = asModel(t, updated)
 
-		model, _ = sendKey(t, model, keyEsc())
-		model, _ = sendKey(t, model, keyTab())
-		assert.Equal(t, peopleTabAttributes, model.peopleState.tab)
-		assert.Equal(t, contactform.None, model.peopleState.form.Overlay)
-		model = sendMsg(t, model, stale)
-		assert.Equal(t, contactform.None, model.peopleState.form.Overlay)
+		model = sendMsg(t, model, saved)
+		assert.Equal(contactform.None, model.peopleState.form.Overlay)
+
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleRelationshipLoadedMsg](t, deferred))
+		assert.True(model.peopleState.contactLoading, "the revision change still reloads the contact")
 	})
 }
 

@@ -57,6 +57,39 @@ type Model struct {
 	Submitting         bool
 	staleConflict      bool
 	StaleReloadPending bool
+	ConfirmDiscard     bool
+	initialValue       string
+}
+
+// Escape closes an unchanged form and reports whether it did. A changed form
+// asks before discarding, a second Escape returns to it, and a form that is
+// saving stays open.
+func (form *Model) Escape() bool {
+	switch {
+	case form.Submitting:
+		return false
+	case form.ConfirmDiscard:
+		form.ConfirmDiscard = false
+		return false
+	case form.dirty():
+		form.ConfirmDiscard = true
+		return false
+	}
+	form.Close()
+	return true
+}
+
+func (form *Model) dirty() bool {
+	switch form.Overlay {
+	case NewField:
+		return form.NameInput.Value() != "" || form.FieldKindIndex != 0 || form.CardinalityIndex != 0
+	case AttributeValue:
+		return form.valueDraft() != form.initialValue
+	case BriefCommand:
+		return form.CommandInput.Value() != ""
+	case None:
+	}
+	return false
 }
 
 func (form *Model) Close() {
@@ -132,6 +165,8 @@ func Value(
 			form.ValueTextarea.SetValue(form.Draft)
 		}
 	}
+	// The inputs may rewrite a stored value, so compare against what they hold.
+	form.initialValue = form.valueDraft()
 	return form
 }
 
