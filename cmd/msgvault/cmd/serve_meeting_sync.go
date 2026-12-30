@@ -195,15 +195,19 @@ func manualMeetingOptions(cmd *cobra.Command) (meetingsync.Options, error) {
 		}
 		opts.After = &parsed
 	}
-	opts.Progress = func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }
+	opts.Progress = meetingProgress(cmd)
 	return opts, nil
+}
+
+func meetingProgress(cmd *cobra.Command) func(string) {
+	return func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }
 }
 
 func (a *storeAPIAdapter) registerMeeting(ctx context.Context, cmd *cobra.Command, kind, identifier, email string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := registerMeetingSource(cmd.OutOrStdout(), a.store, kind, identifier, email); err != nil {
+	if _, err := registerMeetingSource(ctx, cmd.OutOrStdout(), a.store, kind, identifier, email); err != nil {
 		return err
 	}
 	if err := runStartupMigrationsTo(ctx, a.store, invocationFromCommand(cmd), cmd.ErrOrStderr()); err != nil {

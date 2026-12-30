@@ -149,7 +149,7 @@ func runAddCirclebackLocal(cmd *cobra.Command, args []string) error {
 	defer cleanup()
 
 	if _, err := registerMeetingSource(
-		cmd.OutOrStdout(), s, sourceTypeCircleback, src.Identifier, accountEmail,
+		cmd.Context(), cmd.OutOrStdout(), s, sourceTypeCircleback, src.Identifier, accountEmail,
 	); err != nil {
 		return err
 	}

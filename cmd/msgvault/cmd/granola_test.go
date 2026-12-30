@@ -74,7 +74,7 @@ func TestAddGranolaIdentityConfirmsPrimaryWhenAliasExists(t *testing.T) {
 	require.NoError(st.AddAccountIdentity(source.ID, "user-b@example.com", "manual"))
 	var out bytes.Buffer
 
-	registered, err := registerMeetingSource(&out, st, sourceTypeGranola, "work", " User-Z@Example.COM ")
+	registered, err := registerMeetingSource(t.Context(), &out, st, sourceTypeGranola, "work", " User-Z@Example.COM ")
 
 	require.NoError(err)
 	assert.Equal(source.ID, registered.ID)

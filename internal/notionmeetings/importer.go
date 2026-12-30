@@ -207,7 +207,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		opts = rescanOptions(opts)
 	}
 
-	syncID, err := imp.store.StartSync(source.ID, SourceType)
+	syncID, err := imp.store.StartSyncContext(ctx, source.ID, SourceType)
 	if err != nil {
 		return sum, err
 	}
@@ -218,7 +218,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			retErr = errors.New("unexpected internal failure")
 		}
 		if retErr != nil {
-			_ = scopedStore.FailSyncWithCheckpoint(syncID, retErr.Error(), sum.checkpoint(checkpointPage))
+			cleanup, cancel := meetingarchive.CheckpointContext(ctx)
+			defer cancel()
+			_ = scopedStore.FailSyncWithCheckpointContext(cleanup, syncID, retErr.Error(), sum.checkpoint(checkpointPage))
 		}
 	}()
 
@@ -573,7 +575,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		if err != nil {
 			return sum, errors.Join(errors.Join(hardErrors...), err)
 		}
-		if err := scopedStore.UpdateSyncCheckpoint(syncID, sum.checkpoint(checkpointPage)); err != nil {
+		if err := scopedStore.UpdateSyncCheckpointContext(ctx, syncID, sum.checkpoint(checkpointPage)); err != nil {
 			return sum, errors.Join(errors.Join(hardErrors...), err)
 		}
 		return sum, errors.Join(hardErrors...)
@@ -591,10 +593,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return sum, err
 	}
 	checkpointPage = cursor
-	if err := scopedStore.UpdateSyncCheckpoint(syncID, sum.checkpoint(checkpointPage)); err != nil {
+	if err := scopedStore.UpdateSyncCheckpointContext(ctx, syncID, sum.checkpoint(checkpointPage)); err != nil {
 		return sum, err
 	}
-	if err := scopedStore.CompleteSync(syncID, cursor); err != nil {
+	if err := scopedStore.CompleteSyncContext(ctx, syncID, cursor); err != nil {
 		return sum, err
 	}
 	sum.Duration = imp.now().UTC().Sub(started)

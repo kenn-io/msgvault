@@ -181,7 +181,7 @@ func TestAddCirclebackIdentityConfirmsPrimaryWhenAliasExists(t *testing.T) {
 	require.NoError(st.AddAccountIdentity(source.ID, "user-b@example.com", "manual"))
 	var out bytes.Buffer
 
-	registered, err := registerMeetingSource(&out, st, sourceTypeCircleback, "work", " User-Z@Example.COM ")
+	registered, err := registerMeetingSource(t.Context(), &out, st, sourceTypeCircleback, "work", " User-Z@Example.COM ")
 
 	require.NoError(err)
 	assert.Equal(source.ID, registered.ID)

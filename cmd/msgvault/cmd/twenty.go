@@ -94,7 +94,7 @@ var addTwentyCmd = &cobra.Command{
 			return err
 		}
 		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeTwenty, source.Identifier, email); err != nil {
+		if _, err := registerMeetingSource(cmd.Context(), cmd.OutOrStdout(), st, sourceTypeTwenty, source.Identifier, email); err != nil {
 			return err
 		}
 		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {

@@ -115,7 +115,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 
-	syncID, err := imp.store.StartSync(source.ID, SourceType)
+	syncID, err := imp.store.StartSyncContext(ctx, source.ID, SourceType)
 	if err != nil {
 		return sum, err
 	}
@@ -137,7 +137,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 		sum.Duration = imp.now().Sub(started)
 		if retErr != nil {
-			_ = scoped.FailSyncWithCheckpoint(syncID, withoutPath(retErr.Error(), opts.DBPath), checkpoint())
+			cleanup, cancel := meetingarchive.CheckpointContext(ctx)
+			defer cancel()
+			_ = scoped.FailSyncWithCheckpointContext(cleanup, syncID, withoutPath(retErr.Error(), opts.DBPath), checkpoint())
 		}
 	}()
 
@@ -244,7 +246,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			}
 		}
 		if sum.MeetingsProcessed%checkpointInterval == 0 {
-			if err := scoped.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
+			if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
 				return sum, err
 			}
 		}
@@ -253,7 +255,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return sum, errors.Join(meetingErrors...)
 	}
 
-	if err := scoped.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
+	if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
 		return sum, err
 	}
 	cursor, err := json.Marshal(syncState{
@@ -263,7 +265,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, fmt.Errorf("marshal Muesli sync cursor: %w", err)
 	}
-	if err := scoped.CompleteSync(syncID, string(cursor)); err != nil {
+	if err := scoped.CompleteSyncContext(ctx, syncID, string(cursor)); err != nil {
 		return sum, err
 	}
 	return sum, nil

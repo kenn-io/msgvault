@@ -32,6 +32,8 @@ func resolvePocketSources(args []string, cfg *config.Config) ([]config.PocketSou
 	return []config.PocketSource{*src}, nil
 }
 
+var newPocketClient = pocket.NewClient
+
 func pocketClient(src config.PocketSource, env map[string]string) (*pocket.Client, error) {
 	keyEnv := src.APIKeyEnv
 	if keyEnv == "" {
@@ -45,7 +47,7 @@ func pocketClient(src config.PocketSource, env map[string]string) (*pocket.Clien
 	if key == "" {
 		return nil, fmt.Errorf("pocket API key environment variable %s is not set on the daemon host", keyEnv)
 	}
-	return pocket.NewClient(pocket.DefaultBaseURL, pocket.DefaultMCPEndpoint, key), nil
+	return newPocketClient(pocket.DefaultBaseURL, pocket.DefaultMCPEndpoint, key), nil
 }
 
 func newAddPocketCmd() *cobra.Command {
@@ -81,7 +83,7 @@ func (a *storeAPIAdapter) addPocket(cmd *cobra.Command, args []string, env map[s
 		return errors.New("pocket account email does not match configuration")
 	}
 
-	if _, err = pocket.RegisterSource(a.store, src.Identifier, account); err != nil {
+	if _, err = pocket.RegisterSource(cmd.Context(), a.store, src.Identifier, account); err != nil {
 		return err
 	}
 	if err = runStartupMigrationsTo(cmd.Context(), a.store, state, cmd.ErrOrStderr()); err != nil {
@@ -154,6 +156,7 @@ func (a *storeAPIAdapter) syncPocket(cmd *cobra.Command, args []string, env map[
 		return err
 	}
 	opts.Location = dayLocation(state)
+	opts.Progress = meetingProgress(cmd)
 	return syncPocketSources(cmd.Context(), sources, func(ctx context.Context, src config.PocketSource) (*pocket.ImportSummary, error) {
 		email, err := src.EffectiveAccountEmail()
 		if err != nil {

@@ -156,7 +156,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err := imp.store.AddAccountIdentityContext(ctx, src.ID, opts.AccountEmail, "account-email"); err != nil {
 		return sum, err
 	}
-	syncID, err := imp.store.StartSync(src.ID, SourceType)
+	syncID, err := imp.store.StartSyncContext(ctx, src.ID, SourceType)
 	if err != nil {
 		return sum, err
 	}
@@ -168,17 +168,18 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 		sum.Duration = time.Since(start)
 		if retErr != nil {
+			cleanup, cancel := meetingarchive.CheckpointContext(ctx)
+			defer cancel()
 			paused := syncPaused(ctx, retErr)
 			cp, checkpointErr := checkpoint(sum, scan)
 			switch {
 			case checkpointErr != nil:
 				// Keep the last saved scan instead of replacing it.
-				checkpointErr = errors.Join(checkpointErr, st.FailSync(syncID, retErr.Error()))
+				checkpointErr = errors.Join(checkpointErr, st.FailSyncContext(cleanup, syncID, retErr.Error()))
 			case paused:
-				// A canceled run still records its terminal state.
-				checkpointErr = st.PauseSyncWithCheckpoint(context.WithoutCancel(ctx), syncID, cp)
+				checkpointErr = st.PauseSyncWithCheckpoint(cleanup, syncID, cp)
 			default:
-				checkpointErr = st.FailSyncWithCheckpoint(syncID, retErr.Error(), cp)
+				checkpointErr = st.FailSyncWithCheckpointContext(cleanup, syncID, retErr.Error(), cp)
 			}
 			sum.CheckpointSaved = checkpointErr == nil
 			if paused && checkpointErr == nil {
@@ -204,7 +205,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		if err != nil {
 			return err
 		}
-		if err := st.UpdateSyncCheckpoint(syncID, cp); err != nil {
+		if err := st.UpdateSyncCheckpointContext(ctx, syncID, cp); err != nil {
 			return err
 		}
 		jobctx.RecordProgress(ctx)
@@ -396,7 +397,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
-	if err := st.UpdateSyncCheckpoint(syncID, cp); err != nil {
+	if err := st.UpdateSyncCheckpointContext(ctx, syncID, cp); err != nil {
 		return sum, err
 	}
 	// A limited or creation-bounded run leaves older conversations unread, so
@@ -409,7 +410,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
-	if err := st.CompleteSync(syncID, string(cursor)); err != nil {
+	if err := st.CompleteSyncContext(ctx, syncID, string(cursor)); err != nil {
 		return sum, err
 	}
 	return sum, nil

@@ -81,7 +81,7 @@ func (s syncState) marshal() string {
 // Import runs a full or incremental import for the configured account.
 func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportSummary, err error) {
 	start := time.Now()
-	src, err := imp.store.GetOrCreateSource(SourceType, opts.Identifier)
+	src, err := imp.store.GetOrCreateSourceContext(ctx, SourceType, opts.Identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		_ = json.Unmarshal([]byte(prev.CursorAfter.String), &state)
 	}
 
-	syncID, err := imp.store.StartSync(src.ID, SourceType)
+	syncID, err := imp.store.StartSyncContext(ctx, src.ID, SourceType)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 			err = errors.New("unexpected internal failure")
 		}
 		if err != nil {
-			_ = imp.store.FailSyncWithCheckpoint(syncID, err.Error(), &store.Checkpoint{
+			cleanup, cancel := meetingarchive.CheckpointContext(ctx)
+			defer cancel()
+			_ = imp.store.FailSyncWithCheckpointContext(cleanup, syncID, err.Error(), &store.Checkpoint{
 				MessagesProcessed: sum.NotesProcessed,
 				MessagesAdded:     sum.NotesAdded,
 				MessagesUpdated:   sum.NotesUpdated,
@@ -173,7 +175,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		return sum, err
 	}
 
-	if err = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+	if err = imp.store.UpdateSyncCheckpointContext(ctx, syncID, &store.Checkpoint{
 		MessagesProcessed: sum.NotesProcessed,
 		MessagesAdded:     sum.NotesAdded,
 		MessagesUpdated:   sum.NotesUpdated,
@@ -213,7 +215,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		}
 		slices.Sort(cursorIDs)
 	}
-	if err = imp.store.CompleteSync(syncID, syncState{
+	if err = imp.store.CompleteSyncContext(ctx, syncID, syncState{
 		UpdatedAfter: cursor, UpdatedAfterIDs: cursorIDs,
 	}.marshal()); err != nil {
 		return sum, err
@@ -267,8 +269,7 @@ func (imp *Importer) forEachNote(
 				progress(fmt.Sprintf("note %s: fetch returned invalid ID %q", ns.ID, note.ID))
 				continue
 			}
-			noteCtx := context.WithoutCancel(ctx)
-			result, err := imp.ingestNote(noteCtx, archiver, sourceID, opts, note)
+			result, err := imp.ingestNote(ctx, archiver, sourceID, opts, note)
 			// Upsert can commit and then fail stat maintenance; count the write first.
 			switch {
 			case result.Created:

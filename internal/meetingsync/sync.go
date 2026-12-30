@@ -89,7 +89,7 @@ func (o Options) Plaud(ctx context.Context, st *store.Store, mgr *plaud.Manager)
 func (o Options) Pocket(ctx context.Context, st *store.Store, client *pocket.Client) (*pocket.ImportSummary, error) {
 	return pocket.NewImporter(st, client).WithLocation(o.Location).Import(ctx, pocket.ImportOptions{
 		Identifier: o.Identifier, AccountEmail: o.AccountEmail, Limit: o.Limit,
-		Full: o.Full || !o.after().IsZero(), StartedAfter: o.after(),
+		Full: o.Full || !o.after().IsZero(), StartedAfter: o.after(), Progress: o.Progress,
 	})
 }
 

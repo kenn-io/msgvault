@@ -239,7 +239,7 @@ func pendingTranscriptSlice(pendingByID map[string]pendingTranscript) []pendingT
 // Import runs a full or incremental import for the configured account.
 func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportSummary, err error) {
 	start := imp.now()
-	src, err := imp.store.GetOrCreateSource(SourceType, opts.Identifier)
+	src, err := imp.store.GetOrCreateSourceContext(ctx, SourceType, opts.Identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -252,9 +252,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	); err != nil {
 		return nil, fmt.Errorf("confirm Circleback account identity: %w", err)
 	}
-	// The identity lookup ignores cancellation, as it did before, so a canceled
-	// import still starts and then fails a sync run the user can see.
-	accountIdentities, err := meetingidentity.ForSource(context.WithoutCancel(ctx), imp.store, src.ID, opts.AccountEmail)
+	accountIdentities, err := meetingidentity.ForSource(ctx, imp.store, src.ID, opts.AccountEmail)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +261,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		progress = func(string) {}
 	}
 
-	syncID, err := imp.store.StartSync(src.ID, SourceType)
+	syncID, err := imp.store.StartSyncContext(ctx, src.ID, SourceType)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +275,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 			err = errors.New("unexpected internal failure")
 		}
 		if err != nil {
-			_ = imp.store.FailSyncWithCheckpoint(syncID, err.Error(), &store.Checkpoint{
+			cleanup, cancel := meetingarchive.CheckpointContext(ctx)
+			defer cancel()
+			_ = imp.store.FailSyncWithCheckpointContext(cleanup, syncID, err.Error(), &store.Checkpoint{
 				MessagesProcessed: sum.MeetingsProcessed,
 				MessagesAdded:     sum.MeetingsAdded,
 				MessagesUpdated:   sum.MeetingsUpdated,
@@ -532,7 +532,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 							return err
 						}
 						result, ingErr := imp.ingestMeeting(
-							context.WithoutCancel(ctx), src.ID, opts, accountIdentities, m, nil,
+							ctx, src.ID, opts, accountIdentities, m, nil,
 							transcriptStateUnavailable,
 						)
 						if result.Created {
@@ -618,7 +618,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 						return err
 					}
 					result, ingErr := imp.ingestMeeting(
-						context.WithoutCancel(ctx), src.ID, opts, accountIdentities, m, tr,
+						ctx, src.ID, opts, accountIdentities, m, tr,
 						desiredState,
 					)
 					if result.Created {
@@ -640,7 +640,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 				}
 			}
 
-			if cpErr := imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+			if cpErr := imp.store.UpdateSyncCheckpointContext(ctx, syncID, &store.Checkpoint{
 				MessagesProcessed: sum.MeetingsProcessed,
 				MessagesAdded:     sum.MeetingsAdded,
 				MessagesUpdated:   sum.MeetingsUpdated,
@@ -794,7 +794,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	if cancelIfDone(1) {
 		return sum, err
 	}
-	if err = imp.store.CompleteSync(syncID, completedState.marshal()); err != nil {
+	if err = imp.store.CompleteSyncContext(ctx, syncID, completedState.marshal()); err != nil {
 		sum.Errors++
 		return sum, err
 	}

@@ -158,7 +158,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			failures = append(failures, fmt.Errorf("hex meeting %s: %w", m.Manifest.ID, err))
 		}
 		if sum.MeetingsProcessed%50 == 0 {
-			if err := scoped.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
+			if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
 				return sum, errors.Join(errors.Join(failures...), err)
 			}
 		}
@@ -166,8 +166,8 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if len(failures) > 0 {
 		return sum, errors.Join(failures...)
 	}
-	if err := scoped.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
+	if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
 		return sum, err
 	}
-	return sum, scoped.CompleteSync(syncID, "")
+	return sum, scoped.CompleteSyncContext(ctx, syncID, "")
 }

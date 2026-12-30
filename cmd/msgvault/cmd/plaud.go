@@ -342,9 +342,7 @@ func (a *storeAPIAdapter) syncPlaud(cmd *cobra.Command, args []string) error {
 }
 
 func registeredPlaudSource(ctx context.Context, st *store.Store, src config.PlaudSource) error {
-	// The lookup is a short local read. It ignores cancellation, as it did
-	// before, so a canceled run still reports a missing registration.
-	registered, err := st.GetSourceByTypeAndIdentifier(context.WithoutCancel(ctx), sourceTypePlaud, src.Identifier)
+	registered, err := st.GetSourceByTypeAndIdentifier(ctx, sourceTypePlaud, src.Identifier)
 	if errors.Is(err, store.ErrSourceNotFound) {
 		return fmt.Errorf("plaud source %q is not registered; run msgvault add-plaud %s first", src.Identifier, src.Identifier)
 	}
@@ -389,7 +387,11 @@ func finishPlaudImport(ctx context.Context, identifier string, sum *plaud.Import
 	return operationErr
 }
 func runConfiguredPlaudSync(ctx context.Context, st *store.Store, src config.PlaudSource) error {
-	if err := registeredPlaudSource(ctx, st, src); err != nil {
+	// A canceled scheduled job still reports a missing registration.
+	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	err := registeredPlaudSource(checkCtx, st, src)
+	cancel()
+	if err != nil {
 		if errors.Is(err, store.ErrSourceRetired) {
 			return nil
 		}
