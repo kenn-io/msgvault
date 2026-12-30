@@ -21,7 +21,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsOptimize(ctx context.Context, req api.
 	if len(req.Env) > 0 {
 		return errors.New("embeddings optimize does not accept environment overrides")
 	}
-	return runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
+	return runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
 		group := &cobra.Command{Use: "embeddings"}
 		command := &cobra.Command{
 			Use: "optimize [generation-id]", Args: cobra.MaximumNArgs(1),
@@ -56,6 +56,9 @@ func (a *storeAPIAdapter) runCLIEmbeddingsOptimize(ctx context.Context, req api.
 
 func setupManagedEmbeddingsLogging(cmd *cobra.Command) (func(), error) {
 	state := prepareInvocation(cmd)
+	if state.options.logSQL || state.options.logSQLSlow > 0 {
+		return nil, errors.New("configure daemon SQL logging with [log] sql_trace or sql_slow_ms instead of CLI flags")
+	}
 	level := state.options.logLevel
 	if level == "" && state.cfg != nil {
 		level = state.cfg.Log.Level
@@ -79,7 +82,7 @@ func setupManagedEmbeddingsLogging(cmd *cobra.Command) (func(), error) {
 	return logs.Close, nil
 }
 
-func runManagedEmbeddingsCLI(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error, configure func(*cobra.Command)) error {
+func runManagedCLI(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error, configure func(*cobra.Command)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var outputMu sync.Mutex
@@ -102,20 +105,6 @@ func runManagedEmbeddingsCLI(ctx context.Context, req api.CLIRunRequest, emit fu
 	// or its root initialization, which changes process-wide logging state.
 	root := &cobra.Command{Use: "msgvault", SilenceErrors: true, SilenceUsage: true}
 	clirun.AddLoggingFlags(root.PersistentFlags())
-	root.PersistentPreRunE = func(_ *cobra.Command, _ []string) error {
-		trace, err := root.PersistentFlags().GetBool("log-sql")
-		if err != nil {
-			return fmt.Errorf("read --log-sql: %w", err)
-		}
-		slow, err := root.PersistentFlags().GetInt64("log-sql-slow-ms")
-		if err != nil {
-			return fmt.Errorf("read --log-sql-slow-ms: %w", err)
-		}
-		if trace || slow > 0 {
-			return errors.New("configure daemon SQL logging with [log] sql_trace or sql_slow_ms instead of CLI flags")
-		}
-		return nil
-	}
 	configure(root)
 	root.SetIn(strings.NewReader(""))
 	root.SetOut(writer(cliStreamStdout))

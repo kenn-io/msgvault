@@ -1,8 +1,6 @@
 package cmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
@@ -146,6 +144,5 @@ func printJSON(v any) error {
 }
 
 func printJSONTo(w io.Writer, value any) error {
-	encoder := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-	return json.MarshalEncode(encoder, value, json.Deterministic(true))
+	return clioutput.WriteIndentedJSON(w, value)
 }

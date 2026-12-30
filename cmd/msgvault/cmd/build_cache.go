@@ -239,6 +239,9 @@ func runBuildCacheLocalMode(ctx context.Context, mode buildCacheMode, state *inv
 	if err != nil {
 		return err
 	}
+	if mode == buildCacheModeAuto {
+		return nil // The write that requested this refresh reports its own result.
+	}
 
 	switch {
 	case result.Skipped && result.IdentityOnly:
