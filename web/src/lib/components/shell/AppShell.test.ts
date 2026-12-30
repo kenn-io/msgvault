@@ -2,7 +2,7 @@ import { directoryPerson, person, mergeResult } from '../../directory/entity-fix
 import { emptyProfile } from '../../directory/profile-fixtures.test-support';
 import { lanes, visualStatus } from '../../../test/operations';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { appShortcuts } from '@kenn-io/kit-ui';
+import { appShortcuts, MEDIA } from '@kenn-io/kit-ui';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet, getContext, mount, tick, unmount, type ComponentProps } from 'svelte';
 
@@ -3418,6 +3418,68 @@ describe('AppShell', () => {
     expect(document.activeElement).toBe(screen.getByRole('grid', { name: 'Messages results' }));
     rendered.unmount();
     state.destroy();
+  });
+
+  it.each([
+    { layout: 'beside the results', covers: false, selectAll: false },
+    { layout: 'over the results', covers: true, selectAll: false },
+    { layout: 'beside all matching results', covers: false, selectAll: true },
+  ])('Escape closes one layer at a time with rows selected and the reader $layout', async ({ covers, selectAll }) => {
+    const matchMedia = window.matchMedia;
+    if (covers) vi.stubGlobal('matchMedia', (query: string) => ({ ...matchMedia(query), matches: query === MEDIA.compact }));
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+    const state = new ExploreState(window);
+    const client = createAPIClient(vi.fn<typeof fetch>(async input => new URL((input as Request).url).pathname.endsWith('/preflight')
+      ? Response.json({ count: 1, deletable_count: 1, estimated_bytes: 1, cache_revision: 'cache-1', search_provenance: {}, unavailable_actions: [], action_targets: [], operation_token: 'operation-1', expires_at: '2026-09-12T17:00:00Z' })
+      : Response.json(exploreResponse({ rows: [entry(0), entry(1)], total_count: 3 }))));
+    const rendered = render(AppShell, { client, state });
+    try {
+      const grid = await screen.findByRole('grid', { name: 'Messages results' });
+      await screen.findByText('Synthetic subject 0');
+      grid.focus();
+      await fireEvent.keyDown(grid, { key: ' ' });
+      await waitFor(() => expect(selectionStatus().textContent).toBe('1 selected'));
+      if (selectAll) await fireEvent.click(screen.getByRole('button', { name: /^Select all 3/ }));
+      grid.focus();
+      await fireEvent.keyDown(grid, { key: 'Enter' });
+      const reading = await screen.findByRole('complementary', { name: /^Reading pane/ });
+      const selected = () => screen.queryByRole('button', { name: 'Clear selection' }) !== null;
+      const readerOpen = () => state.current.selectedRow !== null;
+
+      await fireEvent.keyDown(reading, { key: 'Escape' });
+      await waitFor(() => expect([selected(), readerOpen()]).toEqual(covers ? [true, false] : [false, true]));
+
+      await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      await waitFor(() => expect([selected(), readerOpen()]).toEqual([false, false]));
+    } finally {
+      rendered.unmount();
+      state.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Escape outside Messages leaves its selection alone', async () => {
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+    const state = new ExploreState(window);
+    const client = createAPIClient(vi.fn<typeof fetch>(async input => new URL((input as Request).url).pathname.endsWith('/preflight')
+      ? Response.json({ count: 1, deletable_count: 1, estimated_bytes: 1, cache_revision: 'cache-1', search_provenance: {}, unavailable_actions: [], action_targets: [], operation_token: 'operation-1', expires_at: '2026-09-12T17:00:00Z' })
+      : Response.json(exploreResponse({ rows: [entry(0)], total_count: 1 }))));
+    const rendered = render(AppShell, { client, state });
+    try {
+      const grid = await screen.findByRole('grid', { name: 'Messages results' });
+      await screen.findByText('Synthetic subject 0');
+      grid.focus();
+      await fireEvent.keyDown(grid, { key: ' ' });
+      await waitFor(() => expect(selectionStatus().textContent).toBe('1 selected'));
+      await fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+      await waitFor(() => expect(state.current.workspace).toBe('settings'));
+      await fireEvent.keyDown(document.body, { key: 'Escape' });
+      await fireEvent.click(screen.getByRole('button', { name: 'Messages' }));
+      await waitFor(() => expect(selectionStatus().textContent).toBe('1 selected'));
+    } finally {
+      rendered.unmount();
+      state.destroy();
+    }
   });
 
   it('opens deletion review from the selection bar like the d shortcut', async () => {

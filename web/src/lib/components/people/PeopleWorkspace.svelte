@@ -140,16 +140,21 @@
     onNavigate({ directoryPersonID: key.startsWith('person:') ? Number(key.slice(7)) : null, relationshipTarget: key.startsWith('person:') ? null : key, relationshipFiles: false });
   }
   function escape(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !hasPerson || urlState.peopleDuplicates || appShortcuts.activeScope() !== ROOT_SCOPE) return;
+    const clearsSelection = selection.count > 0 && !(narrow && hasPerson) && !bulkPending && !bulkConflict;
+    if (event.key !== 'Escape' || !(hasPerson || clearsSelection) || urlState.peopleDuplicates || appShortcuts.activeScope() !== ROOT_SCOPE) return;
     if ((event.target as Element | null)?.closest('input, textarea, select, [contenteditable]') || document.querySelector('.kit-popover-card')) return;
-    close();
+    if (clearsSelection) {
+      selection.clear();
+      void tick().then(() => { if (document.activeElement === document.body) focusList(); });
+    } else close();
     event.preventDefault();
     event.stopPropagation();
   }
   function close(): void {
     onNavigate({ directoryPersonID: null, relationshipTarget: null, relationshipFiles: false });
-    void tick().then(() => root?.querySelector<HTMLElement>('[aria-label="People results"]')?.focus());
+    void tick().then(focusList);
   }
+  function focusList(): void { root?.querySelector<HTMLElement>('[aria-label="People results"]')?.focus(); }
   function reset(): void { onNavigate({ relationshipSaved: false, relationshipShowAll: false, relationshipCadence: '', relationshipDueWithinDays: null, directoryContactState: '', directoryCategory: '', directoryOrganization: '', directoryPrimaryChannel: '', directoryLastContactAfter: '', directoryLastContactBefore: '' }); }
   const filterSections = $derived<FilterDropdownSection[]>([{ items: [
     { id: 'duplicates', active: false, label: 'Possible duplicates', onSelect: () => onNavigate({ peopleDuplicates: true, identityState: 'candidate' }) },
