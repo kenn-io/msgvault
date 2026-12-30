@@ -531,10 +531,14 @@ def populate(conn: sqlite3.Connection) -> None:
 
 
 def main() -> None:
-    if OUTPUT_DIR.exists():
-        shutil.rmtree(OUTPUT_DIR)
-        print(f"Removed existing {OUTPUT_DIR}")
+    # Empty the directory instead of replacing it: generate-all.sh mounts it into
+    # the container, and a mount point cannot be removed.
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    for entry in OUTPUT_DIR.iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
 
     conn = sqlite3.connect(str(DB_PATH))
     conn.execute("PRAGMA journal_mode=WAL")
