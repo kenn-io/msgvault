@@ -15,23 +15,32 @@ const peoplePromotionInstruction = "Press p to promote this contact before editi
 
 func (m Model) handlePeopleFormKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	form := &m.peopleState.form
+	switch msg.String() {
+	case keyNameCtrlC:
+		m.quitting = true
+		return m, tea.Quit
+	case keyNameEsc:
+		if form.Escape() {
+			m.updatePeopleLoading()
+		}
+		return m, nil
+	}
+	if form.ConfirmDiscard {
+		switch msg.String() {
+		case "y", "Y":
+			form.Close()
+			m.updatePeopleLoading()
+		case "n", "N":
+			form.ConfirmDiscard = false
+		}
+		return m, nil
+	}
 	switch form.Overlay {
 	case contactform.NewField, contactform.AttributeValue:
 	case contactform.BriefCommand:
 		return m.handlePeopleBriefCommandKey(msg)
 	default:
 		return m, nil
-	}
-	switch msg.String() {
-	case keyNameEsc:
-		if form.Submitting {
-			m.peopleState.bumpRequestID()
-		}
-		form.Close()
-		return m, nil
-	case keyNameCtrlC:
-		m.quitting = true
-		return m, tea.Quit
 	}
 	if form.Overlay == contactform.NewField {
 		cmd, save := form.EditField(msg)

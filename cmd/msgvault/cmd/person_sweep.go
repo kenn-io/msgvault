@@ -3,8 +3,6 @@ package cmd
 import (
 	"cmp"
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -127,168 +126,183 @@ func newPersonSweepCommand(deps personSweepCommandDeps) *cobra.Command {
 	return command
 }
 
+func personSweepDepsForContext(ctx context.Context, deps personSweepCommandDeps) personSweepCommandDeps {
+	if invocationFromContext(ctx) == nil || deps.bind == nil {
+		return deps
+	}
+	return deps.bind(ctx)
+}
+
+// forwardPersonSweep sends a command to the daemon unless this process is
+// already the daemon's.
+func forwardPersonSweep(deps personSweepCommandDeps) func(*cobra.Command, []string) (bool, error) {
+	return func(command *cobra.Command, args []string) (bool, error) {
+		deps := personSweepDepsForContext(command.Context(), deps)
+		if deps.isDaemonSubprocess() {
+			return false, nil
+		}
+		return true, deps.proxy(command, args, nil)
+	}
+}
+
 func newPersonSweepRunCommand(deps personSweepCommandDeps) *cobra.Command {
 	var personID int64
-	var backstop, jsonOutput bool
+	var backstop bool
 	var limit int
 	var ifFingerprint string
 	command := &cobra.Command{
 		Use: "run", Short: "Run bounded person maintenance", Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			if invocationFromContext(command.Context()) != nil && deps.bind != nil {
-				deps = deps.bind(command.Context())
-			}
-			config := deps.config()
-			personSet := command.Flags().Changed("person")
-			if personSet && personID <= 0 {
-				return usageErr(command, errors.New("person ID must be a positive integer"))
-			}
-			if !deps.isDaemonSubprocess() {
-				return deps.proxy(command, args, personSweepForwardEnv(config, deps.lookupEnv))
-			}
-			if !config.Enabled {
-				return errPersonSweepDisabled
-			}
-			if command.Flags().Changed(personProviderIfFingerprintFlag) {
-				profile, err := config.Profile()
-				if err != nil {
-					return err
-				}
-				if profile.Fingerprint != ifFingerprint {
-					return errPersonSweepProviderChanged
-				}
-			}
-			resolvedLimit := limit
-			if !command.Flags().Changed("limit") && resolvedLimit > config.WorkBatchSize {
-				resolvedLimit = config.WorkBatchSize
-			}
-			if resolvedLimit < 1 || resolvedLimit > config.WorkBatchSize {
-				return fmt.Errorf("%s%d", personSweepLimitDiagnostic, config.WorkBatchSize)
-			}
-			commandStore, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			if personSet {
-				tracking, trackingErr := commandStore.GetPersonTrackingContext(command.Context(), personID)
-				if trackingErr != nil {
-					return trackingErr
-				}
-				if !tracking.Tracked {
-					return fmt.Errorf(personSweepUntrackedDiagnostic, personID)
-				}
-			}
-			runner, err := deps.newRunner(config, commandStore)
-			if err != nil {
-				return err
-			}
-			mode := peoplesweep.RunIncremental
-			if backstop {
-				mode = peoplesweep.RunBackstop
-			}
-			result, err := runner.Run(command.Context(), peoplesweep.RunRequest{
-				Kind: peoplesweep.RunManual, Mode: mode, PersonID: personID, Limit: resolvedLimit,
-			})
-			if err != nil {
-				return err
-			}
-			return writePersonSweepRun(command.OutOrStdout(), result, jsonOutput)
-		},
 	}
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (personSweepRunOutput, error) {
+		deps := personSweepDepsForContext(command.Context(), deps)
+		config := deps.config()
+		personSet := command.Flags().Changed("person")
+		if !config.Enabled {
+			return personSweepRunOutput{}, errPersonSweepDisabled
+		}
+		if command.Flags().Changed(personProviderIfFingerprintFlag) {
+			profile, err := config.Profile()
+			if err != nil {
+				return personSweepRunOutput{}, err
+			}
+			if profile.Fingerprint != ifFingerprint {
+				return personSweepRunOutput{}, errPersonSweepProviderChanged
+			}
+		}
+		resolvedLimit := limit
+		if !command.Flags().Changed("limit") && resolvedLimit > config.WorkBatchSize {
+			resolvedLimit = config.WorkBatchSize
+		}
+		if resolvedLimit < 1 || resolvedLimit > config.WorkBatchSize {
+			return personSweepRunOutput{}, fmt.Errorf("%s%d", personSweepLimitDiagnostic, config.WorkBatchSize)
+		}
+		commandStore, cleanup, err := deps.openStore()
+		if err != nil {
+			return personSweepRunOutput{}, err
+		}
+		defer cleanup()
+		if personSet {
+			tracking, trackingErr := commandStore.GetPersonTrackingContext(command.Context(), personID)
+			if trackingErr != nil {
+				return personSweepRunOutput{}, trackingErr
+			}
+			if !tracking.Tracked {
+				return personSweepRunOutput{}, fmt.Errorf(personSweepUntrackedDiagnostic, personID)
+			}
+		}
+		runner, err := deps.newRunner(config, commandStore)
+		if err != nil {
+			return personSweepRunOutput{}, err
+		}
+		mode := peoplesweep.RunIncremental
+		if backstop {
+			mode = peoplesweep.RunBackstop
+		}
+		result, err := runner.Run(command.Context(), peoplesweep.RunRequest{
+			Kind: peoplesweep.RunManual, Mode: mode, PersonID: personID, Limit: resolvedLimit,
+		})
+		if err != nil {
+			return personSweepRunOutput{}, err
+		}
+		return personSweepRunOutput{
+			RunID: result.RunID, PeopleAttempted: result.PeopleAttempted,
+			PeopleSucceeded: result.PeopleSucceeded, ProjectedWrites: result.ProjectedWrites,
+			Usage: personSweepUsage(result.Usage),
+		}, nil
+	}, clioutput.WriteCompactJSON, writePersonSweepRun)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
+	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
+		deps := personSweepDepsForContext(command.Context(), deps)
+		if command.Flags().Changed("person") && personID <= 0 {
+			return false, usageErr(command, errors.New("person ID must be a positive integer"))
+		}
+		if deps.isDaemonSubprocess() {
+			return false, nil
+		}
+		return true, deps.proxy(command, args, personSweepForwardEnv(deps.config(), deps.lookupEnv))
+	})
 	command.Flags().Int64Var(&personID, "person", 0, "Run only the tracked durable person ID")
 	command.Flags().BoolVar(&backstop, "backstop", false, "Force the bounded backstop path")
 	command.Flags().IntVar(&limit, "limit", 25, "Maximum people to process")
 	command.Flags().StringVar(&ifFingerprint, personProviderIfFingerprintFlag, "",
 		"Refuse to run unless the configured provider has this fingerprint (from sweep status)")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	return command
 }
 
 func newPersonSweepStatusCommand(deps personSweepCommandDeps) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use: statusValue, Short: "Show redacted person maintenance state", Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			if invocationFromContext(command.Context()) != nil && deps.bind != nil {
-				deps = deps.bind(command.Context())
-			}
-			if !deps.isDaemonSubprocess() {
-				return deps.proxy(command, args, nil)
-			}
-			config := deps.config()
-			commandStore, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			state, err := commandStore.PersonSweepOperationalStatus(command.Context())
-			if err != nil {
-				return err
-			}
-			output := personSweepStatusOutput{
-				Enabled: config.Enabled, Schedule: config.Schedule, DirtyCount: state.DirtyCount,
-				LeasedCount: state.LeasedCount, RetryCount: state.RetryCount,
-				OldestDirtyAt: state.OldestDirtyAt, JournalHighWater: state.JournalHighWater,
-				CursorHighWater: state.CursorHighWater, LastFailure: string(state.LastFailure),
-			}
-			if config.Enabled {
-				profile, profileErr := config.Profile()
-				if profileErr != nil {
-					return profileErr
-				}
-				catalog, catalogErr := commandStore.BuildPersonFactCatalogContext(command.Context(), profile.AllowSensitive)
-				if catalogErr != nil {
-					return catalogErr
-				}
-				output.ProgramFingerprint = peoplesweep.ProgramFingerprint()
-				output.CatalogFingerprint = catalog.Fingerprint
-				output.ProviderFingerprint = profile.Fingerprint
-				output.Provider, _, _ = config.ActiveProviderConfig()
-				output.WorkBatchSize = config.WorkBatchSize
-			}
-			return writePersonSweepStatus(command.OutOrStdout(), output, jsonOutput)
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (personSweepStatusOutput, error) {
+		deps := personSweepDepsForContext(command.Context(), deps)
+		config := deps.config()
+		commandStore, cleanup, err := deps.openStore()
+		if err != nil {
+			return personSweepStatusOutput{}, err
+		}
+		defer cleanup()
+		state, err := commandStore.PersonSweepOperationalStatus(command.Context())
+		if err != nil {
+			return personSweepStatusOutput{}, err
+		}
+		output := personSweepStatusOutput{
+			Enabled: config.Enabled, Schedule: config.Schedule, DirtyCount: state.DirtyCount,
+			LeasedCount: state.LeasedCount, RetryCount: state.RetryCount,
+			OldestDirtyAt: state.OldestDirtyAt, JournalHighWater: state.JournalHighWater,
+			CursorHighWater: state.CursorHighWater, LastFailure: string(state.LastFailure),
+		}
+		if config.Enabled {
+			profile, profileErr := config.Profile()
+			if profileErr != nil {
+				return personSweepStatusOutput{}, profileErr
+			}
+			catalog, catalogErr := commandStore.BuildPersonFactCatalogContext(command.Context(), profile.AllowSensitive)
+			if catalogErr != nil {
+				return personSweepStatusOutput{}, catalogErr
+			}
+			output.ProgramFingerprint = peoplesweep.ProgramFingerprint()
+			output.CatalogFingerprint = catalog.Fingerprint
+			output.ProviderFingerprint = profile.Fingerprint
+			output.Provider, _, _ = config.ActiveProviderConfig()
+			output.WorkBatchSize = config.WorkBatchSize
+		}
+		return output, nil
+	}, clioutput.WriteCompactJSON, writePersonSweepStatus)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
+	clioutput.RunFirst(command, forwardPersonSweep(deps))
 	return command
 }
 
 func newPersonSweepHistoryCommand(deps personSweepCommandDeps) *cobra.Command {
 	var personID int64
 	var limit int
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use: "history", Short: "Show redacted person maintenance history", Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			if invocationFromContext(command.Context()) != nil && deps.bind != nil {
-				deps = deps.bind(command.Context())
-			}
-			if !deps.isDaemonSubprocess() {
-				return deps.proxy(command, args, nil)
-			}
-			if limit < 1 || limit > maxPersonSweepHistoryLimit {
-				return fmt.Errorf("--limit must be between 1 and %d", maxPersonSweepHistoryLimit)
-			}
-			commandStore, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			runs, err := commandStore.ListPersonSweepRuns(command.Context(), peoplesweep.RunFilter{PersonID: personID, Limit: limit})
-			if err != nil {
-				return err
-			}
-			attempts, err := commandStore.ListPersonSweepAttempts(command.Context(), peoplesweep.AttemptFilter{PersonID: personID, Limit: limit})
-			if err != nil {
-				return err
-			}
-			return writePersonSweepTimeline(command.OutOrStdout(), runs, attempts, jsonOutput)
-		},
 	}
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (personSweepTimeline, error) {
+		deps := personSweepDepsForContext(command.Context(), deps)
+		if limit < 1 || limit > maxPersonSweepHistoryLimit {
+			return personSweepTimeline{}, fmt.Errorf("--limit must be between 1 and %d", maxPersonSweepHistoryLimit)
+		}
+		commandStore, cleanup, err := deps.openStore()
+		if err != nil {
+			return personSweepTimeline{}, err
+		}
+		defer cleanup()
+		runs, err := commandStore.ListPersonSweepRuns(command.Context(), peoplesweep.RunFilter{PersonID: personID, Limit: limit})
+		if err != nil {
+			return personSweepTimeline{}, err
+		}
+		attempts, err := commandStore.ListPersonSweepAttempts(command.Context(), peoplesweep.AttemptFilter{PersonID: personID, Limit: limit})
+		if err != nil {
+			return personSweepTimeline{}, err
+		}
+		return personSweepTimeline{runs: runs, attempts: attempts}, nil
+	}, writePersonSweepTimelineJSON, writePersonSweepTimeline)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
+	clioutput.RunFirst(command, forwardPersonSweep(deps))
 	command.Flags().Int64Var(&personID, "person", 0, "Filter by durable person ID")
 	command.Flags().IntVar(&limit, "limit", 20, "Maximum runs and attempts")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	return command
 }
 
@@ -306,13 +320,7 @@ func personSweepForwardEnv(
 	return map[string]string{provider.CredentialEnv: value}
 }
 
-func writePersonSweepRun(w io.Writer, result peoplesweep.RunResult, jsonOutput bool) error {
-	output := personSweepRunOutput{RunID: result.RunID, PeopleAttempted: result.PeopleAttempted,
-		PeopleSucceeded: result.PeopleSucceeded, ProjectedWrites: result.ProjectedWrites,
-		Usage: personSweepUsage(result.Usage)}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(w), output, json.Deterministic(true))
-	}
+func writePersonSweepRun(w io.Writer, output personSweepRunOutput) error {
 	_, err := fmt.Fprintf(w, "Run %s: attempted=%d succeeded=%d projected_writes=%d\n",
 		output.RunID, output.PeopleAttempted, output.PeopleSucceeded, output.ProjectedWrites)
 	if err != nil {
@@ -321,10 +329,7 @@ func writePersonSweepRun(w io.Writer, result peoplesweep.RunResult, jsonOutput b
 	return nil
 }
 
-func writePersonSweepStatus(w io.Writer, output personSweepStatusOutput, jsonOutput bool) error {
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(w), output, json.Deterministic(true))
-	}
+func writePersonSweepStatus(w io.Writer, output personSweepStatusOutput) error {
 	oldestDirty := "-"
 	if output.OldestDirtyAt != nil {
 		oldestDirty = output.OldestDirtyAt.UTC().Format(time.RFC3339)
@@ -375,10 +380,7 @@ func personSweepUsage(usage peoplesweep.Usage) personSweepUsageOutput {
 	}
 }
 
-func writePersonSweepHistory(w io.Writer, output personSweepHistoryOutput, jsonOutput bool) error {
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(w), output, json.Deterministic(true))
-	}
+func writePersonSweepHistory(w io.Writer, output personSweepHistoryOutput) error {
 	table := newTableWriter(w)
 	_, _ = fmt.Fprintln(table, "TYPE\tSTATUS\tMODE\tPERSON\tFAILURE\tATTEMPTS\tWRITES")
 	for _, run := range output.Runs {
@@ -414,33 +416,40 @@ type personSweepTimelineAttempt struct {
 	CompletedAt *time.Time `json:"completed_at"`
 }
 
-func writePersonSweepTimeline(w io.Writer, runs []peoplesweep.RunSummary, attempts []peoplesweep.AttemptSummary, jsonOutput bool) error {
-	if jsonOutput {
-		safe := safePersonSweepHistory(runs, attempts)
-		var output struct {
-			Runs     []personSweepTimelineRun     `json:"runs"`
-			Attempts []personSweepTimelineAttempt `json:"attempts"`
-		}
-		for i, run := range runs {
-			output.Runs = append(output.Runs, personSweepTimelineRun{
-				SweepHistoryRun: safe.Runs[i], ID: run.ID, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt,
-			})
-		}
-		for i, a := range attempts {
-			output.Attempts = append(output.Attempts, personSweepTimelineAttempt{
-				SweepHistoryAttempt: safe.Attempts[i], ID: a.ID, RunID: a.RunID, StartedAt: a.StartedAt, CompletedAt: a.CompletedAt,
-			})
-		}
-		return json.MarshalEncode(jsontext.NewEncoder(w), output, json.Deterministic(true))
+// personSweepTimeline is the run and attempt history that sweep history prints.
+type personSweepTimeline struct {
+	runs     []peoplesweep.RunSummary
+	attempts []peoplesweep.AttemptSummary
+}
+
+func writePersonSweepTimelineJSON(w io.Writer, timeline personSweepTimeline) error {
+	safe := safePersonSweepHistory(timeline.runs, timeline.attempts)
+	var output struct {
+		Runs     []personSweepTimelineRun     `json:"runs"`
+		Attempts []personSweepTimelineAttempt `json:"attempts"`
 	}
+	for i, run := range timeline.runs {
+		output.Runs = append(output.Runs, personSweepTimelineRun{
+			SweepHistoryRun: safe.Runs[i], ID: run.ID, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt,
+		})
+	}
+	for i, a := range timeline.attempts {
+		output.Attempts = append(output.Attempts, personSweepTimelineAttempt{
+			SweepHistoryAttempt: safe.Attempts[i], ID: a.ID, RunID: a.RunID, StartedAt: a.StartedAt, CompletedAt: a.CompletedAt,
+		})
+	}
+	return clioutput.WriteCompactJSON(w, output)
+}
+
+func writePersonSweepTimeline(w io.Writer, timeline personSweepTimeline) error {
 	table := newTableWriter(w)
 	_, _ = fmt.Fprintln(table, "TYPE\tID\tRUN\tSTARTED\tCOMPLETED\tSTATUS\tMODE\tPERSON\tFAILURE\tATTEMPTS\tWRITES")
-	for _, run := range runs {
+	for _, run := range timeline.runs {
 		_, _ = fmt.Fprintf(table, "run\t%s\t-\t%s\t%s\t%s\t%s\t-\t-\t%d\t%d\n",
 			textutil.SanitizeTerminal(run.ID), run.StartedAt.Format(time.RFC3339), profilecmd.FormatOptionalTime(run.CompletedAt),
 			run.Status, run.Mode, run.Attempts, run.ProjectedWrites)
 	}
-	for _, a := range attempts {
+	for _, a := range timeline.attempts {
 		_, _ = fmt.Fprintf(table, "attempt\t%s\t%s\t%s\t%s\t%s\t-\t%d\t%s\t-\t%d\n",
 			textutil.SanitizeTerminal(a.ID), textutil.SanitizeTerminal(a.RunID), a.StartedAt.Format(time.RFC3339),
 			profilecmd.FormatOptionalTime(a.CompletedAt), a.Status, a.PersonID, a.FailureClass, a.ProjectedWrites)
@@ -452,42 +461,29 @@ func writePersonSweepTimeline(w io.Writer, runs []peoplesweep.RunSummary, attemp
 }
 
 func newPersonSweepShowCommand(deps personSweepCommandDeps) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use: "show <attempt-id>", Short: "Show what a sweep attempt decided and why (owner only)",
 		Long: "Show the decisions, supporting evidence, evidence support changes, and brief versions linked to one sweep attempt. " +
 			"Get attempt IDs from person sweep history. The output includes profile values and message excerpts, so only the archive owner can run this command. " +
 			"person sweep history leaves them out.",
 		Args: cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			id := strings.TrimSpace(args[0])
-			if id == "" {
-				return usageErr(command, errors.New("attempt ID is required; run person sweep history to find one"))
-			}
-			ctx := command.Context()
-			if invocationFromContext(ctx) != nil && deps.bind != nil {
-				deps = deps.bind(ctx)
-			}
-			if !deps.isDaemonSubprocess() {
-				// Trimming before the daemon parses args could turn an ID into a flag.
-				return deps.proxy(command, args, nil)
-			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			changes, err := st.GetPersonSweepAttemptChangesContext(ctx, id)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), changes, json.Deterministic(true))
-			}
-			return writePersonSweepChanges(command.OutOrStdout(), changes)
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (*peoplesweep.AttemptChanges, error) {
+		st, cleanup, err := personSweepDepsForContext(command.Context(), deps).openStore()
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		return st.GetPersonSweepAttemptChangesContext(command.Context(), strings.TrimSpace(args[0]))
+	}, clioutput.WriteCompactJSON, writePersonSweepChanges)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
+	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
+		if strings.TrimSpace(args[0]) == "" {
+			return false, usageErr(command, errors.New("attempt ID is required; run person sweep history to find one"))
+		}
+		// Trimming before the daemon parses args could turn an ID into a flag.
+		return forwardPersonSweep(deps)(command, args)
+	})
 	return command
 }
 

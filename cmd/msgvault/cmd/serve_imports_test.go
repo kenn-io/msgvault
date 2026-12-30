@@ -441,21 +441,26 @@ func TestDaemonImportResolvesPathsLikeCallerShell(t *testing.T) {
 
 // Settings saved after the daemon started apply to the next import, except the
 // storage locations of the archive it has open.
-func TestDaemonImportUsesSavedIdentityAndTracesSQL(t *testing.T) {
+func TestDaemonImportUsesSavedSettingsAndTracesSQL(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newDaemonImportFixture(t)
 	dir := t.TempDir()
 	writeTelegramExport(t, dir, telegramFirstChat)
-	// Saved addresses belong to email accounts only.
-	_, err := f.store.GetOrCreateSource("gmail", "saved@example.com")
-	require.NoError(err)
-	require.NoError(os.WriteFile(f.cfg.ConfigFilePath(), []byte("[identity]\naddresses = [\"saved@example.com\"]\n[data]\ndata_dir = \"/nonexistent\"\n"), 0o600))
-	_, stderr, err := f.run(t.Context(), "import-telegram", "--log-sql", "--no-default-identity", dir)
+	require.NoError(os.WriteFile(f.cfg.ConfigFilePath(), []byte("[log]\nsql_trace = true\n[data]\ndata_dir = \"/nonexistent\"\n"), 0o600))
+	_, stderr, err := f.run(t.Context(), "import-telegram", dir)
 	require.NoError(err, stderr)
 	assert.Contains(stderr, "FROM sync_runs", "the caller sees the SQL it asked for")
 	assert.Contains(stderr, "FROM sources WHERE source_type = ", "creating the source is part of the import")
-	assert.Equal(1, f.count(t, "account_identities WHERE address = 'saved@example.com'"))
+	assert.Equal(1, f.count(t, "messages"))
+
+	require.NoError(os.Remove(f.cfg.ConfigFilePath()))
+	_, stderr, err = f.run(t.Context(), "import-telegram", dir)
+	require.NoError(err, stderr)
+	assert.NotContains(stderr, "FROM sync_runs")
+	_, stderr, err = f.run(t.Context(), "import-telegram", "--log-sql", dir)
+	require.NoError(err, stderr)
+	assert.Contains(stderr, "FROM sync_runs")
 }
 
 // The daemon keeps its open archive after the saved storage settings change. The

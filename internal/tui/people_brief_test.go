@@ -394,6 +394,7 @@ func TestPeopleBriefCommandOverlayRefusesUnknownAndFailedCommands(t *testing.T) 
 	assert.Empty(backend.generateRequests)
 
 	model, _ = sendKey(t, model, keyEsc())
+	model, _ = sendKey(t, model, key('y'))
 	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")

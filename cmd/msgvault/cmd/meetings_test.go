@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -246,10 +245,8 @@ func TestMeetingDateFlagsOnADayWithNoMidnight(t *testing.T) {
 }
 
 func TestMeetingActionsKeepEachActionOnOneRow(t *testing.T) {
-	command := &cobra.Command{}
 	var out bytes.Buffer
-	command.SetOut(&out)
-	require.NoError(t, writeMeetingActions(command, &meetingcontent.ActionsPage{
+	require.NoError(t, writeMeetingActions(&out, &meetingcontent.ActionsPage{
 		Rows: []meetingcontent.ActionRow{
 			{
 				Meeting: meetingcontent.MeetingRef{Title: "Plan\nreview"},

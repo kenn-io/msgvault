@@ -77,15 +77,9 @@ func (a Archive) Gvoice(ctx context.Context, opts GvoiceOptions) error {
 	}
 
 	// The import committed. A stop request that lands now must not skip
-	// recording the owner or the migration that follows.
-	post := context.WithoutCancel(ctx)
-	// The owner must be confirmed before the migration, which would otherwise
-	// add legacy identities first and suppress it.
+	// recording the owner.
 	if !opts.NoDefaultIdentity && strings.HasPrefix(phone, "+") {
-		identityops.ConfirmDefaultIdentity(post, a.Out, a.Store, src.ID, phone, phone, "phone-e164", a.Logger)
-	}
-	if err := a.Migrate(post); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
+		identityops.ConfirmDefaultIdentity(context.WithoutCancel(ctx), a.Out, a.Store, src.ID, phone, phone, "phone-e164", a.Logger)
 	}
 
 	a.printGvoiceSummary(summary, startTime)

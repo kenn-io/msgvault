@@ -72,20 +72,14 @@ func (a Archive) Signal(ctx context.Context, opts SignalOptions) error {
 		a.printf("\nInterrupted. Stopping...\n")
 	}
 	var postErr error
-	if summary != nil && summary.SourceID != 0 {
-		// Finish identity and migrations for the committed source after cancellation.
+	if summary != nil && summary.SourceID != 0 && !opts.NoDefaultIdentity {
+		// A stop request must not skip the owner of a committed source.
 		post := context.WithoutCancel(ctx)
-		if !opts.NoDefaultIdentity {
-			source, sourceErr := a.Store.GetSourceByIDContext(post, summary.SourceID)
-			if sourceErr != nil {
-				postErr = sourceErr
-			} else {
-				phone := source.Identifier
-				identityops.ConfirmDefaultIdentity(post, a.Out, a.Store, summary.SourceID, phone, phone, "phone-e164", a.Logger)
-			}
-		}
-		if err := a.Migrate(post); err != nil {
-			postErr = errors.Join(postErr, fmt.Errorf("post-source-create migrations: %w", err))
+		if source, sourceErr := a.Store.GetSourceByIDContext(post, summary.SourceID); sourceErr != nil {
+			postErr = sourceErr
+		} else {
+			phone := source.Identifier
+			identityops.ConfirmDefaultIdentity(post, a.Out, a.Store, summary.SourceID, phone, phone, "phone-e164", a.Logger)
 		}
 	}
 	if err != nil || postErr != nil {

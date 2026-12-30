@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	Assert "github.com/stretchr/testify/assert"   //nolint:importas // Keep constructors available in nested assertion scopes.
@@ -33,7 +35,7 @@ func TestCardDAVParticipantBindingExactAndIncremental(t *testing.T) {
 	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:card-alex\r\nFN:Alex Example\r\nEMAIL:ALEX@EXAMPLE.TEST\r\nTEL;TYPE=cell:tel:+1-202-555-0100\r\nEND:VCARD\r\n")
 	card.Phones = []string{"tel:+1-202-555-0100"}
 	carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, card.Href)
 	require.NoError(err)
 	require.NotNil(mapping.PersonID)
 	person, err := st.GetPersonContext(t.Context(), *mapping.PersonID)
@@ -597,16 +599,16 @@ func TestCardDAVParticipantBindingLifecycleCleanup(t *testing.T) {
 			require.NoError(err)
 			switch test.action {
 			case "delete":
-				books, readErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+				books, readErr := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 				require.NoError(readErr)
-				_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: books[0].SyncRevision, RemovedHrefs: []string{card.Href}})
+				_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: books[0].SyncRevision, RemovedHrefs: []string{card.Href}})
 			case "demote":
 				err = st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsLookupSource: true}, nil)
 			case "discovery":
 				allowed := true
 				_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{BaseURL: "https://contacts.example/dav", Username: "alice", PrincipalURL: "https://contacts.example/principal/alice/", HomeURL: "https://contacts.example/books/alice/", Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/alice/replacement/", DisplayName: "Replacement", CanCreate: &allowed}}})
 			case "conflict-reset":
-				mapping, readErr := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+				mapping, readErr := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, card.Href)
 				require.NoError(readErr)
 				snapshot, readErr := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
 				require.NoError(readErr)
@@ -617,11 +619,11 @@ func TestCardDAVParticipantBindingLifecycleCleanup(t *testing.T) {
 				conflict, readErr := st.RecordCardDAVConflictContext(t.Context(), capture)
 				require.NoError(readErr)
 				require.NoError(st.ApproveCardDAVConflictLocalContext(t.Context(), carddavfixture.ConflictApprovalPlan(t, st, conflict.ID)))
-				conflict, readErr = st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+				conflict, readErr = carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 				require.NoError(readErr)
 				pending, readErr := st.PrepareCardDAVConflictLocalContext(t.Context(), store.CardDAVConflictLocalPlan{ConflictID: conflict.ID, ExpectedMappingRevision: conflict.MappingRevision, RemoteETag: conflict.RemoteETag, OutgoingSemanticHash: "approved"})
 				require.NoError(readErr)
-				remote := store.CardDAVRemoteResource{Href: pending.Href, RemoteETag: `"different"`, RemoteBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:lifecycle-card\r\nFN:Alex Example\r\nEND:VCARD\r\n"), SemanticHash: "different"}
+				remote := carddavrecord.RemoteResource{Href: pending.Href, RemoteETag: `"different"`, RemoteBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:lifecycle-card\r\nFN:Alex Example\r\nEND:VCARD\r\n"), SemanticHash: "different"}
 				err = st.ResetCardDAVConflictLocalIntentContext(t.Context(), *pending, remote, false)
 			case "publication-commit":
 				snapshot, readErr := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
@@ -742,7 +744,7 @@ func TestCardDAVParticipantBindingLegacyOwnershipMigration(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'`), strconv.Itoa(store.SchemaVersion-1))
 	require.NoError(err)
 	require.NoError(st.InitSchemaContext(t.Context()))
-	_, err = st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	_, err = carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	assert.False(carddavfixture.BindingOwned(t, st, id))
 	current, err := st.GetPersonContext(t.Context(), person.ID)
@@ -774,10 +776,10 @@ func TestCardDAVParticipantBindingApplyRollsBackResourceAndMembership(t *testing
 			id, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 			require.NoError(err)
 			card := carddavfixture.RemoteResource(book.CanonicalURL+"rollback.vcf", "rollback-card", "Alex Example", "alex@example.test", "one")
-			plan := store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{card}}
+			plan := carddavrecord.SyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{card}}
 			if operation == "DELETE" {
 				carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
-				books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+				books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 				require.NoError(err)
 				plan.SyncRevision = books[0].SyncRevision
 				plan.Upserts = nil
@@ -786,9 +788,9 @@ func TestCardDAVParticipantBindingApplyRollsBackResourceAndMembership(t *testing
 			installBindingWriteFailure(t, st, "person_participants", operation)
 			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), plan)
 			require.Error(err)
-			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+			resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, card.Href)
 			if operation == "INSERT" {
-				assert.ErrorIs(err, store.ErrCardDAVResourceNotFound)
+				assert.ErrorIs(err, carddavrecord.ErrResourceNotFound)
 			} else {
 				require.NoError(err)
 				require.NotNil(resource.PersonID)
@@ -835,15 +837,15 @@ func TestCardDAVParticipantBindingCreateCollision(t *testing.T) {
 				result, err = st.ReconcileCardDAVParticipantBindingsContext(t.Context(), store.CardDAVParticipantBindingOptions{})
 				require.NoError(err)
 				assert.Zero(result.ParticipantsBound)
-				mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+				mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, remote.Href)
 				require.NoError(err)
-				assert.Equal(store.CardDAVMappingUnbound, mapping.MappingStatus)
+				assert.Equal(carddavrecord.MappingUnbound, mapping.MappingStatus)
 				assert.Nil(mapping.PersonID)
 				return
 			}
-			mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+			mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, remote.Href)
 			require.NoError(err)
-			conflict, err := st.RecordCardDAVPublicationConflictRetainingIntentContext(t.Context(), *fenced, store.CardDAVConflictCapture{
+			conflict, err := st.RecordCardDAVPublicationConflictRetainingIntentContext(t.Context(), *fenced, carddavrecord.ConflictCapture{
 				AddressBookID: book.ID, Href: remote.Href, ExpectedMappingRevision: mapping.MappingRevision,
 				BaseLocalHash: mapping.LocalHash, LocalHash: fenced.LocalHash,
 				BaseRemoteHash: mapping.RemoteSemanticHash, BaseRemoteETag: mapping.RemoteETag,
@@ -851,8 +853,8 @@ func TestCardDAVParticipantBindingCreateCollision(t *testing.T) {
 			})
 			require.NoError(err)
 			require.NotNil(conflict)
-			require.Equal(store.CardDAVConflictUnresolved, conflict.Status)
-			publication, err := st.GetCardDAVPublicationContext(t.Context(), localPerson.ID)
+			require.Equal(carddavrecord.ConflictUnresolved, conflict.Status)
+			publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), localPerson.ID)
 			require.NoError(err)
 			require.Empty(publication.PendingOperation)
 			bound, err := st.PersonForParticipantsContext(t.Context(), []int64{id})
@@ -1070,7 +1072,7 @@ func TestCardDAVParticipantBindingKeepsPendingConflictClaims(t *testing.T) {
 	assert := Assert.New(t)
 	st, account, book, mapping, _, pending := prepareCardDAVKeepLocalCreate(t)
 	personID := *mapping.PersonID
-	require.Equal(store.CardDAVMutationCreate, pending.PendingOperation)
+	require.Equal(carddavrecord.MutationCreate, pending.PendingOperation)
 	participant, err := st.EnsureParticipant("alice@example.test", "Shared", "example.test")
 	require.NoError(err)
 	second := carddavfixture.RemoteResource(book.CanonicalURL+"second.vcf", "second", "Second", "alice@example.test", "one")

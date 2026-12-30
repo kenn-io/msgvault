@@ -1,12 +1,10 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"path/filepath"
 	"runtime/debug"
 	"time"
@@ -14,10 +12,9 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
-	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/importcmd"
-	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -28,6 +25,28 @@ type importRunner func(cmd *cobra.Command, args []string, operation func(context
 
 func forwardImport(cmd *cobra.Command, args []string, _ func(context.Context, importcmd.Archive) error) error {
 	return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
+}
+
+// bindImportResult gives an import --json through clioutput.BindResult. Only the
+// daemon has a result to print; the CLI relays what the daemon printed.
+func bindImportResult[T any](
+	command *cobra.Command, run importRunner,
+	operation func(context.Context, importcmd.Archive, []string) (T, error),
+	writeText func(io.Writer, T) error,
+) {
+	var archive importcmd.Archive
+	clioutput.BindResult(command, func(cmd *cobra.Command, args []string) (T, error) {
+		return operation(cmd.Context(), archive, args)
+	}, clioutput.WriteIndentedJSON, writeText)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	printResult := command.RunE
+	command.RunE = func(cmd *cobra.Command, args []string) error {
+		return run(cmd, args, func(ctx context.Context, open importcmd.Archive) error {
+			archive = open
+			cmd.SetContext(ctx)
+			return printResult(cmd, args)
+		})
+	}
 }
 
 // daemonImportCommand reports an import that runCLIImport runs. Every other
@@ -87,7 +106,7 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg, err := savedImportConfig(state.cfg)
+	cfg, err := savedRequestConfig(state.cfg)
 	if err != nil {
 		return err
 	}
@@ -95,7 +114,7 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	if err := refreshConversationPolicyForSync(ctx, a.store, currentConversationPolicySettingsSource(state), time.Now()); err != nil {
 		return err
 	}
-	logger, trace, closeLogs, err := importLogger(cmd)
+	logger, trace, closeLogs, err := requestLogger(prepareInvocation(cmd), cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -117,9 +136,6 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	return operation(ctx, importcmd.Archive{
 		Store: a.store, Config: cfg, Dir: dir,
 		Logger: logger, Out: out, Err: errOut,
-		Migrate: func(ctx context.Context) error {
-			return runStartupMigrationsWithNotice(ctx, a.store, state, errOut)
-		},
 		RefreshCache: func(ctx context.Context) error {
 			return cachebuild.RefreshAfterWrite(ctx, cfg.DatabaseDSN(), cfg, logger,
 				func(ctx context.Context, _, _ string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
@@ -142,51 +158,6 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	})
 }
 
-// savedImportConfig applies settings saved since the daemon started. Storage
-// locations stay with the archive the daemon has open.
-func savedImportConfig(running *config.Config) (*config.Config, error) {
-	snapshot, err := config.ReadConfigFile(running.ConfigFilePath())
-	if err != nil || !snapshot.Exists {
-		return running, err
-	}
-	saved, err := config.LoadClientConfigFile(snapshot, running.HomeDir)
-	if err != nil {
-		return nil, fmt.Errorf("load saved configuration: %w", err)
-	}
-	saved.Data = running.Data
-	return saved, nil
-}
-
 // buildCacheAfterDaemonImport keeps DuckDB's SQLite library out of the daemon.
 // Tests replace it, because the test binary has no build-cache command.
 var buildCacheAfterDaemonImport = buildCacheSubprocessStream
-
-// importLogger writes one request's log to its caller, at the level the caller
-// chose or else warnings only. SQL tracing asks for info-level output.
-func importLogger(cmd *cobra.Command) (*slog.Logger, sqltrace.Options, func(), error) {
-	state := prepareInvocation(cmd)
-	trace := sqltrace.Options{
-		FullTrace: state.options.logSQL || state.cfg.Log.SQLTrace,
-		SlowMs:    cmp.Or(state.options.logSQLSlow, state.cfg.Log.SQLSlowMs),
-	}
-	level := cmp.Or(state.options.logLevel, state.cfg.Log.Level)
-	if err := logging.ValidateLevel(level); err != nil {
-		return nil, trace, nil, err
-	}
-	var override *slog.Level
-	human := false
-	if state.options.verbose {
-		override = new(slog.LevelDebug)
-	} else if !trace.FullTrace {
-		override = logging.ResolveConsoleLevel(level, false, true, false, true)
-		human = override != nil
-	}
-	logs, err := logging.BuildHandler(logging.Options{
-		FileDisabled: true, LevelString: level, LevelOverride: override,
-		Stderr: cmd.ErrOrStderr(), HumanConsole: human,
-	})
-	if err != nil {
-		return nil, trace, nil, err
-	}
-	return slog.New(logs.Handler), trace, logs.Close, nil
-}

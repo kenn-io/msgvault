@@ -23,7 +23,9 @@ func TestListDeletions_ShowsCancelled(t *testing.T) {
 	require.NoError(mgr.CancelManifest(manifest.ID), "CancelManifest")
 
 	var buf bytes.Buffer
-	require.NoError(listBatches(mgr, &buf, false))
+	batches, err := listBatches(mgr)
+	require.NoError(err)
+	require.NoError(writeDeletionsTable(&buf, batches))
 
 	assert.Contains(buf.String(), "Cancelled", "output missing 'Cancelled' header")
 	// The full batch ID must appear untruncated so it can be fed to
@@ -42,7 +44,9 @@ func TestListDeletions_JSONEmitsFullIDs(t *testing.T) {
 	require.NoError(manifest.Save(filepath.Join(tmpDir, "pending", manifest.ID+".json")), "save manifest")
 
 	var buf bytes.Buffer
-	require.NoError(listBatches(mgr, &buf, true))
+	batches, err := listBatches(mgr)
+	require.NoError(err)
+	require.NoError(writeDeletionsJSON(&buf, batches))
 
 	var out []map[string]any
 	require.NoError(json.Unmarshal(buf.Bytes(), &out), "decode JSON output")

@@ -12,7 +12,7 @@ export const COMMAND_DEFINITIONS = [
   command('first-row', 'Move to first row', ['home'], 'Navigate'),
   command('last-row', 'Move to last row', ['end'], 'Navigate'),
   command('open-row', 'Open or drill into focused row', ['enter'], 'Navigate'),
-  command('close-layer', 'Close current layer or restore context', ['escape'], 'Navigate'),
+  command('close-layer', 'Deselect rows, close current layer, or restore context', ['escape'], 'Navigate'),
   command('focus-search', 'Focus search', ['/'], 'Navigate', false, ['root', 'deletions']),
   command('toggle-selection', 'Toggle focused row selection', ['space'], 'Selection'),
   command('extend-selection', 'Extend selection to focused row', ['shift+space'], 'Selection'),

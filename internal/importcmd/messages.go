@@ -27,13 +27,7 @@ func (a Archive) Messages(ctx context.Context, opts MessagesOptions) error {
 	}
 	defer func() { _ = f.Close() }()
 
-	importer := messageimport.NewImporter(a.Store, messageimport.Hooks{
-		AfterSourceSetup: func() error {
-			// The source is already created; a stop request must not skip
-			// its migrations.
-			return a.Migrate(context.WithoutCancel(ctx))
-		},
-	}).WithLogger(a.Logger)
+	importer := messageimport.NewImporter(a.Store, messageimport.Hooks{}).WithLogger(a.Logger)
 	total, importErr := importer.ImportFile(ctx, f, messageimport.FileOptions{
 		AttachmentsDir:  a.Config.AttachmentsDir(),
 		AttachmentsRoot: root,

@@ -17,9 +17,7 @@ func (a Archive) Weechat(ctx context.Context, opts weechat.ImportOptions) error 
 		return importErr
 	}
 	// The importer confirms the owner's nicks itself; a network name is not an
-	// address, so no default identity is added here. The import committed:
-	// a stop request that lands now must not skip the migration that follows.
-	migrationErr := a.Migrate(context.WithoutCancel(ctx))
+	// address, so no default identity is added here.
 	cacheErr := a.RefreshCache(ctx)
 	a.printf("WeeChat IRC import: %d logs on %d networks\n  Messages: %d added, %d already archived\n  Skipped:  %d joins, parts and notices, %d malformed lines\n",
 		summary.Files, summary.Networks, summary.MessagesAdded, summary.MessagesSkipped, summary.EventsSkipped, summary.MalformedLines)
@@ -27,5 +25,5 @@ func (a Archive) Weechat(ctx context.Context, opts weechat.ImportOptions) error 
 		a.printf("  Deferred: %d (re-run after logs settle, or pass --settled if WeeChat is not writing them)\n",
 			summary.MessagesDeferred)
 	}
-	return errors.Join(importErr, migrationErr, cacheErr)
+	return errors.Join(importErr, cacheErr)
 }

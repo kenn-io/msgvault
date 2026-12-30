@@ -90,7 +90,7 @@ func TestDaemonCLICompletedImportAfterCancel(t *testing.T) {
 }
 
 func TestDaemonCLIImportCancellation(t *testing.T) {
-	for _, command := range []string{"import-mbox", "sync-full"} {
+	for _, command := range []string{"import-mbox", "import-pst"} {
 		t.Run(command, func(t *testing.T) {
 			stdout, err := cancelImport(t, command)
 			require.EqualError(t, err, cliSubprocessExitSentinel)
@@ -142,11 +142,10 @@ func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
 	}{
 		{name: "other exit", mode: "exit3", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "paused", mode: "paused", command: "sync-omi", wantEvents: []string{"outcome=paused"}},
-		{name: "interrupted", mode: "interrupted", command: "sync-full", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted mbox", mode: "interrupted", command: "import-mbox", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted pst", mode: "interrupted", command: "import-pst", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted other command", mode: "interrupted", command: "sync-omi", wantError: cliSubprocessExitSentinel},
-		{name: "interrupted emit failure", mode: "interrupted", command: "sync-full", emitErr: emitErr},
+		{name: "interrupted emit failure", mode: "interrupted", command: "import-mbox", emitErr: emitErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			waitErr := helperProcessCommand(t.Context(), tc.mode).Run()

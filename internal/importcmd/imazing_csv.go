@@ -35,11 +35,6 @@ func (a Archive) IMazingCSV(ctx context.Context, opts IMazingCSVOptions) error {
 		// analytics cache even though the import as a whole failed.
 		return errors.Join(fmt.Errorf("import iMazing CSV: %w", err), a.RefreshCache(ctx))
 	}
-	// The import committed. A stop request that lands now must not skip the
-	// migration that follows.
-	if err := a.Migrate(context.WithoutCancel(ctx)); err != nil {
-		return errors.Join(fmt.Errorf("post-source-create migrations: %w", err), a.RefreshCache(ctx))
-	}
 	a.printf("Import complete\n")
 	a.printf("  Files:               %d\n", summary.Files)
 	a.printf("  Conversations:       %d\n", summary.Conversations)

@@ -47,7 +47,7 @@ func (a Archive) Slackdump(ctx context.Context, opts SlackdumpOptions) error {
 	a.noteInterrupt(ctx, "Stopping Slackdump import...")
 	var postImportErr error
 	if summary != nil {
-		postImportErr = a.finishSource(ctx, summary.SourceID, opts.NoDefaultIdentity)
+		postImportErr = a.confirmSource(ctx, summary.SourceID, opts.NoDefaultIdentity)
 	}
 	// Default identity selection may have just confirmed a self participant.
 	// Settle the policy before publishing the refreshed archive cache when

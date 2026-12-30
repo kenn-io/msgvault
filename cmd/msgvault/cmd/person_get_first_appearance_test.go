@@ -51,9 +51,9 @@ func TestPersonGetContactState(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-			savedJSON := personJSON
-			personJSON = true
-			t.Cleanup(func() { personJSON = savedJSON })
+			savedJSON := personGetJSON
+			personGetJSON = true
+			t.Cleanup(func() { personGetJSON = savedJSON })
 			get := &cobra.Command{Use: personGetCmd.Use, Args: personGetCmd.Args, RunE: personGetCmd.RunE}
 			get.Flags().String("vcard-uid", "", "")
 			var got bytes.Buffer

@@ -643,6 +643,10 @@ type PlanCLIDeletionPurgeErrorResponseJSON500 = APIHTTPError
 
 type PlanCLIDeletionPurgeErrorResponseJSON503 = APIHTTPError
 
+type RunDraftResponse = []byte
+
+type RunDraftErrorResponse = ErrorResponse
+
 type PlanCLIEmbeddingsResponse = CLIEmbeddingsPlanResponse
 
 type PlanCLIEmbeddingsErrorResponse = ErrorResponse
@@ -5343,6 +5347,13 @@ type PlanCLIDeletionPurgeResp struct {
 	JSON422      *PlanCLIDeletionPurgeErrorResponseJSON422
 	JSON500      *PlanCLIDeletionPurgeErrorResponseJSON500
 	JSON503      *PlanCLIDeletionPurgeErrorResponseJSON503
+}
+
+type RunDraftResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSONDefault  *RunDraftErrorResponse
 }
 
 type PlanCLIEmbeddingsResp struct {

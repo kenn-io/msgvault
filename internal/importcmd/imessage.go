@@ -118,9 +118,6 @@ func (a Archive) IMessage(ctx context.Context, opts IMessageOptions) error {
 	if err != nil {
 		return fmt.Errorf("get or create source: %w", err)
 	}
-	if err := a.Migrate(ctx); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
 
 	startTime := time.Now()
 	totalEstimate := client.CountFilteredMessages(ctx)

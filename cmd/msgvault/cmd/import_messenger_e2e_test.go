@@ -77,25 +77,16 @@ func TestImportMessenger_FailuresSuggestRetry(t *testing.T) {
 	}
 }
 
-func TestImportMessengerRunsPostSourceMigrationWithMessengerIdentity(t *testing.T) {
+func TestImportMessengerRecordsOnlyTheMessengerHandle(t *testing.T) {
 	require := require.New(t)
-	assert := assert.New(t)
 	f := newDaemonImportFixture(t)
 	f.cfg.Identity.Addresses = []string{"legacy@example.com"}
-	emailSource, err := f.store.GetOrCreateSource("gmail", "mailbox@example.com")
-	require.NoError(err, "create eligible email source")
 	_, stderr, err := f.run(t.Context(), "import-messenger", "--me=test.user@facebook.messenger", messengerJSONFixture)
 	require.NoError(err, stderr)
-	assert.Contains(stderr, "Migrated legacy [identity] config", "the caller sees the notice")
-
-	emailIDs, err := f.store.ListAccountIdentities(emailSource.ID)
+	ids, err := f.store.ListAccountIdentities(f.source(t, "facebook_messenger", "test.user@facebook.messenger").ID)
 	require.NoError(err)
-	require.Len(emailIDs, 1, "post-source migration should run for eligible email sources")
-	assert.Equal("legacy@example.com", emailIDs[0].Address, "migrated identity address")
-	messengerIDs, err := f.store.ListAccountIdentities(f.source(t, "facebook_messenger", "test.user@facebook.messenger").ID)
-	require.NoError(err)
-	require.Len(messengerIDs, 1)
-	assert.Equal("test.user@facebook.messenger", messengerIDs[0].Address, "only the Messenger handle belongs on this source")
+	require.Len(ids, 1)
+	require.Equal("test.user@facebook.messenger", ids[0].Address)
 }
 
 func TestImportMessenger_MissingDir(t *testing.T) {

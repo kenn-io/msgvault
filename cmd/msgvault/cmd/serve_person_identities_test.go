@@ -205,10 +205,10 @@ func TestPersonIdentitiesListImportedQuotedMailbox(t *testing.T) {
 			require.Equal([]directory.PersonIdentity{{Kind: "email", Value: mailbox, Supported: true}}, identities)
 
 			var events []api.CLIRunEvent
-			err = fixture.grantedAdapter().runCLIComposeDraft(t.Context(), api.CLIRunRequest{Args: []string{
-				api.CLIRunDraftComposeCommand, "--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			err = fixture.grantedAdapter().RunDraft(t.Context(), testDraftRequest(t, []string{
+				api.DraftCompose, "--source-id", strconv.FormatInt(fixture.source.ID, 10),
 				"--from", testutil.IMAPTestUsername, "--to", identities[0].Value, "--body", "x", "--json",
-			}}, func(event api.CLIRunEvent) error {
+			}), nil, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				return nil
 			})

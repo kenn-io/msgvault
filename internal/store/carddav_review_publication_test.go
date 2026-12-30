@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
@@ -25,7 +27,7 @@ func TestReviewedPublicationFirstInvalidationRejectsStalePostgresSnapshot(t *tes
 	pending, err := st.PrepareCardDAVPublicationContext(t.Context(), initial.Publication)
 	require.NoError(err)
 	require.NoError(st.CommitCardDAVPublicationContext(t.Context(), store.CardDAVCanonicalMutation{
-		Publication: *pending, Remote: store.CardDAVRemoteResource{Href: pending.Href, RemoteUID: "review-person",
+		Publication: *pending, Remote: carddavrecord.RemoteResource{Href: pending.Href, RemoteUID: "review-person",
 			RemoteETag: `"one"`, RemoteBody: pending.OutgoingBody, SemanticHash: pending.OutgoingSemanticHash},
 	}))
 	plan := carddavfixture.ReviewedCurrentPlan(t, st, personID)
@@ -71,7 +73,7 @@ func TestReviewedPublicationReopenPreservesExactIntentProof(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	require.NoError(reopened.InitSchema())
-	after, err := reopened.GetCardDAVPublicationContext(t.Context(), personID)
+	after, err := carddavrepo.New(reopened.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Equal(pending.OutgoingBody, after.OutgoingBody)
 	assert.Equal(pending.ApprovedBodySHA256, after.ApprovedBodySHA256)

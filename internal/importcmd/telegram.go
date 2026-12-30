@@ -41,7 +41,7 @@ func (a Archive) Telegram(ctx context.Context, opts TelegramOptions) error {
 		Logger:         a.Logger,
 	})
 	a.noteInterrupt(ctx, "Saving checkpoint...")
-	err = errors.Join(err, a.finishSource(ctx, summary.SourceID, opts.NoDefaultIdentity))
+	err = errors.Join(err, a.confirmSource(ctx, summary.SourceID, opts.NoDefaultIdentity))
 	if err != nil {
 		return a.failedChatImport(ctx, summary.SourceID, err)
 	}
