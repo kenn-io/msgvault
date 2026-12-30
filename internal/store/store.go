@@ -1685,6 +1685,10 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 			if tables {
 				return nil
 			}
+			// Fresh SQLite migrations take the policy fence inside this transaction.
+			// The daemon finishes them before serving requests or starting syncs.
+			// On a live archive, imports take the fence first, so reversing that
+			// order could deadlock with a writer.
 			fresh = true
 			return s.initSchemaContext(withWritableSnapshot(ctx, s.db.DB, tx))
 		})
