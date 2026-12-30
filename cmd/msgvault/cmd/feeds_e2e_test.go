@@ -81,14 +81,12 @@ func replaceEnvironment(environment []string) error {
 
 // executeRootForTest runs one command line on the shared root command and
 // restores the root afterward. Flag values outlive an execution, so it also
-// clears what an earlier test left on the command.
+// clears what an earlier test left on the command and the root.
 func executeRootForTest(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
 	command, _, err := rootCmd.Find(args)
 	if err != nil {
 		return fmt.Errorf("find command: %w", err)
 	}
-	homeFlag := rootCmd.PersistentFlags().Lookup("home")
-	previousHome, previousHomeChanged := homeFlag.Value.String(), homeFlag.Changed
 	resetFlags := func() {
 		command.Flags().VisitAll(func(flag *pflag.Flag) {
 			// A slice flag's DefValue is the text "[]"; setting it would
@@ -100,8 +98,7 @@ func executeRootForTest(ctx context.Context, stdin io.Reader, stdout, stderr io.
 			}
 			flag.Changed = false
 		})
-		_ = homeFlag.Value.Set(previousHome)
-		homeFlag.Changed = previousHomeChanged
+		clearInvocationFlags(rootCmd)
 	}
 	resetFlags()
 	prevIn, prevOut, prevErr := rootCmd.InOrStdin(), rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
