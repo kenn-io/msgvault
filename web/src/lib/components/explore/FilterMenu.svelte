@@ -163,8 +163,8 @@
   .dates { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-box); }
   .dates label { display: grid; gap: var(--space-tight); color: var(--text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
   .dates input { min-width: 0; width: 100%; height: var(--field-h); box-sizing: border-box; padding: 0 var(--field-pad-x); color: var(--text-primary); background: var(--bg-canvas); border: 1px solid var(--border-default); border-radius: var(--radius-sm); font: inherit; font-size: var(--field-text-size); line-height: var(--type-body-line); }
-  :global(.filter-popover) {
-    max-height: min(520px, calc(100vh - 2 * var(--space-4)));
+  :global(.kit-popover.kit-popover-card.filter-popover) {
+    max-height: min(520px, var(--kit-popover-max-height, 80vh));
     overscroll-behavior: contain;
   }
 
