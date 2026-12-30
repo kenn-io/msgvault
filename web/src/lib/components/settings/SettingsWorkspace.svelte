@@ -571,10 +571,10 @@
       credentialETag = response.headers.get('Credential-ETag') ?? result.credential_etag ?? credentialETag;
       discardChanges();
       void Promise.all([focusCategoryHeading(), inference.load()]);
-      const searchMode = result.settings.find(({ key }) => key === 'web.default_search_mode')?.value;
-      if (searchMode && 'string' in searchMode && typeof searchMode.string === 'string' &&
-        updates.some(({ key }) => key === 'web.default_search_mode')) {
-        onSearchModeSaved(searchMode.string);
+      const saved = find('web.default_search_mode');
+      const mode = saved && persistedValue(saved);
+      if (typeof mode === 'string' && updates.some(({ key }) => key === 'web.default_search_mode')) {
+        onSearchModeSaved(mode);
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "Can't save settings.";

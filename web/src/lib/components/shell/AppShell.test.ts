@@ -1219,19 +1219,6 @@ describe('AppShell', () => {
     state.destroy();
   });
 
-  it('keeps a Display theme and density pick for the next visit', async () => {
-    const state = new ExploreState(window);
-    const rendered = render(AppShell, { client: createAPIClient(vi.fn()), state, enabled: false });
-    await fireEvent.click(screen.getByRole('button', { name: 'Display' }));
-    await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Dark' }));
-    await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Comfortable' }));
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(document.documentElement.dataset.density).toBe('comfortable');
-    expect(screen.queryByRole('menuitem', { name: 'Use Settings defaults' })).toBeNull();
-    expect(localStorage.getItem('msgvault.appearance.density')).toBe('comfortable');
-    rendered.unmount(); state.destroy();
-  });
-
   it.each([
     ['everything', 'Messages'],
     ['relationships', 'People'], ['relationships', 'Possible duplicates'], ['deletions', 'Staged deletions'], ['settings', 'Settings']

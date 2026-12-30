@@ -476,7 +476,10 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "config.toml")
 	content := "[web]\n" +
-		"default_search_mode = \"hybrid\"\n\n" +
+		"default_search_mode = \"hybrid\"\n" +
+		// Removed keys that an older config.toml may still hold.
+		"theme = \"dark\"\n" +
+		"density = \"comfortable\"\n\n" +
 		"[integrations.tasks]\n" +
 		"enabled = true\n" +
 		"endpoint = \"https://tasks.example.com\"\n" +
@@ -490,19 +493,6 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 	assert.Equal("https://tasks.example.com", loaded.Integrations.Tasks.Endpoint)
 	assert.Equal("test-secret", loaded.Integrations.Tasks.APIKey)
 	assert.Equal("archive", loaded.Integrations.Tasks.DefaultProject)
-}
-
-// Theme and density now live in the browser.
-func TestConfigWithRemovedWebAppearanceKeysLoads(t *testing.T) {
-	require := require.New(t)
-	path := filepath.Join(t.TempDir(), "config.toml")
-	content := "[web]\ntheme = \"dark\"\ndensity = \"comfortable\"\ndefault_search_mode = \"hybrid\"\n"
-	require.NoError(os.WriteFile(path, []byte(content), 0o600))
-
-	loaded, err := Load(path, "")
-
-	require.NoError(err)
-	assert.Equal(t, "hybrid", loaded.Web.DefaultSearchMode)
 }
 
 func TestSearchConfigDefaultDeletionScope(t *testing.T) {
