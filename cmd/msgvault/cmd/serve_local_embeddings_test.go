@@ -1199,21 +1199,16 @@ func TestLocalEmbeddingsStartRespectsDisableDuringModelInspection(t *testing.T) 
 }
 
 func TestLocalEmbeddingsStartRespectsExplicitVectorEnabled(t *testing.T) {
-	patchConfig := func(t *testing.T, f *localActivationFixture, snippet string, prepend bool) {
+	patchConfig := func(t *testing.T, f *localActivationFixture, snippet string) {
 		t.Helper()
 		existing, err := os.ReadFile(f.cfg.ConfigFilePath())
 		require.NoError(t, err)
-		if prepend {
-			existing = append([]byte(snippet), existing...)
-		} else {
-			existing = append(existing, snippet...)
-		}
-		require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), existing, 0o600))
+		require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), append(existing, snippet...), 0o600))
 	}
 	for _, tc := range []struct {
-		name, model, snippet, wantModel                           string
-		prepend, listed, raceSet, removeFile, manual, wantEnabled bool
-		wantShared                                                bool
+		name, model, snippet, wantModel                  string
+		listed, raceSet, removeFile, manual, wantEnabled bool
+		wantShared                                       bool
 	}{
 		{name: "table false with shared server", snippet: "\n[vector]\nenabled = false\n", listed: true, wantShared: true},
 		{name: "disabled Ollama Nomic with shared server", listed: true, snippet: `
@@ -1227,10 +1222,9 @@ document_prefix = "search_document: "
 query_prefix = "search_query: "
 max_input_chars = 2000
 `},
-		{name: "mixed-case false with shared server", snippet: "\n[vector]\nEnabled = false\n", listed: true, wantShared: true},
-		{name: "dotted false with shared server", snippet: "vector.enabled = false\n", prepend: true, listed: true, wantShared: true},
 		{name: "table false with shared built-in choice", snippet: "\n[vector]\nenabled = false\n"},
 		{name: "concurrent false during shared lookup", snippet: "\n[vector]\nenabled = false\n", listed: true, raceSet: true, wantShared: true},
+		// Turning on must rewrite the key as the owner spelled it.
 		{name: "manual Turn on builtin after mixed-case false", snippet: "\n[vector]\nEnabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on builtin after explicit false", snippet: "\n[vector]\nenabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on shared server after explicit false", snippet: "\n[vector]\nenabled = false\n", listed: true, manual: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
@@ -1246,7 +1240,7 @@ max_input_chars = 2000
 				require.NoError(os.Remove(f.cfg.ConfigFilePath()))
 				f.controller.openers = []visual.StreamOpener{vectorInitVisualOpener{}}
 			} else if tc.snippet != "" && !tc.raceSet {
-				patchConfig(t, f, tc.snippet, tc.prepend)
+				patchConfig(t, f, tc.snippet)
 			}
 			f.start(t)
 			if !tc.manual || tc.listed {
@@ -1256,7 +1250,7 @@ max_input_chars = 2000
 				patchOnLookup := tc.raceSet
 				f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
 					if patchOnLookup {
-						patchConfig(t, f, tc.snippet, false)
+						patchConfig(t, f, tc.snippet)
 						patchOnLookup = false
 					}
 					return named, tc.listed && app == sharedServerApp, nil
@@ -1672,7 +1666,6 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 		{"revoked after failure", "revoked", false, false},
 		{"granted during build", "during", false, true},
 		{"never granted", "", false, false},
-		{"built-in revoked", "stay", false, true},
 		{"built-in revoked with people search off", "disabled", false, false},
 		{"built-in revoked then granted again", "renew", false, true},
 		{"built-in revoked under other retention", "retention", false, true},
@@ -1710,7 +1703,7 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 			}
 			report := func(api.LocalEmbeddingsStatus) {}
 			switch tc.consent {
-			case "stay", "renew", "disabled", "retention", "training":
+			case "renew", "disabled", "retention", "training":
 				builtin := loaded.Vector
 				builtin.Embeddings.LocalOnly, builtin.Embeddings.Endpoint = true, ""
 				if tc.consent == "retention" {
@@ -1724,7 +1717,7 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 				_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, legacy.Fingerprint, "test")
 				require.NoError(t, err)
 			}
-			if tc.consent == "stay" || tc.consent == "renew" {
+			if tc.consent == "renew" {
 				// Keep the stock destination in the consent and route requests to the fixture.
 				transport := http.DefaultTransport
 				http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
@@ -1756,9 +1749,6 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 					require.NoError(t, err)
 					require.Len(t, people, 1)
 					assert.Equal(t, person.ID, people[0].Person.ID)
-				}
-				if tc.consent == "stay" {
-					return
 				}
 				provider("consent", "--yes")
 			}

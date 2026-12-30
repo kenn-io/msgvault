@@ -91,8 +91,29 @@ func archiveMCPCatalog(t *testing.T, opts mcpserver.ServeOptions) *sdkmcp.ListTo
 }
 
 func TestMCPArchiveFamilies(t *testing.T) {
-	// Sources with the same families get the same catalog, so list each one once.
-	catalogs := make(map[mcpserver.ArchiveFamilies]*sdkmcp.ListToolsResult)
+	// The families decide the catalog, so build the options and list each distinct
+	// catalog once.
+	sourceType := ""
+	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/health":
+			_, _ = io.WriteString(w, `{"status":"ok","api_schema_version":"`+api.APISchemaVersion+`"}`)
+		case "/api/v1/sources/status":
+			_, _ = io.WriteString(w, `{"sources":[{"source_type":"`+sourceType+`"}]}`)
+		case "/api/v1/carddav/connections":
+			_, _ = io.WriteString(w, `{"connections":[]}`)
+		case "/api/v1/settings":
+			_, _ = io.WriteString(w, `{"settings":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	opts := daemonMCPServeOptions(t.Context(), client, nil)
+	// Route availability is independent of source inventory.
+	opts.Operations = newDaemonMCPOperations(client, nil)
+	opts.OperationCapabilities = []string{"get_slack_sync_policy"}
+	catalogs := make(map[mcpserver.ArchiveFamilies][]string)
 	for _, tc := range []struct {
 		source, tool string
 		noDrafts     bool
@@ -121,34 +142,14 @@ func TestMCPArchiveFamilies(t *testing.T) {
 	} {
 		t.Run(tc.source, func(t *testing.T) {
 			assert := assert.New(t)
-			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/api/v1/health":
-					_, _ = io.WriteString(w, `{"status":"ok","api_schema_version":"`+api.APISchemaVersion+`"}`)
-				case "/api/v1/sources/status":
-					_, _ = io.WriteString(w, `{"sources":[{"source_type":"`+tc.source+`"}]}`)
-				case "/api/v1/carddav/connections":
-					_, _ = io.WriteString(w, `{"connections":[]}`)
-				case "/api/v1/settings":
-					_, _ = io.WriteString(w, `{"settings":[]}`)
-				default:
-					http.NotFound(w, r)
-				}
-			})
-			opts := daemonMCPServeOptions(t.Context(), client, nil)
-			// Route availability is independent of source inventory.
-			opts.Operations = newDaemonMCPOperations(client, nil)
-			opts.OperationCapabilities = []string{"get_slack_sync_policy"}
+			sourceType = tc.source
 			families := *opts.DiscoverFamilies(t.Context())
-			listed := catalogs[families]
-			if listed == nil {
-				listed = archiveMCPCatalog(t, opts)
-				catalogs[families] = listed
-			}
-			var names []string
-			for _, tool := range listed.Tools {
-				names = append(names, tool.Name)
+			names, ok := catalogs[families]
+			if !ok {
+				for _, tool := range archiveMCPCatalog(t, opts).Tools {
+					names = append(names, tool.Name)
+				}
+				catalogs[families] = names
 			}
 			if tc.tool != "" {
 				assert.Contains(names, tc.tool)
