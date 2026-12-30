@@ -549,6 +549,17 @@ func TestGmailDraftLifecycleDelegatedGrantManagesDraft(t *testing.T) {
 }
 
 func TestGmailDraftLifecycleDelegatedSenderScopeFailsClosed(t *testing.T) {
+	// Every request is refused, so the cases share one draft.
+	fixture := newGmailDraftTestFixture(t)
+	draft := fixture.seedDraft(t)
+	original, err := fixture.store.GetMessageRaw(draft.CurrentMessageID)
+	require.NoError(t, err)
+	factoryCalls := 0
+	factory := fixture.adapter.gmailDraftClientFactory
+	fixture.adapter.gmailDraftClientFactory = func(ctx context.Context, source *store.Source) (gmail.DraftAPI, error) {
+		factoryCalls++
+		return factory(ctx, source)
+	}
 	for _, access := range []struct {
 		operation  string
 		permission agentgrant.Permission
@@ -572,17 +583,11 @@ func TestGmailDraftLifecycleDelegatedSenderScopeFailsClosed(t *testing.T) {
 			t.Run(access.operation+"/"+string(access.permission)+"/"+tc.name, func(t *testing.T) {
 				require := require.New(t)
 				assert := assert.New(t)
-				fixture := newGmailDraftTestFixture(t)
-				draft := fixture.seedDraft(t)
-				if tc.raw != nil {
-					require.NoError(fixture.store.UpsertMessageRaw(draft.CurrentMessageID, tc.raw))
+				raw := tc.raw
+				if raw == nil {
+					raw = original
 				}
-				factoryCalls := 0
-				factory := fixture.adapter.gmailDraftClientFactory
-				fixture.adapter.gmailDraftClientFactory = func(ctx context.Context, source *store.Source) (gmail.DraftAPI, error) {
-					factoryCalls++
-					return factory(ctx, source)
-				}
+				require.NoError(fixture.store.UpsertMessageRaw(draft.CurrentMessageID, raw))
 				grant := delegatedGmailDraftGrant(fixture, []agentgrant.Permission{access.permission}, fixture.source.SourceType, fixture.source.Identifier, tc.senderKeys)
 				args := []string{access.operation, draft.DraftID, "--json"}
 				if access.operation != api.DraftGet {
@@ -610,6 +615,16 @@ func TestGmailDraftLifecycleDelegatedSenderScopeFailsClosed(t *testing.T) {
 }
 
 func TestGmailDraftLifecycleDelegatedDenialPrecedesProviderWork(t *testing.T) {
+	// Every request is refused, so the cases share one draft.
+	fixture := newGmailDraftTestFixture(t)
+	draft := fixture.seedDraft(t)
+	factoryCalls := 0
+	factory := fixture.adapter.gmailDraftClientFactory
+	fixture.adapter.gmailDraftClientFactory = func(ctx context.Context, source *store.Source) (gmail.DraftAPI, error) {
+		factoryCalls++
+		return factory(ctx, source)
+	}
+	policy := fixture.adapter.gmailDraftPolicy
 	for _, tc := range []struct {
 		name          string
 		operation     string
@@ -632,14 +647,7 @@ func TestGmailDraftLifecycleDelegatedDenialPrecedesProviderWork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			fixture := newGmailDraftTestFixture(t)
-			draft := fixture.seedDraft(t)
-			factoryCalls := 0
-			factory := fixture.adapter.gmailDraftClientFactory
-			fixture.adapter.gmailDraftClientFactory = func(ctx context.Context, source *store.Source) (gmail.DraftAPI, error) {
-				factoryCalls++
-				return factory(ctx, source)
-			}
+			fixture.adapter.gmailDraftPolicy = policy
 			if tc.emptyPolicy {
 				fixture.adapter.gmailDraftPolicy = nil
 			}

@@ -20,6 +20,7 @@ import (
 )
 
 func TestBeeperArchive(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name                                                                                           string
 		before, desired, dry, whole, restricted, wrongSource, wrongAccount, missingState, failReadback bool
@@ -48,8 +49,7 @@ func TestBeeperArchive(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource("beeper", "fixture-account")
+			source, err := st.GetOrCreateSource("beeper", "fixture-"+tc.name)
 			requirements.NoError(err)
 			if tc.syncActive {
 				execution, err := st.AcquireSyncExecutionContext(t.Context(), source.ID)
