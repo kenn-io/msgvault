@@ -89,6 +89,10 @@ func ExitCode(err error) int {
 }
 
 func classifyCLIError(cmd *cobra.Command, err error) *cliError {
+	return classifyCommandError(cmd, err, isDaemonCLISubprocess())
+}
+
+func classifyCommandError(cmd *cobra.Command, err error, inDaemon bool) *cliError {
 	result := &cliError{Kind: "internal", Code: "internal", Message: err.Error(), ExitCode: 1, Err: err}
 	if explicit, ok := errors.AsType[*cliError](err); ok {
 		*result = *explicit
@@ -149,8 +153,8 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 			result.Kind = cliUnavailableKind
 			result.Code = cliUnavailableKind
 			result.ExitCode = 7
-			// Inside the daemon's subprocess the daemon is already running.
-			if !isDaemonCLISubprocess() {
+			// A network failure inside the daemon is an upstream error.
+			if !inDaemon {
 				result.Hint = "check 'msgvault daemon status'; start a local daemon with 'msgvault daemon start', or check [remote].url in config.toml"
 			}
 		}
