@@ -4,6 +4,7 @@ package export
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -20,21 +21,19 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/sqlobserve"
 )
 
-// messageLineWriter calls onMessage after each message record is written.
-type messageLineWriter struct {
+// firstWriteHook runs onFirstWrite after the first record is written. The
+// encoder flushes every top-level record, so later records are not yet encoded.
+type firstWriteHook struct {
 	bytes.Buffer
 
-	messages  int
-	onMessage func(messages int) error
+	onFirstWrite func() error
 }
 
-func (w *messageLineWriter) Write(p []byte) (int, error) {
+func (w *firstWriteHook) Write(p []byte) (int, error) {
 	w.Buffer.Write(p)
-	for range bytes.Count(p, []byte(`"record_type":"message"`)) {
-		w.messages++
-		if err := w.onMessage(w.messages); err != nil {
-			return len(p), err
-		}
+	if hook := w.onFirstWrite; hook != nil {
+		w.onFirstWrite = nil
+		return len(p), hook()
 	}
 	return len(p), nil
 }
@@ -45,22 +44,35 @@ func TestExportMessagesReadsWindowOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "message-export-window.db")
 	s := testutil.NewSQLiteTestStoreAt(t, path)
 	db, observer := sqlobserve.OpenFile(t, path, nil)
-	ctx := store.WithReadSnapshotReaderContext(t.Context(), s.DB(), db)
-	const messageCount = 769
-	const hiddenDuringExport = 257
+	// One visible message on each side of the hidden one.
+	const messageCount = 3
+	const hiddenID = "m2"
 	dbtest.SeedLiveMessages(t, s.DB(), messageCount)
 	_, err := s.DB().ExecContext(t.Context(), "ANALYZE")
 	requirements.NoError(err)
+	snapshot, err := db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = snapshot.Rollback() })
+	ctx := store.WithReadSnapshotContext(t.Context(), s.DB(), snapshot)
+	messageQueries := func() []string {
+		var queries []string
+		for _, query := range observer.Statements() {
+			if strings.Contains(query, "JOIN conversations c") &&
+				strings.Contains(query, "SELECT metadata.*,") {
+				queries = append(queries, query)
+			}
+		}
+		return queries
+	}
 
 	observer.Reset()
 	start := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
-	stream := &messageLineWriter{onMessage: func(messages int) error {
-		if messages != hiddenDuringExport-1 {
-			return nil
-		}
-		// A row hidden during the export must remain in its original snapshot.
-		_, err := s.DB().ExecContext(t.Context(), `UPDATE messages SET deleted_at = ? WHERE source_id = ? AND source_message_id = ?`,
-			start, 1, fmt.Sprintf("m%d", hiddenDuringExport))
+	// Hide the row after the source record, before the message query starts.
+	// SQLite sorts the whole window before it returns the first message, so a
+	// row hidden after that has already been read, whatever the row count.
+	stream := &firstWriteHook{onFirstWrite: func() error {
+		assertions.Empty(messageQueries(), "hide the row before the export reads messages")
+		_, err := s.DB().ExecContext(t.Context(), `UPDATE messages SET deleted_at = ? WHERE source_message_id = ?`, start, hiddenID)
 		return err
 	}}
 	counts, err := writeMessageRecords(ctx, s, messageFilter{
@@ -82,17 +94,11 @@ func TestExportMessagesReadsWindowOnce(t *testing.T) {
 	}
 	var hidden bool
 	requirements.NoError(s.DB().QueryRowContext(t.Context(),
-		`SELECT deleted_at IS NOT NULL FROM messages WHERE source_message_id = ?`, fmt.Sprintf("m%d", hiddenDuringExport)).Scan(&hidden))
+		`SELECT deleted_at IS NOT NULL FROM messages WHERE source_message_id = ?`, hiddenID).Scan(&hidden))
 	assertions.True(hidden, "the row was hidden while the export was streaming")
-	var messageQueries []string
-	for _, query := range observer.Statements() {
-		if strings.Contains(query, "JOIN conversations c") &&
-			strings.Contains(query, "SELECT metadata.*,") {
-			messageQueries = append(messageQueries, query)
-		}
-	}
-	requirements.Len(messageQueries, 1)
-	query := messageQueries[0]
+	queries := messageQueries()
+	requirements.Len(queries, 1)
+	query := queries[0]
 	planRows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, start, start.Add(24*time.Hour))
 	requirements.NoError(err)
 	defer func() { requirements.NoError(planRows.Close()) }()
