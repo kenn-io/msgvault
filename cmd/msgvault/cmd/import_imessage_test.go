@@ -17,6 +17,26 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+// newOutgoingIMessageDB returns a Messages database whose message 1 is outgoing.
+func newOutgoingIMessageDB(t *testing.T) string {
+	t.Helper()
+	path, chat := testutil.NewIMessageChatDB(t)
+	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+ CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+ INSERT INTO message (date, text, is_from_me) VALUES (700000000, 'outgoing', 1)`)
+	require.NoError(t, err)
+	return path
+}
+
+func requireIMessageSender(t *testing.T, st *store.Store, want string) {
+	t.Helper()
+	var address string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT p.email_address FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.source_message_id = '1'`).Scan(&address))
+	require.Equal(t, want, address)
+}
+
+// Each import starts with an empty archive. An earlier import would have saved
+// the owner's address, which later imports reuse without the setting.
 func TestManualImessageImportUsesScheduledConfig(t *testing.T) {
 	for _, explicitPath := range []bool{true, false} {
 		name := "configured database"
@@ -24,34 +44,30 @@ func TestManualImessageImportUsesScheduledConfig(t *testing.T) {
 			name = "flag overrides configured database"
 		}
 		t.Run(name, func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
 			f := newDaemonImportFixture(t)
-			path, chat := testutil.NewIMessageChatDB(t)
-			_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
- CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
- INSERT INTO message (date, text, is_from_me) VALUES (700000000, 'outgoing', 1)`)
-			require.NoError(err)
-			f.cfg.Analytics.AutoBuildCache = false
+			path := newOutgoingIMessageDB(t)
 			f.cfg.IMessage.DBPath = path
 			f.cfg.IMessage.Me = "owner@example.test"
-			ctx := testInvocationContext(t.Context(), f.cfg, invocationOptions{})
-			require.NoError(runScheduledIMessage(ctx, f.store, f.cfg.IMessage))
-			owner := func() (address string) {
-				require.NoError(f.store.DB().QueryRowContext(t.Context(), `SELECT p.email_address FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.source_message_id = '1'`).Scan(&address))
-				return address
-			}
-			assert.Equal("owner@example.test", owner())
-
 			args := []string{"import-imessage", "--no-attachments"}
 			if explicitPath {
 				f.cfg.IMessage.DBPath = filepath.Join(t.TempDir(), "unused-chat.db")
 				args = append(args, "--db-path="+path)
 			}
 			_, stderr, err := f.run(t.Context(), args...)
-			require.NoError(err, stderr)
-			assert.Equal("owner@example.test", owner())
+			require.NoError(t, err, stderr)
+			requireIMessageSender(t, f.store, "owner@example.test")
 		})
 	}
+}
+
+func TestScheduledImessageImportUsesConfiguredSender(t *testing.T) {
+	f := newDaemonImportFixture(t)
+	f.cfg.Analytics.AutoBuildCache = false
+	f.cfg.IMessage.DBPath = newOutgoingIMessageDB(t)
+	f.cfg.IMessage.Me = "owner@example.test"
+	ctx := testInvocationContext(t.Context(), f.cfg, invocationOptions{})
+	require.NoError(t, runScheduledIMessage(ctx, f.store, f.cfg.IMessage))
+	requireIMessageSender(t, f.store, "owner@example.test")
 }
 
 // Config limits and --max-media-mb must both reach the importer through the
