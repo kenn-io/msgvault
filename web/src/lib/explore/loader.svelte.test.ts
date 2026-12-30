@@ -501,7 +501,7 @@ describe('ExploreLoader', () => {
     ) {
       vi.useFakeTimers();
       window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', ...url }))}`);
-      const archive = { saved: false, failing: false, revision: 'cache-1', not_in_cache: false };
+      const archive = { saved: false, failing: false, revision: 'live-1', not_in_cache: false };
       Object.assign(archive, initial);
       const limits: Array<number | undefined> = [];
       const filters: unknown[] = [];
@@ -542,6 +542,12 @@ describe('ExploreLoader', () => {
 
     const source = [{ dimension: 'source', values: ['1'] }];
 
+    it('sends no probes when a filter matches no cached messages', async () => {
+      const { limits } = await open({ filters: source }, undefined, { revision: 'cache-1' });
+      await vi.advanceTimersByTimeAsync(3 * PROBE);
+      expect(limits).toEqual([500]);
+    });
+
     it('loads the first saved mail into an empty filtered list after a failed probe', async () => {
       const { loader, archive, limits, filters } = await open({ filters: source });
       await vi.advanceTimersByTimeAsync(PROBE);
@@ -559,7 +565,7 @@ describe('ExploreLoader', () => {
     });
 
     it('reloads a filtered archive list once the cache has published', async () => {
-      const { loader, archive, limits, filters } = await open({ filters: source }, undefined, { saved: true, revision: 'live-1', not_in_cache: true });
+      const { loader, archive, limits, filters } = await open({ filters: source }, undefined, { saved: true, not_in_cache: true });
       archive.revision = 'live-2';
       await vi.advanceTimersByTimeAsync(2 * PROBE);
       expect(limits).toEqual([500, 1, 1]);
@@ -573,7 +579,7 @@ describe('ExploreLoader', () => {
     });
 
     it('sends no probes for a live list when no empty cache is waiting to fill', async () => {
-      const { limits } = await open({}, undefined, { saved: true, revision: 'live-1' });
+      const { limits } = await open({}, undefined, { saved: true });
       await vi.advanceTimersByTimeAsync(3 * PROBE);
       expect(limits).toEqual([500]);
     });

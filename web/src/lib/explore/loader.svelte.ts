@@ -261,8 +261,8 @@ export class ExploreLoader {
           this.resultFingerprint = fingerprint;
           this.pageAuthority = entryResult;
           const empty = entryResult.rows.length === 0;
-          const archive = entryResult.rows[0]?.not_in_cache && servedFromArchive(entryResult.cacheRevision);
-          if (!this.scoped && !predicate.query && (empty || archive)) {
+          const archive = servedFromArchive(entryResult.cacheRevision);
+          if (!this.scoped && !predicate.query && archive && (empty || entryResult.rows[0]?.not_in_cache)) {
             this.watchArchive(generation, controller, predicate, empty);
           }
         } else {
