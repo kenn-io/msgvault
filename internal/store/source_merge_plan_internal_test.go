@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -52,7 +51,7 @@ func TestSourceMergePlanFingerprintsOnlyRowsWithDestinationCandidates(t *testing
 	require := require.New(t)
 	assert := assert.New(t)
 
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "merge-fingerprint-candidates.db"))
+	st := sqliteTestStore(t)
 
 	from, err := st.GetOrCreateSource("beeper", "history-example")
 	require.NoError(err)
@@ -101,7 +100,7 @@ func TestSourceMergePlanFingerprintsOnlyRowsWithDestinationCandidates(t *testing
 func TestCopyMergedMessageEvidenceRelayedSender(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "merge.db"))
+	st := sqliteTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "reader@example.test")
 	requirements.NoError(err)
 	author, err := st.EnsureParticipantByIdentifier("github", "alice", "Alice")

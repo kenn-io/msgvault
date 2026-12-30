@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -74,7 +73,7 @@ func newFTSDiagnosticGateStore(t *testing.T) *Store {
 		require.NoError(t, err)
 		connector = stdlib.GetConnector(*cfg)
 	} else {
-		st = sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "fts-diagnostic.db"))
+		st = sqliteTestStore(t)
 		connector = &gmailAuditSnapshotSQLiteConnector{driver: st.db.Driver(), dsn: st.dbPath + testSQLiteParams}
 	}
 	db := sql.OpenDB(&ftsDiagnosticGateConnector{Connector: connector})

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,7 +12,7 @@ import (
 func TestDeliveryAdmissionRefusesInheritedSnapshot(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "delivery-snap.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 
 	p, err := st.CreateStandalonePersonContext(ctx, PersonCreateInput{Name: "Allowed"})
@@ -44,7 +43,7 @@ func TestDeliveryAdmissionRefusesInheritedSnapshot(t *testing.T) {
 
 func TestDeliveryPolicyAuditLookupUsesIndexSQLite(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "delivery-plan.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 
 	rows, err := st.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+st.deliveryApprovalCoversPointsQuery(),

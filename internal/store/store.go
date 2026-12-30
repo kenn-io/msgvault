@@ -236,8 +236,10 @@ func IsPostgresURL(dbPath string) bool {
 // commit). Test DBs live in t.TempDir() and are discarded at test exit, so
 // durability against OS crashes is irrelevant — and on slow-fsync platforms
 // like Windows CI runners, the production FULL setting can push bulk-import
-// tests past their timing tripwires.
-const testSQLiteParams = "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=OFF&_foreign_keys=ON" + sqliteStmtCacheParams
+// tests past their timing tripwires. The statement cache is larger because the
+// tests of a package share connections and run far more kinds of statements
+// than one daemon.
+const testSQLiteParams = "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=OFF&_foreign_keys=ON&_stmt_cache_size=1024"
 
 // Open opens or creates the database at the given path.
 // If dbPath is a postgres:// or postgresql:// URL, opens a PostgreSQL connection.
@@ -315,13 +317,21 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 		setSQLitePoolSize(db)
 	}
 
+	s, err := newSQLiteStore(ctx, db, dbPath, filesystemPath)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// newSQLiteStore wraps an open SQLite pool. The caller closes db on error.
+func newSQLiteStore(ctx context.Context, db *sql.DB, dbPath, filesystemPath string) (*Store, error) {
 	dialect := &SQLiteDialect{}
 	if err := dialect.InitConn(db); err != nil {
-		_ = db.Close()
 		return nil, fmt.Errorf("init connection: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 
@@ -334,7 +344,6 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 	}
 
 	if err := s.initializeConversationPolicyFence(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 
@@ -346,16 +355,29 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 	//
 	available, err := dialect.FTSAvailable(ctx, db)
 	if err != nil {
-		_ = db.Close()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
 	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 
 	return s, nil
+}
+
+// RenewForTest returns a new SQLite Store on the connections of s, which the
+// caller must stop using. It keeps none of the caches, hooks or limits that a
+// test set on s. Loading the schema and compiling SQL again for every test
+// archive would take most of the time of a small test.
+func (s *Store) RenewForTest(ctx context.Context) (*Store, error) {
+	if s.IsPostgreSQL() {
+		return nil, errors.New("RenewForTest needs a SQLite store")
+	}
+	if err := s.releaseAllSyncExecutionLocks(); err != nil {
+		return nil, err
+	}
+	setSQLitePoolSize(s.db.DB)
+	return newSQLiteStore(ctx, s.db.DB, s.dbPath, s.sqliteFilesystemPath)
 }
 
 func appendSQLiteParams(dsn, params string) string {

@@ -78,7 +78,7 @@ func newRFC822IDBackfillBackendStore(t *testing.T) *Store {
 	if dbURL := os.Getenv("MSGVAULT_TEST_DB"); IsPostgresURL(dbURL) {
 		return newPGStoreInternal(t)
 	}
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "bounded-rfc822-backfill.db"))
+	st := sqliteTestStore(t)
 	return st
 }
 

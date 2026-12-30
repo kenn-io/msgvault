@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,7 +12,7 @@ import (
 // it in a temporary b-tree. sync_runs is never pruned, so the active and
 // latest-successful lookups must walk a status-filtered index in run order.
 func TestOperationLaneStatusQueriesUseStatusIndexesSQLite(t *testing.T) {
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "operation-status-plan.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 	collation := st.bytewiseTextCollation()
 

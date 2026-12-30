@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -35,7 +34,7 @@ func (d *changeFeedOrderingDialect) ReadWatermarkBounds(ctx context.Context, db 
 
 func TestChangedMessagesSnapshotDoesNotSkipLaterCommit(t *testing.T) {
 	assertions := assert.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "feed.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { assertions.NoError(st.Close()) })
 	testChangedMessagesSnapshotOrdering(t, st)
 }
