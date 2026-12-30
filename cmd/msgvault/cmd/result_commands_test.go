@@ -61,6 +61,11 @@ const (
 
 	resultMatch = `{"id":21,"state":"candidate","basis":"exact_email","left_kind":"participant","left_id":1,"right_kind":"participant","right_id":2,"evidence":[{"evidence_kind":"email","source":"archive","detail":"alex@example.com","source_support":[]}],"review_token":"token-21","blocker":"shared_address","actionable":true,"application_pending":false,"source":"archive",` + resultTimes + `}`
 
+	resultToken      = `{"id":"token-1","label":"Example","permissions":["search.read"],"sources":[{"id":34,"identifier":"alex@example.com","type":"gmail","sender_keys":["alex@example.com"]}],"created_at":"2026-07-30T12:00:00Z","expires_at":"2026-07-31T12:00:00Z"}`
+	resultCollection = `{"id":1,"name":"Family","description":"Synthetic accounts","message_count":1234,"source_deleted_count":2,"source_ids":[34],"sources":[{"id":34,"identifier":"alex@example.com","display_name":"Alex"}],"created_at":"2026-07-30T12:00:00Z"}`
+	resultAggregate  = `{"view_type":"senders","rows":[{"key":"alex@example.com","count":3,"total_size":2048,"attachment_size":1024,"attachment_count":1,"total_unique":60}]}`
+	resultKataIssue  = `{"uid":"01TASK","ref":"task-1","qualified_ref":"example#task-1","project":"example","title":"Ask about tea","revision":"1","status":"open"}`
+
 	resultRevision     = `sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
 	resultFactTarget   = `{"kind":"attribute","key":"favorite_tea","revision":"` + resultRevision + `"}`
 	resultPolicy       = `{"person_uid":"uid-7","endpoint":"alex@example.com","revision":4,"stored_policy":"send_allowed","effective_policy":"draft_only","inheritance_source":"contact_method","reason":"binding_changed"}`
@@ -143,6 +148,26 @@ func resultReplies() map[string]resultReply {
 		"GET /identity/match-candidates/21":                 ok(resultMatch),
 		"POST /identity/match-candidates/21/review/accept":  ok(`{"candidate":` + resultMatch + `,"identity_revision":5,"cache_state":"refreshed"}`),
 		"POST /identity/match-candidates/21/review/reject":  ok(`{"candidate":` + strings.Replace(resultMatch, `"state":"candidate"`, `"state":"rejected"`, 1) + `,"identity_revision":5,"cache_state":"refreshed"}`),
+		"GET /cli/accounts":                                 ok(`{"accounts":[{"id":34,"email":"alex@example.com","identifier":"alex@example.com","type":"gmail","display_name":"Alex","message_count":1234,"source_deleted_count":2,"last_sync":"2026-07-30T12:00:00Z"},{"id":35,"email":"old@example.com","identifier":"old@example.com","type":"mbox","display_name":"","retired":true,"merged_into_source_id":34}]}`),
+		"POST /agent-tokens":                                created(strings.TrimSuffix(resultToken, "}") + `,"secret":"synthetic-secret","daemon_url":"http://127.0.0.1:8080"}`),
+		"GET /agent-tokens":                                 ok(`{"tokens":[` + resultToken + `]}`),
+		"GET /calendar/events":                              ok(`{"occurrences":[{"message_id":32,"series_message_id":32,"source_id":34,"ref":"evt:32","subject":"Tea","status":"confirmed","all_day":true,"start":"2026-10-10T00:00:00Z","end":"2026-10-11T00:00:00Z","start_date":"2026-10-10","end_date":"2026-10-11","attendees":[]}],"unexpandable":[{"message_id":33,"reason":"unsupported_rule"}]}`),
+		"POST /carddav/participant-bindings":                ok(`{"cards_scanned":2,"participants_bound":1,"participants_unbound":0,"conflicts":1,"conflict_details":[{"participant_id":2,"person_ids":[7,8],"reason":"shared_address"}]}`),
+		"GET /conversations/search":                         ok(`{"has_more":true,"results":[{"conversation_id":33,"conversation_type":"direct_chat","message_id":32,"source_id":34,"source_type":"beeper","network":"signal","source_conversation_id":"!room:example.com","title":"Tea","matched_names":["Alex Example"],"matched_tokens":["alex"],"match_kind":"exact","evidence_truncated":true}]}`),
+		"GET /cli/collections":                              ok(`{"collections":[` + resultCollection + `]}`),
+		"GET /cli/collection":                               ok(`{"collection":` + resultCollection + `}`),
+		"GET /aggregates":                                   ok(resultAggregate),
+		"GET /integrations/docbank/attachments":             ok(`{"state":"active","upload_consent":true,"folder":"Attachments","counts":{"delivered":3,"sending":1,"remaining":2,"failed":1,"reasons":{"too_large":1}},"last_error":"synthetic error"}`),
+		"GET /messages/32/family":                           ok(`{"anchor_message_id":32,"pending_linkage":true,"truncated":false,"members":[{"message_id":32,"conversation_id":33,"source_id":34,"source_type":"gmail","source_identifier":"alex@example.com","account_address":"alex@example.com","account_path":"sent","subject":"Tea","sent_at":"2026-07-30T12:00:00Z","evidence":"anchor","linkage_outcome":"complete"}]}`),
+		"POST /meetings/actions":                            ok(`{"schema_version":1,"archive_uid":"archive","rows":[{"meeting":{"message_id":32,"title":"Tea","occurred_at":"2026-07-30T12:00:00Z"},"action":{"title":"Buy <tea>","assignee_email":"alex@example.com","status":"pending","origin":"provider","locator":"1"}}],"total_count":1,"next_cursor":"cursor-2","coverage":{},"scope":{}}`),
+		"POST /meetings/metrics":                            ok(`{"schema_version":1,"archive_uid":"archive","totals":{"meeting_count":1,"known_duration_count":1,"unknown_duration_count":0,"total_known_seconds":1800,"average_known_seconds":1800},"duration_by_basis":[],"months":[],"scope":{}}`),
+		"GET /meetings/record":                              ok(`{"links":[{"ref":"evt:32","start":"2026-07-30T12:00:00Z","end":"2026-07-30T13:00:00Z","status":"confirmed","subject":"Tea"}],"message_ids":[31],"unexpandable":[]}`),
+		"GET /meetings/suggestions":                         ok(`{"suggestions":[{"ref":"evt:32","member_message_id":31,"start":"2026-07-30T12:00:00Z","title":"Tea","overlap_minutes":30,"shared_attendees":1,"title_tokens":1}],"unexpandable":[]}`),
+		"GET /multimodal/status":                            ok(`{"generation":{"id":2,"state":"active"},"eligible":4,"current":3,"stale":1,"retryable":0,"journal_lag":0}`),
+		"GET /cli/stats":                                    ok(`{"scope_label":"alex@example.com","scope_source_count":1,"stats":{"total_messages":12,"active_messages":10,"source_deleted_messages":2,"total_threads":4,"total_attachments":3,"total_labels":2,"total_accounts":1,"database_size_bytes":2048}}`),
+		"GET /cli/identities":                               ok(`{"rows":[{"account":"alex@example.com","source_id":34,"source_type":"gmail","identifier":"alex@example.com","signals":["manual"],"confirmed_at":"2026-07-30T12:00:00Z","none":false}]}`),
+		"GET /integrations/kata/issues":                     ok(`{"issues":[` + resultKataIssue + `],"truncated":true}`),
+		"GET /integrations/kata/issues/task-1/context":      ok(`{"issue":` + resultKataIssue + `,"next_offset":1,"passages":[{"state":"current","before":"We talked about ","after":".","evidence":{"excerpt":"tea","reference":{"message_id":32},"display":{"containing_title":"Tea"}}}]}`),
 		"POST /people/delivery-policy/read":                 ok(resultPolicy),
 		"POST /people/delivery-policy/write":                ok(resultSourcePolicy),
 		"GET /person-fact-targets":                          ok(`{ "targets": [{"kind":"attribute","key":"favorite_tea","revision":"r1","universal_id":"example-definition","slug":"favorite_tea","description":"Tea","value_type":"text","cardinality":"single","choices":[],"fields":[],"sensitive":false}] }`),
@@ -244,6 +269,30 @@ var resultCommandLines = [][]string{
 	{"identity", "matches", "show", "21"},
 	{"identity", "matches", "accept", "21", "--review-token", "token-21"},
 	{"identity", "matches", "reject", "21", "--review-token", "token-21"},
+	{"identity", "list"},
+	{"identity", "show", "alex@example.com"},
+	{"account", "list"},
+	{"account", "list", "--include-retired"},
+	{"agent-token", "issue", "--label", "Example", "--permissions", "search.read", "--source-ids", "34"},
+	{"agent-token", "list"},
+	{"calendar", "events", "--from", "2026-10-10", "--to", "2026-10-11"},
+	{"carddav", "bind-participants", "--dry-run"},
+	{"chat", "find", "alex"},
+	{"collection", "list"},
+	{"collection", "show", "Family"},
+	{"sender", "list"},
+	{"domain", "list"},
+	{"label", "list"},
+	{"docbank", "attachments", "status"},
+	{"family", "show", "32"},
+	{"kata", "issues", "--message", "32"},
+	{"kata", "context", "task-1"},
+	{"meetings", "actions"},
+	{"meetings", "metrics"},
+	{"meetings", "links", "31"},
+	{"meetings", "suggest", "31"},
+	{"multimodal", "status"},
+	{"stats", "--account", "alex@example.com"},
 }
 
 // daemonResultCommandLines lists commands the CLI forwards. The daemon's own
@@ -261,6 +310,12 @@ var daemonResultCommandLines = [][]string{
 	{"person", "provider", "revoke", "--all"},
 	{"person", "provider", "revoke", "--all", "--semantic-embeddings"},
 	{"person", "provider", "history"},
+	{"credentials", "list"},
+	{"deletion", "list"},
+	{"diagnose", "acquisition", "--source-id", "1"},
+	{"mcp", "status"},
+	{"remote", "show"},
+	{"source", "feeds", "list"},
 }
 
 // resultCommandHome points the CLI at a synthetic daemon.
@@ -296,6 +351,8 @@ func daemonResultHome(t *testing.T) string {
 	st, err := store.OpenForTest(t.Context(), filepath.Join(home, "msgvault.db"))
 	require.NoError(t, err)
 	require.NoError(t, st.InitSchema())
+	_, err = st.GetOrCreateSource("gmail", "alex@example.com")
+	require.NoError(t, err)
 	require.NoError(t, st.Close())
 	config := `[people.sweep.providers.example]
 protocol = "openai_chat_completions"
@@ -387,7 +444,7 @@ func TestDaemonResultCommandsReportWriteFailures(t *testing.T) {
 	var lines [][]string
 	for _, line := range daemonResultCommandLines {
 		// These print nothing as text when the archive has no rows.
-		if name := line[len(line)-1]; name != "profiles" && (line[1] != "enrichment" || name != "history") {
+		if name := line[len(line)-1]; name != "profiles" && line[0] != "credentials" && (line[1] != "enrichment" || name != "history") {
 			lines = append(lines, line)
 		}
 	}

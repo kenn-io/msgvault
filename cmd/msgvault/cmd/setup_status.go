@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/agentsetup"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 )
@@ -59,7 +60,6 @@ func defaultSetupStatusDeps() setupStatusDeps {
 }
 
 func newSetupStatusCommand(deps setupStatusDeps) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "status",
 		Short: "Show which optional features are on and how to enable them",
@@ -74,33 +74,33 @@ credentials, and the local archive's consent records. It never contacts a provid
 It checks Claude Code and Codex; Codex may start the msgvault daemon to check MCP.`,
 		Example: "  msgvault setup status --json",
 		Args:    cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error {
-			bound := deps
-			if invocationFromContext(command.Context()) != nil && bound.bind != nil {
-				bound = bound.bind(command.Context())
-			}
-			loaded := bound.config()
-			if inv := invocationFromCommand(command); inv != nil && inv.cfg != nil {
-				loaded = inv.cfg
-			}
-			if loaded == nil {
-				return errors.New("configuration is unavailable")
-			}
-			report := buildLaneReport(loaded, bound.environment(command, loaded))
-			if bound.agents != nil {
-				agents, err := bound.agents(command.Context())
-				if ctxErr := command.Context().Err(); ctxErr != nil {
-					return ctxErr
-				}
-				if err != nil {
-					_, _ = fmt.Fprintf(command.ErrOrStderr(), "check agents: %v\n", err)
-				} else {
-					report.Agents = agents.Rows
-				}
-			}
-			return writeLaneReport(command.OutOrStdout(), report, jsonOutput)
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (laneReport, error) {
+		bound := deps
+		if invocationFromContext(command.Context()) != nil && bound.bind != nil {
+			bound = bound.bind(command.Context())
+		}
+		loaded := bound.config()
+		if inv := invocationFromCommand(command); inv != nil && inv.cfg != nil {
+			loaded = inv.cfg
+		}
+		if loaded == nil {
+			return laneReport{}, errors.New("configuration is unavailable")
+		}
+		report := buildLaneReport(loaded, bound.environment(command, loaded))
+		if bound.agents != nil {
+			agents, err := bound.agents(command.Context())
+			if ctxErr := command.Context().Err(); ctxErr != nil {
+				return laneReport{}, ctxErr
+			}
+			if err != nil {
+				_, _ = fmt.Fprintf(command.ErrOrStderr(), "check agents: %v\n", err)
+			} else {
+				report.Agents = agents.Rows
+			}
+		}
+		return report, nil
+	}, clioutput.WriteIndentedJSON, writeLaneReport)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
 	return command
 }

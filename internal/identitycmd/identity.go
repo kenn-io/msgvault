@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -26,9 +27,7 @@ type commands struct {
 	listAccount      string
 	listCollection   string
 	listSourceID     int64
-	listJSON         bool
 	showSourceID     int64
-	showJSON         bool
 	addSourceID      int64
 	addSignal        string
 	removeSourceID   int64
@@ -42,7 +41,6 @@ type commands struct {
 	importStdin      bool
 	importSignal     string
 	importApply      bool
-	importJSON       bool
 }
 
 // New builds a fresh identity command with its own flags.
@@ -64,13 +62,11 @@ case-insensitivity is handled at compare time by consumers, not at the store.`,
 		Use:   "list",
 		Short: "List confirmed identifiers across one or more accounts",
 		Args:  cobra.NoArgs,
-		RunE:  c.runIdentityList,
 	}
 	identityShowCmd := &cobra.Command{
 		Use:   "show [account]",
 		Short: "Show one account's identity in detail",
 		Args:  identityShowArgs,
-		RunE:  c.runIdentityShow,
 	}
 	identityAddCmd := &cobra.Command{
 		Use:   "add [account] <identifier>",
@@ -98,7 +94,6 @@ repeatable --confirm address flag.`,
 		Use:   "import [account]",
 		Short: "Preview or apply source-scoped identities from text or JSON",
 		Args:  c.identityImportArgs,
-		RunE:  c.runIdentityImport,
 	}
 
 	identityListCmd.Flags().StringVar(&c.listAccount,
@@ -108,10 +103,11 @@ repeatable --confirm address flag.`,
 	identityListCmd.Flags().Int64Var(&c.listSourceID,
 		"source-id", 0, "Restrict to one source by numeric ID")
 	identityListCmd.MarkFlagsMutuallyExclusive("account", "collection", "source-id")
-	identityListCmd.Flags().BoolVar(&c.listJSON,
-		"json", false, "Output as JSON")
-	identityShowCmd.Flags().BoolVar(&c.showJSON,
-		"json", false, "Output as JSON")
+	clioutput.BindResult(identityListCmd, c.runIdentityList, writeIdentityJSON, writeIdentityTable)
+	clioutput.BindResult(identityShowCmd, c.runIdentityShow, writeIdentityJSON,
+		func(w io.Writer, rows []identityRow) error {
+			return renderIdentityShow(w, rows, identityShowCmd.Flags().Arg(0))
+		})
 	identityShowCmd.Flags().Int64Var(&c.showSourceID,
 		"source-id", 0, "Select one source by numeric ID")
 	identityAddCmd.Flags().Int64Var(&c.addSourceID,
@@ -142,15 +138,15 @@ repeatable --confirm address flag.`,
 		"signal", "manual", "Evidence signal name (cannot contain commas)")
 	identityImportCmd.Flags().BoolVar(&c.importApply,
 		"apply", false, "Confirm all validated imported identities")
-	identityImportCmd.Flags().BoolVar(&c.importJSON,
-		"json", false, "Output the result as JSON")
+	clioutput.BindResult(identityImportCmd, c.runIdentityImport, clioutput.WriteIndentedJSON, renderIdentityImport)
+	identityImportCmd.Flags().Lookup("json").Usage = "Output the result as JSON"
 
 	identityCmd.AddCommand(identityListCmd, identityShowCmd, identityAddCmd, identityRemoveCmd, identityDiscoverCmd, identityImportCmd)
 	return identityCmd
 }
 
-func (c *commands) runIdentityList(cmd *cobra.Command, _ []string) error {
-	rows, err := c.fetchHTTPIdentityRows(
+func (c *commands) runIdentityList(cmd *cobra.Command, _ []string) ([]identityRow, error) {
+	return c.fetchHTTPIdentityRows(
 		cmd,
 		daemonclient.CLIIdentitiesRequest{
 			Account:     c.listAccount,
@@ -159,17 +155,6 @@ func (c *commands) runIdentityList(cmd *cobra.Command, _ []string) error {
 			SourceIDSet: cmd.Flags().Changed("source-id"),
 		},
 	)
-	if err != nil {
-		return err
-	}
-	return c.renderIdentityList(cmd.OutOrStdout(), rows)
-}
-
-func (c *commands) renderIdentityList(w io.Writer, rows []identityRow) error {
-	if c.listJSON {
-		return writeIdentityJSON(w, rows)
-	}
-	return writeIdentityTable(w, rows)
 }
 
 // identityRow is the unified view used by both `identity list` and
@@ -243,30 +228,24 @@ func writeIdentityJSON(w io.Writer, rows []identityRow) error {
 			ConfirmedAt: r.ConfirmedAt,
 		})
 	}
-	enc := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-
-	return json.MarshalEncode(enc, out, json.Deterministic(true))
+	return clioutput.WriteIndentedJSON(w, out)
 }
 
-func (c *commands) runIdentityShow(cmd *cobra.Command, args []string) error {
+func (c *commands) runIdentityShow(cmd *cobra.Command, args []string) ([]identityRow, error) {
 	account := ""
 	if len(args) == 1 {
 		account = args[0]
 	}
 	selector, err := identitySourceSelector(cmd, account, c.showSourceID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	rows, err := c.fetchHTTPIdentityRows(cmd, daemonclient.CLIIdentitiesRequest{
+	return c.fetchHTTPIdentityRows(cmd, daemonclient.CLIIdentitiesRequest{
 		Account:     selector.Account,
 		SourceID:    selector.SourceID,
 		SourceIDSet: cmd.Flags().Changed("source-id"),
 		PrimaryOnly: selector.SourceID == 0,
 	})
-	if err != nil {
-		return err
-	}
-	return c.renderIdentityShow(cmd.OutOrStdout(), rows, account)
 }
 
 func (c *commands) fetchHTTPIdentityRows(
@@ -306,10 +285,7 @@ func identityRowsFromDaemon(rows []daemonclient.CLIIdentityRow) []identityRow {
 	return out
 }
 
-func (c *commands) renderIdentityShow(w io.Writer, rows []identityRow, hintAccount string) error {
-	if c.showJSON {
-		return writeIdentityJSON(w, rows)
-	}
+func renderIdentityShow(w io.Writer, rows []identityRow, hintAccount string) error {
 	if err := writeIdentityTable(w, rows); err != nil {
 		return err
 	}
@@ -372,17 +348,17 @@ func renderIdentityAddResult(w io.Writer, result daemonclient.CLIIdentityAddResu
 	}
 }
 
-func (c *commands) runIdentityImport(cmd *cobra.Command, args []string) error {
+func (c *commands) runIdentityImport(cmd *cobra.Command, args []string) (*identityops.ImportResult, error) {
 	account := ""
 	if len(args) == 1 {
 		account = args[0]
 	}
 	selector, err := identitySourceSelector(cmd, account, c.importSourceID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := cmd.Context().Err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	var input io.Reader
@@ -393,7 +369,7 @@ func (c *commands) runIdentityImport(cmd *cobra.Command, args []string) error {
 	} else {
 		file, err = os.Open(c.importFile)
 		if err != nil {
-			return fmt.Errorf("open identity import file: %w", err)
+			return nil, fmt.Errorf("open identity import file: %w", err)
 		}
 		defer func() { _ = file.Close() }()
 		input = file
@@ -401,12 +377,12 @@ func (c *commands) runIdentityImport(cmd *cobra.Command, args []string) error {
 	}
 	entries, err := identityops.ParseImport(input, format)
 	if err != nil {
-		return fmt.Errorf("parse identity import: %w", err)
+		return nil, fmt.Errorf("parse identity import: %w", err)
 	}
 
 	client, err := c.open(cmd.Context())
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return nil, fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = client.Close() }()
 	result, err := client.ImportCLIIdentities(cmd.Context(), identityops.ImportRequest{
@@ -416,20 +392,15 @@ func (c *commands) runIdentityImport(cmd *cobra.Command, args []string) error {
 		Apply:          c.importApply,
 	})
 	if err != nil {
-		return fmt.Errorf("import identities: %w", err)
+		return nil, fmt.Errorf("import identities: %w", err)
 	}
 	if result == nil {
-		return errors.New("identity import ended without a result")
+		return nil, errors.New("identity import ended without a result")
 	}
-	return renderIdentityImport(cmd.OutOrStdout(), *result, c.importJSON)
+	return result, nil
 }
 
-func renderIdentityImport(w io.Writer, result identityops.ImportResult, jsonOutput bool) error {
-	if jsonOutput {
-		encoder := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-
-		return json.MarshalEncode(encoder, result, json.Deterministic(true))
-	}
+func renderIdentityImport(w io.Writer, result *identityops.ImportResult) error {
 	if _, err := fmt.Fprintf(
 		w,
 		"Identity import for %s (source %d)\nSignal: %s\n\nCANDIDATES (%d)\n",

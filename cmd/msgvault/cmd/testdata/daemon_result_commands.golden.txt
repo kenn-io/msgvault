@@ -58,3 +58,28 @@ $ msgvault person provider history
 TYPE  STATUS  MODE  PERSON  FAILURE  ATTEMPTS  WRITES
 $ msgvault person provider history --json
 {"runs":[],"attempts":[]}
+$ msgvault credentials list
+$ msgvault credentials list --json
+[]
+$ msgvault deletion list
+No deletion batches found.
+
+To stage messages for deletion, use the TUI or create a manifest manually.
+$ msgvault deletion list --json
+[]
+$ msgvault diagnose acquisition --source-id 1
+No pending acquisition failures.
+$ msgvault diagnose acquisition --source-id 1 --json
+[]
+$ msgvault mcp status
+No HTTP MCP listeners are running.
+$ msgvault mcp status --json
+[]
+$ msgvault remote show
+No default remote configured.
+$ msgvault remote show --json
+{"configured":false,"version":1}
+$ msgvault source feeds list
+No feeds followed. Add one with msgvault source feeds add <url>.
+$ msgvault source feeds list --json
+[]

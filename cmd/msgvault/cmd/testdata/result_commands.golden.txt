@@ -643,3 +643,397 @@ Application pending: false
 Next: No identity link was created.
 $ msgvault identity matches reject 21 --review-token token-21 --json
 {"cache_state":"refreshed","candidate":{"actionable":true,"application_pending":false,"basis":"exact_email","blocker":"shared_address","created_at":"2026-07-30T12:00:00Z","evidence":[{"candidate_id":0,"created_at":"0001-01-01T00:00:00Z","detail":"alex@example.com","evidence_kind":"email","id":0,"source":"archive"}],"id":21,"left_id":1,"left_kind":"participant","review_token":"token-21","right_id":2,"right_kind":"participant","source":"archive","state":"rejected","updated_at":"2026-07-30T12:00:00Z"},"identity_revision":5}
+$ msgvault identity list
+ACCOUNT           SOURCE_TYPE  IDENTIFIER        SIGNALS  CONFIRMED
+alex@example.com  gmail        alex@example.com  manual   2026-07-30 12:00
+---
+1 confirmed identifier(s) across 1 account(s); 0 account(s) have no identity.
+$ msgvault identity list --json
+[
+  {
+    "account": "alex@example.com",
+    "source_id": 34,
+    "source_type": "gmail",
+    "identifier": "alex@example.com",
+    "signals": [
+      "manual"
+    ],
+    "confirmed_at": "2026-07-30T12:00:00Z"
+  }
+]
+$ msgvault identity show alex@example.com
+ACCOUNT           SOURCE_TYPE  IDENTIFIER        SIGNALS  CONFIRMED
+alex@example.com  gmail        alex@example.com  manual   2026-07-30 12:00
+---
+1 confirmed identifier(s) across 1 account(s); 0 account(s) have no identity.
+$ msgvault identity show alex@example.com --json
+[
+  {
+    "account": "alex@example.com",
+    "source_id": 34,
+    "source_type": "gmail",
+    "identifier": "alex@example.com",
+    "signals": [
+      "manual"
+    ],
+    "confirmed_at": "2026-07-30T12:00:00Z"
+  }
+]
+$ msgvault account list
+ID  ACCOUNT           TYPE   DISPLAY NAME  MESSAGES                        LAST SYNC         ALIAS  STATE
+34  alex@example.com  gmail  Alex          1,234 (+2 deleted from source)  2026-07-30 12:00         active
+$ msgvault account list --json
+[
+  {
+    "alias": "",
+    "display_name": "Alex",
+    "email": "alex@example.com",
+    "history_only": false,
+    "id": 34,
+    "identifier": "alex@example.com",
+    "last_sync": "2026-07-30T12:00:00Z",
+    "merged_into_source_id": 0,
+    "message_count": 1234,
+    "reanchor_required": false,
+    "retired": false,
+    "source_deleted_count": 2,
+    "type": "gmail"
+  }
+]
+$ msgvault account list --include-retired
+ID  ACCOUNT           TYPE   DISPLAY NAME  MESSAGES                        LAST SYNC         ALIAS  STATE
+34  alex@example.com  gmail  Alex          1,234 (+2 deleted from source)  2026-07-30 12:00         active
+35  old@example.com   mbox   -             0                               -                        retired (merged into Alex, ID 34)
+$ msgvault account list --include-retired --json
+[
+  {
+    "alias": "",
+    "display_name": "Alex",
+    "email": "alex@example.com",
+    "history_only": false,
+    "id": 34,
+    "identifier": "alex@example.com",
+    "last_sync": "2026-07-30T12:00:00Z",
+    "merged_into_source_id": 0,
+    "message_count": 1234,
+    "reanchor_required": false,
+    "retired": false,
+    "source_deleted_count": 2,
+    "type": "gmail"
+  },
+  {
+    "alias": "",
+    "display_name": "",
+    "email": "old@example.com",
+    "history_only": false,
+    "id": 35,
+    "identifier": "old@example.com",
+    "last_sync": null,
+    "merged_into_source_id": 34,
+    "message_count": 0,
+    "reanchor_required": false,
+    "retired": true,
+    "source_deleted_count": 0,
+    "type": "mbox"
+  }
+]
+$ msgvault agent-token issue --label Example --permissions search.read --source-ids 34
+ID:          token-1
+Label:       Example
+Permissions: search.read
+Sources:     34 (alex@example.com; senders: alex@example.com)
+Created:     2026-07-30T12:00:00Z
+Valid until: 2026-07-31T12:00:00Z, revocation, or daemon restart
+Daemon URL:  http://127.0.0.1:8080
+
+Secret (store immediately — not shown again):
+synthetic-secret
+$ msgvault agent-token issue --label Example --permissions search.read --source-ids 34 --json
+{"created_at":"2026-07-30T12:00:00Z","daemon_url":"http://127.0.0.1:8080","expires_at":"2026-07-31T12:00:00Z","id":"token-1","label":"Example","permissions":["search.read"],"secret":"synthetic-secret","sources":[{"id":34,"identifier":"alex@example.com","incoming_senders":[],"sender_keys":["alex@example.com"],"type":"gmail"}]}
+$ msgvault agent-token list
+ID       LABEL    PERMISSIONS  SOURCES                                      CREATED               EXPIRES
+token-1  Example  search.read  34/gmail/alex@example.com[alex@example.com]  2026-07-30T12:00:00Z  2026-07-31T12:00:00Z (expired)
+$ msgvault agent-token list --json
+{"tokens":[{"created_at":"2026-07-30T12:00:00Z","expires_at":"2026-07-31T12:00:00Z","id":"token-1","label":"Example","permissions":["search.read"],"sources":[{"id":34,"identifier":"alex@example.com","incoming_senders":[],"sender_keys":["alex@example.com"],"type":"gmail"}]}]}
+$ msgvault calendar events --from 2026-10-10 --to 2026-10-11
+START       END (EXCL)  STATUS     ID  REF     TITLE
+2026-10-10  2026-10-11  confirmed  32  evt:32  Tea
+[stderr]
+1 event could not be expanded: message 33 (unsupported_rule)
+$ msgvault calendar events --from 2026-10-10 --to 2026-10-11 --json
+{"occurrences":[{"ref":"evt:32","message_id":32,"series_message_id":32,"source_id":34,"subject":"Tea","start":"2026-10-10T00:00:00Z","end":"2026-10-11T00:00:00Z","all_day":true,"start_date":"2026-10-10","end_date":"2026-10-11","status":"confirmed","deleted_from_source":false,"attendees":[]}],"unexpandable":[{"message_id":33,"reason":"unsupported_rule"}]}
+$ msgvault carddav bind-participants --dry-run
+CardDAV bindings (dry run): 2 cards scanned, 1 participants bound, 0 participants unbound, 1 conflicts
+  participant 2, people [7 8]: address shared by multiple people
+$ msgvault carddav bind-participants --dry-run --json
+{"cards_scanned":2,"conflict_details":[{"participant_id":2,"person_ids":[7,8],"reason":"shared_address"}],"conflicts":1,"participants_bound":1,"participants_unbound":0}
+$ msgvault chat find alex
+CONVERSATION  MESSAGE  SOURCE  NETWORK  PROVIDER CHAT      MATCH  TITLE  MATCHED
+33            32       34      signal   !room:example.com  exact  Tea    Alex Example …
+[stderr]
+More matches available; use --limit up to 100 or narrow the name or --source-id.
+$ msgvault chat find alex --json
+{"results":[{"conversation_id":33,"message_id":32,"source_conversation_id":"!room:example.com","source_id":34,"source_type":"beeper","source_identifier":"","source_display_name":"","network":"signal","title":"Tea","conversation_type":"direct_chat","matched_tokens":["alex"],"matched_names":["Alex Example"],"evidence_truncated":true,"match_kind":"exact"}],"has_more":true}
+$ msgvault collection list
+NAME    SOURCES  MESSAGES
+Family  1        1,234
+$ msgvault collection list --json
+[
+  {
+    "id": 1,
+    "name": "Family",
+    "description": "Synthetic accounts",
+    "created_at": "2026-07-30T12:00:00Z",
+    "source_ids": [
+      34
+    ],
+    "message_count": 1234,
+    "source_deleted_count": 2,
+    "sources": [
+      {
+        "id": 34,
+        "identifier": "alex@example.com",
+        "display_name": "Alex"
+      }
+    ]
+  }
+]
+$ msgvault collection show Family
+Collection: Family
+Description: Synthetic accounts
+Sources: 1
+Messages: 1,234 active (+2 deleted from source)
+Created: 2026-07-30 12:00
+
+Member sources:
+- Alex (id 34)
+$ msgvault collection show Family --json
+{
+  "id": 1,
+  "name": "Family",
+  "description": "Synthetic accounts",
+  "created_at": "2026-07-30T12:00:00Z",
+  "source_ids": [
+    34
+  ],
+  "message_count": 1234,
+  "source_deleted_count": 2,
+  "sources": [
+    {
+      "id": 34,
+      "identifier": "alex@example.com",
+      "display_name": "Alex"
+    }
+  ]
+}
+$ msgvault sender list
+SENDER            COUNT  SIZE  ATT SIZE
+──────            ─────  ────  ────────
+alex@example.com  3      2.0K  1.0K
+
+Showing 1 result
+[stderr]
+Hint: more senders exist; raise -n
+$ msgvault sender list --json
+[
+  {
+    "attachment_size": 1024,
+    "count": 3,
+    "key": "alex@example.com",
+    "total_size": 2048
+  }
+]
+[stderr]
+Hint: more senders exist; raise -n
+$ msgvault domain list
+DOMAIN            COUNT  SIZE  ATT SIZE
+──────            ─────  ────  ────────
+alex@example.com  3      2.0K  1.0K
+
+Showing 1 result
+[stderr]
+Hint: more domains exist; raise -n
+$ msgvault domain list --json
+[
+  {
+    "attachment_size": 1024,
+    "count": 3,
+    "key": "alex@example.com",
+    "total_size": 2048
+  }
+]
+[stderr]
+Hint: more domains exist; raise -n
+$ msgvault label list
+LABEL             COUNT  SIZE  ATT SIZE
+─────             ─────  ────  ────────
+alex@example.com  3      2.0K  1.0K
+
+Showing 1 result
+[stderr]
+Hint: more labels exist; raise -n
+$ msgvault label list --json
+[
+  {
+    "attachment_size": 1024,
+    "count": 3,
+    "key": "alex@example.com",
+    "total_size": 2048
+  }
+]
+[stderr]
+Hint: more labels exist; raise -n
+$ msgvault docbank attachments status
+State: active
+Upload consent: true
+Folder: Attachments
+Delivered: 3
+Sending: 1
+Files left to examine: 2
+Failed: 1
+too_large: 1
+Last error: synthetic error
+$ msgvault docbank attachments status --json
+{"counts":{"delivered":3,"failed":1,"reasons":{"too_large":1},"remaining":2,"sending":1},"folder":"Attachments","last_error":"synthetic error","state":"active","upload_consent":true}
+$ msgvault family show 32
+Message 32: 0 related copies
+32	Account: alex@example.com	sent	2026-07-30 12:00:00Z	this message	Tea
+[stderr]
+All messages shown are indexed. Other archived emails are awaiting indexing and may be related.
+$ msgvault family show 32 --json
+{
+  "anchor_message_id": 32,
+  "members": [
+    {
+      "message_id": 32,
+      "source_id": 34,
+      "source_type": "gmail",
+      "source_identifier": "alex@example.com",
+      "account_address": "alex@example.com",
+      "account_path": "sent",
+      "draft": false,
+      "conversation_id": 33,
+      "subject": "Tea",
+      "sent_at": "2026-07-30T12:00:00Z",
+      "linkage_outcome": "complete",
+      "evidence": "anchor"
+    }
+  ],
+  "truncated": false,
+  "pending_linkage": true
+}
+$ msgvault kata issues --message 32
+example#task-1	open	Ask about tea
+[stderr]
+This list may be incomplete; check Kata before filing again.
+$ msgvault kata issues --message 32 --json
+{"issues":[{"project":"example","qualified_ref":"example#task-1","ref":"task-1","revision":"1","status":"open","title":"Ask about tea","uid":"01TASK"}],"truncated":true}
+$ msgvault kata context task-1
+example#task-1	open	Ask about tea
+
+current	message 32: Tea
+  We talked about [tea].
+
+more passages: --offset 1
+$ msgvault kata context task-1 --json
+{"issue":{"project":"example","qualified_ref":"example#task-1","ref":"task-1","revision":"1","status":"open","title":"Ask about tea","uid":"01TASK"},"next_offset":1,"passages":[{"after":".","before":"We talked about ","evidence":{"content_trust":"","display":{"containing_title":"Tea"},"excerpt":"tea","id":"","passage":"","reference":{"archive_uid":"","kind":"","message_id":32,"source_identifier":"","source_message_id":"","source_type":"","version":0}},"state":"current"}]}
+$ msgvault meetings actions
+MEETING  DATE        STATUS   ASSIGNEE          ACTION
+Tea      2026-07-30  pending  alex@example.com  Buy <tea>
+
+Total actions: 1  Meetings: 0  Coverage: 0 available, 0 partial, 0 unsupported, 0 unavailable
+Next cursor: cursor-2
+$ msgvault meetings actions --json
+{"schema_version":1,"archive_uid":"archive","rows":[{"meeting":{"message_id":32,"conversation_id":0,"source_id":0,"source_type":"","source_identifier":"","source_message_id":"","title":"Tea","occurred_at":"2026-07-30T12:00:00Z","archive_path":""},"action":{"ordinal":0,"title":"Buy <tea>","assignee_email":"alex@example.com","status":"pending","origin":"provider","locator":"1"}}],"total_count":1,"next_cursor":"cursor-2","coverage":{"meeting_count":0,"available":0,"partial":0,"unsupported":0,"unavailable":0},"scope":{"kind":""}}
+$ msgvault meetings metrics
+Meetings: 1
+Known duration: 1
+Unknown duration: 0
+Total known seconds: 1800
+Average known seconds: 1800
+
+Duration by basis:
+
+Months:
+$ msgvault meetings metrics --json
+{"schema_version":1,"archive_uid":"archive","totals":{"meeting_count":1,"known_duration_count":1,"unknown_duration_count":0,"total_known_seconds":1800,"average_known_seconds":1800},"first_meeting_at":null,"last_meeting_at":null,"undated_count":0,"duration_by_basis":[],"months":[],"scope":{"kind":""}}
+$ msgvault meetings links 31
+EVENT   START                 END                   STATUS     TITLE
+evt:32  2026-07-30T12:00:00Z  2026-07-30T13:00:00Z  confirmed  Tea
+Notes: 31
+$ msgvault meetings links 31 --json
+{"links":[{"ref":"evt:32","subject":"Tea","start":"2026-07-30T12:00:00Z","end":"2026-07-30T13:00:00Z","status":"confirmed","deleted_from_source":false}],"message_ids":[31],"unexpandable":[]}$ msgvault meetings suggest 31
+EVENT   NOTE  START                 TITLE  OVERLAP (MIN)  SHARED ATTENDEES  SHARED WORDS
+evt:32  31    2026-07-30T12:00:00Z  Tea    30             1                 1
+$ msgvault meetings suggest 31 --json
+{"suggestions":[{"ref":"evt:32","member_message_id":31,"title":"Tea","start":"2026-07-30T12:00:00Z","overlap_minutes":30,"shared_attendees":1,"title_tokens":1}],"unexpandable":[]}$ msgvault multimodal status
+Generation #2: active
+Current: 3/4  stale: 1  retryable: 0  journal lag: 0
+$ msgvault multimodal status --json
+{
+  "generation": {
+    "id": 2,
+    "fingerprint": "",
+    "model": "",
+    "dimension": 0,
+    "state": "active",
+    "source_fence": 0,
+    "consented": false
+  },
+  "local": false,
+  "eligible": 4,
+  "current": 3,
+  "stale": 1,
+  "tombstoned": 0,
+  "retryable": 0,
+  "terminal": 0,
+  "unknown_role": 0,
+  "unavailable": 0,
+  "active_leases": 0,
+  "journal_high_water": 0,
+  "reconciliation_complete": false,
+  "journal_cursor": 0,
+  "journal_lag": 0,
+  "converged": 0,
+  "convergence_total": 0,
+  "convergence_ratio": 0,
+  "formats": [],
+  "usage": {
+    "requests": 0,
+    "input_bytes": 0,
+    "billed_units": 0,
+    "usage_available": false
+  },
+  "duplicate_cost": {
+    "at_least_once": false,
+    "provider_idempotent": false,
+    "detail": ""
+  }
+}
+$ msgvault stats --account alex@example.com
+Stats for account "alex@example.com":
+  Messages:    14 (12 active, 2 deleted from source)
+  Threads:     4
+  Attachments: 3
+  Labels:      2
+  Accounts:    1
+  Size:        2.00 KB
+
+Note: Size is global (not scoped).
+$ msgvault stats --account alex@example.com --json
+{
+  "total_messages": 14,
+  "active_messages": 12,
+  "source_deleted_messages": 2,
+  "total_threads": 4,
+  "total_attachments": 3,
+  "total_labels": 2,
+  "total_accounts": 1,
+  "scope": {
+    "kind": "account",
+    "label": "alex@example.com",
+    "source_count": 1
+  },
+  "database_size_bytes": 2048,
+  "database_size_scope": "global"
+}

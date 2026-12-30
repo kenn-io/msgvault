@@ -1386,7 +1386,7 @@ func writeSetupProvidersResult(
 	if applied {
 		_, _ = fmt.Fprintf(out, "Configuration written to %s\n\n", loaded.ConfigFilePath())
 	}
-	if err := writeLaneReport(out, report, false); err != nil {
+	if err := writeLaneReport(out, report); err != nil {
 		return err
 	}
 	if len(followUps) > 0 {
