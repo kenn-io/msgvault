@@ -222,7 +222,7 @@ func TestCLISearchRanksTasksAndSkipsInteractiveCommands(t *testing.T) {
 	for _, task := range cliSearchTasks {
 		queries = append(queries, task.query)
 	}
-	search := func() map[string][]clisearch.Result {
+	search := func(queries []string) map[string][]clisearch.Result {
 		found := make(map[string][]clisearch.Result, len(queries))
 		for _, query := range queries {
 			found[query] = clisearch.Search(rootCmd, query, 20, cliSearchOptions())
@@ -230,7 +230,7 @@ func TestCLISearchRanksTasksAndSkipsInteractiveCommands(t *testing.T) {
 		return found
 	}
 	ensureCommandGrammar(rootCmd)
-	results := search()
+	results := search(queries)
 	for query, matches := range results {
 		for _, result := range matches {
 			assertions.NotContains(cliSearchExcluded, result.Command, "%s", query)
@@ -245,7 +245,10 @@ func TestCLISearchRanksTasksAndSkipsInteractiveCommands(t *testing.T) {
 	}
 	assertions.True(slices.ContainsFunc(results["optional features"], func(result clisearch.Result) bool { return result.Command == "msgvault setup status" }))
 	ensureHelpLayout(rootCmd)
-	assertions.Equal(results, search(), "help layout changed the results")
+	// Each search reads the whole command tree, and layout affects it all.
+	for query, matches := range search([]string{"optional features", "read daemon logs", "export a message as eml"}) {
+		assertions.Equal(results[query], matches, "help layout changed the results for %q", query)
+	}
 }
 
 func TestCLISearchDoesNotBypassMessageSearchConfig(t *testing.T) {

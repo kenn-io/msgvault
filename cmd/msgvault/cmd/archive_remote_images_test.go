@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
@@ -15,12 +16,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestArchiveRemoteImagesRequiresTrackingConsentBeforeDispatch(t *testing.T) {
@@ -36,7 +37,7 @@ func TestArchiveRemoteImagesRequiresTrackingConsentBeforeDispatch(t *testing.T) 
 func TestArchivedRemoteImagesThroughDaemonAdapter(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	assert.True(attachmentProducingCommand([]string{"archive-remote-images", "--allow-tracking"}))
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	configuration := config.NewDefaultConfig()
 	configuration.Data.DataDir = t.TempDir()
 	src, err := st.GetOrCreateSource("eml", "user@example.com")
@@ -80,7 +81,6 @@ func TestConfiguredRemoteImageFetcherDefaultsOff(t *testing.T) {
 }
 
 func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
-	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	configuration, st := singleMessageArchive.open(t)
 	testCtx := withStoreResolverConfig(t, configuration)
@@ -101,7 +101,17 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 		Size: int64(len(content)), SourceAttachmentID: key, SourcePartKey: key, ContentID: key,
 		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
-	require.NoError(st.Close())
+	rebuilds := 0
+	previous := buildCacheAfterWrite
+	t.Cleanup(func() { buildCacheAfterWrite = previous })
+	buildCacheAfterWrite = func(_ context.Context, dbPath, analyticsDir string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
+		assert.Equal(configuration.DatabaseDSN(), dbPath)
+		assert.Equal(configuration.AnalyticsDir(), analyticsDir)
+		rebuilds++
+		return &cachebuild.Result{}, nil
+	}
+	before, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
 
 	command := newArchiveRemoteImagesCmd()
 	command.SetContext(testCtx)
@@ -111,17 +121,9 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 	require.NotNil(invocationFromCommand(command))
 	require.Same(configuration, invocationFromCommand(command).cfg)
 	require.NoError(command.ExecuteContext(testCtx))
-
-	engine, err := analytics.Open(t.Context(), configuration.AnalyticsDir(), "", nil)
+	assert.Equal(1, rebuilds, "reused images must refresh the outdated cache")
+	// Without a new revision the rebuild would keep the message's cached attachment count.
+	after, err := st.DerivedDataRevisionContext(t.Context())
 	require.NoError(err)
-	result, queryErr := engine.QuerySQL(testCtx, `
-		SELECT m.attachment_count, m.has_attachments, COUNT(a.attachment_id)
-		FROM messages m LEFT JOIN attachments a ON a.message_id = m.id
-		GROUP BY m.id, m.attachment_count, m.has_attachments`)
-	require.NoError(engine.Close())
-	require.NoError(queryErr)
-	require.Len(result.Rows, 1)
-	assert.Equal("1", fmt.Sprint(result.Rows[0][0]), "cached attachment count")
-	assert.Equal(true, result.Rows[0][1], "cached attachment filter flag")
-	assert.Equal("1", fmt.Sprint(result.Rows[0][2]), "cached Files entry")
+	assert.Equal(before+1, after, "reused images must mark derived data as changed")
 }

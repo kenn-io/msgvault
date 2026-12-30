@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/messageimport"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 const messageImportE2EBody = `{
@@ -40,7 +39,7 @@ const messageImportE2EBody = `{
 
 func newMessageImportE2EServer(t *testing.T) *api.Server {
 	t.Helper()
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	adapter := &storeAPIAdapter{
 		store: st,
 		messageImporter: messageimport.NewImporter(st, messageimport.Hooks{

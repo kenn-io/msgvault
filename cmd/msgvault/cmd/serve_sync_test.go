@@ -208,7 +208,7 @@ func TestServeLegacyIdentityMigration(t *testing.T) {
 		t.Run(when, func(t *testing.T) {
 			clearServerKeyEnvironment(t)
 			addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1})
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			cfg := lifecycleTestConfig(t.TempDir())
 			cfg.Server.APIPort = 0
 			cfg.Data.DatabaseURL = inventoryFixtureDSN(t, st)
@@ -271,7 +271,7 @@ func TestServeLegacyIdentityMigration(t *testing.T) {
 func TestSyncFullCreatesFirstGmailSourceWithLegacyIdentity(t *testing.T) {
 	cfg, listed := serviceAccountGmail(t)
 	cfg.Identity.Addresses = []string{"alias@example.test"}
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	adapter := &storeAPIAdapter{store: st, config: cfg}
 	const email = "user@example.com"
 	var output strings.Builder

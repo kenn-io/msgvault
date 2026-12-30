@@ -21,13 +21,12 @@ import (
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestResolveSlackSyncSourcesFiltersByTeam(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 
 	_, err := resolveSlackSyncSources(t.Context(), st, "")
 	require.ErrorContains(err, "no Slack workspaces registered")
@@ -53,7 +52,7 @@ func TestResolveSlackSyncSourcesFiltersByTeam(t *testing.T) {
 func TestResolveSlackSyncSourcesSkipsRetiredWorkspaces(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	retired, err := st.GetOrCreateSource(sourceTypeSlack, "T01:UOLD")
 	require.NoError(err)
 	active, err := st.GetOrCreateSource(sourceTypeSlack, "T02:UNEW")
@@ -76,7 +75,7 @@ func TestResolveSlackSyncSourcesSkipsRetiredWorkspaces(t *testing.T) {
 func TestScheduledSlackSyncSkipsRetiredMalformedWorkspace(t *testing.T) {
 	cfg := testConfigValue()
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	retired, err := st.GetOrCreateSource(sourceTypeSlack, "malformed-no-colon")
 	require.NoError(err)
 	active, err := st.GetOrCreateSource(sourceTypeSlack, "T09:UME")
@@ -105,7 +104,7 @@ func TestRunConfiguredSlackSyncIsolatesBrokenWorkspaces(t *testing.T) {
 	cfg := testConfigValue()
 
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 
 	// One malformed identifier and one workspace whose token file is
 	// missing: the scheduler entrypoint must report both without panicking
@@ -140,7 +139,7 @@ func TestRunConfiguredSlackSyncIsolatesBrokenWorkspaces(t *testing.T) {
 func TestScheduledSlackAttemptsResumeAfterInterruptedWorkspace(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	for _, identifier := range []string{"T01:U01", "T02:U02", "T03:U03"} {
 		_, err := st.GetOrCreateSource(sourceTypeSlack, identifier)
 		require.NoError(err)

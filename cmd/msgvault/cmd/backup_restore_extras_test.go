@@ -33,7 +33,7 @@ api_port = 8080
 `
 	dataDir := t.TempDir()
 	dbPath := filepath.Join(dataDir, "msgvault.db")
-	require.NoError(t, testutil.NewSQLiteTestStoreAt(t, dbPath).Close())
+	testutil.WriteSQLiteTestArchive(t, dbPath)
 	attachments := filepath.Join(dataDir, "attachments")
 	require.NoError(t, os.MkdirAll(attachments, 0o700))
 	clientFile := "client_secret" + "_test.json"

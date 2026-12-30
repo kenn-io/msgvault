@@ -85,7 +85,9 @@ func TestMain(m *testing.M) {
 	remoteAPISchemaCheckEnabled = false
 	os.Exit(testutil.RunWithTempHome(m, func(root, home string) error {
 		localEmbeddingsDir = func() (string, error) { return filepath.Join(home, "embeddings"), nil }
-		return setupCLITestEnvironment(context.Background(), root, home)
+		reused := filepath.Join(root, "reused-archives")
+		testutil.AllowSQLiteStoreReuse(reused)
+		return errors.Join(os.Mkdir(reused, 0o700), setupCLITestEnvironment(context.Background(), root, home))
 	}))
 }
 

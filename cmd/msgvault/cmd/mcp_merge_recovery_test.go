@@ -14,7 +14,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -45,7 +44,7 @@ func mergeRecoveryFixture(t *testing.T, st *store.Store) (int64, *store.PersonMe
 func TestMCPMergeRecoveryAgainstDaemon(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	absorbedParticipant, merged := mergeRecoveryFixture(t, st)
 	survivor := merged.Person.ID
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler)}))
@@ -139,7 +138,7 @@ func TestMCPMergeRecoveryAgainstDaemon(t *testing.T) {
 func TestMCPMergeRecoverySplitSelections(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	merge := func(survivor, absorbed *store.Person, key string) *store.PersonMergeResult {
 		merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{SurvivorID: survivor.ID, AbsorbedID: absorbed.ID, ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision, IdempotencyKey: key, Actor: "test"})
 		require.NoError(err)

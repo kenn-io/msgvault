@@ -67,7 +67,7 @@ func retireScheduledTestSource(t *testing.T, st *store.Store, sourceType, from, 
 func TestScheduledOmiSkipsRetiredSource(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	retireScheduledTestSource(t, st, omi.SourceType, "history", "active")
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -87,7 +87,7 @@ func TestScheduledOmiSkipsRetiredSource(t *testing.T) {
 
 func TestScheduledSynctechSMSSkipsRetiredSource(t *testing.T) {
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	retireScheduledTestSource(t, st, synctechsms.SourceType, "+15550000001", "+15550000002")
 	cfg := lifecycleTestConfig(t.TempDir())
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
@@ -104,7 +104,7 @@ func TestChatwootSyncSkipsRetiredInboxes(t *testing.T) {
 		t.Run(fmt.Sprint("mixed=", mixed), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			var paths []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				paths = append(paths, r.URL.Path)
@@ -201,7 +201,7 @@ func TestScheduledCalendarDiscoversNewSelectionAfterRetirement(t *testing.T) {
 		t.Run(fmt.Sprint(selected), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			retired, err := st.GetOrCreateSource(sourceTypeCalendar, "user@example.com/old")
 			require.NoError(err)
 			require.NoError(st.UpdateSourceSyncConfig(t.Context(), retired.ID,

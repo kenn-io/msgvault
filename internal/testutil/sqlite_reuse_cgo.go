@@ -37,6 +37,7 @@ import (
 var sqliteReuse struct {
 	mu   sync.Mutex
 	dir  string // set while a package reuses archives
+	all  bool   // NewTestStore and NewSQLiteTestStore reuse them too
 	next int
 	idle []*reusableSQLiteStore
 }
@@ -69,8 +70,33 @@ func ReuseSQLiteStores(m *testing.M) int {
 			_ = archive.close()
 		}
 	}()
-	sqliteReuse.dir = dir
+	sqliteReuse.dir, sqliteReuse.all = dir, true
 	return m.Run()
+}
+
+// AllowSQLiteStoreReuse lets NewReusedSQLiteTestStore keep its archives in dir,
+// which the caller creates and removes. Other test stores stay new. Use it from
+// TestMain in a package where some tests leave work running after they end,
+// because that work could write into the archive of the next test.
+func AllowSQLiteStoreReuse(dir string) { sqliteReuse.dir = dir }
+
+// NewReusedSQLiteTestStore is NewSQLiteTestStore on the archive of a finished
+// test. The caller must not leave work running that uses the store.
+func NewReusedSQLiteTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	if st := reusedSQLiteStore(t); st != nil {
+		return st
+	}
+	return NewSQLiteTestStore(t)
+}
+
+// reusedByDefault is reusedSQLiteStore in a package that reuses all archives.
+func reusedByDefault(t *testing.T) *store.Store {
+	t.Helper()
+	if !sqliteReuse.all {
+		return nil
+	}
+	return reusedSQLiteStore(t)
 }
 
 // reusedSQLiteStore returns the archive of a finished test with the content of
