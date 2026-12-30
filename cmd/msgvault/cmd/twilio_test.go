@@ -137,6 +137,8 @@ func TestTwilioAddRegistersPrimaryIdentity(t *testing.T) {
 	assert.Equal(t, "owner@example.com", identities[0].Address)
 }
 
+const syntheticTwilioAudio = "RIFF\x10\x00\x00\x00WAVEfmt \x00synthetic"
+
 // twilioSyncFixture registers a source whose account lists two calls across two
 // pages. Transcript endpoints answer 404 so every run carries a coverage diagnostic.
 func twilioSyncFixture(t *testing.T, recordingStatus string, mediaStatus int) *storeAPIAdapter {
@@ -160,6 +162,9 @@ func twilioSyncFixture(t *testing.T, recordingStatus string, mediaStatus int) *s
 		case strings.HasSuffix(r.URL.Path, ".wav"):
 			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(mediaStatus)
+			if mediaStatus == http.StatusOK {
+				_, _ = fmt.Fprint(w, syntheticTwilioAudio)
+			}
 		case strings.HasPrefix(r.URL.Path, accountPath+"/Calls/"):
 			n := 1
 			if strings.Contains(r.URL.Path, "CA00000000000000000000000000000002") {

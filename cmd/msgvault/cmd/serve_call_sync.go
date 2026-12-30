@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 type callSyncFlags struct {
@@ -28,8 +30,6 @@ func (a *storeAPIAdapter) runCallSync(ctx context.Context, args []string, emit f
 			err = errors.New("unexpected internal failure")
 		}
 	}()
-	defer a.store.ReloadSQLitePlannerStatistics(ctx)
-
 	var flags callSyncFlags
 	var cmd *cobra.Command
 	if args[0] == "sync-bland" {
@@ -39,16 +39,19 @@ func (a *storeAPIAdapter) runCallSync(ctx context.Context, args []string, emit f
 	}
 	clirun.AddLoggingFlags(cmd.Flags())
 	var writeErr error
-	out := archiveOutput(func(data string) error {
-		if writeErr == nil {
-			writeErr = emit(cliStreamStdout, data)
+	writer := func(stream string) archiveOutput {
+		return func(data string) error {
+			if writeErr == nil {
+				writeErr = emit(stream, data)
+			}
+			return writeErr
 		}
-		return writeErr
-	})
+	}
+	out := writer(cliStreamStdout)
 	cmd.SetArgs(args[1:])
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	cmd.SetOut(out)
-	cmd.SetErr(archiveOutput(func(data string) error { return emit(cliStreamStderr, data) }))
+	cmd.SetErr(writer(cliStreamStderr))
 	cmd.RunE = func(cmd *cobra.Command, positional []string) error {
 		return a.syncCalls(ctx, cmd, flags, positional, out)
 	}
@@ -64,7 +67,7 @@ func (a *storeAPIAdapter) runCallSync(ctx context.Context, args []string, emit f
 	}
 	// The proxy suppresses its own error line after a streamed diagnostic.
 	var message strings.Builder
-	renderCLIError(&message, classifyCLIError(cmd, err), false)
+	renderCLIError(&message, classifyCommandError(cmd, err, true), false)
 	if err := emit(cliStreamStderr, message.String()); err != nil {
 		return err
 	}
@@ -91,6 +94,23 @@ func (a *storeAPIAdapter) syncCalls(ctx context.Context, cmd *cobra.Command, fla
 	if err := logging.ValidateLevel(level); err != nil {
 		return err
 	}
+	trace, _ := cmd.Flags().GetBool("log-sql")
+	trace = trace || cfg.Log.SQLTrace
+	slow, _ := cmd.Flags().GetInt64("log-sql-slow-ms")
+	if slow == 0 {
+		slow = cfg.Log.SQLSlowMs
+	}
+	if verbose, _ := cmd.Flags().GetBool("verbose"); verbose {
+		level = "debug"
+	} else if level == "" && !trace {
+		level = "warn"
+	}
+	logs, err := logging.BuildHandler(logging.Options{FileDisabled: true, Stderr: cmd.ErrOrStderr(), LevelString: level})
+	if err != nil {
+		return err
+	}
+	defer logs.Close()
+	ctx = sqltrace.WithLogger(ctx, slog.New(logs.Handler), sqltrace.Options{FullTrace: trace, SlowMs: slow})
 
 	var after time.Time
 	if flags.after != "" {
@@ -142,6 +162,7 @@ func (a *storeAPIAdapter) syncCalls(ctx context.Context, cmd *cobra.Command, fla
 		}
 	}
 
+	defer a.store.ReloadSQLitePlannerStatistics(ctx)
 	var errs []error
 	for _, src := range sources {
 		if err := ctx.Err(); err != nil {

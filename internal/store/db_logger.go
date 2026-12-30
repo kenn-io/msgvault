@@ -81,7 +81,7 @@ func (d *loggedDB) QueryRowContext(
 	query, args = dbcore.Bind(query, args, d.rebind, d.postgres)
 	start := time.Now()
 	row := ReadDBContext(ctx, d.DB).QueryRowContext(ctx, query, args...)
-	sqltrace.Statement("queryrow", sqltrace.RequestIDFromContext(ctx), query, args, nil, time.Since(start))
+	sqltrace.Statement(ctx, "queryrow", query, args, nil, time.Since(start))
 	return row
 }
 
@@ -111,7 +111,7 @@ func (d *loggedDB) ExecContext(
 			rowsAffected = n
 		}
 	}
-	sqltrace.Statement("exec", sqltrace.RequestIDFromContext(ctx), query, args, err, elapsed,
+	sqltrace.Statement(ctx, "exec", query, args, err, elapsed,
 		slog.Int64("rows_affected", rowsAffected),
 	)
 	return res, err

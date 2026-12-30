@@ -1045,7 +1045,7 @@ func (s *Store) withTxLockedContext(
 		}
 		return err
 	}
-	sqltrace.Commit(time.Since(start))
+	sqltrace.Commit(ctx, time.Since(start))
 	return nil
 }
 

@@ -3,18 +3,23 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/twilio"
 )
@@ -107,11 +112,63 @@ func TestCallSyncCancellationAndScheduledYield(t *testing.T) {
 	assert.NoError(t, jobctx.ErrorAfterYield(scheduled, err))
 }
 
+func TestCallSyncUsesRunningArchive(t *testing.T) {
+	a := twilioSyncFixture(t, "completed", http.StatusOK)
+	pending := *a.config
+	pending.Data.DataDir = filepath.Join(t.TempDir(), "next")
+	require.NoError(t, pending.Save())
+	require.NoError(t, a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-twilio", "--limit=1"}}, nil))
+	messages, _, err := a.store.ListMessages(0, 10)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	refs, err := a.store.MessageProviderAttachments(t.Context(), messages[0].ID, "twilio:")
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	blobs, err := attachmentstore.New(packcatalog.New(a.store), a.config.AttachmentsDir())
+	require.NoError(t, err)
+	for _, ref := range refs {
+		data, _, err := blobs.ReadBounded(ref.ContentHash, 512)
+		require.NoError(t, err)
+		assert.Equal(t, syntheticTwilioAudio, string(data))
+	}
+	assert.NoDirExists(t, pending.Data.DataDir)
+}
+
+func TestCallSyncSQLDiagnostics(t *testing.T) {
+	a := twilioSyncFixture(t, "processing", http.StatusOK)
+	for _, flag := range []string{"--log-sql", "--verbose", "--log-level=debug"} {
+		_, stderr, err := runManualCallSync(t, a, "sync-twilio", flag)
+		require.NoError(t, err)
+		assert.Contains(t, stderr, "FROM sources")
+		assert.NotContains(t, stderr, "synthetic-token")
+	}
+	_, stderr, err := runManualCallSync(t, a, "sync-twilio")
+	require.NoError(t, err)
+	assert.NotContains(t, stderr, "FROM sources")
+}
+
+func TestCallSyncProviderTimeout(t *testing.T) {
+	a := twilioSyncFixture(t, "processing", http.StatusOK)
+	newTwilioClient = func(opts twilio.Options) (*twilio.Client, error) {
+		opts.HTTPClient = &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(iotest.ErrReader(context.DeadlineExceeded))}, nil
+		})}
+		return twilio.NewClient(opts)
+	}
+	_, stderr, err := runManualCallSync(t, a, "sync-twilio", "--probe")
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr, "read response: context deadline exceeded")
+	assert.NotContains(t, stderr, "daemon status")
+}
+
 func TestCallSyncStreamFailure(t *testing.T) {
 	adapter := twilioSyncFixture(t, "processing", http.StatusOK)
 	require.NoError(t, adapter.config.Save())
 	failure := errors.New("closed output")
-	for _, args := range [][]string{{"sync-twilio", "work"}, {"sync-twilio", "--probe"}, {"sync-twilio", "--after=bad"}} {
+	for _, args := range [][]string{
+		{"sync-twilio", "work"}, {"sync-twilio", "--probe"},
+		{"sync-twilio", "--log-sql"}, {"sync-twilio", "--after=bad"},
+	} {
 		err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(api.CLIRunEvent) error { return failure })
 		require.ErrorIs(t, err, failure)
 	}

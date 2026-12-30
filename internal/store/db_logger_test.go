@@ -84,7 +84,7 @@ func TestLogStmt_SlowQueryLogsAtInfo(t *testing.T) {
 
 	buf := logtest.Capture(t)
 	sqltrace.Statement(
-		"exec", "msgvault-42", "INSERT INTO t VALUES (?)", []any{"v"},
+		sqltrace.WithRequestID(t.Context(), "msgvault-42"), "exec", "INSERT INTO t VALUES (?)", []any{"v"},
 		nil, 100*time.Millisecond,
 	)
 
@@ -104,7 +104,7 @@ func TestLogStmt_VerySlowQueryPromotedToWarn(t *testing.T) {
 
 	buf := logtest.Capture(t)
 	sqltrace.Statement(
-		"exec", "msgvault-42", "INSERT INTO t VALUES (?)", []any{"v"},
+		sqltrace.WithRequestID(t.Context(), "msgvault-42"), "exec", "INSERT INTO t VALUES (?)", []any{"v"},
 		nil, 500*time.Millisecond, // 10x the 50ms threshold
 	)
 
@@ -369,7 +369,7 @@ func TestLogStmt_SlowQueryIncludesArgsShape(t *testing.T) {
 
 	buf := logtest.Capture(t)
 	sqltrace.Statement(
-		"query", "", "SELECT * FROM t WHERE id = ? AND src = ?",
+		t.Context(), "query", "SELECT * FROM t WHERE id = ? AND src = ?",
 		[]any{int64(42), "gmail"},
 		nil, 100*time.Millisecond,
 	)
@@ -398,7 +398,7 @@ func TestLogStmt_FullTraceOmitsArgs(t *testing.T) {
 
 	buf := logtest.Capture(t)
 	sqltrace.Statement(
-		"query", "", "SELECT * FROM t WHERE id = ?",
+		t.Context(), "query", "SELECT * FROM t WHERE id = ?",
 		[]any{int64(42)},
 		nil, 1*time.Millisecond,
 	)
