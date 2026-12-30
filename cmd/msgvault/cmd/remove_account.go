@@ -216,7 +216,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	}
 	if source.SourceType == sourceTypeMatrix && !credentialLockHeld {
 		cleanup()
-		return matrixsource.WithCredentialLifecycleLock(cfg.TokensDir(), func() error {
+		return matrixsource.WithCredentialLifecycleLock(cmd.Context(), cfg.TokensDir(), func() error {
 			return runRemoveAccountLocalWithCredentialLock(cmd, args, true)
 		})
 	}

@@ -73,7 +73,7 @@ m.login.token from the homeserver login flow and pass --login-token-file.`,
 			}
 
 			loginSecret := os.Getenv(clirun.EnvMatrixLoginSecret)
-			return matrixsource.WithCredentialLifecycleLock(tokensDir, func() error {
+			return matrixsource.WithCredentialLifecycleLock(cmd.Context(), tokensDir, func() error {
 				return addMatrixAccount(cmd, state, tokensDir, loginSecret)
 			})
 		},

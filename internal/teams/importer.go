@@ -175,12 +175,12 @@ func (imp *Importer) BackfillInlineMedia(ctx context.Context, opts ImportOptions
 
 	each := imp.store.ForEachTeamsHostedContentBody
 	if opts.OnlyIncomplete {
-		each = func(sourceID int64, fn func(messageID int64, bodyHTML string) error) error {
+		each = func(ctx context.Context, sourceID int64, fn func(messageID int64, bodyHTML string) error) error {
 			return imp.store.ForEachTeamsIncompleteHostedContentBody(ctx, sourceID, opts.MediaPolicy, fn)
 		}
 	}
 	resolver := newRosterResolver(imp)
-	err = each(src.ID, func(messageID int64, bodyHTML string) error {
+	err = each(ctx, src.ID, func(messageID int64, bodyHTML string) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
