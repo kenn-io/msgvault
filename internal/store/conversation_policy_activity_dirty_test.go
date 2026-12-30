@@ -18,12 +18,13 @@ import (
 // A completed write may be interrupted before its provider batching seam.
 // Configure/expiry must recover that hint without requiring another sync.
 func TestConversationPolicyActivityDirtyRecovery(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, operation := range []string{"upsert", "persist", "mention", "reply", "clear reply", "replace reply", "withdraw own", "move own", "from"} {
 		t.Run(operation, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			f := newActivityFixture(t)
+			f := newActivityFixtureOn(t, shared)
 			settings := conversationpolicy.RecommendedSettings()
 			parent := f.message(t, "parent", activityNow.AddDate(-3, 0, 0), true)
 			child := f.message(t, "child", activityNow.Add(-time.Hour), false)
