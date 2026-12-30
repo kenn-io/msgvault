@@ -1224,8 +1224,11 @@ max_input_chars = 2000
 `},
 		{name: "table false with shared built-in choice", snippet: "\n[vector]\nenabled = false\n"},
 		{name: "concurrent false during shared lookup", snippet: "\n[vector]\nenabled = false\n", listed: true, raceSet: true, wantShared: true},
+		// Turning on must rewrite the key as the owner spelled it.
+		{name: "manual Turn on builtin after mixed-case false", snippet: "\n[vector]\nEnabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on builtin after explicit false", snippet: "\n[vector]\nenabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on shared server after explicit false", snippet: "\n[vector]\nenabled = false\n", listed: true, manual: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
+		{name: "manual Turn on shared server after mixed-case false", snippet: "\n[vector]\nEnabled = false\n", listed: true, manual: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
 		{name: "explicit true keeps own provider", model: "custom-model", listed: true, wantEnabled: true, wantModel: "custom-model"},
 		{name: "unset vector table follows shared server", snippet: "\n[vector]\nbackend = \"sqlite-vec\"\n", listed: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
 		{name: "missing config file follows shared server", listed: true, removeFile: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
