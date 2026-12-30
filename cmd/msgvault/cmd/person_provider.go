@@ -956,135 +956,42 @@ func runPersonProviderRemove(
 		}
 		return personProviderRemoval{Name: name, Removed: true, DaemonRestartRequired: true}, nil
 	}
-	if !exists {
-		// Revoking every saved policy that used the key also covers a running
-		// one, so this needs no running-policy fingerprint.
-		if err := removeUnconfiguredPersonProviderKey(command, deps, name); err != nil {
-			return personProviderRemoval{}, err
-		}
-		return personProviderRemoval{Name: name, Removed: true, unconfigured: true}, nil
-	}
-	if daemonRunning {
+	if exists && daemonRunning {
 		return personProviderRemoval{}, errors.New("cannot identify the running people provider policy; stop the daemon before removing a profile")
 	}
-	if deps.editConfigTables == nil || deps.restoreConfigFile == nil {
-		return personProviderRemoval{}, errors.New("people provider config editing is unavailable")
-	}
-	active := configured.Provider.Name == name
-	if active && configured.Enabled {
-		return personProviderRemoval{}, fmt.Errorf("cannot remove active people provider profile %q while people sweep is enabled", name)
-	}
-	profileConfig := configured
-	profileConfig.Enabled = true
-	profileConfig.Provider = peoplesweep.ProviderSelection{Name: name}
-	profile, err := profileConfig.Profile()
-	if err != nil {
-		return personProviderRemoval{}, err
-	}
-	edits := make([]config.TableEdit, 0, 2)
-	if active {
-		names := make([]string, 0, len(configured.Providers)-1)
-		for candidate := range configured.Providers {
-			if candidate != name {
-				names = append(names, candidate)
-			}
-		}
-		slices.Sort(names)
-		if len(names) == 0 {
-			return personProviderRemoval{}, errors.New("cannot remove the only configured people provider profile")
-		}
-		edits = append(edits, config.TableEdit{
-			Path: []string{"people", "sweep"}, Values: map[string]any{"provider": names[0]},
-		})
-	}
-	edits = append(edits, config.TableEdit{
-		Path: []string{"people", "sweep", "providers", name}, Remove: true,
-	})
-	if err := config.ValidateConfigTableEdits(before, edits); err != nil {
-		return personProviderRemoval{}, err
-	}
 	var credentials peoplesweep.CredentialStore
-	var credentialRevision string
-	if provider.Credential == peoplesweep.CredentialStored {
+	if !exists || provider.Credential == peoplesweep.CredentialStored {
 		credentials, err = deps.setup.resolveCredentialStore()
 		if err != nil {
 			return personProviderRemoval{}, err
 		}
-		var present bool
-		credentialRevision, present, err = credentials.Revision(name, provider.Endpoint)
-		if err == nil && !present {
-			err = fmt.Errorf("%w for profile %q", peoplesweep.ErrCredentialNotFound, name)
-		}
-		if err != nil {
-			return personProviderRemoval{}, fmt.Errorf("preflight stored people provider credential deletion: %w", err)
-		}
 	}
-	after, err := deps.editConfigTables(before.ETag, edits)
+	saved, err := config.LoadConfigFile(before, "")
 	if err != nil {
-		if errors.Is(err, config.ErrConfigChanged) {
-			return personProviderRemoval{}, errors.Join(err, restoreRemovedPersonProviderConfig(deps, after, before))
-		}
 		return personProviderRemoval{}, err
 	}
-	rollback := func(cause error) error {
-		return errors.Join(cause, restoreRemovedPersonProviderConfig(deps, after, before))
-	}
-
-	st, cleanup, openErr := deps.openStore()
-	if openErr != nil {
-		return personProviderRemoval{}, rollback(openErr)
-	}
-	defer cleanup()
-	if err := peoplesweep.RevokeProviderAuthority(command.Context(), st, personProviderConsentActor, profile.Fingerprint); err != nil {
-		return personProviderRemoval{}, rollback(err)
-	}
-	if provider.Credential == peoplesweep.CredentialStored {
-		if _, err := credentials.DeleteIfRevision(name, credentialRevision); err != nil {
-			restoreErr := restoreRemovedPersonProviderConfig(deps, after, before)
-			return personProviderRemoval{}, errors.Join(err, restoreErr,
-				errors.New("exact people provider consent remains revoked"))
-		}
-	}
-	return personProviderRemoval{Name: name, Removed: true}, nil
-}
-
-// removeUnconfiguredPersonProviderKey deletes a stored key left behind when
-// its profile was removed from the config by other means. Nothing else can
-// delete it, and it would block adding a profile with the same name.
-func removeUnconfiguredPersonProviderKey(
-	command *cobra.Command, deps personProviderCommandDeps, name string,
-) error {
-	credentials, err := deps.setup.resolveCredentialStore()
-	if err != nil {
-		return err
-	}
+	// No daemon runs a policy here.
+	saved.People.Sweep = peoplesweep.Config{}
 	st, cleanup, err := deps.openStore()
 	if err != nil {
-		return err
+		return personProviderRemoval{}, err
 	}
 	defer cleanup()
-	err = personenrollment.RemoveUnconfiguredKey(command.Context(), personenrollment.UnconfiguredKeyRemoval{
-		Name: name, Actor: personProviderConsentActor, Store: st, Credentials: credentials,
-		Unconfigured: func() (bool, error) {
-			current, err := deps.readConfigFile()
-			if err != nil {
-				return false, err
-			}
-			configured, err := personProviderConfigFromSnapshot(deps, current)
-			if err != nil {
-				return false, err
-			}
-			_, exists := configured.Providers[name]
-			return !exists, nil
-		},
-	})
-	if errors.Is(err, personenrollment.ErrProfileMissing) {
-		return fmt.Errorf("people provider profile %q is not configured", name)
+	_, err = personenrollment.NewService(saved, st, personProviderConsentActor).
+		RemoveProfile(command.Context(), before.ETag, name, credentials)
+	switch {
+	case errors.Is(err, personenrollment.ErrProfileMissing):
+		return personProviderRemoval{}, fmt.Errorf("people provider profile %q is not configured", name)
+	case errors.Is(err, personenrollment.ErrProfileActive):
+		return personProviderRemoval{}, fmt.Errorf("cannot remove active people provider profile %q while people sweep is enabled", name)
+	case errors.Is(err, personenrollment.ErrOnlyProfile):
+		return personProviderRemoval{}, errors.New("cannot remove the only configured people provider profile")
+	case err != nil && !exists:
+		return personProviderRemoval{}, fmt.Errorf("delete stored key of unconfigured people provider profile %q: %w", name, err)
+	case err != nil:
+		return personProviderRemoval{}, err
 	}
-	if err != nil {
-		return fmt.Errorf("delete stored key of unconfigured people provider profile %q: %w", name, err)
-	}
-	return nil
+	return personProviderRemoval{Name: name, Removed: true, unconfigured: !exists}, nil
 }
 
 // personProviderRemoval also records whether only a leftover stored key was removed.
@@ -1108,16 +1015,6 @@ func writePersonProviderRemoval(w io.Writer, removal personProviderRemoval) erro
 	_, _ = fmt.Fprintf(w, "Removed people provider profile %q; audit history was retained.\n", removal.Name)
 	if removal.DaemonRestartRequired {
 		writePersonProviderDaemonRestartNotice(w)
-	}
-	return nil
-}
-
-func restoreRemovedPersonProviderConfig(
-	deps personProviderCommandDeps,
-	after, before config.ConfigFile,
-) error {
-	if _, err := deps.restoreConfigFile(after, before); err != nil {
-		return fmt.Errorf("restore removed people provider config: %w", err)
 	}
 	return nil
 }
