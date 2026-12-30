@@ -20,26 +20,28 @@ func TestPromoClaim(t *testing.T) {
 	t.Setenv(promo.OptOutEnv, "")
 	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Logger: testLogger()})
-	claim := func(peer, host, forwarded string) *httptest.ResponseRecorder {
+	claim := func(peer, host, origin, forwarded string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/promo/claim", nil)
 		r.RemoteAddr, r.Host = peer, host
+		r.Header.Set("Origin", origin)
 		if forwarded != "" {
 			r.Header.Set("X-Forwarded-For", forwarded)
 		}
 		return serveTelemetry(srv, r)
 	}
-	const local, host = "127.0.0.1:4242", "127.0.0.1:8080"
+	const local, host, own = "127.0.0.1:4242", "127.0.0.1:8080", "http://127.0.0.1:8080"
 
-	assert.NotEqual(t, http.StatusOK, claim("192.0.2.1:4242", host, "").Code, "another computer")
-	assert.NotEqual(t, http.StatusOK, claim(local, "mail.example.com", "").Code, "public host")
-	assert.NotEqual(t, http.StatusOK, claim(local, host, "192.0.2.1").Code, "reverse proxy")
+	assert.NotEqual(t, http.StatusOK, claim("192.0.2.1:4242", host, own, "").Code, "another computer")
+	assert.NotEqual(t, http.StatusOK, claim(local, "mail.example.com", "http://mail.example.com", "").Code, "public host")
+	assert.NotEqual(t, http.StatusOK, claim(local, host, own, "192.0.2.1").Code, "reverse proxy")
+	assert.NotEqual(t, http.StatusOK, claim(local, host, "http://127.0.0.1:5173", "").Code, "local proxy that rewrites Host")
 	cfg.DisablePromo = true
-	assert.Equal(t, http.StatusNoContent, claim(local, host, "").Code, "opted out")
+	assert.Equal(t, http.StatusNoContent, claim(local, host, own, "").Code, "opted out")
 	cfg.DisablePromo = false
-	first := claim(local, host, "")
+	first := claim(local, host, own, "")
 	assert.Equal(t, http.StatusOK, first.Code)
 	assert.JSONEq(t, `{"text":"`+promo.Text+`","url":"`+promo.URL+`"}`, first.Body.String())
-	assert.Equal(t, http.StatusNoContent, claim(local, host, "").Code, "already seen")
+	assert.Equal(t, http.StatusNoContent, claim(local, host, own, "").Code, "already seen")
 }
 
 func TestTelemetryRouteAcceptsBetaNoticeEvents(t *testing.T) {

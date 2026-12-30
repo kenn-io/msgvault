@@ -35935,15 +35935,6 @@ paths:
       summary: End a relationship or replace its notes
       tags:
         - API
-  /api/v1/promo/claim:
-    post:
-      operationId: claimPromoNotice
-      responses:
-        "200":
-          description: OK
-        default:
-          description: Error
-      summary: Claim the one-time Kenn app notice
   /api/v1/query:
     post:
       operationId: runQuery
