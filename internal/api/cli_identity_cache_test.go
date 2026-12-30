@@ -7,10 +7,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/store"
@@ -105,6 +107,27 @@ func assertNoPendingCacheBuild(t *testing.T, wrapped *stubIdentityRebuildStore) 
 		t.Fatalf("unexpected background cache build (fullRebuild=%v)", fullRebuild)
 	default:
 	}
+}
+
+func TestIdentityCacheRebuildPreventsIdleShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wrapped := newStubIdentityRebuildStore(nil, make(chan bool, 1))
+		wrapped.stopped = make(chan error, 1)
+		srv := NewServer(&config.Config{}, wrapped, nil, testLogger())
+		fired := make(chan struct{}, 1)
+		srv.idleTracker = idletrack.New(time.Minute, func() { fired <- struct{}{} })
+
+		srv.scheduleAccountIdentityCacheRebuild()
+		requireCacheBuild(t, wrapped)
+		go srv.idleTracker.Run(t.Context())
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		assert.Empty(t, fired, "a running rebuild must prevent idle shutdown")
+
+		require.NoError(t, srv.Shutdown(t.Context()))
+		synctest.Wait()
+		assert.NotEmpty(t, fired, "a finished rebuild must let the daemon idle out")
+	})
 }
 
 func TestShutdownCancelsIdentityCacheRebuild(t *testing.T) {

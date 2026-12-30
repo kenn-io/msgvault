@@ -3684,7 +3684,10 @@ func (s *Server) scheduleAccountIdentityCacheRebuild() {
 	}
 	// The build outlives the request, but shutdown cancels it. The next
 	// build detects the outstanding identity revision and repairs the cache.
+	finishIdle, _ := s.idleTracker.BeginMaintenanceWorkContext(s.importContext)
 	go func() {
+		defer finishIdle()
+
 		// Background gate work, not request work: nothing waits on this
 		// build, and it must not preempt a scheduled sync holding the gate.
 		done, ok := s.beginBackgroundOperationGateWork(s.importContext, "an analytics cache rebuild")
