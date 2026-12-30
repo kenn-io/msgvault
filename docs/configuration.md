@@ -1587,6 +1587,12 @@ again while its old copy was still in the cache. Email dated earlier than the
 first page also waits. To select new email for bulk actions, reload after the
 cache updates.
 
+During a first sync, before the cache has any messages, **Messages** shows all
+the mail saved so far, and full-text search works. If you open the page before
+any mail is saved, it checks every 5 seconds and fills in by itself. Reload to
+see mail saved after that. The list also reloads when the cache is ready.
+Filters may find nothing until then.
+
 In `auto` mode on SQLite without a usable cache, **Messages** serves live
 archive rows while the cache rebuilds and after a failed build, showing a
 recovery notice if a build fails. Grouping, person filters, semantic search,
