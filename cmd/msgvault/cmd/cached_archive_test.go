@@ -109,7 +109,7 @@ func (a *cachedArchive) build(t *testing.T) {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		info, err := entry.Info()
+		info, err := os.Stat(path)
 		if err != nil {
 			return err
 		}
