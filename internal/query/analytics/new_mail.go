@@ -108,7 +108,8 @@ func (e *LiveExploreEngine) newMailIDs(ctx context.Context, after int64, limit i
 		if err != nil {
 			return nil, err
 		}
-		email += " AND m.id IN (SELECT value FROM json_each(?))"
+		// Unary + keeps SQLite on the m.id > ? range instead of looking up every match.
+		email += " AND +m.id IN (SELECT value FROM json_each(?))"
 		args = append(args, string(encoded))
 	}
 	rows, err := e.QueryContext(ctx, `
