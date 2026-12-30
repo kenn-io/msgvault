@@ -1307,9 +1307,7 @@ func TestContentChangedAt_NoncanonicalDefaultIsRejected(t *testing.T) {
 	assert := assert.New(t)
 
 	dbPath := filepath.Join(t.TempDir(), "drifted-default.db")
-	seed, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(err, "open seed store")
-	require.NoError(seed.InitSchema(), "seed InitSchema")
+	seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	const driftedDefault = `'2000-01-01 00:00:00'`
 	rewriteMessagesContentChangedAtDefault(t, seed, driftedDefault)
 	require.NoError(seed.Close(), "close seed store")

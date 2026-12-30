@@ -185,10 +185,7 @@ func TestApplySenderRepairRejectsChangedRawMIME(t *testing.T) {
 func TestApplySenderRepairSerializesConcurrentFromWriter(t *testing.T) {
 	require := require.New(t)
 	dbPath := filepath.Join(t.TempDir(), "sender-repair-lock.db")
-	repairStore, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(err, "open repair store")
-	t.Cleanup(func() { _ = repairStore.Close() })
-	require.NoError(repairStore.InitSchema(), "init repair store")
+	repairStore := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	writerStore, err := store.OpenForTest(t.Context(), dbPath)
 	require.NoError(err, "open concurrent writer store")
 	t.Cleanup(func() { _ = writerStore.Close() })
@@ -241,7 +238,7 @@ func TestApplySenderRepairSerializesConcurrentFromWriter(t *testing.T) {
 		<-repairDone
 		require.FailNow("concurrent From writer bypassed sender-repair lock",
 			"ReplaceMessageRecipients returned early: %v", writerErr)
-	case <-time.After(time.Second):
+	case <-time.After(100 * time.Millisecond):
 	}
 
 	close(release)
@@ -387,9 +384,7 @@ func newLegacyNullableMessageTypeStore(t *testing.T) (*store.Store, int64, int64
 	t.Helper()
 	require := require.New(t)
 	dbPath := filepath.Join(t.TempDir(), "legacy-null-message-type.db")
-	seed, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(err, "open seed store")
-	require.NoError(seed.InitSchema(), "init seed schema")
+	seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	ctx := t.Context()
 	conn, err := seed.DB().Conn(ctx)

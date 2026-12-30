@@ -298,7 +298,7 @@ func TestRevokeAllPersonEnrichmentConsentsSerializesRacingGrant(t *testing.T) {
 	select {
 	case grant = <-grantDone:
 		grantFinishedBeforeRelease = true
-	case <-time.After(time.Second):
+	case <-time.After(100 * time.Millisecond):
 	}
 	close(release)
 	revoked := <-revokeDone

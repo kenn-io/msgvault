@@ -171,10 +171,8 @@ func TestCardDAVInferenceMigrationPreservesNewerState(t *testing.T) {
 func TestCardDAVInferenceMigrationRunsAfterLegacyColumnMigrations(t *testing.T) {
 	require := require.New(t)
 	path := filepath.Join(t.TempDir(), "legacy.db")
-	st, err := Open(path)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
-	_, err = st.db.Exec(`INSERT INTO persons(vcard_uid, display_name) VALUES ('legacy', 'Legacy Person')`)
+	st := sqliteTestStoreAt(t, path)
+	_, err := st.db.Exec(`INSERT INTO persons(vcard_uid, display_name) VALUES ('legacy', 'Legacy Person')`)
 	require.NoError(err)
 	// An archive from before is_sensitive existed gains that column only from
 	// LegacyColumnMigrations, so the backfill's projection must not run first.
@@ -197,9 +195,7 @@ func TestCardDAVInferenceMigrationV2MarksInferredContactProfilesForReview(t *tes
 	require := require.New(t)
 	assert := assert.New(t)
 	path := filepath.Join(t.TempDir(), "upgraded.db")
-	st, err := Open(path)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, path)
 	var contactOnly, declared int64
 	require.NoError(st.db.QueryRow(`INSERT INTO persons(vcard_uid, display_name) VALUES ('contact-only', 'Contact Only') RETURNING id`).Scan(&contactOnly))
 	require.NoError(st.db.QueryRow(`INSERT INTO persons(vcard_uid, display_name) VALUES ('declared', 'Declared') RETURNING id`).Scan(&declared))
@@ -217,7 +213,7 @@ func TestCardDAVInferenceMigrationV2MarksInferredContactProfilesForReview(t *tes
 		}
 		return nil
 	}))
-	_, err = st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationCardDAVInferenceExportStateV2)
+	_, err := st.db.Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationCardDAVInferenceExportStateV2)
 	require.NoError(err)
 	require.NoError(st.Close())
 

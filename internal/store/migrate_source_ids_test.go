@@ -26,10 +26,7 @@ func TestMigrateSourceIDs(t *testing.T) {
 			if tc.empty {
 				path = ":memory:"
 			}
-			st, err := store.OpenForTest(ctx, path)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, st.Close()) })
-			require.NoError(t, st.InitSchemaContext(ctx))
+			st := testutil.NewSQLiteTestStoreAt(t, path)
 			var ddl string
 			require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE name = 'sources'").Scan(&ddl))
 			exec := func(query string, args ...any) {
