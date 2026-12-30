@@ -2,6 +2,7 @@ package sqliteutil
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -83,4 +84,23 @@ func (n *NullableTimestamp) Scan(src any) error {
 	default:
 		return fmt.Errorf("nullableTimestamp: unsupported scan type %T", src)
 	}
+}
+
+// RequiredTimestamp rejects missing or malformed values. Feed watermarks are
+// cursor state, so silently treating corruption as a zero timestamp would make
+// consumers replay or skip data.
+type RequiredTimestamp struct {
+	Time time.Time
+}
+
+func (r *RequiredTimestamp) Scan(src any) error {
+	var timestamp NullableTimestamp
+	if err := timestamp.Scan(src); err != nil {
+		return fmt.Errorf("content_changed_at: %w", err)
+	}
+	if !timestamp.Valid {
+		return errors.New("content_changed_at is NULL or is not a valid timestamp")
+	}
+	r.Time = timestamp.Time
+	return nil
 }

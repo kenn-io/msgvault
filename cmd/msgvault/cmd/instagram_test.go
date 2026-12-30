@@ -22,7 +22,10 @@ import (
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
 )
 
 func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
@@ -80,6 +83,7 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 	})
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Data.DataDir = t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	second := profile
 	second.Identifier, second.AppID = "second", "99"
 	ads := profile
@@ -135,11 +139,11 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 	cmd = newSyncInstagramCommentsCmd()
 	cmd.SetArgs([]string{"--max-requests", "0"})
 	require.ErrorContains(cmd.Execute(), "positive")
-	fixture := newAttachmentMaintenanceFixture(t)
-	sched := scheduler.New(func(context.Context, string) error { return errors.New("unexpected account dispatcher") }).WithLogger(fixture.maintenance.logger)
+	fixture := packfixture.New(t, attachmentjobs.New, true)
+	sched := scheduler.New(func(context.Context, string) error { return errors.New("unexpected account dispatcher") }).WithLogger(fixture.Logger)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	calls := 0
-	require.NoError(registerScheduledInstagramCommentsJob(sched, profile, fixture.maintenance, func(context.Context) error { calls++; return nil }))
+	require.NoError(registerScheduledInstagramCommentsJob(sched, profile, fixture.Maintenance, func(context.Context) error { calls++; return nil }))
 	job, ok := api.SchedulerJobNameForSource(meta.InstagramSourceType, meta.InstagramSourceIdentifier(profile.AppID, profile.PageID, profile.InstagramAccountID))
 	require.True(ok)
 	require.NoError(sched.TriggerJob(job))
@@ -153,8 +157,8 @@ func TestInstagramScheduledTextSyncDoesNotWaitForAttachmentMaintenance(t *testin
 		// Real coordinator and job registration: a text-only job must run
 		// while blob maintenance owns its exclusive lease. No archive or blob
 		// directory is needed to exercise this scheduler boundary.
-		maintenance := &attachmentMaintenance{coordinator: packstore.NewCoordinator()}
-		lease, err := maintenance.coordinator.AcquireMaintenance(t.Context())
+		maintenance := &attachmentjobs.Maintenance{Coordinator: packstore.NewCoordinator()}
+		lease, err := maintenance.Coordinator.AcquireMaintenance(t.Context())
 		require.NoError(err)
 		sched := scheduler.New(func(context.Context, string) error {
 			return errors.New("unexpected account dispatch")

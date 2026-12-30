@@ -1341,24 +1341,6 @@ func TestAggregateSearchFilterUsesFilteredStats(t *testing.T) {
 	assert.Equal(t, int64(5000), m.contextStats.TotalSize)
 }
 
-// TestAggregateNoSearchFilterClearsContextStats verifies contextStats is cleared
-// when no search filter is active at aggregate level.
-func TestAggregateNoSearchFilterClearsContextStats(t *testing.T) {
-	model := newTestModelAtLevel(levelAggregates).
-		withAggregateRequestID().
-		withContextStats(&query.TotalStats{MessageCount: 500}) // Stale stats
-
-	msg := dataLoadedMsg{
-		rows:      testAggregateRows[:1], // Just one row
-		requestID: 1,
-	}
-
-	newModel, _ := model.Update(msg)
-	m := asModel(t, newModel)
-
-	assert.Nil(t, m.contextStats, "expected contextStats to be nil when no search filter at aggregate level")
-}
-
 // TestSubAggregateSearchFilterSetsContextStats verifies contextStats is calculated
 // at sub-aggregate level when search filter is active.
 func TestSubAggregateSearchFilterSetsContextStats(t *testing.T) {

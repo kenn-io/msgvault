@@ -9,12 +9,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calendarwindow"
+	"go.kenn.io/msgvault/internal/meetinglink"
 )
 
 func TestMeetingRecordICSNotes(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, mode := range []string{"file", "email"} {
 		t.Run(mode, func(t *testing.T) {
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			source := icsSource(t, st)
 			raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nORGANIZER:mailto:organizer@example.com")
 			if mode == "email" {
@@ -29,7 +32,7 @@ func TestMeetingRecordICSNotes(t *testing.T) {
 			ids := emailEvents(t, st, source)
 			require.Len(t, ids, 1)
 			_, note := projectionFixture(t, st, "twenty-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"family@example.com","startsAt":"2027-03-02T12:00:00Z"}}`)
-			for _, seed := range []MeetingLinkRef{{Kind: "evt", MessageID: ids[0]}, {Kind: "msg", MessageID: note}} {
+			for _, seed := range []meetinglink.Ref{{Kind: "evt", MessageID: ids[0]}, {Kind: "msg", MessageID: note}} {
 				record, err := st.MeetingRecordContext(t.Context(), seed)
 				require.NoError(t, err)
 				assert.Equal(t, []int64{note}, record.MessageIDs)
@@ -41,9 +44,10 @@ func TestMeetingRecordICSNotes(t *testing.T) {
 }
 
 func TestMeetingRecordICSRangeEdit(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, withMaster := range []bool{false, true} {
 		t.Run(strconv.FormatBool(withMaster), func(t *testing.T) {
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			source := icsSource(t, st)
 			if withMaster {
 				_, err := importICalendarForTest(t, st, source, calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=20"))
@@ -53,7 +57,7 @@ func TestMeetingRecordICSRangeEdit(t *testing.T) {
 			require.NoError(t, err)
 			ids := emailEvents(t, st, source)
 			edit := ids[len(ids)-1]
-			record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: edit})
+			record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: edit})
 			require.NoError(t, err)
 			require.Len(t, record.Links, 1)
 			assert.Equal(t, edit, record.Links[0].MessageID)
@@ -61,7 +65,7 @@ func TestMeetingRecordICSRangeEdit(t *testing.T) {
 			assert.Equal(t, time.Date(2027, 3, 3, 14, 0, 0, 0, time.UTC), *record.Links[0].Start)
 			require.NotNil(t, record.Links[0].End)
 			assert.Equal(t, time.Date(2027, 3, 3, 15, 0, 0, 0, time.UTC), *record.Links[0].End)
-			assert.Contains(t, record.Unexpandable, CalendarUnexpandable{MessageID: edit, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
+			assert.Contains(t, record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: edit, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
 			from := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
 			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 2))
 			require.NoError(t, err)
@@ -86,7 +90,7 @@ func TestMeetingRecordICSSeparateEditWithRange(t *testing.T) {
 	require.Len(t, ids, 3)
 	edit := ids[2]
 	_, note := projectionFixture(t, st, "separate-edit", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"family@example.com","startsAt":"2027-03-04T12:00:00Z"}}`)
-	for _, ref := range []MeetingLinkRef{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: note}} {
+	for _, ref := range []meetinglink.Ref{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: note}} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		require.NoError(t, err)
 		require.Len(t, record.Links, 1)
@@ -94,7 +98,7 @@ func TestMeetingRecordICSSeparateEditWithRange(t *testing.T) {
 		assert.Equal(t, []int64{note}, record.MessageIDs)
 		require.NotNil(t, record.Links[0].Start)
 		assert.Equal(t, time.Date(2027, 3, 4, 15, 0, 0, 0, time.UTC), *record.Links[0].Start)
-		assert.Contains(t, record.Unexpandable, CalendarUnexpandable{MessageID: ids[1], Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
+		assert.Contains(t, record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: ids[1], Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
 	}
 	from := time.Date(2027, 3, 4, 0, 0, 0, 0, time.UTC)
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
@@ -121,7 +125,7 @@ func TestMeetingRecordICSProjectionUpgrade(t *testing.T) {
 		row := calendarRows(t, st, id)[0]
 		assert.Equal(t, "family@example.com", row.Event.ICalUID)
 		assert.NotEmpty(t, row.Event.ProviderEventID)
-		if row.Event.Kind == calendarExceptionKind {
+		if row.Event.Kind == calendarwindow.ExceptionKind {
 			assert.NotEmpty(t, row.Event.SeriesProviderID)
 		}
 	}
@@ -146,7 +150,7 @@ func TestFrozenICSUntimedCancellation(t *testing.T) {
 	master := string(calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=20\r\nSUMMARY:Original"))
 	st, series, cancel := frozenICSFixture(t, master, "CANCEL", "RECURRENCE-ID:20270304T120000Z\r\nSTATUS:CANCELLED")
 	_, note := projectionFixture(t, st, "cancel-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"family@example.com","startsAt":"2027-03-04T12:00:00Z"}}`)
-	for _, ref := range []MeetingLinkRef{{Kind: "evt", MessageID: cancel}, {Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270304T120000Z")}, {Kind: "msg", MessageID: note}} {
+	for _, ref := range []meetinglink.Ref{{Kind: "evt", MessageID: cancel}, {Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270304T120000Z")}, {Kind: "msg", MessageID: note}} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		require.NoError(t, err)
 		require.Len(t, record.Links, 1)
@@ -162,7 +166,7 @@ func TestFrozenICSTimedEditSeriesRef(t *testing.T) {
 	master := string(calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=20"))
 	st, series, edit := frozenICSFixture(t, master, "REQUEST", "RECURRENCE-ID:20270304T120000Z\r\nDTSTART:20270304T150000Z\r\nDURATION:PT1H")
 	_, note := projectionFixture(t, st, "timed-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"family@example.com","startsAt":"2027-03-04T12:00:00Z"}}`)
-	record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270304T120000Z")})
+	record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270304T120000Z")})
 	require.NoError(t, err)
 	require.Len(t, record.Links, 1)
 	assert.Equal(t, edit, record.Links[0].MessageID)
@@ -173,11 +177,11 @@ func TestFrozenICSManualDecisionOnEditedOccurrence(t *testing.T) {
 	master := string(calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=20"))
 	st, series, edit := frozenICSFixture(t, master, "REQUEST", "RECURRENCE-ID:20270304T120000Z\r\nDTSTART:20270304T150000Z\r\nDURATION:PT1H")
 	_, note := projectionFixture(t, st, "frozen-manual-note", "meeting_json", `{}`)
-	seriesRef := MeetingLinkRef{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270304T120000Z")}
-	noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
+	seriesRef := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270304T120000Z")}
+	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
 	_, err := st.DecideMeetingLinkContext(t.Context(), seriesRef, noteRef, "link")
 	require.NoError(t, err)
-	for _, ref := range []MeetingLinkRef{seriesRef, {Kind: "evt", MessageID: edit}, noteRef} {
+	for _, ref := range []meetinglink.Ref{seriesRef, {Kind: "evt", MessageID: edit}, noteRef} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		require.NoError(t, err)
 		require.Len(t, record.Links, 1)
@@ -193,7 +197,7 @@ func TestFrozenICSAllDayOriginalZone(t *testing.T) {
 	master = strings.Replace(master, "BEGIN:VEVENT", "X-WR-TIMEZONE:America/New_York\r\nBEGIN:VEVENT", 1)
 	st, _, edit := frozenICSFixture(t, master, "REQUEST", "RECURRENCE-ID;VALUE=DATE:20270304\r\nDTSTART;VALUE=DATE:20270306\r\nDTEND;VALUE=DATE:20270307")
 	_, note := projectionFixture(t, st, "allday-note", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"family@example.com","startsAt":"2027-03-04T05:00:00Z"}}`)
-	for _, ref := range []MeetingLinkRef{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: note}} {
+	for _, ref := range []meetinglink.Ref{{Kind: "evt", MessageID: edit}, {Kind: "msg", MessageID: note}} {
 		record, err := st.MeetingRecordContext(t.Context(), ref)
 		require.NoError(t, err)
 		require.Len(t, record.Links, 1)
@@ -203,6 +207,7 @@ func TestFrozenICSAllDayOriginalZone(t *testing.T) {
 }
 
 func TestFrozenICSArchivedExceptions(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, method, properties, original, noteTime string
 		allDay, bounds, isRange                      bool
@@ -214,7 +219,7 @@ func TestFrozenICSArchivedExceptions(t *testing.T) {
 	} {
 		for _, withMaster := range []bool{false, true} {
 			t.Run(tc.name+"/master="+strconv.FormatBool(withMaster), func(t *testing.T) {
-				st := newRFC822IDBackfillBackendStore(t)
+				EmptyArchiveForTest(t, st)
 				source := icsSource(t, st)
 				if withMaster {
 					props := "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=20"
@@ -237,24 +242,24 @@ func TestFrozenICSArchivedExceptions(t *testing.T) {
 				if withMaster {
 					rangeID = ids[1]
 				}
-				ref := MeetingLinkRef{Kind: "evt", MessageID: edit}
+				ref := meetinglink.Ref{Kind: "evt", MessageID: edit}
 				expectedRef := fmt.Sprintf("evt:%d", edit)
 				if withMaster {
-					ref = MeetingLinkRef{Kind: "evt", MessageID: ids[0], Identity: occurrenceIdentity(t, tc.original)}
+					ref = meetinglink.Ref{Kind: "evt", MessageID: ids[0], Identity: occurrenceIdentity(t, tc.original)}
 					expectedRef = fmt.Sprintf("evt:%d@%s", ids[0], tc.original)
 				}
 				var note int64
 				if tc.noteTime != "" {
 					_, note = projectionFixture(t, st, "matrix-note", "twenty_json", fmt.Sprintf(`{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"family@example.com","startsAt":%q}}`, tc.noteTime))
 				}
-				for _, seed := range []MeetingLinkRef{ref, {Kind: "evt", MessageID: edit}} {
+				for _, seed := range []meetinglink.Ref{ref, {Kind: "evt", MessageID: edit}} {
 					record, err := st.MeetingRecordContext(t.Context(), seed)
 					require.NoError(t, err)
 					require.Len(t, record.Links, 1)
 					assert.Equal(t, expectedRef, record.Links[0].Ref)
 					assert.Equal(t, tc.bounds, record.Links[0].Start != nil)
 					assert.Equal(t, tc.bounds, record.Links[0].End != nil)
-					assert.Contains(t, record.Unexpandable, CalendarUnexpandable{MessageID: rangeID, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
+					assert.Contains(t, record.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: rangeID, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
 					if note != 0 && (!tc.allDay || withMaster) {
 						assert.Contains(t, record.MessageIDs, note)
 					} else if note != 0 {
@@ -262,7 +267,7 @@ func TestFrozenICSArchivedExceptions(t *testing.T) {
 					}
 				}
 				if note != 0 && (!tc.allDay || withMaster) {
-					record, err := st.MeetingRecordContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: note})
+					record, err := st.MeetingRecordContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: note})
 					require.NoError(t, err)
 					require.Len(t, record.Links, 1)
 					assert.Equal(t, edit, record.Links[0].MessageID)
@@ -275,7 +280,7 @@ func TestFrozenICSArchivedExceptions(t *testing.T) {
 				if withMaster {
 					warningID = ids[0]
 				}
-				assert.Contains(t, page.Unexpandable, CalendarUnexpandable{MessageID: warningID, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
+				assert.Contains(t, page.Unexpandable, calendarwindow.CalendarUnexpandable{MessageID: warningID, Reason: "unsupported recurrence: RANGE=THISANDFUTURE"})
 			})
 		}
 	}

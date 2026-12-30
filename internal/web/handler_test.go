@@ -45,7 +45,7 @@ func TestWebHandlerServesExactAssetsBeforeNavigationFallback(t *testing.T) {
 		"assets/manifest-production.json": {Data: []byte(`{}`)},
 		"assets/theme-darkmode.css":       {Data: []byte(`:root { color-scheme: dark; }`)},
 	}
-	handler := NewHandler(assets, jsonNotFoundHandler())
+	handler := NewHandler(assets, jsonNotFoundHandler(t))
 
 	cases := []struct {
 		name      string
@@ -122,7 +122,7 @@ func TestWebHandlerServesExactAssetsBeforeNavigationFallback(t *testing.T) {
 func TestWebHandlerServesShellForSafeNavigation(t *testing.T) {
 	handler := NewHandler(fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte(testIndex)},
-	}, jsonNotFoundHandler())
+	}, jsonNotFoundHandler(t))
 
 	for _, path := range []string{"/", "/index.html", "/not/a/real/route"} {
 		t.Run(path, func(t *testing.T) {
@@ -148,7 +148,7 @@ func TestWebHandlerServesShellForSafeNavigation(t *testing.T) {
 func TestWebHandlerDelegatesUnsafeFallbacks(t *testing.T) {
 	handler := NewHandler(fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte(testIndex)},
-	}, jsonNotFoundHandler())
+	}, jsonNotFoundHandler(t))
 
 	cases := []struct {
 		name   string
@@ -187,7 +187,7 @@ func TestWebHandlerSupportsHEADWithoutResponseBodies(t *testing.T) {
 		"index.html":               {Data: []byte(testIndex)},
 		".vite/manifest.json":      {Data: []byte(testViteManifest)},
 		"assets/index-DV9xHoWC.js": {Data: []byte(`console.log("bundle")`)},
-	}, jsonNotFoundHandler())
+	}, jsonNotFoundHandler(t))
 
 	cases := []struct {
 		name       string
@@ -245,7 +245,7 @@ func TestWebHandlerFailsConservativelyWithoutValidManifest(t *testing.T) {
 			if tc.manifest != nil {
 				assets[".vite/manifest.json"] = tc.manifest
 			}
-			handler := NewHandler(assets, jsonNotFoundHandler())
+			handler := NewHandler(assets, jsonNotFoundHandler(t))
 
 			assetRecorder := httptest.NewRecorder()
 			handler.ServeHTTP(assetRecorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/assets/index-DV9xHoWC.js", nil))
@@ -264,7 +264,7 @@ func TestWebHandlerDoesNotExposeViteManifest(t *testing.T) {
 	handler := NewHandler(fstest.MapFS{
 		"index.html":          {Data: []byte(testIndex)},
 		".vite/manifest.json": {Data: []byte(testViteManifest)},
-	}, jsonNotFoundHandler())
+	}, jsonNotFoundHandler(t))
 	recorder := httptest.NewRecorder()
 
 	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/.vite/manifest.json", nil))
@@ -288,7 +288,7 @@ func TestWebHandlerRefusesHiddenAndCredentialAssets(t *testing.T) {
 		"assets/private.key":       {Data: []byte(secretMarker)},
 		"config.toml":              {Data: []byte(secretMarker)},
 	}
-	handler := NewHandler(assets, jsonNotFoundHandler())
+	handler := NewHandler(assets, jsonNotFoundHandler(t))
 
 	for _, path := range []string{
 		"/.env",
@@ -322,7 +322,7 @@ func TestWebHandlerRefusesHiddenAndCredentialAssets(t *testing.T) {
 func TestWebHandlerDelegatesWhenEmbeddedIndexIsAbsent(t *testing.T) {
 	handler := NewHandler(fstest.MapFS{
 		"stub.html": &fstest.MapFile{Data: []byte("ok\n")},
-	}, jsonNotFoundHandler())
+	}, jsonNotFoundHandler(t))
 	recorder := httptest.NewRecorder()
 
 	handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
@@ -341,13 +341,14 @@ func TestWebEmbeddedAssetsIncludeCompilationStub(t *testing.T) {
 	assert.Equal(t, "ok\n", string(content))
 }
 
-func jsonNotFoundHandler() http.Handler {
+func jsonNotFoundHandler(t *testing.T) http.Handler {
+	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
-		_ = json.NewEncoder(w).Encode(map[string]string{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{
 			"error":   "not_found",
 			"message": "route not found",
-		})
+		}))
 	})
 }

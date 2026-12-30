@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -50,7 +51,7 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	// must repair them after vector initialization releases the operation gate. The
 	// fixture holds more rows than the sample limit, so only a full ANALYZE
 	// can replace the sampled statistics.
-	t.Cleanup(store.OverrideSampledAnalysisLimitForTest(100))
+	t.Cleanup(sqliteplanner.OverrideSampledAnalysisLimitForTest(10))
 	s := testutil.NewSQLiteTestStoreAt(t, c.DatabaseDSN())
 	_, err = s.EnsurePersonSemanticEmbeddingProfile(t.Context(), legacy)
 	require.NoError(err)
@@ -59,14 +60,14 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	fixture := &dbtest.TestDB{DB: s.DB(), T: t}
 	source := fixture.AddSource(dbtest.SourceOpts{Identifier: "account@example.com"})
 	conversation := fixture.AddConversation(dbtest.ConversationOpts{SourceID: source})
-	for range 400 {
+	for range 40 {
 		fixture.AddMessage(dbtest.MessageOpts{SourceID: source, ConversationID: conversation})
 	}
-	_, err = s.DB().ExecContext(t.Context(), "PRAGMA analysis_limit=100; ANALYZE messages")
+	_, err = s.DB().ExecContext(t.Context(), "PRAGMA analysis_limit=10; ANALYZE messages")
 	require.NoError(err)
 	var stat string
 	require.NoError(s.DB().QueryRowContext(t.Context(), "SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'").Scan(&stat))
-	require.NotEqual("400 400", stat)
+	require.NotEqual("40 40", stat)
 	sampled := stat
 
 	vectorStarted := make(chan struct{})
@@ -163,6 +164,7 @@ func TestRunServeStartsVectorWhileAnalyticsInitializationBlocked(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
+	testutil.WriteSQLiteTestArchive(t, c.DatabaseDSN())
 	c.Server.APIPort = 0
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true

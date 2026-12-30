@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/evalcmd"
 	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 	"go.kenn.io/msgvault/internal/store"
@@ -96,7 +97,7 @@ func TestRunEvalRerankQualityMetricsFollowProviderScoresAcrossModes(t *testing.T
 
 func TestEvalJSONOutputIsDeterministic(t *testing.T) {
 	var output bytes.Buffer
-	require.NoError(t, printJSONTo(&output, map[string]any{
+	require.NoError(t, clioutput.WriteIndentedJSON(&output, map[string]any{
 		"z": 1,
 		"a": map[string]int{"y": 2, "b": 1},
 	}))

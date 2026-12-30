@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -32,7 +33,7 @@ func TestHandleMediaFile(t *testing.T) {
 	media := func(rel string) waMedia {
 		return waMedia{FilePath: sql.NullString{String: rel, Valid: true}}
 	}
-	imp := &Importer{}
+	imp := NewImporter(nil, nil)
 
 	t.Run("stores media at canonical content-addressed path", func(t *testing.T) {
 		require := require.New(t)
@@ -101,7 +102,8 @@ func TestHandleMediaFile(t *testing.T) {
 		summary := &ImportSummary{}
 		_, hash, _ := imp.handleMediaFile(t.Context(), media("docs/secret.txt"), opts, summary)
 		assert.Empty(t, hash)
-		assert.Equal(t, int64(1), summary.MediaMissing)
+		assert.Zero(t, summary.MediaMissing)
+		assert.EqualValues(t, 1, summary.Errors)
 	})
 
 	t.Run("returns empty for missing media file", func(t *testing.T) {
@@ -119,7 +121,8 @@ func TestHandleMediaFile(t *testing.T) {
 		opts.MediaDir = filepath.Join(opts.MediaDir, "photo.jpg")
 		summary := &ImportSummary{}
 		imp.handleMediaFile(t.Context(), media("Images/photo.jpg"), opts, summary)
-		assert.Equal(t, int64(1), summary.MediaMissing)
+		assert.Zero(t, summary.MediaMissing)
+		assert.EqualValues(t, 1, summary.Errors)
 	})
 
 	t.Run("returns empty for oversized media file", func(t *testing.T) {
@@ -184,15 +187,57 @@ func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
 	}
 }
 
+func TestImportMediaReadFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		loop, fallback            bool
+		missing, copied, failures int64
+	}{
+		{name: "absent", missing: 1, copied: 1},
+		{name: "unreadable", loop: true, copied: 1, failures: 1},
+		{name: "readable fallback", loop: true, fallback: true, copied: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, opts := createStoredMediaFixture(t)
+			report := filepath.Join(opts.MediaDir, "WhatsApp Documents", "report.pdf")
+			require.NoError(t, os.Remove(report))
+			if tc.loop {
+				if err := os.Symlink("report.pdf", report); err != nil {
+					t.Skip(err)
+				}
+			}
+			if tc.fallback {
+				require.NoError(t, os.WriteFile(filepath.Join(opts.MediaDir, "report.pdf"), []byte("report"), 0o600))
+			}
+			st := testutil.NewTestStore(t)
+			summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+			require.NoError(t, err)
+			assert.Equal(t, tc.missing, summary.MediaMissing)
+			assert.Equal(t, tc.copied, summary.MediaCopied)
+			assert.Equal(t, tc.failures, summary.Errors)
+			count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+			assert.Equal(t, summary.Errors, count)
+			require.Len(t, items, int(tc.failures))
+			if tc.failures > 0 {
+				assert.Contains(t, items[0], filepath.FromSlash("Media/WhatsApp Documents/report.pdf")+": ")
+			}
+		})
+	}
+}
+
 func TestImportReportsOversizedMedia(t *testing.T) {
 	waDBPath, opts := createStoredMediaFixture(t)
 	opts.MaxMediaFileSize = int64(len("sticker bytes"))
-	summary, err := NewImporter(testutil.NewSQLiteTestStore(t), nil).Import(t.Context(), waDBPath, opts)
+	st := testutil.NewTestStore(t)
+	summary, err := NewImporter(st, nil).Import(t.Context(), waDBPath, opts)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, summary.MediaOversized)
 	assert.EqualValues(t, 1, summary.MediaCopied)
 	assert.Zero(t, summary.MediaMissing)
-	assert.Zero(t, summary.Errors)
+	assert.EqualValues(t, 1, summary.Errors)
+	count, messages := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.Equal(t, summary.Errors, count)
+	assert.Equal(t, []string{filepath.FromSlash("Media/WhatsApp Documents/report.pdf") + ": 14 bytes (max 13)"}, messages)
 }
 
 func TestImportReportsMediaCopyErrors(t *testing.T) {
@@ -200,7 +245,8 @@ func TestImportReportsMediaCopyErrors(t *testing.T) {
 	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
 	require.NoError(t, os.WriteFile(opts.AttachmentsDir, nil, 0o600))
 	progress := &importProgressRecorder{}
-	summary, err := NewImporter(testutil.NewSQLiteTestStore(t), progress).Import(t.Context(), waDBPath, opts)
+	st := testutil.NewTestStore(t)
+	summary, err := NewImporter(st, progress).Import(t.Context(), waDBPath, opts)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, summary.Errors)
 	assert.Zero(t, summary.MediaCopied)
@@ -208,6 +254,12 @@ func TestImportReportsMediaCopyErrors(t *testing.T) {
 	require.Len(t, progress.errors, 2)
 	assert.Contains(t, progress.errors[0], "report.pdf")
 	assert.Contains(t, progress.errors[0], "create attachments dir")
+	count, messages := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.Equal(t, summary.Errors, count)
+	assert.ElementsMatch(t, progress.errors, messages)
+	for _, message := range messages {
+		assert.NotContains(t, message, opts.AttachmentsDir)
+	}
 	assert.Contains(t, progress.errors[1], "sticker.webp")
 }
 
@@ -227,6 +279,10 @@ func TestImportRollsBackAttachmentAfterCountFailure(t *testing.T) {
 	require.Len(t, progress.errors, 1)
 	assert.Contains(t, progress.errors[0], "document-message")
 	assert.Contains(t, progress.errors[0], "count rejected")
+	_, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0], "report.pdf: ")
+	assert.Contains(t, items[0], "count rejected")
 
 	var marked bool
 	var count int
@@ -348,7 +404,7 @@ func TestImportNewMessagesWithoutFiles(t *testing.T) {
 	conn, err := st.DB().Conn(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, conn.Raw(func(driverConn any) error {
-		sqlite, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqlite, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(t, ok, "expected SQLite connection, got %T", driverConn)
 		afterRaw := false
 		sqlite.RegisterUpdateHook(func(_ int, _, table string, _ int64) {
@@ -531,4 +587,59 @@ func TestImportMediaCacheRevision(t *testing.T) {
 	run()
 	after, _, _ := sticker()
 	assert.Equal(t, before, after)
+}
+
+func TestImportUnreadableChatRows(t *testing.T) {
+	path, opts := createStoredMediaFixture(t)
+	db, err := sql.Open("sqlite3", path)
+	require.NoError(t, err)
+	createReactionTables(t, db)
+	_, err = db.ExecContext(t.Context(), `
+		UPDATE message_media SET file_size = 'bad' WHERE message_row_id = 100;
+		INSERT INTO message_add_on VALUES (1, 100, NULL, 1);
+		INSERT INTO message_add_on_reaction VALUES (1, '👍', 'bad');`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	st := testutil.NewTestStore(t)
+	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.NoError(t, err)
+	count, items := testutil.LatestImportErrors(t, st, summary.SourceID)
+	assert.EqualValues(t, 2, count)
+	details := strings.Join(items, "\n")
+	assert.Contains(t, details, "15555550101@s.whatsapp.net: scan media:")
+	assert.Contains(t, details, "15555550101@s.whatsapp.net: scan reaction:")
+}
+
+func TestImportCannotSaveFinalCounts(t *testing.T) {
+	path, opts := createStoredMediaFixture(t)
+	opts.MaxMediaFileSize = 1
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER reject_counts BEFORE UPDATE OF errors_count ON sync_runs
+		WHEN NEW.errors_count > 0
+		BEGIN SELECT RAISE(ABORT, 'counts rejected'); END;`)
+	require.NoError(t, err)
+	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.ErrorContains(t, err, "counts rejected")
+	run, err := st.GetLatestSync(summary.SourceID)
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	assert.Equal(t, store.SyncStatusFailed, run.Status)
+}
+
+func TestImportCannotRecordFailures(t *testing.T) {
+	path, opts := createStoredMediaFixture(t)
+	opts.MaxMediaFileSize = 1
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER reject_item BEFORE INSERT ON sync_run_items
+		BEGIN SELECT RAISE(ABORT, 'item rejected'); END;`)
+	require.NoError(t, err)
+	summary, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.ErrorContains(t, err, "item rejected")
+	run, err := st.GetLatestSync(summary.SourceID)
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	assert.Equal(t, store.SyncStatusFailed, run.Status)
+	assert.EqualValues(t, 2, run.ErrorsCount)
 }

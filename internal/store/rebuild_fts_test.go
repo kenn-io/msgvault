@@ -258,6 +258,7 @@ func TestFTSBackfillRetainsImportedTerms(t *testing.T) {
 // Email, calendar events and meetings keep an address-only sender, so a
 // rebuild matches what their importers write.
 func TestStoreRebuildFTSIndexesChatSenderNameAndAddress(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		messageType, savedName string
 		wantSaved, wantCurrent int
@@ -269,7 +270,8 @@ func TestStoreRebuildFTSIndexesChatSenderNameAndAddress(t *testing.T) {
 		{"email", "savedalias", 0, 0},
 	} {
 		t.Run(tc.messageType, func(t *testing.T) {
-			f := storetest.New(t)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			if !f.Store.FTS5Available() {
 				t.Skip("FTS unavailable")
 			}

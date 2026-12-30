@@ -9,11 +9,14 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -34,7 +37,7 @@ func (s *Server) verificationWithheld(w http.ResponseWriter, r *http.Request, id
 	}
 	withheld, err := s.classifyVerification(r.Context(), ids)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
 		return nil, false
 	}
 	return withheld, true
@@ -45,11 +48,15 @@ var errVerificationUnavailable = errors.New("message content classification is u
 func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int64]bool, error) {
 	loader, ok := s.store.(MessageBodyLoader)
 	withheld := make(map[int64]bool, len(ids))
+	batchSize := s.verificationBatchSize
+	if batchSize <= 0 {
+		batchSize = apiwire.MaxPageSize
+	}
 	// Only one page of bodies is held at a time; verdicts outlive their batch.
-	for start := 0; start < len(ids); start += maxPageSize {
-		messages := make([]store.APIMessage, min(maxPageSize, len(ids)-start))
-		for i := range messages {
-			messages[i].ID = ids[start+i]
+	for batch := range slices.Chunk(ids, batchSize) {
+		messages := make([]store.APIMessage, len(batch))
+		for i, id := range batch {
+			messages[i].ID = id
 		}
 		if !ok || loader.PopulateMessageBodiesContext(ctx, messages) != nil {
 			return nil, errVerificationUnavailable
@@ -58,7 +65,7 @@ func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int
 		var wg sync.WaitGroup
 		for i, msg := range messages {
 			wg.Go(func() {
-				results[i] = HasVerificationContent(msg)
+				results[i] = store.HasVerificationContent(msg)
 			})
 		}
 		wg.Wait()
@@ -67,13 +74,6 @@ func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int
 		}
 	}
 	return withheld, nil
-}
-
-// HasVerificationContent classifies a message that PopulateMessageBodiesContext
-// completed.
-func HasVerificationContent(msg store.APIMessage) bool {
-	content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
-	return verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords)
 }
 
 func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (map[int64]verification.FieldChecker, error) {
@@ -88,8 +88,8 @@ func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (ma
 	}
 	checkers := make(map[int64]verification.FieldChecker, len(unique))
 	// Only one page of bodies is held at a time; compact field checkers outlive their batch.
-	for start := 0; start < len(unique); start += maxPageSize {
-		messages := make([]store.APIMessage, min(maxPageSize, len(unique)-start))
+	for start := 0; start < len(unique); start += apiwire.MaxPageSize {
+		messages := make([]store.APIMessage, min(apiwire.MaxPageSize, len(unique)-start))
 		for i := range messages {
 			messages[i].ID = unique[start+i]
 		}
@@ -118,7 +118,7 @@ func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (ma
 	return checkers, nil
 }
 
-func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences []store.CalendarOccurrence) error {
+func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences []calendarwindow.CalendarOccurrence) error {
 	if len(occurrences) == 0 {
 		return nil
 	}
@@ -158,12 +158,12 @@ func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences
 	return nil
 }
 
-func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []store.CalendarOccurrence) bool {
+func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []calendarwindow.CalendarOccurrence) bool {
 	if !s.withholdsVerification(r) || len(occurrences) == 0 {
 		return true
 	}
 	if err := s.maskCalendarOccurrencesContext(r.Context(), occurrences); err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
 		return false
 	}
 	return true
@@ -252,7 +252,7 @@ func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Reques
 	}
 	foreign, err := s.foreignContacts(r.Context(), ids...)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Contact details could not be checked against the granted sources"))
+		apiwire.WriteHTTPError(w, apiwire.NewHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Contact details could not be checked against the granted sources"))
 		return false
 	}
 	for i := range rows {
@@ -264,7 +264,7 @@ func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) maskMessageSummaries(w http.ResponseWriter, r *http.Request, rows []MessageSummary, contexts []BodySearchContext) bool {
-	return s.maskMessageSummariesWithHandler(w, r, rows, contexts, s.writeIfContextError)
+	return s.maskMessageSummariesWithHandler(w, r, rows, contexts, apiwire.WriteIfContextError)
 }
 
 func (s *Server) maskMessageSummariesWithHandler(w http.ResponseWriter, r *http.Request, rows []MessageSummary, contexts []BodySearchContext, handleContextError func(http.ResponseWriter, error) bool) bool {
@@ -449,11 +449,11 @@ var nestedEncoding = regexp.MustCompile(`(?im)^content-transfer-encoding[ \t]*:`
 // The caller owns content. Sniffing preserves the original download bytes.
 // The withheld result lets callers mask download filenames with the same parent check.
 // A nil reader with no error means classification already wrote the response.
-func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, content io.Reader, candidates []query.AttachmentInfo) (io.Reader, bool, *apiHTTPError) {
+func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, content io.Reader, candidates []query.AttachmentInfo) (io.Reader, bool, *apiwire.HTTPError) {
 	if !s.withholdsVerification(r) {
 		return content, false, nil
 	}
-	denied := newAPIHTTPError(403, "verification_masked", "Attachment text requires verification.read")
+	denied := apiwire.NewHTTPError(403, "verification_masked", "Attachment text requires verification.read")
 	text := false
 	html := false
 	names := make([]string, len(candidates))
@@ -469,7 +469,7 @@ func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, co
 	reader := bufio.NewReaderSize(content, 512)
 	prefix, err := reader.Peek(512)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, false, newAPIHTTPError(500, "internal_error", "Failed to read attachment")
+		return nil, false, apiwire.NewHTTPError(500, "internal_error", "Failed to read attachment")
 	}
 	sniffed := http.DetectContentType(prefix)
 	withheld, ok := s.attachmentWithheld(w, r, candidates)
@@ -484,7 +484,7 @@ func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, co
 	}
 	data, err := io.ReadAll(io.LimitReader(reader, verification.MaxFieldBytes))
 	if err != nil {
-		return nil, false, newAPIHTTPError(500, "internal_error", "Failed to read attachment")
+		return nil, false, apiwire.NewHTTPError(500, "internal_error", "Failed to read attachment")
 	}
 	if withholdsAttachmentText(names, html || strings.HasPrefix(sniffed, "text/html"), data) {
 		return nil, false, denied

@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const embeddingRevisionBaselineBatchSize int64 = 5000
@@ -55,7 +57,7 @@ func nextEmbeddingRevisionBaselineBatch(
 	first bool,
 	afterID int64,
 ) (firstID, lastID, count int64, err error) {
-	var rows *loggedRows
+	var rows *sqltrace.Rows
 	if first {
 		rows, err = tx.QueryContext(ctx, firstBatchSQL, embeddingRevisionBaselineBatchSize)
 	} else {

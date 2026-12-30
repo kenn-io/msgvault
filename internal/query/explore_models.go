@@ -187,6 +187,8 @@ type SearchProvenance struct {
 // EntryRow is one logical archive row. Chat/text rows aggregate messages only
 // after Context has been applied; other modalities retain durable item units.
 type EntryRow struct {
+	// The analytical cache doesn't have this message yet, so totals and selection actions leave it out.
+	NotInCache                 bool         `json:"not_in_cache,omitzero"`
 	IsDraft                    bool         `json:"is_draft,omitzero"`
 	SenderParticipantID        *int64       `json:"sender_participant_id,omitzero" nullable:"false" doc:"Participant who sent the anchor message, when known."`
 	SenderLabel                string       `json:"sender_label,omitempty"`

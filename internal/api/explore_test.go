@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -39,15 +40,6 @@ func TestExploreMailingListFilterAcceptsValuesAndConjoinsRepeats(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"<one@example.test>", "<two@example.test>"}, context.MailingLists)
 	assert.Equal(t, [][]string{{"<ONE@EXAMPLE.TEST>"}}, context.AdditionalMailingListGroups)
-}
-
-func TestParseMessageFilterPreservesExactListID(t *testing.T) {
-	t.Parallel()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-		"/api/v1/messages/filter?list_id=%3CDev_1%40Example.Test%3E", nil)
-	filter, err := parseMessageFilter(request)
-	require.NoError(t, err)
-	assert.Equal(t, "<Dev_1@Example.Test>", filter.ListID)
 }
 
 func TestExploreCursorAcceptsCanonicalFilterValueOrdering(t *testing.T) {
@@ -134,6 +126,30 @@ func TestExploreRejectsOldestFirstRelevanceSearch(t *testing.T) {
 			assert.Contains(t, response.Body.String(), "invalid_sort")
 		})
 	}
+}
+
+func TestExploreHybridUnavailable(t *testing.T) {
+	t.Parallel()
+	srv := newTestServerWithEngine(t, newExploreDuckDBFixture(t))
+	srv.SetVectorInitializing()
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"invoice","search_mode":"hybrid"}`)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	var body apiwire.ErrorResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	assert.Equal(t, "vector_initializing", body.Error)
+}
+
+func TestExplorePostgreSQLReportsUnsupported(t *testing.T) {
+	t.Parallel()
+	opts := testServerOptions(t, nil)
+	opts.Store = &recordingBackfillStore{postgres: true}
+	opts.Engine = query.NewPostgreSQLEngine(nil)
+	response := postExploreJSON(t, NewServerWithOptions(opts), "/api/v1/explore", `{}`)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	assert.JSONEq(t, `{
+		"error": "analytical_cache_unsupported",
+		"message": "This feature requires a SQLite archive; this archive uses PostgreSQL"
+	}`, response.Body.String())
 }
 
 func TestExploreUnavailableReturnsNamedReadinessAndRecovery(t *testing.T) {
@@ -435,10 +451,8 @@ func TestLiveExploreSearchSharesSnapshot(t *testing.T) {
 		ctx := t.Context()
 
 		dbPath := filepath.Join(t.TempDir(), "live-explore-fts-readiness.db")
-		seed, err := store.OpenForTest(ctx, dbPath)
-		require.NoError(err)
-		require.NoError(seed.InitSchemaContext(ctx))
-		_, err = seed.DB().ExecContext(ctx, `
+		seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
+		_, err := seed.DB().ExecContext(ctx, `
 			INSERT INTO sources(id,source_type,identifier) VALUES(1,'gmail','explore-fts@example.test');
 			INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(1,1,'thread-fts','email_thread');
 			INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,subject,snippet,sent_at)

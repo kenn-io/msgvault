@@ -66,9 +66,14 @@ func TestCreateNASBundle(t *testing.T) {
 	assert.Contains(composeStr, "ghcr.io/kenn-io/msgvault", "docker-compose.yml should reference the msgvault image")
 	assert.Contains(
 		composeStr,
+		`user: "${MSGVAULT_UID:?set it in .env}:${MSGVAULT_GID:?set it in .env}"`,
+		"docker-compose.yml should run as the account in .env")
+	assert.Contains(
+		composeStr,
 		"pull_policy: always",
 		"docker-compose.yml should refresh the latest image during reconciliation",
 	)
+	assert.NotContains(composeStr, "healthcheck", "the image's own health check applies")
 }
 
 func TestCreateNASBundle_NoSecrets(t *testing.T) {

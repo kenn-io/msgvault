@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -145,7 +145,7 @@ func TestAcceptStableProviderIDCandidateCancellationDoesNotCommitLink(t *testing
 	conn, err := st.DB().Conn(t.Context())
 	require.NoError(err, "get SQLite connection")
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok, "driver connection is SQLite")
 		return sqliteConn.RegisterFunc("cancel_identity_match", func() int {
 			cancel()
@@ -202,7 +202,7 @@ func TestSQLiteSystemAcceptanceCannotOverwriteConcurrentRejection(t *testing.T) 
 		requirements.NoError(connErr, "reserve SQLite connection for rejection gate")
 		registerConnections = append(registerConnections, conn)
 		err = conn.Raw(func(driverConn any) error {
-			sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+			sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 			requirements.True(ok, "driver connection is SQLite")
 			return sqliteConn.RegisterFunc("wait_for_identity_match_rejection", func() int {
 				rejectionGate.Do(func() { close(rejectionEntered) })
@@ -633,7 +633,7 @@ func TestUnlinkSystemAcceptedIdentityMatchSuppressesReplay(t *testing.T) {
 	candidate := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
 	require.NoError(err, "accept system candidate")
-	lo, hi := normalizeEdgeForTest(left, right)
+	lo, hi := storetest.NormalizeEdge(left, right)
 	var owner int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT identity_match_candidate_id FROM participant_links
@@ -687,7 +687,7 @@ func TestUnlinkManualLinkLeavesUnrelatedCandidateAccepted(t *testing.T) {
 	require.NoError(err, "accept unrelated candidate")
 
 	var owner sql.NullInt64
-	lo, hi := normalizeEdgeForTest(manualLeft, manualRight)
+	lo, hi := storetest.NormalizeEdge(manualLeft, manualRight)
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT identity_match_candidate_id FROM participant_links
 		WHERE participant_a = ? AND participant_b = ?`), lo, hi).Scan(&owner),

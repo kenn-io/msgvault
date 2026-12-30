@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -85,105 +84,6 @@ func draftReplyError(code string, cause error) error {
 
 func draftReplyNotPermitted(cause error) error {
 	return draftReplyError("not_permitted", cause)
-}
-
-func invalidDraftReplyArgs(format string, args ...any) (draftReplyIntent, error) {
-	return draftReplyIntent{}, draftReplyError("invalid_args", fmt.Errorf(format, args...))
-}
-
-func parseDraftReplyArgs(args []string) (draftReplyIntent, error) {
-	if !api.IsCLIRunDraftReply(args) {
-		return invalidDraftReplyArgs("expected %s as the first argument", api.CLIRunDraftReplyCommand)
-	}
-	var intent draftReplyIntent
-	lintSeen := map[string]bool{}
-	var positional string
-	var fromSet, bodySet, jsonSet, allSet, accountSet, sourceIDSet bool
-	rest := args[1:]
-	for len(rest) > 0 {
-		arg := rest[0]
-		rest = rest[1:]
-		nameValue, ok := strings.CutPrefix(arg, "--")
-		if !ok {
-			if positional != "" {
-				return invalidDraftReplyArgs("expected exactly one message ID")
-			}
-			positional = arg
-			continue
-		}
-		name, value, hasValue := strings.Cut(nameValue, "=")
-		switch name {
-		case draftFromFlag, "body", "account", "source-id":
-			if !hasValue {
-				if len(rest) == 0 {
-					return invalidDraftReplyArgs("--%s requires a value", name)
-				}
-				value, rest = rest[0], rest[1:]
-			}
-			if (name == draftFromFlag && fromSet) || (name == "body" && bodySet) ||
-				(name == "account" && accountSet) || (name == "source-id" && sourceIDSet) {
-				return invalidDraftReplyArgs("--%s given more than once", name)
-			}
-			switch name {
-			case draftFromFlag:
-				intent.From, fromSet = value, true
-			case "body":
-				intent.Body, bodySet = value, true
-			case "account":
-				if strings.TrimSpace(value) == "" {
-					return invalidDraftReplyArgs("--account must not be empty")
-				}
-				intent.Account, accountSet = strings.TrimSpace(value), true
-			case "source-id":
-				id, parseErr := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-				if parseErr != nil || id <= 0 {
-					return invalidDraftReplyArgs("source ID must be a positive integer")
-				}
-				intent.SourceID, intent.SourceIDSet, sourceIDSet = id, true, true
-			}
-		case "all":
-			if allSet || (hasValue && value != "true") {
-				return invalidDraftReplyArgs("--all accepts one flag without a value")
-			}
-			intent.ReplyAll, allSet = true, true
-		case "strict", "validate-only":
-			if err := setDraftLintFlag(&intent.draftLintOptions, lintSeen, name, value, hasValue); err != nil {
-				return draftReplyIntent{}, err
-			}
-		case "json":
-			if jsonSet {
-				return invalidDraftReplyArgs("--json given more than once")
-			}
-			if hasValue && value != "true" {
-				return invalidDraftReplyArgs("--json accepts no value")
-			}
-			intent.JSON, jsonSet = true, true
-		case "log-level", "verbose", "log-sql", "log-sql-slow-ms":
-			// The client forwards root logging flags to every daemon command.
-			// This route runs in-process on the daemon's logger, so the flag
-			// has nothing to configure. Consume its value and move on.
-			if !hasValue && name != "verbose" && name != "log-sql" && len(rest) > 0 {
-				rest = rest[1:]
-			}
-		default:
-			return invalidDraftReplyArgs("unknown flag --%s", name)
-		}
-	}
-	if fromSet && intent.From == "" {
-		return invalidDraftReplyArgs("--from must not be empty")
-	}
-	if !bodySet {
-		return invalidDraftReplyArgs("--body is required")
-	}
-	id, err := strconv.ParseInt(positional, 10, 64)
-	if err != nil || id <= 0 {
-		return invalidDraftReplyArgs("message ID must be a positive integer")
-	}
-	intent.MessageID = id
-	if intent.SourceIDSet && intent.Account != "" {
-		return invalidDraftReplyArgs("--account and --source-id are mutually exclusive")
-	}
-	return intent, nil
 }
 
 func marshalDraftReplyOutput(output draftReplyOutput) []byte {
@@ -523,21 +423,13 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	return target, from, selfAddresses, nil
 }
 
-func (a *storeAPIAdapter) runCLIReplyDraft(
-	ctx context.Context,
-	req api.CLIRunRequest,
+func (a *storeAPIAdapter) runReplyDraft(
+	ctx context.Context, intent draftReplyIntent, grant *agentgrant.Grant,
 	emit func(api.CLIRunEvent) error,
 ) error {
-	if len(req.Env) != 0 || req.Cwd != "" {
-		return draftReplyError("invalid_args", errors.New("draft-reply accepts no environment or working directory"))
-	}
-	intent, err := parseDraftReplyArgs(req.Args)
-	if err != nil {
-		return err
-	}
 	target, from, selfAddresses, err := a.resolveDraftTarget(
 		ctx, &intent.MessageID, intent.Account, intent.SourceID, intent.SourceIDSet,
-		intent.From, req.Grant, true,
+		intent.From, grant, true,
 	)
 	if err != nil {
 		return err
@@ -619,7 +511,7 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftParent(ctx context.Context, gra
 			return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
 		}
 	}
-	if api.HasVerificationContent(parent[0]) {
+	if store.HasVerificationContent(parent[0]) {
 		return draftReplyNotPermitted(errors.New("the message has verification content, which needs verification.read"))
 	}
 	return nil

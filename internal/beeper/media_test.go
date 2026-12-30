@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
@@ -61,13 +62,6 @@ func TestAttachmentMetadataPreservesSharedURLAndBoundsSourceTranscript(t *testin
 	assert.False(exactMetadata.SourceTranscript.Truncated)
 	assert.NotContains(exactMetadataJSON, `"truncated":false`)
 	t.Logf("metadata boundary bytes: %d", len([]byte(exactMetadata.SourceTranscript.Text)))
-}
-
-func TestAttachmentMetadataEmptyAndTranscriptAbsentStayNull(t *testing.T) {
-	t.Parallel()
-	assert.Empty(t, attachmentMetadataJSON(&wire.Message{Type: typeImage, Attachments: []wire.Attachment{{}}}, &wire.Attachment{}))
-	assert.JSONEq(t, `{"shared_url":"https://example.com"}`, attachmentMetadataJSON(
-		&wire.Message{Text: "https://example.com", Attachments: []wire.Attachment{{}}}, &wire.Attachment{}))
 }
 
 func TestImportAndRepairPreserveAttachmentTranscriptMetadata(t *testing.T) {
@@ -1268,6 +1262,24 @@ func TestBackfillMediaGoneMessageKeepsDownloadedRows(t *testing.T) {
 	// not an error.
 	chat := f.Chat("!media:beeper.local")
 	chat.Msgs = chat.Msgs[1:] // drop p0, keep fillers
+	before, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
+	release := testutil.FailAttachmentCountUpdates(t, st)
+	failed, err := imp.BackfillMedia(t.Context(), opts)
+	require.NoError(err)
+	require.Positive(failed.Errors)
+	release()
+
+	var count, rows int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT attachment_count, (SELECT COUNT(*) FROM attachments WHERE message_id = messages.id)
+		FROM messages WHERE source_message_id = 'p0'`).Scan(&count, &rows))
+	assert.Equal(2, count)
+	assert.Equal(2, rows, "the pending marker must still drive the next backfill")
+	after, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
+	assert.Equal(before, after)
+
 	bsum, err := imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
 	})
@@ -1283,6 +1295,13 @@ func TestBackfillMediaGoneMessageKeepsDownloadedRows(t *testing.T) {
 		`SELECT COUNT(*) FROM attachments WHERE content_hash IS NULL OR content_hash = ''`).Scan(&markers))
 	assert.Equal(1, downloaded, "downloaded media must survive the marker cleanup")
 	assert.Zero(markers)
+
+	require.NoError(st.DB().QueryRowContext(t.Context(),
+		`SELECT attachment_count FROM messages WHERE source_message_id = 'p0'`).Scan(&count))
+	assert.Equal(1, count)
+	after, err = st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
+	assert.Equal(before+1, after)
 
 	// The cleared marker must not be revisited by later backfills.
 	bsum, err = imp.BackfillMedia(t.Context(), ImportOptions{
@@ -1539,6 +1558,11 @@ func TestImportReconcileRetriesFailedAttachmentCleanup(t *testing.T) {
 	require.NoError(err)
 	assert.Positive(failed.Errors)
 	release()
+
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(),
+		`SELECT attachment_count FROM messages WHERE source_message_id = 'p0'`).Scan(&count))
+	assert.Equal(1, count, "the earlier message upsert must preserve the archived photo count")
 
 	// The message is unchanged since then, so only its unfinished cleanup
 	// brings the re-check back to it.

@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -581,7 +582,7 @@ func (w *AttachmentMirror) processDocuments(ctx context.Context, deadline time.T
 			budgetExpired := !time.Now().Before(deadline)
 			answer := processingAnswer(job, err)
 			if d.JobID != "" && jobID == d.JobID && errors.Is(err, docbankmedia.ErrInvalidReceipt) {
-				answer = documentProcessingAnswer{delay: store.BeeperMediaRetryDelay, retry: true}
+				answer = documentProcessingAnswer{delay: mediadelivery.RetryDelay, retry: true}
 			}
 			if answer.blocked {
 				return false, errors.Join(failures.reported, failures.streak, w.processingBlocked(err))
@@ -668,7 +669,7 @@ func processingAnswer(job docbankmedia.JobStatus, err error) documentProcessingA
 		return documentProcessingAnswer{outcome: docbankmedia.ErrorCode(err)}
 	}
 	if docbankmedia.Retryable(err) || isHTTP && httpErr.Status == http.StatusConflict && httpErr.Reason == "processing_plan_changed" {
-		return documentProcessingAnswer{delay: store.BeeperMediaRetryDelay, retry: true}
+		return documentProcessingAnswer{delay: mediadelivery.RetryDelay, retry: true}
 	}
 	code := docbankmedia.ErrorCode(err)
 	if isHTTP && httpErr.Reason != "" {
@@ -683,7 +684,7 @@ func processingJobAnswer(job docbankmedia.JobStatus) documentProcessingAnswer {
 		// Docbank publishes rendition text before starting embeddings, even if embeddings fail.
 		return documentProcessingAnswer{outcome: "extracted"}
 	case job.State == "queued" || job.State == "running" || job.State == "retry_wait":
-		return documentProcessingAnswer{outcome: "requested", delay: store.BeeperMediaPollDelay}
+		return documentProcessingAnswer{outcome: "requested", delay: mediadelivery.PollDelay}
 	case job.State == "operator_required":
 		return documentProcessingAnswer{outcome: job.State}
 	case job.State == "failed" || job.State == "abandoned":
@@ -691,7 +692,7 @@ func processingJobAnswer(job docbankmedia.JobStatus) documentProcessingAnswer {
 	default:
 		// A newer Docbank may add states; keep the job and look again later instead of guessing.
 		report := fmt.Errorf("document processing job %s has unrecognized state %q", job.JobID, job.State)
-		return documentProcessingAnswer{outcome: "requested", delay: store.BeeperMediaRetryDelay, report: report}
+		return documentProcessingAnswer{outcome: "requested", delay: mediadelivery.RetryDelay, report: report}
 	}
 }
 

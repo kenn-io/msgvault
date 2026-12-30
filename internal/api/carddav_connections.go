@@ -10,9 +10,11 @@ import (
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func (c *CardDAVController) root() *CardDAVController {
@@ -135,15 +137,15 @@ func (c *CardDAVController) scopedCandidate(candidate cardDAVCandidate, generati
 	return candidate
 }
 
-func (c *CardDAVController) scopedStoredBooks(ctx context.Context) ([]store.CardDAVAddressBook, error) {
-	account, err := c.store.GetCardDAVAccountByNameContext(ctx, c.connection())
+func (c *CardDAVController) scopedStoredBooks(ctx context.Context) ([]carddavrecord.AddressBook, error) {
+	account, err := c.repo().GetAccountByName(ctx, c.connection())
 	if err != nil {
 		return nil, err
 	}
 	if account == nil {
-		return []store.CardDAVAddressBook{}, nil
+		return []carddavrecord.AddressBook{}, nil
 	}
-	return c.store.ListCardDAVAddressBooksContext(ctx, account.ID)
+	return c.repo().ListAddressBooks(ctx, account.ID)
 }
 
 type CardDAVConnectionResponse struct {
@@ -164,11 +166,11 @@ func (c *CardDAVController) Connections(ctx context.Context) (CardDAVConnections
 	if c == nil || c.cfg == nil || c.store == nil {
 		return result, errCardDAVUnavailable
 	}
-	accounts, err := c.store.ListCardDAVAccountsContext(ctx)
+	accounts, err := c.repo().ListAccounts(ctx)
 	if err != nil {
 		return result, errors.Join(errCardDAVStorage, err)
 	}
-	byName := make(map[string]store.CardDAVAccount, len(accounts))
+	byName := make(map[string]carddavrecord.Account, len(accounts))
 	for _, account := range accounts {
 		byName[account.ConnectionName] = account
 	}
@@ -208,7 +210,7 @@ func (c *CardDAVController) validateUniqueAccount(ctx context.Context, next conf
 	if err != nil {
 		return err
 	}
-	accounts, err := c.store.ListCardDAVAccountsContext(ctx)
+	accounts, err := c.repo().ListAccounts(ctx)
 	if err != nil {
 		return errors.Join(errCardDAVStorage, err)
 	}
@@ -247,7 +249,7 @@ func (c *CardDAVController) Status(ctx context.Context, name string) (CardDAVSta
 		result.Available = result.Available || status.Available && status.CredentialConfigured
 		result.CredentialConfigured = result.CredentialConfigured || status.CredentialConfigured
 	}
-	runs, err := c.store.CardDAVSyncStatusContext(ctx, store.AllCardDAVAccounts)
+	runs, err := c.repo().SyncStatus(ctx, carddavrecord.AllAccounts)
 	if err != nil {
 		return result, errors.Join(errCardDAVStorage, err)
 	}
@@ -260,9 +262,9 @@ func (c *CardDAVController) Status(ctx context.Context, name string) (CardDAVSta
 
 func (c *CardDAVController) storedAccountID(ctx context.Context) (int64, error) {
 	if c.connection() == config.DefaultCardDAVConnection {
-		return store.DefaultCardDAVAccountID, nil
+		return carddavrecord.DefaultAccountID, nil
 	}
-	account, err := c.store.GetCardDAVAccountByNameContext(ctx, c.connection())
+	account, err := c.repo().GetAccountByName(ctx, c.connection())
 	if err != nil || account == nil {
 		return 0, err
 	}
@@ -299,7 +301,7 @@ func (c *CardDAVController) reconcileGoogleSchedules(ctx context.Context, entry 
 }
 
 func cardDAVConnectionParam() *huma.Param {
-	return &huma.Param{Name: "connection", In: queryParamLocation, Description: "Saved connection name; omit for all connections",
+	return &huma.Param{Name: "connection", In: apiwire.QueryParamLocation, Description: "Saved connection name; omit for all connections",
 		Schema: &huma.Schema{Type: huma.TypeString, Pattern: "^[a-z][a-z0-9_-]{0,63}$"}}
 }
 
@@ -313,7 +315,7 @@ func (c *CardDAVController) Sync(ctx context.Context, req CardDAVSyncRequest) (c
 		if service == nil {
 			return carddav.SyncResult{}, carddav.ErrConnectionUnavailable
 		}
-		return service.Sync(ctx, carddav.SyncOptions{Full: req.Full, Trigger: store.CardDAVSyncTriggerManual})
+		return service.Sync(ctx, carddav.SyncOptions{Full: req.Full, Trigger: carddavrepo.SyncTriggerManual})
 	}
 	var total carddav.SyncResult
 	total.Status = "succeeded"
@@ -328,7 +330,7 @@ func (c *CardDAVController) Sync(ctx context.Context, req CardDAVSyncRequest) (c
 			continue
 		}
 		outcome := carddav.ConnectionSyncOutcome{Connection: name, Status: "failed"}
-		account, err := c.store.GetCardDAVAccountByNameContext(ctx, name)
+		account, err := c.repo().GetAccountByName(ctx, name)
 		if err == nil && account != nil {
 			outcome.AccountID = account.ID
 		}
@@ -338,7 +340,7 @@ func (c *CardDAVController) Sync(ctx context.Context, req CardDAVSyncRequest) (c
 			if service == nil {
 				err = carddav.ErrConnectionUnavailable
 			} else {
-				result, err = service.Sync(ctx, carddav.SyncOptions{Full: req.Full, Trigger: store.CardDAVSyncTriggerManual,
+				result, err = service.Sync(ctx, carddav.SyncOptions{Full: req.Full, Trigger: carddavrepo.SyncTriggerManual,
 					OnRunStarted: func(id int64) { outcome.RunID = &id }})
 			}
 		}
@@ -360,7 +362,7 @@ func (c *CardDAVController) Sync(ctx context.Context, req CardDAVSyncRequest) (c
 			if errors.Is(err, carddav.ErrConnectionUnavailable) {
 				outcome.ErrorCode, outcome.ErrorMessage = "connection_unavailable", "CardDAV connection is unavailable. Repair its settings or credentials."
 			}
-			if errors.Is(err, store.ErrCardDAVSyncActive) {
+			if errors.Is(err, carddavrepo.ErrSyncActive) {
 				outcome.ErrorCode, outcome.ErrorMessage = "sync_active", "CardDAV synchronization is already running."
 			}
 			if result.Books > 0 {
@@ -383,11 +385,11 @@ func (c *CardDAVController) Sync(ctx context.Context, req CardDAVSyncRequest) (c
 }
 
 func (c *CardDAVController) accountNames(ctx context.Context) (map[int64]string, error) {
-	accounts, err := c.store.ListCardDAVAccountsContext(ctx)
+	accounts, err := c.repo().ListAccounts(ctx)
 	if err != nil {
 		return nil, errors.Join(errCardDAVStorage, err)
 	}
-	names := map[int64]string{store.DefaultCardDAVAccountID: config.DefaultCardDAVConnection}
+	names := map[int64]string{carddavrecord.DefaultAccountID: config.DefaultCardDAVConnection}
 	for _, account := range accounts {
 		names[account.ID] = account.ConnectionName
 	}
@@ -423,7 +425,7 @@ func cardDAVQueryConnection(r *http.Request) (string, bool, error) {
 
 func (s *Server) handleCardDAVConnections(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
 	}
 	result, err := s.cardDAV.Connections(r.Context())
@@ -431,7 +433,7 @@ func (s *Server) handleCardDAVConnections(w http.ResponseWriter, r *http.Request
 		s.writeCardDAVAccountError(w, err, "CardDAV connection lookup failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.scheduledCardDAVConnections(result))
+	apiwire.WriteJSON(w, http.StatusOK, s.scheduledCardDAVConnections(result))
 }
 
 func (s *Server) scheduledCardDAVConnections(result CardDAVConnectionsResponse) CardDAVConnectionsResponse {

@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/tui/render"
 	"golang.org/x/sync/errgroup"
@@ -69,7 +70,7 @@ Examples:
 				request.SourceMessageID = id
 			}
 			page, err := engine.ListThread(cmd.Context(), request)
-			if request.ID != 0 && errors.Is(err, store.ErrMessageNotFound) {
+			if request.ID != 0 && errors.Is(err, store.ErrMessageNotFound) && !errors.Is(err, visibility.ErrMessageHidden) {
 				request.ID = 0
 				request.SourceMessageID = id
 				page, err = engine.ListThread(cmd.Context(), request)

@@ -4,16 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/synccmd"
 	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/textimport"
 	"google.golang.org/api/drive/v3"
@@ -106,44 +105,29 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 }
 
 func newSyncSynctechSMSCmd() *cobra.Command {
-	return &cobra.Command{
+	return addManualSyncCacheFlags(&cobra.Command{
 		Use:   "sync-synctech-sms <name>",
 		Short: "Run one configured synctech-sms source now",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			cfg := state.cfg
-			if !isDaemonCLISubprocess() {
+			request := sourceRequestFrom(cmd)
+			if request == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			src := cfg.GetSynctechSMSSource(args[0])
+			src := request.cfg.GetSynctechSMSSource(args[0])
 			if src == nil {
 				return fmt.Errorf("synctech-sms source %q not found", args[0])
 			}
-			return runConfiguredSynctechSMSSource(cmd.Context(), *src)
+			src.Path = importcmd.CallerPath(request.cwd, src.Path)
+			env, cleanup, err := request.open(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			_, err = env.Synctech(cmd.Context(), *src, openSynctechDrive)
+			return err
 		},
-	}
-}
-
-func runConfiguredSynctechSMSSource(ctx context.Context, src config.SynctechSMSSource) error {
-	state := invocationFromContext(ctx)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	return runConfiguredSynctechSMSSourceWithStore(ctx, st, src)
-}
-
-func runConfiguredSynctechSMSSourceWithStore(ctx context.Context, st *store.Store, src config.SynctechSMSSource) error {
-	return runConfiguredSynctechSMSSourceWithStoreDriveClient(ctx, st, src, nil)
+	})
 }
 
 func runScheduledSynctechSMSSource(ctx context.Context, st *store.Store, src config.SynctechSMSSource) error {
@@ -154,102 +138,16 @@ func runScheduledSynctechSMSSource(ctx context.Context, st *store.Store, src con
 	if source != nil && source.MergedIntoSourceID != 0 {
 		return nil
 	}
-	return runConfiguredSynctechSMSSourceWithStore(ctx, st, src)
-}
-
-func runConfiguredSynctechSMSSourceWithStoreDriveClient(ctx context.Context, st *store.Store, src config.SynctechSMSSource, driveClient synctechsms.DriveClient) error {
-	opts := synctechImportOptions(src, invocationFromContext(ctx).cfg)
-	if opts.OwnerPhone == "" {
-		return recordSyncAttempt(ctx, synctechsms.SourceType, src.OwnerPhone, fmt.Errorf("synctech-sms source %q owner_phone is required", src.Name))
-	}
-	var err error
-	switch src.Backend {
-	case "", localValue:
-		if src.Path == "" {
-			return recordSyncAttempt(ctx, synctechsms.SourceType, src.OwnerPhone, fmt.Errorf("synctech-sms source %q path is required for local backend", src.Name))
-		}
-		if _, err := ensureConfiguredSynctechSMSSource(ctx, st, src, opts, invocationFromContext(ctx)); err != nil {
-			return recordSyncAttempt(ctx, synctechsms.SourceType, src.OwnerPhone, err)
-		}
-		_, err = synctechsms.NewImporter(st, opts).ImportPath(ctx, src.Path)
-	case "drive":
-		if driveClient != nil {
-			_, err = runSynctechSMSDriveSourceWithClient(ctx, st, src, opts, driveClient)
-		} else {
-			_, err = runSynctechSMSDriveSource(ctx, st, src, opts)
-		}
-	default:
-		return recordSyncAttempt(ctx, synctechsms.SourceType, src.OwnerPhone, fmt.Errorf("unsupported synctech-sms backend %q", src.Backend))
-	}
-	_ = recordSyncAttempt(ctx, synctechsms.SourceType, src.OwnerPhone, err)
-	var refreshErr error
-	if !isDaemonCLISubprocess() {
-		refreshErr = rebuildCacheAfterScheduledSync(
-			context.WithoutCancel(ctx), "synctech-sms:"+src.Name)
-	}
-	return errors.Join(err, refreshErr)
-}
-
-func ensureConfiguredSynctechSMSSource(ctx context.Context, st *store.Store, src config.SynctechSMSSource, opts synctechsms.ImportOptions, state *invocation) (*store.Source, error) {
-	if opts.OwnerPhone == "" {
-		return nil, fmt.Errorf("synctech-sms source %q owner_phone is required", src.Name)
-	}
-	source, err := st.GetOrCreateSource(synctechsms.SourceType, opts.OwnerPhone)
+	env, err := sourceEnv(ctx, st)
 	if err != nil {
-		return nil, fmt.Errorf("get source: %w", err)
+		return err
 	}
-	if state == nil || state.logger == nil {
-		return nil, errors.New("invocation state is unavailable")
-	}
-	if phone, err := textimport.NormalizePhone(opts.OwnerPhone); err == nil {
-		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, src.Name, phone, "phone-e164", state.logger)
-	}
-	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
-		return nil, fmt.Errorf("post-source-create migrations: %w", err)
-	}
-	return source, nil
+	_, err = env.Synctech(ctx, src, openSynctechDrive)
+	return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), "synctech-sms:"+src.Name))
 }
 
-// validateSynctechSMSDriveSource checks the required Drive source fields.
-// It runs before Drive client construction so a misconfigured source
-// surfaces a clear config error instead of an OAuth/token failure.
-func validateSynctechSMSDriveSource(src config.SynctechSMSSource) error {
-	if src.GoogleAccount == "" {
-		return fmt.Errorf("synctech-sms source %q google_account is required", src.Name)
-	}
-	if src.FolderID == "" {
-		return fmt.Errorf("synctech-sms source %q folder_id is required", src.Name)
-	}
-	return nil
-}
-
-func runSynctechSMSDriveSource(ctx context.Context, st *store.Store, src config.SynctechSMSSource, opts synctechsms.ImportOptions) (synctechsms.ImportSummary, error) {
-	if err := validateSynctechSMSDriveSource(src); err != nil {
-		return synctechsms.ImportSummary{}, err
-	}
-	client, err := newSynctechSMSDriveClient(ctx, src)
-	if err != nil {
-		return synctechsms.ImportSummary{}, err
-	}
-	return runSynctechSMSDriveSourceWithClient(ctx, st, src, opts, client)
-}
-
-func runSynctechSMSDriveSourceWithClient(ctx context.Context, st *store.Store, src config.SynctechSMSSource, opts synctechsms.ImportOptions, client synctechsms.DriveClient) (summary synctechsms.ImportSummary, retErr error) {
-	if err := validateSynctechSMSDriveSource(src); err != nil {
-		return summary, err
-	}
-	state := invocationFromContext(ctx)
-	if state == nil || state.cfg == nil {
-		return summary, errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	source, err := ensureConfiguredSynctechSMSSource(ctx, st, src, opts, state)
-	if err != nil {
-		return summary, err
-	}
-	stagingDir := filepath.Join(cfg.Data.DataDir, "imports", "synctech-sms", src.Name)
-	return synctechsms.NewImporter(st, opts).ImportDriveFolder(ctx, client, source.ID, src.FolderID, src.StableAfter, stagingDir)
-}
+// openSynctechDrive is a variable so tests can supply a Drive folder.
+var openSynctechDrive synccmd.OpenDrive = newSynctechSMSDriveClient
 
 func newSynctechSMSDriveClient(ctx context.Context, src config.SynctechSMSSource) (synctechsms.DriveClient, error) {
 	state := invocationFromContext(ctx)
@@ -312,22 +210,7 @@ func newSynctechSMSDriveOAuthManager(ctx context.Context, cfg *config.Config, lo
 	})
 }
 
-func synctechImportOptions(src config.SynctechSMSSource, cfg *config.Config) synctechsms.ImportOptions {
-	attachmentsDir := ""
-	if cfg != nil {
-		attachmentsDir = cfg.AttachmentsDir()
-	}
-	return synctechsms.ImportOptions{
-		OwnerPhone:         src.OwnerPhone,
-		AttachmentsDir:     attachmentsDir,
-		IncludeSMS:         src.IncludeSMS,
-		IncludeMMS:         src.IncludeMMS,
-		IncludeCalls:       src.IncludeCalls,
-		IncludeAttachments: src.IncludeAttachments,
-	}
-}
-
 func init() {
 	rootCmd.AddCommand(newAddSynctechSMSDriveCmd())
-	rootCmd.AddCommand(addManualSyncCacheFlags(newSyncSynctechSMSCmd()))
+	rootCmd.AddCommand(newSyncSynctechSMSCmd())
 }

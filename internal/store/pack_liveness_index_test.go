@@ -6,17 +6,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestAttachmentPackLivenessQueriesUseExpressionIndexes(t *testing.T) {
-	require := require.New(t)
 	assert := assert.New(t)
 	dir := t.TempDir()
-	st, err := OpenForTest(t.Context(), filepath.Join(dir, "liveness.db"))
-	require.NoError(err)
-	defer func() { require.NoError(st.Close()) }()
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(dir, "liveness.db"))
 
 	hash := strings.Repeat("a", 64)
 	tests := map[string]struct {

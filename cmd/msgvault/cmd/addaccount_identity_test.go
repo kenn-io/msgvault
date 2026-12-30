@@ -83,13 +83,16 @@ func TestAddAccountCachedTokenIdentity(t *testing.T) {
 	cfg := testConfigValue()
 	logger := testLoggerValue()
 
+	home := t.TempDir()
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(home, "msgvault.db"))
 	for _, existing := range []bool{false, true} {
 		for _, legacy := range []bool{false, true} {
 			for _, profile := range []string{"user@example.com", "other@example.com", "unavailable"} {
 				t.Run(fmt.Sprintf("existing=%t/legacy=%t/profile=%s", existing, legacy, profile), func(t *testing.T) {
 					assert, require := assert.New(t), require.New(t)
 					saveAddAccountFlags(t)
-					home := t.TempDir()
+					_, err := s.DB().ExecContext(t.Context(), `DELETE FROM sources`)
+					require.NoError(err, "each case starts without accounts")
 					secrets := filepath.Join(home, "client.json")
 					require.NoError(os.WriteFile(secrets, []byte(fakeClientSecrets), 0600))
 					savedCfg, savedLogger := cfg, logger
@@ -106,7 +109,6 @@ func TestAddAccountCachedTokenIdentity(t *testing.T) {
 					require.NoError(err)
 					tokenPath := oauth.TokenFilePath(cfg.TokensDir(), "user@example.com")
 					require.NoError(os.WriteFile(tokenPath, token, 0600))
-					s := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 					if existing {
 						source, err := s.GetOrCreateSource("gmail", "user@example.com")
 						require.NoError(err)

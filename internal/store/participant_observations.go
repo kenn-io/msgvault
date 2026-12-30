@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 type ParticipantContactObservation struct {
@@ -1042,7 +1043,7 @@ func (s *Store) queryParticipantObservationsContext(
 // scanParticipantContactObservations drains participantObservationSelect rows,
 // closing them before returning.
 func scanParticipantContactObservations(
-	rows *loggedRows,
+	rows *sqltrace.Rows,
 ) ([]ParticipantContactObservation, error) {
 	defer func() { _ = rows.Close() }()
 	observations := make([]ParticipantContactObservation, 0)

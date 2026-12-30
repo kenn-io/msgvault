@@ -94,18 +94,45 @@ describe('SourcesWorkspace', () => {
         if (url.pathname === '/api/v1/sources/status') return Response.json({ sources: imported ? [source({ source_type: 'mbox' })] : [] });
         if (url.pathname === '/api/v1/cli/run') {
           imported = true;
-          return new Response('{"type":"stdout","data":"Import complete (with errors).\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: bad message\\n"}\n{"type":"failed","error":"exit status 1"}\n');
+          return new Response('{"type":"stdout","data":"Import complete (with errors).\\nResult: added=3 with_errors=true file=a.mbox\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: import completed with 1 error\\n"}\n{"type":"failed","error":"exit status 1"}\n');
         }
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await screen.findByRole('button', { name: 'Details for Archive' });
-      screen.getByText('bad message');
-      screen.getByText(/Added: +3 messages/);
+      screen.getByText('Added 3 new messages from “a.mbox”. The importer reported errors. See Details.');
+      expect(screen.queryByText('exit status 1')).toBeNull();
+      expect(screen.getByText(/Added: +3 messages[^]*Error: import completed with 1 error/).closest('details')?.open).toBe(false);
       expect(screen.queryByLabelText('File location')).toBeNull();
       await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
       expect((await screen.findByLabelText('File location') as HTMLInputElement).value).toBe('/mail/a.mbox');
       expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
+    });
+
+    it.each([
+      ['a.mbox', 'import completed with 2 errors'],
+      ['a.pst', 'import completed with errors'],
+    ])('shows the summary when importing %s completes with errors', async (file, error) => {
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response(`{"type":"stdout","data":"Import complete (with errors).\\nResult: added=3 with_errors=true file=${file}\\n"}\n{"type":"stderr","data":"Error: ${error}\\n"}\n{"type":"failed","error":"exit status 1"}\n`);
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport(`/mail/${file}`);
+      const notice = await screen.findByRole('alert');
+      within(notice).getByText(`Added 3 new messages from “${file}”. The importer reported errors. See Details.`);
+    });
+
+    it.each([
+      { cause: 'walk folders: unreadable root folder', events: '{"type":"stderr","data":"Error: walk folders: unreadable root folder\\n"}\n{"type":"failed","error":"exit status 1"}\n' },
+      { cause: 'signal: killed', events: '{"type":"error","error":"signal: killed"}\n' },
+    ])('keeps the reason of another failure as the notice after a summary reporting errors: $cause', async ({ cause, events }) => {
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response(`{"type":"stdout","data":"Import failed.\\nResult: added=0 with_errors=true file=a.pst\\n"}\n${events}`);
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport('/mail/a.pst');
+      await screen.findByText(cause);
+      expect(screen.queryByText(/The importer reported errors/)).toBeNull();
     });
 
     it('keeps an import running when Sources closes and shows it on return', async () => {
@@ -232,7 +259,7 @@ describe('SourcesWorkspace', () => {
     const first = within(summary).getByText("Couldn't read 2 messages from the file. Import this file again to retry.");
     expect(within(first).getByText('mail.mbox, message 4')).toBeDefined();
     expect(within(summary).getByText("Couldn't import 1 message.")).toBeDefined();
-    expect(screen.getByText('1 item failed')).toBeDefined();
+    expect(screen.getByText('1 failed item listed')).toBeDefined();
   });
   it.each([
     { from: { from_imports: true }, retry: 'import the file again' },
@@ -321,7 +348,17 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByRole('region', { name: '1 message not fully imported' })).toBeDefined();
-    expect(screen.getByText('1 item failed')).toBeDefined();
+    expect(screen.getByText('1 failed item listed')).toBeDefined();
+  });
+
+  it('says how many failed items are listed when the run has more errors', async () => {
+    const itemErrors = Array.from({ length: 10 }, (_, index) => ({ source_message_id: `${index}.emlx`, phase: 'ingest', error_kind: 'emlx_file', error_message: `${index}.emlx: empty file`, created_at: '2026-07-19T10:01:00Z' }));
+    const fetchFn = api([source({ source_type: 'apple-mail', can_sync: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: run('completed', 3, { errors_count: 11, item_errors: itemErrors }) })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const runs = within(await screen.findByRole('region', { name: 'Runs' }));
+    expect(runs.getByText(/11 errors/)).toBeDefined();
+    expect(runs.getByText('10 failed items listed')).toBeDefined();
   });
 
   it('shows a Discord package skip cause and its recorded example', async () => {
@@ -589,10 +626,10 @@ describe('SourcesWorkspace', () => {
     const runs = within(screen.getByRole('region', { name: 'Runs' }));
     const latestRow = runs.getByText('10 processed · 10 added · 1 error').closest('li')!;
     const previousRow = runs.getByText('4 processed · 4 added').closest('li')!;
-    expect(within(latestRow).getByText('1 item failed')).toBeDefined();
-    await fireEvent.click(within(latestRow).getByText('1 item failed'));
+    expect(within(latestRow).getByText('1 failed item listed')).toBeDefined();
+    await fireEvent.click(within(latestRow).getByText('1 failed item listed'));
     expect(within(latestRow).getByText('Malformed MIME header')).toBeDefined();
-    expect(within(previousRow).queryByText('1 item failed')).toBeNull();
+    expect(within(previousRow).queryByText('1 failed item listed')).toBeNull();
   });
 
   it('explains a failed Discord channel without repeating the count or the backend error', async () => {
@@ -667,6 +704,66 @@ describe('SourcesWorkspace', () => {
       expect(within(panel).getByText("Couldn't start the sync.")).toBeDefined();
       expect(posts).toEqual(['/api/v1/sync/archive%40example.com', '/api/v1/sync/other%40example.com']);
     } finally { view.unmount(); }
+  });
+
+  it('keeps the sync notice until the archive upgrade ends, even if a newer run appears', async () => {
+    const events: unknown[] = [];
+    const notice = "Couldn't start the sync because msgvault was upgrading your archive. Try again in a few minutes.";
+    let pending = true;
+    let latest = run('failed', 0);
+    const fetchFn = api([], (url, request) => {
+      if (request.method === 'POST') return Response.json({ error: 'operation_in_progress', message: 'archive upgrade has been running for 12s' }, { status: 503 });
+      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source({ latest_sync: latest })] }, {
+        headers: pending ? { 'X-Msgvault-Archive-Upgrade': 'pending' } : {}
+      });
+    });
+    render(SourcesWorkspace, { client: createCaptureClient(fetchFn, events) });
+    await screen.findByText('Failed');
+    await fireEvent.click(screen.getByRole('button', { name: 'Sync now Archive' }));
+    await screen.findByText(notice);
+    expect(screen.queryByText("Couldn't start the sync.")).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sync now Archive' }).textContent).toContain('Sync now');
+
+    latest = run('completed', 3, { id: 10 });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByText('Failed')).toBeNull());
+    expect(screen.getByText(notice)).toBeDefined();
+
+    pending = false;
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
+    expect(events).toEqual([]);
+  });
+
+  it.each([
+    ['no sources', []],
+    ['only unscheduled sources', [source({ scheduled: false, can_sync: false, sync_unavailable_reason: 'sync_not_configured' })]]
+  ])('does not keep reading status on an idle page with %s', async (_name, sources) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let reads = 0;
+    const fetchFn = api([], url => {
+      if (!url.pathname.endsWith('/sources/status')) return undefined;
+      reads += 1;
+      return Response.json({ sources });
+    });
+    const view = render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(reads).toBe(1);
+    view.unmount();
+  });
+
+  it('shows the sync error and Retry when the archive upgrade failed', async () => {
+    const message = 'archive upgrade failed and is retrying every minute; writes stay paused until it succeeds. Check the daemon log.';
+    const fetchFn = api([], (url, request) => {
+      if (request.method === 'POST') return Response.json({ error: 'operation_in_progress', message }, { status: 503 });
+      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source()] }, { headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } });
+    });
+    render(SourcesWorkspace, { client: createCaptureClient(fetchFn, []) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Sync now Archive' }));
+    const alert = await screen.findByRole('alert');
+    within(alert).getByText("Couldn't start the sync.");
+    expect(within(alert).getByText(message).closest('details')?.open).toBe(false);
+    expect(screen.getByRole('button', { name: 'Retry sync Archive' }).textContent).toContain('Retry');
   });
 
   it('reports each rejected click despite an unchanged stored run, and drops Retry once a newer run appears', async () => {

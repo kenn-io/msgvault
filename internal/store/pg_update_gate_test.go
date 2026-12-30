@@ -10,10 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // waitForPostgreSQLBlockedBy waits for any backend to be blocked by blockerPID
-// on a statement containing queryFragment. Unlike waitForPostgreSQLBlockedPID
+// on a statement containing queryFragment. Unlike storetest.WaitForPostgreSQLBlockedPID
 // it reports rather than asserts, for interleavings where the wait is the
 // expected behavior of a fixed build but its absence is the symptom under test
 // rather than a broken fixture.
@@ -68,7 +69,7 @@ func openPostgreSQLUpdateGate(
 	t.Cleanup(func() {
 		gate.release(context.WithoutCancel(t.Context()))
 		for _, finished := range gate.finished {
-			waitForPostgreSQLTestGoroutine(t, finished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, finished)
 		}
 		_ = holder.Close()
 	})

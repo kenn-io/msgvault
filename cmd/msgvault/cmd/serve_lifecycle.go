@@ -20,8 +20,11 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
+	"go.kenn.io/msgvault/internal/cliprogress"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/syncalert"
 )
 
@@ -29,10 +32,8 @@ const statusValue = "status"
 
 const (
 	backgroundServeReadyTimeout = 5 * time.Second
-	serveAPIShutdownTimeout     = 10 * time.Second
-	serveSchedulerStopTimeout   = 30 * time.Second
 	serveOperationDrainTimeout  = 30 * time.Minute
-	serveStopGraceTimeout       = serveAPIShutdownTimeout + serveSchedulerStopTimeout + serveOperationDrainTimeout + 5*time.Second
+	serveStopGraceTimeout       = daemonjobs.APIShutdownTimeout + daemonjobs.SchedulerStopTimeout + serveOperationDrainTimeout + 5*time.Second
 	serveBackgroundChildEnv     = "MSGVAULT_BACKGROUND_DAEMON"
 	// servePersistentChildEnv is an internal detached-child flag.
 	servePersistentChildEnv = "MSGVAULT_PERSISTENT_DAEMON"
@@ -83,15 +84,24 @@ func newLifecycleCommand(name string, hidden bool) *cobra.Command {
 		cmd.Long = `Report the daemon for this machine's archive: URL, pid, version, API
 schema, and uptime, plus vector and operation health when it answers.
 If there is none, prints "No msgvault daemon is running." and, if the
-background daemon has a log, the path to it. Exits 0 either way. It never
+background daemon has a log, the path to it. Exits 0 either way. With
+--check it exits 1 unless the daemon answers its health endpoint. It never
 checks [remote].url. Text output only.`
-		cmd.Example = "  msgvault daemon status"
+		cmd.Example = "  msgvault daemon status\n  msgvault daemon status --check"
+		check := cmd.Flags().Bool("check", false, "exit 1 unless the daemon answers its health endpoint")
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			state := invocationFromCommand(cmd)
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			return runServeStatusWithAPIKey(cmd, state.cfg.Data.DataDir, bestEffortLifecycleAPIKey(state.cfg))
+			healthy, err := runServeStatusWithAPIKey(cmd, state.cfg.Data.DataDir, bestEffortLifecycleAPIKey(state.cfg))
+			if err != nil {
+				return err
+			}
+			if *check && !healthy {
+				return errors.New("msgvault daemon did not answer its health check")
+			}
+			return nil
 		}
 	case "stop":
 		cmd.Short = "Stop msgvault daemon"
@@ -150,14 +160,18 @@ reuse it. 'msgvault serve' runs it in the foreground instead.`,
 var daemonCmd = newDaemonCommand()
 
 func runServeStatus(cmd *cobra.Command, dataDir string) error {
-	return runServeStatusWithAPIKey(cmd, dataDir, "")
+	_, err := runServeStatusWithAPIKey(cmd, dataDir, "")
+	return err
 }
 
-func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string) error {
+// runServeStatusWithAPIKey prints the daemon's status and reports whether it
+// answered its health endpoint.
+func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string) (healthy bool, err error) {
 	out := cmd.OutOrStdout()
 	if rt := findAnyDaemonRuntimeContext(cmd.Context(), dataDir); rt != nil {
 		lines := serveStatusLines(rt)
-		if health := fetchDaemonHealthWithAPIKey(cmd.Context(), provedDaemonHTTPClient(onlyDaemonRecord(rt.Record)), urlFromDaemonRuntime(rt), apiKey, rt.Record.Metadata[runtimeShutdownToken]); health != nil {
+		health := fetchDaemonHealthWithAPIKey(cmd.Context(), provedDaemonHTTPClient(onlyDaemonRecord(rt.Record)), urlFromDaemonRuntime(rt), apiKey, rt.Record.Metadata[runtimeShutdownToken])
+		if health != nil {
 			lines = append(lines, vectorStatusLines(health.Vector)...)
 			lines = append(lines, operationStatusLines(health.Operation)...)
 			lines = append(lines, failingSourceStatusLines(health)...)
@@ -168,11 +182,11 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 		for _, line := range lines {
 			_, _ = fmt.Fprintln(out, line)
 		}
-		return nil
+		return health != nil, nil
 	}
 	recs, err := listLiveDaemonRuntimeRecords(dataDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(recs) > 0 {
 		rec := recs[0]
@@ -182,20 +196,20 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 				_, _ = fmt.Fprintf(out, "  elapsed: %s\n", time.Since(rec.StartedAt).Round(time.Second))
 			}
 			_, _ = fmt.Fprintln(out, "Run `msgvault daemon status` again shortly.")
-			return nil
+			return false, nil
 		}
 		_, _ = fmt.Fprintf(out,
 			"msgvault process running (pid %d) but not responding to daemon ping.\n",
 			rec.PID,
 		)
-		return nil
+		return false, nil
 	}
 	_, _ = fmt.Fprintln(out, "No msgvault daemon is running.")
 	logPath := serveLogPath(dataDir)
 	if _, err := os.Stat(logPath); err == nil {
 		_, _ = fmt.Fprintf(out, "Logs: %s\n", logPath)
 	}
-	return nil
+	return false, nil
 }
 
 func serveStatusLines(rt *DaemonRuntime) []string {
@@ -361,7 +375,7 @@ func daemonLifetimeLine(rt *DaemonRuntime) string {
 		return "  Stays running until msgvault daemon stop"
 	}
 	if timeout > 0 {
-		return "  Exits after " + compactDuration(timeout) + " idle (started automatically)"
+		return "  Exits after " + cliprogress.CompactDuration(timeout) + " idle (started automatically)"
 	}
 	return "  Stays running (started automatically)"
 }
@@ -422,7 +436,7 @@ func prepareBackgroundDaemonStart(
 		}
 		prep.Persistent = prep.Persistent || rt.Record.Metadata[runtimePersistent] == runtimeBackgroundValue
 	}
-	ownershipHeld, err := daemonOwnerLockHeld(c.Data.DataDir)
+	ownershipHeld, err := cliarchive.DaemonOwnerLockHeld(c.Data.DataDir)
 	if err != nil {
 		return backgroundDaemonStartPreparation{}, fmt.Errorf("inspect daemon ownership: %w", err)
 	}
@@ -448,13 +462,13 @@ func prepareBackgroundDaemonStart(
 			}
 		}
 	}
-	ownershipHeld, err = daemonOwnerLockHeld(c.Data.DataDir)
+	ownershipHeld, err = cliarchive.DaemonOwnerLockHeld(c.Data.DataDir)
 	if err != nil {
 		return backgroundDaemonStartPreparation{}, fmt.Errorf("recheck daemon ownership: %w", err)
 	}
 	if ownershipHeld {
-		return backgroundDaemonStartPreparation{}, daemonOwnerLockHeldError{
-			path: daemonOwnerLockPath(c.Data.DataDir),
+		return backgroundDaemonStartPreparation{}, cliarchive.DaemonOwnerLockHeldError{
+			Path: cliarchive.DaemonOwnerLockPath(c.Data.DataDir),
 		}
 	}
 	return prep, nil
@@ -637,7 +651,7 @@ func stopDaemonRuntimeRecord(
 		case daemonIdentityVerified:
 			return stopDaemonByAuthenticatedEndpoint(out, dataDir, rec, apiKey, grace)
 		case daemonIdentityUnsupported:
-			ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+			ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 			if ownershipErr != nil {
 				return fmt.Errorf("%w: inspect daemon ownership: %w",
 					errDaemonIdentityUnconfirmed, ownershipErr)
@@ -758,7 +772,7 @@ func stopDaemonByShutdownEndpoint(
 	op *api.OperationHealth,
 	grace time.Duration,
 ) error {
-	ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+	ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 	if ownershipErr != nil {
 		return fmt.Errorf("inspect daemon ownership before shutdown: %w", ownershipErr)
 	}
@@ -768,7 +782,7 @@ func stopDaemonByShutdownEndpoint(
 	}
 	shutdownRequested, err := requestDaemonShutdownForRun(rec)
 	if err != nil {
-		ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+		ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 		if ownershipErr != nil {
 			return fmt.Errorf("inspect daemon ownership after shutdown request: %w", ownershipErr)
 		}
@@ -779,7 +793,7 @@ func stopDaemonByShutdownEndpoint(
 		return fmt.Errorf("request daemon shutdown: %w", err)
 	}
 	if !shutdownRequested {
-		ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+		ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 		if ownershipErr != nil {
 			return fmt.Errorf("inspect daemon ownership after unavailable shutdown: %w", ownershipErr)
 		}
@@ -791,7 +805,7 @@ func stopDaemonByShutdownEndpoint(
 	}
 	if waitForDaemonExitWithProgress(out, rec, op, grace, daemonExitTick,
 		func(daemon.RuntimeRecord) bool {
-			ownershipHeld, ownershipErr := daemonOwnerLockHeld(dataDir)
+			ownershipHeld, ownershipErr := cliarchive.DaemonOwnerLockHeld(dataDir)
 			return ownershipErr != nil || ownershipHeld
 		}) {
 		return nil

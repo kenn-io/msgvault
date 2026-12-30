@@ -25,7 +25,7 @@ The command reads only the local archive. It never contacts a provider and
 never overwrites sender evidence that already exists.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !c.IsSubprocess() {
+			if c.Proxy != nil {
 				return c.Proxy(cmd, args)
 			}
 			return c.runSenders(cmd, apply)
@@ -54,23 +54,8 @@ func (c Commands) runSenders(cmd *cobra.Command, apply bool) error {
 	if err != nil {
 		return err
 	}
-	cfg := rt.Config
+	st := rt.Store
 	ctx := cmd.Context()
-	var (
-		st      *store.Store
-		cleanup func()
-	)
-	if apply {
-		st, cleanup, err = rt.OpenWritable(ctx)
-	} else {
-		st, err = store.OpenReadOnly(cfg.DatabaseDSN())
-		cleanup = func() { _ = st.Close() }
-	}
-	if err != nil {
-		return fmt.Errorf("open archive for sender repair: %w", err)
-	}
-	defer cleanup()
-
 	plan, err := scanAndPlanSenderRepairs(ctx, st, rt.Logger)
 	if err != nil {
 		return err

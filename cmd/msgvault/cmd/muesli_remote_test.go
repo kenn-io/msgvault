@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/muesli"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 )
 
 func TestMuesliLocalReaderToRemoteArchive(t *testing.T) {
@@ -55,7 +56,7 @@ func TestMuesliLocalReaderToRemoteArchive(t *testing.T) {
 	options := muesli.ImportOptions{Identifier: source.Identifier, AccountEmail: source.AccountEmail, DBPath: path, LockDir: t.TempDir()}
 	audio := filepath.Join(filepath.Dir(path), "meeting-recordings", "synthetic.wav")
 	require.NoError(os.MkdirAll(filepath.Dir(audio), 0700))
-	require.NoError(os.WriteFile(audio, testWAV(), 0600))
+	require.NoError(os.WriteFile(audio, mediafixture.VoiceNoteWAV(), 0600))
 	old := time.Now().Add(-time.Minute)
 	require.NoError(os.Chtimes(audio, old, old))
 	_, err = db.ExecContext(t.Context(), `ALTER TABLE meetings ADD COLUMN saved_recording_path TEXT`)
@@ -100,7 +101,7 @@ func TestMuesliLocalReaderToRemoteArchive(t *testing.T) {
 	require.NoError(err)
 	require.NoError(response.Body.Close())
 	require.Equal(http.StatusOK, response.StatusCode, string(content))
-	assert.Equal(testWAV(), content)
+	assert.Equal(mediafixture.VoiceNoteWAV(), content)
 
 	_, err = db.ExecContext(t.Context(), `UPDATE meetings SET deleted_at='2026-09-02T00:00:00Z' WHERE id=42`)
 	require.NoError(err)
@@ -117,7 +118,7 @@ func TestMuesliLocalReaderToRemoteArchive(t *testing.T) {
 func TestMuesliDuplicateContactsRemoteReview(t *testing.T) {
 	check := assert.New(t)
 	must := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir

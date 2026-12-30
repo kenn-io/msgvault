@@ -103,7 +103,7 @@ func TestApplyAcceptedIdentityMatchesDoesNotRebuildConnectivityPerSatisfiedCandi
 ) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "accepted-replay.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 
 	for i := range 3 {
@@ -145,7 +145,7 @@ func TestApplyAcceptedIdentityMatchesDoesNotRebuildConnectivityPerSatisfiedCandi
 func TestApplyAcceptedIdentityMatchFollowsParticipantMergeCollision(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "accepted-merge-collision.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 
 	absorbed, err := st.EnsureParticipantByIdentifier(
@@ -204,7 +204,7 @@ func TestApplyAcceptedIdentityMatchFollowsParticipantMergeCollision(t *testing.T
 
 func TestApplyAcceptedIdentityMatchDoesNotAssumeMissingCandidateWasMerged(t *testing.T) {
 	require := require.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "accepted-missing-candidate.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 
 	left, err := st.EnsureParticipantByIdentifier(

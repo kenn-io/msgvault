@@ -17,6 +17,7 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
@@ -112,8 +113,8 @@ func relationshipServerWithStore(t *testing.T, st *store.Store, duckDB *analytic
 // TestDataBuilder lives in an unexported _test.go file in another package.
 func newRelationshipsDuckDBFixture(t *testing.T, now time.Time) *analytics.Engine {
 	t.Helper()
-	engine, _ := newRelationshipsDuckDBFixtureWithDir(t, now)
-	return engine
+	key, build := relationshipsFixture(t, now, 4)
+	return sharedAnalyticsEngine(t, key, build)
 }
 
 // newRelationshipsDuckDBFixtureWithDir is newRelationshipsDuckDBFixture plus
@@ -130,156 +131,133 @@ func newRelationshipsDuckDBFixtureForParticipantCount(
 	participantCount int64,
 ) (*analytics.Engine, string) {
 	t.Helper()
-	requirementsForTest := require.New(t)
-	requirementsForTest.GreaterOrEqual(participantCount, int64(4))
-	analyticsDir := t.TempDir()
-	db, err := sql.Open("duckdb", "")
-	requirementsForTest.NoError(err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-
-	var messageRows, recipientRows []string
-	participantRows := []string{
-		`(1::BIGINT, 'owner@example.com', 'example.com', 'Owner', '')`,
-		`(2::BIGINT, 'alice@example.com', 'example.com', 'Alice', '')`,
-		`(3::BIGINT, 'alice@chat.example', 'chat.example', 'Alice Chat', '')`,
-		`(4::BIGINT, 'newsletter@example.com', 'example.com', 'Newsletter', '')`,
-	}
-	nextID := int64(1)
-	addMessage := func(fromID, toID int64, isFromMe bool, messageType string, sentAt time.Time) {
-		id := nextID
-		nextID++
-		messageRows = append(messageRows, fmt.Sprintf(
-			"(%d::BIGINT, 1::BIGINT, 'm%d', %d::BIGINT, '', 'Preview %d', TIMESTAMP '%s', 10::BIGINT, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, %s, %v, %d, %d)",
-			id, id, id, id, sentAt.Format("2006-01-02 15:04:05"), sqlQuote(messageType), isFromMe, sentAt.Year(), int(sentAt.Month())))
-		recipientRows = append(recipientRows,
-			fmt.Sprintf("(%d::BIGINT, %d::BIGINT, 'from', '')", id, fromID),
-			fmt.Sprintf("(%d::BIGINT, %d::BIGINT, 'to', '')", id, toID))
-	}
-	for i := range 3 {
-		addMessage(relOwnerID, relAliceID, true, "email", now.AddDate(0, 0, -(3-i)))
-	}
-	addMessage(relOwnerID, relAliceID, false, "meeting_transcript", now.AddDate(0, 0, -2))
-	addMessage(relAlice2ID, relOwnerID, false, "imessage", now.AddDate(0, 0, -1))
-	for i := range 50 {
-		addMessage(relNewsletterID, relOwnerID, false, "email", now.AddDate(0, 0, -(10+i)))
-	}
-	for participantID := int64(5); participantID <= participantCount; participantID++ {
-		participantRows = append(participantRows, fmt.Sprintf(
-			"(%d::BIGINT, 'person-%d@example.test', 'example.test', 'Person %d', '')",
-			participantID, participantID, participantID,
-		))
-		addMessage(relOwnerID, participantID, true, "email", now.AddDate(0, 0, -2))
-	}
-	sources := `(1::BIGINT, 'owner@example.com', 'gmail')`
-	owners := `(1::BIGINT, 1::BIGINT)`
-
-	tables := []struct {
-		dir, file, columns, values string
-		empty                      bool
-	}{
-		{dir: "mailbox_state", file: "state.parquet", columns: "message_id, inbox_state, read_state", values: `(0::BIGINT,'unknown','unknown')`, empty: true},
-		{
-			dir: "messages/year=2026", file: "messages.parquet",
-			columns: "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, is_from_me, year, month",
-			values:  strings.Join(messageRows, ",\n"),
-		},
-		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: sources},
-		{
-			dir: "participants", file: "participants.parquet", columns: "id, email_address, domain, display_name, phone_number",
-			values: strings.Join(participantRows, ",\n"),
-		},
-		{dir: "participant_identifiers", file: "participant_identifiers.parquet", columns: "participant_id, identifier_type, identifier_value, display_value, is_primary", values: `(0::BIGINT, '', '', '', false)`, empty: true},
-		{dir: "message_recipients", file: "message_recipients.parquet", columns: "message_id, participant_id, recipient_type, display_name", values: strings.Join(recipientRows, ",\n")},
-		{dir: "labels", file: "labels.parquet", columns: "id, name", values: `(0::BIGINT, '')`, empty: true},
-		{dir: "message_labels", file: "message_labels.parquet", columns: "message_id, label_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
-		{dir: "attachments", file: "attachments.parquet", columns: "attachment_id, message_id, size, filename", values: `(0::BIGINT, 0::BIGINT, 0::BIGINT, '')`, empty: true},
-		{dir: "conversations", file: "conversations.parquet", columns: "id, source_conversation_id, title, conversation_type", values: `(0::BIGINT, '', '', 'email')`, empty: true},
-		{dir: "conversation_participants", file: "conversation_participants.parquet", columns: "conversation_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
-		{dir: "owner_participants", file: "owner_participants.parquet", columns: "source_id, participant_id", values: owners},
-		{
-			dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id",
-			values: `(2::BIGINT, 2::BIGINT), (3::BIGINT, 2::BIGINT)`,
-		},
-		{dir: "person_display_names", file: "person_display_names.parquet", columns: "participant_id, person_id, display_name", values: `(0::BIGINT, 0::BIGINT, '')`, empty: true},
-	}
-	for _, table := range tables {
-		dir := filepath.Join(analyticsDir, table.dir)
-		requirementsForTest.NoError(os.MkdirAll(dir, 0o755))
-		where := ""
-		if table.empty {
-			where = " WHERE false"
-		}
-		path := filepath.ToSlash(filepath.Join(dir, table.file))
-		projection := identityFixtureProjection(table.dir)
-		if strings.HasPrefix(table.dir, "messages/") {
-			projection += ", false AS archive_only"
-		}
-		_, err := db.ExecContext(t.Context(), fmt.Sprintf("COPY (SELECT %s FROM (VALUES %s) AS t(%s)%s) TO '%s' (FORMAT PARQUET)", projection, table.values, table.columns, where, path))
-		requirementsForTest.NoError(err, "write %s", table.dir)
-	}
-
-	derived, err := identityindex.Build(
-		t.Context(),
-		duckdbutil.DB{DB: db},
-		identityindex.BuildOptions{
-			Mode:           identityindex.ModeFull,
-			StagedBaseRoot: analyticsDir,
-			OutputRoot:     analyticsDir,
-		},
-	)
-	requirementsForTest.NoError(err)
-	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
-	requirementsForTest.NoError(err)
-	state, err := json.Marshal(cachepub.CacheSyncState{
-		LastMessageID: nextID - 1, LastSyncAt: now, SchemaVersion: cachepub.CacheSchemaVersion,
-		PublishedAt: now, DatasetFingerprint: fingerprint,
-		ConversationParticipantsFingerprint: derived.ConversationParticipantsFingerprint,
-		Stats:                               derived.Stats,
-	})
-	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
-
-	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
-	requirementsForTest.NoError(err)
+	key, build := relationshipsFixture(t, now, participantCount)
+	analyticsDir := cachedAnalyticsFixture(t, key, build)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil, fixtureEngineOptions)
+	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine, analyticsDir
 }
 
-func sqlQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
-}
-
-func republishRelationshipsFixture(
-	t *testing.T,
-	analyticsDir string,
-) {
+// relationshipsFixture returns the fixture's key and the function that writes its files.
+func relationshipsFixture(
+	t *testing.T, now time.Time, participantCount int64,
+) (key string, build func(analyticsDir string)) {
 	t.Helper()
 	requirementsForTest := require.New(t)
-	db, err := sql.Open("duckdb", "")
-	requirementsForTest.NoError(err)
-	defer func() { require.NoError(t, db.Close()) }()
+	requirementsForTest.GreaterOrEqual(participantCount, int64(4))
+	key = fmt.Sprintf("relationships %s %d", now.Format(time.RFC3339Nano), participantCount)
+	return key, func(analyticsDir string) {
+		db, err := sql.Open("duckdb", "?threads=1")
+		requirementsForTest.NoError(err)
+		defer func() { require.NoError(t, db.Close()) }()
 
-	derived, err := identityindex.Build(
-		t.Context(),
-		duckdbutil.DB{DB: db},
-		identityindex.BuildOptions{
-			Mode:           identityindex.ModeFull,
-			StagedBaseRoot: analyticsDir,
-			OutputRoot:     analyticsDir,
-		},
-	)
-	requirementsForTest.NoError(err)
-	state, err := cachepub.ReadCacheSyncState(analyticsDir)
-	requirementsForTest.NoError(err)
-	state.ConversationParticipantsFingerprint =
-		derived.ConversationParticipantsFingerprint
-	state.Stats = derived.Stats
-	state.PublishedAt = state.PublishedAt.Add(time.Second)
-	state.DatasetFingerprint, err = cachepub.CacheDatasetFingerprint(analyticsDir)
-	requirementsForTest.NoError(err)
-	data, err := json.Marshal(state)
-	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
+		var messageRows, recipientRows []string
+		participantRows := []string{
+			`(1::BIGINT, 'owner@example.com', 'example.com', 'Owner', '')`,
+			`(2::BIGINT, 'alice@example.com', 'example.com', 'Alice', '')`,
+			`(3::BIGINT, 'alice@chat.example', 'chat.example', 'Alice Chat', '')`,
+			`(4::BIGINT, 'newsletter@example.com', 'example.com', 'Newsletter', '')`,
+		}
+		nextID := int64(1)
+		addMessage := func(fromID, toID int64, isFromMe bool, messageType string, sentAt time.Time) {
+			id := nextID
+			nextID++
+			messageRows = append(messageRows, fmt.Sprintf(
+				"(%d::BIGINT, 1::BIGINT, 'm%d', %d::BIGINT, '', 'Preview %d', TIMESTAMP '%s', 10::BIGINT, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, %s, %v, %d, %d)",
+				id, id, id, id, sentAt.Format("2006-01-02 15:04:05"), sqlQuote(messageType), isFromMe, sentAt.Year(), int(sentAt.Month())))
+			recipientRows = append(recipientRows,
+				fmt.Sprintf("(%d::BIGINT, %d::BIGINT, 'from', '')", id, fromID),
+				fmt.Sprintf("(%d::BIGINT, %d::BIGINT, 'to', '')", id, toID))
+		}
+		for i := range 3 {
+			addMessage(relOwnerID, relAliceID, true, "email", now.AddDate(0, 0, -(3-i)))
+		}
+		addMessage(relOwnerID, relAliceID, false, "meeting_transcript", now.AddDate(0, 0, -2))
+		addMessage(relAlice2ID, relOwnerID, false, "imessage", now.AddDate(0, 0, -1))
+		for i := range 50 {
+			addMessage(relNewsletterID, relOwnerID, false, "email", now.AddDate(0, 0, -(10+i)))
+		}
+		for participantID := int64(5); participantID <= participantCount; participantID++ {
+			participantRows = append(participantRows, fmt.Sprintf(
+				"(%d::BIGINT, 'person-%d@example.test', 'example.test', 'Person %d', '')",
+				participantID, participantID, participantID,
+			))
+			addMessage(relOwnerID, participantID, true, "email", now.AddDate(0, 0, -2))
+		}
+		sources := `(1::BIGINT, 'owner@example.com', 'gmail')`
+		owners := `(1::BIGINT, 1::BIGINT)`
+
+		tables := []struct {
+			dir, file, columns, values string
+			empty                      bool
+		}{
+			{dir: "mailbox_state", file: "state.parquet", columns: "message_id, inbox_state, read_state", values: `(0::BIGINT,'unknown','unknown')`, empty: true},
+			{
+				dir: "messages/year=2026", file: "messages.parquet",
+				columns: "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, is_from_me, year, month",
+				values:  strings.Join(messageRows, ",\n"),
+			},
+			{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: sources},
+			{
+				dir: "participants", file: "participants.parquet", columns: "id, email_address, domain, display_name, phone_number",
+				values: strings.Join(participantRows, ",\n"),
+			},
+			{dir: "participant_identifiers", file: "participant_identifiers.parquet", columns: "participant_id, identifier_type, identifier_value, display_value, is_primary", values: `(0::BIGINT, '', '', '', false)`, empty: true},
+			{dir: "message_recipients", file: "message_recipients.parquet", columns: "message_id, participant_id, recipient_type, display_name", values: strings.Join(recipientRows, ",\n")},
+			{dir: "labels", file: "labels.parquet", columns: "id, name", values: `(0::BIGINT, '')`, empty: true},
+			{dir: "message_labels", file: "message_labels.parquet", columns: "message_id, label_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
+			{dir: "attachments", file: "attachments.parquet", columns: "attachment_id, message_id, size, filename", values: `(0::BIGINT, 0::BIGINT, 0::BIGINT, '')`, empty: true},
+			{dir: "conversations", file: "conversations.parquet", columns: "id, source_conversation_id, title, conversation_type", values: `(0::BIGINT, '', '', 'email')`, empty: true},
+			{dir: "conversation_participants", file: "conversation_participants.parquet", columns: "conversation_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
+			{dir: "owner_participants", file: "owner_participants.parquet", columns: "source_id, participant_id", values: owners},
+			{
+				dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id",
+				values: `(2::BIGINT, 2::BIGINT), (3::BIGINT, 2::BIGINT)`,
+			},
+			{dir: "person_display_names", file: "person_display_names.parquet", columns: "participant_id, person_id, display_name", values: `(0::BIGINT, 0::BIGINT, '')`, empty: true},
+		}
+		for _, table := range tables {
+			dir := filepath.Join(analyticsDir, table.dir)
+			requirementsForTest.NoError(os.MkdirAll(dir, 0o755))
+			where := ""
+			if table.empty {
+				where = " WHERE false"
+			}
+			path := filepath.ToSlash(filepath.Join(dir, table.file))
+			projection := identityFixtureProjection(table.dir)
+			if strings.HasPrefix(table.dir, "messages/") {
+				projection += ", false AS archive_only"
+			}
+			_, err := db.ExecContext(t.Context(), fmt.Sprintf("COPY (SELECT %s FROM (VALUES %s) AS t(%s)%s) TO '%s' (FORMAT PARQUET)", projection, table.values, table.columns, where, path))
+			requirementsForTest.NoError(err, "write %s", table.dir)
+		}
+
+		derived, err := identityindex.Build(
+			t.Context(),
+			duckdbutil.DB{DB: db},
+			identityindex.BuildOptions{
+				Mode:           identityindex.ModeFull,
+				StagedBaseRoot: analyticsDir,
+				OutputRoot:     analyticsDir,
+			},
+		)
+		requirementsForTest.NoError(err)
+		fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
+		requirementsForTest.NoError(err)
+		state, err := json.Marshal(cachepub.CacheSyncState{
+			LastMessageID: nextID - 1, LastSyncAt: now, SchemaVersion: cachepub.CacheSchemaVersion,
+			PublishedAt: now, DatasetFingerprint: fingerprint,
+			ConversationParticipantsFingerprint: derived.ConversationParticipantsFingerprint,
+			Stats:                               derived.Stats,
+		})
+		requirementsForTest.NoError(err)
+		requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
+	}
+}
+
+func sqlQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 func TestRelationshipsRanksAndGatesOverHTTP(t *testing.T) {
@@ -545,7 +523,7 @@ func TestRelationshipsCadenceCursorRejectsChangedDirectoryCadence(t *testing.T) 
 	require.NoError(err)
 	second := postExploreJSON(t, srv, "/api/v1/relationships", string(secondRequest))
 	require.Equal(http.StatusConflict, second.Code, second.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(second.Body.Bytes(), &apiErr))
 	assert.Equal("cadence_revision_changed", apiErr.Error)
 }
@@ -643,7 +621,7 @@ func TestRelationshipsDirectoryJoinSurfacesUnavailableProjection(t *testing.T) {
 
 			filtered := postExploreJSON(t, srv, "/api/v1/relationships", `{"show_all":true,"cadence":"overdue"}`)
 			require.Equal(t, http.StatusServiceUnavailable, filtered.Code, filtered.Body.String())
-			var apiErr ErrorResponse
+			var apiErr apiwire.ErrorResponse
 			require.NoError(t, json.Unmarshal(filtered.Body.Bytes(), &apiErr))
 			assert.Equal(t, test.code, apiErr.Error)
 		})
@@ -677,7 +655,7 @@ func TestRelationshipsUnfilteredOmitsCadenceForMultiPersonCluster(t *testing.T) 
 
 	filtered := postExploreJSON(t, srv, "/api/v1/relationships", `{"show_all":true,"cadence":"no_list"}`)
 	require.Equal(t, http.StatusServiceUnavailable, filtered.Code, filtered.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	require.NoError(t, json.Unmarshal(filtered.Body.Bytes(), &apiErr))
 	assert.Equal(t, "directory_unavailable", apiErr.Error)
 }
@@ -744,7 +722,7 @@ func TestRelationshipsResolvesSourceScopedIdentityBeforeRanking(t *testing.T) {
 		]
 	}`)
 	requirements.Equal(http.StatusBadRequest, invalid.Code, invalid.Body.String())
-	var apiErr ErrorResponse
+	var apiErr apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(invalid.Body.Bytes(), &apiErr))
 	assertions.Equal("invalid_identity_filter", apiErr.Error)
 	assertions.Equal("identity filter is malformed, unconfirmed, or does not match the selected source", apiErr.Message)
@@ -816,12 +794,7 @@ func TestRelationshipsCursorReportsIdentityDriftDistinctlyFromArchiveDrift(t *te
 	require.NoError(json.Unmarshal(first.Body.Bytes(), &page))
 	require.NotEmpty(page.NextCursor, "the first page must offer a cursor into the second row")
 
-	state, err := cachepub.ReadCacheSyncState(analyticsDir)
-	require.NoError(err, "ReadCacheSyncState")
-	state.IdentityRevision++
-	data, err := json.Marshal(state)
-	require.NoError(err)
-	require.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
+	editCacheState(t, analyticsDir, func(state *cachepub.CacheSyncState) { state.IdentityRevision++ })
 
 	resp := postExploreJSON(t, srv, "/api/v1/relationships", `{"show_all":true,"limit":1,"cursor":"`+page.NextCursor+`"}`)
 	assert.Equal(http.StatusConflict, resp.Code, resp.Body.String())
@@ -848,7 +821,9 @@ func TestRelationshipsCursorConflictsOnAnchorDrift(t *testing.T) {
 	requirements.NoError(json.Unmarshal(first.Body.Bytes(), &page))
 	requirements.NotEmpty(page.NextCursor)
 
-	republishRelationshipsFixture(t, analyticsDir)
+	editCacheState(t, analyticsDir, func(state *cachepub.CacheSyncState) {
+		state.PublishedAt = state.PublishedAt.Add(time.Second)
+	})
 
 	response := postExploreJSON(
 		t,
@@ -989,9 +964,7 @@ func TestRelationshipsRejectsOutOfRangeLimit(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	srv := newTestServerWithEngine(t, newRelationshipsDuckDBFixture(t, now))
-
+	srv := newTestServerWithEngine(t, &querytest.MockEngine{})
 	response := postExploreJSON(t, srv, "/api/v1/relationships", fmt.Sprintf(`{"limit":%d}`, exploreMaxLimit+1))
 	require.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 	assert.Contains(response.Body.String(), "invalid_limit")

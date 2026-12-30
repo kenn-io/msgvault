@@ -72,6 +72,8 @@ type ExecuteCLIDeletionPurgeBody = CliDeletionPurgeExecuteRequest
 
 type PlanCLIDeletionPurgeBody = CliDeletionPurgePlanRequest
 
+type RunDraftBody = DraftRequest
+
 type PlanCLIEmbeddingsBody = CLIEmbeddingsPlanRequest
 
 type RemoveCLIIdentityBody = RemoveRequest
@@ -155,6 +157,8 @@ type PrepareKataEvidenceBody = KataEvidencePrepareRequest
 type CreateKataIssueBody = KataIssueCreateRequest
 
 type LinkKataEvidenceBody = KataEvidenceLinkRequest
+
+type SetCommitmentDecisionBody = CommitmentDecisionRequest
 
 type SnoozeLoopBody = SnoozeLoopRequest
 

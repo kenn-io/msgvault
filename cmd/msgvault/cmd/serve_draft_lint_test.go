@@ -27,23 +27,8 @@ import (
 func lintRun(t *testing.T, a *storeAPIAdapter, grant *agentgrant.Grant, args ...string) ([]api.CLIRunEvent, error) {
 	t.Helper()
 	var events []api.CLIRunEvent
-	req := api.CLIRunRequest{Args: args, Grant: grant}
-	//nolint:unparam // The event callback contract requires an error return.
-	var emit = func(e api.CLIRunEvent) error { events = append(events, e); return nil }
-	switch args[0] {
-	case "draft-reply":
-		return eventsWithError(&events, func() error { return a.runCLIReplyDraft(t.Context(), req, emit) })
-	case "draft-compose":
-		return eventsWithError(&events, func() error { return a.runCLIComposeDraft(t.Context(), req, emit) })
-	case "draft-forward":
-		return eventsWithError(&events, func() error { return a.runCLIForwardDraft(t.Context(), req, emit) })
-	default:
-		return eventsWithError(&events, func() error { return a.runCLIDraftLifecycle(t.Context(), req, emit) })
-	}
-}
-func eventsWithError(events *[]api.CLIRunEvent, run func() error) ([]api.CLIRunEvent, error) {
-	err := run()
-	return *events, err
+	err := a.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(e api.CLIRunEvent) error { events = append(events, e); return nil })
+	return events, err
 }
 func lintObject(t *testing.T, events []api.CLIRunEvent) map[string]any {
 	t.Helper()
@@ -202,9 +187,9 @@ func TestGmailDraftReplyValidateOnlyChecksScopes(t *testing.T) {
 	state.cfg.OAuth.Tokens.ReadCommand = testutil.SecretCommand(t, "read-once")
 	f.adapter.config = state.cfg
 	var events []api.CLIRunEvent
-	err := f.adapter.runCLIReplyDraft(withInvocation(t.Context(), state), api.CLIRunRequest{Args: []string{
+	err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 		"draft-reply", strconv.FormatInt(f.parentID, 10), "--body", "Thanks", "--validate-only", "--json",
-	}}, func(event api.CLIRunEvent) error {
+	}), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -249,55 +234,6 @@ func TestValidateOnlyReplyAllMatchesCreate(t *testing.T) {
 	}
 }
 
-func TestDraftLintParsers(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	for _, flag := range []string{"strict", "validate-only"} {
-		for _, value := range []string{"", "=true", "=false", "=invalid", "duplicate"} {
-			flags := []string{"--" + flag + value}
-			if value == "duplicate" {
-				flags = []string{"--" + flag + "=false", "--" + flag}
-			}
-			args := append([]string{"draft-reply", "1", "--body", "ok"}, flags...)
-			parsed, err := parseDraftReplyArgs(args)
-			if value == "=invalid" || value == "duplicate" {
-				require.Error(err)
-				continue
-			}
-			require.NoError(err)
-			enabled := value != "=false"
-			want := draftLintOptions{}
-			switch flag {
-			case "strict":
-				want.Strict = enabled
-			case "validate-only":
-				want.ValidateOnly = enabled
-			}
-			assert.Equal(want, parsed.draftLintOptions)
-		}
-	}
-
-	got, err := parseDraftComposeArgs([]string{"draft-compose", "--source-id", "1", "--to", "a@example.com", "--body", "ok", "--strict"})
-	require.NoError(err)
-	assert.True(got.Strict)
-	forward, err := parseDraftForwardArgs([]string{"draft-forward", "1", "--source-id", "1", "--to", "a@example.com", "--body", "ok", "--validate-only"})
-	require.NoError(err)
-	assert.True(forward.ValidateOnly)
-
-	for _, command := range []string{"draft-get", "draft-delete", "draft-recover"} {
-		args := []string{command, "draft"}
-		if command != "draft-get" {
-			args = append(args, "--revision", "1")
-		}
-		for _, flag := range []string{"strict", "validate-only"} {
-			_, err := parseDraftLifecycleArgs(append(append([]string{}, args...), "--"+flag+"=false"))
-			require.NoError(err)
-			_, err = parseDraftLifecycleArgs(append(append([]string{}, args...), "--"+flag))
-			require.Error(err)
-		}
-	}
-}
-
 func TestValidateOnlyEditWritesNothing(t *testing.T) {
 	t.Run("imap", func(t *testing.T) {
 		assert := assert.New(t)
@@ -331,7 +267,7 @@ func TestValidateOnlyEditWritesNothing(t *testing.T) {
 		draft := f.seedDraft(t)
 		f.client.getDraft.Message.ID = "gmail-message-external-attachment"
 		f.client.getDraft.Message.Raw = gmailDraftTestRawWithAttachment("gmail-external-attachment@example.test")
-		_, err := f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "candidate")
+		_, err := f.lifecycle(t, api.DraftEdit, draft, "candidate")
 		require.EqualError(t, err, "changed_externally")
 		adopted, err := f.store.GetGmailDraftContext(t.Context(), draft.DraftID)
 		require.NoError(t, err)
@@ -347,10 +283,10 @@ func TestValidateOnlyEditWritesNothing(t *testing.T) {
 // New messages and forwards check both saved permission sets before a
 // preview, as replies do, so a preview fails the way the save would.
 func TestGmailNewDraftValidateOnlyChecksScopes(t *testing.T) {
+	f := newGmailDraftTestFixture(t)
 	for _, command := range []string{"draft-compose", "draft-forward"} {
 		for _, scope := range []string{oauth.ScopeGmailReadonly, oauth.ScopeGmailCompose} {
 			t.Run(command+"/"+scope, func(t *testing.T) {
-				f := newGmailDraftTestFixture(t)
 				_, state := setupCommandOAuth(t)
 				putCommandToken(t, state, f.source.Identifier, []string{scope})
 				f.adapter.config = state.cfg
@@ -367,13 +303,7 @@ func TestGmailNewDraftValidateOnlyChecksScopes(t *testing.T) {
 					events = append(events, event)
 					return nil
 				}
-				ctx := withInvocation(t.Context(), state)
-				var err error
-				if command == "draft-compose" {
-					err = f.adapter.runCLIComposeDraft(ctx, api.CLIRunRequest{Args: args}, emit)
-				} else {
-					err = f.adapter.runCLIForwardDraft(ctx, api.CLIRunRequest{Args: args}, emit)
-				}
+				err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, args), nil, emit)
 				require.EqualError(t, err, "insufficient_scope")
 				assert.Empty(t, events)
 				assert.Zero(t, f.client.createCalls)
@@ -387,10 +317,10 @@ func TestGmailNewDraftValidateOnlyChecksScopes(t *testing.T) {
 func TestGmailForwardEditAllowsEmptyNote(t *testing.T) {
 	f := newGmailDraftTestFixture(t)
 	var created []api.CLIRunEvent
-	require.NoError(t, f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+	require.NoError(t, f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 		"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
 		"--to", "to@example.test", "--body", "note", "--json",
-	}}, func(e api.CLIRunEvent) error { created = append(created, e); return nil }))
+	}), nil, func(e api.CLIRunEvent) error { created = append(created, e); return nil }))
 	require.Len(t, created, 1)
 	var out gmailDraftReplyOutput
 	require.NoError(t, json.Unmarshal([]byte(created[0].Data), &out))
@@ -400,7 +330,7 @@ func TestGmailForwardEditAllowsEmptyNote(t *testing.T) {
 		t.Helper()
 		var events []api.CLIRunEvent
 		args := append([]string{"draft-edit", draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10), "--body", body, "--json"}, flags...)
-		err := f.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+		err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, args), nil, func(event api.CLIRunEvent) error {
 			events = append(events, event)
 			return nil
 		})
@@ -445,9 +375,9 @@ func TestGmailDraftEditValidateOnlyChecksScope(t *testing.T) {
 	putCommandToken(t, state, f.source.Identifier, oauth.ScopesGmailReadonly)
 	f.adapter.config = state.cfg
 	var scopeEvents []api.CLIRunEvent
-	err := f.adapter.runCLIDraftLifecycle(withInvocation(t.Context(), state), api.CLIRunRequest{Args: []string{
+	err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 		"draft-edit", draft.DraftID, "--revision", "1", "--body", "Thanks", "--validate-only", "--json",
-	}}, func(event api.CLIRunEvent) error {
+	}), nil, func(event api.CLIRunEvent) error {
 		scopeEvents = append(scopeEvents, event)
 		return nil
 	})
@@ -460,7 +390,7 @@ func TestGmailDraftEditValidateOnlyChecksScope(t *testing.T) {
 func TestDraftChatPreviewAndLint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("slack", "synthetic")
 	require.NoError(err)
 	id, err := st.EnsureConversationWithType(source.ID, "C1", "channel", "General")

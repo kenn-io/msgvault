@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/api/apiwire"
 )
 
 // dnsRebindRequest builds a request against srv's router for
@@ -26,9 +28,9 @@ func dnsRebindRequest(ctx context.Context, srv *Server, method, host, origin str
 }
 
 // decodeError decodes the ErrorResponse body written by writeError.
-func decodeError(t *testing.T, w *httptest.ResponseRecorder) ErrorResponse {
+func decodeError(t *testing.T, w *httptest.ResponseRecorder) apiwire.ErrorResponse {
 	t.Helper()
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp))
 	return errResp
 }

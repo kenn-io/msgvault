@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"go.kenn.io/msgvault/internal/api/queryapi"
 )
 
 type servingServerKey struct{}
@@ -24,6 +26,17 @@ func servingServer(ctx context.Context) *Server {
 // withServer adapts a server method to a route handler.
 func withServer(handler func(*Server, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { handler(servingServer(r.Context()), w, r) }
+}
+
+func withQueryHandler(handle func(*queryapi.Handler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return withServer(func(s *Server, w http.ResponseWriter, r *http.Request) {
+		handle(&queryapi.Handler{
+			Engine:              s.queryEngineForContext,
+			WriteIfInitializing: s.writeIfAnalyticsInitializing,
+			IndexState:          agentIndexState,
+			Logger:              s.logger,
+		}, w, r)
+	})
 }
 
 // serve marks the requests of next as belonging to s.

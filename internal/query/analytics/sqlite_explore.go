@@ -156,6 +156,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request query.ExploreRe
 		}
 		defer release()
 	}
+	var encodeErr error
 	conditions, args := buildExploreConditionsWithDialect(request, exploreConditionDialect{
 		unicodeLower:   e.Dialect().UnicodeLowerExpression,
 		envelopeColumn: "email_address",
@@ -165,10 +166,16 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request query.ExploreRe
 		dateParam:    func(value time.Time) any { return sqliteutil.TimestampKey(value) },
 		messageTypes: query.SQLiteMessageTypeCondition,
 		candidates: func(ids []int64) (string, []any) {
-			encoded, _ := json.Marshal(ids)
+			encoded, err := json.Marshal(ids)
+			if err != nil {
+				encodeErr = fmt.Errorf("encode candidate message IDs: %w", err)
+			}
 			return "message_id IN (SELECT value FROM json_each(?))", []any{string(encoded)}
 		},
 	})
+	if encodeErr != nil {
+		return nil, encodeErr
+	}
 	conditions = "NOT internally_deleted AND occurred_at IS NOT NULL AND (" + conditions + ")"
 	// Live reads see every archive row, so they apply the Full-room policy the
 	// cache build applies to its message dataset.
@@ -176,6 +183,11 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request query.ExploreRe
 	fullConversations := `WITH full_conversations AS MATERIALIZED (
  SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
 ), `
+	if request.Search.CandidateMessageIDs != nil {
+		// Check only the candidate messages instead of materializing every conversation.
+		fullConversations = "WITH "
+		full = store.FullMessageWhere("m")
+	}
 	entryCore := parquetviews.BuildScalarAnalyticalEntriesCTEWithSource("entry_core", false, true, "s.identifier", "NOT ("+query.ArchiveOnlyDeletionTargetGuard+")", full)
 	// Projecting every message's provider state costs a pass over the whole
 	// archive, so count and paging use it only when a filter reads it, and the

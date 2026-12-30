@@ -570,7 +570,7 @@ func TestRegisterEmbedJob_ContextualLifecycleRefusalsNeverActivateAnotherGenerat
 
 func TestRequireVisualConsentRejectsRetiredGeneration(t *testing.T) {
 	require := require.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	generation, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{
 		Fingerprint: "visual-consent-state", Model: "voyage-multimodal-3.5", Dimension: 1024,
 	})
@@ -590,7 +590,7 @@ func TestRequireVisualConsentRejectsRetiredGeneration(t *testing.T) {
 func TestVisualOperationRecordsOnePartialPassAndReusesTerminalRequest(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	vf := &visualFeatures{Archive: st}
 	scope := testOperationPassScope("visual:http-resume")
 	wantErr := errors.New("provider failed after one durable publication")
@@ -632,7 +632,7 @@ func TestVisualOperationTerminalReplayPreservesFixedNonSuccess(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewSQLiteTestStore(t)
+			st := lendEmptyArchive(t)
 			vf := &visualFeatures{Archive: st}
 			scope := testOperationPassScope("visual:terminal-replay:" + test.name)
 			executions := 0
@@ -669,7 +669,7 @@ func TestVisualOperationRequiresRecorderBeforeExecution(t *testing.T) {
 func TestScheduledVisualPassRecordsPreflightFailure(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	generation, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{
 		Fingerprint: "scheduled-visual-pass", Model: "visual-test", Dimension: 1024,
 	})
@@ -737,6 +737,16 @@ func startVisualHTTPServer(t *testing.T, name string, configure func(*visualFeat
 		handle.CloseFeatures(testDiscardLogger())
 	})
 	return srv, st
+}
+
+func TestRequireVisualConsentReportsMissingConsent(t *testing.T) {
+	st := lendEmptyArchive(t)
+	generation, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{
+		Fingerprint: "hosted-photos", Model: "visual-test", Dimension: 1024,
+	})
+	require.NoError(t, err)
+	vf := &visualFeatures{Archive: st, Generation: generation, PolicyFingerprint: "new-policy", ProviderFingerprint: "provider"}
+	require.ErrorContains(t, requireVisualConsent(t.Context(), vf), "requires explicit")
 }
 
 func TestVisualHTTPBuildConsent(t *testing.T) {

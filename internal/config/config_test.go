@@ -473,12 +473,11 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 	require := require.New(t)
 	cfg := NewDefaultConfig()
 	assert.Equal("full_text", cfg.Web.DefaultSearchMode)
-	assert.Equal("system", cfg.Web.Theme)
-	assert.Equal("compact", cfg.Web.Density)
 
 	path := filepath.Join(t.TempDir(), "config.toml")
 	content := "[web]\n" +
 		"default_search_mode = \"hybrid\"\n" +
+		// Removed keys that an older config.toml may still hold.
 		"theme = \"dark\"\n" +
 		"density = \"comfortable\"\n\n" +
 		"[integrations.tasks]\n" +
@@ -490,8 +489,6 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 	loaded, err := Load(path, "")
 	require.NoError(err)
 	assert.Equal("hybrid", loaded.Web.DefaultSearchMode)
-	assert.Equal("dark", loaded.Web.Theme)
-	assert.Equal("comfortable", loaded.Web.Density)
 	assert.True(loaded.Integrations.Tasks.Enabled)
 	assert.Equal("https://tasks.example.com", loaded.Integrations.Tasks.Endpoint)
 	assert.Equal("test-secret", loaded.Integrations.Tasks.APIKey)
@@ -525,8 +522,6 @@ func TestWebConfigRejectsInvalidValues(t *testing.T) {
 		value string
 	}{
 		{key: "default_search_mode", value: "magic"},
-		{key: "theme", value: "sepia"},
-		{key: "density", value: "roomy"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.key, func(t *testing.T) {
@@ -667,24 +662,6 @@ enabled = false
 	assert.Equal("test@gmail.com", cfg.Accounts[0].Email)
 	assert.Equal("0 2 * * *", cfg.Accounts[0].Schedule)
 	assert.True(cfg.Accounts[0].Enabled)
-}
-
-func TestLoadWithServerDaemonIdleTimeout(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := t.TempDir()
-
-	configContent := `
-[server]
-daemon_idle_timeout = "6h"
-`
-	configPath := filepath.Join(tmpDir, "config.toml")
-	require.NoError(os.WriteFile(configPath, []byte(configContent), 0o644), "WriteFile()")
-
-	cfg, err := Load(configPath, "")
-	require.NoError(err, "Load()")
-
-	assert.Equal(6*time.Hour, cfg.Server.DaemonIdleTimeout)
 }
 
 func TestLoadWithServerDaemonAutoStart(t *testing.T) {
@@ -2251,6 +2228,43 @@ func TestLoadMultimodalSectionPresence(t *testing.T) {
 	}
 }
 
+func TestLoadVectorEnabledPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, content                        string
+		missingFile                          bool
+		wantEnabled, wantSet, wantExplicitly bool
+	}{
+		{name: "missing file", missingFile: true},
+		{name: "empty file"},
+		{name: "vector table without enabled", content: "[vector]\nbackend = \"sqlite-vec\"\n"},
+		{name: "multimodal disabled leaves vector enabled unset", content: "[vector.multimodal]\nenabled = false\n"},
+		{name: "explicit false", content: "[vector]\nenabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "mixed-case false", content: "[vector]\nEnabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "mixed-case table and key false", content: "[Vector]\nEnabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "dotted explicit false", content: "vector.enabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "dotted mixed-case false", content: "Vector.Enabled = false\n", wantSet: true, wantExplicitly: true},
+		{name: "explicit true", content: "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"test-model\"\ndimension = 384\n", wantEnabled: true, wantSet: true},
+		{name: "mixed-case true", content: "[vector]\nEnabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"test-model\"\ndimension = 384\n", wantEnabled: true, wantSet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var cfg *Config
+			var err error
+			if tc.missingFile {
+				cfg, err = Load("", dir)
+			} else {
+				path := filepath.Join(dir, "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+				cfg, err = Load(path, "")
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantEnabled, cfg.Vector.Enabled)
+			assert.Equal(t, tc.wantSet, cfg.Vector.EnabledSet)
+			assert.Equal(t, tc.wantExplicitly, cfg.Vector.ExplicitlyDisabled())
+		})
+	}
+}
+
 func TestLoadRejectsInvalidEnabledMultimodalConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.toml")
@@ -2586,6 +2600,24 @@ zstd_level = 20
 // same tilde-expansion pass every other configured path gets (mirrors
 // TestLoadExpandsVectorDBPath). Before the fix, repo = "~/backups" stayed
 // literal instead of resolving to the user's home directory.
+func TestLoadExpandsSynctechSMSSourcePathTilde(t *testing.T) {
+	require := require.New(t)
+
+	home, err := os.UserHomeDir()
+	require.NoError(err)
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(os.WriteFile(configPath, []byte(`
+[[synctech_sms.sources]]
+name = "phone"
+path = "~/sms"
+`), 0o600))
+
+	cfg, err := Load(configPath, "")
+	require.NoError(err)
+	require.Len(cfg.SynctechSMS.Sources, 1)
+	assert.Equal(t, filepath.Join(home, "sms"), cfg.SynctechSMS.Sources[0].Path)
+}
+
 func TestLoadExpandsBackupRepoTilde(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -2936,4 +2968,86 @@ func TestBuiltinVisualDefaults(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadVectorRerankConfigGuards(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	// Custom rerank endpoint must not inherit OPENROUTER_API_KEY from defaults.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(os.WriteFile(path, []byte(`
+[vector]
+enabled = true
+
+[vector.embeddings]
+endpoint = "http://127.0.0.1:11434/v1"
+model = "nomic-embed-text"
+dimension = 768
+
+[vector.rerank]
+enabled = true
+endpoint = "http://127.0.0.1:8000/v1"
+model = "BAAI/bge-reranker-v2-m3"
+`), 0o600))
+	cfg, err := Load(path, dir)
+	require.NoError(err)
+	assert.Empty(cfg.Vector.Rerank.APIKeyEnv)
+	assert.Empty(cfg.Vector.Rerank.EffectiveAPIKeyEnv())
+
+	// Saving default config and later switching to a custom rerank endpoint must
+	// not persist or forward OPENROUTER_API_KEY.
+	savedDir := t.TempDir()
+	savedPath := filepath.Join(savedDir, "config.toml")
+	defCfg, err := Load("", savedDir)
+	require.NoError(err)
+	assert.Empty(defCfg.Vector.Rerank.APIKeyEnv)
+	assert.Equal("OPENROUTER_API_KEY", defCfg.Vector.Rerank.EffectiveAPIKeyEnv())
+	require.NoError(defCfg.Save())
+	rawSaved, err := os.ReadFile(savedPath)
+	require.NoError(err)
+	assert.NotContains(string(rawSaved), "OPENROUTER_API_KEY")
+
+	defCfg.Vector.Rerank.Endpoint = "https://custom.example/v1"
+	require.NoError(defCfg.Save())
+	reloaded, err := Load(savedPath, savedDir)
+	require.NoError(err)
+	assert.Empty(reloaded.Vector.Rerank.APIKeyEnv)
+	assert.Empty(reloaded.Vector.Rerank.EffectiveAPIKeyEnv())
+
+	// Enabling rerank with omitted vector.enabled and no configured text
+	// provider is valid so shared/automatic built-in search servers can enable
+	// reranking at startup, while invalid rerank settings still fail.
+	sharedPath := filepath.Join(dir, "shared.toml")
+	require.NoError(os.WriteFile(sharedPath, []byte(`
+[vector.rerank]
+enabled = true
+`), 0o600))
+	sharedCfg, err := Load(sharedPath, dir)
+	require.NoError(err)
+	assert.False(sharedCfg.Vector.Enabled)
+	assert.True(sharedCfg.Vector.Rerank.Enabled)
+
+	// Saving writes vector.enabled = false for the omitted setting. The daemon
+	// must still start from the file it saved.
+	require.NoError(sharedCfg.Save())
+	resavedCfg, err := Load(sharedCfg.ConfigFilePath(), sharedCfg.HomeDir)
+	require.NoError(err)
+	assert.False(resavedCfg.Vector.Enabled)
+	assert.True(resavedCfg.Vector.Rerank.Enabled)
+
+	sharedBadPath := filepath.Join(dir, "shared_bad.toml")
+	require.NoError(os.WriteFile(sharedBadPath, []byte(`
+[vector.rerank]
+enabled = true
+candidates = 101
+`), 0o600))
+	_, err = Load(sharedBadPath, dir)
+	require.ErrorContains(err, "vector.rerank.candidates")
+
+	// Reranking cannot run while the configured provider is disabled.
+	badPath := filepath.Join(dir, "configured_provider_disabled.toml")
+	require.NoError(os.WriteFile(badPath, []byte("[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"nomic-embed-text\"\n\n[vector.rerank]\nenabled = true\n"), 0o600))
+	_, err = Load(badPath, dir)
+	require.ErrorContains(err, "vector.rerank.enabled")
 }

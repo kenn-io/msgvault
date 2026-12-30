@@ -24,6 +24,9 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/sqliteplanner"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 //go:embed schema.sql schema_sqlite.sql schema_pg.sql
@@ -83,7 +86,7 @@ type Store struct {
 	conversationPolicyMu       sync.RWMutex
 	conversationPolicyLockPath string
 
-	sqliteOptimizeMu sync.Mutex
+	planner sqliteplanner.Pool
 	// syncOptimizeMu guards lastSyncOptimize, which throttles the planner
 	// maintenance a successful sync triggers (see optimizeAfterSync).
 	syncOptimizeMu   sync.Mutex
@@ -131,7 +134,6 @@ type Store struct {
 	accountAttributionAfterReadHook       func(messageID int64)
 	chatMembersAfterClaimHook             func()
 	cardDAVConflictResolveSnapshotHook    func()
-	cardDAVTombstonePrepareSnapshotHook   func()
 	cardDAVReviewPersonLockHook           func()
 	cardDAVCollisionIdentityLockHook      func()
 	cardDAVPublicationStateReadHook       func()
@@ -150,7 +152,6 @@ type Store struct {
 	ensureConversationFastPathHook        func()
 	policyCommitBeforeClaimHook           func()
 	personEnrichmentOwnershipBarrier      func(phase string, tx *loggedTx)
-	personNetworkSourceReadHook           func(limit, count int)
 	operationHistoryAfterAdapterReadHook  func(kind string)
 	operationHistoryStatusAfterActiveHook func(kind string)
 
@@ -164,14 +165,23 @@ type Store struct {
 	rfc822IDBackfillBatchSizeOverride int
 	// Zero means "use the production limit"; tests shrink these so paging and
 	// cap paths run against small fixtures.
+	accountRawPrefixOverride              int
+	accountHeaderBytesOverride            int64
+	emailReplyBatchSizeOverride           int
+	loopChunkConversationsOverride        int
 	filenameDiscoveryBatchSizeOverride    int
+	filenameCandidateLimitOverride        int
+	filenamePostingLimitOverride          int
+	filenamePostingPageOverride           int
+	filenameProvenanceLimitOverride       int
 	sourceMergeBatchSizeOverride          int
 	activityContactLockChunkOverride      int
 	docbankAttachmentPageSizeOverride     int
+	directoryInitialChunkOverride         int
+	personTierPageSizeOverride            int
+	employmentPageSizeOverride            int
 	maxMeetingRawBytesOverride            int64
 	meetingSuggestionCandidateCapOverride int
-	personNetworkMaxNodesOverride         int
-	personNetworkMaxEdgesOverride         int
 	maxSenderRelationshipMessagesOverride int
 }
 
@@ -226,8 +236,10 @@ func IsPostgresURL(dbPath string) bool {
 // commit). Test DBs live in t.TempDir() and are discarded at test exit, so
 // durability against OS crashes is irrelevant — and on slow-fsync platforms
 // like Windows CI runners, the production FULL setting can push bulk-import
-// tests past their timing tripwires.
-const testSQLiteParams = "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=OFF&_foreign_keys=ON" + sqliteStmtCacheParams
+// tests past their timing tripwires. The statement cache is larger because the
+// tests of a package share connections and run far more kinds of statements
+// than one daemon.
+const testSQLiteParams = "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=OFF&_foreign_keys=ON&_stmt_cache_size=1024"
 
 // Open opens or creates the database at the given path.
 // If dbPath is a postgres:// or postgresql:// URL, opens a PostgreSQL connection.
@@ -305,13 +317,21 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 		setSQLitePoolSize(db)
 	}
 
+	s, err := newSQLiteStore(ctx, db, dbPath, filesystemPath)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// newSQLiteStore wraps an open SQLite pool. The caller closes db on error.
+func newSQLiteStore(ctx context.Context, db *sql.DB, dbPath, filesystemPath string) (*Store, error) {
 	dialect := &SQLiteDialect{}
 	if err := dialect.InitConn(db); err != nil {
-		_ = db.Close()
 		return nil, fmt.Errorf("init connection: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 
@@ -324,7 +344,6 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 	}
 
 	if err := s.initializeConversationPolicyFence(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 
@@ -336,16 +355,29 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 	//
 	available, err := dialect.FTSAvailable(ctx, db)
 	if err != nil {
-		_ = db.Close()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
 	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 
 	return s, nil
+}
+
+// RenewForTest returns a new SQLite Store on the connections of s, which the
+// caller must stop using. It keeps none of the caches, hooks or limits that a
+// test set on s. Loading the schema and compiling SQL again for every test
+// archive would take most of the time of a small test.
+func (s *Store) RenewForTest(ctx context.Context) (*Store, error) {
+	if s.IsPostgreSQL() {
+		return nil, errors.New("RenewForTest needs a SQLite store")
+	}
+	if err := s.releaseAllSyncExecutionLocks(); err != nil {
+		return nil, err
+	}
+	setSQLitePoolSize(s.db.DB)
+	return newSQLiteStore(ctx, s.db.DB, s.dbPath, s.sqliteFilesystemPath)
 }
 
 func appendSQLiteParams(dsn, params string) string {
@@ -630,41 +662,23 @@ func OpenPostgresDB(dbURL string) (*sql.DB, func(), error) {
 	return openPostgresDB(dbURL, false)
 }
 
-const sqliteOptimizeTimeout = time.Second
-
-// sqliteSampledAnalysisLimit bounds the rows a sampled ANALYZE reads per index.
-var sqliteSampledAnalysisLimit = 1000
-
-// OverrideSampledAnalysisLimitForTest lowers the sampled ANALYZE limit so a
-// small fixture still yields statistics that differ from a full ANALYZE. It
-// returns a function that restores the previous limit.
-func OverrideSampledAnalysisLimitForTest(limit int) func() {
-	previous := sqliteSampledAnalysisLimit
-	sqliteSampledAnalysisLimit = limit
-	return func() { sqliteSampledAnalysisLimit = previous }
-}
-
-func sampledAnalysisLimitPragma() string {
-	return fmt.Sprintf("PRAGMA analysis_limit=%d", sqliteSampledAnalysisLimit)
-}
-
 // Close checkpoints the WAL (unless read-only) and closes the database.
 func (s *Store) Close() error {
 	if !s.readOnly {
 		if !s.IsPostgreSQL() {
 			// Persist statistics for short-lived commands without draining a pool
 			// that may still have a checked-out connection during shutdown.
-			ctx, cancel := context.WithTimeout(context.Background(), sqliteOptimizeTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), sqliteplanner.Timeout)
 			conn, err := s.db.Conn(ctx)
 			if err == nil {
-				_, err = conn.ExecContext(ctx, sampledAnalysisLimitPragma())
+				_, err = conn.ExecContext(ctx, sqliteplanner.SampleLimitPragma())
 				if err == nil {
-					err = optimizeSQLiteStatistics(ctx, conn)
+					err = sqliteplanner.OptimizeConnection(ctx, conn)
 				}
 				_ = conn.Close()
 			}
 			// Log maintenance errors here so expected deadlines do not also emit SQL warnings.
-			logSQLiteOptimizeError("store close", err)
+			sqliteplanner.LogError("store close", err)
 			cancel()
 		}
 
@@ -673,6 +687,17 @@ func (s *Store) Close() error {
 		// reduces the risk of corruption from stale WAL entries.
 		_ = s.CheckpointWAL()
 	}
+	return s.closeConnections()
+}
+
+// CloseForTest closes a store whose database is about to be deleted. It leaves
+// out the statistics refresh and WAL checkpoint that Close runs for the next
+// process to open the file. It is the counterpart of OpenForTest.
+func (s *Store) CloseForTest() error {
+	return s.closeConnections()
+}
+
+func (s *Store) closeConnections() error {
 	lockErr := s.releaseAllSyncExecutionLocks()
 	err := s.db.Close()
 	if s.closeCleanup != nil {
@@ -701,175 +726,27 @@ func (s *Store) CheckpointWALContext(ctx context.Context) error {
 // tables instead of relying on query history from whichever pooled connection
 // database/sql selects. PostgreSQL maintains planner statistics server-side.
 func (s *Store) optimizeSQLite(ctx context.Context) error {
-	return s.optimizeSQLiteWithin(ctx, sqliteOptimizeTimeout, false)
+	return s.optimizeSQLiteWithin(ctx, sqliteplanner.Timeout, false)
 }
 
 // optimizeSQLiteWithin is optimizeSQLite with a caller-chosen budget covering
 // the pool reservation and sampled refresh. Full message analysis has its own budget.
 func (s *Store) optimizeSQLiteWithin(ctx context.Context, timeout time.Duration, full bool) error {
-	return s.sqlitePlannerStatisticsWithin(ctx, timeout, full, false)
+	if s.IsPostgreSQL() || s.readOnly {
+		return nil
+	}
+	return s.planner.Optimize(ctx, s.db.DB, timeout, full)
 }
 
 // ReloadSQLitePlannerStatistics loads committed statistics on every serving connection.
 func (s *Store) ReloadSQLitePlannerStatistics(ctx context.Context) {
-	logSQLiteOptimizeError("child exit", s.sqlitePlannerStatisticsWithin(context.WithoutCancel(ctx), sqliteOptimizeTimeout, false, true))
-}
-
-func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.Duration, full, reloadOnly bool) (result error) {
-	if s.IsPostgreSQL() || s.readOnly {
-		return nil
+	if !s.IsPostgreSQL() && !s.readOnly {
+		sqliteplanner.Reload(context.WithoutCancel(ctx), s.db.DB)
 	}
-	// Maintenance is best-effort, and an active call is already performing the
-	// same update. Skip duplicates instead of making cancellation wait on it.
-	if !reloadOnly {
-		if !s.sqliteOptimizeMu.TryLock() {
-			return nil
-		}
-		defer s.sqliteOptimizeMu.Unlock()
-	}
-	// Reload the in-memory statistics of every open connection. A connection
-	// opened later loads the persistent statistics with the schema, so do not
-	// open any for this. The pool hands out idle connections first. It opens
-	// more only while a caller holds one, and at its limit waits for that caller.
-	var connections []*sql.Conn
-	unreserved := func() bool { return len(connections) < max(1, s.db.Stats().OpenConnections) }
-	defer func() {
-		for _, conn := range connections {
-			_ = conn.Close()
-		}
-	}()
-	if full {
-		analyzeCtx, cancel := context.WithTimeout(ctx, dailyOptimizeTimeout)
-		conn, err := s.db.Conn(analyzeCtx)
-		if err == nil {
-			connections = append(connections, conn)
-			_, err = conn.ExecContext(analyzeCtx, "ANALYZE sqlite_schema; PRAGMA analysis_limit=0; ANALYZE messages")
-		}
-		cancel()
-		if err != nil {
-			result = fmt.Errorf("analyze SQLite messages: %w", err)
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	for unreserved() {
-		conn, err := s.db.Conn(ctx)
-		if err != nil {
-			if reloadOnly {
-				return err
-			}
-			return errors.Join(result, fmt.Errorf("reserve SQLite connection pool for planner statistics: %w", err))
-		}
-		connections = append(connections, conn)
-		if reloadOnly {
-			logSQLiteOptimizeError("child exit", reloadSQLiteConnection(ctx, conn))
-		}
-	}
-	if reloadOnly {
-		return nil
-	}
-
-	// Bound each ANALYZE to a sample so a large archive refreshes its
-	// statistics in milliseconds rather than scanning every index.
-	for _, conn := range connections {
-		if _, err := conn.ExecContext(ctx, sampledAnalysisLimitPragma()); err != nil {
-			return errors.Join(result, fmt.Errorf("limit SQLite planner statistics analysis: %w", err))
-		}
-	}
-	if err := optimizeSQLiteStatistics(ctx, connections[0]); err != nil {
-		result = errors.Join(result, fmt.Errorf("optimize SQLite planner statistics: %w", err))
-	}
-	// A connection opened since the first reservation may hold the old statistics.
-	for unreserved() {
-		conn, err := s.db.Conn(ctx)
-		if err != nil {
-			result = errors.Join(result, fmt.Errorf("reserve SQLite connection opened during planner maintenance: %w", err))
-			break
-		}
-		connections = append(connections, conn)
-	}
-	for _, conn := range connections {
-		if err := reloadSQLiteConnection(ctx, conn); err != nil {
-			return errors.Join(result, fmt.Errorf("reload SQLite planner statistics: %w", err))
-		}
-	}
-	return result
-}
-
-func reloadSQLiteConnection(ctx context.Context, conn *sql.Conn) error {
-	_, err := conn.ExecContext(ctx, "ANALYZE sqlite_schema")
-	return err
-}
-
-// optimizeSQLiteStatistics runs the sampled ANALYZE statements PRAGMA optimize
-// selects across all tables, except on FTS5 _data tables. Those tables carry no
-// statistics (see dropFTSDataStatistics), so optimize always selects them; once
-// analyzed only to be dropped again, every pass rewrote sqlite_stat1 and could
-// leave free pages behind in an archive VACUUM had just compacted.
-func optimizeSQLiteStatistics(ctx context.Context, conn *sql.Conn) error {
-	// Acquire the write lock before reading so concurrent ingest cannot invalidate the snapshot.
-	_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		// Release the transaction even if maintenance was canceled.
-		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-	}()
-
-	var statements string
-	err = conn.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(optimize, ';'), '')
-		FROM pragma_optimize(0x10003) WHERE optimize NOT IN (
-			SELECT printf('ANALYZE "main"."%w_data"', name) FROM sqlite_master
-			WHERE `+sqliteFTS5TablePredicate+`
-		)`).Scan(&statements)
-	if err == nil && statements != "" {
-		_, err = conn.ExecContext(ctx, statements)
-	}
-	if err != nil {
-		return err
-	}
-	if err := dropFTSDataStatistics(ctx, conn); err != nil {
-		return err
-	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
-	return err
-}
-
-const sqliteFTS5TablePredicate = `type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE % USING fts5%'`
-
-// dropFTSDataStatistics keeps planner statistics off FTS5 _data shadow tables.
-// FTS5 merges segments by deleting rowid ranges from _data, and trigger-
-// maintained indexes merge on nearly every insert. ANALYZE on a new archive
-// records an empty index as two rows; SQLite then plans each range delete as
-// a full scan, so ingest time grows with the square of the index size. FTS5
-// reaches these tables only through rowid and primary-key statements, so
-// statistics never improve their plans.
-// SQLite ignores NULL statistics, so rows left over from older archives are
-// nulled rather than deleted.
-func dropFTSDataStatistics(ctx context.Context, db contextStatementQuerier) error {
-	var analyzed bool
-	err := db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1')`,
-	).Scan(&analyzed)
-	if err != nil {
-		return fmt.Errorf("check SQLite planner statistics: %w", err)
-	}
-	if !analyzed {
-		return nil
-	}
-	_, err = db.ExecContext(ctx, `UPDATE sqlite_stat1 SET stat = NULL WHERE stat IS NOT NULL AND tbl IN (
-		SELECT name || '_data' FROM sqlite_master
-		WHERE `+sqliteFTS5TablePredicate+`
-	)`)
-	if err != nil {
-		return fmt.Errorf("drop FTS5 planner statistics: %w", err)
-	}
-	return nil
 }
 
 func (s *Store) optimizeSQLiteBestEffort(ctx context.Context, trigger string, full bool) {
-	logSQLiteOptimizeError(trigger, s.optimizeSQLiteWithin(ctx, sqliteOptimizeTimeout, full))
+	sqliteplanner.LogError(trigger, s.optimizeSQLiteWithin(ctx, sqliteplanner.Timeout, full))
 }
 
 // syncOptimizeInterval throttles the planner maintenance successful syncs
@@ -898,27 +775,26 @@ func (s *Store) optimizeAfterSync(ctx context.Context) {
 	}
 }
 
-func logSQLiteOptimizeError(trigger string, err error) {
-	if err == nil {
-		return
+// WriteOnce runs a single transaction under the same sync fence as Core.Write,
+// without retrying the callback on contention.
+func (s *Store) WriteOnce(ctx context.Context, fn func(dbcore.BoundTx) error) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error { return fn(s.coreTx(tx)) })
+}
+
+func (s *Store) TimestampParam(t time.Time) any { return s.dialect.TimestampParam(t) }
+
+func (s *Store) coreTx(tx *loggedTx) dbcore.BoundTx {
+	return dbcore.BoundTx{
+		Tx: storeCoreTx{loggedTx: tx, store: s}, Dialect: s.dialect, Postgres: s.IsPostgreSQL(),
 	}
-	if isSQLiteContention(err) {
-		slog.Debug("SQLite planner statistics maintenance interrupted",
-			"trigger", trigger,
-			"error", err.Error(),
-		)
-		return
-	}
-	slog.Warn("SQLite planner statistics maintenance failed",
-		"trigger", trigger,
-		"error", err.Error(),
-	)
 }
 
 // LoggedReader exposes the store's query methods with placeholder rebinding
 // and SQL logging, without exposing the connection or transaction methods.
 type LoggedReader interface {
-	Query(query string, args ...any) (*loggedRows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	Query(query string, args ...any) (*sqltrace.Rows, error)
 	QueryRow(query string, args ...any) *sql.Row
 }
 
@@ -1116,10 +992,26 @@ func (s *Store) withTxOptionsContext(
 	return s.withTxLockedContext(ctx, opts, nil, fn)
 }
 
+type sqliteWriterKey struct{}
+
+// withSQLiteWriter reserves the WAL writer at BEGIN for operations that
+// validate a plan before writing. Upgrading an existing read snapshot can
+// return SQLITE_BUSY immediately while an automatic cache build commits.
+func withSQLiteWriter(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sqliteWriterKey{}, true)
+}
+
 type pgManualTxKey struct{}
 
 func withPGManualTxContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, pgManualTxKey{}, true)
+}
+
+func (s *Store) beginTx(ctx context.Context, opts *sql.TxOptions) (*loggedTx, error) {
+	if opts == nil && ctx.Value(sqliteWriterKey{}) == true && !s.IsPostgreSQL() {
+		return s.db.BeginManualTx(ctx, s.dialect.BeginWriteSQL())
+	}
+	return s.db.BeginTx(ctx, opts)
 }
 
 // withTxLockedContext runs preFence after BEGIN and before the sync-generation
@@ -1129,18 +1021,23 @@ func (s *Store) withTxLockedContext(
 	preFence func(*loggedTx) error, fn func(tx *loggedTx) error,
 ) error {
 	start := time.Now()
-	slog.Debug("sql tx begin")
+	trace := sqltrace.FromContext(ctx)
+	trace.Logger.Debug("sql tx begin")
 	tx := writableSnapshot(ctx, s.db.DB)
 	joined := tx != nil
 	var err error
 	if !joined {
 		evidenceErasePending := s.evidenceErasurePendingContext(ctx)
 		if opts == nil && ctx.Value(pgManualTxKey{}) == true && s.dialect != nil && s.IsPostgreSQL() {
-			tx, err = s.db.BeginManualTx(ctx)
+			tx, err = s.db.BeginManualTx(ctx, s.dialect.BeginWriteSQL())
 		} else {
-			tx, err = s.db.BeginTx(ctx, opts)
+			tx, err = s.beginTx(ctx, opts)
 		}
 		if err == nil {
+			if tx.ownsManualConn {
+				// A panic must release the connection even if the daemon recovers.
+				defer func() { _ = tx.Rollback() }()
+			}
 			tx.evidenceErasePending = evidenceErasePending
 		}
 	}
@@ -1149,7 +1046,7 @@ func (s *Store) withTxLockedContext(
 		if errors.Is(err, context.Canceled) {
 			level = slog.LevelDebug
 		}
-		slog.Log(ctx, level, "sql tx begin failed", "error", err.Error())
+		trace.Logger.Log(ctx, level, "sql tx begin failed", "error", err.Error())
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	if preFence != nil {
@@ -1175,12 +1072,12 @@ func (s *Store) withTxLockedContext(
 			return err
 		}
 		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) && !errors.Is(rbErr, context.Canceled) {
-			slog.Warn("sql tx rollback failed",
+			trace.Logger.Warn("sql tx rollback failed",
 				"error", rbErr.Error(),
 				"fn_error", err.Error(),
 				"duration_ms", time.Since(start).Milliseconds())
 		} else {
-			slog.Info("sql tx rollback",
+			trace.Logger.Info("sql tx rollback",
 				"reason", err.Error(),
 				"duration_ms", time.Since(start).Milliseconds())
 		}
@@ -1206,7 +1103,7 @@ func (s *Store) withTxLockedContext(
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		slog.Warn("sql tx commit failed",
+		trace.Logger.Warn("sql tx commit failed",
 			"error", err.Error(),
 			"duration_ms", time.Since(start).Milliseconds())
 		if errors.Is(err, sql.ErrTxDone) {
@@ -1216,19 +1113,7 @@ func (s *Store) withTxLockedContext(
 		}
 		return err
 	}
-	// A tx crossing the slow threshold is a diagnostic, not a problem —
-	// bulk syncs routinely commit 100ms+ batches — so it logs at Info and
-	// only escalates to Warn at 10x the threshold, where something is
-	// genuinely wrong (lock contention, an unindexed cascade).
-	ms := time.Since(start).Milliseconds()
-	switch slowMs := sqlLogSlowMs.Load(); {
-	case slowMs > 0 && ms >= 10*slowMs:
-		slog.Warn("sql tx slow", "duration_ms", ms)
-	case slowMs > 0 && ms >= slowMs:
-		slog.Info("sql tx slow", "duration_ms", ms)
-	default:
-		slog.Debug("sql tx commit", "duration_ms", ms)
-	}
+	trace.Commit(time.Since(start))
 	return nil
 }
 
@@ -1257,7 +1142,7 @@ func (s *Store) runMaintenance(ctx context.Context, fn func(ctx context.Context,
 	joined := tx != nil
 	var err error
 	if !joined {
-		tx, err = s.db.BeginTx(ctx, nil)
+		tx, err = s.beginTx(ctx, nil)
 	}
 	if err != nil {
 		return fmt.Errorf("begin maintenance tx: %w", err)
@@ -1505,21 +1390,21 @@ func dropInvalidIndexConcurrently(ctx context.Context, conn *sql.Conn, indexName
 // for the comma-separated "?" list. The prefix args are prepended before each
 // chunk's args (e.g., a source_id filter).
 // chunkQuerier abstracts the subset of *loggedDB that queryInChunks
-// and execInChunks actually use. The Query path returns *loggedRows
+// and execInChunks actually use. The Query path returns *sqltrace.Rows
 // so streaming-query timing reflects scan-close, not just prepare.
 type chunkQuerier interface {
-	Query(query string, args ...any) (*loggedRows, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+	Query(query string, args ...any) (*sqltrace.Rows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sqltrace.Rows, error)
 	Exec(query string, args ...any) (sql.Result, error)
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-func queryInChunksContext[T any](ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate string, fn func(*loggedRows) error) error {
+func queryInChunksContext[T any](ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate string, fn func(*sqltrace.Rows) error) error {
 	return queryInChunksWithValueExprContext(ctx, db, ids, prefixArgs, queryTemplate, "?", fn)
 }
 
 // valueExpr is trusted SQL with one bind, so indexed lookups can use database case folding.
-func queryInChunksWithValueExprContext[T any](ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate, valueExpr string, fn func(*loggedRows) error) error {
+func queryInChunksWithValueExprContext[T any](ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate, valueExpr string, fn func(*sqltrace.Rows) error) error {
 	const chunkSize = 500
 	for i := 0; i < len(ids); i += chunkSize {
 		if err := ctx.Err(); err != nil {
@@ -3141,6 +3026,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return err
 	}
 	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationChatMessageParticipants, 1, false, s.initChatMessageParticipantsContext); err != nil {
+			return fmt.Errorf("initialize chat message participants: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.runOnceMigration(ctx, migrationCalendarEventProjectionV1, calendarEventProjectionVersion, false, s.backfillCalendarEventProjectionsContext); err != nil {
 			return fmt.Errorf("initialize calendar event projections: %w", err)
 		}
@@ -3615,7 +3508,7 @@ func nextContentChangedBackfillBatch(
 	first bool,
 	afterID, limit int64,
 ) (firstID, lastID, count int64, err error) {
-	var rows *loggedRows
+	var rows *sqltrace.Rows
 	if first {
 		rows, err = tx.QueryContext(ctx, firstBatchSQL, limit)
 	} else {

@@ -5,19 +5,20 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 // ImportDriveFolder imports a Drive folder's stable, not yet imported backup
-// files under its own sync run. On failure the summary still counts what was
-// saved.
+// files under its own sync run. A file that cannot be downloaded or read does
+// not hold back later ones, but the run still fails. On failure the summary
+// still counts what was saved.
 func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, sourceID int64, folderID, stableAfter, stagingDir string) (summary ImportSummary, retErr error) {
-	syncID, err := i.store.StartSync(sourceID, AdapterName)
+	syncID, err := i.store.StartSyncContext(context.WithoutCancel(ctx), sourceID, AdapterName)
 	if err != nil {
 		return summary, fmt.Errorf("start sync: %w", err)
 	}
@@ -27,7 +28,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		if !completed && retErr != nil {
 			total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
 			if failErr := st.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.RecordsProcessed), MessagesAdded: total}); failErr != nil {
-				slog.Error("failed to mark synctech-sms Drive sync failed",
+				i.logger().Error("failed to mark synctech-sms Drive sync failed",
 					"source_id", sourceID,
 					"sync_id", syncID,
 					"error", failErr,
@@ -35,6 +36,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 			}
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &retErr) }()
 	files, err := client.ListBackupFiles(ctx, folderID)
 	if err != nil {
 		return summary, fmt.Errorf("list Drive backup files: %w", err)
@@ -52,7 +54,8 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		return summary, fmt.Errorf("create staging directory: %w", err)
 	}
 	imp := NewImporter(st, i.opts)
-	var importErr error
+	imp.syncID = syncID
+	var fileErrs []error
 	for _, file := range selected {
 		fileSummary, err := imp.importDriveFile(ctx, client, sourceID, file, stagingDir)
 		summary.FilesSeen += fileSummary.FilesSeen
@@ -62,12 +65,16 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		summary.MMSImported += fileSummary.MMSImported
 		summary.CallsImported += fileSummary.CallsImported
 		summary.AttachmentsImported += fileSummary.AttachmentsImported
+		summary.AttachmentsTooLarge += fileSummary.AttachmentsTooLarge
 		summary.MessageIDs = append(summary.MessageIDs, fileSummary.MessageIDs...)
 		if err != nil {
-			importErr = err
-			break
+			fileErrs = append(fileErrs, fmt.Errorf("%s: %w", file.Name, err))
+			if _, ok := errors.AsType[*backupFileError](err); !ok || ctx.Err() != nil {
+				break
+			}
 		}
 	}
+	importErr := errors.Join(fileErrs...)
 	if summary.FilesImported > 0 || len(summary.MessageIDs) > 0 {
 		// Records commit one at a time, so a cancel or failure partway
 		// through a file, even the first, still leaves saved messages whose
@@ -81,7 +88,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		return summary, importErr
 	}
 	totalRecords := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
-	if err := st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+	if err := st.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &store.Checkpoint{
 		MessagesProcessed: int64(summary.RecordsProcessed),
 		MessagesAdded:     totalRecords,
 	}); err != nil {
@@ -90,7 +97,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 	if err := st.TouchSourceLastSyncAt(ctx, sourceID); err != nil {
 		return summary, fmt.Errorf("touch source last sync: %w", err)
 	}
-	if err := st.CompleteSync(syncID, ""); err != nil {
+	if err := st.CompleteSyncContext(context.WithoutCancel(ctx), syncID, ""); err != nil {
 		return summary, fmt.Errorf("complete sync: %w", err)
 	}
 	completed = true
@@ -122,7 +129,11 @@ func (i *Importer) importDriveFile(ctx context.Context, client DriveClient, sour
 		item.Status = "failed"
 		item.ErrorMessage = sql.NullString{String: err.Error(), Valid: true}
 		_ = i.store.UpsertSourceImportItem(ctx, item)
-		return ImportSummary{}, err
+		// The next download would meet the same problem of the local disk.
+		if _, local := errors.AsType[*os.PathError](err); local {
+			return ImportSummary{}, err
+		}
+		return ImportSummary{}, &backupFileError{err}
 	}
 	summary, err := i.ImportPathIntoSource(ctx, sourceID, staged)
 	if err != nil {

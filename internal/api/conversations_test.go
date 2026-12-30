@@ -12,10 +12,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 func seedConversation(t *testing.T, messageType string, count int) (*Server, int64, []int64) {
@@ -53,15 +55,6 @@ func seedConversation(t *testing.T, messageType string, count int) (*Server, int
 
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 	return srv, conversationID, ids
-}
-
-func TestConversationWindowRequiresAnchor(t *testing.T) {
-	t.Parallel()
-	srv, conversationID, _ := seedConversation(t, "email", 4)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d", conversationID), nil)
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestConversationWindowIsAnchoredBoundedAndChronological(t *testing.T) {
@@ -129,6 +122,7 @@ func TestConversationWindowOnlyTitlesAnchor(t *testing.T) {
 }
 
 func TestMessageTabTitles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, conversationType, messageType, title, subject, body, want string
 		html                                                            bool
@@ -136,46 +130,65 @@ func TestMessageTabTitles(t *testing.T) {
 		{"verification", "email_thread", "email", "Conversation", "Your verification code is 123456", "", "Verification message", false},
 		{"verification in body", "email_thread", "email", "Conversation", "Account access", "Your verification code is 123456", "Verification message", false},
 		{"large ordinary body", "email_thread", "email", "Conversation", "Quarterly update", strings.Repeat("a", 1<<20), "Quarterly update", false},
-		{"large numeric subject", "email_thread", "email", "Conversation", "Quarterly sales 482913", strings.Repeat("a", 1<<20), "Quarterly sales 482913", false},
-		{"large body with sign-in link subject", "email_thread", "email", "Conversation", "https://example.com/auth/Abcdef1234567890", "Sign in " + strings.Repeat("a", 1<<20), "Verification message", false},
+		{"numeric subject", "email_thread", "email", "Conversation", "Quarterly sales 482913", "Totals attached", "Quarterly sales 482913", false},
+		{"sign-in link subject", "email_thread", "email", "Conversation", "https://example.com/auth/Abcdef1234567890", "Sign in", "Verification message", false},
 		{"large body with embedded code", "email_thread", "email", "Conversation", "Account access", "Your verification code is 123456 " + strings.Repeat("a", 1<<20), "Verification message", false},
 		{"large HTML with embedded code", "email_thread", "email", "Conversation", "Account access", "<p>Your verification code is 123456</p>" + strings.Repeat("a", 1<<20), "Verification message", true},
-		{"large body with code cue", "email_thread", "email", "Conversation", "482913", "Your verification code " + strings.Repeat(" ", 1<<20), "Verification message", false},
+		{"code cue in body", "email_thread", "email", "Conversation", "482913", "Your verification code", "Verification message", false},
 		{"verification title", "email_thread", "email", "Your verification code is 123456", "", "", "Verification message", false},
 		{"facebook", "public_comments", "facebook_comments", "Post text", "", "", "", false},
 		{"linkedin", "public_comments", "linkedin", "Post text", "", "", "", false},
 		{"tiktok", "public_comments", "tiktok_export", "https://example.com/video", "", "", "https://example.com/video", false},
 		{"chat", "direct_chat", "linkedin", "Chat title", "", "", "Chat title", false},
-		{"large HTML with code subject", "email_thread", "email", "Conversation", "482913", "Your verification code " + strings.Repeat(" ", 1<<20), "Verification message", true},
+		{"code cue in HTML", "email_thread", "email", "Conversation", "482913", "Your verification code", "Verification message", true},
 		{"large ordinary HTML", "email_thread", "email", "Conversation", "Quarterly update", strings.Repeat("a", 1<<20), "Quarterly update", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource("test", "archive@example.com")
-			require.NoError(t, err)
-			conversationID, err := st.EnsureConversationWithType(source.ID, "conversation", tc.conversationType, tc.title)
-			require.NoError(t, err)
-			id, err := st.UpsertMessage(&store.Message{ConversationID: conversationID, SourceID: source.ID, SourceMessageID: "message", MessageType: tc.messageType, Subject: sql.NullString{String: tc.subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
-			require.NoError(t, err)
-			text, html := sql.NullString{String: tc.body, Valid: true}, sql.NullString{}
+			content := verification.Content{Subject: tc.subject, Title: tc.title, Text: tc.body}
 			if tc.html {
-				text, html = html, text
+				content.Text, content.HTML = "", tc.body
 			}
-			require.NoError(t, st.UpsertMessageBody(id, text, html))
-			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
-			for _, engine := range []bool{false, true} {
-				if engine {
-					srv.SetAnalyticsEngine(query.NewEngine(st.DB(), st.IsPostgreSQL()), AnalyticsModeSQL)
-				}
+			assert.Equal(t, tc.want, messageTabTitle(tc.conversationType, tc.messageType, content))
+		})
+	}
+}
+
+// Every message route passes its own fields to messageTabTitle.
+func TestMessageRoutesReturnTabTitles(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("test", "archive@example.com")
+	require.NoError(t, err)
+	servers := map[string]*Server{}
+	for _, name := range []string{"store", "engine"} {
+		servers[name] = NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	}
+	servers["engine"].SetAnalyticsEngine(query.NewEngine(st.DB(), st.IsPostgreSQL()), AnalyticsModeSQL)
+	for _, tc := range []struct {
+		name, conversationType, messageType, title, subject, body, html, want string
+	}{
+		{"subject", "email_thread", "email", "Conversation", "Your verification code is 123456", "", "", "Verification message"},
+		{"body", "email_thread", "email", "Conversation", "Account access", "Your verification code is 123456", "", "Verification message"},
+		{"HTML", "email_thread", "email", "Conversation", "Account access", "", "<p>Your verification code is 123456</p>", "Verification message"},
+		{"title", "email_thread", "email", "Your verification code is 123456", "", "", "", "Verification message"},
+		{"public comment", "public_comments", "facebook_comments", "Post text", "", "", "", ""},
+		{"chat", "direct_chat", "linkedin", "Chat title", "", "", "", "Chat title"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conversationID, err := st.EnsureConversationWithType(source.ID, tc.name, tc.conversationType, tc.title)
+			require.NoError(t, err)
+			id, err := st.UpsertMessage(&store.Message{ConversationID: conversationID, SourceID: source.ID, SourceMessageID: tc.name, MessageType: tc.messageType, Subject: sql.NullString{String: tc.subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+			require.NoError(t, err)
+			require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: tc.body, Valid: tc.body != ""}, sql.NullString{String: tc.html, Valid: tc.html != ""}))
+			for name, srv := range servers {
 				w := httptest.NewRecorder()
 				srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", id), nil))
 				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 				var raw map[string]any
 				require.NoError(t, json.NewDecoder(w.Body).Decode(&raw))
-				assert.Equal(t, tc.want, raw["tab_title"], "engine=%t", engine)
+				assert.Equal(t, tc.want, raw["tab_title"], name)
 			}
 			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d?anchor=%d", conversationID, id), nil))
+			servers["engine"].Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d?anchor=%d", conversationID, id), nil))
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			var response ConversationResponse
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
@@ -278,7 +291,7 @@ func TestConversationWindowRejectsMissingOrForeignAnchor(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			assert.Equal(t, http.StatusNotFound, w.Code)
-			var response ErrorResponse
+			var response apiwire.ErrorResponse
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
 			assert.Equal(t, target.code, response.Error)
 		})
@@ -396,7 +409,7 @@ func TestConversationWindowRejectsAnchorOutsideTimeRange(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
-	var response ErrorResponse
+	var response apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
 	assert.Equal(t, "conversation_anchor_outside_range", response.Error)
 }

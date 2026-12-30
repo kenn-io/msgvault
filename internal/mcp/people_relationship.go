@@ -88,7 +88,7 @@ func (h *handlers) getPersonRelationship(
 		if errors.Is(err, peoplebrowser.ErrContactNotFound) {
 			return contract.ErrorResult("observed contact was not found"), nil
 		}
-		return nil, contract.NewInternalError("get person relationship contact", err)
+		return directoryDaemonError("get person relationship contact", err)
 	}
 	if contact == nil {
 		return nil, contract.NewInternalError("get person relationship contact", errors.New("empty response"))

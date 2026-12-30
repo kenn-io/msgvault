@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // EnsurePersonEnrichmentProfile inserts one immutable canonical policy or
@@ -335,7 +336,7 @@ func (s *Store) HasActivePersonEnrichmentConsent(ctx context.Context, fingerprin
 
 func validPersonEnrichmentProviderNamespace(namespace, kind string) bool {
 	prefix, fingerprint, ok := strings.Cut(namespace, ":")
-	return ok && prefix == kind && validLowerSHA256(fingerprint)
+	return ok && prefix == kind && dbcore.ValidLowerSHA256(fingerprint)
 }
 
 func (s *Store) ResolvePersonEnrichmentProfile(ctx context.Context, provider personenrichment.ProviderConfig, catalog personfacts.Catalog) (personenrichment.ProviderProfile, error) {

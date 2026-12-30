@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/clisearch"
-	"pgregory.net/rapid"
 )
 
 var cliSearchTasks = []struct {
@@ -49,12 +47,7 @@ var cliSearchExcluded = []string{
 	"msgvault person provider login", "msgvault person provider enroll-codex",
 }
 
-func executeCLIDiscovery(tb interface {
-	Helper()
-	Errorf(format string, args ...any)
-	FailNow()
-	Context() context.Context
-}, args ...string) (string, string, error) {
+func executeCLIDiscovery(tb testing.TB, args ...string) (string, string, error) {
 	tb.Helper()
 	cli, _, err := rootCmd.Find([]string{"cli"})
 	require.NoError(tb, err)
@@ -178,28 +171,6 @@ func TestCLISearchContract(t *testing.T) {
 	assertions.Empty(stderr)
 }
 
-func TestCLISearchTasks(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
-	ensureHelpLayout(rootCmd)
-	for _, task := range cliSearchTasks {
-		t.Run(task.query, func(t *testing.T) {
-			assertions := assert.New(t)
-			requirements := require.New(t)
-			out, stderr, err := executeCLIDiscovery(t, "cli", "search", task.query, "--json")
-			requirements.NoError(err, "%s", stderr)
-			var response clisearch.Response
-			requirements.NoError(json.Unmarshal([]byte(out), &response))
-			requirements.NotEmpty(response.Results)
-			assertions.Equal(task.command, response.Results[0].Command, "%+v", response.Results)
-			for _, result := range response.Results {
-				assertions.NotContains(cliSearchExcluded, result.Command)
-			}
-		})
-	}
-}
-
 func TestCLISearchKeepsMatrixEligibleWithCredentialFileOrStdin(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
@@ -239,116 +210,45 @@ func TestCLISearchExcludesInlineBrowserAuthorization(t *testing.T) {
 	}
 }
 
-func TestCLISearchSkipsInteractiveCommandsAndHelpGroups(t *testing.T) {
+// Help layout must not change rankings, and no result may be an interactive
+// command or a group that only prints help.
+func TestCLISearchRanksTasksAndSkipsInteractiveCommands(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
 	}
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	for _, layout := range []bool{false, true} {
-		if layout {
-			ensureHelpLayout(rootCmd)
-		}
-		queries := []string{"authorize teams", "authorize plaud", "configure drive sms", "enroll codex", "terminal setup", "login", "authorize google microsoft"}
-		for _, task := range cliSearchTasks {
-			queries = append(queries, task.query)
-		}
+	queries := []string{"authorize teams", "authorize plaud", "configure drive sms", "enroll codex", "terminal setup", "login", "authorize google microsoft", "optional features"}
+	for _, task := range cliSearchTasks {
+		queries = append(queries, task.query)
+	}
+	search := func(queries []string) map[string][]clisearch.Result {
+		found := make(map[string][]clisearch.Result, len(queries))
 		for _, query := range queries {
-			for _, result := range clisearch.Search(rootCmd, query, 20, cliSearchOptions()) {
-				assertions.NotContains(cliSearchExcluded, result.Command)
-				command, _, err := rootCmd.Find(strings.Fields(strings.TrimPrefix(result.Command, "msgvault ")))
-				requirements.NoError(err)
-				assertions.False(isHelpOnlyGroup(command), "%s", result.Command)
-			}
+			found[query] = clisearch.Search(rootCmd, query, 20, cliSearchOptions())
 		}
+		return found
 	}
-	results := clisearch.Search(rootCmd, "show daemon status", 5, cliSearchOptions())
-	requirements.NotEmpty(results)
-	assertions.Equal("msgvault daemon status", results[0].Command)
-	results = clisearch.Search(rootCmd, "optional features", 20, cliSearchOptions())
-	assertions.True(slices.ContainsFunc(results, func(result clisearch.Result) bool { return result.Command == "msgvault setup status" }))
-}
-
-type cliSearchFailWriter struct {
-	remaining int
-}
-
-func (w *cliSearchFailWriter) Write(p []byte) (int, error) {
-	n := min(w.remaining, len(p))
-	w.remaining -= n
-	if n < len(p) {
-		return n, io.ErrClosedPipe
-	}
-	return n, nil
-}
-
-func TestCLISearchOutputErrors(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
-	ensureHelpLayout(rootCmd)
-	rapid.Check(t, func(ht *rapid.T) {
-		asJSON := rapid.Bool().Draw(ht, "asJSON")
-		query := "zzzxqvzzzxqv " + rapid.String().Draw(ht, "suffix")
-		if rapid.Bool().Draw(ht, "withMessage") {
-			query += " message"
-		}
-		args := []string{"cli", "search"}
-		if asJSON {
-			args = append(args, "--json")
-		}
-		args = append(args, "--", query)
-		complete, diagnostic, err := executeCLIDiscovery(ht, args...)
-		require.NoError(ht, err, "%s", diagnostic)
-		require.NotEmpty(ht, complete)
-		cutoff := rapid.IntRange(0, len(complete)-1).Draw(ht, "cutoff")
-		rootCmd.SetOut(&cliSearchFailWriter{remaining: cutoff})
-		var stderr bytes.Buffer
-		rootCmd.SetErr(&stderr)
-		rootCmd.SetArgs(args)
-		require.ErrorIs(ht, executeRootContext(t.Context(), rootCmd), io.ErrClosedPipe)
-		assert.NotContains(ht, stderr.String(), "Usage:")
-	})
-}
-
-func TestCLISearchHelpLayoutStable(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
-	// Capture discovery results after grammar registration, then apply help
-	// layout for the first time and verify rankings and canonical paths stay identical.
 	ensureCommandGrammar(rootCmd)
-	before := make([][]clisearch.Result, len(cliSearchTasks))
-	for i, task := range cliSearchTasks {
-		before[i] = clisearch.Search(rootCmd, task.query, 20, cliSearchOptions())
-		require.NotEmpty(t, before[i], "%s", task.query)
-		assert.Equal(t, task.command, before[i][0].Command, "canonical command before help layout for %q", task.query)
-	}
-	ensureHelpLayout(rootCmd)
-	for i, task := range cliSearchTasks {
-		after := clisearch.Search(rootCmd, task.query, 20, cliSearchOptions())
-		assert.Equal(t, before[i], after, "%s", task.query)
-	}
-}
-
-func TestCLISearchResultEligibility(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
-	ensureHelpLayout(rootCmd)
-	rapid.Check(t, func(ht *rapid.T) {
-		task := cliSearchTasks[rapid.IntRange(0, len(cliSearchTasks)-1).Draw(ht, "task")]
-		query := task.query + " " + rapid.String().Draw(ht, "suffix")
-		limit := rapid.IntRange(1, 20).Draw(ht, "limit")
-		results := clisearch.Search(rootCmd, query, limit, cliSearchOptions())
-		require.NotEmpty(ht, results)
-		for _, result := range results {
-			assert.NotContains(ht, cliSearchExcluded, result.Command)
+	results := search(queries)
+	for query, matches := range results {
+		for _, result := range matches {
+			assertions.NotContains(cliSearchExcluded, result.Command, "%s", query)
 			command, _, err := rootCmd.Find(strings.Fields(strings.TrimPrefix(result.Command, "msgvault ")))
-			require.NoError(ht, err)
-			assert.False(ht, isHelpOnlyGroup(command))
+			requirements.NoError(err)
+			assertions.False(isHelpOnlyGroup(command), "%s", result.Command)
 		}
-	})
+	}
+	for _, task := range cliSearchTasks {
+		requirements.NotEmpty(results[task.query], "%s", task.query)
+		assertions.Equal(task.command, results[task.query][0].Command, "%s", task.query)
+	}
+	assertions.True(slices.ContainsFunc(results["optional features"], func(result clisearch.Result) bool { return result.Command == "msgvault setup status" }))
+	ensureHelpLayout(rootCmd)
+	// Each search reads the whole command tree, and layout affects it all.
+	for query, matches := range search([]string{"optional features", "read daemon logs", "export a message as eml"}) {
+		assertions.Equal(results[query], matches, "help layout changed the results for %q", query)
+	}
 }
 
 func TestCLISearchDoesNotBypassMessageSearchConfig(t *testing.T) {

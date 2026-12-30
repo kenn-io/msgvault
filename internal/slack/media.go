@@ -2,7 +2,6 @@ package slack
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -256,8 +255,7 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, messageID int64, 
 					err = urlErr.Err
 				}
 				reason := strings.ToValidUTF8(err.Error(), "\ufffd")
-				metadata, _ := json.Marshal(map[string]string{"fetch_error": reason})
-				pendingRow.Metadata = string(metadata)
+				pendingRow.Metadata = `{"fetch_error":` + textutil.JSONString(reason) + `}`
 				if sum.FirstMediaError == "" {
 					sum.FirstMediaError = textutil.TruncateRunes(f.ID+": "+reason, 200)
 				}
@@ -387,9 +385,6 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, messageID int64, 
 	writeRefs := func(ctx context.Context) error {
 		if err := imp.store.ReplaceMessageSlackAttachmentsContext(ctx, messageID, refs); err != nil {
 			return fmt.Errorf("replace attachment rows: %w", err)
-		}
-		if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-			return fmt.Errorf("recompute attachment stats: %w", err)
 		}
 		return nil
 	}

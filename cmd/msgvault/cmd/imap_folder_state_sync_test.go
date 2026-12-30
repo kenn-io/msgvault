@@ -25,7 +25,7 @@ import (
 func TestIMAPSyncFolderFilter(t *testing.T) {
 	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1, "Archive": 1, "Junk": 1})
 	const identifier = "imap://user@example.com"
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	_, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
 	cfg := &config.Config{Sync: config.SyncConfig{IMAPSkipFolders: map[string][]string{identifier: {" trash "}}}}
@@ -191,7 +191,7 @@ func TestRunScheduledIMAPSync_FilteredSentRefreshesRetainedDraft(t *testing.T) {
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.Equal(sent, raw)
-	states, err := st.GetIMAPFolderStates(src.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), src.ID)
 	require.NoError(err)
 	require.Len(states, 3)
 
@@ -201,19 +201,27 @@ func TestRunScheduledIMAPSync_FilteredSentRefreshesRetainedDraft(t *testing.T) {
 	after, err := st.GetMessage(id)
 	require.NoError(err)
 	assert.Equal(message, after)
-	afterStates, err := st.GetIMAPFolderStates(src.ID)
+	afterStates, err := st.GetIMAPFolderStates(t.Context(), src.ID)
 	require.NoError(err)
 	assert.Equal(states, afterStates)
 }
 
 func scheduledIMAPSyncFixture(t *testing.T, addr string) (*store.Store, *store.Source, *config.Config, context.Context) {
 	t.Helper()
+	st := lendTestArchive(t)
+	home := t.TempDir()
+	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+	src := addTestIMAPSource(t, st, cfg, addr)
+	return st, src, cfg, testInvocationContext(t.Context(), cfg, invocationOptions{})
+}
+
+func addTestIMAPSource(t *testing.T, st *store.Store, cfg *config.Config, addr string) *store.Source {
+	t.Helper()
 	host, portText, err := net.SplitHostPort(addr)
 	require.NoError(t, err)
 	port, err := strconv.Atoi(portText)
 	require.NoError(t, err)
 	imapCfg := &imaplib.Config{Host: host, Port: port, Username: testutil.IMAPTestUsername}
-	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource(sourceTypeIMAP, imapCfg.Identifier())
 	require.NoError(t, err)
 	configJSON, err := imapCfg.ToJSON()
@@ -221,8 +229,6 @@ func scheduledIMAPSyncFixture(t *testing.T, addr string) (*store.Store, *store.S
 	require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), src.ID, configJSON))
 	src, err = st.GetSourceByID(src.ID)
 	require.NoError(t, err)
-	home := t.TempDir()
-	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
 	require.NoError(t, imaplib.SaveCredentials(cfg.TokensDir(), src.Identifier, testutil.IMAPTestPassword))
-	return st, src, cfg, testInvocationContext(t.Context(), cfg, invocationOptions{})
+	return src
 }

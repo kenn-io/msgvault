@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -19,7 +19,7 @@ func init() { rootCmd.AddCommand(newCredentialsCommand()) }
 func newCredentialsCommand() *cobra.Command {
 	command := &cobra.Command{Use: "credentials", Short: "Manage provider credentials on the daemon host"}
 	var fromFile, endpoint string
-	var fromStdin, asJSON bool
+	var fromStdin bool
 	set := &cobra.Command{
 		Use: "set <id>", Short: "Store a provider key from an owner-only file or standard input", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -78,35 +78,31 @@ func newCredentialsCommand() *cobra.Command {
 	set.MarkFlagsMutuallyExclusive("from-file", "stdin")
 	list := &cobra.Command{
 		Use: "list", Short: "List stored IDs and bound origins without key values", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := credentialsCommandConfig(cmd)
-			if err != nil {
-				return err
-			}
-			snapshot, err := providercredentials.Read(cfg.TokensDir())
-			if err != nil {
-				return err
-			}
-			entries := snapshot.Metadata()
-			if asJSON {
-				writer := cmd.OutOrStdout()
-				if err := json.MarshalWrite(writer, entries); err != nil {
-					return fmt.Errorf("write credential metadata JSON: %w", err)
-				}
-				if _, err := io.WriteString(writer, "\n"); err != nil {
-					return fmt.Errorf("write credential metadata JSON: %w", err)
-				}
-				return nil
-			}
-			for _, entry := range entries {
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", entry.ID, entry.Origin); err != nil {
-					return fmt.Errorf("write credential listing: %w", err)
-				}
-			}
-			return nil
-		},
 	}
-	list.Flags().BoolVar(&asJSON, "json", false, "Print IDs and origins as JSON")
+	clioutput.BindResult(list, func(cmd *cobra.Command, _ []string) ([]providercredentials.Metadata, error) {
+		cfg, err := credentialsCommandConfig(cmd)
+		if err != nil {
+			return nil, err
+		}
+		snapshot, err := providercredentials.Read(cfg.TokensDir())
+		if err != nil {
+			return nil, err
+		}
+		return snapshot.Metadata(), nil
+	}, func(w io.Writer, entries []providercredentials.Metadata) error {
+		if err := clioutput.WriteCompactJSON(w, entries); err != nil {
+			return fmt.Errorf("write credential metadata JSON: %w", err)
+		}
+		return nil
+	}, func(w io.Writer, entries []providercredentials.Metadata) error {
+		for _, entry := range entries {
+			if _, err := fmt.Fprintf(w, "%s\t%s\n", entry.ID, entry.Origin); err != nil {
+				return fmt.Errorf("write credential listing: %w", err)
+			}
+		}
+		return nil
+	})
+	list.Flags().Lookup(flagJSON).Usage = "Print IDs and origins as JSON"
 	importEnv := &cobra.Command{
 		Use: "import-env", Short: "Import present configured provider keys without replacing stored keys", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -148,6 +144,8 @@ func configuredCredentialEndpoint(cfg *config.Config, id string) (string, error)
 		return cfg.Vector.Embeddings.Endpoint, nil
 	case providercredentials.VectorMultimodalID:
 		return cfg.Vector.Multimodal.Endpoint, nil
+	case providercredentials.VectorRerankID:
+		return cfg.Vector.Rerank.Endpoint, nil
 	}
 	for _, provider := range cfg.People.Enrichment.Providers {
 		if providercredentials.PersonEnrichmentID(provider.Name) == id {
@@ -177,6 +175,7 @@ func configuredCredentialEnvironments(cfg *config.Config) []credentialEnvironmen
 	entries := []credentialEnvironment{
 		{providercredentials.VectorEmbeddingsID, cfg.Vector.Embeddings.APIKeyEnv},
 		{providercredentials.VectorMultimodalID, cfg.Vector.Multimodal.APIKeyEnv},
+		{providercredentials.VectorRerankID, cfg.Vector.Rerank.EffectiveAPIKeyEnv()},
 	}
 	if cfg.People.Enrichment.SuppressionKeyEnv != providercredentials.StoredSuppressionEnvironment {
 		entries = append(entries, credentialEnvironment{providercredentials.PersonEnrichmentSuppressionID, cfg.People.Enrichment.SuppressionKeyEnv})

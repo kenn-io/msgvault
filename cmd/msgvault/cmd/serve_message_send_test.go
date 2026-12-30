@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -21,7 +22,6 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 const (
@@ -86,6 +86,14 @@ func (f *fakeBeeperSend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// reset forgets earlier requests and answers like a healthy Beeper Desktop.
+func (f *fakeBeeperSend) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests, f.sent, f.account, f.merged, f.chatType = nil, nil, messageSendTestAccount, false, ""
+	f.sendStatus, f.uploadStatus, f.upload = 0, 0, ""
+}
+
 type messageSendFixture struct {
 	store          *store.Store
 	source         *store.Source
@@ -100,7 +108,7 @@ type messageSendFixture struct {
 func newMessageSendFixture(t *testing.T, conversationType string) messageSendFixture {
 	t.Helper()
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("beeper", messageSendTestAccount)
 	require.NoError(t, err)
 	peer, err := st.EnsureParticipantByIdentifier("email", "peer@example.test", "Avery Example")
@@ -220,19 +228,22 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 		require.NoError(t, err)
 		return api.CLIRunRequest{}
 	}
+	shared := newMessageSendFixture(t, "direct_chat")
 	for _, tc := range []struct {
 		name, code, reason string
 		wantScope          string
 		wantPerson         bool
 		conversationType   string
-		setup              func(t *testing.T, f messageSendFixture) api.CLIRunRequest
-		flags              []string
+		// ownArchive marks a case that changes the policies of its archive.
+		ownArchive bool
+		setup      func(t *testing.T, f messageSendFixture) api.CLIRunRequest
+		flags      []string
 		// reply names an archived --reply-to target outside the sent chat.
 		reply string
 	}{
-		{name: "account off", code: "draft_required", reason: "source_off", wantScope: "source", wantPerson: true, setup: off},
-		{name: "group off", code: "draft_required", reason: "source_off", wantScope: "source", conversationType: "group_chat", setup: off},
-		{name: "person not approved", code: "draft_required", reason: "draft_required", wantScope: "person_default", wantPerson: true,
+		{name: "account off", ownArchive: true, code: "draft_required", reason: "source_off", wantScope: "source", wantPerson: true, setup: off},
+		{name: "group off", ownArchive: true, code: "draft_required", reason: "source_off", wantScope: "source", conversationType: "group_chat", setup: off},
+		{name: "person not approved", ownArchive: true, code: "draft_required", reason: "draft_required", wantScope: "person_default", wantPerson: true,
 			setup: func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
 				t.Helper()
 				state, err := f.store.GetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyQuery{PersonUID: f.person.VCardUID})
@@ -247,6 +258,8 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 		{name: "drafts grant disabled", code: "draft_disabled",
 			setup: func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
 				t.Helper()
+				allowed := f.adapter.beeperDraftPolicy
+				t.Cleanup(func() { f.adapter.beeperDraftPolicy = allowed })
 				f.adapter.beeperDraftPolicy = nil
 				return api.CLIRunRequest{}
 			}},
@@ -271,11 +284,10 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			conversationType := tc.conversationType
-			if conversationType == "" {
-				conversationType = "direct_chat"
+			f := shared
+			if tc.ownArchive || tc.conversationType != "" {
+				f = newMessageSendFixture(t, cmp.Or(tc.conversationType, "direct_chat"))
 			}
-			f := newMessageSendFixture(t, conversationType)
 			req := api.CLIRunRequest{}
 			if tc.setup != nil {
 				req = tc.setup(t, f)
@@ -329,6 +341,7 @@ func messageSendReplyOutsideChat(t *testing.T, f messageSendFixture, where strin
 }
 
 func TestMessageSendProviderOutcomes(t *testing.T) {
+	f := newMessageSendFixture(t, "direct_chat")
 	for _, tc := range []struct {
 		name, code string
 		mutate     func(*fakeBeeperSend)
@@ -344,7 +357,7 @@ func TestMessageSendProviderOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
-			f := newMessageSendFixture(t, "direct_chat")
+			f.beeper.reset()
 			tc.mutate(f.beeper)
 			flags := []string{"--body", "On my way"}
 			req := api.CLIRunRequest{}
@@ -367,10 +380,11 @@ func TestMessageSendProviderOutcomes(t *testing.T) {
 // Archived route proof can lag the live chat. A chat Beeper now reports as
 // anything but a direct chat gets no upload and no message.
 func TestMessageSendRefusesChatThatIsNoLongerDirect(t *testing.T) {
+	f := newMessageSendFixture(t, "direct_chat")
 	for _, chatType := range []string{"group", "channel"} {
 		t.Run(chatType, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newMessageSendFixture(t, "direct_chat")
+			f.beeper.reset()
 			f.beeper.chatType = chatType
 			req := api.CLIRunRequest{Cwd: t.TempDir()}
 			require.NoError(os.WriteFile(filepath.Join(req.Cwd, "photo.txt"), []byte("content"), 0o600))

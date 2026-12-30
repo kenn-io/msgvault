@@ -84,7 +84,7 @@ func (s *Store) personTierSignals(ctx context.Context, tx *loggedTx, personIDs [
 			result[id] = persontiers.Signals{}
 		}
 	}
-	if err := personTierBindings(ctx, tx, int64Placeholders(len(personIDs)), personMergeSnapshotIDArgs(personIDs), result); err != nil {
+	if err := personTierBindings(ctx, tx, int64Placeholders(len(personIDs)), appendInt64Args(nil, personIDs), result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -110,7 +110,7 @@ type tierSignalRow struct {
 // the projector's own predicate, so a sent copy that kept draft evidence after
 // dedup still counts.
 func (s *Store) personTierRows(ctx context.Context, tx *loggedTx, personIDs []int64, asOf time.Time, cfg persontiers.Config, after tierSignalRow) ([]tierSignalRow, error) {
-	args := personMergeSnapshotIDArgs(personIDs)
+	args := appendInt64Args(nil, personIDs)
 	args = append(args,
 		asOf.AddDate(0, 0, -(cfg.LongWindowDays-1)).Format(time.DateOnly),
 		asOf.Format(time.DateOnly),

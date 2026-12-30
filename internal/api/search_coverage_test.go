@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/vector"
@@ -368,7 +369,7 @@ func TestSearchCoverageOpenAPIContract(t *testing.T) {
 	for _, status := range []string{"200", "400", "503"} {
 		assert.Contains(op.Responses, status)
 	}
-	unavailable := op.Responses["503"].Content[applicationJSONMediaType].Schema
+	unavailable := op.Responses["503"].Content[apiwire.JSONMediaType].Schema
 	require.Len(unavailable.AnyOf, 2)
 	assert.ElementsMatch([]string{
 		"#/components/schemas/ExploreCacheUnavailableResponse",
@@ -634,7 +635,7 @@ func TestSearchCoverageRejectsGenerationActivationDuringScan(t *testing.T) {
 	response := postExploreJSON(t, srv, "/api/v1/search/coverage", `{}`)
 
 	assert.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
-	var body ErrorResponse
+	var body apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	assert.Equal("vector_generation_changed", body.Error)
 	require.Len(backend.countCalls, 2)
@@ -917,6 +918,7 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 			wantAction: []SearchCoverageAction{SearchCoverageActionRetry},
 		},
 	}
+	engine := newExploreDuckDBFixture(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -924,7 +926,7 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 			// Local setup publishes enabled settings while startup settings stay pending.
 			cfg.Vector.Enabled = false
 			srv := NewServerWithOptions(ServerOptions{
-				Config: cfg, Store: &mockStore{stats: &StoreStats{}}, Engine: newExploreDuckDBFixture(t),
+				Config: cfg, Store: &mockStore{stats: &StoreStats{}}, Engine: engine,
 				Backend: tt.backend, VectorCfg: vectorCfg, VectorStatus: tt.status, Logger: testLogger(),
 			})
 			srv.localSetup.Running = tt.local
@@ -972,10 +974,12 @@ func TestSearchCoverageStaleRestartAdvice(t *testing.T) {
 	}
 
 	t.Run("timeout", func(t *testing.T) {
+		// In the bubble, waiting for another test's query would end this one's time limit.
+		engine, _ := newExploreDuckDBFixtureWithDir(t)
 		backend := &filteredCoverageBackend{active: vector.Generation{ID: 2, Fingerprint: "model-b"}}
 		srv := NewServerWithOptions(ServerOptions{
 			Config: &config.Config{Vector: cfg}, Store: &mockStore{stats: &StoreStats{}},
-			Engine: newExploreDuckDBFixture(t), Backend: backend, VectorCfg: cfg, Logger: testLogger(),
+			Engine: engine, Backend: backend, VectorCfg: cfg, Logger: testLogger(),
 		})
 		srv.SetVectorRestartFingerprint(func(ctx context.Context) (string, error) {
 			<-ctx.Done()

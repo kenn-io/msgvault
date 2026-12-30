@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"golang.org/x/oauth2"
 )
@@ -37,7 +38,7 @@ type cardDAVMicrosoftAuthorization struct {
 func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.Request) {
 	c := s.cardDAV
 	if c == nil || c.cfg == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
 	}
 	var req CardDAVMicrosoftAuthorizeRequest
@@ -47,12 +48,12 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	address, err := mail.ParseAddress(req.Email)
 	if err != nil || address.Address != req.Email {
-		writeError(w, http.StatusBadRequest, "bad_request", "Provide a valid account email")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Provide a valid account email")
 		return
 	}
 	cfg := c.cfg.ReloadMailClients()
 	if cfg.Microsoft.ClientID == "" {
-		writeError(w, http.StatusBadRequest, "oauth_not_configured", "Set [microsoft].client_id in your configuration.")
+		apiwire.WriteError(w, http.StatusBadRequest, "oauth_not_configured", "Set [microsoft].client_id in your configuration.")
 		return
 	}
 	state := rand.Text()
@@ -73,7 +74,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	if active >= 16 {
 		c.microsoftAuthMu.Unlock()
 		cancel()
-		writeError(w, http.StatusServiceUnavailable, "oauth_busy", "Too many pending sign-ins. Wait fifteen minutes and try again")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "oauth_busy", "Too many pending sign-ins. Wait fifteen minutes and try again")
 		return
 	}
 	c.microsoftAuthorizations[state] = pending
@@ -114,17 +115,17 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		c.microsoftAuthMu.Lock()
 		delete(c.microsoftAuthorizations, state)
 		c.microsoftAuthMu.Unlock()
-		writeError(w, http.StatusServiceUnavailable, "oauth_unavailable", "Unable to start Microsoft sign-in")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "oauth_unavailable", "Unable to start Microsoft sign-in")
 		return
 	}
 	select {
 	case response := <-ready:
-		writeJSON(w, http.StatusOK, response)
+		apiwire.WriteJSON(w, http.StatusOK, response)
 	case <-done:
 		c.microsoftAuthMu.Lock()
 		delete(c.microsoftAuthorizations, state)
 		c.microsoftAuthMu.Unlock()
-		writeError(w, http.StatusServiceUnavailable, "oauth_unavailable", "Unable to start Microsoft sign-in")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "oauth_unavailable", "Unable to start Microsoft sign-in")
 	case <-r.Context().Done():
 		cancel()
 		c.microsoftAuthMu.Lock()
@@ -155,7 +156,7 @@ func microsoftCardDAVAuthorizationError(err error) string {
 func (s *Server) handleMicrosoftCardDAVAuthorization(w http.ResponseWriter, r *http.Request) {
 	c := s.cardDAV
 	if c == nil {
-		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
 	}
 	c.microsoftAuthMu.Lock()
@@ -163,16 +164,16 @@ func (s *Server) handleMicrosoftCardDAVAuthorization(w http.ResponseWriter, r *h
 	state := r.PathValue("state")
 	pending := c.microsoftAuthorizations[state]
 	if pending == nil || (pending.status.Status != "pending" && time.Now().After(pending.expires)) {
-		writeError(w, http.StatusNotFound, "oauth_expired", "Microsoft sign-in expired or was cancelled")
+		apiwire.WriteError(w, http.StatusNotFound, "oauth_expired", "Microsoft sign-in expired or was cancelled")
 		return
 	}
 	if r.Method == http.MethodDelete {
 		pending.cancel()
 		delete(c.microsoftAuthorizations, state)
-		writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "ok", Message: "Microsoft sign-in cancelled"})
+		apiwire.WriteJSON(w, http.StatusOK, StatusMessageResponse{Status: "ok", Message: "Microsoft sign-in cancelled"})
 		return
 	}
-	writeJSON(w, http.StatusOK, pending.status)
+	apiwire.WriteJSON(w, http.StatusOK, pending.status)
 }
 
 func registerMicrosoftCardDAVAuthorization(api huma.API) {
@@ -182,12 +183,12 @@ func registerMicrosoftCardDAVAuthorization(api huma.API) {
 		if method == http.MethodDelete {
 			op.OperationID = "cancelMicrosoftCardDAVAuthorization"
 			op.Summary = "Cancel Microsoft Contacts authorization"
-			op.Responses = jsonResponsesFor[StatusMessageResponse](api)
+			op.Responses = apiwire.JSONResponsesFor[StatusMessageResponse](api)
 		} else {
-			op.Responses = jsonResponsesFor[CardDAVMicrosoftAuthorizationStatus](api)
+			op.Responses = apiwire.JSONResponsesFor[CardDAVMicrosoftAuthorizationStatus](api)
 		}
-		op.Parameters = append(op.Parameters, &huma.Param{Name: "state", In: pathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeString}})
-		addErrorResponses(api, op.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-		registerRawHumaRoute(api, op, withServer((*Server).handleMicrosoftCardDAVAuthorization))
+		op.Parameters = append(op.Parameters, &huma.Param{Name: "state", In: apiwire.PathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeString}})
+		apiwire.AddErrorResponses(api, op.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
+		apiwire.RegisterRawRoute(api, op, withServer((*Server).handleMicrosoftCardDAVAuthorization))
 	}
 }

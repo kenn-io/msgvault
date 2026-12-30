@@ -20,7 +20,7 @@ func TestVisualCandidateCatalogUsesMessageScopedOwners(t *testing.T) {
 	secondMessage := f.CreateMessage("visual-candidate-second")
 	hash := strings.Repeat("a1", 32)
 	writeVisualAttachment(t, f, firstMessage, "part:2", hash, hash[:2]+"/"+hash,
-		store.AttachmentRoleStandalone, store.AttachmentRoleSourceImporterSemantics)
+		store.AttachmentRoleInline, store.AttachmentRoleSourceRawMIMERepair)
 	writeVisualAttachment(t, f, firstMessage, "part:1", hash, hash[:2]+"/"+hash,
 		store.AttachmentRoleStandalone, store.AttachmentRoleSourceMIMEDisposition)
 	writeVisualAttachment(t, f, secondMessage, "part:1", hash, hash[:2]+"/"+hash,
@@ -29,6 +29,7 @@ func TestVisualCandidateCatalogUsesMessageScopedOwners(t *testing.T) {
 	page, err := f.Store.ListVisualCandidates(t.Context(), store.VisualCandidateFilter{})
 	require.NoError(err)
 	require.Len(page.Candidates, 2)
+	assert.Equal(store.AttachmentRoleStandalone, page.Candidates[0].Role)
 	assert.Equal(firstMessage, page.Candidates[0].Owner.MessageID)
 	assert.Equal(int64(2), page.Candidates[0].OccurrenceCount)
 	assert.Equal(secondMessage, page.Candidates[1].Owner.MessageID)
@@ -37,7 +38,7 @@ func TestVisualCandidateCatalogUsesMessageScopedOwners(t *testing.T) {
 	assert.Equal(store.VisualOriginalMediaInputKey, page.Candidates[0].Owner.MediaInputKey)
 	assert.Less(page.Candidates[0].RepresentativeAttachmentID,
 		page.Candidates[1].RepresentativeAttachmentID)
-	assert.Equal(int64(3), page.Counts.StandaloneOccurrences)
+	assert.Equal(int64(2), page.Counts.StandaloneOccurrences)
 }
 
 func TestVisualCandidateCatalogFailsClosedAndRecoversTrustedCASHash(t *testing.T) {
@@ -53,7 +54,7 @@ func TestVisualCandidateCatalogFailsClosedAndRecoversTrustedCASHash(t *testing.T
 	writeVisualAttachment(t, f, messageID, "legacy-source", hash, hash[:2]+"/"+hash,
 		store.AttachmentRoleStandalone, store.AttachmentRoleSourceLegacyAPI)
 	writeVisualAttachment(t, f, messageID, "inline", hash, hash[:2]+"/"+hash,
-		store.AttachmentRoleInline, store.AttachmentRoleSourceMIMEDisposition)
+		store.AttachmentRoleInline, store.AttachmentRoleSourceImporterSemantics)
 	writeVisualAttachment(t, f, messageID, "missing", "", "provider:pending:1",
 		store.AttachmentRoleStandalone, store.AttachmentRoleSourceProviderExplicit)
 

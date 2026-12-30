@@ -125,6 +125,8 @@ func TestValidatePersonFactCursorBindingRejectsGenerationIdentityMismatch(t *tes
 }
 
 type workerFailureStore struct {
+	trackedWork  bool
+	ensuredWork  []int64
 	cursor       Cursor
 	lease        *Lease
 	claimCalls   int
@@ -148,6 +150,11 @@ type workerFailureStore struct {
 	renewFailure    error
 	failRenewals    atomic.Bool
 	failNextRenewal atomic.Bool
+}
+
+func (s *workerFailureStore) EnsurePersonSweepWork(_ context.Context, personID int64, _ bool) (bool, error) {
+	s.ensuredWork = append(s.ensuredWork, personID)
+	return s.trackedWork, nil
 }
 
 func (s *workerFailureStore) StartPersonSweepRun(context.Context, StartRun) (Run, error) {
@@ -293,6 +300,10 @@ type workerFailureSink struct{ err error }
 
 func (s workerFailureSink) ApplyPersonSweep(context.Context, ApplyRequest) (ApplyResult, error) {
 	return ApplyResult{}, s.err
+}
+
+func (workerFailureSink) RecheckPersonSweepEvidence(context.Context, Lease, personfacts.GenerationInput) (ApplyMutationMetadata, error) {
+	return ApplyMutationMetadata{}, nil
 }
 
 func (s workerFailureSink) ApplyPersonSweepStatusOnly(context.Context, StatusOnlyApplyRequest) (Lease, error) {
@@ -480,6 +491,9 @@ func (a workerRepairAuthority) HasActivePersonInferenceConsent(context.Context, 
 }
 
 func (workerRepairAuthority) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (workerRepairAuthority) RevokePersonCommitmentConsent(context.Context, string, string) (bool, error) {
 	return true, nil
 }
 func (workerRepairAuthority) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
@@ -897,6 +911,10 @@ type workerProductionSink struct {
 	briefVersion int
 	err          error
 	briefErr     error
+}
+
+func (*workerProductionSink) RecheckPersonSweepEvidence(context.Context, Lease, personfacts.GenerationInput) (ApplyMutationMetadata, error) {
+	return ApplyMutationMetadata{}, nil
 }
 
 func (s *workerProductionSink) ApplyPersonSweepStatusOnly(_ context.Context, request StatusOnlyApplyRequest) (Lease, error) {

@@ -18,14 +18,13 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestMCPDeletionReviewSDKRead(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
-	store := testutil.NewSQLiteTestStore(t)
+	store := lendEmptyArchive(t)
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: store, config: cfg}, Logger: slog.New(slog.DiscardHandler)}))
 	manager, err := deletion.NewManager(filepath.Join(cfg.Data.DataDir, "deletions"))
 	require.NoError(err)
@@ -67,7 +66,7 @@ func TestMCPDeletionReviewSDKRead(t *testing.T) {
 func TestMCPDeletionReviewRefusals(t *testing.T) {
 	require := require.New(t)
 	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
-	store := testutil.NewSQLiteTestStore(t)
+	store := lendEmptyArchive(t)
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: store, config: cfg}, Logger: slog.New(slog.DiscardHandler)}))
 	result, err := backend.ExecuteOperation(t.Context(), "list_deletions", map[string]any{"status": "bogus"})
 	require.NoError(err)

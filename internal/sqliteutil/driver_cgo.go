@@ -71,7 +71,7 @@ func RegisterFunctions(conn *sqlite3.SQLiteConn) error {
 // queries.
 func DriverName() string {
 	registerDriverOnce.Do(func() {
-		sql.Register(driverName, &sqlite3.SQLiteDriver{
+		sql.Register(driverName, &writeCacheDriver{base: &sqlite3.SQLiteDriver{
 			ConnectHook: func(conn *sqlite3.SQLiteConn) error {
 				if err := ApplyTestDiskSync(conn); err != nil {
 					return err
@@ -84,7 +84,7 @@ func DriverName() string {
 				}
 				return preloadMetadataFTS(conn)
 			},
-		})
+		}})
 	})
 	return driverName
 }

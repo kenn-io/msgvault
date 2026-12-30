@@ -23,10 +23,7 @@ func (l *failingSyncExecutionLock) release() (bool, error) { return l.released, 
 
 func TestSyncExecutionReleaseRetriesFailedCleanup(t *testing.T) {
 	require := require.New(t)
-	st, err := OpenForTest(t.Context(), ":memory:")
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := openTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "owner@example.test")
 	require.NoError(err)
 	// Model a backend that still owns its lock after an unsuccessful unlock.
@@ -47,14 +44,11 @@ func TestSyncExecutionReleaseRetriesFailedCleanup(t *testing.T) {
 }
 
 func TestSyncExecutionCleanupRetainsOnlyUnreleasedSources(t *testing.T) {
+	st := openTestStore(t)
 	for _, cleanup := range []string{"run", "abandon", "all"} {
 		t.Run(cleanup, func(t *testing.T) {
 			require := require.New(t)
-			st, err := OpenForTest(t.Context(), ":memory:")
-			require.NoError(err)
-			t.Cleanup(func() { _ = st.Close() })
-			require.NoError(st.InitSchema())
-			source, err := st.GetOrCreateSource("gmail", "owner@example.test")
+			source, err := st.GetOrCreateSource("gmail", cleanup+"@example.test")
 			require.NoError(err)
 			cleanupErr := errors.New("backend cleanup failed")
 			lock := &failingSyncExecutionLock{err: cleanupErr}
@@ -165,7 +159,7 @@ func TestAcquireSyncExecutionReservesSQLiteWriterBeforeReadingSource(t *testing.
 	conn, err := st.db.Conn(t.Context())
 	requirements.NoError(err)
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		if !ok {
 			return fmt.Errorf("expected SQLite connection, got %T", driverConn)
 		}

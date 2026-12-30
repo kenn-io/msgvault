@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -31,7 +32,7 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 	for _, mode := range []string{config.AnalyticsEngineAuto, config.AnalyticsEngineSQL} {
 		t.Run(mode, func(t *testing.T) {
 			require := require.New(t)
-			c, s := openTestDaemonAnalyticsStore(t)
+			c, s, publishCache := singleMessageArchive.openUncached(t)
 			c.Analytics.Engine = mode
 			c.Analytics.AutoBuildCache = false
 			initial := query.NewEngine(s.DB(), false)
@@ -63,8 +64,7 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 			response := request(http.MethodPost, "/api/v1/identity/cache-refresh", "")
 			require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
 			require.Contains(response.Body.String(), "identity_cache_build_required")
-			_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-			require.NoError(err)
+			publishCache()
 			response = request(http.MethodPost, "/api/v1/identity/cache-refresh", "")
 			require.Equal(http.StatusOK, response.Code, response.Body.String())
 			require.Contains(response.Body.String(), `"cache_state":"ready"`)
@@ -92,6 +92,7 @@ func TestRunServeAllowsDeletionIDsWhileAnalyticsBuildBlocked(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
+	testutil.WriteSQLiteTestArchive(t, c.DatabaseDSN())
 	c.Server.APIPort = 0
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
@@ -122,7 +123,7 @@ func TestRunServeAllowsDeletionIDsWhileAnalyticsBuildBlocked(t *testing.T) {
 	}
 	port := waitForServeHealth(t, c.Data.DataDir, errCh)
 
-	client := &http.Client{Timeout: serveLifecycleTestTimeout}
+	client := separateConnectionClient(serveLifecycleTestTimeout)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
 		fmt.Sprintf("http://127.0.0.1:%d/api/v1/deletions", port),
 		strings.NewReader(`{"message_ids":[999999],"dry_run":true}`),
@@ -172,7 +173,7 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 				})
 				ctx, cancel := context.WithCancel(t.Context())
 				ready := make(chan struct{})
-				h := analyticsStartup(ctx).Start(ctx, c, st, daemonanalytics.IntentFull, srv, nil, afterArchiveUpgrade{ready: ready, work: noopWorkTracker{}}, true)
+				h := analyticsStartup(ctx).Start(ctx, c, st, daemonanalytics.IntentFull, srv, nil, afterArchiveUpgrade{ready: ready, work: daemonjobs.Combine()}, true)
 				requirements.True(h.WaitStarted(t.Context()))
 				synctest.Wait()
 				select {
@@ -215,7 +216,7 @@ func TestStartDaemonAnalyticsInitializerPublishesFatalDuckDBOutcome(t *testing.T
 	stubStartupCacheBuild(t, func(context.Context, daemonanalytics.Intent) error {
 		return sentinel
 	})
-	owner, err := claimServeOwnership(t.Context(), c, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(t.Context(), c, 8123, "v-test")
 	requirements.NoError(err, "claim serve ownership")
 	t.Cleanup(func() { requirements.NoError(owner.Close(), "close serve ownership") })
 

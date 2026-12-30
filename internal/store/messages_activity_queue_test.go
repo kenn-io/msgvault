@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -26,8 +27,8 @@ func TestMessagesActivityColumnsAreRealColumns(t *testing.T) {
 	for _, col := range actual {
 		actualSet[col] = true
 	}
-	require.NotEmpty(store.MessagesActivityColumns)
-	for _, col := range store.MessagesActivityColumns {
+	require.NotEmpty(dbschema.MessagesActivityColumns)
+	for _, col := range dbschema.MessagesActivityColumns {
 		assert.True(actualSet[col],
 			"MessagesActivityColumns names %q, which is not a column of messages", col)
 	}
@@ -93,10 +94,8 @@ func TestActivityMessagesTriggerUpgradeReplacesBlanketDefinition(t *testing.T) {
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "blanket-activity.db")
 
-	seed, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(err, "open seed store")
-	require.NoError(seed.InitSchema(), "seed InitSchema")
-	_, err = seed.DB().ExecContext(t.Context(), `
+	seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	_, err := seed.DB().ExecContext(t.Context(), `
 INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'alice@example.com');
 INSERT INTO conversations (id, source_id, conversation_type) VALUES (1, 1, 'email_thread');
 INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, subject)

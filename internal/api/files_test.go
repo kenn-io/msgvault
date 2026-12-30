@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/cachepub"
@@ -83,7 +84,7 @@ type fileCatalogStore struct {
 type clusterFileCatalogStoreBackend interface {
 	MessageStore
 	ClusterLookupStore
-	PersonProfileStore
+	directory.PersonProfileStore
 }
 
 type clusterFileCatalogStore struct {

@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -414,10 +416,10 @@ func TestSenderRelationshipsSavedContactAddresses(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	st, account, book := storetest.NewCardDAVStore(t)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, ReplaceAll: true, NextSyncToken: "token-1",
-		Upserts: []store.CardDAVRemoteResource{remoteResource(book.CanonicalURL+"saved.vcf", "remote-saved", "Saved Contact", "Saved@Example.test", `"one"`)},
+		Upserts: []carddavrecord.RemoteResource{carddavfixture.RemoteResource(book.CanonicalURL+"saved.vcf", "remote-saved", "Saved Contact", "Saved@Example.test", `"one"`)},
 	})
 	requirements.NoError(err)
 	var personID int64

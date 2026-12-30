@@ -1,0 +1,81 @@
+$ msgvault person sweep status
+Enabled: false
+Schedule: 15 2 * * *
+Dirty: 0
+Leased: 0
+Retry: 0
+Oldest dirty: -
+Journal high water: 0
+Cursor high water: 0
+Program: 
+Catalog: 
+Provider: 
+Provider name: 
+Work batch size: 0
+Last failure: 
+$ msgvault person sweep status --json
+{"enabled":false,"schedule":"15 2 * * *","dirty_count":0,"leased_count":0,"retry_count":0,"journal_high_water":0,"cursor_high_water":0,"work_batch_size":0}
+$ msgvault person sweep history
+TYPE  ID  RUN  STARTED  COMPLETED  STATUS  MODE  PERSON  FAILURE  ATTEMPTS  WRITES
+$ msgvault person sweep history --json
+{"runs":[],"attempts":[]}
+$ msgvault person enrichment status
+Profiles: 0
+Suppressions shown: 0
+$ msgvault person enrichment status --json
+{"providers":[],"profiles":[],"consents":[],"suppressions":[]}
+$ msgvault person enrichment profiles
+$ msgvault person enrichment profiles --json
+[]
+$ msgvault person enrichment history
+$ msgvault person enrichment history --json
+[]
+$ msgvault person enrichment revoke --all
+Revoked: 0
+$ msgvault person enrichment revoke --all --json
+{"revoked":0}
+$ msgvault person provider list
+example	openai_chat_completions	https://example.com/v1/chat/completions	example
+$ msgvault person provider list --json
+{"profiles":[{"name":"example","active":false,"protocol":"openai_chat_completions","endpoint":"https://example.com/v1/chat/completions","model":"example","auth":"","credential":""}]}
+$ msgvault person provider status --all
+No stored people inference provider profiles.
+$ msgvault person provider status --all --json
+{"profiles":[]}
+$ msgvault person provider status --all --semantic-embeddings
+No stored semantic person embedding profiles.
+$ msgvault person provider status --all --semantic-embeddings --json
+{"profiles":[]}
+$ msgvault person provider revoke --all
+Consent revoked for 0 active people inference profile(s).
+$ msgvault person provider revoke --all --json
+{"revoked":0,"profiles":[]}
+$ msgvault person provider revoke --all --semantic-embeddings
+Consent revoked for 0 active semantic person embedding profile(s).
+$ msgvault person provider revoke --all --semantic-embeddings --json
+{"revoked":0,"profiles":[]}
+$ msgvault person provider history
+TYPE  STATUS  MODE  PERSON  FAILURE  ATTEMPTS  WRITES
+$ msgvault person provider history --json
+{"runs":[],"attempts":[]}
+$ msgvault credentials list
+$ msgvault credentials list --json
+[]
+$ msgvault deletion list
+No deletion batches found.
+
+To stage messages for deletion, use the TUI or create a manifest manually.
+$ msgvault deletion list --json
+[]
+$ msgvault diagnose acquisition --source-id 1
+No pending acquisition failures.
+$ msgvault diagnose acquisition --source-id 1 --json
+[]
+$ msgvault mcp status
+No HTTP MCP listeners are running.
+$ msgvault mcp status --json
+[]
+$ msgvault remote show
+No default remote configured.
+$ msgvault remote show --json
+{"configured":false,"version":1}

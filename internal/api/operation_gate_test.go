@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/query"
@@ -140,7 +141,7 @@ func TestOperationGateMiddlewareGatesMutatingMethods(t *testing.T) {
 	}
 }
 
-func TestOperationGateMiddlewareSkipsUnauthorizedDelegatedCLIRun(t *testing.T) {
+func TestOperationGateMiddlewareSkipsUnauthorizedDraft(t *testing.T) {
 	t.Parallel()
 	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}}
 	for _, tc := range []struct {
@@ -149,9 +150,9 @@ func TestOperationGateMiddlewareSkipsUnauthorizedDelegatedCLIRun(t *testing.T) {
 		command string
 		calls   int
 	}{
-		{name: "draft.create", grant: grant, command: CLIRunDraftReplyCommand, calls: 1},
-		{name: "missing permission", grant: &agentgrant.Grant{}, command: CLIRunDraftReplyCommand},
-		{name: "nil grant", command: CLIRunDraftReplyCommand},
+		{name: "draft.create", grant: grant, command: DraftReply, calls: 1},
+		{name: "missing permission", grant: &agentgrant.Grant{}, command: DraftReply},
+		{name: "nil grant", command: DraftReply},
 		{name: "owner command", grant: grant, command: "remove-account"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,9 +161,9 @@ func TestOperationGateMiddlewareSkipsUnauthorizedDelegatedCLIRun(t *testing.T) {
 			handler := operationGateMiddleware(gate, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
-			body, err := json.Marshal(CLIRunRequest{Args: []string{tc.command, "42"}})
+			body, err := json.Marshal(map[string]string{"operation": tc.command})
 			require.NoError(t, err)
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(string(body)))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft", strings.NewReader(string(body)))
 			req = req.WithContext(context.WithValue(req.Context(), requestSecurityContextKey{}, requestSecurity{
 				auth: requestAuthentication{Mode: AuthModeDelegated, Grant: tc.grant},
 			}))
@@ -239,7 +240,7 @@ func TestOperationGateMiddlewareRejectsOversizedCLIRunInspectionBody(t *testing.
 
 	assert.Equal(http.StatusRequestEntityTooLarge, resp.Code, "status")
 	assert.Equal("application/json", resp.Header().Get("Content-Type"), "content type")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	if assert.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope") {
 		assert.Equal("request_too_large", errResp.Error, "error code")
 	}
@@ -296,7 +297,7 @@ func TestOperationGateMiddlewareRejectsUnavailableGate(t *testing.T) {
 	assert.False(called, "handler should not run")
 	assert.Equal(http.StatusServiceUnavailable, resp.Code, "status")
 	assert.Equal("application/json", resp.Header().Get("Content-Type"), "content type")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	if assert.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope") {
 		assert.Equal("server_busy", errResp.Error, "error code")
 		assert.Equal("server is busy or shutting down", errResp.Message, "error message")
@@ -1047,7 +1048,7 @@ func TestServerReadOnlyAnalyticalPostsBypassHeldOperationGate(t *testing.T) { //
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, mutating)
 	require.Equal(http.StatusServiceUnavailable, resp.Code, "mutating POST must still gate")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope")
 	assert.Equal("operation_in_progress", errResp.Error, "error code")
 	assert.Contains(errResp.Message, "msgvault embeddings build", "message names the holder")
@@ -1096,7 +1097,7 @@ func TestOperationGateMiddlewareNamesHolderWhenBusy(t *testing.T) { //nolint:par
 	handler.ServeHTTP(resp, req)
 
 	assert.Equal(http.StatusServiceUnavailable, resp.Code, "status")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope")
 	assert.Equal("operation_in_progress", errResp.Error, "error code")
 	assert.Contains(errResp.Message, "msgvault embeddings build", "message names the holder")
@@ -1118,7 +1119,7 @@ func TestOperationGateMiddlewareReportsShutdownWhenDraining(t *testing.T) {
 	handler.ServeHTTP(resp, req)
 
 	assert.Equal(http.StatusServiceUnavailable, resp.Code, "status")
-	var errResp ErrorResponse
+	var errResp apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope")
 	assert.Equal("server_busy", errResp.Error, "error code")
 }
@@ -1481,17 +1482,17 @@ func TestWriteOperationGateBusyReportsFailedArchiveUpgrade(t *testing.T) {
 	reqHealthy := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", nil)
 	writeOperationGateBusyWithUpgradeFailed(wHealthy, reqHealthy, gate, func() bool { return false })
 	require.Equal(http.StatusServiceUnavailable, wHealthy.Code)
-	var healthyErr ErrorResponse
+	var healthyErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(wHealthy.Body.Bytes(), &healthyErr))
 	assert.Equal("operation_in_progress", healthyErr.Error)
-	assert.Contains(healthyErr.Message, "archive upgrade has been running for")
+	assert.True(strings.HasPrefix(healthyErr.Message, "archive upgrade has been running for "), healthyErr.Message)
 
 	// Failed upgrade hold surfaces retry and daemon-log guidance to owner callers.
 	wFailed := httptest.NewRecorder()
 	reqFailed := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", nil)
 	writeOperationGateBusyWithUpgradeFailed(wFailed, reqFailed, gate, func() bool { return true })
 	require.Equal(http.StatusServiceUnavailable, wFailed.Code)
-	var failedErr ErrorResponse
+	var failedErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(wFailed.Body.Bytes(), &failedErr))
 	assert.Equal("operation_in_progress", failedErr.Error)
 	assert.Equal("archive upgrade failed and is retrying every minute; writes stay paused until it succeeds. Check the daemon log.", failedErr.Message)
@@ -1504,7 +1505,7 @@ func TestWriteOperationGateBusyReportsFailedArchiveUpgrade(t *testing.T) {
 	)
 	writeOperationGateBusyWithUpgradeFailed(wDelegated, reqDelegated, gate, func() bool { return true })
 	require.Equal(http.StatusServiceUnavailable, wDelegated.Code)
-	var delegatedErr ErrorResponse
+	var delegatedErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(wDelegated.Body.Bytes(), &delegatedErr))
 	assert.Equal("operation_in_progress", delegatedErr.Error)
 	assert.Equal("another operation is running", delegatedErr.Message)

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/http"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 type MeetingDecisionStore interface {
-	DecideMeetingLinkContext(ctx context.Context, left, right store.MeetingLinkRef, decision string) (store.MeetingLinkDecisionResult, error)
+	DecideMeetingLinkContext(ctx context.Context, left, right meetinglink.Ref, decision string) (store.MeetingLinkDecisionResult, error)
 }
 
 type MeetingDecisionRequest struct {
@@ -20,7 +22,7 @@ type MeetingDecisionRequest struct {
 
 func (s *Server) handleMeetingDecision(w http.ResponseWriter, r *http.Request) {
 	if !s.apiRequestAuthorized(r) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Owner authorization is required")
+		apiwire.WriteError(w, http.StatusUnauthorized, "unauthorized", "Owner authorization is required")
 		return
 	}
 	var request MeetingDecisionRequest
@@ -29,31 +31,31 @@ func (s *Server) handleMeetingDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	left, err := parseMeetingLinkRef(request.Left)
 	if err != nil {
-		writeError(w, 400, "invalid_argument", err.Error())
+		apiwire.WriteError(w, 400, "invalid_argument", err.Error())
 		return
 	}
 	right, err := parseMeetingLinkRef(request.Right)
 	if err != nil {
-		writeError(w, 400, "invalid_argument", err.Error())
+		apiwire.WriteError(w, 400, "invalid_argument", err.Error())
 		return
 	}
 	backend, ok := s.store.(MeetingDecisionStore)
 	if !ok {
-		writeError(w, 503, "meetings_unavailable", "Meeting decisions are unavailable")
+		apiwire.WriteError(w, 503, "meetings_unavailable", "Meeting decisions are unavailable")
 		return
 	}
 	result, err := backend.DecideMeetingLinkContext(r.Context(), left, right, request.Decision)
 	if errors.Is(err, store.ErrMeetingLinkSameCopy) || errors.Is(err, store.ErrInvalidMeetingLinkDecision) {
-		writeError(w, 400, "invalid_argument", err.Error())
+		apiwire.WriteError(w, 400, "invalid_argument", err.Error())
 		return
 	}
 	if errors.Is(err, store.ErrMeetingLinkConflict) {
-		writeError(w, 409, "meeting_link_conflict", err.Error())
+		apiwire.WriteError(w, 409, "meeting_link_conflict", err.Error())
 		return
 	}
 	if err != nil {
 		s.writeMeetingLinkError(w, err)
 		return
 	}
-	writeJSON(w, 200, result)
+	apiwire.WriteJSON(w, 200, result)
 }

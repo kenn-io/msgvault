@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -108,8 +109,8 @@ func registerMeetingRoute[Request any, Response any](
 ) {
 	op := rawAPIV1Operation(operationID, http.MethodPost, path, summary)
 	op.Tags = []string{"Meetings"}
-	op.RequestBody = jsonRequestBodyFor[Request](api)
-	op.Responses = jsonResponsesFor[Response](api)
+	op.RequestBody = apiwire.JSONRequestBodyFor[Request](api)
+	op.Responses = apiwire.JSONResponsesFor[Response](api)
 	op.Errors = []int{
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
@@ -120,8 +121,8 @@ func registerMeetingRoute[Request any, Response any](
 		http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
 	}
-	addErrorResponses(api, op.Responses, op.Errors...)
-	registerRawHumaRoute(api, op, handler)
+	apiwire.AddErrorResponses(api, op.Responses, op.Errors...)
+	apiwire.RegisterRawRoute(api, op, handler)
 }
 
 func (s *Server) handleMeetingContext(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +142,7 @@ func (s *Server) handleMeetingContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if messageIDsPresent == selectionPresent {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_selection",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_selection",
 			"Exactly one of message_ids or selection is required")
 		return
 	}
@@ -149,7 +150,7 @@ func (s *Server) handleMeetingContext(w http.ResponseWriter, r *http.Request) {
 	format := request.Format
 	if _, present := fields["format"]; present {
 		if format != meetingcontent.FormatJSON && format != meetingcontent.FormatMarkdown && format != meetingcontent.FormatSRT && format != meetingcontent.FormatVTT {
-			writeError(w, http.StatusBadRequest, "invalid_meeting_format", "format must be json, markdown, srt or vtt")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_format", "format must be json, markdown, srt or vtt")
 			return
 		}
 	} else {
@@ -158,7 +159,7 @@ func (s *Server) handleMeetingContext(w http.ResponseWriter, r *http.Request) {
 	maxBytes := request.MaxBytes
 	if _, present := fields["max_bytes"]; present {
 		if maxBytes < meetingContextMinBytes || maxBytes > meetingContextMaxBytes {
-			writeError(w, http.StatusBadRequest, "invalid_meeting_budget",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_budget",
 				"max_bytes must be between 4096 and 1048576")
 			return
 		}
@@ -175,7 +176,7 @@ func (s *Server) handleMeetingContext(w http.ResponseWriter, r *http.Request) {
 		scope.MessageIDs = &ids
 	} else {
 		if request.Selection == nil {
-			writeError(w, http.StatusBadRequest, "invalid_meeting_selection", "selection must be an object")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_selection", "selection must be an object")
 			return
 		}
 		resolved, resolvedOK := s.resolveMeetingExploreScope(
@@ -188,7 +189,7 @@ func (s *Server) handleMeetingContext(w http.ResponseWriter, r *http.Request) {
 	}
 	meetingStore, ok := s.store.(MeetingStore)
 	if !ok || meetingStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "meetings_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "meetings_unavailable",
 			"Meeting intelligence is unavailable")
 		return
 	}
@@ -197,11 +198,11 @@ func (s *Server) handleMeetingContext(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if (format == meetingcontent.FormatSRT || format == meetingcontent.FormatVTT) && errors.Is(err, meetingcontent.ErrBudgetTooSmall) {
-			writeError(w, http.StatusBadRequest, "context_budget_too_small", "Subtitle output exceeds max_bytes; increase max_bytes up to 1048576")
+			apiwire.WriteError(w, http.StatusBadRequest, "context_budget_too_small", "Subtitle output exceeds max_bytes; increase max_bytes up to 1048576")
 			return
 		}
 		if selectionPresent && (errors.Is(err, store.ErrMeetingNotFound) || errors.Is(err, store.ErrNotMeeting)) {
-			writeError(w, http.StatusConflict, "meeting_scope_changed",
+			apiwire.WriteError(w, http.StatusConflict, "meeting_scope_changed",
 				"The selected meeting population changed; resolve the scope again")
 			return
 		}
@@ -212,7 +213,7 @@ func (s *Server) handleMeetingContext(w http.ResponseWriter, r *http.Request) {
 		s.writeMeetingError(w, errors.New("meeting context returned no result"))
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	apiwire.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleMeetingActions(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +231,7 @@ func (s *Server) handleMeetingActions(w http.ResponseWriter, r *http.Request) {
 	}
 	meetingStore, ok := s.store.(MeetingStore)
 	if !ok || meetingStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "meetings_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "meetings_unavailable",
 			"Meeting intelligence is unavailable")
 		return
 	}
@@ -247,7 +248,7 @@ func (s *Server) handleMeetingActions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result.Scope = resolved.Provenance
-	writeJSON(w, http.StatusOK, result)
+	apiwire.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleMeetingMetrics(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +263,7 @@ func (s *Server) handleMeetingMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	meetingStore, ok := s.store.(MeetingStore)
 	if !ok || meetingStore == nil {
-		writeError(w, http.StatusServiceUnavailable, "meetings_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "meetings_unavailable",
 			"Meeting intelligence is unavailable")
 		return
 	}
@@ -276,7 +277,7 @@ func (s *Server) handleMeetingMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result.Scope = resolved.Provenance
-	writeJSON(w, http.StatusOK, result)
+	apiwire.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) resolveMeetingRequestScope(
@@ -295,13 +296,13 @@ func (s *Server) resolveMeetingRequestScope(
 		return meetingScopeResolution{}, false
 	}
 	if directPresent && explorePresent {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_scope",
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope",
 			"scope and explore are mutually exclusive")
 		return meetingScopeResolution{}, false
 	}
 	if explorePresent {
 		if explore == nil {
-			writeError(w, http.StatusBadRequest, "invalid_meeting_scope", "explore must be an object")
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope", "explore must be an object")
 			return meetingScopeResolution{}, false
 		}
 		if !requireMeetingObjectFields(
@@ -312,7 +313,7 @@ func (s *Server) resolveMeetingRequestScope(
 		return s.resolveMeetingExploreScope(ctx, w, *explore, nil, meetingExploreMaxIDs, false)
 	}
 	if directPresent && direct == nil {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_scope", "scope must be an object")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_scope", "scope must be an object")
 		return meetingScopeResolution{}, false
 	}
 	return s.resolveDirectMeetingScope(ctx, w, direct, directFields)
@@ -326,17 +327,17 @@ func validateMeetingActionsRequest(
 		case meetingcontent.StatusPending, meetingcontent.StatusCompleted,
 			meetingcontent.StatusCancelled, meetingcontent.StatusUnknown:
 		default:
-			writeError(w, http.StatusBadRequest, "invalid_meeting_status",
+			apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_status",
 				"status must be pending, completed, cancelled, or unknown")
 			return false
 		}
 	}
 	if utf8.RuneCountInString(request.Query) > 256 {
-		writeError(w, http.StatusBadRequest, "invalid_meeting_query", "query must not exceed 256 characters")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_query", "query must not exceed 256 characters")
 		return false
 	}
 	if _, present := fields["limit"]; present && (request.Limit < 1 || request.Limit > 200) {
-		writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be between 1 and 200")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_limit", "limit must be between 1 and 200")
 		return false
 	}
 	return true
@@ -346,41 +347,41 @@ func decodeMeetingRequest(
 	w http.ResponseWriter, r *http.Request, destination any,
 ) (map[string]jsontext.Value, bool) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != applicationJSONMediaType {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type",
+	if err != nil || mediaType != apiwire.JSONMediaType {
+		apiwire.WriteError(w, http.StatusUnsupportedMediaType, "unsupported_media_type",
 			"Content-Type must be application/json")
 		return nil, false
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, meetingRequestMaxBytes+1))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid meeting request JSON")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid meeting request JSON")
 		return nil, false
 	}
 	if len(data) > meetingRequestMaxBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large",
+		apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large",
 			"Meeting request exceeds 1 MiB")
 		return nil, false
 	}
 	var fields map[string]jsontext.Value
 	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
 		return nil, false
 	}
 	if meetingJSONContainsNull(fields) {
-		writeError(w, http.StatusBadRequest, "bad_request", "Meeting request fields must not be null")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Meeting request fields must not be null")
 		return nil, false
 	}
 	if meetingJSONHasNoncanonicalField(fields, reflect.TypeOf(destination)) {
-		writeError(w, http.StatusBadRequest, "bad_request", "Meeting request field names must use canonical casing")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Meeting request field names must use canonical casing")
 		return nil, false
 	}
 	decoder := jsontext.NewDecoder(bytes.NewReader(data))
 	if err := json.UnmarshalDecode(decoder, destination, json.RejectUnknownMembers(true)); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "Invalid meeting request JSON")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid meeting request JSON")
 		return nil, false
 	}
 	if _, err := decoder.ReadValue(); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Request body must contain one JSON object")
 		return nil, false
 	}
 	return fields, true
@@ -483,13 +484,13 @@ func meetingObjectField(
 	if !present {
 		return nil, false, true
 	}
-	if isJSONNull(raw) {
-		writeError(w, http.StatusBadRequest, "bad_request", name+" must be an object")
+	if apiwire.IsJSONNull(raw) {
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", name+" must be an object")
 		return nil, true, false
 	}
 	var nested map[string]jsontext.Value
 	if err := json.Unmarshal(raw, &nested); err != nil || nested == nil {
-		writeError(w, http.StatusBadRequest, "bad_request", name+" must be an object")
+		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", name+" must be an object")
 		return nil, true, false
 	}
 	return nested, true, true
@@ -500,7 +501,7 @@ func requireMeetingObjectFields(
 ) bool {
 	for _, name := range required {
 		if !fieldPresent(fields, name) {
-			writeError(w, http.StatusBadRequest, "bad_request", objectName+"."+name+" is required")
+			apiwire.WriteError(w, http.StatusBadRequest, "bad_request", objectName+"."+name+" is required")
 			return false
 		}
 	}
@@ -508,31 +509,31 @@ func requireMeetingObjectFields(
 }
 
 func (s *Server) writeMeetingError(w http.ResponseWriter, err error) {
-	if s.writeIfContextError(w, err) {
+	if apiwire.WriteIfContextError(w, err) {
 		return
 	}
 	switch {
 	case errors.Is(err, store.ErrMeetingNotFound):
-		writeError(w, http.StatusNotFound, "meeting_not_found", "Meeting not found")
+		apiwire.WriteError(w, http.StatusNotFound, "meeting_not_found", "Meeting not found")
 	case errors.Is(err, store.ErrNotMeeting):
-		writeError(w, http.StatusBadRequest, "not_a_meeting", "Selected message is not a meeting")
+		apiwire.WriteError(w, http.StatusBadRequest, "not_a_meeting", "Selected message is not a meeting")
 	case errors.Is(err, store.ErrMeetingInvalidCursor):
-		writeError(w, http.StatusBadRequest, "invalid_cursor", "Meeting action cursor is invalid")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_cursor", "Meeting action cursor is invalid")
 	case errors.Is(err, store.ErrMeetingProjectionUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "meeting_projection_unavailable",
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "meeting_projection_unavailable",
 			"Meeting evidence projection is unavailable")
 	case errors.Is(err, store.ErrMeetingScopeChanged):
-		writeError(w, http.StatusConflict, "meeting_scope_changed",
+		apiwire.WriteError(w, http.StatusConflict, "meeting_scope_changed",
 			"The selected meeting population changed; resolve the scope again")
 	case errors.Is(err, meetingcontent.ErrInvalidSubtitles):
-		writeError(w, http.StatusBadRequest, "invalid_meeting_subtitles", err.Error())
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_meeting_subtitles", err.Error())
 	case errors.Is(err, meetingcontent.ErrBudgetTooSmall):
-		writeError(w, http.StatusBadRequest, "context_budget_too_small",
+		apiwire.WriteError(w, http.StatusBadRequest, "context_budget_too_small",
 			"The meeting context budget is too small for the required envelope")
 	default:
 		if s.logger != nil {
 			s.logger.Error("meeting intelligence failed", "error", err)
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "Meeting intelligence failed")
+		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Meeting intelligence failed")
 	}
 }

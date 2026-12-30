@@ -5,6 +5,8 @@ package whatsapp
 import (
 	"database/sql"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // waChat represents a chat/conversation from the WhatsApp jid + chat tables.
@@ -82,9 +84,11 @@ type waQuoted struct {
 // waLidMapping maps a "lid" JID row to its corresponding phone JID,
 // populated from the WhatsApp jid_map table.
 type waLidMapping struct {
-	LidRowID    int64  // jid._id for the lid entry
-	PhoneUser   string // jid.user for the phone entry (e.g., "447700900000")
-	PhoneServer string // jid.server for the phone entry (e.g., "s.whatsapp.net")
+	LidRowID       int64  // jid._id for the lid entry
+	LidRawString   string // jid.raw_string for the lid entry (e.g., "999999999@lid")
+	PhoneUser      string // jid.user for the phone entry (e.g., "447700900000")
+	PhoneServer    string // jid.server for the phone entry (e.g., "s.whatsapp.net")
+	PhoneRawString string // jid.raw_string for the phone entry (e.g., "447700900000@s.whatsapp.net")
 }
 
 // ImportOptions configures the WhatsApp import process.
@@ -135,6 +139,7 @@ func DefaultOptions() ImportOptions {
 
 // ImportSummary holds statistics from a completed import.
 type ImportSummary struct {
+	failures          []store.ImportError
 	Duration          time.Duration
 	SourceID          int64
 	ChatsProcessed    int64

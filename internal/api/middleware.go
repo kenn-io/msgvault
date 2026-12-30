@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
@@ -56,8 +58,8 @@ func defaultCORSAllowedMethods() []string {
 // merge and split retry keys, and X-Request-Id carries task creation retry keys.
 func defaultCORSAllowedHeaders() []string {
 	return []string{
-		"Accept", "Authorization", "Content-Type", ifMatchHeaderName,
-		idempotencyKeyHeaderName, "X-API-Key", "X-Request-Id", csrfHeaderName,
+		"Accept", "Authorization", "Content-Type", apiwire.IfMatchHeaderName,
+		directory.IdempotencyKeyHeaderName, "X-API-Key", "X-Request-Id", csrfHeaderName,
 	}
 }
 
@@ -67,18 +69,11 @@ func defaultCORSAllowedHeaders() []string {
 // analytics refresh header marks results that a cache change may replace; the
 // engine header names the engine that served them.
 const (
-	corsExposedHeaders         = etagHeaderName + ", " + newPersonETagOpenAPIHeaderName + ", " + archiveUpgradeHeaderName + ", " + analyticsRefreshHeaderName + ", " + analyticsEngineHeaderName
+	corsExposedHeaders         = apiwire.ETagHeaderName + ", " + directory.NewPersonETagOpenAPIHeaderName + ", " + archiveUpgradeHeaderName + ", " + analyticsRefreshHeaderName + ", " + analyticsEngineHeaderName
 	archiveUpgradeHeaderName   = "X-Msgvault-Archive-Upgrade"
 	analyticsRefreshHeaderName = "X-Msgvault-Analytics-Refresh"
 	analyticsEngineHeaderName  = "X-Msgvault-Analytics-Engine"
-	etagHeaderName             = "ETag"
-	ifMatchHeaderName          = "If-Match"
-	headerParamLocation        = "header"
-	pathKey                    = "path"
 	nameKey                    = "name"
-
-	// formatInt64 is the OpenAPI schema format for 64-bit identifiers.
-	formatInt64 = "int64"
 )
 
 // CORSMiddleware returns a middleware that handles CORS headers.
@@ -421,16 +416,15 @@ func (s *Server) apiRequestAuthorized(r *http.Request) bool {
 // requestGateEligible reports whether the request should participate in the
 // operation gate. Owner, session, and loopback requests register as waiters or
 // holders on any gated route. Delegated callers reach this predicate on
-// /api/v1/cli/run and /api/v1/calendar/control. CLI requests use
-// cliRunGateDecision; calendar control acquires the gate only for actual writes. Other
-// delegated reads use a SQL snapshot during scoped route admission.
+// /api/v1/cli/draft and /api/v1/calendar/control. Drafts and calendar control
+// acquire the mutation gate only for writes. Other delegated reads use a SQL snapshot during scoped route admission.
 // Remote clients reach the gate only for collection writes they are granted.
 // Unauthenticated requests (AuthModeRequired) pass straight through so they
 // reach the API auth layer without touching gate state.
 func (s *Server) requestGateEligible(r *http.Request) bool {
 	auth := s.requestAuthentication(r)
 	if auth.Mode == AuthModeDelegated {
-		return r.URL.Path == "/api/v1/cli/run" || r.URL.Path == "/api/v1/calendar/control"
+		return r.URL.Path == "/api/v1/cli/draft" || r.URL.Path == "/api/v1/calendar/control"
 	}
 	if auth.Mode == AuthModeRemoteClient {
 		return auth.RemoteClient.CollectionsWrite && strings.HasPrefix(r.URL.Path, "/api/v1/cli/collections")
@@ -566,14 +560,14 @@ func (s *Server) acquireRouteSlot(
 	defer cancel()
 	if err := sem.Acquire(waitCtx, 1); err != nil {
 		if r.Context().Err() != nil {
-			if !s.writeIfContextError(w, r.Context().Err()) {
-				writeError(w, http.StatusServiceUnavailable, "query_canceled", "the request was canceled before it completed")
+			if !apiwire.WriteIfContextError(w, r.Context().Err()) {
+				apiwire.WriteError(w, http.StatusServiceUnavailable, "query_canceled", "the request was canceled before it completed")
 			}
 			return nil, false
 		}
 		if busyCode != "" {
 			w.Header().Set("Retry-After", "1")
-			writeError(w, http.StatusTooManyRequests, busyCode, busyMsg)
+			apiwire.WriteError(w, http.StatusTooManyRequests, busyCode, busyMsg)
 		} else {
 			writeRateLimitExceeded(w)
 		}
@@ -583,7 +577,7 @@ func (s *Server) acquireRouteSlot(
 }
 
 func writeRateLimitExceeded(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", applicationJSONMediaType)
+	w.Header().Set("Content-Type", apiwire.JSONMediaType)
 	w.Header().Set("Retry-After", "1")
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = w.Write([]byte(`{"error":"rate_limit_exceeded","message":"Too many requests. Please slow down."}`))

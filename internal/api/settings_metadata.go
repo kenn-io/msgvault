@@ -2,12 +2,12 @@ package api
 
 import (
 	"errors"
-	"go.kenn.io/msgvault/internal/vector"
 	"strconv"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/feeds"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 // settingMetadata is the user-facing copy for one setting. The label names
@@ -17,6 +17,8 @@ import (
 // Section IDs that repeat across the catalog.
 const (
 	sectionProvider = "provider"
+	sectionRanking  = "ranking"
+	sectionRerank   = "rerank"
 	sectionVisual   = "visual"
 )
 
@@ -32,7 +34,7 @@ type settingMetadata struct {
 var settingsGroups = []SettingGroup{
 	{
 		ID: "browser", Label: "Appearance",
-		Description: "How the web app looks and which search mode it opens in.",
+		Description: "Which search mode the web app opens in.",
 	},
 	{
 		ID: "server", Label: "Daemon",
@@ -61,7 +63,8 @@ var settingsGroups = []SettingGroup{
 			{ID: "schedule", Label: "Embedding schedule and scope"},
 			{ID: "people", Label: "Person embeddings", Description: "Sends consented person fields to the text embedding provider."},
 			{ID: sectionVisual, Label: "Visual attachment search", Description: "Hosted providers receive your images. The built-in model keeps them on your server. Semantic search must also be on."},
-			{ID: "ranking", Label: "Hybrid ranking", Description: "How full-text and semantic results combine."},
+			{ID: sectionRerank, Label: "Search reranking", Description: "Sends each reranked query and its top candidates' text to the configured provider. Semantic search must also be on."},
+			{ID: sectionRanking, Label: "Hybrid ranking", Description: "How full-text and semantic results combine."},
 			{ID: "preprocess", Label: "Text preprocessing", Description: "What to strip from message text before embedding it."},
 		},
 	},
@@ -112,8 +115,6 @@ var settingsMetadata = map[string]settingMetadata{
 	"carddav.provider":        {"CardDAV provider", "Google Contacts or a server using a password.", "carddav"},
 	"carddav.oauth_app":       {"CardDAV OAuth app", "Named Google OAuth application used for contacts.", "carddav"},
 	"web.default_search_mode": {"Default search mode", "Used when a tab opens without a search mode in its link. Your current search keeps its mode.", ""},
-	"web.theme":               {"Theme", "Light, dark, or follow the system.", ""},
-	"web.density":             {"Density", "Spacing of tables and toolbars.", ""},
 
 	"server.bind_addr":           {"Bind address", "Address the daemon listens on.", "listener"},
 	"server.api_port":            {"API port", "Port the daemon listens on.", "listener"},
@@ -186,14 +187,23 @@ var settingsMetadata = map[string]settingMetadata{
 	"vector.multimodal.schedule.cron":           {"Visual indexing schedule", "When background visual indexing runs.", sectionVisual},
 	"vector.multimodal.schedule.run_after_sync": {"Index visuals after sync", "Run visual indexing after each successful source sync.", sectionVisual},
 
-	"vector.search.rrf_k":                {"RRF constant", "Reciprocal rank fusion constant used to merge result lists.", "ranking"},
-	"vector.search.k_per_signal":         {"Candidates per signal", "Results each signal contributes before merging.", "ranking"},
-	"vector.search.subject_boost":        {"Subject boost", "Extra weight for matches in the subject line.", "ranking"},
-	"vector.search.max_page_size_hybrid": {"Maximum hybrid page size", "Largest page a hybrid search returns.", "ranking"},
-	"vector.search.sqlite_accelerator":   {"SQLite search accelerator", "Use the SQLite approximate index when it is ready, or always scan exact vectors.", "ranking"},
-	"vector.search.ann_nprobe":           {"ANN probe count", "SQLite index partitions searched for each semantic query.", "ranking"},
-	"vector.search.ann_oversample":       {"ANN oversampling", "Extra approximate candidates reranked with exact vector distance.", "ranking"},
-	"vector.search.ann_threads":          {"ANN build threads", "Maximum native worker threads used while optimizing a SQLite index.", "ranking"},
+	"vector.search.rrf_k":                {"RRF constant", "Reciprocal rank fusion constant used to merge result lists.", sectionRanking},
+	"vector.search.k_per_signal":         {"Candidates per signal", "Results each signal contributes before merging.", sectionRanking},
+	"vector.search.subject_boost":        {"Subject boost", "Extra weight for matches in the subject line.", sectionRanking},
+	"vector.search.max_page_size_hybrid": {"Maximum hybrid page size", "Largest page a hybrid search returns.", sectionRanking},
+	"vector.search.sqlite_accelerator":   {"SQLite search accelerator", "Use the SQLite approximate index when it is ready, or always scan exact vectors.", sectionRanking},
+	"vector.search.ann_nprobe":           {"ANN probe count", "SQLite index partitions searched for each semantic query.", sectionRanking},
+	"vector.search.ann_oversample":       {"ANN oversampling", "Extra approximate candidates reranked with exact vector distance.", sectionRanking},
+	"vector.search.ann_threads":          {"ANN build threads", "Maximum native worker threads used while optimizing a SQLite index.", sectionRanking},
+	"vector.rerank.enabled":              {"Search reranking", "Let vector and hybrid searches rescore top hits with a hosted reranker. Enabling it sends each reranked query and its top candidates' text to the provider.", sectionRerank},
+	"vector.rerank.endpoint":             {"Reranker endpoint", "Base URL of the rerank API, such as OpenRouter.", sectionRerank},
+	"vector.rerank.api_key_env":          {"Reranker key variable", "Environment variable the daemon reads when no stored credential exists.", sectionRerank},
+	"vector.rerank.api_key":              {"Reranker API key", "Stored reranker key. Overrides the environment variable.", sectionRerank},
+	"vector.rerank.model":                {"Reranker model", "Rerank model identifier, such as cohere/rerank-4-pro.", sectionRerank},
+	"vector.rerank.candidates":           {"Rerank candidates", "Top search hits the reranker rescores for each search.", sectionRerank},
+	"vector.rerank.max_candidate_chars":  {"Rerank text per candidate", "Longest excerpt of each candidate message sent to the reranker.", sectionRerank},
+	"vector.rerank.timeout":              {"Reranker timeout", "Longest wait for the reranker before keeping retrieval order.", sectionRerank},
+	"vector.rerank.default":              {"Rerank by default", "Rerank vector and hybrid searches that do not specify rerank.", sectionRerank},
 
 	"vector.preprocess.strip_quotes":        {"Strip quoted replies", "Remove quoted earlier messages before embedding.", "preprocess"},
 	"vector.preprocess.strip_signatures":    {"Strip signatures", "Remove detected signatures before embedding.", "preprocess"},
@@ -281,7 +291,7 @@ var settingsMetadata = map[string]settingMetadata{
 // write a valid value; it never restates what the setting does, and it
 // never spells out a bound that Minimum, Maximum, or Off already carry.
 var settingsValidation = map[string]SettingValidation{
-	"server.api_port":                withOff(numberRange(1, 65_535), "The daemon picks a free port", "8080"),
+	"server.api_port":                withOff(numberRange(1, 65_535), "The daemon reuses the last automatic port if available", "8080"),
 	"server.daemon_idle_timeout":     withOffValue(durationValidation("30s, 15m, or 2h"), "0s", "Never stops for being idle", "20m"),
 	"analytics.min_rebuild_interval": withOffValue(durationValidation("15m or 2h"), "0s", "Rebuilds can run back to back", "15m"),
 	"analytics.builder_memory_limit": withOffValue(sizeValidation("512MiB or 2GB"), "", "No limit", "512MiB"),
@@ -320,6 +330,11 @@ var settingsValidation = map[string]SettingValidation{
 	"vector.search.ann_nprobe":            numberRange(1, 65_536),
 	"vector.search.ann_oversample":        numberRange(1, 128),
 	"vector.search.ann_threads":           numberRange(1, vector.MaxANNThreads),
+	"vector.rerank.endpoint":              {Required: true},
+	"vector.rerank.model":                 {Required: true},
+	"vector.rerank.candidates":            numberRange(1, vector.MaxRerankCandidates),
+	"vector.rerank.max_candidate_chars":   numberRange(1, vector.MaxRerankCandidateChars),
+	"vector.rerank.timeout":               {Hint: "Duration such as 10s.", Required: true},
 
 	"beeper.schedule":   cronValidation(false),
 	"slack.schedule":    cronValidation(false),

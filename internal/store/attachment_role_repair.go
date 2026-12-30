@@ -1,15 +1,13 @@
 package store
 
 import (
-	"bytes"
-	"compress/zlib"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 
 	internalmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const (
@@ -79,7 +77,7 @@ func (s *Store) RepairHistoricalAttachmentRolesBatch(
 			return AttachmentRoleRepairProgress{}, err
 		}
 		decodeLimit := min(int64(attachmentRoleRepairMaxMessageBytes), remainingBytes)
-		raw, bytesRead, decodeErr := decodeMessageRawBounded(
+		raw, bytesRead, decodeErr := rawmessage.DecodeBounded(
 			compressed, compression, decodeLimit, errAttachmentRoleRepairMessageTooLarge)
 		if errors.Is(decodeErr, errAttachmentRoleRepairMessageTooLarge) &&
 			decodeLimit < attachmentRoleRepairMaxMessageBytes {
@@ -106,7 +104,7 @@ func (s *Store) RepairHistoricalAttachmentRolesBatch(
 
 	completed := !hasMore && messagesScanned == len(messageIDs)
 	updated := 0
-	err = s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+	err = s.runMaintenance(withSQLiteWriter(ctx), func(ctx context.Context, tx *loggedTx) error {
 		for _, update := range updates {
 			merged, mergeErr := mergeDuplicateAttachmentRoleRepair(ctx, tx, update)
 			if mergeErr != nil {
@@ -289,45 +287,6 @@ func (s *Store) attachmentRoleRepairMessageRaw(
 		return nil, sql.NullString{}, fmt.Errorf("read message %d for attachment role repair: %w", messageID, err)
 	}
 	return compressed, compression, nil
-}
-
-// decodeMessageRawBounded decompresses at most maxBytes of a stored raw
-// record. Decompression is capped with an io.LimitReader of maxBytes+1, so a
-// stream larger than the cap is detected without materializing it, and the
-// caller-supplied tooLargeErr is returned instead. bytesRead reports how many
-// decompressed bytes were consumed before the cap or stream end.
-func decodeMessageRawBounded(
-	compressed []byte,
-	compression sql.NullString,
-	maxBytes int64,
-	tooLargeErr error,
-) ([]byte, int64, error) {
-	if maxBytes <= 0 {
-		return nil, 0, tooLargeErr
-	}
-	if !compression.Valid || compression.String != "zlib" {
-		if int64(len(compressed)) > maxBytes {
-			return nil, maxBytes + 1, tooLargeErr
-		}
-		return compressed, int64(len(compressed)), nil
-	}
-	reader, err := zlib.NewReader(bytes.NewReader(compressed))
-	if err != nil {
-		return nil, 0, fmt.Errorf("zlib reader: %w", err)
-	}
-	data, readErr := io.ReadAll(io.LimitReader(reader, maxBytes+1))
-	closeErr := reader.Close()
-	bytesRead := int64(len(data))
-	if bytesRead > maxBytes {
-		return nil, bytesRead, tooLargeErr
-	}
-	if readErr != nil {
-		return nil, bytesRead, readErr
-	}
-	if closeErr != nil {
-		return nil, bytesRead, fmt.Errorf("close zlib reader: %w", closeErr)
-	}
-	return data, bytesRead, nil
 }
 
 func (s *Store) prepareAttachmentRoleRepair(ctx context.Context, messageID int64, raw []byte) ([]attachmentRoleRepairUpdate, error) {

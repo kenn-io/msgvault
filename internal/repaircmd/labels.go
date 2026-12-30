@@ -35,7 +35,7 @@ Examples:
   msgvault repair-labels --apply`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !c.IsSubprocess() {
+			if c.Proxy != nil {
 				return c.Proxy(cmd, args)
 			}
 			only := ""
@@ -54,17 +54,7 @@ func (c Commands) runLabels(cmd *cobra.Command, only string, apply bool) error {
 	if err != nil {
 		return err
 	}
-	// A dry run still needs a writable connection: RepairIMAPSourceLabels
-	// plans by writing inside a transaction and rolling it back, the same
-	// idiom the store package uses elsewhere for a dry-run plan (see
-	// errAttributeDryRun) — a read-only connection would reject the writes
-	// outright before rollback ever came into it.
-	st, cleanup, err := rt.OpenWritable(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open archive for label repair: %w", err)
-	}
-	defer cleanup()
-
+	st := rt.Store
 	var sources []*store.Source
 	if only == "" {
 		sources, err = st.ListSourcesContext(cmd.Context(), "imap")

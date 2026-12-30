@@ -5,7 +5,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,7 +15,7 @@ import (
 
 func TestDocumentSearchPersonScopeUsesMessageAndDeliveryPK(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite query plan")
-	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "plan.db"))
+	s := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 	ctx := t.Context()

@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -148,7 +149,7 @@ func TestNemotronSetupSharedServer(t *testing.T) {
 			assert.NotContains(t, output, "Nemotron message search is already active")
 			saved := setup.load(t).Vector
 			assert.True(t, saved.Enabled)
-			assert.Equal(t, kitServerBase(named.URL), saved.Embeddings.Endpoint)
+			assert.Equal(t, config.KitServerBase(named.URL), saved.Embeddings.Endpoint)
 			assert.Equal(t, []string{"restart", "text"}, steps.calls)
 		})
 	}
@@ -360,7 +361,7 @@ func TestNemotronSQLiteTailCutover(t *testing.T) {
 	t.Cleanup(target.Close)
 	recipe := nemotronRecipe(f.cfg.Vector.Embeddings, target.URL)
 	recipe.MaxInputChars = 32768
-	f.editSettings(t, serverRecipeEdit(recipe))
+	f.editSettings(t, config.ServerRecipeEdit(recipe))
 	putTextCredential(t, f.cfg, target.URL)
 	f.start(t)
 	baseline, _ := backend.Counts()
@@ -427,7 +428,7 @@ func TestNemotronRollback(t *testing.T) {
 		require.NoError(t, api.BeforeActivation(ctx)(ctx))
 		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 		require.NoError(t, err)
-		digest, pendingMarker, err := graniteMigrationDigest(snapshot)
+		digest, pendingMarker, err := config.GraniteMigrationDigest(snapshot)
 		require.NoError(t, err)
 		require.True(t, graniteMigrationPending(digest, pendingMarker))
 		return failure
@@ -438,7 +439,7 @@ func TestNemotronRollback(t *testing.T) {
 	restored, err := f.cfg.ReloadConfigFile(snapshot)
 	require.NoError(t, err)
 	assert.Equal(t, f.cfg.Vector.Embeddings, restored.Vector.Embeddings)
-	digest, marker, err := graniteMigrationDigest(snapshot)
+	digest, marker, err := config.GraniteMigrationDigest(snapshot)
 	require.NoError(t, err)
 	assert.Equal(t, "requested", marker["state"])
 	assert.Equal(t, digest, marker["settings"])
@@ -471,13 +472,13 @@ func TestNemotronRequestRechecksConsentAndMarker(t *testing.T) {
 		current, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 		require.NoError(t, err)
 		requestNemotron(t, f, "http://localhost:4601")
-		require.ErrorIs(t, clearGraniteMigration(f.cfg.ConfigFilePath(), current), config.ErrConfigConflict)
+		require.ErrorIs(t, config.ClearGraniteMigration(f.cfg.ConfigFilePath(), current), config.ErrConfigConflict)
 		return api.BeforeActivation(ctx)(ctx)
 	})
 	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), config.ErrConfigConflict)
 	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
-	_, marker, err := graniteMigrationDigest(snapshot)
+	_, marker, err := config.GraniteMigrationDigest(snapshot)
 	require.NoError(t, err)
 	assert.Equal(t, "http://localhost:4601/v1", marker["server"])
 	assert.Equal(t, "requested", marker["state"])
@@ -505,7 +506,7 @@ func TestNemotronDocbankFileHit(t *testing.T) {
 		},
 	})
 	before := f.cfg.Integrations.Docbank
-	destination, err := docbankAttachmentDestination(f.ctx, f.store, before)
+	destination, err := daemonjobs.AttachmentDestination(f.ctx, f.store, before)
 	require.NoError(t, err)
 	_, id, err := testutil.CreateIndexedSourceMessage(f.ctx, f.store, "archive@example.test", "report", "report", "Synthetic")
 	require.NoError(t, err)
@@ -530,7 +531,7 @@ func TestNemotronDocbankFileHit(t *testing.T) {
 	require.Equal(t, before, cfg)
 	client, err := docbankmedia.NewClient(cfg.URL, func() (string, error) { return "synthetic-key", nil })
 	require.NoError(t, err)
-	reader, err := newDocbankAttachmentReader(f.ctx, f.store, cfg, client)
+	reader, err := daemonjobs.NewDocbankAttachmentReader(f.ctx, f.store, cfg, client)
 	require.NoError(t, err)
 	require.NotNil(t, reader)
 	hits, err := reader.SearchAttachments(f.ctx, nil, "quartz", "semantic", 1, nil, func() (*personscope.Scope, error) {
@@ -612,7 +613,7 @@ func TestNemotronRecoveryPreservesRotatedKey(t *testing.T) {
 			assert.Equal(t, "replacement", value)
 			file, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
-			_, marker, err := graniteMigrationDigest(file)
+			_, marker, err := config.GraniteMigrationDigest(file)
 			require.NoError(t, err)
 			assert.Empty(t, marker)
 			if phase == "disabled" {
@@ -632,7 +633,7 @@ func TestNemotronArchiveBinding(t *testing.T) {
 	f.start(t)
 	requestNemotron(t, f, f.endpoint.URL)
 	// A replacement archive can have the same path and account settings.
-	f.controller.store = testutil.NewSQLiteTestStore(t)
+	f.controller.store = lendEmptyArchive(t)
 	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "different archive or scope")
 	assert.Zero(t, f.kitInputs.Load())
 }
@@ -693,7 +694,7 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)
 				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{{
-					Path: []string{"web"}, Values: map[string]any{"theme": "dark"},
+					Path: []string{"web"}, Values: map[string]any{"default_search_mode": "hybrid"},
 				}})
 				require.NoError(t, err)
 				return before(ctx)
@@ -705,12 +706,17 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 		saved, err := f.cfg.ReloadConfigFile(file)
 		require.NoError(t, err)
 		assert.Equal(t, embedlocal.Nemotron35Embed8BModel, saved.Vector.Embeddings.Model)
-		assert.Equal(t, "dark", saved.Web.Theme)
-		_, marker, err := graniteMigrationDigest(file)
+		assert.Equal(t, "hybrid", saved.Web.DefaultSearchMode)
+		_, marker, err := config.GraniteMigrationDigest(file)
 		require.NoError(t, err)
 		assert.Empty(t, marker)
 	})
 
+	f := newLocalActivationFixture(t, "previous")
+	f.start(t)
+	requestNemotron(t, f, f.endpoint.URL)
+	requested, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name string
 		edit config.TableEdit
@@ -720,9 +726,7 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 		{name: "vector db_path edit conflicts", edit: config.TableEdit{Path: []string{"vector"}, Values: map[string]any{"db_path": filepath.Join(t.TempDir(), "other-vectors.db")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newLocalActivationFixture(t, "previous")
-			f.start(t)
-			requestNemotron(t, f, f.endpoint.URL)
+			require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), requested, 0o600))
 			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
 				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)

@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 // SourceType is the sources.source_type value for a CalDAV calendar.
@@ -263,6 +264,7 @@ func retireCalendar(ctx context.Context, st *store.Store, src *store.Source) (er
 			_ = st.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error())
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &err) }()
 	scoped := st.ScopedToSync(src.ID, syncID)
 	if _, err := scoped.ReconcileSourceMessageSnapshot(ctx, src.ID, map[string]struct{}{}); err != nil {
 		return err
@@ -288,6 +290,7 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 			_ = st.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error())
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &err) }()
 	scoped := st.ScopedToSync(src.ID, syncID)
 	members, err := carddav.ReadCalendar(ctx, client, cal)
 	if err != nil {

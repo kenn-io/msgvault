@@ -13,12 +13,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/golang-jwt/jwt/v4"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"golang.org/x/oauth2"
 )
@@ -38,14 +40,14 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 		case "/common/oauth2/v2.0/devicecode":
 			assert.NoError(t, r.ParseForm())
 			assert.Equal(t, "00000000-0000-0000-0000-000000000001", r.Form.Get("client_id"))
-			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD", "verification_uri": "https://login.example.com/device", "expires_in": 900, "interval": 1})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD", "verification_uri": "https://login.example.com/device", "expires_in": 900, "interval": 1}))
 		case "/common/oauth2/v2.0/token":
 			assert.NoError(t, r.ParseForm())
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "token_type": "Bearer", "expires_in": 3600, "id_token": signed})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "token_type": "Bearer", "expires_in": 3600, "id_token": signed}))
 		case "/test-tenant/v2.0/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "jwks_uri": issuer + "/keys"})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "jwks_uri": issuer + "/keys"}))
 		case "/test-tenant/v2.0/keys":
-			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{"kty": "RSA", "kid": "test-key", "use": "sig", "alg": "RS256", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}})
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{"kty": "RSA", "kid": "test-key", "use": "sig", "alg": "RS256", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}}))
 		case "/v1.0/me/contactFolders/contacts":
 			assert.Equal(t, "Bearer synthetic-access", r.Header.Get("Authorization"))
 			_, _ = w.Write([]byte(`{"id":"root","displayName":"Contacts"}`))
@@ -60,10 +62,19 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err)
 
+	st := testutil.NewTestStore(t)
+	// Sign-in waits at least a second before it polls, so the client side runs on
+	// a fake clock. An idle connection would keep that clock from moving.
+	server.Config.SetKeepAlivesEnabled(false)
+	synctest.Test(t, func(t *testing.T) { testMicrosoftCardDAVSignInAndSave(t, st, target) })
+}
+
+func testMicrosoftCardDAVSignInAndSave(t *testing.T, st *store.Store, target *url.URL) {
+	t.Helper()
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = t.TempDir(), t.TempDir()
 	require.NoError(t, cfg.Save())
-	controller := &CardDAVController{cfg: cfg, store: testutil.NewTestStore(t), microsoftGraphBaseURL: server.URL + "/v1.0"}
+	controller := &CardDAVController{cfg: cfg, store: st, microsoftGraphBaseURL: target.String() + "/v1.0"}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
 	t.Cleanup(func() {
 		// Cleanup runs after the test context is canceled.

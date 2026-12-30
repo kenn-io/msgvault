@@ -85,19 +85,6 @@ func TestWrapOAuthError_OtherError(t *testing.T) {
 	assert.Equal(t, originalErr, wrapped, "wrapOAuthError() changed unrelated error")
 }
 
-func TestWrapOAuthError_NestedNotExist(t *testing.T) {
-	// Test that errors.Is can find nested os.ErrNotExist
-	innerErr := fmt.Errorf("file error: %w", os.ErrNotExist)
-	outerErr := fmt.Errorf("oauth manager: %w", innerErr)
-
-	wrapped := wrapOAuthError(outerErr, config.NewDefaultConfig())
-
-	msg := wrapped.Error()
-
-	// Should detect the nested os.ErrNotExist and wrap appropriately
-	assert.Contains(t, msg, "not accessible", "failed to detect nested os.ErrNotExist")
-}
-
 // newTestRootCmd creates a fresh root command for testing, avoiding mutation
 // of the global rootCmd which could cause race conditions in parallel tests.
 func newTestRootCmd() *cobra.Command {

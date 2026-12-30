@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
 )
 
 func init() {
@@ -28,7 +29,7 @@ func newDraftComposeCommand() *cobra.Command {
 					return usageErr(cmd, errors.New("at least one of --to, --cc, or --bcc is required for drafts outside a conversation"))
 				}
 			}
-			return runDaemonCLICommandHTTPFromCobra(cmd, nil)
+			return runDraftCommand(api.DraftCompose)(cmd, nil)
 		},
 	}
 	command.Flags().String("account", "", "source account or display name")

@@ -142,7 +142,7 @@ func assertCacheExportParity(t *testing.T, tmp, actualDir, fullDir string, datas
 
 func TestCacheExportParityCopyParquetRoundTrip(t *testing.T) {
 	require := require.New(t)
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = db.Close() }()
 	dir := filepath.Join(t.TempDir(), "o'brien", "dataset")
@@ -185,7 +185,7 @@ func participantClusterTestMappings(count int) map[int64]int64 {
 func newParticipantClusterInsertRecorder(t *testing.T) *participantClusterInsertRecorder {
 	t.Helper()
 	require := require.New(t)
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(db.Close()) })

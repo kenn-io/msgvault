@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -23,57 +22,32 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
-	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 func loopOperationMCPSession(t *testing.T, backend *daemonMCPOperations, families []mcpserver.OperationFamily, clientOptions *sdkmcp.ClientOptions) *sdkmcp.ClientSession {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	directory := filepath.Join(t.TempDir(), "mcp")
-	opts := daemonMCPServeOptions(ctx, backend.client, nil)
+	opts := daemonMCPServeOptions(t.Context(), backend.client, nil)
 	opts.Operations = backend
 	opts.OperationCapabilities = backend.capabilities()
 	opts.OperationWriteFamilies = families
 	opts.AllowProfileWrites = slices.Contains(families, mcpserver.OperationFamilyRecords)
-	done := make(chan error, 1)
-	go func() {
-		done <- mcpserver.ServeHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{Addr: "127.0.0.1:0", DiscoveryDirectory: directory, AllowWrites: true})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			assert.ErrorIs(t, err, context.Canceled)
-		case <-time.After(10 * time.Second):
-			assert.Fail(t, "MCP listener did not stop")
-		}
-	})
-	var endpoints []mcpdiscovery.Endpoint
-	require.Eventually(t, func() bool {
-		var err error
-		endpoints, err = mcpdiscovery.List(directory)
-		return err == nil && len(endpoints) == 1
-	}, 10*time.Second, 10*time.Millisecond)
-	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "synthetic-client", Version: "1"}, clientOptions)
-	session, err := client.Connect(ctx, &sdkmcp.StreamableClientTransport{Endpoint: endpoints[0].URL}, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = session.Close() })
-	return session
+	return inMemoryMCPSession(t, opts, clientOptions)
 }
 
 func loopOperationFixture(t *testing.T) (*storetest.Fixture, *daemonMCPOperations, int64) {
 	t.Helper()
-	f := storetest.New(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
 	now := time.Now().UTC()
 	f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: storetest.OwnerAddress, To: []string{"alex@example.test"}, Body: "Hello", SentAt: now.Add(-10 * 24 * time.Hour)})
 	anchor := f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: "alex@example.test", To: []string{storetest.OwnerAddress}, Body: "Can you send the contract?", SentAt: now.Add(-5 * 24 * time.Hour)})
 	f.PersistEmail(storetest.EmailSpec{Thread: "asked", From: storetest.OwnerAddress, To: []string{"sam@example.test"}, Body: "Are you free?", SentAt: now.Add(-20 * 24 * time.Hour)})
 	sched := scheduler.New(nil)
 	require.NoError(t, sched.AddAccount(f.Source.Identifier, "0 6 * * *"))
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: config.NewDefaultConfig(), Store: &storeAPIAdapter{store: f.Store}, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)}))
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: config.NewDefaultConfig(), Store: &storeAPIAdapter{store: f.Store}, Scheduler: &daemonjobs.Adapter{Primary: sched}, Logger: slog.New(slog.DiscardHandler)}))
 	return f, backend, anchor
 }
 
@@ -107,9 +81,6 @@ func assertLoopRefusal(t *testing.T, result *mcpserver.OperationResult, code str
 }
 
 func TestMCPLoopsSDKDecisionsAndList(t *testing.T) {
-	if runInTimezoneProcess(t, "UTC") {
-		return
-	}
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	f, backend, anchor := loopOperationFixture(t)
@@ -179,7 +150,7 @@ func TestMCPLoopsSDKDecisionsAndList(t *testing.T) {
 	assertions.Contains(disclosures[len(disclosures)-1], until)
 	loopToolOutput[generated.LoopDecisionResponse](t, call("reopen_open_loop", args))
 	date := time.Now().AddDate(0, 0, 3).Format(time.DateOnly)
-	midnight, err := time.Parse(time.DateOnly, date)
+	midnight, err := time.ParseInLocation(time.DateOnly, date, time.Local)
 	requirements.NoError(err)
 	dated := loopToolOutput[generated.LoopDecisionResponse](t, call("snooze_open_loop", map[string]any{"message_id": anchor, "question_message_ids": []int64{anchor}, "until": date}))
 	requirements.NotNil(dated.SnoozedUntil)
@@ -398,7 +369,7 @@ func TestMCPLoopIncompleteScanNeedsFreshApproval(t *testing.T) {
 	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(budget))
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	f := storetest.New(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
 	storetest.PersistLoopOriginalReadFixture(f, budget+1, time.Now().UTC())
 	var anchor, conversation int64
 	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), "SELECT id, conversation_id FROM messages WHERE subject = 'Can you send the contract?'").Scan(&anchor, &conversation))
@@ -445,7 +416,7 @@ func TestMCPLoopListExposesIncompleteCoverage(t *testing.T) {
 	const budget = 5
 	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(budget))
 	requirements := require.New(t)
-	f := storetest.New(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
 	storetest.PersistLoopOriginalReadFixture(f, budget+1, time.Now().UTC())
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: config.NewDefaultConfig(), Store: &storeAPIAdapter{store: f.Store}, Logger: slog.New(slog.DiscardHandler)}))
 	session := loopOperationMCPSession(t, backend, nil, &sdkmcp.ClientOptions{})
@@ -458,7 +429,7 @@ func TestMCPLoopListExposesIncompleteCoverage(t *testing.T) {
 func TestMCPLoopListExposesSkippedUnparseable(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	f := storetest.New(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
 	now := time.Now().UTC()
 	anchor := f.PersistEmail(storetest.EmailSpec{From: storetest.OwnerAddress, To: []string{"alex@example.test"}, Body: "Can you send the contract?", SentAt: now.Add(-5 * 24 * time.Hour)})
 	f.PersistEmail(storetest.EmailSpec{From: "alex@example.test", To: []string{storetest.OwnerAddress}, Body: "[MIME parsing failed: expected slash after first token]", SentAt: now.Add(-4 * 24 * time.Hour), Raw: "From: alex@example.test\r\nTo: " + storetest.OwnerAddress + "\r\nSubject: Re: Contract\r\nMIME-Version: 1.0\r\nContent-Type: multipart mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: text/plain\r\n\r\nI sent it\r\n--outer--\r\n"})

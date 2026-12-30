@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -419,7 +420,7 @@ func TestWorkerDiagnosticsKeepRecoveredBodyReadFailure(t *testing.T) {
 	require.NoError(err)
 	failedRead := false
 	require.NoError(conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok)
 		sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 			if !failedRead && action == sqlite3.SQLITE_READ && table == "message_bodies" {

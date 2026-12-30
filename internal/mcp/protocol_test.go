@@ -724,52 +724,73 @@ func TestMCPModernHTTPOriginAuthAndBodyLimit(t *testing.T) {
 	checks.Equal("no-store", recorder.Header().Get("Cache-Control"))
 }
 
-func TestMCPModernHTTPCancellation(t *testing.T) {
-	started := make(chan struct{}, 1)
-	release := make(chan struct{})
-	canceled := make(chan struct{}, 1)
-	engine := &querytest.MockEngine{
-		GetTotalStatsFunc: func(ctx context.Context, _ query.StatsOptions) (*query.TotalStats, error) {
-			started <- struct{}{}
-			select {
-			case <-ctx.Done():
-				canceled <- struct{}{}
-				return nil, ctx.Err()
-			case <-release:
-				return &query.TotalStats{}, nil
+func TestMCPHTTPCancellation(t *testing.T) {
+	for _, protocolVersion := range []string{task3ModernProtocolVersion, "2025-11-25"} {
+		t.Run(protocolVersion, func(t *testing.T) {
+			started := make(chan struct{}, 1)
+			release := make(chan struct{})
+			canceled := make(chan struct{}, 1)
+			engine := &querytest.MockEngine{
+				GetTotalStatsFunc: func(ctx context.Context, _ query.StatsOptions) (*query.TotalStats, error) {
+					started <- struct{}{}
+					select {
+					case <-ctx.Done():
+						canceled <- struct{}{}
+						return nil, ctx.Err()
+					case <-release:
+						return &query.TotalStats{}, nil
+					}
+				},
 			}
-		},
-	}
-	handler := newMCPHTTPServer(ServeOptions{Engine: engine}, HTTPOptions{}).Handler
-	ctx, cancel := context.WithCancel(t.Context())
-	req := task3ModernRequest(t.Context(), "tools/call", messages.ToolGetStats, task3ToolCallBody(1, messages.ToolGetStats, `{}`)).WithContext(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = task3Serve(handler, req)
-	}()
+			handler := newMCPHTTPServer(ServeOptions{Engine: engine}, HTTPOptions{}).Handler
+			newRequest := func(ctx context.Context, method, name, body string) *http.Request {
+				req := task3ModernRequest(ctx, method, name, body)
+				req.Header.Set("Mcp-Protocol-Version", protocolVersion)
+				return req
+			}
+			listBody := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+			callBody := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_stats","arguments":{}}}`
+			if protocolVersion == task3ModernProtocolVersion {
+				listBody = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+				callBody = task3ToolCallBody(2, messages.ToolGetStats, `{}`)
+			}
+			// Requests share one server, so a call must follow its own request and
+			// not the one that came first.
+			recorder, response := task3Serve(handler, newRequest(t.Context(), "tools/list", "", listBody))
+			task3RequireSuccess(t, recorder, response)
 
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		close(release)
-		require.FailNow(t, "blocking tool handler did not start")
-	}
-	cancel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req := newRequest(ctx, "tools/call", messages.ToolGetStats, callBody)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = task3Serve(handler, req)
+			}()
 
-	wasCanceled := false
-	select {
-	case <-canceled:
-		wasCanceled = true
-	case <-time.After(5 * time.Second):
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				close(release)
+				require.FailNow(t, "blocking tool handler did not start")
+			}
+			cancel()
+
+			wasCanceled := false
+			select {
+			case <-canceled:
+				wasCanceled = true
+			case <-time.After(5 * time.Second):
+			}
+			close(release)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "HTTP request did not finish after releasing handler")
+			}
+			assert.True(t, wasCanceled, "canceling the HTTP request must cancel the real tool handler")
+		})
 	}
-	close(release)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "HTTP request did not finish after releasing handler")
-	}
-	assert.True(t, wasCanceled, "canceling the HTTP request must cancel the real tool handler")
 }
 
 type task3CountingManifestSaver struct {

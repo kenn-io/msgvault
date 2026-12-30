@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -51,9 +53,13 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 			}
 			continue
 		}
+		report := func(err error) {
+			summary.failures = append(summary.failures, store.ImportError{Name: ref, Err: err})
+		}
 		// Export paths are portable relative names; deny Windows drives/backslashes
 		// as well as POSIX traversal, before opening anything under the supplied root.
 		if !fs.ValidPath(ref) || strings.ContainsAny(ref, "\\:\x00") {
+			report(errors.New("invalid export path"))
 			summary.MediaSkipped++
 			continue
 		}
@@ -88,26 +94,31 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 			if errors.Is(err, fs.ErrNotExist) {
 				summary.MediaMissing++
 			} else {
+				report(err)
 				summary.MediaSkipped++
 			}
 			continue
 		}
 		if !info.Mode().IsRegular() {
+			report(fileutil.ErrNotRegularFile)
 			summary.MediaSkipped++
 			continue
 		}
 		if info.Size() > textMediaLimit {
+			report(errors.New("exceeds 100 MiB"))
 			summary.MediaOversized++
 			continue
 		}
 		f, err := root.Open(ref)
 		if err != nil {
+			report(err)
 			summary.MediaSkipped++
 			continue
 		}
 		info, err = f.Stat()
 		if err != nil || !info.Mode().IsRegular() {
 			_ = f.Close()
+			report(cmp.Or(err, fileutil.ErrNotRegularFile))
 			summary.MediaSkipped++
 			continue
 		}
@@ -119,6 +130,7 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 			if restored {
 				summary.MediaStored++
 			} else {
+				report(errors.New("differs from the archived file, which is missing"))
 				summary.MediaMissing++
 			}
 			continue
@@ -126,6 +138,7 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 		storage, hash, size, err := export.StoreAttachmentStream(ctx, opts.AttachmentsDir, f, textMediaLimit)
 		closeErr := f.Close()
 		if errors.Is(err, export.ErrAttachmentTooLarge) {
+			report(errors.New("exceeds 100 MiB"))
 			summary.MediaOversized++
 			continue
 		}

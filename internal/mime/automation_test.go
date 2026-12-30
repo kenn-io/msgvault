@@ -50,6 +50,39 @@ func TestMixedReactionWithQuestion(t *testing.T) {
 	assert.False(t, msg.AutomationSignals().ReactionPart)
 }
 
+// Files beside a reaction are not a reply, wherever they sit among its siblings.
+func TestReactionWithSiblingFiles(t *testing.T) {
+	multipart := func(kind, boundary string, parts ...string) string {
+		return "Content-Type: multipart/" + kind + "; boundary=" + boundary + "\r\n\r\n--" + boundary + "\r\n" +
+			strings.Join(parts, "\r\n--"+boundary+"\r\n") + "\r\n--" + boundary + "--\r\n"
+	}
+	const (
+		text     = "Content-Type: text/plain\r\n\r\nAlex reacted to your message"
+		html     = "Content-Type: text/html\r\n\r\n<p>Alex reacted to your message</p>"
+		reaction = "Content-Type: text/vnd.google.email-reaction+json\r\n\r\n{\"version\":1,\"emoji\":\"👍\"}"
+		inline   = "Content-Type: image/gif\r\nContent-Disposition: inline\r\n\r\nGIF89a"
+		file     = "Content-Type: image/jpeg\r\nContent-Disposition: attachment; filename=photo.jpg\r\n\r\nphoto"
+		reply    = "Content-Type: text/plain\r\n\r\nCan you review this?"
+	)
+	body := multipart("alternative", "alt", text, reaction, html)
+	for _, tt := range []struct {
+		name, content string
+		want          bool
+	}{
+		{"related images and two files after the reaction", multipart("mixed", "mixed", multipart("related", "rel", body, inline, inline), file, file), true},
+		{"file before a bare reaction", multipart("mixed", "mixed", file, reaction), true},
+		{"file before the reaction body", multipart("mixed", "mixed", file, body), true},
+		{"reply nested after a file", multipart("mixed", "mixed", body, file, multipart("related", "rel", reply, inline)), false},
+		{"reply nested before a file", multipart("mixed", "mixed", multipart("related", "rel", inline, reply), body, file), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg, err := Parse([]byte("From: alex@example.test\r\nMIME-Version: 1.0\r\n" + tt.content))
+			require.NoError(t, err)
+			assert.Equal(t, AutomationSignals{ReactionPart: tt.want}, msg.AutomationSignals())
+		})
+	}
+}
+
 func TestParseAutomationNestedCalendar(t *testing.T) {
 	storedMIME := func(parts string) string {
 		return "From: alex@example.test\r\nTo: me@example.test\r\nSubject: Planning\r\nMIME-Version: 1.0\r\n" +

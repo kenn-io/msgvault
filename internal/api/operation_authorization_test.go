@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 )
 
@@ -17,7 +18,7 @@ func policyTestMux(srv *Server) http.Handler {
 	mux := http.NewServeMux()
 	api := setupHumaAPI(mux, "")
 	v1 := setupAPIV1Group(api)
-	registerRawHumaRoute(v1, rawAPIV1Operation("unclassifiedTestOperation", http.MethodGet, "/policy-test/unclassifiedTestOperation", "Exercise operation authorization"), func(w http.ResponseWriter, _ *http.Request) {
+	apiwire.RegisterRawRoute(v1, rawAPIV1Operation("unclassifiedTestOperation", http.MethodGet, "/policy-test/unclassifiedTestOperation", "Exercise operation authorization"), func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return srv.serve(mux)

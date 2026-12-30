@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	webapp "go.kenn.io/msgvault/internal/web"
 )
@@ -20,7 +21,7 @@ func TestSPARoutePreservesRegisteredAPIPriorityAndServesNavigation(t *testing.T)
 	spa := webapp.NewHandler(fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: shell},
 	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
+		apiwire.WriteError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
 	}))
 	srv := NewServerWithOptions(ServerOptions{
 		Config:     &config.Config{Server: config.ServerConfig{APIPort: 8080}},
@@ -44,7 +45,7 @@ func TestSPARoutePreservesRegisteredAPIPriorityAndServesNavigation(t *testing.T)
 	srv.Router().ServeHTTP(unknownAPI, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/not-a-real-route", nil))
 	assert.Equal(http.StatusNotFound, unknownAPI.Code)
 	assert.Contains(unknownAPI.Header().Get("Content-Type"), "application/json")
-	var response ErrorResponse
+	var response apiwire.ErrorResponse
 	require.NoError(t, json.NewDecoder(unknownAPI.Body).Decode(&response))
 	assert.Equal("not_found", response.Error)
 }

@@ -1,6 +1,7 @@
 package signalandroid
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -114,7 +115,7 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		}
 	}
 
-	source, err := imp.store.GetOrCreateSource(SourceType, r.opts.Phone)
+	source, err := imp.store.GetOrCreateSourceContext(ctx, SourceType, r.opts.Phone)
 	if err != nil {
 		return nil, fmt.Errorf("get or create source: %w", err)
 	}
@@ -129,9 +130,9 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		archived[id] = true
 	}
 	if opts.DisplayName != "" {
-		_ = imp.store.UpdateSourceDisplayName(source.ID, opts.DisplayName)
+		_ = imp.store.UpdateSourceDisplayNameContext(ctx, source.ID, opts.DisplayName)
 	}
-	syncID, err := imp.store.StartSync(source.ID, "signal_import")
+	syncID, err := imp.store.StartSyncContext(ctx, source.ID, "signal_import")
 	if err != nil {
 		return r.summary, fmt.Errorf("start sync: %w", err)
 	}
@@ -149,13 +150,14 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 		if err := r.imp.store.RecomputeConversationStatsContext(finalCtx, source.ID); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("recompute conversation stats: %w", err))
 		}
-		if err := r.checkpoint(); err != nil {
+		retErr = errors.Join(retErr, scoped.store.RecordImportFailuresContext(finalCtx, syncID, r.summary.failures))
+		if err := r.checkpoint(finalCtx); err != nil {
 			retErr = errors.Join(retErr, err)
 		}
 		if retErr != nil {
-			_ = r.imp.store.FailSync(syncID, retErr.Error())
+			_ = r.imp.store.FailSyncContext(finalCtx, syncID, retErr.Error())
 		} else {
-			retErr = r.imp.store.CompleteSync(syncID, "")
+			retErr = r.imp.store.CompleteSyncContext(finalCtx, syncID, "")
 		}
 		if retErr == nil {
 			r.summary.Duration = time.Since(startTime)
@@ -224,7 +226,7 @@ func (r *run) resolveSelf(ctx context.Context) error {
 				return errors.New("--phone matches another contact in this Signal backup, not the account that made it")
 			}
 		}
-		slog.WarnContext(ctx, "signal backup does not record its own number; using --phone", "recipient_id", r.selfRecipientID)
+		r.logger().WarnContext(ctx, "signal backup does not record its own number; using --phone", "recipient_id", r.selfRecipientID)
 		self.E164 = r.opts.Phone
 		r.recipients[r.selfRecipientID] = self
 	}
@@ -497,9 +499,13 @@ func (r *run) displayName(recipientID int64) string {
 	return "Signal user"
 }
 
+func (r *run) logger() *slog.Logger {
+	return cmp.Or(r.opts.Logger, slog.Default())
+}
+
 // checkpoint records the run's counters on its sync run.
-func (r *run) checkpoint() error {
-	return r.imp.store.UpdateSyncCheckpoint(r.syncID, &store.Checkpoint{
+func (r *run) checkpoint(ctx context.Context) error {
+	return r.imp.store.UpdateSyncCheckpointContext(ctx, r.syncID, &store.Checkpoint{
 		MessagesProcessed: r.summary.MessagesProcessed,
 		MessagesAdded:     r.summary.MessagesAdded,
 		MessagesUpdated:   r.summary.MessagesUpdated,
@@ -530,6 +536,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 	conversationID, err := r.imp.store.EnsureConversationWithTypeContext(ctx, r.sourceID, sourceConvID, convType, title)
 	if err != nil {
 		r.summary.Errors++
+		r.summary.failures = append(r.summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 		r.imp.progress.OnError(fmt.Errorf("ensure conversation %s: %w", sourceConvID, err))
 		return nil
 	}
@@ -545,6 +552,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 		groupMembers, err := fetchGroupMembers(ctx, r.db, chat.GroupID)
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: progressTitle, Err: err})
 			r.imp.progress.OnError(fmt.Errorf("members of %s: %w", progressTitle, err))
 			return nil
 		}
@@ -577,6 +585,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 		messages, err := fetchMessages(ctx, r.db, r.schema, thread.ID, afterRowID, r.opts.BatchSize)
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: progressTitle, Err: err})
 			r.imp.progress.OnError(fmt.Errorf("messages in %s: %w", progressTitle, err))
 			break
 		}
@@ -589,7 +598,7 @@ func (r *run) importThread(ctx context.Context, thread sigThread, archived map[s
 			return err
 		}
 		chatAdded += added
-		if err := r.checkpoint(); err != nil {
+		if err := r.checkpoint(context.WithoutCancel(ctx)); err != nil {
 			return err
 		}
 		r.imp.progress.OnProgress(r.summary.MessagesProcessed, r.summary.MessagesAdded, r.summary.MessagesSkipped)
@@ -943,6 +952,7 @@ func (r *run) writeMessage(
 				}
 				if err != nil {
 					r.summary.Errors++
+					r.summary.failures = append(r.summary.failures, store.ImportError{Name: cmp.Or(a.FileName, name), Err: err})
 					r.imp.progress.OnError(fmt.Errorf("read long text: %w", err))
 				}
 			}
@@ -1360,6 +1370,7 @@ func (r *run) prepareAttachments(ctx context.Context, attachments []sigAttachmen
 		storagePath, contentHash, size, err := r.storeAttachment(ctx, filepath.Join(r.opts.AttachmentFilesDir, name))
 		if err != nil {
 			r.summary.Errors++
+			r.summary.failures = append(r.summary.failures, store.ImportError{Name: cmp.Or(a.FileName, name), Err: err})
 			r.imp.progress.OnError(fmt.Errorf("store %s: %w", name, err))
 		}
 		if err != nil || storagePath == "" {

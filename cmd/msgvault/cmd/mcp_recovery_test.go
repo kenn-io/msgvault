@@ -19,12 +19,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/fileutil"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -229,6 +231,7 @@ func TestMCPLocalRecoveryStartsReplacementDaemon(t *testing.T) {
 	cfg, err := config.Load(path, home)
 	requirements.NoError(err)
 	assertions.Equal(filepath.Clean(dataDir), filepath.Clean(cfg.Data.DataDir))
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
 	ctx := withStoreResolverConfig(t, cfg)
 	invocationFromContext(ctx).options = invocationOptions{cfgFile: path, cfgFileChanged: true}
@@ -322,13 +325,13 @@ func TestMCPStoreFailsFastOnOperationInProgress(t *testing.T) {
 	assertions.Equal(1, hits, "MCP client must not retry operation_in_progress")
 }
 
-func mcpUpgradeFixture(t *testing.T) (*config.Config, *daemonOwnerLock, *httptest.Server) {
+func mcpUpgradeFixture(t *testing.T) (*config.Config, *cliarchive.DaemonOwnerLock, *httptest.Server) {
 	t.Helper()
 	clearServerKeyEnvironment(t)
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = t.TempDir()
-	lock, err := tryAcquireDaemonOwnerLock(cfg.Data.DataDir)
+	lock, err := cliarchive.TryAcquireDaemonOwnerLock(cfg.Data.DataDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, lock.Close()) })
 	withTestVersion(t, "v1.0.0")
@@ -443,21 +446,21 @@ func TestMCPDaemonUpgradeFailure(t *testing.T) {
 func TestMCPDaemonUpgradeRequiresOlderOwner(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		setup   func(*testing.T, *config.Config, *daemonOwnerLock)
+		setup   func(*testing.T, *config.Config, *cliarchive.DaemonOwnerLock)
 		pending bool
 	}{
-		{"probe proves older owner despite start time mismatch", func(t *testing.T, _ *config.Config, _ *daemonOwnerLock) {
+		{"probe proves older owner despite start time mismatch", func(t *testing.T, _ *config.Config, _ *cliarchive.DaemonOwnerLock) {
 			t.Helper()
 			stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1000, true })
 		}, true},
-		{"restart disabled", func(_ *testing.T, cfg *config.Config, _ *daemonOwnerLock) {
+		{"restart disabled", func(_ *testing.T, cfg *config.Config, _ *cliarchive.DaemonOwnerLock) {
 			cfg.Server.DaemonAutoRestart = config.DaemonAutoRestartNever
 		}, false},
-		{"current version", func(t *testing.T, _ *config.Config, _ *daemonOwnerLock) {
+		{"current version", func(t *testing.T, _ *config.Config, _ *cliarchive.DaemonOwnerLock) {
 			t.Helper()
 			withTestVersion(t, "v1.0.0")
 		}, false},
-		{"older record without owner lock", func(t *testing.T, _ *config.Config, lock *daemonOwnerLock) {
+		{"older record without owner lock", func(t *testing.T, _ *config.Config, lock *cliarchive.DaemonOwnerLock) {
 			t.Helper()
 			require.NoError(t, lock.Close())
 		}, false},

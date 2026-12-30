@@ -170,7 +170,7 @@ func TestIMAPIdentity_ResetKeepsLiveIncumbentWithoutIndependentIdentity(t *testi
 			key, err := f.store.GetMessageSourceID(t.Context(), incumbentID)
 			requirements.NoError(err)
 			assertions.Equal("INBOX|1", key)
-			states, err := f.store.GetIMAPFolderStates(f.source.ID)
+			states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 			requirements.NoError(err)
 			assertions.ElementsMatch([]store.IMAPFolderState{
 				{Mailbox: "INBOX", UIDValidity: 20, UIDNext: 2},
@@ -577,7 +577,7 @@ func TestIMAPIdentity_LegacyOrphanIdentity(t *testing.T) {
 			if mode == "known-missing" || mode == "known-duplicate" {
 				requirements.NoError(f.store.UpsertIMAPFolderStates(f.source.ID, []store.IMAPFolderState{{Mailbox: "Drafts", UIDValidity: 10, UIDNext: 2}}))
 			}
-			beforeStates, err := f.store.GetIMAPFolderStates(f.source.ID)
+			beforeStates, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 			requirements.NoError(err)
 			newID := f.createMessage(t, "new-source", "<new@example.com>")
 			obs := store.IMAPMembershipObservation{Mailbox: "Drafts", UIDValidity: 20, UID: 1, SourceMessageID: "Drafts|1", RFC822MessageID: "<new@example.com>"}
@@ -598,7 +598,7 @@ func TestIMAPIdentity_LegacyOrphanIdentity(t *testing.T) {
 			if mode == "missing" || mode == "duplicate" || mode == "known-missing" || mode == "known-duplicate" {
 				requirements.Error(err)
 				assertions.Zero(membershipCount(t, f.store, f.source.ID))
-				states, stateErr := f.store.GetIMAPFolderStates(f.source.ID)
+				states, stateErr := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 				requirements.NoError(stateErr)
 				assertions.ElementsMatch(beforeStates, states)
 				key, keyErr := f.store.GetMessageSourceID(t.Context(), oldID)
@@ -665,7 +665,7 @@ func TestIMAPIdentity_MovedCopyMembershipBeforeSync(t *testing.T) {
 	drafts.Reset = true
 	drafts.Memberships = nil
 	requirements.NoError(f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{drafts, archive}))
-	states, err := f.store.GetIMAPFolderStates(f.source.ID)
+	states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 	requirements.NoError(err)
 	newID := f.createMessage(t, "new-source", "<new@example.com>")
 	drafts.State.UIDValidity = 20
@@ -802,7 +802,7 @@ func TestIMAPIdentity_MovedCopyAppendBeforeSync(t *testing.T) {
 	drafts.Reset = true
 	drafts.Memberships = nil
 	requirements.NoError(f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{drafts, archive}))
-	states, err := f.store.GetIMAPFolderStates(f.source.ID)
+	states, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 	requirements.NoError(err)
 	receipt := store.IMAPDraftReceipt{SourceID: f.source.ID, Mailbox: "Drafts", UIDValidity: 20, UID: 1}
 	newRaw := []byte("Subject: Replacement\r\n\r\nnew content\r\n")
@@ -818,7 +818,7 @@ func TestIMAPIdentity_MovedCopyAppendBeforeSync(t *testing.T) {
 	retainedRaw, err := f.store.GetMessageRaw(oldID)
 	requirements.NoError(err)
 	assertions.Equal(oldRaw, retainedRaw)
-	retainedStates, err := f.store.GetIMAPFolderStates(f.source.ID)
+	retainedStates, err := f.store.GetIMAPFolderStates(t.Context(), f.source.ID)
 	requirements.NoError(err)
 	assertions.ElementsMatch(states, retainedStates)
 	assertions.Equal([]string{"Archive"}, messageLabels(t, f.store, oldID))

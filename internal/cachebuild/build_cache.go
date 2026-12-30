@@ -1118,7 +1118,7 @@ func buildCacheLockedAttempt(
 	if buildCacheBeforeSnapshotHook != nil {
 		buildCacheBeforeSnapshotHook()
 	}
-	sourceSnapshot, err := openCacheSourceSnapshot(ctx, db, dbPath)
+	sourceSnapshot, err := openCacheSourceSnapshot(ctx, db, dbPath, staging.root)
 	if err != nil {
 		return nil, err
 	}
@@ -1406,7 +1406,7 @@ func buildCacheLockedAttempt(
 	if !replaceAll {
 		// The staleness decision precedes the pinned snapshot. Recheck the
 		// committed IDs before acknowledging its new unsent fingerprint.
-		coveredFingerprint, err := messageIDsFingerprint(ctx, exportDB, `SELECT message_id FROM tmp_unsent_messages
+		coveredFingerprint, err := identityindex.FingerprintDuckDB(ctx, exportDB, identityindex.FingerprintMessageIDs, `SELECT message_id FROM tmp_unsent_messages
 			WHERE message_id <= ? ORDER BY message_id`, previousState.LastMessageID)
 		if err != nil {
 			return nil, fmt.Errorf("fingerprint covered unsent messages: %w", err)
@@ -1875,7 +1875,7 @@ func identityColumns(columns ...string) map[string]bool {
 	return set
 }
 
-func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath string) (*cacheSourceSnapshot, error) {
+func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath, tmpParent string) (*cacheSourceSnapshot, error) {
 	// MSGVAULT_FORCE_CSV_SNAPSHOT lets tests exercise the CSV fallback that
 	// Windows and macOS always use, so drift between the COPY queries and the
 	// CSV views fails on every platform instead of only on Windows CI.
@@ -1909,9 +1909,8 @@ func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath string)
 		}
 	}
 
-	// Prefer the database's parent directory for temporary CSV files, then
-	// fall back through the configured temporary locations.
-	tmpDir, err := config.MkTempDir(".cache-tmp-*", filepath.Dir(dbPath))
+	// Keep the export in staging so the next build removes it if this builder is killed.
+	tmpDir, err := config.MkTempDir(".cache-tmp-*", tmpParent)
 	if err != nil {
 		return nil, err
 	}

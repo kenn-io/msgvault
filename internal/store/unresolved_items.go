@@ -9,14 +9,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const sourceTypeIMAP = "imap"
 
 // Causes that Sources shows for mail a sync or import left out.
 const (
-	UnresolvedCauseUnreadable = "unreadable"
-	UnresolvedCauseTooLarge   = "too_large"
+	SynctechAttachmentsTooLarge = "synctech_attachments_too_large"
+	SynctechAttachmentsDamaged  = "synctech_attachments_damaged"
+	UnresolvedCauseUnreadable   = "unreadable"
+	UnresolvedCauseTooLarge     = "too_large"
 	// UnresolvedCauseAttachmentsTooLarge counts archived messages missing attachments over the size limit.
 	UnresolvedCauseAttachmentsTooLarge = "attachments_too_large"
 	// UnresolvedCauseFolders counts folders that couldn't be read, rather than messages.
@@ -73,6 +77,7 @@ var unresolvedCauses = map[string]string{
 	"mbox_read": UnresolvedCauseUnreadable, "directory_read_error": UnresolvedCauseUnreadable,
 	"mbox_too_large": UnresolvedCauseTooLarge, "directory_too_large": UnresolvedCauseTooLarge,
 	"pst_too_large": UnresolvedCauseTooLarge, "pst_build_failed": UnresolvedCauseUnreadable, "pst_ingest": UnresolvedCauseSave,
+	SynctechAttachmentsTooLarge: UnresolvedCauseAttachmentsTooLarge, SynctechAttachmentsDamaged: UnresolvedCauseAttachments,
 	"pst_attachments_too_large": UnresolvedCauseAttachmentsTooLarge, "pst_attachments_unreadable": UnresolvedCauseAttachments,
 	"pst_attachments_mixed": UnresolvedCauseAttachments,
 	"pst_folder_unreadable": UnresolvedCauseFolders, "pst_folders_unreadable": UnresolvedCauseFolders, "pst_subfolders_unreadable": UnresolvedCauseFolders, "pst_subfolder_unreadable": UnresolvedCauseFolders,
@@ -172,7 +177,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		aliasesByID := make(map[string]string)
 		var canonicalIDs []string
 		for mailbox, uids := range mailboxes {
-			aliases, err := s.GetIMAPSourceMessageAliases(sourceID, mailbox, uids)
+			aliases, err := s.GetIMAPSourceMessageAliases(ctx, sourceID, mailbox, uids)
 			if err != nil {
 				return summary, err
 			}
@@ -214,7 +219,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		} else if strings.HasPrefix(item.ErrorKind, "directory_") {
 			id = strings.TrimSuffix(id, "#saving")
 		} else if strings.HasPrefix(item.ErrorKind, "mbox_") && strings.HasSuffix(id, "#saving") {
-			id = strings.TrimSuffix(id, "#saving")
+			id = strings.TrimSuffix(strings.TrimSuffix(id, "#saving"), MboxKeySuffix)
 			if len(id) >= 65 && id[len(id)-65] == '#' {
 				if _, err := hex.DecodeString(id[len(id)-64:]); err == nil {
 					id = id[:len(id)-65]
@@ -261,7 +266,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		switch {
 		case strings.HasPrefix(item.ErrorKind, "directory_"):
 			example = id
-		case strings.HasPrefix(item.ErrorKind, "mbox_"), strings.HasPrefix(item.ErrorKind, "pst_"):
+		case item.ErrorKind == SynctechAttachmentsTooLarge, item.ErrorKind == SynctechAttachmentsDamaged, strings.HasPrefix(item.ErrorKind, "mbox_"), strings.HasPrefix(item.ErrorKind, "pst_"):
 			example = item.ErrorMessage
 		case isArchived && len(group.Examples) < 3:
 			example = item.SourceMessageID
@@ -346,7 +351,7 @@ func (s *Store) describeMessages(ctx context.Context, sourceID int64, sourceMess
 		SELECT m.source_message_id, COALESCE(m.subject, ''), COALESCE(NULLIF(p.display_name, ''), p.email_address, ''), m.sent_at
 		FROM messages m LEFT JOIN participants p ON p.id = m.sender_id
 		WHERE m.source_id = ? AND m.source_message_id IN (%s)`,
-		func(rows *loggedRows) error {
+		func(rows *sqltrace.Rows) error {
 			var id, subject, sender string
 			var sent sql.NullTime
 			if err := rows.Scan(&id, &subject, &sender, &sent); err != nil {

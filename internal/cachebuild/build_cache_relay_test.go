@@ -64,7 +64,7 @@ func TestBuildCacheRelayedAuthors(t *testing.T) {
 func TestRefreshRelatedCacheStatsRelayedSender(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.ExecContext(t.Context(), `CREATE SCHEMA sqlite_db;

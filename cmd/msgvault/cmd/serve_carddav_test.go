@@ -18,6 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -29,19 +31,19 @@ type scheduledCardDAVFixture struct {
 func TestRecoverCardDAVSyncRunsAtStartupTerminalizesOrphansAndLogsOnlyCount(t *testing.T) {
 	require := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
-	_, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{
-		AccountID: store.DefaultCardDAVAccountID,
-		Trigger:   store.CardDAVSyncTriggerScheduled,
+	st := lendTestArchive(t)
+	_, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{
+		AccountID: carddavrecord.DefaultAccountID,
+		Trigger:   carddavrepo.SyncTriggerScheduled,
 	})
 	require.NoError(err)
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	require.NoError(recoverCardDAVSyncRunsAtStartup(t.Context(), st, logger))
-	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(st.Core()).ListSyncRuns(t.Context(), 10, nil, carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(runs, 1)
-	assertions.Equal(store.CardDAVSyncRunFailed, runs[0].State)
+	assertions.Equal(carddavrepo.SyncRunFailed, runs[0].State)
 	assertions.Equal("daemon_restarted", runs[0].ErrorCode)
 	assertions.Contains(logs.String(), "count=1")
 	assertions.NotContains(strings.ToLower(logs.String()), "error_message")
@@ -62,7 +64,7 @@ func (f *scheduledCardDAVFixture) Sync(_ context.Context, options carddav.SyncOp
 	f.options = append(f.options, options)
 	return carddav.SyncResult{}, nil
 }
-func (f *scheduledCardDAVFixture) ListBooks(context.Context) ([]store.CardDAVAddressBook, error) {
+func (f *scheduledCardDAVFixture) ListBooks(context.Context) ([]carddavrecord.AddressBook, error) {
 	return nil, nil
 }
 func (f *scheduledCardDAVFixture) SetBookRoles(context.Context, int64, carddav.BookRoles) error {
@@ -85,7 +87,7 @@ func (f *scheduledCardDAVFixture) ListConflictViews(context.Context) ([]carddav.
 	return nil, nil
 }
 func (f *scheduledCardDAVFixture) GetConflictView(context.Context, int64) (*carddav.ConflictDetail, error) {
-	return nil, store.ErrCardDAVConflictNotFound
+	return nil, carddavrecord.ErrConflictNotFound
 }
 func (f *scheduledCardDAVFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
 	return nil
@@ -208,7 +210,7 @@ func TestReconcileCardDAVSchedulerJobUpdatesRunsAndRemovesStableJob(t *testing.T
 	require.NoError(sched.TriggerJob(api.CardDAVJobName))
 	assertions.Equal(1, service.syncs)
 	require.Len(service.options, 1)
-	assertions.Equal(store.CardDAVSyncTriggerScheduled, service.options[0].Trigger)
+	assertions.Equal(carddavrepo.SyncTriggerScheduled, service.options[0].Trigger)
 	begin, done := tracker.counts()
 	assertions.Equal(1, begin)
 	assertions.Equal(1, done)
@@ -240,7 +242,7 @@ func TestCardDAVNamedSchedulerJobsRemainIndependent(t *testing.T) {
 	assertions.Equal(0, primary.syncs)
 	assertions.Equal(1, work.syncs)
 	require.Len(work.options, 1)
-	assertions.Equal(store.CardDAVSyncTriggerScheduled, work.options[0].Trigger)
+	assertions.Equal(carddavrepo.SyncTriggerScheduled, work.options[0].Trigger)
 	settings.Schedule = "0 2 * * *"
 	require.NoError(reconcileCardDAVSchedulerJob(sched, settings, work, logger, "work", nil, nil))
 	require.Len(sched.JobStatus(), 2)

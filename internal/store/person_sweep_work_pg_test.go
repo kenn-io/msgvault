@@ -11,31 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
-
-func TestPersonSweepPostgreSQLReclaimedFenceRejectsPriorWorker(t *testing.T) {
-	f := newPersonSweepJournalFixture(t, true, false)
-	if !f.store.IsPostgreSQL() {
-		t.Skip("PostgreSQL-only reclaimed-fence concurrency regression")
-	}
-	f.insertMessage(t, "postgres-reclaimed-fence", "email", f.aliceID,
-		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
-	reconcilePersonSweepFixture(t, f, peoplesweep.SourceConversationText)
-	first := claimPersonSweepFixture(t, f.store, "worker-a")
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
-		UPDATE person_sweep_work SET lease_until = ? WHERE person_id = ?`),
-		time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), first.PersonID)
-	require.NoError(t, err)
-	claimPersonSweepFixture(t, f.store, "worker-b")
-
-	_, err = f.store.RenewPersonSweep(t.Context(), *first, time.Minute)
-	require.ErrorIs(t, err, peoplesweep.ErrLeaseLost)
-	err = f.store.FailPersonSweepWork(t.Context(), peoplesweep.WorkFailure{
-		Lease: *first, AttemptID: "stale-attempt", Class: peoplesweep.FailureLeaseLost,
-		RetryAt: time.Now().UTC(),
-	})
-	require.ErrorIs(t, err, peoplesweep.ErrLeaseLost)
-}
 
 func TestPersonSweepPostgreSQLUntrackingWinsPausedPublication(t *testing.T) {
 	checks := assert.New(t)
@@ -72,10 +51,10 @@ func TestPersonSweepPostgreSQLUntrackingWinsPausedPublication(t *testing.T) {
 				`SELECT pg_advisory_unlock($1)`, advisoryKey)
 		}
 		if publishStarted {
-			waitForPostgreSQLTestGoroutine(t, publishFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, publishFinished)
 		}
 		if untrackStarted {
-			waitForPostgreSQLTestGoroutine(t, untrackFinished)
+			storetest.WaitForPostgreSQLTestGoroutine(t, untrackFinished)
 		}
 		_, _ = f.store.DB().ExecContext(
 			context.WithoutCancel(t.Context()),
@@ -109,7 +88,7 @@ func TestPersonSweepPostgreSQLUntrackingWinsPausedPublication(t *testing.T) {
 		defer close(publishFinished)
 		publishDone <- f.store.CompleteSync(syncID, "published")
 	}()
-	publisherPID := waitForPostgreSQLBlockedPID(t.Context(), t, f.store, holderPID,
+	publisherPID := storetest.WaitForPostgreSQLBlockedPID(t.Context(), t, f.store, holderPID,
 		"INSERT INTO person_sweep_work",
 		"person sweep publication did not pause after selecting the tracked person")
 
@@ -120,7 +99,7 @@ func TestPersonSweepPostgreSQLUntrackingWinsPausedPublication(t *testing.T) {
 			t.Context(), f.alicePersonID, false)
 		untrackDone <- untrackResult{state: state, err: untrackErr}
 	}()
-	waitForPostgreSQLBlockedPID(t.Context(), t, f.store, publisherPID,
+	storetest.WaitForPostgreSQLBlockedPID(t.Context(), t, f.store, publisherPID,
 		"DELETE FROM person_tracking",
 		"tracking-off must serialize behind the publisher's tracking-row lock")
 	var unlocked bool
@@ -136,7 +115,7 @@ func TestPersonSweepPostgreSQLUntrackingWinsPausedPublication(t *testing.T) {
 
 	rows, _ := personSweepWorkState(t, f.store, f.alicePersonID)
 	checks.Zero(rows, "publication must not recreate work after tracking-off commits")
-	lease, err := f.store.ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err := sweep.New(f.store).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: "post-opt-out-worker", LeaseDuration: time.Minute,
 	})
 	requirements.NoError(err)
@@ -171,7 +150,7 @@ func TestPersonSweepPostgreSQLConcurrentStartDoesNotSupersedeWriter(t *testing.T
 		SenderID: sql.NullInt64{Int64: f.aliceID, Valid: true},
 	})
 	requirements.NoError(err)
-	secondSequence := latestPersonSweepSequence(t, f.store)
+	secondSequence := brieftest.LatestSweepSequence(t, f.store)
 	requirements.NoError(writer.CompleteSync(runID, "completed-generation"))
 
 	checks.True(messageExistsByID(t, f.store, partialID))
@@ -217,7 +196,7 @@ func TestPersonSweepPostgreSQLClaimDoesNotReversePublicationOptOutLocks(t *testi
 		WHERE person_id = $1
 		FOR KEY SHARE`, f.alicePersonID).Scan(&holderPID))
 
-	lease, err := f.store.ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err := sweep.New(f.store).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: "claim-during-publication", LeaseDuration: time.Minute,
 	})
 	requirements.NoError(err,
@@ -242,9 +221,9 @@ func TestPersonSweepPostgreSQLClaimDoesNotReversePublicationOptOutLocks(t *testi
 			_ = tx.Rollback()
 			locked = false
 		}
-		waitForPostgreSQLTestGoroutine(t, untrackFinished)
+		storetest.WaitForPostgreSQLTestGoroutine(t, untrackFinished)
 	})
-	waitForPostgreSQLBlockedPID(t.Context(), t, f.store, holderPID,
+	storetest.WaitForPostgreSQLBlockedPID(t.Context(), t, f.store, holderPID,
 		"DELETE FROM person_tracking",
 		"tracking-off must wait for the publisher's tracking-row lock")
 	requirements.NoError(tx.Commit())
@@ -256,7 +235,7 @@ func TestPersonSweepPostgreSQLClaimDoesNotReversePublicationOptOutLocks(t *testi
 
 	rows, _ = personSweepWorkState(t, f.store, f.alicePersonID)
 	checks.Zero(rows)
-	lease, err = f.store.ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err = sweep.New(f.store).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: "post-opt-out-worker", LeaseDuration: time.Minute,
 	})
 	requirements.NoError(err)

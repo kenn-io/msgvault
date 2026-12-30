@@ -24,7 +24,6 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type inProcessPersonProviderDaemonStore struct {
@@ -116,11 +115,11 @@ func TestSavedPersonProviderCheckForwardsExactCredentialThroughDaemon(t *testing
 	saved.People.Sweep = peopleConfig
 	require.NoError(saved.Save())
 	st := &inProcessPersonProviderDaemonStore{
-		storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t)},
+		storeAPIAdapter: &storeAPIAdapter{store: lendEmptyArchive(t)},
 		config:          peopleConfig, httpClient: provider.Client(),
 	}
 	daemon := api.NewServerWithOptions(api.ServerOptions{
-		Config: daemonConfig, Store: st, Logger: slog.New(slog.DiscardHandler),
+		Config: daemonConfig, Store: st, PeopleInferenceStore: st.store, Logger: slog.New(slog.DiscardHandler),
 		OperationGate: api.NewSerialOperationGate(),
 	})
 	server := httptest.NewServer(daemon.Router())
@@ -207,7 +206,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 	mutateConfiguredPersonProvider(&peopleConfig, func(config *peoplesweep.ProviderConfig) {
 		config.Endpoint = provider.URL + "/v1"
 	})
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	requestsToDaemon := make(chan api.CLIRunRequest, 4)
 	daemonConfig := &config.Config{People: config.PeopleConfig{Sweep: peopleConfig}}
 	daemonStore := &inProcessPersonProviderDaemonStore{
@@ -219,7 +218,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 	var daemonLogs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&daemonLogs, nil))
 	daemon := api.NewServerWithOptions(api.ServerOptions{
-		Config: daemonConfig, Store: daemonStore, Logger: logger,
+		Config: daemonConfig, Store: daemonStore, PeopleInferenceStore: st, Logger: logger,
 		OperationGate: api.NewSerialOperationGate(),
 	})
 	rawDaemonBodies := make(chan []byte, 4)
@@ -322,7 +321,7 @@ func TestPersonProviderStoredCheckKeepsSecretOutOfDaemonMetadata(t *testing.T) {
 	peopleConfig.Providers = map[string]peoplesweep.ProviderConfig{"stored": stored}
 	credentialStore := peoplesweep.NewStoredCredentials(t.TempDir())
 	savePeopleCredentialForTest(t, credentialStore, "stored", stored.Endpoint, secretCanary)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	daemonConfig := &config.Config{People: config.PeopleConfig{Sweep: peopleConfig}}
 	daemonStore := &inProcessPersonProviderDaemonStore{
 		storeAPIAdapter: &storeAPIAdapter{store: st},
@@ -332,7 +331,7 @@ func TestPersonProviderStoredCheckKeepsSecretOutOfDaemonMetadata(t *testing.T) {
 		requests:        requests,
 	}
 	daemon := api.NewServerWithOptions(api.ServerOptions{
-		Config: daemonConfig, Store: daemonStore, Logger: slog.New(slog.DiscardHandler),
+		Config: daemonConfig, Store: daemonStore, PeopleInferenceStore: st, Logger: slog.New(slog.DiscardHandler),
 		OperationGate: api.NewSerialOperationGate(),
 	})
 	daemonHTTP := httptest.NewServer(daemon.Router())
@@ -379,16 +378,16 @@ func TestPeopleInferenceSettingsWithDaemonStore(t *testing.T) {
 	configured.HomeDir = t.TempDir()
 	configured.Data.DataDir = configured.HomeDir
 	require.NoError(configured.Save())
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	before, err := config.ReadConfigFile(configured.ConfigFilePath())
 	require.NoError(err)
 	provider := configuredPersonProvider(personProviderTestConfig())
 	provider.Endpoint = providerServer.URL + "/v1"
 	provider.Auth, provider.Credential, provider.CredentialEnv = peoplesweep.AuthNone, peoplesweep.CredentialNone, ""
-	created, err := personenrollment.NewService(configured.ConfigFilePath(), st).CreateProfile(before.ETag, "local", provider)
+	created, err := personenrollment.NewService(configured, st, "web").CreateProfile(before.ETag, "local", provider)
 	require.NoError(err)
 	srv := api.NewServerWithOptions(api.ServerOptions{
-		Config: configured, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler),
+		Config: configured, Store: &storeAPIAdapter{store: st}, PeopleInferenceStore: st, Logger: slog.New(slog.DiscardHandler),
 		OperationGate: api.NewSerialOperationGate(),
 	})
 	const profilePath = "/api/v1/settings/people-inference/providers/local"
@@ -456,7 +455,7 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 	require.NotEqual(runningProfile.Fingerprint, savedProfile.Fingerprint)
 	saved.People.Sweep.Provider.Name = "default"
 	require.NoError(saved.Save())
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	for _, profile := range []peoplesweep.ProviderProfile{runningProfile, savedProfile} {
 		_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 		require.NoError(err)
@@ -469,7 +468,7 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 	}
 	adapter := &storeAPIAdapter{store: st}
 	srv := api.NewServerWithOptions(api.ServerOptions{
-		Config: startup, Store: adapter, Logger: slog.New(slog.DiscardHandler),
+		Config: startup, Store: adapter, PeopleInferenceStore: st, Logger: slog.New(slog.DiscardHandler),
 		DaemonVersion: Version, OperationGate: api.NewSerialOperationGate(),
 	})
 	daemon := httptest.NewServer(srv.Router())

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5" // #nosec G501 -- RFC 7616 MD5 interoperability fixture.
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -823,10 +824,11 @@ func fixtureDNSResponse(request []byte, addresses ...netip.Addr) []byte {
 		questionEnd += int(request[questionEnd]) + 1
 	}
 	questionEnd += 5
-	queryType := uint16(0)
-	if questionEnd >= 4 {
-		queryType = uint16(request[questionEnd-4])<<8 | uint16(request[questionEnd-3])
+	if questionEnd > len(request) {
+		return nil
 	}
+	question := request[12:questionEnd]
+	queryType := binary.BigEndian.Uint16(question[len(question)-4:])
 	answers := make([]netip.Addr, 0, len(addresses))
 	for _, address := range addresses {
 		address = address.Unmap()
@@ -836,7 +838,7 @@ func fixtureDNSResponse(request []byte, addresses ...netip.Addr) []byte {
 	}
 	response := append([]byte{}, request[:2]...)
 	response = append(response, 0x81, 0x80, 0x00, 0x01, byte(len(answers)>>8), byte(len(answers)), 0x00, 0x00, 0x00, 0x00)
-	response = append(response, request[12:questionEnd]...)
+	response = append(response, question...)
 	for _, address := range answers {
 		response = append(response, 0xc0, 0x0c, byte(queryType>>8), byte(queryType), 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c,
 			0x00, byte(len(address.AsSlice())))

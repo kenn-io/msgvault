@@ -131,6 +131,7 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	defer func() {
 		// Partial messages remain committed after cancellation and need current counts.
 		post := context.WithoutCancel(ctx)
+		retErr = errors.Join(retErr, st.RecordImportFailuresContext(post, syncID, summary.failures))
 		if convID != 0 {
 			retErr = errors.Join(retErr, st.RecomputeConversationStatsForConversationContext(post, convID))
 		}
@@ -138,7 +139,7 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 			retErr = imp.store.CompleteSyncAndPreserveSourceCursorContext(ctx, syncID, source.ID, "")
 		}
 		if retErr != nil {
-			retErr = errors.Join(retErr, imp.store.FailSyncWithCheckpointContext(post, syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added)}))
+			retErr = errors.Join(retErr, imp.store.FailSyncWithCheckpointContext(post, syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added), ErrorsCount: int64(len(summary.failures))}))
 		}
 	}()
 	convID, err = prepareTextChat(ctx, st, source.ID, opts)
@@ -253,7 +254,7 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	if err := ctx.Err(); err != nil {
 		return summary, err
 	}
-	if err := st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added)}); err != nil {
+	if err := st.UpdateSyncCheckpointContext(ctx, syncID, &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added), ErrorsCount: int64(len(summary.failures))}); err != nil {
 		return summary, err
 	}
 	return summary, nil

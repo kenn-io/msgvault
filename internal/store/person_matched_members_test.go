@@ -7,10 +7,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	type fixture struct {
 		st                *store.Store
 		saved, other      int64
@@ -81,7 +85,7 @@ func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
 		}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fixture{st: storetest.New(t).Store}
+			f := &fixture{st: emptiedFixture(t, shared).Store}
 			source, err := f.st.GetOrCreateSource("gmail", "me@example.com")
 			require.NoError(t, err)
 			f.source = source.ID
@@ -119,6 +123,7 @@ func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
 }
 
 func TestMergedContactTakesOverTheMembershipOfTheOther(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name string
 		// absorbed is merged into survivor, before the match is rejected.
@@ -139,7 +144,7 @@ func TestMergedContactTakesOverTheMembershipOfTheOther(t *testing.T) {
 			func(saved, _, outside int64) []int64 { return []int64{saved, outside + 1} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := storetest.New(t).Store
+			st := emptiedFixture(t, shared).Store
 			ids := make([]int64, 3)
 			for i, name := range []string{"@saved", "@matched", "@outside"} {
 				var err error
@@ -198,16 +203,16 @@ func TestWithdrawnMatchKeepsMembersOnTheCard(t *testing.T) {
 			body := func(lines []string) []byte {
 				return []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:card-alex\r\nFN:Alex Example\r\n" + strings.Join(lines, "\r\n") + "\r\nEND:VCARD\r\n")
 			}
-			var card store.CardDAVRemoteResource
+			var card carddavrecord.RemoteResource
 			putCard := func(version string, lines []string) {
 				t.Helper()
-				card = remoteResource(book.CanonicalURL+"alex.vcf", "card-alex", "Alex Example", "alex@example.test", version)
+				card = carddavfixture.RemoteResource(book.CanonicalURL+"alex.vcf", "card-alex", "Alex Example", "alex@example.test", version)
 				card.RemoteBody, card.RemoteETag, card.SemanticHash = body(lines), version, "semantic-"+version
-				applyParticipantBindingCards(t, st, account, book, card)
+				carddavfixture.ApplyParticipantBindingCards(t, st, account, book, card)
 			}
 			members := func() []int64 {
 				t.Helper()
-				return bindingCardPerson(t, st, book, card.Href).ParticipantIDs
+				return carddavfixture.BindingCardPerson(t, st, book, card.Href).ParticipantIDs
 			}
 			putCard("one", tc.before)
 			person, _, err := st.CreatePersonFromParticipant(ids[0])
@@ -218,7 +223,7 @@ func TestWithdrawnMatchKeepsMembersOnTheCard(t *testing.T) {
 			putCard("two", tc.after)
 			require.ElementsMatch(t, ids, members())
 			if tc.conflict != nil {
-				recordBindingConflict(t, st, book.ID, card, person.ID, body(tc.conflict))
+				carddavfixture.RecordBindingConflict(t, st, book.ID, card, person.ID, body(tc.conflict))
 			}
 
 			_, err = st.DecideIdentityMatchCandidateContext(t.Context(), candidate.ID, store.IdentityMatchStateRejected, "user", nil)

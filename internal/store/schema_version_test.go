@@ -544,6 +544,10 @@ var (
 		84: "bbf5cb6766b15212afba14dba31dec3637c539ed52578ef9d8efdf4e9a46e6b0",
 		85: "3137db55f409c3e141a90f82d1e17e61c855a5da957ee3ca2c7366b5ea503c1b",
 		86: "d6d68e5185cffd0bb154dcc6c0c333fca12d6bbd0963bd7dd7064e6062eacd3a",
+		87: "e295186bd0138aca1206017ce54543cde6d4ee4d9f8b2701b7c3e3a2949e2540",
+		88: "472c63760df55c0cf8999c4642ae8f4f0160a28ab96eb3f0c83cca404c5ac295",
+		89: "91e5447b8834648eba5f7033d34f771c83e9c2c9aac95095414f18037485fb8b",
+		90: "b98fbcbcf02ec039ac99cb2090a330de40d13cd3b5533b0106c6cd0d6f99dcdf",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -627,6 +631,10 @@ var (
 		84: "43556eba02b3b67b643b609f4f463ce21ae077a2e6676bd931f63686f39e0d83",
 		85: "9210b881905f512ad0a8b810e1cbe7520ee10f2e57d12b4227d9516f893dcbb4",
 		86: "bbd6f5ed7f9353acc12b543543e13058a49a26da47786b50d136670331bbb633",
+		87: "c04c1c866e98ed3c7400923d691ff18e8151834759459d1fa236add222af8ed6",
+		88: "2501592b5fc2a1b5255334289181fe484dd88a480f3d89b12e4c581a26ee05d1",
+		89: "6b9f6d9b97e05d13e96e90cfeff574cf00b55400b40fa75b2fe521d1eed24256",
+		90: "ac25ef5c468ffd899994184b67403319370bdbe9f816924c92264b04f3291eb8",
 	}
 )
 
@@ -1094,9 +1102,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		require := require.New(t)
 		ctx := t.Context()
 		dbPath := filepath.Join(t.TempDir(), "capability-switch.db")
-		seed, err := store.OpenForTest(ctx, dbPath)
-		require.NoError(err)
-		require.NoError(seed.InitSchemaContext(ctx))
+		seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
 		src, err := seed.GetOrCreateSource("gmail", "fts-capability@example.com")
 		require.NoError(err)
 		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-cap", "FTS Capability")
@@ -1243,9 +1249,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		ctx := t.Context()
 
 		dbPath := filepath.Join(t.TempDir(), "capability-rebuild.db")
-		seed, err := store.OpenForTest(ctx, dbPath)
-		require.NoError(err)
-		require.NoError(seed.InitSchemaContext(ctx))
+		seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
 		src, err := seed.GetOrCreateSource("gmail", "fts-rebuild@example.com")
 		require.NoError(err)
 		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-rebuild", "FTS Rebuild")

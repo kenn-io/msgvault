@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
 	"go.kenn.io/msgvault/pkg/client/generated"
+	"go.uber.org/fx"
 )
 
 var mcpForceSQL bool
@@ -92,78 +93,103 @@ Add to Claude Desktop config:
 			return usageErr(cmd, err)
 		}
 		ownKey := cmd.Flags().Changed("http-token-file") || cmd.Flags().Changed("http-token-env")
-		// Derive from cmd.Context() so signal handling installed by
-		// the cobra root command (SIGINT/SIGTERM → ctx.Done()) reaches
-		// the MCP transport and can trigger ServeHTTPWithOptions's
-		// graceful shutdown.
-		ctx, cancel := context.WithCancelCause(cmd.Context())
+		ctx, cancel := context.WithCancelCause(withInvocation(cmd.Context(), state))
 		defer cancel(nil)
-		// Without a key of its own, the listener takes the one of the daemon. It
-		// must not serve the archive with that key once the owner replaced it.
-		keyChanged := cancel
-		if httpAddr == "" || ownKey {
-			keyChanged = nil
-		}
-		upgrading := httpAddr == "" && !isAgentMode(state) && !isRemoteModeFor(state) && mcpDaemonUpgradePending(ctx, cfg)
-		var st *daemonclient.Client
-		var info HTTPStoreInfo
-		var waitForUpgrade func()
-		if upgrading {
-			st, waitForUpgrade, err = openUpgradingMCPStore(ctx, cancel)
-		} else {
-			st, info, err = openMCPHTTPStore(cmd.Context(), keyChanged)
-		}
-		if err != nil {
-			return fmt.Errorf("open daemon: %w", err)
-		}
-		defer func() { _ = st.Close() }()
-		if httpAddr != "" {
-			if !ownKey {
-				// Local startup may have created the key. OpenHTTPStore refreshes
-				// it after discovering or starting the daemon that owns the archive.
-				inboundKey = cfg.Server.AuthenticationKey()
-			}
-			httpAddr, err = normalizeMCPHTTPAddr(httpAddr, mcpHTTPAllowInsecure, inboundKey != "")
-			if err != nil {
-				return usageErr(cmd, err)
-			}
-		}
-
-		var opts mcpserver.ServeOptions
-		if isAgentMode(state) {
-			if opts, err = delegatedMCPServeOptions(ctx, st); err != nil {
-				return err
-			}
-		} else if upgrading {
-			opts = upgradingMCPServeOptions(st, cfg)
-		} else {
-			opts = daemonMCPServeOptions(ctx, st, state)
-		}
-		applyMCPWriteFlags(cmd, "", &opts)
-
-		if httpAddr != "" {
-			err := serveMCPHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{
-				Addr:               httpAddr,
-				DiscoveryDirectory: filepath.Join(cfg.HomeDir, "mcp"),
-				BackendURL:         info.URL,
-				APIKey:             inboundKey,
-				AllowWrites:        mcpHTTPAllowWrites,
-			})
-			if errors.Is(context.Cause(ctx), errMCPServerKeyChanged) {
-				return errMCPServerKeyChanged
-			}
-			return err
-		}
-		err = serveMCPStdioWithOptions(ctx, opts)
-		if upgrading {
-			// A disconnect must not abandon the archive after stopping its owner.
-			waitForUpgrade()
-			if cause := context.Cause(ctx); cause != nil {
-				return fmt.Errorf("MCP daemon upgrade: %w", cause)
-			}
+		listener := mcpListener{addr: httpAddr, key: inboundKey, ownKey: ownKey}
+		err = runClientCommand(ctx, serveMCP, fx.Supply(cmd, state, listener, cancel),
+			fx.Provide(openMCPBackend, newMCPHTTPOptions, newMCPServeOptions))
+		if errors.Is(context.Cause(ctx), errMCPServerKeyChanged) {
+			return errMCPServerKeyChanged
 		}
 		return err
 	},
+}
+
+type mcpListener struct {
+	addr, key string
+	ownKey    bool
+}
+
+type mcpBackend struct {
+	client    *daemonclient.Client
+	info      HTTPStoreInfo
+	upgrading bool
+}
+
+func openMCPBackend(ctx context.Context, lc fx.Lifecycle, state *invocation, listener mcpListener, cancel context.CancelCauseFunc) (*mcpBackend, error) {
+	backend := &mcpBackend{}
+	backend.upgrading = listener.addr == "" && !isAgentMode(state) && !isRemoteModeFor(state) && mcpDaemonUpgradePending(ctx, state.cfg)
+	var err error
+	if backend.upgrading {
+		backend.client, err = openUpgradingMCPStore(ctx, lc, cancel)
+	} else {
+		// A listener borrowing the daemon key must stop when the owner rotates it.
+		var keyChanged func(error)
+		if listener.addr != "" && !listener.ownKey {
+			keyChanged = cancel
+		}
+		backend.client, backend.info, err = openMCPHTTPStore(ctx, keyChanged)
+		if err == nil {
+			lc.Append(fx.StopHook(backend.client.Close))
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open daemon: %w", err)
+	}
+	return backend, nil
+}
+
+func newMCPHTTPOptions(cmd *cobra.Command, state *invocation, listener mcpListener, backend *mcpBackend) (mcpserver.HTTPOptions, error) {
+	if listener.addr == "" {
+		return mcpserver.HTTPOptions{}, nil
+	}
+	if !listener.ownKey {
+		// Local startup may have created the key. Read it after daemon discovery.
+		listener.key = state.cfg.Server.AuthenticationKey()
+	}
+	addr, err := normalizeMCPHTTPAddr(listener.addr, mcpHTTPAllowInsecure, listener.key != "")
+	if err != nil {
+		return mcpserver.HTTPOptions{}, usageErr(cmd, err)
+	}
+	return mcpserver.HTTPOptions{
+		Addr:               addr,
+		DiscoveryDirectory: filepath.Join(state.cfg.HomeDir, "mcp"),
+		BackendURL:         backend.info.URL,
+		APIKey:             listener.key,
+		AllowWrites:        mcpHTTPAllowWrites,
+	}, nil
+}
+
+func newMCPServeOptions(ctx context.Context, cmd *cobra.Command, state *invocation, backend *mcpBackend) (mcpserver.ServeOptions, error) {
+	var opts mcpserver.ServeOptions
+	switch {
+	case isAgentMode(state):
+		var err error
+		opts, err = delegatedMCPServeOptions(ctx, backend.client)
+		if err != nil {
+			return opts, err
+		}
+	case backend.upgrading:
+		opts = upgradingMCPServeOptions(backend.client, state.cfg)
+	default:
+		opts = daemonMCPServeOptions(ctx, backend.client, state)
+	}
+	applyMCPWriteFlags(cmd, "", &opts)
+	return opts, nil
+}
+
+type mcpSession struct {
+	fx.In
+
+	HTTP    mcpserver.HTTPOptions
+	Options mcpserver.ServeOptions
+}
+
+func serveMCP(ctx context.Context, session mcpSession) error {
+	if session.HTTP.Addr != "" {
+		return serveMCPHTTPWithOptions(ctx, session.Options, session.HTTP)
+	}
+	return serveMCPStdioWithOptions(ctx, session.Options)
 }
 
 // prepareMCPHTTP validates inbound sources and the address without creating keys.
@@ -422,6 +448,7 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 		Offset:         req.Offset,
 		IncludeMatches: req.IncludeMatches,
 		MinScore:       req.MinScore,
+		Rerank:         req.Rerank,
 	})
 	if err != nil {
 		return nil, err
@@ -438,6 +465,7 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 			RRFScore:         hit.RRFScore,
 			BM25Score:        hit.BM25Score,
 			VectorScore:      hit.VectorScore,
+			RerankScore:      hit.RerankScore,
 			SubjectBoosted:   hit.SubjectBoosted,
 			MatchesTruncated: hit.MatchesTruncated,
 		}
@@ -464,7 +492,9 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 			QueryEmbeddingMS: resp.Timings.QueryEmbeddingMS,
 			RetrievalMS:      resp.Timings.RetrievalMS,
 			HydrationMS:      resp.Timings.HydrationMS,
+			RerankMS:         resp.Timings.RerankMS,
 		},
+		Rerank: mcpHybridRerank(resp.Rerank),
 		Generation: searchapi.HybridGeneration{
 			ID:          resp.Generation.ID,
 			Model:       resp.Generation.Model,
@@ -473,6 +503,18 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 			State:       resp.Generation.State,
 		},
 	}, nil
+}
+
+func mcpHybridRerank(rerank *daemonclient.CLIHybridRerank) *searchapi.HybridRerank {
+	if rerank == nil {
+		return nil
+	}
+	return &searchapi.HybridRerank{
+		Applied:    rerank.Applied,
+		Model:      rerank.Model,
+		Candidates: rerank.Candidates,
+		Fallback:   rerank.Fallback,
+	}
 }
 
 type daemonMCPSimilarSearcher struct {

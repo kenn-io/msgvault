@@ -18,8 +18,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestRunServeFailedRestartKeepsRunningDaemonKey(t *testing.T) { //nolint:paralleltest // process environment and daemon lifecycle
@@ -31,6 +33,7 @@ func TestRunServeFailedRestartKeepsRunningDaemonKey(t *testing.T) { //nolint:par
 	t.Setenv("MSGVAULT_REMOTE_URL", "")
 	t.Setenv("MSGVAULT_ALLOW_INSECURE", "false")
 	home := t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, filepath.Join(home, "msgvault.db"))
 	path := filepath.Join(home, "config.toml")
 	require.NoError(os.WriteFile(path, []byte("[server]\nbind_addr = '127.0.0.1'\napi_port = 0\ndaemon_auto_start = false\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n"), 0o600))
 	running, err := config.Load(path, home)
@@ -58,7 +61,7 @@ func TestRunServeFailedRestartKeepsRunningDaemonKey(t *testing.T) { //nolint:par
 
 	replacement, err := config.LoadWithOverrides(path, home, config.RuntimeOverrides{BindAddr: new("0.0.0.0")})
 	require.NoError(err)
-	lockPath := daemonOwnerLockPath(home)
+	lockPath := cliarchive.DaemonOwnerLockPath(home)
 	require.NoError(os.Chmod(lockPath, 0o400))
 	t.Cleanup(func() { require.NoError(os.Chmod(lockPath, 0o600)) })
 	restartCommand, _, _ := lifecycleTestCommand(t)
@@ -81,6 +84,7 @@ func TestRunServeRejectedContenderKeepsRunningDaemonKey(t *testing.T) { //nolint
 	t.Setenv("MSGVAULT_REMOTE_URL", "")
 	t.Setenv("MSGVAULT_ALLOW_INSECURE", "false")
 	home := t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, filepath.Join(home, "msgvault.db"))
 	path := filepath.Join(home, "config.toml")
 	require.NoError(os.WriteFile(path, []byte("[server]\nbind_addr = '127.0.0.1'\napi_port = 0\ndaemon_auto_start = false\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n"), 0o600))
 	running, err := config.Load(path, home)
@@ -113,7 +117,7 @@ func TestRunServeRejectedContenderKeepsRunningDaemonKey(t *testing.T) { //nolint
 		contenderCommand := &cobra.Command{Use: "serve"}
 		contenderCommand.SetContext(testInvocationContext(t.Context(), contender, invocationOptions{}))
 		err = runServe(contenderCommand, nil)
-		require.ErrorAs(err, &daemonOwnerLockHeldError{})
+		require.ErrorAs(err, &cliarchive.DaemonOwnerLockHeldError{})
 		assert.Contains(t, err.Error(), url)
 		_, err = os.Stat(contender.ServerKeyFilePath())
 		require.ErrorIs(err, os.ErrNotExist, "a rejected contender must not create a new daemon credential")
@@ -124,6 +128,23 @@ func TestRunServeRejectedContenderKeepsRunningDaemonKey(t *testing.T) { //nolint
 	client, _, err := OpenHTTPStore(withStoreResolverConfig(t, fresh))
 	require.NoError(err, "the running daemon must remain usable by fresh local clients")
 	require.NoError(client.Close())
+}
+
+func TestRunServeBusyFixedPortDoesNotCreateServerKey(t *testing.T) {
+	require := require.New(t)
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Server.BindAddr = "0.0.0.0"
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(cfg.Server.BindAddr, "0"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(ln.Close()) })
+	cfg.Server.APIPort, err = listenerPort(ln)
+	require.NoError(err)
+
+	cmd := &cobra.Command{Use: "serve"}
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	require.ErrorContains(runServe(cmd, nil), "API server address unavailable")
+	_, err = os.Stat(cfg.ServerKeyFilePath())
+	require.ErrorIs(err, os.ErrNotExist)
 }
 
 func TestRunServeCredentialFailureReleasesStartupResources(t *testing.T) {
@@ -137,10 +158,10 @@ func TestRunServeCredentialFailureReleasesStartupResources(t *testing.T) {
 	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	require.ErrorIs(runServe(command, nil), os.ErrNotExist)
 
-	daemonLock, err := tryAcquireDaemonOwnerLock(cfg.Data.DataDir)
+	daemonLock, err := cliarchive.TryAcquireDaemonOwnerLock(cfg.Data.DataDir)
 	require.NoError(err, "credential failure must release daemon ownership")
 	t.Cleanup(func() { require.NoError(daemonLock.Close()) })
-	writeLock, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	writeLock, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	require.NoError(err, "credential failure must release archive ownership")
 	t.Cleanup(func() { require.NoError(writeLock.Close()) })
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(cfg.Server.BindAddr, strconv.Itoa(cfg.Server.APIPort)))
@@ -155,9 +176,11 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 	assert := assert.New(t)
 	require := require.New(t)
 	home := t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, filepath.Join(home, "msgvault.db"))
 	t.Setenv("MSGVAULT_HOME", home)
 	t.Setenv("MSGVAULT_BIND_ADDR", "0.0.0.0")
 	t.Setenv("MSGVAULT_API_PORT", "0")
+	var firstPort int
 	var firstKey string
 	for start := range 2 {
 		cfg, err := config.Load("", home)
@@ -186,8 +209,10 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 		key, err := providercredentials.ReadSecretFile(cfg.ServerKeyFilePath())
 		require.NoError(err)
 		if start == 0 {
+			firstPort = port
 			firstKey = key
 		} else {
+			assert.Equal(firstPort, port)
 			assert.Equal(firstKey, key)
 		}
 		_, err = os.Stat(filepath.Join(home, "config.toml"))

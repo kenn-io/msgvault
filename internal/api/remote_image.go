@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/netguard"
 	"go.kenn.io/msgvault/internal/remoteimage"
 )
@@ -32,14 +33,14 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 	var req RemoteImageRequest
 	decoder := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, remoteImageMaxRequestBytes))
 	if err := json.UnmarshalDecode(decoder, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "Request body must be a JSON object with a 'url' field")
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", "Request body must be a JSON object with a 'url' field")
 		return
 	}
-	if !requireSingleJSONValue(w, decoder, "invalid_request") {
+	if !apiwire.RequireSingleJSONValue(w, decoder, "invalid_request") {
 		return
 	}
 	if req.URL == "" {
-		writeError(w, http.StatusBadRequest, "missing_url", "Missing 'url' in request body")
+		apiwire.WriteError(w, http.StatusBadRequest, "missing_url", "Missing 'url' in request body")
 		return
 	}
 	fetcher := s.remoteImages
@@ -50,7 +51,7 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	contentType, body, ferr := fetcher.Fetch(ctx, req.URL)
 	if ferr != nil {
-		writeError(w, ferr.Status, ferr.Code, ferr.Message)
+		apiwire.WriteError(w, ferr.Status, ferr.Code, ferr.Message)
 		return
 	}
 	w.Header().Set("Content-Type", contentType)

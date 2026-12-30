@@ -82,19 +82,12 @@ const (
 	WebSearchModeFullText = "full_text"
 	WebSearchModeSemantic = "semantic"
 	WebSearchModeHybrid   = "hybrid"
-	WebThemeSystem        = "system"
-	WebThemeLight         = "light"
-	WebThemeDark          = "dark"
-	WebDensityCompact     = "compact"
-	WebDensityComfortable = "comfortable"
 	windowsOS             = "windows"
 )
 
 // WebConfig stores browser-owned defaults that do not affect the CLI or TUI.
 type WebConfig struct {
 	DefaultSearchMode string `toml:"default_search_mode"`
-	Theme             string `toml:"theme"`
-	Density           string `toml:"density"`
 }
 
 func (w *WebConfig) ApplyDefaults() {
@@ -102,25 +95,11 @@ func (w *WebConfig) ApplyDefaults() {
 	if w.DefaultSearchMode == "" {
 		w.DefaultSearchMode = WebSearchModeFullText
 	}
-	w.Theme = strings.ToLower(strings.TrimSpace(w.Theme))
-	if w.Theme == "" {
-		w.Theme = WebThemeSystem
-	}
-	w.Density = strings.ToLower(strings.TrimSpace(w.Density))
-	if w.Density == "" {
-		w.Density = WebDensityCompact
-	}
 }
 
 func (w *WebConfig) Validate() error {
 	if !slices.Contains([]string{WebSearchModeFullText, WebSearchModeSemantic, WebSearchModeHybrid}, w.DefaultSearchMode) {
 		return fmt.Errorf("invalid [web] default_search_mode %q", w.DefaultSearchMode)
-	}
-	if !slices.Contains([]string{WebThemeSystem, WebThemeLight, WebThemeDark}, w.Theme) {
-		return fmt.Errorf("invalid [web] theme %q", w.Theme)
-	}
-	if !slices.Contains([]string{WebDensityCompact, WebDensityComfortable}, w.Density) {
-		return fmt.Errorf("invalid [web] density %q", w.Density)
 	}
 	return nil
 }
@@ -545,10 +524,11 @@ type RemoteConfig struct {
 	APIKeyFile    string `toml:"api_key_file"`
 	APIKeyEnv     string `toml:"api_key_env"`
 	credential    runtimeCredential
-	AllowInsecure bool `toml:"allow_insecure"` // Allow HTTP (insecure) for trusted networks
+	Certificate   string `toml:"certificate,omitempty"` // PEM trust anchors for this HTTPS origin only
+	AllowInsecure bool   `toml:"allow_insecure"`        // Allow HTTP (insecure) for trusted networks
 	// CredentialProvider runs a trusted local helper, as a command and its
-	// arguments, for a short-lived bearer instead of using an API key. It
-	// needs Delegation and excludes every api_key setting.
+	// arguments, for a bearer instead of using an API key. Delegation selects
+	// the scoped HTTP read protocol instead of the simple token response.
 	CredentialProvider []string          `toml:"credential_provider,omitempty"`
 	Delegation         *RemoteDelegation `toml:"delegation,omitempty"`
 }
@@ -556,10 +536,10 @@ type RemoteConfig struct {
 // RemoteDelegation names the access a hosting service approved for this
 // client. The credential helper is asked for exactly this access.
 type RemoteDelegation struct {
-	ArchiveID    string    `toml:"archive_id"`
-	ClientID     uuid.UUID `toml:"client_id"`
-	DelegationID uuid.UUID `toml:"delegation_id"`
-	SourceIDs    []int64   `toml:"source_ids"`
+	ArchiveID    string    `toml:"archive_id" json:"archive_id"`
+	ClientID     uuid.UUID `toml:"client_id" json:"client_id"`
+	DelegationID uuid.UUID `toml:"delegation_id" json:"delegation_id"`
+	SourceIDs    []int64   `toml:"source_ids" json:"source_ids"`
 }
 
 // IdentityConfig holds the user's curated identity addresses.
@@ -1124,8 +1104,6 @@ func NewDefaultConfig() *Config {
 		},
 		Web: WebConfig{
 			DefaultSearchMode: WebSearchModeFullText,
-			Theme:             WebThemeSystem,
-			Density:           WebDensityCompact,
 		},
 		Search: SearchConfig{DefaultDeletionScope: string(search.DeletionScopeActive)},
 		Integrations: IntegrationsConfig{
@@ -1166,7 +1144,19 @@ func NewDefaultConfig() *Config {
 	return cfg
 }
 
-// Load reads the configuration from the specified file.
+// ConfigPath resolves the path selected by --config or --home even before
+// the file exists. An empty home uses MSGVAULT_HOME or the default directory.
+func ConfigPath(path, home string) string {
+	if path != "" {
+		return expandPath(path)
+	}
+	if home == "" {
+		home = DefaultHome()
+	}
+	return filepath.Join(expandPath(home), "config.toml")
+}
+
+// loadWithOverrides reads the configuration from the specified file.
 // If path is empty, uses the default location (~/.msgvault/config.toml),
 // which is optional (missing file returns defaults).
 // If path is explicitly provided, the file must exist.
@@ -1185,13 +1175,7 @@ func loadWithOverrides(path, homeDir string, overrides RuntimeOverrides) (*Confi
 		cfg.Data.DataDir = homeDir
 	}
 
-	if !explicit {
-		path = filepath.Join(cfg.HomeDir, "config.toml")
-	} else {
-		// Expand ~ for explicit paths (e.g. --config "~/.msgvault/config.toml"
-		// where the shell didn't expand it, or on Windows where ~ is never expanded).
-		path = expandPath(path)
-	}
+	path = ConfigPath(path, cfg.HomeDir)
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		if explicit {
@@ -1234,6 +1218,12 @@ func LoadConfigFileWithOverrides(
 // so a flag that masked an environment value at startup still takes precedence.
 func (c *Config) ReloadConfigFile(snapshot ConfigFile) (*Config, error) {
 	return LoadConfigFileWithOverrides(snapshot, c.HomeDir, c.runtimeConfigState.flags)
+}
+
+// ReloadClientConfigFile preserves startup flags while deferring daemon-only
+// validation errors, just as LoadClientWithOverrides does.
+func (c *Config) ReloadClientConfigFile(snapshot ConfigFile) (*Config, error) {
+	return loadConfigFileLenient(snapshot, c.HomeDir, &c.runtimeConfigState.flags)
 }
 
 func loadConfigFile(snapshot ConfigFile, homeDir string, overrides *RuntimeOverrides) (*Config, error) {
@@ -1280,6 +1270,21 @@ func loadConfigFileLenient(snapshot ConfigFile, homeDir string, overrides *Runti
 	return decodeConfig(cfg, decodePath, true, homeDir != "", snapshot.Content, overrides)
 }
 
+// tomlKeyDefinedFold reports whether metadata defines a key matching path
+// case-insensitively, matching BurntSushi/toml's struct field decoding.
+func tomlKeyDefinedFold(metadata toml.MetaData, table, name string) bool {
+	for _, key := range metadata.Keys() {
+		if tomlKeyMatchesFold(key, table, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func tomlKeyMatchesFold(key toml.Key, table, name string) bool {
+	return len(key) == 2 && strings.EqualFold(key[0], table) && strings.EqualFold(key[1], name)
+}
+
 func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content []byte, overrides *RuntimeOverrides) (*Config, error) {
 	cfg.configPath = path
 
@@ -1292,10 +1297,11 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		cfg.Data.DataDir = cfg.HomeDir
 	}
 
-	// Multimodal defaults depend on the decoded credential destination. Reset
-	// the pre-filled section so changing endpoint cannot silently carry the
-	// default Voyage key environment name to another origin.
+	// Multimodal and reranker credential defaults depend on the decoded endpoint.
+	// Reset these sections so custom endpoints do not inherit a hosted
+	// provider's default key environment variable.
 	cfg.Vector.Multimodal = vector.MultimodalConfig{}
+	cfg.Vector.Rerank = vector.RerankConfig{}
 	// Embedding transport defaults depend on the decoded endpoint selection.
 	cfg.Vector.Embeddings.BatchSize = 0
 	cfg.Vector.Embeddings.Timeout = 0
@@ -1315,6 +1321,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
+	cfg.Vector.EnabledSet = tomlKeyDefinedFold(metadata, "vector", "enabled")
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
 	activityTimezoneSet := cfg.Activity.Timezone != ""
 	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&
@@ -1413,8 +1420,15 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 	}
 	cfg.Backup.Repo = expandPath(cfg.Backup.Repo)
+	for i := range cfg.SynctechSMS.Sources {
+		cfg.SynctechSMS.Sources[i].Path = expandPath(cfg.SynctechSMS.Sources[i].Path)
+	}
 	for i := range cfg.Hex {
-		cfg.Hex[i].MeetingsDir = expandPath(cfg.Hex[i].MeetingsDir)
+		dir, err := absoluteHexDir(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Hex meetings_dir: %w", err)
+		}
+		cfg.Hex[i].resolvedMeetingsDir = dir
 	}
 	for i := range cfg.Muesli {
 		cfg.Muesli[i].DBPath = expandPath(cfg.Muesli[i].DBPath)
@@ -1454,9 +1468,6 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 			cfg.WhatsAppApple[i].Path = resolveRelative(cfg.WhatsAppApple[i].Path, cfg.HomeDir)
 		}
 		cfg.Backup.Repo = resolveRelative(cfg.Backup.Repo, cfg.HomeDir)
-		for i := range cfg.Hex {
-			cfg.Hex[i].MeetingsDir = resolveRelative(cfg.Hex[i].MeetingsDir, cfg.HomeDir)
-		}
 		for i := range cfg.Muesli {
 			cfg.Muesli[i].DBPath = resolveRelative(cfg.Muesli[i].DBPath, cfg.HomeDir)
 			cfg.Muesli[i].ContactsPath = resolveRelative(cfg.Muesli[i].ContactsPath, cfg.HomeDir)
@@ -1476,10 +1487,8 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, err
 	}
 	cfg.Vector.ApplyDefaults()
-	if cfg.Vector.AnyLaneEnabled() {
-		if err := cfg.Vector.Validate(); err != nil {
-			return nil, fmt.Errorf("vector config: %w", err)
-		}
+	if err := cfg.Vector.Validate(); err != nil {
+		return nil, fmt.Errorf("vector config: %w", err)
 	}
 	cfg.resolveCredentialPaths()
 	if overrides != nil {

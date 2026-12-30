@@ -21,7 +21,7 @@ export class VisualReadiness extends IntegrationReadiness {
         setLocal(data.generation?.state === 'active');
         return true;
       }
-      return data?.generation?.state === 'active' && data.generation.consented ? true : undefined;
+      return data?.generation?.state === 'active' ? true : undefined;
     });
     setLocal = indexed => { this.local = true; this.downloadUnannounced = !indexed; };
   }

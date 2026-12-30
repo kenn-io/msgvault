@@ -23,6 +23,7 @@ func TestSyncFullGmailSkipsSpamTrashBeforeAccountRegistration(t *testing.T) {
 	const email = "user@example.com"
 	_, state := setupCommandOAuth(t)
 	state.cfg.Analytics.AutoBuildCache = false
+	testutil.WriteSQLiteTestArchive(t, state.cfg.DatabaseDSN())
 	state.cfg.Accounts = []config.AccountSchedule{
 		{Email: "User@Example.com", GmailSkipSpamTrash: true},
 	}
@@ -50,7 +51,7 @@ func TestSyncFullGmailSkipsSpamTrashBeforeAccountRegistration(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})
 
-	cmd := &cobra.Command{Use: "sync-full [account]", RunE: runSyncFullLocalForTest}
+	cmd := &cobra.Command{Use: "sync-full [account]", RunE: syncFullFixture}
 	cmd.SetArgs([]string{email})
 	require.NoError(t, cmd.ExecuteContext(withInvocation(t.Context(), state)))
 	assert.Equal(t, []string{"false"}, includeSpamTrash)

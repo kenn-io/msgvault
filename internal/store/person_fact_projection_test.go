@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 func TestApplyPersonFactGenerationProjectsValidClaimsAndRetainsInvalidClaims(t *testing.T) {
@@ -68,9 +69,9 @@ func TestLoadPersonFactResolvedClaimsQueriesStayBoundedAcrossUnrelatedHistory(t 
 		require.NoError(err)
 	}
 
-	storeLogOptions := SQLLogOptions{FullTrace: true, MaxStmtChars: 10_000}
-	ConfigureSQLLogging(storeLogOptions)
-	t.Cleanup(func() { ConfigureSQLLogging(SQLLogOptions{}) })
+	storeLogOptions := sqltrace.Options{FullTrace: true, MaxStmtChars: 10_000}
+	sqltrace.Configure(storeLogOptions)
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	var logBuffer bytes.Buffer
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuffer, &slog.HandlerOptions{Level: slog.LevelDebug})))
@@ -1616,6 +1617,23 @@ func (f projectionAlignerFunc) Align(ctx context.Context, input personfacts.Evid
 	return f(ctx, input)
 }
 
+// replacePersonFactPeople deletes every person and organization, then returns a
+// new tracked person. Cases that need a person without history share an archive.
+func replacePersonFactPeople(t *testing.T, st *Store) int64 {
+	t.Helper()
+	for _, table := range []string{
+		"person_merge_rows", "person_merge_participants", "person_splits", "person_merges",
+		"persons", "organizations", "participants",
+	} {
+		_, err := st.db.ExecContext(t.Context(), `DELETE FROM `+table)
+		require.NoError(t, err)
+	}
+	person := inferencePerson(t, st, "alice@example.com")
+	_, err := st.SetPersonTrackingContext(t.Context(), person.ID, true)
+	require.NoError(t, err)
+	return person.ID
+}
+
 func newPersonFactProjectionStore(t *testing.T) (*Store, int64, map[string]personfacts.TargetDescriptor) {
 	t.Helper()
 	st, personID := newPersonFactLedgerStore(t)
@@ -1767,6 +1785,7 @@ func persistLoadedPersonFactGeneration(
 }
 
 func TestPersonFactDecisionOutcomesPersist(t *testing.T) {
+	st, _, targets := newPersonFactProjectionStore(t)
 	type setup struct {
 		value      string
 		pin        *bool
@@ -1795,7 +1814,7 @@ func TestPersonFactDecisionOutcomesPersist(t *testing.T) {
 		{"tie with saved value", setup{seed: "chat", relation: personfacts.RelationContradict}, personfacts.OutcomeTooCloseToChoose},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			st, personID, targets := newPersonFactProjectionStore(t)
+			personID := replacePersonFactPeople(t, st)
 			target := targets[AttributeSlugPrimaryChannel]
 			if test.setup.value != "" {
 				_, err := st.SetPersonAttributeValueContext(t.Context(), PersonAttributeValueInput{PersonID: personID, DefinitionSlug: AttributeSlugPrimaryChannel, Value: AttributeValue{Type: AttributeValueText, Text: &test.setup.value}, Source: ProvenanceUser})
@@ -1930,9 +1949,10 @@ func TestPersonFactOutcomeUpgradeClassifiesKnownHistory(t *testing.T) {
 }
 
 func TestPersonFactSummaryCountsClaimsAndStoredFacts(t *testing.T) {
+	st, _, targets := newPersonFactProjectionStore(t)
 	for _, kind := range []string{"empty", "claims", "evidence", "pin", "attribute", "removed attribute", "ended employment"} {
 		t.Run(kind, func(t *testing.T) {
-			st, personID, targets := newPersonFactProjectionStore(t)
+			personID := replacePersonFactPeople(t, st)
 			target := targets[AttributeSlugPrimaryChannel]
 			switch kind {
 			case "claims":
@@ -2057,6 +2077,7 @@ func TestPersonFactEquivalentTextContradictionRetiresCurrent(t *testing.T) {
 }
 
 func TestPersonFactTextFieldTypeSelectsResolverVersion(t *testing.T) {
+	st, _, _ := newPersonFactProjectionStore(t)
 	for _, tc := range []struct {
 		field   AttributeFieldType
 		slug    string
@@ -2075,7 +2096,7 @@ func TestPersonFactTextFieldTypeSelectsResolverVersion(t *testing.T) {
 			name = tc.slug
 		}
 		t.Run(name, func(t *testing.T) {
-			st, personID, _ := newPersonFactProjectionStore(t)
+			personID := replacePersonFactPeople(t, st)
 			slug := tc.slug
 			if slug == "" {
 				slug = "synthetic_" + string(tc.field)

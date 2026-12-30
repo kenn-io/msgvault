@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
@@ -158,10 +159,17 @@ func projectedValues(t *testing.T, projection []peoplesweep.ProjectedValue) []st
 
 func newProjectionFreshnessSweep(t *testing.T) (personSweepJournalFixture, peoplesweep.Worker, personfacts.Catalog) {
 	t.Helper()
+	return newProjectionFreshnessSweepWithHTML(t, "")
+}
+
+func newProjectionFreshnessSweepWithHTML(t *testing.T, html string) (personSweepJournalFixture, peoplesweep.Worker, personfacts.Catalog) {
+	t.Helper()
 	f := newPersonSweepJournalFixture(t, true, false)
 	now := time.Now().UTC()
 	messageID := f.insertMessage(t, "M1", "chat", f.aliceID, now.Add(-time.Hour))
 	addSweepBody(t, f, messageID, "I live in Lisbon")
+	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_html=? WHERE message_id=?`), html, messageID)
+	require.NoError(t, err)
 	config := peoplesweep.Config{Enabled: true,
 		Provider: peoplesweep.ProviderSelection{Name: "default"},
 		Providers: map[string]peoplesweep.ProviderConfig{"default": {
@@ -208,7 +216,7 @@ func newProjectionFreshnessSweep(t *testing.T) (personSweepJournalFixture, peopl
 	runner := emptyFreshnessRunner()
 	runner.response.Output = []byte(fmt.Sprintf(`{"claims":[{"target_key":%q,"relation":"support","value":"Lisbon","evidence_ids":[%q],"valid_from":null,"valid_until":null,"confidence_basis_points":1000}]}`, targetKey, wire.Seeds[0].ID))
 	serial := 0
-	worker := peoplesweep.Worker{Config: config, Store: f.store, Source: f.store,
+	worker := peoplesweep.Worker{Config: config, Store: sweep.New(f.store), Source: f.store,
 		Context: peoplesweep.NewContextRetriever(f.store), Sink: f.store, Runner: runner,
 		Catalog: f.store, Clock: func() time.Time { return now },
 		NewID:    func() string { serial++; return fmt.Sprintf("freshness-%d", serial) },
@@ -297,7 +305,7 @@ func TestPersonSweepRetractionRunsBeforeEvidencePacketSizeValidation(t *testing.
 		keys = append(keys, peoplesweep.CursorKey{PersonID: f.alicePersonID, SourceLane: lane,
 			ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint})
 	}
-	cursors, err := f.store.EnsurePersonSweepCursors(t.Context(), keys)
+	cursors, err := sweep.New(f.store).EnsurePersonSweepCursors(t.Context(), keys)
 	require.NoError(err)
 	request := peoplesweep.AssemblyRequest{PersonID: f.alicePersonID, Cursors: cursors, Catalog: catalog,
 		Profile: profile, Now: worker.Clock(), BackstopInterval: worker.Config.BackstopInterval}
@@ -362,7 +370,7 @@ func TestPersonSweepRetractionStillSelectsABudgetedSourceLane(t *testing.T) {
 		keys = append(keys, peoplesweep.CursorKey{PersonID: f.alicePersonID, SourceLane: lane,
 			ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint})
 	}
-	cursors, err := f.store.EnsurePersonSweepCursors(t.Context(), keys)
+	cursors, err := sweep.New(f.store).EnsurePersonSweepCursors(t.Context(), keys)
 	require.NoError(err)
 	request := peoplesweep.AssemblyRequest{PersonID: f.alicePersonID, Cursors: cursors, Catalog: catalog,
 		Profile: profile, Now: worker.Clock(), BackstopInterval: worker.Config.BackstopInterval}
@@ -443,9 +451,9 @@ func TestPersonSweepDeletionOnlyRunMakesNoProviderCall(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f, worker, catalog := newProjectionFreshnessSweep(t)
-	before := latestPersonSweepSequence(t, f.store)
+	before := brieftest.LatestSweepSequence(t, f.store)
 	require.NoError(f.store.MarkMessageDeletedBySourceMessageID(t.Context(), f.sourceID, false, "M1"))
-	through := latestPersonSweepSequence(t, f.store)
+	through := brieftest.LatestSweepSequence(t, f.store)
 	require.Greater(through, before)
 	runner := emptyFreshnessRunner()
 	worker.Runner = runner
@@ -561,7 +569,7 @@ func addFreshnessRetractionAndMessage(t *testing.T, f personSweepJournalFixture,
 	require.NoError(t, f.store.MarkMessageDeletedBySourceMessageID(t.Context(), f.sourceID, false, "M1"))
 	messageID := f.insertMessage(t, "M2", "chat", f.aliceID, now.Add(-time.Minute))
 	addSweepBody(t, f, messageID, "I started a new project")
-	return latestPersonSweepSequence(t, f.store)
+	return brieftest.LatestSweepSequence(t, f.store)
 }
 
 func freshnessGenerationCounts(t *testing.T, f personSweepJournalFixture) (int, int, int) {
@@ -860,7 +868,7 @@ func TestPersonSweepTwoPhaseApplyChangedRangeDefersProvider(t *testing.T) {
 		SELECT generation_key FROM person_fact_generations WHERE person_id = ? AND provider = ?`),
 		f.alicePersonID, peoplesweep.StatusOnlyProvider).Scan(&retryKey))
 	assert.Equal(statusKey, retryKey)
-	assert.Equal(latestPersonSweepSequence(t, f.store), freshnessCursorSequence(t, f, catalog))
+	assert.Equal(brieftest.LatestSweepSequence(t, f.store), freshnessCursorSequence(t, f, catalog))
 }
 
 func TestPersonSweepForcedBriefChangedRangeReturnsDeferredError(t *testing.T) {

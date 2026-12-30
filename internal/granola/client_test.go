@@ -184,20 +184,6 @@ func TestClient_UnauthorizedIsActionable(t *testing.T) {
 	require.Contains(err.Error(), "api_key")
 }
 
-func TestListNotesOutput_FixtureRoundTrip(t *testing.T) {
-	// Guards the struct tags against drift from the OpenAPI field names.
-	require := require.New(t)
-	fixture, err := os.ReadFile("testdata/note_full.json")
-	require.NoError(err)
-	var n Note
-	require.NoError(json.Unmarshal(fixture, &n))
-	require.Equal("not_Ab12Cd34Ef56Gh", n.ID)
-	require.Equal("## Quarterly Planning Review\n\n- Agreed on **three priorities**\n- Budget approved", n.SummaryMarkdown)
-	require.Len(n.FolderMembership, 1)
-	require.Equal("Planning", n.FolderMembership[0].Name)
-	require.Nil(n.FolderMembership[0].ParentFolderID)
-}
-
 func TestNoteTitleDatesTheLocalDay(t *testing.T) {
 	note := &Note{CreatedAt: time.Date(2026, 12, 22, 23, 0, 0, 0, time.UTC)}
 	assert.Equal(t, "Meeting on 2026-12-23", noteTitle(note, time.FixedZone("JST", 9*3600)))

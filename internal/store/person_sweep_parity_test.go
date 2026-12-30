@@ -24,7 +24,9 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 const (
@@ -210,6 +212,10 @@ type paritySinkRecorder struct {
 	results  []peoplesweep.ApplyResult
 }
 
+func (r *paritySinkRecorder) RecheckPersonSweepEvidence(ctx context.Context, l peoplesweep.Lease, g personfacts.GenerationInput) (peoplesweep.ApplyMutationMetadata, error) {
+	return r.store.RecheckPersonSweepEvidence(ctx, l, g)
+}
+
 func (r *paritySinkRecorder) ApplyPersonSweepStatusOnly(
 	ctx context.Context, request peoplesweep.StatusOnlyApplyRequest,
 ) (peoplesweep.Lease, error) {
@@ -269,13 +275,13 @@ func TestPersonSweepStateMachineParity(t *testing.T) {
 		time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), f.personID)
 	require.NoError(err)
 	newLease := parityClaim(t, f.store, "parity-new-worker")
-	require.NoError(f.store.FinalizePersonSweepFailure(ctx, peoplesweep.FailureFinalization{
+	require.NoError(sweep.New(f.store).FinalizePersonSweepFailure(ctx, peoplesweep.FailureFinalization{
 		Lease: *oldLease, AttemptID: oldAttemptID, Class: peoplesweep.FailureLeaseLost,
 		RetryAt:      f.now.Add(time.Hour),
 		Reservations: []peoplesweep.BudgetReservation{reservation},
 		FinalizedAt:  f.now,
 	}))
-	require.NoError(f.store.FinishPersonSweepRun(ctx, oldRunID,
+	require.NoError(sweep.New(f.store).FinishPersonSweepRun(ctx, oldRunID,
 		peoplesweep.RunFailed, f.now))
 	work := parityWorkSnapshotNow(t, f.store, f.personID)
 	assert.Equal("parity-new-worker", work.LeaseOwner)
@@ -435,7 +441,7 @@ func newProductionPersonSweepParityFixture(t *testing.T) *personSweepParityFixtu
 		SourceLane:         peoplesweep.SourceConversationText,
 		ProgramFingerprint: peoplesweep.ProgramFingerprint(),
 		CatalogFingerprint: f.catalog.Fingerprint}
-	_, err = f.store.EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{f.key})
+	_, err = sweep.New(f.store).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{f.key})
 	require.NoError(t, err)
 	syncID, err := f.store.StartSync(f.sourceID, "incremental")
 	require.NoError(t, err)
@@ -478,7 +484,7 @@ func newProductionPersonSweepParityFixture(t *testing.T) *personSweepParityFixtu
 	require.NoError(t, err)
 	f.sourceRecorder = &paritySourceRecorder{store: f.store}
 	f.sinkRecorder = &paritySinkRecorder{store: f.store}
-	f.worker = peoplesweep.Worker{Config: f.config, Store: f.store,
+	f.worker = peoplesweep.Worker{Config: f.config, Store: sweep.New(f.store),
 		Source: f.sourceRecorder, Context: peoplesweep.NewContextRetriever(f.store),
 		Sink: f.sinkRecorder, Runner: parityRedactedRunner{StructuredRunner: runner}, Catalog: f.store,
 		Clock:    func() time.Time { return f.now },
@@ -489,7 +495,7 @@ func newProductionPersonSweepParityFixture(t *testing.T) *personSweepParityFixtu
 
 func parityAssembly(t *testing.T, f *personSweepParityFixture) peoplesweep.Assembly {
 	t.Helper()
-	cursors, err := f.store.EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{f.key})
+	cursors, err := sweep.New(f.store).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{f.key})
 	require.NoError(t, err)
 	assembly, err := (peoplesweep.Assembler{Source: f.sourceRecorder,
 		Context:  peoplesweep.NewContextRetriever(f.store),
@@ -506,7 +512,7 @@ func parityStartRunAttempt(t *testing.T, f *personSweepParityFixture,
 	envelope []peoplesweep.GenerationCursor, mode peoplesweep.RunMode,
 ) {
 	t.Helper()
-	_, err := f.store.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: runID,
+	_, err := sweep.New(f.store).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: runID,
 		Kind: peoplesweep.RunManual, Mode: mode,
 		ProgramFingerprint:  peoplesweep.ProgramFingerprint(),
 		CatalogFingerprint:  envelope[0].Key.CatalogFingerprint,
@@ -515,7 +521,7 @@ func parityStartRunAttempt(t *testing.T, f *personSweepParityFixture,
 	encoded, err := json.Marshal(envelope)
 	require.NoError(t, err)
 	digest := sha256.Sum256(encoded)
-	require.NoError(t, f.store.StartPersonSweepAttempt(t.Context(), peoplesweep.StartAttempt{
+	require.NoError(t, sweep.New(f.store).StartPersonSweepAttempt(t.Context(), peoplesweep.StartAttempt{
 		ID: attemptID, RunID: runID, PersonID: f.personID, LeaseFence: lease.Fence,
 		Mode: mode, CursorEnvelope: envelope, EnvelopeHash: hex.EncodeToString(digest[:]),
 		StartedAt: f.now}))
@@ -532,7 +538,7 @@ func parityRunChargedBatch(t *testing.T, f *personSweepParityFixture,
 	require.NoError(t, err)
 	cost, err := peoplesweep.EstimateCostMicroUSD(estimate, f.config.Budgets)
 	require.NoError(t, err)
-	reservation, err := f.store.ReservePersonSweepBudget(t.Context(),
+	reservation, err := sweep.New(f.store).ReservePersonSweepBudget(t.Context(),
 		peoplesweep.BudgetReservationRequest{RunID: runID, AttemptID: attemptID,
 			BatchOrdinal: batch.Ordinal, CallOrdinal: 0,
 			Purpose: peoplesweep.ProviderCallPurposePrimary, PersonID: f.personID,
@@ -542,7 +548,7 @@ func parityRunChargedBatch(t *testing.T, f *personSweepParityFixture,
 			EstimatedInputTokens: estimate.InputTokens, EstimatedOutputTokens: estimate.OutputTokens,
 			EstimatedCostMicroUSD: cost, Budget: f.config.Budgets})
 	require.NoError(t, err)
-	require.NoError(t, f.store.MarkPersonSweepBudgetStarted(t.Context(), reservation, *lease))
+	require.NoError(t, sweep.New(f.store).MarkPersonSweepBudgetStarted(t.Context(), reservation, *lease))
 	response, err := f.worker.Runner.RunPreparedStructured(t.Context(), prepared)
 	require.NoError(t, err)
 	assert.Equal(t, parityInputTokens, response.Usage.InputTokens)
@@ -552,7 +558,7 @@ func parityRunChargedBatch(t *testing.T, f *personSweepParityFixture,
 
 func parityClaim(t *testing.T, st *store.Store, worker string) *peoplesweep.Lease {
 	t.Helper()
-	lease, err := st.ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err := sweep.New(st).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: worker, LeaseDuration: time.Hour,
 		AvailableAt: time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)})
 	require.NoError(t, err)
@@ -565,7 +571,7 @@ func parityRunPerson(t *testing.T, f *personSweepParityFixture, suffix string,
 ) {
 	t.Helper()
 	runID := "run-parity-" + suffix
-	_, err := f.store.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: runID,
+	_, err := sweep.New(f.store).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: runID,
 		Kind: peoplesweep.RunManual, Mode: mode,
 		ProgramFingerprint:  peoplesweep.ProgramFingerprint(),
 		CatalogFingerprint:  parityCatalogFingerprint(t, f),
@@ -574,12 +580,12 @@ func parityRunPerson(t *testing.T, f *personSweepParityFixture, suffix string,
 	_, runErr := f.worker.RunPerson(t.Context(), runID, *lease, mode)
 	if wantFailure {
 		require.ErrorIs(t, runErr, peoplesweep.ErrPersonSweepConsentRevoked)
-		require.NoError(t, f.store.FinishPersonSweepRun(t.Context(), runID,
+		require.NoError(t, sweep.New(f.store).FinishPersonSweepRun(t.Context(), runID,
 			peoplesweep.RunFailed, f.now))
 		return
 	}
 	require.NoError(t, runErr)
-	require.NoError(t, f.store.FinishPersonSweepRun(t.Context(), runID,
+	require.NoError(t, sweep.New(f.store).FinishPersonSweepRun(t.Context(), runID,
 		peoplesweep.RunSucceeded, f.now))
 }
 
@@ -719,7 +725,7 @@ func parityRevocationSnapshotNow(t *testing.T, f *personSweepParityFixture) pari
 	facts, err := json.Marshal(parityFactSnapshot{Evidence: evidence, Claims: claims,
 		Decisions: decisions, Projection: parityCurrentChannel(t, f)})
 	require.NoError(t, err)
-	runs, err := f.store.ListPersonSweepRuns(t.Context(), peoplesweep.RunFilter{
+	runs, err := sweep.New(f.store).ListPersonSweepRuns(t.Context(), peoplesweep.RunFilter{
 		PersonID: f.personID, Limit: 100})
 	require.NoError(t, err)
 	var usage peoplesweep.Usage
@@ -730,7 +736,7 @@ func parityRevocationSnapshotNow(t *testing.T, f *personSweepParityFixture) pari
 		usage.EstimatedCostMicroUSD += run.Usage.EstimatedCostMicroUSD
 	}
 	return parityRevocationSnapshot{Facts: string(facts),
-		Cursor: loadPersonSweepCursor(t, f.store, f.key),
+		Cursor: brieftest.LoadSweepCursor(t, f.store, f.key),
 		Work:   parityWorkSnapshotNow(t, f.store, f.personID), Usage: usage}
 }
 
@@ -856,7 +862,7 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 	newKey peoplesweep.CursorKey,
 ) {
 	t.Helper()
-	runs, err := f.store.ListPersonSweepRuns(t.Context(), peoplesweep.RunFilter{
+	runs, err := sweep.New(f.store).ListPersonSweepRuns(t.Context(), peoplesweep.RunFilter{
 		PersonID: f.personID, Limit: 100})
 	require.NoError(t, err)
 	type runState struct {
@@ -887,7 +893,7 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 		"run-parity-backstop":   {peoplesweep.RunSucceeded, 1, 1, 0, 0, charged},
 	}, runSnapshot)
 
-	attempts, err := f.store.ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{
+	attempts, err := sweep.New(f.store).ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{
 		PersonID: f.personID, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, attempts, 7)
@@ -1067,8 +1073,8 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 		"resolution content mutation must be visible to the exact snapshot")
 	assert.Empty(t, parityCurrentChannel(t, f), "the changed archive source has no supported current value")
 
-	oldCursor := loadPersonSweepCursor(t, f.store, f.key)
-	newCursor := loadPersonSweepCursor(t, f.store, newKey)
+	oldCursor := brieftest.LoadSweepCursor(t, f.store, f.key)
+	newCursor := brieftest.LoadSweepCursor(t, f.store, newKey)
 	backstopAt := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	wantOldCursor := peoplesweep.Cursor{Key: peoplesweep.CursorKey{PersonID: f.personID,
 		SourceLane:         peoplesweep.SourceConversationText,

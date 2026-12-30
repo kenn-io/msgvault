@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-25"
+last_edited: "2026-12-29"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -237,12 +237,46 @@ limits, notification behavior, and reconciliation instructions.
 `POST /api/v1/cli/add-calendar/plan` also accepts `write=true` to plan opt-in
 `calendar.events` consent while keeping existing Google scopes.
 
+## Find who knows about a topic
+
+On unreleased `main`, `GET /api/v1/people/who-knows` ranks the people who wrote
+about a topic. The route is owner-only and returns `Cache-Control: no-store`.
+Restricted agent tokens cannot use it.
+
+Query parameters are `topic` (required plain words; search operators return
+`400 invalid_parameter`, blank text returns `400 missing_free_text`) and
+optional `limit` (1–50, default 10), `evidence` (1–10, default 3), and `after`
+/ `before` (RFC3339 or YYYY-MM-DD).
+
+The response holds `topic`, `people`, `unsaved_contacts`, and `limits`
+(`pool_full` when more matching messages exist beyond the 200 best ones that
+contacts wrote, or beyond the 2,000 examined to find them, `partial_index` when full-text search was unavailable and fell back to
+subjects and snippets, and `declared_truncated` when more than 5,000 declared
+`ask_me_about` values exist). Each entry splits `score` into `message_score`
+and `declared_boost`, reports `authored_messages` and `citations`, and sets
+`person_id` for a saved person or `participant_id` for an unsaved contact. A
+citation's `sender_authenticated` is true only when the source sets the sender.
+
 ## API compatibility
 
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **6.0.0**.
+it is separate from the binary release version. The current schema is **9.0.0**.
+
+Schema 9.0.0 moves managed drafts from `POST /api/v1/cli/run` to
+`POST /api/v1/cli/draft`. Send a `DraftRequest` with an operation and its
+fields, for example `{"operation":"draft-get","draft_id":"d1","json":true}`.
+The response still streams CLI events as newline-delimited JSON.
+
+Schema 8.0.0 removes `web.theme` and `web.density` from the settings API.
+The browser stores both preferences. Sending either key to
+`PATCH /api/v1/settings` returns HTTP 400.
+
+Schema 7.1.0 answers `message_hidden` for the ID of a message that deduplication hid, so clients do not try that number as a provider ID.
+
+Schema 7.0.0 extends visual upload consent to photos in email bodies.
+Sending `{"consent":true}` on `POST /api/v1/multimodal/build` now covers them as well as attachments.
 
 Schema 6.0.0 returns decimal columns from `POST /api/v1/query` and
 `POST /api/v1/query/archive` as JSON numbers instead of objects with `Width`,
@@ -288,7 +322,7 @@ Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-api
 Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
 If the built-in models are missing, the daemon starts downloading them in the background and returns 503 `visual_models_downloading` with the download size in `message`. Indexing starts after the download.
 For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
-Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
+Send `{"consent":true}` only after the user confirms that attachments and photos in email bodies, and for Voyage part of the message text, may be sent to the provider.
 
 Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 
@@ -2289,6 +2323,8 @@ this feed invalidates them.
 
 Full message details including body and attachment metadata.
 
+Direct reads of a message, attachment, or inline part hidden by [deduplication](usage/deduplication.md) return `404`. An attachment stays available while any visible message uses it. For a hidden numeric `id`, the `GET /api/v1/cli/message` routes return `404` with code `message_hidden` and never try it as a provider message ID. An agent token that cannot read the hidden message is not told it exists.
+
 **Response:**
 
 ```json
@@ -2505,12 +2541,17 @@ People Details, and the MCP loop tools. See [Open loops](usage/open-loops.md)
 for what counts as a loop.
 
 `GET /api/v1/loops` lists loops, oldest first. Optional query parameters are
-`person_id` and `limit` (1 to 200, default 50). The response has these fields:
+`person_id`, `limit` (1 to 200 for each list, default 50), and `cursor`. For the
+next page, pass `next_cursor` as `cursor` with the same person filter. The
+response has these fields:
 
 | Field | Meaning |
 |---|---|
 | `items` | The loops. Each has `kind` (`reply_owed` or `awaiting_reply`), `anchor_message_id` (the message that started the wait), `question_message_ids` (the questions it covers, oldest first), `conversation_id`, `source_id`, `channel` (`email` or `chat`), `counterparty` (`participant_id`, optional `person_id`, `display_name`, `address`), `summary`, `owed_since_at`, and `last_activity_at`. |
-| `truncated` | More loops are open than `limit` returned. |
+| `truncated` | More loops follow this page. |
+| `next_cursor` | Where to continue when `truncated` is true. |
+| `commitments` | Messages with open [promises](usage/open-loops.md#promises), overdue first and then oldest first. Only the first page has them. Each has `id` (such as `c4530`), `message_id`, `direction` (`owed_by` you or `owed_to` you), `counterparty`, `promised_at`, `overdue`, and `promises` (`summary`, `quote`, `start` and `end` rune offsets, and `due_on` when the quote states a date). |
+| `commitments_truncated` | More messages have open promises than `limit` returned. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
 | `behind_sources` | [Accounts that are behind](usage/open-loops.md#accounts-that-are-behind), or `[]`. `person_id` doesn't narrow it. Each has `source_type`, `identifier`, `hint` (what to run or where to look, or why the first sync failed), and, when known, `source_id`, `display_name`, and `last_synced_at`. `source_id` is omitted for a scheduled account that isn't in the archive yet; `identifier` is then the account or the name of its sync job. `last_synced_at` is when a message sync last completed, even a partial one or a manual `import-synctech-sms` of calls only, and is omitted if none has. |
@@ -2531,6 +2572,12 @@ conversation first and return `anchor_message_id`, `state` (`done` or
 
 `POST /api/v1/loops/{message_id}/reopen` clears the decision on that one
 question and returns `state: "open"`.
+
+`POST /api/v1/loops/commitments/{commitment_id}/decision` marks every promise in
+one message. Pass an `id` from `commitments`, and send `{"state": "done"}`,
+`{"state": "open"}`, or `{"state": "snoozed", "until": "<RFC3339 time>"}` with a
+future time. It returns 404 (`commitment_not_found`) when no promise was read
+from that message. Agent tokens cannot use it.
 
 | Status | Error | When |
 |---|---|---|
@@ -3698,8 +3745,16 @@ the job holding the gate, such as `activity-projection` or `attachment-pack`.
 
 ### Messages during cache rebuilds
 
-In auto mode on SQLite, `POST /api/v1/explore` serves live archive rows while
-the analytical cache rebuilds and after a failed build. Date, source, account,
+On SQLite with a usable cache, the first page of `POST /api/v1/explore` can
+include newly saved email when sorted newest first without filters or search.
+Rows marked `not_in_cache: true` can be opened but don't count toward
+`total_count` or bulk selections. If more dated emails have arrived than the
+page limit (500 in the browser), the entire batch waits for the next cache
+build. The same applies if any new row has a key already in the cache, even on
+a later page. Email that sorts beyond the first page also waits.
+
+In auto mode on SQLite without a usable cache, `POST /api/v1/explore` serves
+live archive rows while the cache rebuilds and after a failed build. Date, source, account,
 identity, domain, mailing-list, kind, and full-text filters stay available, and
 responses include a warning about operations that need the cache along with
 recovery instructions after a failed build. An archive with no messages gets
@@ -4373,6 +4428,45 @@ The server is built for local use by default:
 !!! warning
     Exposing the server on a network without authentication gives anyone on that network access to your entire email archive. Keep authentication enabled when binding to non-loopback addresses.
 
+### Use an API key on a shared computer
+
+Without an API key, the daemon cannot tell who sends a request from its own
+computer. It blocks web pages of other sites, but it treats other local
+requests as yours. Another user account can then read and change your archive,
+and can use the daemon to read files that only your account can open. The same
+can apply to requests that arrive through a proxy, an SSH tunnel, or a container
+that shares the computer's network.
+
+If any of these apply to you, set an API key. Create a key file that only you
+can read, next to `config.toml`:
+
+```bash
+(umask 077 && openssl rand -hex 32 > server-api-key)
+```
+
+Then add it to `config.toml` and restart the daemon:
+
+```toml
+[server]
+api_key_file = "server-api-key"
+```
+
+msgvault commands that use this `config.toml` find the key themselves. The Web
+UI asks for it when you sign in, and your own scripts must
+[send it](#authentication).
+
+### CLI commands through a proxy
+
+Run [subset exports](cli-reference.md#create-subset) and
+[Inline setup with a custom executable](cli-reference.md#add-inline) directly
+on the daemon host. Both choose paths on that computer. Inline setup with
+the default executable still works through a proxy.
+
+`POST /api/v1/cli/run` returns HTTP 403 for these path choices when it sees
+`Forwarded`, `X-Forwarded-*`, `Via` or `X-Real-IP`, even with a valid API key.
+This check applies regardless of `trusted_proxies`. A proxy that sends none
+of these headers is indistinguishable from a direct connection.
+
 ### Restricted agent reads
 
 Agent requests authenticate with `X-Msgvault-Agent-Token` instead of the owner
@@ -4411,7 +4505,7 @@ schedules go in `[[accounts]]` sections.
 
 | Key | Default | Description |
 |---|---|---|
-| `api_port` | `0` (auto-select) | Port the server listens on; `0` picks an open port at startup and clients discover it automatically. Set a fixed port for remote/NAS deployments. |
+| `api_port` | `0` (auto-select) | With `0`, msgvault reuses the last automatic port if available. Otherwise it picks and saves a new one. Clients discover the port automatically. Set a fixed port for remote/NAS deployments. |
 | `bind_addr` | `127.0.0.1` | Bind address |
 | `api_key` | — | API key for authentication |
 | `agent_access` | `false` | Enable restricted agent grants; requires an effective API key and a daemon restart after changes |
@@ -4487,17 +4581,34 @@ if not, setup downloads the local model when needed. Both save the
 message-search configuration. Setup then publishes the provider to the running
 daemon and builds the message index. Setup skips missing optional NVIDIA GPU
 packs. To add them, run `msgvault setup providers --local-embeddings` while no
-local embedding server is running; it shows the download size and asks first.
+local embedding server is running; it shows the download size and proceeds without asking.
 Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
-retries the current saved settings and key. A disabled custom provider stays
-off; Turn on activates a disabled built-in provider and downloads its model when
-needed. If a provider is already running,
+retries the current saved settings and key. If the saved provider is off,
+`POST` turns it back on, including Ollama, a hosted provider, or your own
+server, and resumes an unfinished index for the same model and settings. It
+downloads a missing model only for the built-in provider. If a provider is already running,
 the setup retry uses its running settings; changes waiting for a restart stay
 pending. Document and people consent stay separate from message activation.
 
-Both routes require owner access. `POST` returns `202` for a new or
-already-running setup, or `503 unavailable` when setup cannot be admitted.
+Call `DELETE /api/v1/embeddings/local` with no body to turn off search by
+meaning without a restart. It stops a running setup, scheduled indexing, and
+`msgvault embeddings build`, then saves `[vector] enabled = false` so search
+stays off after a restart. The provider settings and the index stay saved for
+the next `POST`. While search is off, `mode=auto` returns full-text results with
+`fallback_reason` set to `vector_not_enabled`, and message searches with
+`mode=vector` or `mode=hybrid` and semantic person search return
+`503 vector_not_enabled`. Photo search keeps
+its own setting. If built-in photo search is on, `DELETE` also saves
+`enabled = true` and `provider = "builtin"` under `[vector.multimodal]` where
+they're missing, because photos are on by default only while search by meaning is.
+
+All three routes require owner access. `POST` returns `202` for a new or
+already-running setup, or `503 unavailable` when setup cannot be admitted,
+including while a `DELETE` is in progress. `DELETE` returns `204 No Content` on success,
+or `503 unavailable` when another `DELETE` is in progress, the
+settings cannot be saved, or local setup is unavailable. If the save fails,
+search stays on, but a setup it already stopped does not resume.
 `GET` returns `503 unavailable` when inspection fails or local setup is
 unavailable. Failures after admission appear in the polled `error` field. For
 index coverage and throughput, use
@@ -4582,13 +4693,21 @@ a binary type that sniffing misses, and they do not detect non-English text
 such as `Tu código es 482913`. Lists and threads classify a message whose body
 exists only in its original MIME using subject, snippet, title, and filenames.
 
-Search rows are masked in place without changing membership or counts.
+Lists mask rows in place without changing membership or counts. A search that
+uses the text, subject, or attachment names of messages leaves a message with
+verification content out of its results, counts, and statistics, so that a match
+cannot confirm a guessed code.
+
+The daemon checks new and changed messages for this in the background while
+agent access is on. Until a message was checked, these searches leave it out as
+well. After an upgrade, or when you turn on agent access, the whole archive is
+checked once, and agents without `verification.read` can miss messages until that
+is done. Your own searches are not affected.
 
 Without `verification.read`, `draft-reply` refuses a parent that contains
 verification content with `not_permitted`, draft reads return only the metadata
 of a draft that contains it in its text or in a text attachment, and
 `draft-edit` refuses to change such a mail draft.
 
-Search can still confirm a withheld value through exact or prefix queries; a
-later slice covers this known limit. Grant `verification.read` only when the
-delegated reader should receive verification content.
+Grant `verification.read` only when the delegated reader should receive
+verification content.

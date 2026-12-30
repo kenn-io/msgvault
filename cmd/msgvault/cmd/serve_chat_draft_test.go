@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -61,8 +62,8 @@ func TestChatDraftReplyIncomingSender(t *testing.T) {
 				grant = &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier, IncomingSenderKeys: tc.keys}}}
 			}
 			var output strings.Builder
-			req := api.CLIRunRequest{Grant: grant, Args: []string{api.CLIRunDraftComposeCommand, "--conversation", strconv.FormatInt(conversation, 10), "--reply-to", strconv.FormatInt(messages[tc.sender], 10), "--body", "reply", "--json"}}
-			err := adapter.runCLIComposeDraft(t.Context(), req, func(event api.CLIRunEvent) error { output.WriteString(event.Data); return nil })
+			req := apiprotocol.DraftRequest{Operation: api.DraftCompose, Conversation: &conversation, ReplyTo: new(messages[tc.sender]), Body: new("reply"), JSON: true}
+			err := adapter.RunDraft(t.Context(), req, grant, func(event api.CLIRunEvent) error { output.WriteString(event.Data); return nil })
 			if tc.allowed {
 				requirements.NoError(err)
 				assertions.Contains(output.String(), "provider-"+tc.sender)
@@ -158,16 +159,11 @@ func TestChatDraftDelegatedGrantIsSourceScoped(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		var out strings.Builder
 		emit := func(event api.CLIRunEvent) error { out.WriteString(event.Data); return nil }
-		req := api.CLIRunRequest{Args: args, Grant: grant}
-		runner := adapter.runCLIDraftLifecycle
-		if args[0] == api.CLIRunDraftComposeCommand {
-			runner = adapter.runCLIComposeDraft
-		}
-		err := runner(t.Context(), req, emit)
+		err := adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, emit)
 		return out.String(), err
 	}
 
-	createdJSON, err := run(api.CLIRunDraftComposeCommand, "--conversation", strconv.FormatInt(grantedConversation, 10), "--body", "ok", "--json")
+	createdJSON, err := run(api.DraftCompose, "--conversation", strconv.FormatInt(grantedConversation, 10), "--body", "ok", "--json")
 	require.NoError(err)
 	var created chatDraftOutput
 	require.NoError(json.Unmarshal([]byte(createdJSON), &created))
@@ -175,13 +171,13 @@ func TestChatDraftDelegatedGrantIsSourceScoped(t *testing.T) {
 	owned, err := st.CreateChatDraftContext(t.Context(), otherConversation, 0, "private", chatDraftAuthorizer(nil))
 	require.NoError(err)
 	for _, args := range [][]string{
-		{api.CLIRunDraftComposeCommand, "--conversation", strconv.FormatInt(otherConversation, 10), "--body", "x"},
-		{api.CLIRunDraftGetCommand, "--conversation", strconv.FormatInt(otherConversation, 10)},
-		{api.CLIRunDraftGetCommand, owned.DraftID},
-		{api.CLIRunDraftGetCommand, "chat-draft-missing"},
-		{api.CLIRunDraftGetCommand, created.DraftID},
-		{api.CLIRunDraftGetCommand, "--conversation", strconv.FormatInt(grantedConversation, 10)},
-		{api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "needs draft.edit"},
+		{api.DraftCompose, "--conversation", strconv.FormatInt(otherConversation, 10), "--body", "x"},
+		{api.DraftGet, "--conversation", strconv.FormatInt(otherConversation, 10)},
+		{api.DraftGet, owned.DraftID},
+		{api.DraftGet, "chat-draft-missing"},
+		{api.DraftGet, created.DraftID},
+		{api.DraftGet, "--conversation", strconv.FormatInt(grantedConversation, 10)},
+		{api.DraftEdit, created.DraftID, "--revision", "1", "--body", "needs draft.edit"},
 	} {
 		out, err := run(args...)
 		require.Error(err, args)
@@ -215,21 +211,21 @@ func TestChatDraftLifecycleRedactsBodyAndReplyParent(t *testing.T) {
 	adapter := &storeAPIAdapter{store: st}
 	run := func(grant *agentgrant.Grant, args ...string) (string, error) {
 		var output strings.Builder
-		err := adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+		err := adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 			output.WriteString(event.Data)
 			return nil
 		})
 		return output.String(), err
 	}
 
-	withEdit, err := run(grantFor(agentgrant.PermissionDraftEdit), api.CLIRunDraftGetCommand, draft.DraftID, "--json")
+	withEdit, err := run(grantFor(agentgrant.PermissionDraftEdit), api.DraftGet, draft.DraftID, "--json")
 	requirements.NoError(err)
 	assertions.Contains(withEdit, body)
 	assertions.Contains(withEdit, nativeParentID)
 	scopedEdit := grantFor(agentgrant.PermissionDraftEdit)
 	scopedEdit.Sources[0].IncomingSenderKeys = []string{"allowed@example.test"}
 	for _, target := range [][]string{{draft.DraftID}, {"--conversation", strconv.FormatInt(conversationID, 10)}} {
-		out, err := run(scopedEdit, append([]string{api.CLIRunDraftGetCommand, "--json"}, target...)...)
+		out, err := run(scopedEdit, append([]string{api.DraftGet, "--json"}, target...)...)
 		requirements.NoError(err)
 		assertions.Contains(out, draft.DraftID)
 		assertions.Contains(out, body)
@@ -242,10 +238,10 @@ func TestChatDraftLifecycleRedactsBodyAndReplyParent(t *testing.T) {
 		json bool
 		list bool
 	}{
-		{name: "get text", args: []string{api.CLIRunDraftGetCommand, draft.DraftID}},
-		{name: "get JSON", args: []string{api.CLIRunDraftGetCommand, draft.DraftID}, json: true},
-		{name: "list text", args: []string{api.CLIRunDraftGetCommand, "--conversation", strconv.FormatInt(conversationID, 10)}, list: true},
-		{name: "list JSON", args: []string{api.CLIRunDraftGetCommand, "--conversation", strconv.FormatInt(conversationID, 10)}, json: true, list: true},
+		{name: "get text", args: []string{api.DraftGet, draft.DraftID}},
+		{name: "get JSON", args: []string{api.DraftGet, draft.DraftID}, json: true},
+		{name: "list text", args: []string{api.DraftGet, "--conversation", strconv.FormatInt(conversationID, 10)}, list: true},
+		{name: "list JSON", args: []string{api.DraftGet, "--conversation", strconv.FormatInt(conversationID, 10)}, json: true, list: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -270,7 +266,7 @@ func TestChatDraftLifecycleRedactsBodyAndReplyParent(t *testing.T) {
 		})
 	}
 
-	deleted, err := run(grantFor(agentgrant.PermissionDraftDelete), api.CLIRunDraftDeleteCommand, draft.DraftID, "--revision", "1", "--json")
+	deleted, err := run(grantFor(agentgrant.PermissionDraftDelete), api.DraftDelete, draft.DraftID, "--revision", "1", "--json")
 	requirements.NoError(err)
 	assertions.NotContains(deleted, body)
 	var deletedJSON chatDraftOutput
@@ -282,7 +278,7 @@ func TestChatDraftLifecycleRedactsBodyAndReplyParent(t *testing.T) {
 
 	textDraft, err := st.CreateChatDraftContext(t.Context(), conversationID, 0, body, chatDraftAuthorizer(nil))
 	requirements.NoError(err)
-	deletedText, err := run(grantFor(agentgrant.PermissionDraftDelete), api.CLIRunDraftDeleteCommand, textDraft.DraftID, "--revision", "1")
+	deletedText, err := run(grantFor(agentgrant.PermissionDraftDelete), api.DraftDelete, textDraft.DraftID, "--revision", "1")
 	requirements.NoError(err)
 	assertions.Contains(deletedText, textDraft.DraftID)
 	assertions.NotContains(deletedText, body)

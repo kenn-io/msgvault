@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/calcontrol"
 	"go.kenn.io/msgvault/internal/config"
@@ -148,13 +149,17 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 		return server, daemon, owner
 	}
 
+	policyStore := testutil.NewTestStore(t)
+	_, _, policyOwner := newDaemon(t, policyStore, "team@example.com")
 	for _, policy := range []store.DeliveryPolicy{store.DeliveryOff, store.DeliveryDraftOnly} {
 		for _, updates := range []string{"all", "externalOnly"} {
 			for _, scope := range []string{"calendar config", "calendar identifier", "Gmail before sync", "Gmail after sync", "Gmail without a type"} {
 				t.Run(fmt.Sprintf("source %s %s %s", policy, updates, scope), func(t *testing.T) {
 					const account, calendar = "person@example.com", "team@example.com"
 					const syncConfig = `{"account_email":"person@example.com","calendar_id":"team@example.com"}`
-					st := testutil.NewTestStore(t)
+					st := policyStore
+					_, err := st.DB().ExecContext(t.Context(), `DELETE FROM sources`)
+					require.NoError(t, err, "each case starts without accounts")
 					kind, identifier := sourceTypeCalendar, account+"/"+calendar
 					if scope == "calendar config" {
 						// Older calendars keep a mixed-case identifier, so only their config matches.
@@ -180,10 +185,9 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 						SourceID: source.ID, Policy: policy, ExpectedRevision: 1, Actor: "owner", Reason: "pause",
 					})
 					require.NoError(t, err)
-					_, _, owner := newDaemon(t, st, calendar)
 					before := creates.Load()
 					for _, dryRun := range []bool{true, false} {
-						cmd := newCalendarControlCmd(owner.ControlCalendar)
+						cmd := newCalendarControlCmd(policyOwner.ControlCalendar)
 						cmd.SetArgs([]string{"create", calendar, "--account", account, "--summary", "Planning",
 							"--from", "2026-10-02T09:00:00Z", "--to", "2026-10-02T10:00:00Z",
 							"--attendees", "guest@example.test", "--send-updates", updates, fmt.Sprintf("--dry-run=%t", dryRun)})
@@ -300,7 +304,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	primaryResponse := httptest.NewRecorder()
 	server.Router().ServeHTTP(primaryResponse, primaryRequest)
 	assertions.Equal(http.StatusForbidden, primaryResponse.Code)
-	var primaryError api.ErrorResponse
+	var primaryError apiwire.ErrorResponse
 	requirements.NoError(json.Unmarshal(primaryResponse.Body.Bytes(), &primaryError))
 	assertions.Equal(calcontrol.ErrDenied.Error(), primaryError.Message)
 	request.CalendarID = "other@example.com"
@@ -343,7 +347,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 func TestCalendarControlDelegatedSetupHidesConfiguration(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	team, err := st.GetOrCreateSource(sourceTypeCalendar, "person@example.com/team@example.com")
 	requirements.NoError(err)
 	other, err := st.GetOrCreateSource(sourceTypeCalendar, "person@example.com/other@example.com")
@@ -395,7 +399,7 @@ func TestCalendarControlDelegatedSetupHidesConfiguration(t *testing.T) {
 			response := httptest.NewRecorder()
 			server.Router().ServeHTTP(response, request)
 			assertions.Equal(http.StatusForbidden, response.Code, response.Body.String())
-			var result api.ErrorResponse
+			var result apiwire.ErrorResponse
 			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &result))
 			assertions.Equal(calcontrol.ErrDenied.Error(), result.Message)
 			assertions.NotContains(response.Body.String(), credentialPath)

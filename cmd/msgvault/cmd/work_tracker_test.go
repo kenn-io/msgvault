@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 )
 
 type fakeDaemonWorkTracker struct {
@@ -66,7 +67,7 @@ func TestCombineWorkTrackersBeginsAndReleasesAll(t *testing.T) {
 	first := &fakeDaemonWorkTracker{allow: true, name: "first", events: &events}
 	second := &fakeDaemonWorkTracker{allow: true, name: "second", events: &events}
 
-	tracker := combineWorkTrackers(nil, first, second)
+	tracker := daemonjobs.Combine(nil, first, second)
 	done, ok := tracker.BeginWork()
 	require.True(t, ok, "BeginWork")
 	done()
@@ -93,7 +94,7 @@ func TestCombineWorkTrackersUnwindsWhenLaterTrackerRejects(t *testing.T) {
 	first := &fakeDaemonWorkTracker{allow: true, name: "first", events: &events}
 	second := &fakeDaemonWorkTracker{allow: false, name: "second", events: &events}
 
-	tracker := combineWorkTrackers(first, second)
+	tracker := daemonjobs.Combine(first, second)
 	done, ok := tracker.BeginWork()
 	assert.False(ok, "BeginWork")
 	done()
@@ -115,7 +116,7 @@ func TestServeSchedulerReportsActualGateHolder(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		gate := api.NewSerialOperationGate()
-		sched, media := newServeSchedulers(nil, testDiscardLogger(), &fakeDaemonWorkTracker{allow: true}, gate, nil)
+		sched, media := daemonjobs.New(nil, testDiscardLogger(), &fakeDaemonWorkTracker{allow: true}, gate, nil)
 		defer func() { <-sched.Stop().Done(); <-media.Stop().Done() }()
 		release := make(chan struct{})
 		require.NoError(sched.AddJob(scheduler.Job{Name: "activity-projection", Schedule: "0 0 1 1 *", Run: func(context.Context) error {

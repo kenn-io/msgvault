@@ -463,12 +463,13 @@ func TestCollectionShowPrintsReadableSourceNames(t *testing.T) {
 	require.NoError(err, "create collection")
 	startStoreAPIDaemon(t, tmpDir, st, nil)
 
-	done := captureStdout(t)
 	cmd := &cobra.Command{}
 	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
-	require.NoError(runCollectionShow(cmd, []string{"team"}), "runCollectionShow")
-	out := done()
+	coll, err := runCollectionShow(cmd, []string{"team"})
+	require.NoError(err, "runCollectionShow")
+	var output bytes.Buffer
+	require.NoError(renderCollectionShow(&output, coll))
+	out := output.String()
 
 	assert.Contains(out, "Personal (id ", "missing display name in output")
 	assert.Contains(out, "bob@example.com (id ", "missing identifier in output")
@@ -525,10 +526,10 @@ func TestResolveAccountListNumericFallthroughResolvesIdentifier(t *testing.T) {
 
 func TestCollectionListAlignsWideNames(t *testing.T) {
 	var out bytes.Buffer
-	renderCollectionList(&out, []daemonclient.CLICollection{
+	require.NoError(t, renderCollectionList(&out, []daemonclient.CLICollection{
 		{Name: "仕事のメール", SourceIDs: []int64{1, 2}, MessageCount: 12},
 		{Name: "Family", SourceIDs: []int64{3}, MessageCount: 3},
-	})
+	}))
 
 	assert.Equal(t, "NAME          SOURCES  MESSAGES\n"+
 		"仕事のメール  2        12\n"+

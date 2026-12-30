@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/identityindex"
@@ -304,22 +306,26 @@ func syncStagedMoveContents(source string) error {
 	return nil
 }
 
-// syncDestinationParents flushes the renamed destination's parent directory
-// and every ancestor up to (and including) the analytics root. Append
-// publications MkdirAll new partition paths (e.g. messages/year=2026), and
-// syncing only the immediate parent would leave the new directory's own
-// entry in ITS parent undurable — a crash could then drop the whole
-// partition while the committed marker survives.
-func syncDestinationParents(destination, analyticsDir string) error {
+// Flush each directory up to the analytics root once before committing the
+// marker. An append can create messages/year=2026, so its entry in messages
+// must reach disk too.
+func syncDestinationParents(moves []cachePublishMove, analyticsDir string, flushLimit int) error {
 	root := filepath.Clean(analyticsDir)
-	for dir := filepath.Dir(filepath.Clean(destination)); ; dir = filepath.Dir(dir) {
-		if err := atomicfile.SyncDir(dir); err != nil {
-			return fmt.Errorf("sync destination parent: %w", err)
-		}
-		if dir == root || dir == filepath.Dir(dir) {
-			return nil
+	directories := make(map[string]bool)
+	for _, move := range moves {
+		for dir := filepath.Dir(move.destination); !directories[dir]; dir = filepath.Dir(dir) {
+			directories[dir] = true
+			if dir == root {
+				break
+			}
 		}
 	}
+	var flushes errgroup.Group
+	flushes.SetLimit(flushLimit)
+	for dir := range directories {
+		flushes.Go(func() error { return atomicfile.SyncDir(dir) })
+	}
+	return WrapError(flushes.Wait(), "sync published cache datasets")
 }
 
 func publishCache(
@@ -355,10 +361,17 @@ func publishCacheWithBeforeMarker(
 	// Rename publishes names, not contents: without flushing the staged
 	// files first, a crash after publication could commit a marker that
 	// references parquet files whose pages never reached disk.
+	// Bound open files by dataset count, even when an append spans many years.
+	flushLimit := len(plan.datasets())
+	var flushes errgroup.Group
+	flushes.SetLimit(flushLimit)
 	for _, move := range moves {
-		if err := syncStagedMoveContents(move.source); err != nil {
-			return fmt.Errorf("sync staged cache dataset %s: %w", move.dataset, err)
-		}
+		flushes.Go(func() error {
+			return WrapError(syncStagedMoveContents(move.source), move.dataset)
+		})
+	}
+	if err := flushes.Wait(); err != nil {
+		return fmt.Errorf("sync staged cache dataset: %w", err)
 	}
 	var state cachepub.CacheSyncState
 	if err := json.Unmarshal(stateData, &state); err != nil {
@@ -414,14 +427,14 @@ func publishCacheWithBeforeMarker(
 		if err := atomicfile.Replace(move.source, move.destination); err != nil {
 			return fmt.Errorf("publish cache dataset %s: %w", move.dataset, err)
 		}
-		if err := syncDestinationParents(move.destination, analyticsDir); err != nil {
-			return fmt.Errorf("sync published cache dataset %s: %w", move.dataset, err)
-		}
 		if cachePublicationAfterMoveHook != nil {
 			if err := cachePublicationAfterMoveHook(move.dataset); err != nil {
 				return err
 			}
 		}
+	}
+	if err := syncDestinationParents(moves, analyticsDir, flushLimit); err != nil {
+		return err
 	}
 	if beforeMarker != nil {
 		if err := beforeMarker(); err != nil {

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -101,7 +102,7 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 	}{
 		{name: "cancel during startup", startupAttempts: 1, outcome: "startup canceled"},
 		{name: "missing engine", startupAttempts: 1, outcome: "unavailable", wantErr: api.ErrSQLQueryEngineUnavailable.Error()},
-		{name: "plain query", startupAttempts: 2, outcome: "published", pending: []string{"queued", "running"}},
+		{name: "plain query", startupAttempts: 1, outcome: "published", pending: []string{"queued"}},
 		{name: "fresh query", fresh: true, startupAttempts: 1, outcome: "published"},
 		{name: "failed build", fresh: true, outcome: "failed", wantErr: "synthetic build failure"},
 		{name: "missing job", outcome: "missing", wantErr: "Analytics cache build not found"},
@@ -137,7 +138,7 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 						message = test.wantErr
 					}
 					w.WriteHeader(http.StatusServiceUnavailable)
-					assert.NoError(json.NewEncoder(w).Encode(api.ErrorResponse{Error: "engine_unavailable", Message: message}))
+					assert.NoError(json.NewEncoder(w).Encode(apiwire.ErrorResponse{Error: "engine_unavailable", Message: message}))
 					return
 				}
 				if attempt == test.startupAttempts+1 {

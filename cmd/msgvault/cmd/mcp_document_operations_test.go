@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -34,7 +35,7 @@ func (s *documentScheduler) JobStatus() []api.JobStatus {
 
 func TestMCPDocumentMirrorStatusProjection(t *testing.T) {
 	requirements := require.New(t)
-	f := storetest.New(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
 	cfg.Integrations.Docbank.Enabled = true
@@ -49,7 +50,7 @@ func TestMCPDocumentMirrorStatusProjection(t *testing.T) {
 		Store:              f.Store,
 		Scheduler:          &documentScheduler{},
 		Logger:             slog.New(slog.DiscardHandler),
-		DocbankAttachments: &api.DocbankAttachmentReader{Store: f.Store, Destination: "destination", Folder: "/private/path"},
+		DocbankAttachments: &mediasearch.DocbankAttachmentReader{Store: f.Store, Destination: "destination", Folder: "/private/path"},
 	})
 	backend := sourceOperationFixture(t, server)
 	session := loopOperationMCPSession(t, backend, nil, nil)

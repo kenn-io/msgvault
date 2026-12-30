@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -215,6 +216,7 @@ type CLIHybridSearchRequest struct {
 	Offset         int
 	IncludeMatches bool
 	MinScore       float64
+	Rerank         *bool
 }
 
 type CLIHybridSearch struct {
@@ -230,12 +232,22 @@ type CLIHybridSearch struct {
 	HasMore               bool
 	RankingLimitReached   int
 	CandidateLimitReached int
+	Rerank                *CLIHybridRerank
 }
 
 type CLIHybridSearchTimings struct {
 	QueryEmbeddingMS int64 `json:"query_embedding_ms"`
 	RetrievalMS      int64 `json:"retrieval_ms"`
 	HydrationMS      int64 `json:"hydration_ms"`
+	RerankMS         int64 `json:"rerank_ms,omitzero"`
+}
+
+// CLIHybridRerank reports the daemon's rerank stage.
+type CLIHybridRerank struct {
+	Applied    bool   `json:"applied"`
+	Model      string `json:"model"`
+	Candidates int    `json:"candidates"`
+	Fallback   string `json:"fallback,omitempty"`
 }
 
 type CLIHybridGeneration struct {
@@ -256,6 +268,7 @@ type CLIHybridSearchResult struct {
 	RRFScore         *float64
 	BM25Score        *float64
 	VectorScore      *float64
+	RerankScore      *float64
 	SubjectBoosted   bool
 	Matches          []CLIHybridSearchMatch
 	MatchesTruncated bool
@@ -451,6 +464,7 @@ type cliStreamEvent struct {
 
 const (
 	apiErrorCodeMessageNotFound = "message_not_found"
+	apiErrorCodeMessageHidden   = "message_hidden"
 )
 
 // InitCLIArchive runs setup-style startup work through the CLI-compatible API.
@@ -631,6 +645,19 @@ func (c *Client) RunCLIRepairMessageWithPreflight(
 		&generated.RepairMessageCLIRequestOptions{Body: &req},
 		output,
 	)
+}
+
+func (c *Client) RunDraft(ctx context.Context, req apiprotocol.DraftRequest, output func(stream, data string) error) error {
+	body := generated.RunDraftBody{
+		Operation: generated.DraftRequestOperation(req.Operation), DraftID: optionalString(req.DraftID),
+		Account: req.Account, SourceID: req.SourceID, From: req.From, To: req.To, Cc: req.Cc, Bcc: req.Bcc,
+		Subject: req.Subject, Body: req.Body, Conversation: req.Conversation, ReplyTo: req.ReplyTo, Revision: req.Revision,
+		All: optionalBool(req.All), Strict: optionalBool(req.Strict), ValidateOnly: optionalBool(req.ValidateOnly), JSON: optionalBool(req.JSON),
+	}
+	if req.MessageID != 0 {
+		body.MessageID = &req.MessageID
+	}
+	return c.runCLIStream(ctx, "/api/v1/cli/draft", "run", &generated.RunDraftRequestOptions{Body: &body}, output)
 }
 
 func (c *Client) RunCLICommand(
@@ -1010,6 +1037,7 @@ func (c *Client) GetCLIHybridSearch(
 				Offset:          optionalPositiveInt64(req.Offset),
 				IncludeMatches:  optionalBool(req.IncludeMatches),
 				MinScore:        optionalFloat32(req.MinScore),
+				Rerank:          req.Rerank,
 				Sender:          optionalString(req.Filter.Sender),
 				Recipient:       optionalString(req.Filter.Recipient),
 				Domain:          optionalString(req.Filter.Domain),
@@ -1501,7 +1529,10 @@ func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDe
 				Query: &generated.GetCLIMessageQuery{ID: id},
 			})
 		},
-		func(*generated.GetCLIMessageResp) error {
+		func(resp *generated.GetCLIMessageResp) error {
+			if err := originalExportError(APIResponseError(resp, nil)); errors.Is(err, visibility.ErrMessageHidden) {
+				return err
+			}
 			return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
 		},
 	)

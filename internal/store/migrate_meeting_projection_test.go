@@ -100,16 +100,14 @@ func TestMeetingProjectionCopySubsetRebuildsFromLegacyEvidence(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
 			path := filepath.Join(t.TempDir(), "source.db")
-			st, err := OpenForTest(t.Context(), path)
-			requirements.NoError(err)
-			requirements.NoError(st.InitSchema())
+			st := sqliteTestStoreAt(t, path)
 			_, id := projectionFixture(t, st, "subset", "meeting_json", meetingProjectionRaw)
 			if legacy {
 				removeMeetingProjectionSchema(t, st)
 			}
 			requirements.NoError(st.Close())
 			dest := filepath.Join(t.TempDir(), "subset")
-			_, err = CopySubset(t.Context(), path, dest, 100, false)
+			_, err := CopySubset(t.Context(), path, dest, 100, false)
 			requirements.NoError(err)
 			copied, err := OpenForTest(t.Context(), filepath.Join(dest, "msgvault.db"))
 			requirements.NoError(err)

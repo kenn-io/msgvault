@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 // Incremental syncs each of the account's existing calendar sources from its
@@ -176,9 +177,9 @@ func (s *Syncer) retireCalendar(ctx context.Context, src *store.Source, cal gcal
 // (recorded to sync_run_items), it fails the run and leaves the cursor untouched
 // so the next sync re-delivers and retries the failed events rather than losing
 // them. A 410 surfaces as ErrSyncTokenExpired for the caller to self-heal.
-func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal gcal.Calendar, result *Result) error {
+func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal gcal.Calendar, result *Result) (retErr error) {
 	rederive.Heal(ctx, s.logger, s.store, src)
-	syncID, err := s.store.StartSync(src.ID, "incremental")
+	syncID, err := s.store.StartSyncContext(context.WithoutCancel(ctx), src.ID, "incremental")
 	if err != nil {
 		return fmt.Errorf("start sync: %w", err)
 	}
@@ -186,9 +187,14 @@ func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal
 	scoped.store = s.store.ScopedToSync(src.ID, syncID)
 	s = &scoped
 	fail := func(e error) error {
-		_ = s.store.FailSync(syncID, e.Error())
+		_ = s.store.FailSyncContext(context.WithoutCancel(ctx), syncID, e.Error())
 		return e
 	}
+	defer func() {
+		if syncerr.Recovered(recover(), &retErr) {
+			_ = fail(retErr)
+		}
+	}()
 
 	token := src.SyncCursor.String
 	pageToken := ""
@@ -223,7 +229,7 @@ func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal
 			added, updated, perr := s.persistOne(ctx, src.ID, cal, ev, result)
 			if perr != nil {
 				cp.ErrorsCount++
-				s.recordItemError(syncID, ev.ID, perr)
+				s.recordItemError(ctx, syncID, ev.ID, perr)
 				continue
 			}
 			cp.MessagesProcessed++
@@ -240,7 +246,7 @@ func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal
 		}
 		pageToken = page.NextPageToken
 		cp.PageToken = pageToken
-		if err := s.store.UpdateSyncCheckpoint(syncID, &cp); err != nil {
+		if err := s.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &cp); err != nil {
 			return fail(fmt.Errorf("checkpoint: %w", err))
 		}
 		if pageToken == "" {
@@ -282,8 +288,8 @@ func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal
 	return nil
 }
 
-func (s *Syncer) recordItemError(syncID int64, eventID string, err error) {
-	_ = s.store.RecordSyncRunItem(store.SyncRunItem{
+func (s *Syncer) recordItemError(ctx context.Context, syncID int64, eventID string, err error) {
+	_ = s.store.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{
 		SyncRunID:       syncID,
 		SourceMessageID: eventID,
 		Phase:           "ingest",

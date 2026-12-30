@@ -2,17 +2,13 @@ package cmd
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/messageimport"
+	"go.kenn.io/msgvault/internal/importcmd"
 )
 
-func newImportMessagesCmd() *cobra.Command {
-	var attachmentsRoot string
+func newImportMessagesCmd(run importRunner) *cobra.Command {
+	var opts importcmd.MessagesOptions
 	cmd := &cobra.Command{
 		Use:   "import-messages <file.jsonl>",
 		Short: "Import messages from a file of message import API requests",
@@ -44,70 +40,13 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-			}
-			return runImportMessages(cmd, args[0], attachmentsRoot)
+			opts.Path = args[0]
+			return run(cmd, args, func(ctx context.Context, archive importcmd.Archive) error { return archive.Messages(ctx, opts) })
 		},
 	}
-	cmd.Flags().StringVar(&attachmentsRoot, "attachments-root", "",
+	cmd.Flags().StringVar(&opts.AttachmentsRoot, "attachments-root", "",
 		"directory attachment files are read from (default: the messages file's directory)")
 	return cmd
 }
 
-func runImportMessages(cmd *cobra.Command, path, attachmentsRoot string) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	if attachmentsRoot == "" {
-		attachmentsRoot = filepath.Dir(path)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open messages file: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Re-run to finish the import.")
-	defer stop()
-
-	out := cmd.OutOrStdout()
-	importer := messageimport.NewImporter(st, messageimport.Hooks{
-		AfterSourceSetup: func() error {
-			// The source is already created; a stop request must not skip
-			// its migrations.
-			return runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(ctx), st, state)
-		},
-	}).WithLogger(state.logger)
-	total, importErr := importer.ImportFile(ctx, f, messageimport.FileOptions{
-		AttachmentsDir:  state.cfg.AttachmentsDir(),
-		AttachmentsRoot: attachmentsRoot,
-		Skipped: func(line int, err error) {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "line %d: %v\n", line, err)
-		},
-		SourceDone: func(source messageimport.MessageImportSource, r messageimport.BatchResult) {
-			_, _ = fmt.Fprintf(out, "%s: %d created, %d updated, %d unchanged\n",
-				source.Identifier, r.Created, r.Updated, r.Unchanged)
-		},
-	})
-	_, _ = fmt.Fprintf(out, "Messages: %d created, %d updated, %d unchanged, %d %s skipped\n",
-		total.Created, total.Updated, total.Unchanged, total.Invalid, plural(int64(total.Invalid), "line", "lines"))
-	if total.AttachmentsStored+total.AttachmentsSkipped > 0 {
-		_, _ = fmt.Fprintf(out, "Attachments: %d stored, %d not stored\n", total.AttachmentsStored, total.AttachmentsSkipped)
-	}
-	if importErr == nil && total.Invalid > 0 {
-		importErr = fmt.Errorf("%d %s not imported", total.Invalid, plural(int64(total.Invalid), "line was", "lines were"))
-	}
-	// Refresh even when no message changed: confirming an account address
-	// changes which messages count as sent. The refresh skips a current cache,
-	// and it must reach messages committed before a cancellation or failure.
-	cacheErr := rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
-	return errors.Join(importErr, cacheErr)
-}
-
-func init() { rootCmd.AddCommand(newImportMessagesCmd()) }
+func init() { rootCmd.AddCommand(newImportMessagesCmd(forwardImport)) }

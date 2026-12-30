@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // participantDisplaySQL formats a participant joined as `p` (with the
@@ -710,6 +711,9 @@ func (s *Store) buildMessageSearchSQLMode(ctx context.Context, q *search.Query, 
 	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	scope += incoming
 	scopeArgs = append(scopeArgs, incomingArgs...)
+	if sourcescope.HidesCodes(ctx) && q.TestsContent() {
+		scope += " AND " + sourcescope.CodeFreeCondition("m")
+	}
 	plan.where += scope
 	plan.args = append(plan.args, scopeArgs...)
 	return plan
@@ -728,6 +732,8 @@ func (s *Store) buildMessageSearchSQLWithVisibilityMode(ctx context.Context, q *
 	plan.where = strings.Join(plan.conditions, " AND ")
 	return plan
 }
+
+var recipientEligibility = FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")
 
 func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs bool) messageSearchSQL {
 	if q.HasOR() {
@@ -968,22 +974,12 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := s.recipientAddressMatch(addr)
-			if !rowIDs {
-				operators = append(operators, searchOperator{condition: len(conditions), matching: fmt.Sprintf(`SELECT mr2.message_id FROM message_recipients mr2 INDEXED BY idx_message_recipients_participant
-					WHERE mr2.recipient_type = '%s' AND mr2.participant_id IN
-					(SELECT p2.id FROM participants p2 WHERE %s
-					AND %s)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")), args: []any{arg}})
+			condition, matching, recipientArgs := search.RecipientLookup(group.role, addr, recipientEligibility, s.dialect.UnicodeLowerExpression, s.IsPostgreSQL())
+			if !rowIDs && matching != "" {
+				operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: recipientArgs})
 			}
-			conditions = append(conditions, fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM message_recipients mr2
-			JOIN participants p2 ON p2.id = mr2.participant_id
-			WHERE mr2.message_id = m.id
-			AND mr2.recipient_type = '%s'
-			AND %s
-			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
-			args = append(args, arg)
+			conditions = append(conditions, condition)
+			args = append(args, recipientArgs...)
 		}
 	}
 	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.FoldExpression("l2.name") + ` LIKE ` + s.dialect.FoldExpression("?") + ` ESCAPE '\')`
@@ -1119,16 +1115,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := s.recipientAddressMatch(addr)
-			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
-			SELECT 1 FROM message_recipients mr2
-			JOIN participants p2 ON p2.id = mr2.participant_id
-			WHERE mr2.message_id = m.id
-			AND mr2.recipient_type = '%s'
-			AND %s
-			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
-			args = append(args, arg)
+			condition, recipientArgs := search.RecipientExclusion(group.role, addr, recipientEligibility, s.dialect.UnicodeLowerExpression)
+			conditions = append(conditions, condition)
+			args = append(args, recipientArgs...)
 		}
 	}
 	for _, lbl := range q.Exclude.Labels {
@@ -1391,20 +1380,6 @@ func (s *Store) searchMessagesQueryNoFTS(
 	return s.searchMessagesQueryImpl(ctx, q, offset, limit, false)
 }
 
-// recipientAddressMatch compares participant p2's email address with one
-// to:, cc:, or bcc: value. A complete mailbox must match exactly, ignoring
-// case. Match domains and dotted names at address boundaries and other fragments anywhere.
-func (s *Store) recipientAddressMatch(addr string) (string, any) {
-	addr = strings.ToLower(addr)
-	if condition, pattern, ok := search.DottedAddressMatch("p2.email_address", addr, s.dialect.UnicodeLowerExpression); ok {
-		return condition, pattern
-	}
-	if address, err := search.ParseAccountAddress(addr); err == nil {
-		return "LOWER(p2.email_address) = ?", address
-	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, "%" + escapeLike(addr) + "%"
-}
-
 // escapeLike escapes SQL LIKE special characters (%, _) so they are
 // matched literally. The escaped string should be used with ESCAPE '\'.
 func escapeLike(s string) string {
@@ -1484,25 +1459,6 @@ func (s *Store) searchMessagesLike(query string, offset, limit int) ([]APIMessag
 
 type nullableTimestamp = sqliteutil.NullableTimestamp
 
-// requiredTimestamp rejects missing or malformed values. Feed watermarks are
-// cursor state, so silently treating corruption as a zero timestamp would make
-// consumers replay or skip data.
-type requiredTimestamp struct {
-	Time time.Time
-}
-
-func (r *requiredTimestamp) Scan(src any) error {
-	var timestamp nullableTimestamp
-	if err := timestamp.Scan(src); err != nil {
-		return fmt.Errorf("content_changed_at: %w", err)
-	}
-	if !timestamp.Valid {
-		return errors.New("content_changed_at is NULL or is not a valid timestamp")
-	}
-	r.Time = timestamp.Time
-	return nil
-}
-
 // scanMessageRows scans the standard message row set
 // (id, source_id, source_message_id, conversation_id, source_conversation_id, subject,
 // message_type, from_email, from_name, from_identifier, from_phone, sent_at,
@@ -1513,7 +1469,7 @@ func (r *requiredTimestamp) Scan(src any) error {
 // expression with no declared datetime type, which on SQLite can come
 // back as TEXT and trip sql.NullTime.Scan. pgx/v5 still delivers
 // time.Time, which nullableTimestamp also handles.
-func scanMessageRows(rows *loggedRows) ([]APIMessage, []int64, error) {
+func scanMessageRows(rows *sqltrace.Rows) ([]APIMessage, []int64, error) {
 	var messages []APIMessage
 	var ids []int64
 	for rows.Next() {
@@ -2056,7 +2012,7 @@ func (s *Store) ListChangedMessages(
 		var sentAt, receivedAt, internalDate nullableTimestamp
 		var deletedAt, deletedFromSourceAt nullableTimestamp
 		var listID sql.NullString
-		var contentChangedAt requiredTimestamp
+		var contentChangedAt sqliteutil.RequiredTimestamp
 		if err := rows.Scan(
 			&m.ID,
 			&m.SourceID,

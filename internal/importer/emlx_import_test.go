@@ -509,7 +509,7 @@ func TestImportEmlxDir_MailboxPathMismatchRechecksDiscovery(t *testing.T) {
 	syncID, err := st.StartSync(src.ID, "import-emlx")
 	require.NoError(err, "start sync")
 	require.NoError(saveEmlxCheckpoint(
-		st, syncID, absRoot, 0,
+		t.Context(), st, syncID, absRoot, 0,
 		"/old/path/to/OtherMailbox.mbox", "",
 		&store.Checkpoint{},
 	), "save checkpoint")
@@ -580,7 +580,7 @@ func TestImportEmlxDir_RootMismatchDoesNotResume(t *testing.T) {
 	absRootA, err := filepath.Abs(filepath.Join(tmp, "MailA"))
 	require.NoError(err, "abs root A")
 	require.NoError(saveEmlxCheckpoint(
-		st, syncID, absRootA, 0, "", "", &store.Checkpoint{},
+		t.Context(), st, syncID, absRootA, 0, "", "", &store.Checkpoint{},
 	), "save checkpoint")
 	require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
 
@@ -841,4 +841,25 @@ func TestImportEmlxDir_WarnsOnAttachmentReadFailure(t *testing.T) {
 			assert.Contains(logs.String(), "permission denied")
 		})
 	}
+}
+
+func TestImportEmlxDir_NamesFailedFile(t *testing.T) {
+	r, a := require.New(t), assert.New(t)
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "Inbox.mbox")
+	mkMailboxDir(t, root, nil)
+	r.NoError(os.WriteFile(filepath.Join(root, "Messages", "1.emlx"), nil, 0600))
+	summary, err := ImportEmlxDir(t.Context(), st, root, EmlxImportOptions{Identifier: "owner@example.test"})
+	r.NoError(err)
+	run, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
+	r.NoError(err)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+	r.NoError(err)
+	r.Len(items, 1)
+	rel := filepath.Join("Messages", "1.emlx")
+	a.Equal(filepath.Join(root, rel), items[0].SourceMessageID)
+	a.Equal(rel+": empty file", items[0].ErrorMessage)
+	unresolved, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	r.NoError(err)
+	a.Empty(unresolved)
 }

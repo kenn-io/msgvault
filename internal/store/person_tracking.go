@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
 // PersonTracking reports whether a durable person is selected for future
@@ -142,7 +143,7 @@ func (s *Store) setPersonTrackingTx(
 				SELECT sequence FROM person_sweep_change_clock WHERE singleton = TRUE`,
 			).Scan(&highWater)
 			if err == nil {
-				err = s.upsertPersonSweepWorkTx(ctx, tx, personID, highWater)
+				err = ledger.PublishWork(ctx, s.coreTx(tx), personID, highWater, false)
 			}
 		}
 	} else {

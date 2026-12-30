@@ -46,6 +46,18 @@ func pinWindowsConfigParent(path string) (*windowsPathAuthority, error) {
 	return pinWindowsDirectoryChain(filepath.Dir(filepath.Clean(absolute)), true)
 }
 
+// pinWindowsConfigParentForRead is pinWindowsConfigParent without the probe
+// for writers. The probe denies write sharing, so while it is open every
+// rename into the directory fails. The config directory is also the default
+// data directory, so a read must not block the daemon's other writes there.
+func pinWindowsConfigParentForRead(path string) (*windowsPathAuthority, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Windows config path: %w", err)
+	}
+	return pinWindowsDirectoryChain(filepath.Dir(filepath.Clean(absolute)), false)
+}
+
 // pinWindowsDirectoryChain pins every component through parent, probing only
 // parent for writers, and only when parent is the config directory itself.
 func pinWindowsDirectoryChain(parent string, configDirectory bool) (*windowsPathAuthority, error) {
@@ -209,7 +221,7 @@ func (authority *windowsPathAuthority) Release() error {
 }
 
 func rejectWindowsReparseComponents(path string) error {
-	authority, err := pinWindowsConfigParent(path)
+	authority, err := pinWindowsConfigParentForRead(path)
 	if err != nil {
 		return err
 	}

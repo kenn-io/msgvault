@@ -1407,7 +1407,7 @@ CREATE TABLE IF NOT EXISTS messages (
     -- rebuild in another generation does not hide a current active vector.
     embedding_revision BIGINT NOT NULL DEFAULT 0,
 
-    -- Content-change watermark; see content_columns.go and schema.sql for the
+    -- Content-change watermark; see dbschema/content_columns.go and schema.sql for the
     -- rationale. Stamped by the triggers EnsureTriggers creates, never by
     -- application writes.
     content_changed_at TIMESTAMPTZ,
@@ -3628,6 +3628,13 @@ CREATE INDEX IF NOT EXISTS idx_activity_projection_queue_pending
     ON activity_projection_queue(message_id)
     WHERE revision > processed_revision;
 
+-- Participants who sent or received a message in a chat source, kept complete
+-- by triggers. Rows can outlive the messages behind them; see
+-- chat_message_participants.go.
+CREATE TABLE IF NOT EXISTS chat_message_participants (
+    participant_id BIGINT PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE
+);
+
 
 CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(source_type);
 
@@ -4060,6 +4067,33 @@ DROP TRIGGER IF EXISTS trg_loop_evidence_message_bodies ON message_bodies;
 CREATE TRIGGER trg_loop_evidence_message_bodies AFTER INSERT OR UPDATE OR DELETE ON message_bodies
  FOR EACH ROW EXECUTE FUNCTION invalidate_loop_evidence_message_bodies();
 
+-- Promises a people sweep read from one message. An empty list means it was
+-- read and held none. Changed text removes the row, so the next sweep reads it.
+CREATE TABLE IF NOT EXISTS message_commitments (
+ message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ promises TEXT NOT NULL
+);
+CREATE OR REPLACE FUNCTION invalidate_message_commitments() RETURNS TRIGGER AS $$
+BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.message_id IS NOT DISTINCT FROM NEW.message_id AND OLD.body_text IS NOT DISTINCT FROM NEW.body_text THEN
+ RETURN NULL;
+ END IF;
+ DELETE FROM message_commitments WHERE message_id = NEW.message_id OR message_id = OLD.message_id;
+ RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_message_commitments_bodies ON message_bodies;
+CREATE TRIGGER trg_message_commitments_bodies AFTER UPDATE OR DELETE ON message_bodies
+ FOR EACH ROW EXECUTE FUNCTION invalidate_message_commitments();
+
+-- Done and snoozed choices outlive message_commitments, so a message read
+-- again keeps its choice.
+CREATE TABLE IF NOT EXISTS commitment_decisions (
+ message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ state TEXT NOT NULL,
+ snoozed_until TIMESTAMPTZ
+);
+
 -- Processing requests belong to the mirrored file and Docbank profile fingerprint.
 CREATE TABLE IF NOT EXISTS docbank_attachment_processing (
  destination_key TEXT NOT NULL,
@@ -4171,3 +4205,14 @@ CREATE TABLE IF NOT EXISTS delivery_policy_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
     ON delivery_policy_audit(person_uid, scope, revision DESC);
+
+-- Whether a message contains a sign-in code, for searches by agents that may not
+-- see codes. A result counts only while content_changed_at is that of the
+-- message. NULL marks a message to check again after a change that does not move
+-- that stamp.
+CREATE TABLE IF NOT EXISTS message_code_checks (
+    message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    has_code BOOLEAN NOT NULL DEFAULT TRUE,
+    content_changed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_message_code_checks_pending ON message_code_checks(message_id) WHERE content_changed_at IS NULL;

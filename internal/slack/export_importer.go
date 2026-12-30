@@ -106,7 +106,7 @@ func ImportSlackdump(
 		return nil, err
 	}
 
-	source, err := st.GetOrCreateSource(sourceTypeSlackdump, me.TeamID+":"+me.ID)
+	source, err := st.GetOrCreateSourceContext(ctx, sourceTypeSlackdump, me.TeamID+":"+me.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func ImportSlackdump(
 		summary.Duration = time.Since(started)
 	}()
 
-	syncID, err := st.StartSync(source.ID, sourceTypeSlackdump)
+	syncID, err := st.StartSyncContext(ctx, source.ID, sourceTypeSlackdump)
 	if err != nil {
 		return summary, err
 	}
@@ -141,9 +141,11 @@ func ImportSlackdump(
 		Progress:       opts.Progress,
 	}
 	importer.sourceID, importer.ownerID = source.ID, me.ID
+	// The run record stays complete after cancellation.
+	recordCtx := context.WithoutCancel(ctx)
 	defer func() {
 		if err != nil {
-			_ = scopedStore.FailSyncWithCheckpoint(syncID, err.Error(), slackdumpCheckpoint(summary))
+			_ = scopedStore.FailSyncWithCheckpointContext(recordCtx, syncID, err.Error(), slackdumpCheckpoint(summary))
 		}
 	}()
 
@@ -286,14 +288,14 @@ func ImportSlackdump(
 	if err = scopedStore.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
 		return summary, err
 	}
-	if err = scopedStore.UpdateSyncCheckpoint(syncID, slackdumpCheckpoint(summary)); err != nil {
+	if err = scopedStore.UpdateSyncCheckpointContext(recordCtx, syncID, slackdumpCheckpoint(summary)); err != nil {
 		return summary, err
 	}
 	if err = export.Close(); err != nil {
 		return summary, fmt.Errorf("close Slackdump export %s: %w", inputPath, err)
 	}
 	exportClosed = true
-	if err = scopedStore.CompleteSync(syncID, ""); err != nil {
+	if err = scopedStore.CompleteSyncContext(recordCtx, syncID, ""); err != nil {
 		return summary, err
 	}
 	return summary, nil
@@ -587,9 +589,6 @@ func persistSlackdumpAttachments(
 	}
 	if err := st.ReplaceMessageSlackAttachmentsContext(ctx, messageID, refs); err != nil {
 		return fmt.Errorf("replace attachment rows: %w", err)
-	}
-	if err := st.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-		return fmt.Errorf("recompute attachment stats: %w", err)
 	}
 	return nil
 }

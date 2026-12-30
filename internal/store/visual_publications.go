@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 type VisualGenerationState string
@@ -142,7 +144,7 @@ func (s *Store) ResolveVisualSearchOccurrence(ctx context.Context, generationID 
 		JOIN attachments a ON a.id = vp.representative_attachment_id
 		WHERE vp.generation_id = ? AND vp.current_vector_token = ?
 		  AND vp.state = 'current' AND `+(LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m"))+`
-		  AND a.message_id = vp.message_id AND a.attachment_role = 'standalone'
+		  AND a.message_id = vp.message_id AND `+dbschema.VisualRoleWhere("a")+`
 	`), generationID, token).Scan(&occurrence.VectorToken, &occurrence.GenerationID,
 		&occurrence.AttachmentID, &occurrence.MessageID, &occurrence.ConversationID,
 		&occurrence.SourceID, &occurrence.SourceMessageID, &occurrence.BlobHash,
@@ -509,9 +511,8 @@ func (s *Store) PrepareVisualPublication(
 	ctx context.Context,
 	prepared PreparedVisualPublication,
 ) (string, error) {
-	if !prepared.Role.valid() || !prepared.RoleSource.valid() ||
-		prepared.Role != AttachmentRoleStandalone || !authoritativeVisualRoleSource(prepared.RoleSource) {
-		return "", errors.New("prepared visual publication requires authoritative standalone role")
+	if !EligibleVisualRole(prepared.Role, prepared.RoleSource) {
+		return "", errors.New("prepared visual publication requires authoritative role")
 	}
 	token, err := newVisualVectorToken()
 	if err != nil {
@@ -711,9 +712,8 @@ func (s *Store) RestoreVisualPublication(
 	expectedVectorToken string,
 ) error {
 	if strings.TrimSpace(expectedVectorToken) == "" ||
-		prepared.Role != AttachmentRoleStandalone ||
-		!authoritativeVisualRoleSource(prepared.RoleSource) {
-		return errors.New("restored visual publication requires an existing vector and authoritative standalone role")
+		!EligibleVisualRole(prepared.Role, prepared.RoleSource) {
+		return errors.New("restored visual publication requires an existing vector and authoritative role")
 	}
 	return s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
@@ -1005,8 +1005,7 @@ func verifyVisualOwner(q querier, owner VisualOwner) error {
 		JOIN messages m ON m.id = a.message_id
 		WHERE a.message_id = ?
 		  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL AND `+FullMessageWhere("m")+`
-		  AND a.attachment_role = 'standalone'
-		  AND a.role_source IN ('mime_disposition', 'provider_explicit', 'importer_semantics', 'raw_mime_repair')
+		  AND `+dbschema.VisualRoleWhere("a")+`
 		  AND (LOWER(COALESCE(a.content_hash, '')) = ?
 		       OR ((a.content_hash IS NULL OR a.content_hash = '') AND LOWER(a.storage_path) = ?))
 	)`, owner.MessageID, strings.ToLower(owner.BlobHash), canonicalPath).Scan(&exists); err != nil {
@@ -1056,7 +1055,16 @@ func visualOwnerChangedAfter(q querier, owner VisualOwner, sourceFence int64) (b
 	return changed, err
 }
 
-func authoritativeVisualRoleSource(source AttachmentRoleSource) bool {
+// EligibleVisualRole admits inline images only when the mail itself supplied them.
+func EligibleVisualRole(role AttachmentRole, source AttachmentRoleSource) bool {
+	if role == AttachmentRoleInline {
+		return source == AttachmentRoleSourceMIMEDisposition || source == AttachmentRoleSourceRawMIMERepair
+	}
+	return role == AttachmentRoleStandalone && AuthoritativeVisualRoleSource(source)
+}
+
+// AuthoritativeVisualRoleSource distinguishes known but excluded roles from untrusted evidence.
+func AuthoritativeVisualRoleSource(source AttachmentRoleSource) bool {
 	switch source {
 	case AttachmentRoleSourceMIMEDisposition,
 		AttachmentRoleSourceProviderExplicit,

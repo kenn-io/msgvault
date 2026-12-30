@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/evalcmd/evaltest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 // TestRunEval_EndToEnd_RanksByRelevanceAndSkipsAMalformedTopic drives the whole
@@ -90,9 +91,7 @@ func TestRunEval_EndToEnd_RanksByRelevanceAndSkipsAMalformedTopic(t *testing.T) 
 
 func TestRunEvalInitializesConversationPolicyBeforeScoring(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "msgvault.db"))
-	require.NoError(t, err)
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "msgvault.db"))
 	source, err := st.GetOrCreateSource("slack", "synthetic-workspace")
 	require.NoError(t, err)
 	conversation, err := st.EnsureConversation(t.Context(), source.ID, "synthetic-room", "Synthetic room")

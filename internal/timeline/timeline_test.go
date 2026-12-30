@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -124,6 +125,59 @@ func seedTimelineArchive(t *testing.T) (*storetest.Fixture, timeline.Sources, in
 	require.NoError(err)
 	src.Clock = func() time.Time { return day.Add(time.Hour) }
 	return f, src, alicePerson.ID, msg1, msg2, "evt:" + strconv.FormatInt(evtID, 10)
+}
+
+func TestTimelineDuringFirstIndexAndTimezoneRebuild(t *testing.T) {
+	f := storetest.New(t)
+	day := time.Date(2024, 2, 1, 12, 0, 0, 0, time.UTC)
+	for _, date := range []time.Time{day, day.AddDate(0, 0, 1)} {
+		f.PersistEmail(storetest.EmailSpec{From: "sender@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: date})
+	}
+	sender := f.EnsureParticipant("sender@example.test", "Sender", "example.test")
+	_, _, err := f.Store.CreatePersonFromParticipant(sender)
+	require.NoError(t, err)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC", BatchSize: 1, MaxBatches: 1})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.ErrorIs(t, err, activity.ErrWorkRemaining)
+
+	src := timeline.Sources{Store: f.Store, Location: time.UTC}
+	scope := timeline.Scope{Owner: true}
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{Date: day.Format(time.DateOnly), Scope: scope})
+	require.NoError(t, err)
+	assert.True(t, tl.ActivityUninitialized)
+	assert.True(t, tl.ActivityPending)
+	require.Len(t, tl.Days, 1)
+	assert.NotEmpty(t, tl.Days[0].Bursts)
+
+	tl, err = timeline.Build(t.Context(), src, timeline.Request{Scope: scope})
+	require.NoError(t, err)
+	require.Len(t, tl.History, 1)
+	assert.Equal(t, day.Format(time.DateOnly), tl.History[0].Time.Format(time.DateOnly))
+
+	tl, err = timeline.Build(t.Context(), src, timeline.Request{With: "sender@example.test", Scope: scope})
+	require.NoError(t, err)
+	require.NotNil(t, tl.Person)
+	assert.Positive(t, tl.Person.PersonID)
+	assert.Zero(t, tl.Person.InteractionCount)
+	assert.Nil(t, tl.Person.LastContactAt)
+	assert.Empty(t, tl.Person.CadenceStatus)
+
+	for range 15 {
+		_, err = projector.RunOnce(t.Context())
+		if err == nil {
+			break
+		}
+		require.ErrorIs(t, err, activity.ErrWorkRemaining)
+	}
+	require.NoError(t, err)
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	_, err = f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), ny.String())
+	require.NoError(t, err)
+	src.Location = ny
+	_, err = timeline.Build(t.Context(), src, timeline.Request{Scope: scope})
+	require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
 }
 
 func TestTimelinePartialPersonHandle(t *testing.T) {
@@ -600,9 +654,9 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			RawFormat: "granola_json",
 		})
 		require.NoError(err)
-		parsedEv, err := store.ParseMeetingLinkRef(evtRef)
+		parsedEv, err := meetinglink.Parse(evtRef)
 		require.NoError(err)
-		parsedTr, err := store.ParseMeetingLinkRef("msg:" + strconv.FormatInt(linkedTrID, 10))
+		parsedTr, err := meetinglink.Parse("msg:" + strconv.FormatInt(linkedTrID, 10))
 		require.NoError(err)
 		_, err = f.Store.DecideMeetingLinkContext(t.Context(), parsedEv, parsedTr, "link")
 		require.NoError(err)
@@ -1134,12 +1188,12 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.Len(tl.Days[0].Notes, 1)
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "Manual note before activity build")
-		assert.Contains(md, "Conversations will appear when activity has been indexed.")
+		assert.Contains(md, "Activity, history, and contact details may be incomplete until indexing finishes.")
 		tl.Days[0].Notes = nil
 		tl.ActivityUninitialized = false
 		md = timeline.Markdown(tl)
 		assert.Contains(md, "- (no projected activity)")
-		assert.NotContains(md, "Conversations will appear when activity has been indexed.")
+		assert.NotContains(md, "Activity, history, and contact details may be incomplete until indexing finishes.")
 	})
 
 	t.Run("over ten upcoming meetings tomorrow caps at ten and sets Truncated", func(t *testing.T) {

@@ -30,12 +30,12 @@ func configuredTrustedSentMailboxes(identifier string, cfg *config.Config) []str
 
 // loadFolderStates returns the saved per-mailbox states in the map
 // form the IMAP client consumes.
-func loadFolderStates(s *store.Store, sourceID int64) (map[string]imaplib.FolderState, error) {
-	saved, err := s.GetIMAPFolderStates(sourceID)
+func loadFolderStates(ctx context.Context, s *store.Store, sourceID int64) (map[string]imaplib.FolderState, error) {
+	saved, err := s.GetIMAPFolderStates(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
-	knownUIDs, err := s.GetIMAPKnownUIDs(sourceID)
+	knownUIDs, err := s.GetIMAPKnownUIDs(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -54,6 +54,7 @@ func loadFolderStates(s *store.Store, sourceID int64) (map[string]imaplib.Folder
 // FolderStateOptions retains saved UIDVALIDITY metadata for identity
 // validation. forceRescan disables listing shortcuts without discarding it.
 func FolderStateOptions(
+	ctx context.Context,
 	s *store.Store,
 	src *store.Source,
 	forceRescan bool,
@@ -65,7 +66,7 @@ func FolderStateOptions(
 	}
 
 	var opts []imaplib.Option
-	states, err := loadFolderStates(s, src.ID)
+	states, err := loadFolderStates(ctx, s, src.ID)
 	if err != nil {
 		logger.Warn("failed to load IMAP folder states", "source", src.Identifier, "error", err)
 	} else if len(states) > 0 {
@@ -73,7 +74,7 @@ func FolderStateOptions(
 	}
 	opts = append(opts, imaplib.WithSourceMessageAliasLoader(
 		func(mailbox string, uids []uint32) (map[string]string, error) {
-			return s.GetIMAPSourceMessageAliases(src.ID, mailbox, uids)
+			return s.GetIMAPSourceMessageAliases(ctx, src.ID, mailbox, uids)
 		}), imaplib.WithStoredMembershipLoader(
 		func(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) (map[uint32]imaplib.StoredMembership, error) {
 			stored, err := s.GetIMAPStoredMemberships(ctx, src.ID, mailbox, uidValidity, uids)
@@ -200,7 +201,7 @@ func applyMailboxDeltas(
 	}
 	// A rebuilt snapshot in the saved UIDVALIDITY epoch still names the same
 	// messages; a new epoch renumbers them.
-	prior, err := s.GetIMAPFolderStates(src.ID)
+	prior, err := s.GetIMAPFolderStates(ctx, src.ID)
 	if err != nil {
 		return fmt.Errorf("load IMAP folder states: %w", err)
 	}

@@ -426,7 +426,9 @@ func TestGmailRecoveryLegacyLabelCheckpointRestarts(t *testing.T) {
 			}
 			state := &syncState{recoveryPhase: phase, handoffCursor: "1500",
 				checkpoint: &store.Checkpoint{PageToken: token}}
-			require.NoError(e.Store.ScopedToSync(source.ID, run).UpdateSyncCheckpoint(run, state.durableCheckpoint()))
+			checkpoint, err := state.durableCheckpoint()
+			require.NoError(err)
+			require.NoError(e.Store.ScopedToSync(source.ID, run).UpdateSyncCheckpoint(run, checkpoint))
 			require.NoError(e.Store.FailSync(run, "synthetic old recovery interruption"))
 			reopenAcquisitionStore(t, e)
 			e.Syncer = New(api, e.Store, nil)

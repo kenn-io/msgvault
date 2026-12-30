@@ -436,7 +436,7 @@ func TestPersonEnrichmentProfileIdentityMutationInvalidatesProviderBindingAndAtt
 			var err error
 			f.person, err = f.store.GetPersonContext(t.Context(), f.person.ID)
 			requirements.NoError(err)
-			insertProviderIdentity(t, f.store, f.person.ID,
+			storetest.InsertProviderIdentity(t, f.store, f.person.ID,
 				f.profile.ProviderNamespace, "opaque-before-"+mutation)
 			run := f.startRun(t, "identity-mutation-"+mutation)
 			f.enqueue(t)
@@ -446,7 +446,7 @@ func TestPersonEnrichmentProfileIdentityMutationInvalidatesProviderBindingAndAtt
 			requirements.NoError(err)
 
 			requirements.NoError(mutate())
-			checks.Zero(providerIdentityCount(t, f.store, f.person.ID))
+			checks.Zero(storetest.ProviderIdentityCount(t, f.store, f.person.ID))
 			stored, err := f.store.GetPersonEnrichmentAttemptContext(t.Context(), attempt.ID)
 			requirements.NoError(err)
 			checks.Equal("terminal", stored.State)

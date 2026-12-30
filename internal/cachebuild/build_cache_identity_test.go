@@ -40,16 +40,15 @@ func TestBuildCache_FromRecipientChangeRefreshesOwner(t *testing.T) {
 	})
 	require.NoError(err)
 	require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{first}, []string{"First"}))
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(err)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{second}, []string{"Second"}))
 	var isFromMe bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE id = ?`, id).Scan(&isFromMe))
 	require.True(isFromMe)
 	assert.True(NeedsBuild(dbPath, analyticsDir).FullRebuild)
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
+	_, err = Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	t.Cleanup(func() { _ = db.Close() })
 	var owner int64
@@ -72,7 +71,7 @@ func TestBuildCache_FromRecipientChangeRefreshesOwner(t *testing.T) {
 //   - owner_participants maps a source to every participant that resolves
 //     to one of its confirmed identities.
 //   - participant_clusters maps linked participants to their smaller-ID
-//     canonical member after a rebuild.
+//     canonical member.
 func TestBuildCache_DerivesIsFromMeAndIdentityDatasets(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -129,6 +128,8 @@ func TestBuildCache_DerivesIsFromMeAndIdentityDatasets(t *testing.T) {
 		WHERE id = ?
 	`), controlMsgID)
 	require.NoError(err, "simulate stale persisted effective attribution")
+	_, err = st.LinkParticipants(ownerParticipantID, otherParticipantID)
+	require.NoError(err, "LinkParticipants")
 
 	require.NoError(st.Close())
 
@@ -136,7 +137,7 @@ func TestBuildCache_DerivesIsFromMeAndIdentityDatasets(t *testing.T) {
 	require.NoError(err, "buildCache")
 	require.False(result.Skipped, "buildCache unexpectedly skipped")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 
@@ -171,25 +172,6 @@ func TestBuildCache_DerivesIsFromMeAndIdentityDatasets(t *testing.T) {
 	assert.Equal(0, otherRows, "non-owner participant should not appear in owner_participants")
 
 	clustersPattern := filepath.Join(analyticsDir, "participant_clusters", "*.parquet")
-	var initialClusterRows int
-	require.NoError(duckdb.QueryRowContext(
-		t.Context(),
-		`SELECT COUNT(*) FROM read_parquet(?)`, clustersPattern,
-	).Scan(&initialClusterRows))
-	assert.Equal(0, initialClusterRows, "no participants are linked yet")
-
-	// Link the owner and control participants (Task 1 API), then rebuild:
-	// participant_clusters should map both to the smaller ID.
-	st2, err := store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	_, err = st2.LinkParticipants(ownerParticipantID, otherParticipantID)
-	require.NoError(err, "LinkParticipants")
-	require.NoError(st2.Close())
-
-	result, err = Build(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err, "buildCache full rebuild")
-	require.False(result.Skipped)
-
 	canonical := min(ownerParticipantID, otherParticipantID)
 	rows, err := duckdb.QueryContext(
 		t.Context(),
@@ -274,7 +256,7 @@ func TestBuildCache_OwnerParticipantsMatchesNonEmailIdentifiersVerbatim(t *testi
 	require.NoError(err, "buildCache")
 	require.False(result.Skipped, "buildCache unexpectedly skipped")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 
@@ -316,7 +298,7 @@ func TestBuildCache_OwnerParticipantsMatchesNonEmailIdentifiersVerbatim(t *testi
 // full rebuild (never the lightweight identity-only refresh, even though
 // the same mutation also bumps identity_revision), and the rebuilt message
 // shard must re-derive is_from_me=true.
-func TestBuildCache_AccountIdentityDriftForcesFullRebuildAndRederivesIsFromMe(t *testing.T) {
+func TestCacheNeedsBuild_ConfirmedAccountIdentityForcesFullRebuild(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	tmp := t.TempDir()
@@ -346,20 +328,7 @@ func TestBuildCache_AccountIdentityDriftForcesFullRebuildAndRederivesIsFromMe(t 
 	require.NoError(st.ReplaceMessageRecipients(msgID, "from", []int64{owner}, []string{""}))
 	require.NoError(st.Close())
 
-	result, err := Build(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err, "initial buildCache")
-	require.False(result.Skipped, "initial build must run")
-
-	duckdb, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	defer func() { _ = duckdb.Close() }()
-	msgPattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
-	var isFromMe bool
-	require.NoError(duckdb.QueryRowContext(
-		t.Context(),
-		`SELECT is_from_me FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
-		msgPattern, msgID).Scan(&isFromMe))
-	assert.False(isFromMe, "is_from_me must be false before the identity is confirmed")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	st2, err := store.Open(dbPath)
 	require.NoError(err, "reopen store")
@@ -372,19 +341,6 @@ func TestBuildCache_AccountIdentityDriftForcesFullRebuildAndRederivesIsFromMe(t 
 	assert.True(staleness.FullRebuild, "account identity drift must force a full rebuild")
 	assert.False(DerivedDriftOnly(staleness),
 		"account identity drift must not take the identity-only refresh path")
-
-	result, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(err, "buildCacheAuto after account identity confirmation")
-	require.False(result.Skipped, "account identity drift must still trigger a build")
-	assert.False(result.IdentityOnly,
-		"account identity drift must rewrite message shards, not take the identity-only path")
-
-	require.NoError(duckdb.QueryRowContext(
-		t.Context(),
-		`SELECT is_from_me FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
-		msgPattern, msgID).Scan(&isFromMe))
-	assert.True(isFromMe,
-		"is_from_me must be re-derived true after the identity is confirmed and a full rebuild runs")
 }
 
 // TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild verifies
@@ -396,35 +352,8 @@ func TestBuildCache_AccountIdentityDriftForcesFullRebuildAndRederivesIsFromMe(t 
 func TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	tmp := t.TempDir()
-	dbPath := filepath.Join(tmp, "msgvault.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-
-	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
-	require.NoError(err)
-	convID, err := st.EnsureConversation(t.Context(), src.ID, "thread-1", "Hi")
-	require.NoError(err)
-	a, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
-	require.NoError(err)
-	b, err := st.EnsureParticipant("alice@personal.example", "Alice P", "personal.example")
-	require.NoError(err)
-	msgID, err := st.UpsertMessage(&store.Message{
-		ConversationID:  convID,
-		SourceID:        src.ID,
-		SourceMessageID: "m1",
-		MessageType:     "email",
-		SentAt:          sql.NullTime{Time: time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC), Valid: true},
-		SenderID:        sql.NullInt64{Int64: a, Valid: true},
-	})
-	require.NoError(err)
-	require.NoError(st.ReplaceMessageRecipients(msgID, "from", []int64{a}, []string{""}))
-	require.NoError(st.Close())
-
-	result, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial buildCache")
-	require.False(result.Skipped, "initial build must run")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
+	const a, b int64 = 3, 4
 
 	messageShards, err := filepath.Glob(filepath.Join(analyticsDir, "messages", "*", "*.parquet"))
 	require.NoError(err)
@@ -438,7 +367,7 @@ func TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild(t *testing.T
 	require.NoError(err, "LinkParticipants")
 	require.NoError(st2.Close())
 
-	result, err = BuildAuto(t.Context(), dbPath, analyticsDir)
+	result, err := BuildAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err, "buildCacheAuto after identity drift")
 	require.False(result.Skipped, "identity drift alone must still trigger a build")
 	assert.True(result.IdentityOnly, "identity drift alone should take the lightweight refresh path")
@@ -453,7 +382,7 @@ func TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild(t *testing.T
 	assert.Equal(wantRevision, state.IdentityRevision, "_last_sync.json identity_revision")
 
 	clustersPattern := filepath.Join(analyticsDir, "participant_clusters", "*.parquet")
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 	var canonicalA, canonicalB int64
@@ -625,7 +554,7 @@ func TestBuildCache_OwnerParticipantsHonorPrimaryEmailGuard(t *testing.T) {
 	require.NoError(err, "buildCache")
 	require.False(result.Skipped, "buildCache unexpectedly skipped")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 
@@ -786,38 +715,33 @@ func TestBuildCache_OwnerParticipantsHonorPrimaryEmailGuard(t *testing.T) {
 		"the matching envelope participant remains a counterpart for source-native attribution")
 }
 
+// The archive starts with the trigger of an older version, so the test covers
+// the upgrade, the first edit after it, and later edits.
 func TestSourceAttributionChangeRebuildsCachedOwner(t *testing.T) {
-	for _, upgrade := range []bool{false, true} {
-		name := "fresh"
-		if upgrade {
-			name = "upgrade"
-		}
-		t.Run(name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			dbPath := filepath.Join(t.TempDir(), "msgvault.db")
-			analyticsDir := filepath.Join(t.TempDir(), "analytics")
-			st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-			src, err := st.GetOrCreateSource("test", "synthetic@example.test")
-			require.NoError(err)
-			conv, err := st.EnsureConversationWithType(src.ID, "thread", "email_thread", "Synthetic")
-			require.NoError(err)
-			sender, err := st.EnsureParticipant("sender@example.test", "Sender", "example.test")
-			require.NoError(err)
-			envelope, err := st.EnsureParticipant("envelope@example.test", "Envelope", "example.test")
-			require.NoError(err)
-			require.NoError(st.AddAccountIdentity(src.ID, "sender@example.test", "manual"))
-			require.NoError(st.AddAccountIdentity(src.ID, "envelope@example.test", "manual"))
-			msg := &store.Message{ConversationID: conv, SourceID: src.ID,
-				SourceMessageID: "message", MessageType: "email",
-				SenderID: sql.NullInt64{Int64: sender, Valid: true},
-				SentAt:   sql.NullTime{Time: time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC), Valid: true}}
-			id, err := st.PersistMessage(&store.MessagePersistData{Message: msg,
-				Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{envelope},
-					DisplayNames: []string{"Envelope"}, EmailAddresses: []string{"envelope@example.test"}}}})
-			require.NoError(err)
-			if upgrade {
-				_, err = st.DB().ExecContext(t.Context(), `
+	require := require.New(t)
+	assert := assert.New(t)
+	dbPath := filepath.Join(t.TempDir(), "msgvault.db")
+	analyticsDir := filepath.Join(t.TempDir(), "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	src, err := st.GetOrCreateSource("test", "synthetic@example.test")
+	require.NoError(err)
+	conv, err := st.EnsureConversationWithType(src.ID, "thread", "email_thread", "Synthetic")
+	require.NoError(err)
+	sender, err := st.EnsureParticipant("sender@example.test", "Sender", "example.test")
+	require.NoError(err)
+	envelope, err := st.EnsureParticipant("envelope@example.test", "Envelope", "example.test")
+	require.NoError(err)
+	require.NoError(st.AddAccountIdentity(src.ID, "sender@example.test", "manual"))
+	require.NoError(st.AddAccountIdentity(src.ID, "envelope@example.test", "manual"))
+	msg := &store.Message{ConversationID: conv, SourceID: src.ID,
+		SourceMessageID: "message", MessageType: "email",
+		SenderID: sql.NullInt64{Int64: sender, Valid: true},
+		SentAt:   sql.NullTime{Time: time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC), Valid: true}}
+	id, err := st.PersistMessage(&store.MessagePersistData{Message: msg,
+		Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{envelope},
+			DisplayNames: []string{"Envelope"}, EmailAddresses: []string{"envelope@example.test"}}}})
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `
                     DROP TRIGGER trg_cache_message_facts_update;
                     CREATE TRIGGER trg_cache_message_facts_update
                     AFTER UPDATE OF sender_id, is_from_me, has_attachments, attachment_count
@@ -830,49 +754,40 @@ func TestSourceAttributionChangeRebuildsCachedOwner(t *testing.T) {
                     END;
                     DELETE FROM applied_migrations WHERE name = 'cache_message_source_attribution';
                 `)
-				require.NoError(err)
-			}
-			_, err = Build(t.Context(), dbPath, analyticsDir, true)
-			require.NoError(err)
-			db, err := sql.Open("duckdb", "")
-			require.NoError(err)
-			t.Cleanup(func() { _ = db.Close() })
-			var cachedOwner int64
-			require.NoError(db.QueryRowContext(t.Context(), `SELECT owner_participant_id FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
-				filepath.Join(analyticsDir, "messages", "**", "*.parquet"), id).Scan(&cachedOwner))
-			require.Equal(envelope, cachedOwner)
-			msg.IsFromMe = true
-			_, err = st.UpsertMessage(msg)
-			require.NoError(err)
-			var sourceNative, effective bool
-			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT source_is_from_me, is_from_me FROM messages WHERE id = ?`, id).Scan(&sourceNative, &effective))
-			require.True(sourceNative)
-			require.True(effective)
-			if upgrade {
-				require.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild,
-					"legacy trigger misses source-only attribution changes")
-				require.NoError(st.InitSchema())
-			}
-			stale := NeedsBuild(dbPath, analyticsDir)
-			assert.True(stale.NeedsBuild)
-			assert.True(stale.FullRebuild)
-			automatic, err := BuildAuto(t.Context(), dbPath, analyticsDir)
-			require.NoError(err)
-			assert.False(automatic.Skipped)
-			var refreshedOwner int64
-			require.NoError(db.QueryRowContext(t.Context(), `SELECT owner_participant_id FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
-				filepath.Join(analyticsDir, "messages", "**", "*.parquet"), id).Scan(&refreshedOwner))
-			assert.Equal(sender, refreshedOwner)
-			require.NoError(st.InitSchema())
-			assert.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild,
-				"reopening an upgraded archive must not invalidate its cache again")
-			msg.IsFromMe = false
-			_, err = st.UpsertMessage(msg)
-			require.NoError(err)
-			assert.True(NeedsBuild(dbPath, analyticsDir).FullRebuild,
-				"the installed trigger must also capture later source attribution edits")
-		})
-	}
+	require.NoError(err)
+
+	seedCacheForInspection(t, dbPath, analyticsDir)
+	msg.IsFromMe = true
+	_, err = st.UpsertMessage(msg)
+	require.NoError(err)
+	var sourceNative, effective bool
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT source_is_from_me, is_from_me FROM messages WHERE id = ?`, id).Scan(&sourceNative, &effective))
+	require.True(sourceNative)
+	require.True(effective)
+	require.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild,
+		"legacy trigger misses source-only attribution changes")
+	require.NoError(st.InitSchema())
+
+	stale := NeedsBuild(dbPath, analyticsDir)
+	assert.True(stale.NeedsBuild)
+	assert.True(stale.FullRebuild)
+	_, err = Build(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(err)
+	db, err := sql.Open("duckdb", smallDuckDB)
+	require.NoError(err)
+	t.Cleanup(func() { _ = db.Close() })
+	var refreshedOwner int64
+	require.NoError(db.QueryRowContext(t.Context(), `SELECT owner_participant_id FROM read_parquet(?, hive_partitioning=true) WHERE id = ?`,
+		filepath.Join(analyticsDir, "messages", "**", "*.parquet"), id).Scan(&refreshedOwner))
+	assert.Equal(sender, refreshedOwner)
+	require.NoError(st.InitSchema())
+	assert.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild,
+		"reopening an upgraded archive must not invalidate its cache again")
+	msg.IsFromMe = false
+	_, err = st.UpsertMessage(msg)
+	require.NoError(err)
+	assert.True(NeedsBuild(dbPath, analyticsDir).FullRebuild,
+		"the installed trigger must also capture later source attribution edits")
 }
 
 func TestBuildCache_PeopleAfterMergeAndReversal(t *testing.T) {

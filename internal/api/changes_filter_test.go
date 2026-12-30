@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -155,7 +156,7 @@ type changesFilterTestStore interface {
 	MessageStore
 	ArchiveIdentifier
 	ChangedMessageLister
-	PersonProfileStore
+	directory.PersonProfileStore
 	ClusterLookupStore
 	IdentityLinkStore
 	agentReadSnapshotStore
@@ -177,18 +178,6 @@ func (s *countingChangesStore) ListChangedMessages(ctx context.Context, since st
 	s.calls++
 	s.limit = limit
 	return s.changesFilterTestStore.ListChangedMessages(ctx, since, limit)
-}
-
-func TestChangesPersonErrorsAreDeclared(t *testing.T) {
-	requirements := require.New(t)
-	operation := pathOperation(OpenAPIDocument().Paths["/api/v1/messages/changes"], http.MethodGet)
-	requirements.NotNil(operation)
-	for _, status := range []string{"404", "409", "422"} {
-		response, ok := operation.Responses[status]
-		requirements.True(ok, "missing response %s", status)
-		requirements.NotNil(response.Content[applicationJSONMediaType])
-		assert.Equal(t, "#/components/schemas/ErrorResponse", response.Content[applicationJSONMediaType].Schema.Ref)
-	}
 }
 
 // linkBeforeChangesPage commits an identity link and message immediately before

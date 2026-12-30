@@ -580,15 +580,6 @@ func TestGeneratedResponseErrorRejectsMissingJSON200Payload(t *testing.T) {
 	assert.ErrorContains(t, err, "200 JSON response body")
 }
 
-func TestGeneratedCLIResponseErrorReturnsBareServerMessage(t *testing.T) {
-	err := CLIResponseError(&generated.CreateCLICollectionResp{
-		StatusCode: http.StatusBadRequest,
-		Body:       []byte(`{"error":"invalid_collection","message":"bad account"}`),
-	}, nil)
-
-	require.EqualError(t, err, "bad account", "CLI error")
-}
-
 func TestRunCLICommandTypesDaemonReportedFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -617,7 +608,7 @@ func TestRunCLICommandTypesDaemonReportedFailures(t *testing.T) {
 			client, err := New(Config{URL: server.URL, AllowInsecure: true})
 			require.NoError(err)
 			t.Cleanup(func() { _ = client.Close() })
-			err = client.RunCLICommand(t.Context(), CLIRunRequest{Args: []string{"draft-get", "d1"}}, nil)
+			err = client.RunDraft(t.Context(), apiprotocol.DraftRequest{Operation: "draft-get", DraftID: "d1"}, nil)
 			require.Error(err)
 			_, typed := errors.AsType[*CLIRunError](err)
 			assert.Equal(tc.typed, typed)

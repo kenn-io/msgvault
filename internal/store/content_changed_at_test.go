@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -33,10 +33,10 @@ func TestMessagesColumnClassificationIsExhaustive(t *testing.T) {
 	require.NotEmpty(actual)
 
 	classified := map[string]int{}
-	for _, c := range store.MessagesContentColumns {
+	for _, c := range dbschema.MessagesContentColumns {
 		classified[c]++
 	}
-	for _, c := range store.MessagesNonContentColumns {
+	for _, c := range dbschema.MessagesNonContentColumns {
 		classified[c]++
 	}
 
@@ -238,7 +238,7 @@ func updateMessageColumn(t *testing.T, st *store.Store, id int64, col string) er
 // from the trigger fails here.
 func TestContentChangedAt_ContentColumnUpdateBumps(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	for i, col := range store.MessagesContentColumns {
+	for i, col := range dbschema.MessagesContentColumns {
 		t.Run(col, func(t *testing.T) {
 			id := seedMessage(t, st, i+1)
 			base := stampContentChangedAt(t, st, id)
@@ -492,7 +492,7 @@ func dropContentChangedAtColumn(t *testing.T, st *store.Store) {
 // contentChangedBackfillMigration is the ledger name InitSchema records once the
 // content_changed_at backfill has run.
 const contentChangedBackfillMigration = "messages_content_changed_at_backfill"
-const messageWatermarkTriggersMigration = "message_and_attachment_triggers_v12"
+const messageWatermarkTriggersMigration = "message_and_attachment_triggers_v14"
 
 // clearContentChangedBackfillLedger deletes that row from applied_migrations so
 // InitSchema treats the migration as never having run -- the ledger state of
@@ -510,151 +510,100 @@ func clearContentChangedBackfillLedger(t *testing.T, st *store.Store) {
 	}
 }
 
-// TestContentChangedAt_UpgradeFromDatabaseWithoutColumn proves the migration an
-// existing archive actually performs: a database whose messages table predates
-// content_changed_at gains the column, has every existing row seeded from
-// last_modified, has working triggers afterwards, and -- the part a
-// fresh-schema test cannot cover -- stamps rows INSERTED AFTER the upgrade.
-// Without an INSERT trigger those rows would be NULL forever, because neither
-// ADD COLUMN carries a default, and they would never appear in the feed.
+// TestContentChangedAt_UpgradeFromDatabaseWithoutColumn takes one archive from
+// before content_changed_at through InitSchema and checks everything the
+// upgrade must leave behind.
 //
 // A store from testutil.NewTestStore already has the column, its index, the
-// triggers this backend creates for it, and the backfill's ledger row, so the
-// naive version of this test would find nothing to upgrade: InitSchema would
-// skip the backfill (ledger already marked applied) and the ADD COLUMN
-// migration would be a silent no-op (IsDuplicateColumnError).
-// dropContentChangedAtColumn and clearContentChangedBackfillLedger reconstruct
-// the pre-upgrade shape first.
+// triggers and the ledger entry, so the test removes them first. Otherwise
+// InitSchema would find nothing to upgrade.
 func TestContentChangedAt_UpgradeFromDatabaseWithoutColumn(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	id := seedMessage(t, st, 1)
-	stampLastModified(t, st, id, "2020-01-02 03:04:05")
+	freshCols, err := store.MessagesTableColumns(st)
+	require.NoError(err)
 
-	// Tear the column back out, in dependency order.
+	seeded := map[string]int64{"2020-01-02 03:04:05": seedMessage(t, st, 1)}
+	freshStamp := readContentChangedAt(t, st, seeded["2020-01-02 03:04:05"])
+	if !st.IsPostgreSQL() {
+		// SQLite's untyped DATETIME text can hold values that strftime maps to
+		// NULL. The backfill runs once, so a NULL stamp would keep the message
+		// out of the change feed for good.
+		for i, value := range []string{"1700000000", "", "not a time", "2020-13-45"} {
+			seeded[value] = seedMessage(t, st, i+2)
+		}
+	}
+	for value, id := range seeded {
+		stampLastModified(t, st, id, value)
+	}
+
 	dropContentChangedAtColumn(t, st)
 	clearContentChangedBackfillLedger(t, st)
 
+	// Whole-table index builds follow the column migration. Another connection
+	// can insert a message in that window, and the backfill will not revisit it.
+	var concurrent int64
+	restore := st.SetInitSchemaWindowHookForTest(func() {
+		concurrent = seedMessage(t, st, 10)
+	})
+	defer restore()
 	require.NoError(st.InitSchema())
+	restore()
 
-	// (a) existing rows seeded from last_modified, not from "now"
+	upgradedCols, err := store.MessagesTableColumns(st)
+	require.NoError(err)
+	freshIdx := slices.Index(freshCols, "content_changed_at")
+	require.GreaterOrEqual(freshIdx, 0, "content_changed_at must exist in the fresh schema")
+	assert.Equal(freshIdx, slices.Index(upgradedCols, "content_changed_at"),
+		"content_changed_at must occupy the same column position on fresh and upgraded databases; "+
+			"a divergence silently corrupts any read of a message row that goes by position")
+
+	id := seeded["2020-01-02 03:04:05"]
 	assert.Contains(readContentChangedAt(t, st, id), "2020-01-02",
 		"backfill must seed from last_modified")
+	for value, id := range seeded {
+		assert.Truef(readRawContentChangedAt(t, st, id).Valid,
+			"the message with last_modified %q has a NULL watermark", value)
+	}
+	require.NotZero(concurrent,
+		"the hook never fired, so this test proves nothing about the window")
+	assert.True(readRawContentChangedAt(t, st, concurrent).Valid,
+		"a message inserted while InitSchema was building indexes must be stamped")
 
-	// (b) rows inserted after the upgrade are stamped
-	fresh := seedMessage(t, st, 2)
-	assert.NotEmpty(readContentChangedAt(t, st, fresh),
-		"the INSERT trigger must stamp rows created after an upgrade")
+	// SQLite cannot add a column with this DEFAULT, so on an upgraded archive
+	// the INSERT trigger is the only writer.
+	inserted := seedMessage(t, st, 11)
+	insertedStamp := readContentChangedAt(t, st, inserted)
+	assert.NotEmpty(insertedStamp, "the INSERT trigger must stamp rows created after an upgrade")
+	if !st.IsPostgreSQL() {
+		assert.Regexp(contentChangedStampShape, freshStamp,
+			"a fresh database's watermark must carry the millisecond layout the cursor sorts on")
+		assert.Regexp(contentChangedStampShape, insertedStamp,
+			"an upgraded database's watermark must carry the same layout as a fresh one")
+	}
 
-	// (c) triggers actually work after the upgrade
+	applied, err := st.IsMigrationApplied(contentChangedBackfillMigration)
+	require.NoError(err)
+	assert.True(applied)
+
+	settleFeedClock(t, st)
+	page, err := st.ListChangedMessages(t.Context(), store.ChangedMessagesCursor{}, 100)
+	require.NoError(err)
+	var listed []int64
+	for _, m := range page.Messages {
+		listed = append(listed, m.ID)
+	}
+	want := []int64{concurrent, inserted}
+	for _, id := range seeded {
+		want = append(want, id)
+	}
+	assert.ElementsMatch(want, listed, "every message must reach the change feed after the upgrade")
+
 	base := stampContentChangedAt(t, st, id)
 	require.NoError(updateMessageColumn(t, st, id, "subject"))
 	assert.NotEqual(base, readContentChangedAt(t, st, id),
 		"the UPDATE trigger must work after an upgrade")
-
-	// (d) the backfill records itself so reopens do not rescan the table
-	applied, err := st.IsMigrationApplied(contentChangedBackfillMigration)
-	require.NoError(err)
-	assert.True(applied)
-}
-
-// TestContentChangedAt_InterruptedBackfillResumesWhereItStopped is the whole
-// reason the backfill walks the table in committed id batches instead of
-// issuing one whole-table UPDATE.
-//
-// The backfill runs at daemon startup, and on a large archive it is minutes to
-// hours of work. As a single transaction, an interruption anywhere in it — an
-// operator's Ctrl-C, an OOM kill, a laptop lid — rolls back every row, so the
-// next start begins again from nothing and the archive can never finish
-// upgrading if the window between restarts is shorter than the backfill. On
-// PostgreSQL each abandoned attempt also leaves a whole table's worth of dead
-// tuples behind.
-//
-// Batched, an interruption costs only the batch in flight. This test proves
-// both halves: rows stamped before the interruption are still stamped after it,
-// and the next run does the remainder without revisiting them. The "without
-// revisiting" half is made observable by moving last_modified — the value the
-// backfill seeds from — on the already-stamped rows: a run that re-stamped them
-// would drag their watermarks to the new value.
-func TestContentChangedAt_InterruptedBackfillResumesWhereItStopped(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-
-	const rows = 6
-	ids := make([]int64, 0, rows)
-	for n := 1; n <= rows; n++ {
-		id := seedMessage(t, st, n)
-		stampLastModified(t, st, id, fmt.Sprintf("2020-01-%02d 03:04:05", n))
-		ids = append(ids, id)
-	}
-
-	// Reconstruct an archive that predates the column so InitSchema really runs
-	// the backfill, and shrink the batch so six rows span several batches.
-	dropContentChangedAtColumn(t, st)
-	clearContentChangedBackfillLedger(t, st)
-	defer st.SetContentChangedBackfillBatchSizeForTest(2)()
-
-	// Interrupt at the second batch boundary: the first batch has committed and
-	// nothing else has run.
-	batches := 0
-	restoreHook := st.SetContentChangedBackfillBatchHookForTest(func(fromID, toID int64) error {
-		batches++
-		if batches == 2 {
-			return errors.New("simulated interruption mid-upgrade")
-		}
-		return nil
-	})
-	require.Error(st.InitSchema(), "the interrupted upgrade must report failure")
-	restoreHook()
-	require.Equal(2, batches, "the interruption must land at a batch boundary, not before the first batch")
-
-	applied, err := st.IsMigrationApplied(contentChangedBackfillMigration)
-	require.NoError(err)
-	require.False(applied,
-		"an interrupted backfill must not record itself as applied: the ledger gate would "+
-			"stop the remaining rows from ever being stamped")
-
-	stampedBeforeResume := map[int64]string{}
-	for _, id := range ids {
-		if got := readRawContentChangedAt(t, st, id); got.Valid {
-			stampedBeforeResume[id] = got.String
-		}
-	}
-	require.NotEmpty(stampedBeforeResume,
-		"the batch that committed before the interruption must survive it; one whole-table "+
-			"UPDATE would have rolled every stamped row back and the next run would start over")
-	require.Less(len(stampedBeforeResume), len(ids),
-		"the interruption must leave real work behind, or the resume half proves nothing")
-
-	// Move the seed value on the rows that are already done. The resumed run
-	// must not look at them, so their watermarks must not follow.
-	for id := range stampedBeforeResume {
-		stampLastModified(t, st, id, "2031-06-07 08:09:10")
-	}
-
-	require.NoError(st.InitSchema(), "the next open must finish the backfill")
-
-	for i, id := range ids {
-		got := readRawContentChangedAt(t, st, id)
-		require.Truef(got.Valid,
-			"message %d has a NULL watermark after the resumed backfill: the resumed run has to "+
-				"cover every row the interrupted one did not reach", id)
-		if before, ok := stampedBeforeResume[id]; ok {
-			assert.Equalf(before, got.String,
-				"message %d was stamped before the interruption and must not be re-stamped: "+
-					"the resumed run does the remainder, it does not redo committed work", id)
-			continue
-		}
-		assert.Containsf(got.String, fmt.Sprintf("2020-01-%02d", i+1),
-			"message %d was stamped by the resumed run and must still be seeded from its own "+
-				"last_modified", id)
-	}
-
-	applied, err = st.IsMigrationApplied(contentChangedBackfillMigration)
-	require.NoError(err)
-	assert.True(applied, "the completed backfill must record itself so later opens do not rescan")
 }
 
 // TestContentChangedAt_BackfillStopsWhenTheContextIsCancelled is the operator's
@@ -677,7 +626,7 @@ func TestContentChangedAt_BackfillStopsWhenTheContextIsCancelled(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 
-	const rows = 8
+	const rows = 5
 	ids := make([]int64, 0, rows)
 	for n := 1; n <= rows; n++ {
 		id := seedMessage(t, st, n)
@@ -731,14 +680,20 @@ func TestContentChangedAt_BackfillStopsWhenTheContextIsCancelled(t *testing.T) {
 			"stop the remaining rows from ever being stamped")
 
 	// The next open — an uncancelled one — finishes the job.
+	// A second stamp would now seed from this value instead.
+	for id := range stamped {
+		stampLastModified(t, st, id, "2031-06-07 08:09:10")
+	}
 	require.NoError(st.InitSchema(), "the next open must resume and complete the backfill")
 	for id, before := range stamped {
 		assert.Equalf(before, readRawContentChangedAt(t, st, id).String,
 			"message %d was stamped before the cancellation and must not be re-stamped", id)
 	}
-	for _, id := range ids {
-		require.Truef(readRawContentChangedAt(t, st, id).Valid,
-			"message %d must be stamped after the resumed run", id)
+	for i, id := range ids {
+		got := readRawContentChangedAt(t, st, id)
+		require.Truef(got.Valid, "message %d must be stamped after the resumed run", id)
+		assert.Containsf(got.String, fmt.Sprintf("2020-01-%02d", i+1),
+			"message %d must be seeded from its own last_modified", id)
 	}
 	applied, err = st.IsMigrationApplied(contentChangedBackfillMigration)
 	require.NoError(err)
@@ -802,250 +757,35 @@ func countBackfillBatches(t *testing.T, st *store.Store, maxBatches int) *int {
 	return &batches
 }
 
-// TestContentChangedAt_BackfillStampsTheRowAtIDZero covers an archive whose
-// highest message id is 0.
-//
-// SQLite's `INTEGER PRIMARY KEY` is the rowid, and the schema puts no positive
-// constraint on it, so 0 is a legal id and an archive can consist of exactly
-// that row. A backfill that reads `MAX(id) == 0` as "empty table" skips it and
-// then records itself as applied — and the skip is permanent: the feed's range
-// predicate excludes NULL and the ledger gate means the scan never runs again.
-// The message is invisible to the feed for the life of the archive.
-func TestContentChangedAt_BackfillStampsTheRowAtIDZero(t *testing.T) {
+// TestContentChangedAt_BackfillCoversTheWholeIDSpace checks that the backfill
+// walks the rows that need work, not the id span between them. The ids include
+// both ends of the signed range, zero and a gap of four million, which is what
+// an archive that deleted a large import looks like. A walk that starts at id 1
+// skips the first two rows for good, and one that steps by id would open one
+// transaction per empty batch.
+func TestContentChangedAt_BackfillCoversTheWholeIDSpace(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 
-	id := seedMessageAtID(t, st, 1, 0)
-	stampLastModified(t, st, id, "2020-01-02 03:04:05")
-
-	// Reconstruct an archive that predates the column so InitSchema really runs
-	// the backfill over this row.
-	dropContentChangedAtColumn(t, st)
-	clearContentChangedBackfillLedger(t, st)
-	require.NoError(st.InitSchema())
-
-	got := readRawContentChangedAt(t, st, id)
-	require.True(got.Valid,
-		"the message at id 0 has a NULL watermark after the upgrade: the backfill has "+
-			"already recorded itself as applied, so nothing will ever stamp it and it can "+
-			"never appear in the change feed")
-	assert.Contains(got.String, "2020-01-02",
-		"and it must be seeded from last_modified like every other backfilled row")
-}
-
-// TestContentChangedAt_BackfillFinishesAtTheEdgesOfTheIDSpace covers an archive
-// holding a legal id near either end of the 64-bit range.
-//
-// A walk that advances by adding a batch size to a cursor overflows there: at
-// the top the batch end wraps negative, so the range matches nothing and the
-// cursor wraps instead of terminating. That is not a slow upgrade, it is an
-// upgrade that never finishes — at daemon startup, before the port is bound, so
-// the daemon never serves at all. The batch guard turns the non-termination into
-// a failure this suite can report.
-func TestContentChangedAt_BackfillFinishesAtTheEdgesOfTheIDSpace(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-
-	low := seedMessageAtID(t, st, 1, math.MinInt64)
-	high := seedMessageAtID(t, st, 2, math.MaxInt64)
-	stampLastModified(t, st, low, "2020-01-02 03:04:05")
-	stampLastModified(t, st, high, "2020-01-03 03:04:05")
-
-	dropContentChangedAtColumn(t, st)
-	clearContentChangedBackfillLedger(t, st)
-	// Both rows fit in one batch, so anything past a handful of batches is the
-	// walk crawling the id span.
-	batches := countBackfillBatches(t, st, 4)
-
-	require.NoError(st.InitSchema(),
-		"the upgrade must finish on an archive holding ids at the edges of the id space")
-	assert.Contains(readContentChangedAt(t, st, low), "2020-01-02", "the row at the bottom of the id space")
-	assert.Contains(readContentChangedAt(t, st, high), "2020-01-03", "the row at the top of the id space")
-	assert.LessOrEqual(*batches, 2, "two rows one batch apart need one batch, not %d", *batches)
-}
-
-// TestContentChangedAt_BackfillSkipsIDRangesWithNoWork covers a sparse archive:
-// legal ids spread thinly over a wide span, which is what a long-lived archive
-// looks like after deletions, imports from several sources, or a subset copy.
-//
-// The cost that matters is transactions, not rows. A walk that steps through the
-// numeric span from MIN(id) to MAX(id) opens one transaction per batch of ids
-// whether or not any row lives there, so an archive with a handful of rows
-// spread over millions of ids pays millions of empty transactions at daemon
-// startup — before the port is bound. A walk over the rows that need work pays
-// one transaction per batch of rows.
-func TestContentChangedAt_BackfillSkipsIDRangesWithNoWork(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-
-	// Two rows, four million ids apart, against the production batch size of
-	// 5000: one batch of work, 800 batches of empty span.
-	const gap = 4_000_001
-	first := seedMessageAtID(t, st, 1, 1)
-	second := seedMessageAtID(t, st, 2, gap)
-	stampLastModified(t, st, first, "2020-01-02 03:04:05")
-	stampLastModified(t, st, second, "2020-01-03 03:04:05")
+	ids := []int64{math.MinInt64, 0, 1, 4_000_001, math.MaxInt64}
+	for i, id := range ids {
+		seedMessageAtID(t, st, i+1, id)
+		stampLastModified(t, st, id, fmt.Sprintf("2020-01-%02d 03:04:05", i+1))
+	}
 
 	dropContentChangedAtColumn(t, st)
 	clearContentChangedBackfillLedger(t, st)
 	batches := countBackfillBatches(t, st, 8)
 
 	require.NoError(st.InitSchema())
-	assert.Contains(readContentChangedAt(t, st, first), "2020-01-02", "the first row")
-	assert.Contains(readContentChangedAt(t, st, second), "2020-01-03", "the second row")
-	assert.Equal(1, *batches,
-		"both rows fit in one batch of work, so the upgrade must open one transaction, "+
-			"not one per batch of empty id span")
-}
-
-// TestContentChangedAt_BackfillNeverMintsANullWatermark covers the values
-// SQLite's strftime refuses.
-//
-// The backfill seeds content_changed_at from last_modified. strftime returns
-// NULL rather than an error for any input its parser rejects — a unix integer,
-// an empty string, anything malformed — and last_modified is a DATETIME text
-// column SQLite does not type-check. A NULL watermark is terminal: the feed's
-// range predicate excludes NULL, and the migration ledger guarantees the
-// `WHERE content_changed_at IS NULL` scan never runs again, so the row is
-// invisible to the feed forever.
-//
-// PostgreSQL cannot fail this way — last_modified is a real TIMESTAMPTZ there
-// and the backfill copies it without conversion — so this is SQLite-only.
-func TestContentChangedAt_BackfillNeverMintsANullWatermark(t *testing.T) {
-	testutil.SkipIfPostgres(t, "only SQLite's untyped DATETIME text can hold a value strftime rejects")
-	require := require.New(t)
-	assert := assert.New(t)
-
-	st := testutil.NewTestStore(t)
-	// One row per value strftime cannot parse, plus a parseable control so the
-	// test still proves the backfill seeds from last_modified when it can.
-	unparseable := map[string]int64{
-		"1700000000":          seedMessage(t, st, 1), // a unix epoch integer
-		"":                    seedMessage(t, st, 2), // an empty string
-		"not a time":          seedMessage(t, st, 3), // free text
-		"2020-13-45":          seedMessage(t, st, 4), // structurally plausible, out of range
-		"2020-01-02 03:04:05": seedMessage(t, st, 5), // the control: parseable
+	for i, id := range ids {
+		got := readRawContentChangedAt(t, st, id)
+		require.Truef(got.Valid, "message %d has a NULL watermark after the upgrade", id)
+		assert.Containsf(got.String, fmt.Sprintf("2020-01-%02d", i+1),
+			"message %d must be seeded from its own last_modified", id)
 	}
-	for value, id := range unparseable {
-		stampLastModified(t, st, id, value)
-	}
-
-	// Reconstruct an archive that predates the column so InitSchema really runs
-	// the backfill over these rows.
-	dropContentChangedAtColumn(t, st)
-	clearContentChangedBackfillLedger(t, st)
-	require.NoError(st.InitSchema())
-
-	for value, id := range unparseable {
-		assert.Truef(readRawContentChangedAt(t, st, id).Valid,
-			"message %d has last_modified %q, which strftime maps to NULL: the backfill has "+
-				"already marked itself applied, so nothing will ever stamp this row and it can "+
-				"never appear in the change feed", id, value)
-	}
-	assert.Contains(readContentChangedAt(t, st, unparseable["2020-01-02 03:04:05"]), "2020-01-02",
-		"a parseable last_modified must still seed the watermark")
-
-	// The feed itself is the point: every seeded row has to be reachable from a
-	// zero cursor. Settle the clock first — the fallback stamps "now", and the
-	// feed deliberately withholds the instant it is reading in.
-	settleFeedClock(t, st)
-	page, err := st.ListChangedMessages(t.Context(), store.ChangedMessagesCursor{}, 100)
-	require.NoError(err)
-	seen := map[int64]bool{}
-	for _, m := range page.Messages {
-		seen[m.ID] = true
-	}
-	for value, id := range unparseable {
-		assert.Truef(seen[id], "message %d (last_modified %q) is missing from the change feed", id, value)
-	}
-}
-
-// TestContentChangedAt_MessageInsertedDuringUpgradeIsStamped closes the window
-// between the backfill and the triggers. The backfill records itself in the
-// migration ledger the moment it finishes and never looks for NULL watermarks
-// again, while InitSchema still has whole-table index builds ahead of it — on a
-// large archive, minutes of them. A message written by another connection in
-// that window used to land with content_changed_at NULL, which is terminal: the
-// feed's range predicate excludes NULL and the ledger gate means nothing will
-// ever fix it. Creating the triggers before the backfill makes the INSERT
-// trigger the writer for that row instead.
-//
-// The insert is performed by a test-only hook placed at exactly that point in
-// InitSchema, so the race is reproduced rather than raced.
-func TestContentChangedAt_MessageInsertedDuringUpgradeIsStamped(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	existing := seedMessage(t, st, 1)
-	stampLastModified(t, st, existing, "2020-01-02 03:04:05")
-
-	// Reconstruct an archive that predates the column, so InitSchema really
-	// runs the migration, the backfill, and the index builds.
-	dropContentChangedAtColumn(t, st)
-	clearContentChangedBackfillLedger(t, st)
-
-	var concurrent int64
-	restore := st.SetInitSchemaWindowHookForTest(func() {
-		concurrent = seedMessage(t, st, 2)
-	})
-	defer restore()
-	require.NoError(st.InitSchema())
-	restore()
-
-	require.NotZero(concurrent,
-		"the hook never fired, so this test proves nothing about the window")
-	assert.Truef(readRawContentChangedAt(t, st, concurrent).Valid,
-		"message %d was inserted while InitSchema was still building indexes and "+
-			"has a NULL content_changed_at: the backfill has already marked itself "+
-			"applied, so nothing will ever stamp it and the row can never appear in "+
-			"the change feed", concurrent)
-}
-
-// TestContentChangedAt_ColumnOrderMatchesAfterUpgrade guards against a fresh
-// database and an upgraded one declaring messages' columns in different orders.
-// ALTER TABLE always appends, so a column placed mid-table in schema.sql but
-// appended by the migration diverges, and any read that goes by position writes
-// or interprets values in the wrong columns. This asserts content_changed_at
-// lands in the same position either way.
-//
-// subset.go's messages copy used to be exactly such a reader
-// ("INSERT INTO messages SELECT * FROM src.messages"); it now names the columns
-// the source and destination share, so it no longer relies on this. The two
-// layouts still meet — a subset's source and destination are routinely one
-// fresh and one upgraded — so the invariant is worth pinning on its own.
-//
-// Scoped to content_changed_at on purpose: last_modified and embed_gen already
-// disagree at this commit (a pre-existing upstream defect out of scope for this
-// change), so asserting the whole column order would fail for reasons this
-// work did not cause.
-func TestContentChangedAt_ColumnOrderMatchesAfterUpgrade(t *testing.T) {
-	require := require.New(t)
-
-	fresh := testutil.NewTestStore(t)
-	freshCols, err := store.MessagesTableColumns(fresh)
-	require.NoError(err)
-
-	upgraded := testutil.NewTestStore(t)
-	dropContentChangedAtColumn(t, upgraded)
-	clearContentChangedBackfillLedger(t, upgraded)
-	require.NoError(upgraded.InitSchema())
-	upgradedCols, err := store.MessagesTableColumns(upgraded)
-	require.NoError(err)
-
-	// slices.Index returns -1 for "not found", and -1 == -1 would make the
-	// position assertion below pass vacuously if the column were missing from
-	// both schemas instead of proving it lands in the same real position.
-	freshIdx := slices.Index(freshCols, "content_changed_at")
-	upgradedIdx := slices.Index(upgradedCols, "content_changed_at")
-	require.GreaterOrEqual(freshIdx, 0, "content_changed_at must exist in the fresh schema")
-	require.GreaterOrEqual(upgradedIdx, 0, "content_changed_at must exist in the upgraded schema")
-
-	assert.Equal(t, freshIdx, upgradedIdx,
-		"content_changed_at must occupy the same column position on fresh and upgraded databases; "+
-			"a divergence silently corrupts any read of a message row that goes by position")
+	assert.Equal(1, *batches, "all rows fit in one batch of work, so the upgrade must open one transaction")
 }
 
 // contentChangedStampShape is the fixed-width text layout SQLite watermarks
@@ -1053,35 +793,6 @@ func TestContentChangedAt_ColumnOrderMatchesAfterUpgrade(t *testing.T) {
 // different width sorts into the wrong place and is skipped or repeated
 // forever.
 var contentChangedStampShape = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$`)
-
-// TestContentChangedAt_FreshAndUpgradedStampsShareOneFormat pins the two
-// writers of a SQLite watermark against each other. A fresh database stamps new
-// rows from the column DEFAULT in schema.sql; a database upgraded by ALTER
-// TABLE cannot carry that DEFAULT (SQLite rejects a non-constant one there) and
-// stamps from the INSERT trigger instead. Both must produce the identical
-// layout, because the two databases can meet — subset.go copies messages
-// between them and the cursor comparison is lexical.
-func TestContentChangedAt_FreshAndUpgradedStampsShareOneFormat(t *testing.T) {
-	testutil.SkipIfPostgres(t, "PostgreSQL compares TIMESTAMPTZ natively and has one stamping writer")
-	require := require.New(t)
-	assert := assert.New(t)
-
-	fresh := testutil.NewTestStore(t)
-	freshStamp := readContentChangedAt(t, fresh, seedMessage(t, fresh, 1))
-
-	upgraded := testutil.NewTestStore(t)
-	dropContentChangedAtColumn(t, upgraded)
-	clearContentChangedBackfillLedger(t, upgraded)
-	require.NoError(upgraded.InitSchema())
-	upgradedStamp := readContentChangedAt(t, upgraded, seedMessage(t, upgraded, 1))
-
-	assert.Regexp(contentChangedStampShape, freshStamp,
-		"a fresh database's watermark must carry the millisecond layout the cursor sorts on")
-	assert.Regexp(contentChangedStampShape, upgradedStamp,
-		"an upgraded database's watermark must carry the same layout as a fresh one")
-	assert.Len(upgradedStamp, len(freshStamp),
-		"fresh and upgraded stamps must be the same width or lexical cursor comparison breaks")
-}
 
 // insertMessagesTriggerPrograms counts the trigger subprograms SQLite compiles
 // into an INSERT on messages. The `Program` opcode is how the bytecode invokes a
@@ -1153,6 +864,8 @@ func TestContentChangedAt_InsertNeedsNoWatermarkTrigger(t *testing.T) {
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS trg_cache_message_facts_insert`)
 	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS trg_chat_message_participants_sender_insert`)
+	require.NoError(err)
 
 	const insert = `INSERT INTO messages (source_id, source_message_id, conversation_id, message_type, subject)
 		 VALUES (?,?,?,?,?)`
@@ -1189,43 +902,6 @@ func TestContentChangedAt_InsertNeedsNoWatermarkTrigger(t *testing.T) {
 	assert.EqualValues(1, written,
 		"inserting one message must write one row; the watermark has to come from the column "+
 			"DEFAULT rather than from an AFTER INSERT trigger that re-UPDATEs the row")
-}
-
-// TestContentChangedAt_UpgradedDatabaseKeepsTheInsertTrigger is the other half
-// of the DEFAULT optimisation. A database upgraded by ALTER TABLE ADD COLUMN
-// cannot carry a non-constant DEFAULT, so dropping the INSERT trigger there
-// would leave every row inserted after the upgrade with a NULL watermark —
-// permanently invisible to the feed, since the backfill has already marked
-// itself applied.
-func TestContentChangedAt_UpgradedDatabaseKeepsTheInsertTrigger(t *testing.T) {
-	testutil.SkipIfPostgres(t, "the DEFAULT/trigger split is a SQLite ALTER TABLE limitation")
-	require := require.New(t)
-	assert := assert.New(t)
-
-	st := testutil.NewTestStore(t)
-	dropContentChangedAtColumn(t, st)
-	clearContentChangedBackfillLedger(t, st)
-	require.NoError(st.InitSchema())
-
-	src, err := st.GetOrCreateSource("gmail", "upgraded@example.com")
-	require.NoError(err)
-	conv, err := st.EnsureConversationWithType(src.ID, "upgraded", "email_thread", "Upgraded")
-	require.NoError(err)
-	_, err = st.DB().ExecContext(
-		t.Context(),
-		`INSERT INTO messages (source_id, source_message_id, conversation_id, message_type)
-		 VALUES (?,?,?,?)`, src.ID, "upgraded-1", conv, "email")
-	require.NoError(err)
-
-	var stamp sql.NullString
-	require.NoError(st.DB().QueryRowContext(
-		t.Context(),
-		`SELECT CAST(content_changed_at AS TEXT) FROM messages WHERE source_message_id = 'upgraded-1'`).
-		Scan(&stamp))
-	require.True(stamp.Valid,
-		"a row inserted after an ALTER TABLE upgrade must still be stamped: the column has no "+
-			"DEFAULT there, so the INSERT trigger is the only writer")
-	assert.Regexp(contentChangedStampShape, stamp.String)
 }
 
 // rewriteMessagesContentChangedAtDefault replaces the DEFAULT expression on
@@ -1304,9 +980,7 @@ func TestContentChangedAt_NoncanonicalDefaultIsRejected(t *testing.T) {
 	assert := assert.New(t)
 
 	dbPath := filepath.Join(t.TempDir(), "drifted-default.db")
-	seed, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(err, "open seed store")
-	require.NoError(seed.InitSchema(), "seed InitSchema")
+	seed := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	const driftedDefault = `'2000-01-01 00:00:00'`
 	rewriteMessagesContentChangedAtDefault(t, seed, driftedDefault)
 	require.NoError(seed.Close(), "close seed store")

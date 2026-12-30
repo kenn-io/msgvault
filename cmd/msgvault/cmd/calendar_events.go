@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -10,15 +9,16 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 const calendarEventDeletedStatus = "deleted"
 
 type calendarEventsClient interface {
-	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (store.CalendarOccurrencePage, error)
+	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (calendarwindow.CalendarOccurrencePage, error)
 }
 type calendarEventsOpen func(context.Context) (calendarEventsClient, func(), error)
 
@@ -31,11 +31,9 @@ func openCalendarEvents(ctx context.Context) (calendarEventsClient, func(), erro
 }
 func newCalendarEventsCommand(open calendarEventsOpen) *cobra.Command {
 	var from, to string
-	var jsonOutput bool
 	command := &cobra.Command{Use: "events --from <date> --to <date>", Short: "List archived calendar events", Args: cobra.NoArgs}
 	command.Flags().StringVar(&from, "from", "", "window start: YYYY-MM-DD or RFC3339")
 	command.Flags().StringVar(&to, "to", "", "exclusive window end: YYYY-MM-DD or RFC3339")
-	command.Flags().BoolVar(&jsonOutput, "json", false, "print occurrences and attendees as JSON")
 	_ = command.MarkFlagRequired("from")
 	_ = command.MarkFlagRequired("to")
 	// Shadow the live-command flags with hidden local copies so help does not
@@ -48,53 +46,43 @@ func newCalendarEventsCommand(open calendarEventsOpen) *cobra.Command {
 	for _, name := range liveOnly {
 		_ = command.Flags().MarkHidden(name)
 	}
-	command.RunE = func(cmd *cobra.Command, _ []string) error {
+	clioutput.BindResult(command, func(cmd *cobra.Command, _ []string) (page calendarwindow.CalendarOccurrencePage, err error) {
 		for _, name := range liveOnly {
 			if cmd.Flags().Changed(name) {
-				return usageErr(cmd, fmt.Errorf("--%s is only valid for live calendar commands", name))
+				return page, usageErr(cmd, fmt.Errorf("--%s is only valid for live calendar commands", name))
 			}
 		}
 		bounds := make([]time.Time, 2)
 		for i, value := range []string{from, to} {
-			var err error
 			bounds[i], err = parseCalendarEventsBound(value)
 			if err != nil {
-				return usageErr(cmd, fmt.Errorf("--%s: use YYYY-MM-DD or RFC3339 with an offset", []string{"from", "to"}[i]))
+				return page, usageErr(cmd, fmt.Errorf("--%s: use YYYY-MM-DD or RFC3339 with an offset", []string{"from", "to"}[i]))
 			}
 		}
 		if bounds[1].Before(bounds[0]) || bounds[1].Equal(bounds[0]) && bounds[1].Format(time.DateOnly) <= bounds[0].Format(time.DateOnly) {
-			return usageErr(cmd, errors.New("--to must be after --from"))
+			return page, usageErr(cmd, errors.New("--to must be after --from"))
 		}
 		client, cleanup, err := open(cmd.Context())
 		if err != nil {
-			return err
+			return page, err
 		}
 		defer cleanup()
-		page, err := client.ListCalendarOccurrencesContext(cmd.Context(), bounds[0], bounds[1])
+		page, err = client.ListCalendarOccurrencesContext(cmd.Context(), bounds[0], bounds[1])
 		if err != nil {
 			var apiError *daemonclient.APIError
 			if errors.As(err, &apiError) && apiError.Code == "query_too_broad" {
-				return fmt.Errorf("%w%s", store.ErrQueryTooBroad, strings.TrimPrefix(apiError.Message, store.ErrQueryTooBroad.Error()))
+				return page, fmt.Errorf("%w%s", calendarwindow.ErrQueryTooBroad, strings.TrimPrefix(apiError.Message, calendarwindow.ErrQueryTooBroad.Error()))
 			}
-			return err
+			return page, err
 		}
-		if jsonOutput {
-			data, err := json.Marshal(page)
-			if err != nil {
-				return fmt.Errorf("write calendar events: %w", err)
-			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
-			if err != nil {
-				return fmt.Errorf("write calendar events: %w", err)
-			}
-			return nil
-		}
+		return page, nil
+	}, clioutput.WriteCompactJSON, func(w io.Writer, page calendarwindow.CalendarOccurrencePage) error {
 		if len(page.Occurrences) == 0 {
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "No archived calendar events from %s to %s.\n", from, to); err != nil {
+			if _, err := fmt.Fprintf(w, "No archived calendar events from %s to %s.\n", from, to); err != nil {
 				return fmt.Errorf("write calendar events: %w", err)
 			}
 		} else {
-			writer := newTableWriter(cmd.OutOrStdout())
+			writer := newTableWriter(w)
 			_, _ = fmt.Fprintln(writer, "START\tEND (EXCL)\tSTATUS\tID\tREF\tTITLE")
 			for _, o := range page.Occurrences {
 				start, end := o.Start.In(time.Local).Format("2006-01-02 15:04"), o.End.In(time.Local).Format("2006-01-02 15:04")
@@ -107,12 +95,13 @@ func newCalendarEventsCommand(open calendarEventsOpen) *cobra.Command {
 				return fmt.Errorf("write calendar events: %w", err)
 			}
 		}
-		return writeCalendarExpansionWarnings(cmd.ErrOrStderr(), page.Unexpandable)
-	}
+		return writeCalendarExpansionWarnings(command.ErrOrStderr(), page.Unexpandable)
+	})
+	command.Flags().Lookup(flagJSON).Usage = "print occurrences and attendees as JSON"
 	return command
 }
 
-func writeCalendarExpansionWarnings(out io.Writer, events []store.CalendarUnexpandable) error {
+func writeCalendarExpansionWarnings(out io.Writer, events []calendarwindow.CalendarUnexpandable) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -160,7 +149,7 @@ func parseCalendarEventsBound(value string) (time.Time, error) {
 	return boundary.In(time.FixedZone("", int(parsed.Sub(boundary)/time.Second))), nil
 }
 
-func calendarOccurrenceStatus(o store.CalendarOccurrence) string {
+func calendarOccurrenceStatus(o calendarwindow.CalendarOccurrence) string {
 	if o.DeletedFromSource {
 		return calendarEventDeletedStatus
 	}

@@ -6,9 +6,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,7 +112,7 @@ func (imp *Importer) importApple(
 	startedAt := time.Now()
 	summary = &ImportSummary{}
 
-	source, err := imp.store.GetOrCreateSource("whatsapp", opts.Phone)
+	source, err := imp.store.GetOrCreateSourceContext(ctx, "whatsapp", opts.Phone)
 	if err != nil {
 		return nil, fmt.Errorf("get or create source: %w", err)
 	}
@@ -119,32 +121,34 @@ func (imp *Importer) importApple(
 	}
 	summary.SourceID = source.ID
 
-	syncID, err := imp.store.StartSync(source.ID, "whatsapp_apple_import")
+	syncID, err := imp.store.StartSyncContext(ctx, source.ID, "whatsapp_apple_import")
 	if err != nil {
 		return nil, fmt.Errorf("start sync: %w", err)
 	}
 	scoped := *imp
 	scoped.store = imp.store.ScopedToSync(source.ID, syncID)
 	imp = &scoped
+	// The run record stays complete after cancellation.
+	recordCtx := context.WithoutCancel(ctx)
 	defer func() {
 		if summary != nil {
-			retErr = errors.Join(retErr, imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+			retErr = errors.Join(retErr, imp.store.UpdateSyncCheckpointContext(recordCtx, syncID, &store.Checkpoint{
 				MessagesProcessed: summary.MessagesProcessed, MessagesAdded: summary.MessagesAdded,
 				MessagesUpdated: summary.MessagesUpdated, ErrorsCount: summary.Errors,
 			}))
 		}
 		if retErr != nil {
 			if summary != nil {
-				_ = imp.store.FailSyncWithCheckpoint(syncID, retErr.Error(), &store.Checkpoint{
+				_ = imp.store.FailSyncWithCheckpointContext(recordCtx, syncID, retErr.Error(), &store.Checkpoint{
 					MessagesProcessed: summary.MessagesProcessed, MessagesAdded: summary.MessagesAdded,
 					MessagesUpdated: summary.MessagesUpdated, ErrorsCount: summary.Errors,
 				})
 			} else {
-				_ = imp.store.FailSync(syncID, retErr.Error())
+				_ = imp.store.FailSyncContext(recordCtx, syncID, retErr.Error())
 			}
 			return
 		}
-		if err := imp.store.CompleteSyncAndPreserveSourceCursorContext(context.WithoutCancel(ctx), syncID, source.ID, ""); err != nil {
+		if err := imp.store.CompleteSyncAndPreserveSourceCursorContext(recordCtx, syncID, source.ID, ""); err != nil {
 			retErr = fmt.Errorf("complete sync: %w", err)
 		}
 	}()
@@ -248,6 +252,42 @@ func (imp *Importer) importApple(
 	var replies []appleReply
 	shared := make(sharedIDs)
 
+	// A first import has no earlier conversation to look for.
+	archiveHasMessages, err := imp.store.HasMessagesForSource(ctx, source.ID)
+	if err != nil {
+		return summary, fmt.Errorf("check for archived messages: %w", err)
+	}
+
+	phoneAliases := make(map[string][]string)
+	addPhoneAlias := func(canonicalJID, alias string) {
+		if canonicalJID == "" || alias == "" || alias == canonicalJID {
+			return
+		}
+		if !slices.Contains(phoneAliases[canonicalJID], alias) {
+			phoneAliases[canonicalJID] = append(phoneAliases[canonicalJID], alias)
+		}
+	}
+	for identifier, phone := range lidMap {
+		if phone == "" {
+			continue
+		}
+		canonicalJID := strings.TrimPrefix(phone, "+") + "@s.whatsapp.net"
+		if strings.HasSuffix(identifier, "@lid") {
+			addPhoneAlias(canonicalJID, identifier)
+		} else if identifier != "" {
+			addPhoneAlias(canonicalJID, identifier+"@lid")
+		}
+	}
+	for _, chat := range chats {
+		if !isImportableAppleChat(chat.RawJID) || isAppleGroupJID(chat.RawJID) {
+			continue
+		}
+		addPhoneAlias(canonicalAppleJID(chat.RawJID, lidMap), chat.RawJID)
+	}
+	for canonicalJID := range phoneAliases {
+		slices.Sort(phoneAliases[canonicalJID])
+	}
+
 	for _, chat := range chats {
 		if err := ctx.Err(); err != nil {
 			return summary, err
@@ -272,6 +312,9 @@ func (imp *Importer) importApple(
 		)
 		if err != nil {
 			return summary, fmt.Errorf("ensure Apple conversation: %w", err)
+		}
+		if err := imp.keepChatExcluded(ctx, source.ID, chat.RawJID, canonicalChatJID, conversationID, phoneAliases[canonicalChatJID]); err != nil {
+			return summary, err
 		}
 		summary.ChatsProcessed++
 		imp.progress.OnChatStart(canonicalChatJID, appleChatTitle(chat, lidMap), 0)
@@ -343,6 +386,12 @@ func (imp *Importer) importApple(
 			continue
 		}
 		delete(nextMarkers, chat.RowID)
+		if archiveHasMessages {
+			chatMessages := appleChatMessagesNewestFirst(ctx, tx, chat.RowID, conversationID, duplicateStanzas)
+			if err := imp.store.CarryChatExclusionContext(ctx, source.ID, conversationID, chatMessages, sameArchivedMessage); err != nil {
+				return summary, fmt.Errorf("keep policy of Apple conversation: %w", err)
+			}
+		}
 
 		var afterRowID int64
 		var chatAdded int64
@@ -483,7 +532,7 @@ func (imp *Importer) importApple(
 			}
 			replies = appendAppleReplies(replies, quotedMessages, stored, duplicateStanzas)
 
-			if err := imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+			if err := imp.store.UpdateSyncCheckpointContext(recordCtx, syncID, &store.Checkpoint{
 				MessagesProcessed: summary.MessagesProcessed,
 				MessagesAdded:     summary.MessagesAdded,
 				MessagesUpdated:   summary.MessagesUpdated,
@@ -621,6 +670,41 @@ func fetchAppleMessages(
 		messages = append(messages, message)
 	}
 	return messages, rows.Err()
+}
+
+// appleChatMessagesNewestFirst lists the messages of an Apple chat that the
+// import can archive, without its date filter and limit.
+func appleChatMessagesNewestFirst(
+	ctx context.Context, tx *sql.Tx, chatRowID, conversationID int64, duplicateStanzas map[string]struct{},
+) iter.Seq2[*store.Message, error] {
+	return func(yield func(*store.Message, error) bool) {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT COALESCE(ZSTANZAID, ''), COALESCE(ZISFROMME, 0), ZMESSAGEDATE,
+			       ZTEXT, COALESCE(ZMESSAGETYPE, 0)
+			FROM ZWAMESSAGE WHERE ZCHATSESSION = ?
+			ORDER BY Z_PK DESC`, chatRowID)
+		if err != nil {
+			yield(nil, fmt.Errorf("find messages of Apple chat: %w", err))
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var row appleMessage
+			if err := rows.Scan(&row.StanzaID, &row.FromMe, &row.MessageDate, &row.Text, &row.MessageType); err != nil {
+				yield(nil, fmt.Errorf("scan message of Apple chat: %w", err))
+				return
+			}
+			if !isImportableAppleMessage(row, duplicateStanzas) {
+				continue
+			}
+			if !yieldArchiveIDs(mapAppleMessage(row, conversationID, 0, sql.NullInt64{}), yield) {
+				return
+			}
+		}
+		if err := rows.Err(); err != nil {
+			yield(nil, fmt.Errorf("read messages of Apple chat: %w", err))
+		}
+	}
 }
 
 func fetchAppleGroupMembers(

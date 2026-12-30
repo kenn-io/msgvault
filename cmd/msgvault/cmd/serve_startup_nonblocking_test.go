@@ -29,13 +29,20 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+// separateConnectionClient opens one connection for each request. The default
+// transport can dial a spare one while an earlier response is still closing, and
+// a server that shuts down waits five seconds for a connection nobody used.
+func separateConnectionClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true}}
+}
+
 func assertEndpointOK(t *testing.T, port int, path string) http.Header {
 	t.Helper()
 	return requireEndpointOK(t.Context(), t, port, path)
 }
 
 func requireEndpointOK(ctx context.Context, t require.TestingT, port int, path string) http.Header {
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := separateConnectionClient(2 * time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
 	require.NoError(t, err)
 	resp, err := client.Do(req)
@@ -57,10 +64,7 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "msgvault.db")
-	st, err := store.OpenForTest(t.Context(), dbPath)
-	requirements.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	requirements.NoError(st.InitSchemaContext(t.Context()))
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	src, err := st.GetOrCreateSource("gmail", "upgrade-serve@example.com")
 	requirements.NoError(err)
@@ -87,6 +91,7 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = dir, dir
 	cfg.Data.DatabaseURL = dbPath
+	cfg.Identity.Addresses = []string{"owner@example.test"}
 	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
@@ -140,6 +145,9 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	var idxCount int
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_message_recipients_email_from', 'idx_attachments_storage_path')`).Scan(&idxCount))
 	assertions.Zero(idxCount)
+	ids, err := st.ListAccountIdentitiesContext(t.Context(), src.ID)
+	requirements.NoError(err)
+	assertions.Empty(ids, "identity migration must wait for the schema's write prerequisites")
 
 	close(releaseUpgrade)
 	// A slow poll must not end the wait, so its failure goes to the collector.
@@ -156,6 +164,13 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	version, err := st.SchemaVersionContext(t.Context())
 	requirements.NoError(err)
 	assertions.Equal(store.SchemaVersion, version)
+	ids, err = st.ListAccountIdentitiesContext(t.Context(), src.ID)
+	requirements.NoError(err)
+	var owners []string
+	for _, id := range ids {
+		owners = append(owners, id.Address)
+	}
+	assertions.ElementsMatch([]string{src.Identifier, "owner@example.test"}, owners)
 
 	cancel()
 	select {
@@ -171,10 +186,7 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "msgvault.db")
-	st, err := store.OpenForTest(t.Context(), dbPath)
-	requirements.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	requirements.NoError(st.InitSchemaContext(t.Context()))
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	secrets := filepath.Join(dir, "client.json")
 	requirements.NoError(os.WriteFile(secrets, []byte(`{"web":{"client_id":"synthetic-client","client_secret":"synthetic-secret","redirect_uris":["https://archive.example/"]}}`), 0600))

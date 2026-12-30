@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,7 +15,7 @@ func TestMicrosoftMailFoldersStopAtFailedNameLookup(t *testing.T) {
 	}
 	assert := assert.New(t)
 	require := require.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "folders.db"))
+	st := sqliteTestStore(t)
 	source, err := st.GetOrCreateSource("msmail", "owner@example.test")
 	require.NoError(err)
 	ctx, cancel := context.WithCancel(t.Context())

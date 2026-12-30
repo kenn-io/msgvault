@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/circleback"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/plaud"
 	"go.kenn.io/msgvault/internal/store"
@@ -105,6 +106,7 @@ func TestPlaudOwnerMismatchStopsBeforeAuthorization(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	state := testInvocationWithConfig(cfg)
 	func() {
 		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(t.Context(), state)
@@ -134,6 +136,7 @@ func TestPlaudOwnerPreflightAllowsUnboundSource(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	state := testInvocationWithConfig(cfg)
 	func() {
 		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(t.Context(), state)
@@ -162,7 +165,7 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	_, err := plaud.RegisterSource(t.Context(), st, "work", "owner@example.com")
 	require.NoError(err)
 	require.NoError(st.Close())
-	owner, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	owner, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	require.NoError(err)
 	t.Cleanup(func() { _ = owner.Close() })
 	require.NoError(os.MkdirAll(cfg.TokensDir(), 0700))
@@ -420,6 +423,7 @@ func TestPlaudManualMissingSourceStopsBeforeAuth(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	tmp := t.TempDir()
 	cfg := &config.Config{HomeDir: tmp, Data: config.DataConfig{DataDir: tmp}, Plaud: []config.PlaudSource{{Identifier: "work", AccountEmail: "owner@example.com", Endpoint: "http://127.0.0.1:1/mcp"}}}
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	cmd := newSyncPlaudCmd()
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	cmd.SetArgs([]string{"work"})

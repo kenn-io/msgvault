@@ -70,8 +70,8 @@ func assertProviderMailboxSavedViewMCP(t *testing.T, st *store.Store, path, anal
 		Rows []query.EntryRow `json:"rows"`
 	}
 	requirements.NoError(json.Unmarshal(wire, &page))
-	// Gmail's message is read by now, so the filters must reach the engine.
-	requirements.Len(page.Rows, 2)
+	// Only the Microsoft message is still unread, so the filters must reach the engine.
+	requirements.Len(page.Rows, 1)
 	for _, row := range page.Rows {
 		assertions.Equal("inbox", row.InboxState)
 		assertions.Equal("unread", row.ReadState)

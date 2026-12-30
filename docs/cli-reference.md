@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-26"
+last_edited: "2026-12-29"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -33,7 +33,7 @@ explains their defaults. Flags a parent command defines, such as
 | Back up and manage attachment storage | [backup](#backup), [attachment pack](#pack-attachments), [attachment verify](#attachment-verify), [attachment purge-excluded](#purge-excluded-media) |
 | Compare Gmail presence | [diagnose gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
 | Repair older records | [repair identity](#repair-identity), [repair senders](#repair-senders), [repair message](#repair-message), [repair derived](#repair-derived), [repair attachment-roles](#repair-attachment-roles), [repair labels](#repair-labels), [repair list-ids](#repair-list-ids), [repair dates](#repair-dates) |
-| Operate or integrate | [setup](#setup), [credentials](#credentials), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
+| Operate or integrate | [setup](#setup), [credentials](#credentials), [remote](#remote), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
 
 ## timeline
 
@@ -77,20 +77,25 @@ msgvault loops list
 msgvault loops list --limit 10 --json
 msgvault loops list --person 42
 msgvault loops done 4521
+msgvault loops done c12
 msgvault loops done 4521 --questions 4521,4530
 msgvault loops snooze 4521 --until 48h
+msgvault loops snooze c12 --until 48h
 msgvault loops reopen 4521
+msgvault loops reopen c12
 ```
 
 | Command | What it does |
 |---|---|
-| `list` | Lists loops. `--limit` from 1 to 200 (default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
-| `done <message-id>` | Marks the loop done. `--questions <ids>` marks only those questions: the item's `question_message_ids` from `list --json`. |
-| `snooze <message-id> --until <when>` | Hides the loop until a duration such as `48h`, a date (`YYYY-MM-DD`, the start of the local date), or an RFC3339 time. Dates that never occurred in the local time zone are rejected. Takes `--questions` like `done`. |
-| `reopen <message-id>` | Clears the done or snooze decision on one question. |
+| `list` | Lists reply loops and promises. `--limit` from 1 to 200 for each (default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
+| `done <message-id\|commitment-id>` | Marks a reply loop (a message ID) or a message's promises (an ID such as `c12`) done. `--questions <ids>` marks only those reply-loop questions: the item's `question_message_ids` from `list --json`. |
+| `snooze <message-id\|commitment-id> --until <when>` | Hides a reply loop or a message's promises until a duration such as `48h`, a date (`YYYY-MM-DD`, the start of the local date), or an RFC3339 time. Dates that never occurred in the local time zone are rejected. `--questions` applies to reply loops only. |
+| `reopen <message-id\|commitment-id>` | Clears the done or snooze decision on one question or one message's promises. |
 
 `list` prints **Waiting on you** and **Waiting on them** sections, oldest first,
-showing the age, person, subject, and message ID for each loop. It adds a note
+showing the age, person, subject, and message ID for each loop. When you
+[turn on promises](usage/open-loops.md#promises), it also prints **Promises you
+made** and **Promises to you**, overdue first. It adds a note
 when `--limit` cuts the list, when it cannot read stored messages, when more
 history remains, when
 [accounts are behind](usage/open-loops.md#accounts-that-are-behind), or when it
@@ -184,7 +189,7 @@ failures keep their existing structured payload on stderr. Automate on
 `error.code` and the exit code rather than human message prose.
 
 Local invocation errors and direct API commands return the specific exit codes
-below. Commands whose work runs in a daemon-proxied subprocess still stream
+below. Commands whose work runs in the daemon or in a process it starts stream
 their error output to stderr, and exit `1` on runtime failure (while local
 flag/argument validation still exits `2` or `3`, paused syncs report `75` or a
 paused outcome, and signals exit `130`).
@@ -192,7 +197,7 @@ paused outcome, and signals exit `130`).
 | Exit | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Internal, unclassified, or daemon-proxied subprocess failure |
+| 1 | Internal or unclassified failure, or a failure while the daemon ran the command |
 | 2 | Usage error (unknown command/flag, wrong argument count, missing required flag) |
 | 3 | Invalid value |
 | 4 | Missing resource |
@@ -299,6 +304,40 @@ newer evidence.
 | `--agent-allow-insecure` | Allow a plain-HTTP `--agent-url`; rejected by default |
 
 ---
+
+## remote
+
+Manage the saved [default remote](configuration.md#remote) without starting
+a daemon or running a credential helper.
+
+```bash
+echo '{"version":1,"url":"https://mail.example.test","api_key_file":"remote.key"}' | msgvault remote configure --json
+msgvault remote show --json
+msgvault remote remove
+```
+
+`remote configure [--json]` reads one JSON object from stdin, up to 16 KiB
+including whitespace. Supply `version` (the number `1`) and `url` (an HTTPS
+base URL without user information, query or fragment). Set `allow_insecure`
+to `true` to permit HTTP without a pin. The default is `false`.
+
+- Choose at most one of `api_key`, `api_key_file`, or `credential_provider`.
+  A relative key file path resolves next to the config file when you connect.
+  The provider is an array of strings starting with a trusted executable.
+- Optional `certificate` holds PEM text. See the [deployment example](guides/remote-deployment.md#use-the-local-cli-against-a-remote-server).
+- Invalid input, including malformed PEM, unknown fields and duplicate keys,
+  exits with code 2 and leaves the file unchanged.
+
+The command atomically replaces the entire `[remote]` section. Omitted
+settings, including a previous delegation, are removed. `remote remove`
+deletes that section. Both preserve accounts and named remotes. Use
+`--config` or `--home` to choose the file. These commands reject `--remote`.
+
+`remote show [--json]` and a successful configure report the saved settings
+without environment overrides. JSON includes `version`, `configured`, and,
+when configured, `url`, `allow_insecure`, `api_key_set` and any other saved
+settings. The API key itself is never printed. Keep secrets out of helper
+arguments, which appear in this output.
 
 ## HTTP-Backed CLI Behavior
 
@@ -3133,7 +3172,8 @@ that can cause network requests during email imports.
 
 ## import-mbox
 
-Import a local MBOX archive into msgvault.
+Import a local MBOX archive into msgvault. If a message is unreadable or too
+large, msgvault imports the remaining messages, prints the error count, and exits 1.
 
 ```bash
 msgvault import-mbox <identifier> <export-file>
@@ -3213,6 +3253,8 @@ Messages larger than 128 MiB fail with an error and stay unimported.
 
 Import Apple Mail `.emlx` files into msgvault. You can auto-discover accounts
 from macOS `Accounts4.sqlite` or pass explicit arguments.
+
+If any files fail, msgvault keeps the messages it imported and exits 1.
 
 ```bash
 # Auto-discover accounts (reads ~/Library/Accounts/Accounts4.sqlite)
@@ -3318,6 +3360,9 @@ run the import on that host with `--local`.
 
 The importer preserves PST folder structure as labels, imports email messages,
 and skips non-email items such as calendar entries, contacts, tasks, and notes.
+
+If the import reports errors, or items from this or an earlier run of the same
+PST are still missing, msgvault keeps the messages it imported and exits 1.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -4428,7 +4473,8 @@ the provider-neutral `msgvault-message-export/1` JSONL schema. See the
 
 Export a message as a `.eml` file by passing an internal message ID or a
 provider message ID. When you pass a numeric ID, msgvault checks live internal
-IDs first and falls back to a provider ID if no internal ID matches. The same
+IDs first and falls back to a provider ID if no internal ID matches. If that ID
+belongs to a hidden duplicate, msgvault returns an error instead. The same
 lookup rule applies with `--thread`.
 
 If a provider ID matches more than one account, the command returns an error.
@@ -4691,8 +4737,8 @@ msgvault verify <email> [flags]
 Sample verification checks for nonempty raw MIME that can be decoded and parsed.
 Empty, missing, unreadable, or unparseable samples count toward `sample_errors`
 instead of `sample_verified`. Raw MIME coverage counts stored rows without
-certifying their contents. Sample errors show up in the summary and do not by
-themselves cause a nonzero exit status.
+certifying their contents. `verify` exits 1 if a sampled copy is missing, empty,
+or unreadable. Malformed MIME alone does not change the exit status.
 
 ---
 
@@ -4988,6 +5034,24 @@ search. See
 [filename suggestion limits](architecture/search-ranking.md#filename-suggestions)
 and the [API contract](api-server.md#filename-suggestions).
 
+### person who-knows
+
+On unreleased `main`, find the people who wrote about a topic. Search operators in the topic are refused. Matched declared topics print as `declared: ...`.
+
+```bash
+msgvault person who-knows <topic words...> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--limit` | `10` | Saved people, 1–50 |
+| `--evidence` | `3` | Citations per person, 1–10 |
+| `--after`, `--before` | none | RFC3339 or YYYY-MM-DD; after is inclusive, before is exclusive. Narrows messages only; declared topics have no date |
+| `--json` | false | Return the API JSON |
+
+See [topic search](usage/people.md#find-who-knows-about-a-topic) for scoring
+and exclusions.
+
 ### person track, tiers, provider, sweep, and facts
 
 Tracking chooses which profiles automatic maintenance can process; it does not
@@ -5008,7 +5072,8 @@ grant provider consent or enroll a person in briefs.
 | `person provider history [name] [--person <id>]` | Inspect redacted runs and attempts |
 | `person sweep run [--person <id>] [--limit 25] [--if-fingerprint <fingerprint>]` | Run a bounded maintenance pass for tracked people, or only the one named |
 | `person sweep status` | Read redacted progress and usage |
-| `person sweep history [--person <id>] [--limit 20]` | Read recent maintenance attempts |
+| `person sweep history [--person <id>] [--limit 20]` | List recent runs and attempts with their IDs, times, status, and counts. Leaves out profile values and message text |
+| `person sweep show <attempt-id> [--json]` | Show what one attempt decided and why, including profile values and message excerpts (owner only) |
 | `person facts catalog [--include-sensitive]` | List eligible fields, their keys, and revisions |
 | `person facts evidence <person-id>` | Inspect saved supporting evidence |
 | `person facts evidence-status <person-id>` | Inspect changes to evidence support |
@@ -6657,8 +6722,44 @@ Run `msgvault agent setup` to install skills and connect the MCP server for Clau
 `--agent claude,codex` to choose agents, `--check` to check readiness, `--json`
 for structured output, or `--print` to print manual MCP commands.
 
-Setup registers `msgvault mcp`, and the agent starts it with its own
-environment.
+Setup registers `msgvault mcp`. Only the Codex entry records the absolute path
+of `MSGVAULT_HOME` when you set it and lists remote variables to forward, as
+described below.
+
+After you move the folder, set `MSGVAULT_HOME` to its new path and run
+`msgvault agent setup` again. With the new path set, `msgvault agent setup --check`
+reports an entry with a different path as outdated.
+
+Running setup without `MSGVAULT_HOME` keeps the recorded folder. To move back to
+the default folder, run setup once with the variable set to it:
+
+```bash
+MSGVAULT_HOME=~/.msgvault msgvault agent setup
+```
+
+If any of `MSGVAULT_REMOTE_URL`, `MSGVAULT_REMOTE_ALLOW_INSECURE`,
+`MSGVAULT_REMOTE_API_KEY`, `MSGVAULT_REMOTE_API_KEY_FILE`, or
+`MSGVAULT_REMOTE_API_KEY_ENV` is set when you run setup, even to an empty
+string, setup saves all five names in the Codex entry. If none is set, it saves
+none of them. Setup also saves the name of the variable that holds your key:
+the one `MSGVAULT_REMOTE_API_KEY_ENV` names, and the one `api_key_env` names in
+the `[remote]` section of config.toml, whether or not any `MSGVAULT_REMOTE_*`
+variable is set. Setup saves names, never values. Codex passes each saved
+variable to msgvault when it's set in the environment where you start Codex.
+Run setup again if you start using these variables or a key variable's name
+changes.
+
+When you open Codex from a desktop icon, it doesn't inherit your shell
+variables. Configure the server and key in the
+[`[remote]` section of config.toml](configuration.md#remote) instead.
+Use `api_key` or `api_key_file` there. With `api_key_env`, Codex still needs
+the shell variable that holds the key.
+
+If any variable that setup would forward is set,
+`--print` explains why it can't print a Codex command: `codex mcp add` can't forward variables
+by name. Run `msgvault agent setup --agent codex` to install the entry.
+`--check` reports missing names in an existing entry as outdated. When the
+entry matches, it asks Codex to start the server and list its tools.
 
 ## skills
 
@@ -6736,14 +6837,17 @@ command prints the restart command. If an incompatible daemon is running and
 cannot be auto-restarted, the CLI reports it and asks you to stop or upgrade it
 first.
 
+`status` exits 0 even when no daemon is running. For a health check, add
+`--check`, which exits 1 unless the daemon answers its health endpoint.
+
 When no daemon is running, `status` also shows the path to the background
 daemon's log, `serve.log`, if that file exists. If you run `msgvault serve`
 yourself, in a terminal or as a service, its errors go to that terminal or the
 service's output instead, even after a restart from the Web UI, and any
 `serve.log` is from an earlier background run.
 
-These lifecycle commands take no command-specific flags; they read `config.toml`
-and any [runtime environment overrides](configuration.md#environment-variables).
+These lifecycle commands read `config.toml` and any
+[runtime environment overrides](configuration.md#environment-variables).
 See [Web UI & API Server](/docs/api-server/) for endpoints, or inspect the
 generated OpenAPI contract with `msgvault openapi` or `/openapi.json` on a
 running server. See [Configuration](/docs/configuration/#server) for server
@@ -6791,7 +6895,7 @@ for being idle. Use `serve` for externally supervised, Docker, and NAS
 deployments, and `msgvault daemon` for local background management.
 
 `--bind ADDRESS` and `--port PORT` override environment variables, `config.toml`,
-and defaults, and port `0` picks an open port. `--bind iface:NAME` resolves a
+and defaults, and port `0` reuses the last automatic port if available. `--bind iface:NAME` resolves a
 named network interface at startup and fails before binding if no usable address
 is found. See [runtime configuration](configuration.md#environment-variables)
 for environment-only deployments and persisted API keys.
@@ -6897,8 +7001,9 @@ to scope document search to a person. See
 [Docbank configuration](https://msgvault.io/docs/configuration/#search-document-text-through-docbank).
 
 Passing `--local-embeddings` switches text search to the shared local server
-even when Ollama is running. Setup prompts once before downloading missing model
-and runtime files, or accepts that download automatically with `--yes`.
+even when Ollama is running. Setup shows the size of missing model, runtime,
+and optional NVIDIA files and downloads them without asking. Without `--yes`,
+it leaves Voyage picture search alone. Run `msgvault setup providers` to set it up.
 `--dry-run` leaves downloads and configuration untouched. A matching Nomic
 message recipe keeps its index, while a different model requires
 `msgvault embeddings build --full-rebuild --yes`.
@@ -7091,7 +7196,8 @@ selected daemon and returns an upgrade error against unsupported older daemons.
 
 A positive numeric argument checks internal message IDs first and falls back to
 a provider ID if no internal match exists; ambiguous provider IDs require an
-internal message ID from `search` output. An offset past the end of the thread
+internal message ID from `search` output. The ID of a hidden duplicate returns
+an error instead of falling back. An offset past the end of the thread
 returns an empty page. JSON output includes `conversation_id`, `total`,
 `offset`, `has_more`, and `messages` with cleaned `body_text`. Text and JSON
 share the same `--strip-quoted` behavior; pass `--strip-quoted=false` to keep
@@ -7628,9 +7734,12 @@ source also derives pending account attribution for email and calendar rows so
 `received:` and `account:` find them, and indexes pending `Message-ID`,
 `In-Reply-To`, `References`, and attached-original identifiers read by
 [`family show`](#family-show). Missing or unreadable payloads are marked incomplete and
-do not block later messages. Because source syncs and imports run this work
-first, use `repair-derived` for on-demand repairs, file imports you do not run
-again, or retrying an interrupted pass.
+do not block later messages.
+
+After an upgrade changes how msgvault extracts email text, the daemon rebuilds
+saved email in the background. You can sync new mail right away. Until each
+message is updated, reading and search use its previous text. The next sync
+or import retries failed saves. Run `repair-derived` to rebuild immediately.
 
 To restore missing nonempty MIME attachments for a single Gmail message from
 stored raw MIME without contacting Gmail, run:
@@ -7771,7 +7880,7 @@ files are still there:
 ```bash
 notmuch new
 notmuch search --exclude=false --output=messages '*' > present.txt
-msgvault deletion mark-missing present.txt --source-id 1 --dry-run
+msgvault deletion mark-missing present.txt --source-id 1 --notmuch --dry-run
 ```
 
 `--dry-run` lists the ID, date, and subject of every message that would be
@@ -7779,17 +7888,28 @@ marked. A real run lists the first 20. To clear a wrong mark before you run
 `msgvault gc`, pass the ID to `msgvault deletion mark --undo --ids`, or run
 again with a complete listing.
 
-Messages without a Message-ID are never marked, and neither are messages whose
-Message-ID is longer than 189 bytes and not in the listing, because notmuch
-lists those under a hash. History kept only in the archive after a source merge
-is neither counted nor marked. The run refuses to mark more than
-`--max-fraction` of the source's live messages, so a truncated listing cannot
-mark everything; a refused run changes nothing.
+Long, malformed, and non-UTF-8 Message-IDs are matched under the name that
+notmuch gives them as well as under their own. These messages are skipped
+rather than marked:
+
+- Messages without a usable Message-ID. With `--notmuch`, those from a Maildir
+  are compared by the hash that notmuch lists them under. Use it only for a
+  listing from `notmuch search`: any other listing cannot name these messages,
+  so all of them would be marked.
+- Messages without a From, To, and Subject, because notmuch does not list them.
+- Messages whose raw copy is needed for the comparison but is not in the
+  archive.
+
+History kept only in the archive after a source merge is neither counted
+nor marked. The run refuses to mark more than `--max-fraction` of the source's
+live messages, so a truncated listing cannot mark everything; a refused run
+changes nothing.
 
 | Flag | Default | Description |
 |---|---|---|
 | `--source-id` | (required) | Source to compare (see `msgvault account list`) |
 | `--dry-run` | `false` | List every message that would be marked, without changing anything |
+| `--notmuch` | `false` | The listing is from `notmuch search`; also mark messages without a usable Message-ID |
 | `--max-fraction` | `0.02` | Refuse to mark more than this share of live messages (above `0`, at most `1` for no limit) |
 
 ## gc

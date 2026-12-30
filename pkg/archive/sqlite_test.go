@@ -3,10 +3,10 @@
 package archive_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -19,6 +19,20 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/pkg/archive"
 )
+
+func TestSQLiteArchiveOutlivesOpenContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.db")
+	require.NoError(t, archive.SetupSQLite(t.Context(), path))
+	ctx, cancel := context.WithCancel(t.Context())
+	a, err := archive.OpenSQLite(ctx, path)
+	cancel()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, a.Close()) })
+	db := a.Store().DB()
+	require.NoError(t, db.PingContext(t.Context()))
+	require.NoError(t, a.Close())
+	assert.Error(t, db.PingContext(t.Context()))
+}
 
 func TestSQLiteArchiveReadsExistingMail(t *testing.T) {
 	require := require.New(t)
@@ -107,7 +121,7 @@ func TestSlackCallerSelectsPrivateConversation(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(runtime.Close()) })
 	peer := &slackPeer{rootTS: fmt.Sprintf("%d.000001", time.Now().Add(-time.Hour).Unix())}
-	server := httptest.NewServer(http.HandlerFunc(peer.serve))
+	server := httptest.NewServer(peer.handler(t))
 	defer server.Close()
 	credential := archive.SlackCredential{Token: "broad", BaseURL: server.URL}
 	channels, err := archive.SlackChannels(t.Context(), credential, "TPUBLIC")

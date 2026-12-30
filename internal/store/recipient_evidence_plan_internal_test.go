@@ -1,15 +1,15 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 )
 
 func TestRecipientSupportQueryLooksUpMessagesByID(t *testing.T) {
-	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "recipients.db"))
+	s := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 	// The same lookups must survive SQLite collecting statistics on an empty archive.
@@ -22,6 +22,6 @@ func TestRecipientSupportQueryLooksUpMessagesByID(t *testing.T) {
 		}
 	}
 	checkPlan("before optimization")
-	require.NoError(t, s.optimizeSQLiteWithin(t.Context(), dailyOptimizeTimeout, true))
+	require.NoError(t, s.optimizeSQLiteWithin(t.Context(), sqliteplanner.FullTimeout, true))
 	checkPlan("after optimization")
 }

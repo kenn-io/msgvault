@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonauth"
@@ -284,10 +285,10 @@ func TestOpenHTTPStoreDisabledAutoStartDoesNotStartDaemon(t *testing.T) {
 	assert.Contains(err.Error(), dataDir)
 	assert.Contains(err.Error(), "msgvault daemon start")
 
-	held, err := daemonOwnerLockHeld(dataDir)
+	held, err := cliarchive.DaemonOwnerLockHeld(dataDir)
 	require.NoError(err, "check daemon ownership")
 	assert.False(held, "disabled auto-start must leave daemon ownership free")
-	owner, err := claimServeOwnership(testCtx, c, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(testCtx, c, 8123, "v-test")
 	require.NoError(err, "supervised serve should claim ownership")
 	require.NoError(owner.Close(), "release supervised ownership")
 }
@@ -521,7 +522,7 @@ func TestWaitForStartupCacheBuildOutcomeConsumesFatalResultAfterDaemonExit(t *te
 	require := require.New(t)
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	owner, err := claimServeOwnership(t.Context(), c, "127.0.0.1", 8123, "v-test")
+	owner, err := claimServeOwnership(t.Context(), c, 8123, "v-test")
 	require.NoError(err, "claim serve ownership")
 	record := owner.record
 	require.NoError(
@@ -1437,7 +1438,7 @@ func TestWaitForUsableBackgroundRuntimeWaitsWhileChildInitializing(t *testing.T)
 	require.NoError(err, "write runtime record")
 
 	rt, lock, err := waitForUsableBackgroundRuntimeOrLaunchLock(
-		t.Context(), dataDir, config.DaemonAutoRestartNewer, 750*time.Millisecond, //nolint:kennlint // deadlinetest: the wait must expire while the live child has no usable endpoint
+		t.Context(), dataDir, config.DaemonAutoRestartNewer, 100*time.Millisecond, //nolint:kennlint // deadlinetest: the wait must expire while the live child has no usable endpoint
 	)
 	require.NoError(err, "wait should reach the timeout path without error")
 	assert.Nil(rt, "initializing child is not yet usable")

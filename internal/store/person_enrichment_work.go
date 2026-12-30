@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 var (
@@ -197,7 +198,7 @@ func (s *Store) PutPersonEnrichmentWorkContext(
 	if err != nil {
 		return err
 	}
-	if input.PersonID <= 0 || !validLowerSHA256(input.ProfileFingerprint) ||
+	if input.PersonID <= 0 || !dbcore.ValidLowerSHA256(input.ProfileFingerprint) ||
 		strings.TrimSpace(input.Trigger.Generation) == "" || input.DueAt.IsZero() {
 		return errors.New("person enrichment work input is invalid")
 	}
@@ -222,7 +223,7 @@ func (s *Store) CancelPersonEnrichmentWorkOutsideProfilesContext(
 	seen := make(map[string]struct{}, len(activeFingerprints))
 	arguments := make([]any, 0, len(activeFingerprints))
 	for _, fingerprint := range activeFingerprints {
-		if !validLowerSHA256(fingerprint) {
+		if !dbcore.ValidLowerSHA256(fingerprint) {
 			return errors.New("active person enrichment profile fingerprint is invalid")
 		}
 		if _, duplicate := seen[fingerprint]; duplicate {
@@ -334,7 +335,7 @@ func (s *Store) ClaimWork(
 	options.Owner = strings.TrimSpace(options.Owner)
 	options.ProviderName = strings.TrimSpace(options.ProviderName)
 	if options.RunID <= 0 || options.Owner == "" || options.ProviderName == "" ||
-		!validLowerSHA256(options.ProfileFingerprint) || options.Now.IsZero() || options.LeaseDuration <= 0 {
+		!dbcore.ValidLowerSHA256(options.ProfileFingerprint) || options.Now.IsZero() || options.LeaseDuration <= 0 {
 		return nil, errors.New("person enrichment claim options are invalid")
 	}
 	options.Now = options.Now.UTC()
@@ -539,7 +540,7 @@ func (s *Store) ReleaseWork(
 				return errors.New("active person enrichment attempts complete only through the claim sink")
 			}
 		case "policy", "suppressed", "missing_identity":
-			hasHashes := validLowerSHA256(release.PayloadHash) && validLowerSHA256(release.RequestHash)
+			hasHashes := dbcore.ValidLowerSHA256(release.PayloadHash) && dbcore.ValidLowerSHA256(release.RequestHash)
 			hasNoHashes := release.PayloadHash == "" && release.RequestHash == ""
 			if token.AttemptID != 0 || release.PersonRevision < 0 || (!hasHashes && !hasNoHashes) {
 				return errors.New("terminal work release requires revision and request hashes before an attempt")
@@ -868,8 +869,8 @@ func (s *Store) BeginAttempt(
 func validateAttemptStart(token personenrichment.LeaseToken, start personenrichment.AttemptStart) error {
 	if start.RunID != token.RunID || start.PersonID != token.WorkPersonID ||
 		start.ProfileFingerprint != token.ProfileFingerprint ||
-		start.PersonRevision < 0 || !validLowerSHA256(start.PayloadHash) ||
-		!validLowerSHA256(start.RequestHash) || strings.TrimSpace(start.Trigger.Generation) == "" {
+		start.PersonRevision < 0 || !dbcore.ValidLowerSHA256(start.PayloadHash) ||
+		!dbcore.ValidLowerSHA256(start.RequestHash) || strings.TrimSpace(start.Trigger.Generation) == "" {
 		return errors.New("person enrichment attempt start does not match its lease")
 	}
 	if _, err := personEnrichmentTriggerMask(start.Trigger.Kind); err != nil {
@@ -994,8 +995,8 @@ func (s *Store) RecordProviderStarted(
 		return errors.New("provider start recording requires an asynchronous pending attempt")
 	}
 	if strings.TrimSpace(started.AdapterVersion) == "" || strings.TrimSpace(started.SchemaVersion) == "" ||
-		!validLowerSHA256(started.ProgramFingerprint) ||
-		(started.GeneratedSchema != validLowerSHA256(started.GeneratedSchemaHash)) {
+		!dbcore.ValidLowerSHA256(started.ProgramFingerprint) ||
+		(started.GeneratedSchema != dbcore.ValidLowerSHA256(started.GeneratedSchemaHash)) {
 		return errors.New("provider start requires immutable adapter, schema, and program metadata")
 	}
 	if started.StartedAt.IsZero() {
@@ -1459,7 +1460,7 @@ func (s *Store) completePersonEnrichmentAttemptTx(
 
 func validPersonFactGenerationKey(value string) bool {
 	digest, ok := strings.CutPrefix(value, "sha256:")
-	return ok && validLowerSHA256(digest)
+	return ok && dbcore.ValidLowerSHA256(digest)
 }
 
 func (s *Store) GetPersonEnrichmentAttemptContext(
@@ -1476,11 +1477,23 @@ func (s *Store) GetPersonEnrichmentAttemptContext(
 	return attempt, nil
 }
 
+// HasPersonEnrichmentAttemptsContext reports whether a person has any enrichment
+// history, including attempts made before enrichment was disabled.
+func (s *Store) HasPersonEnrichmentAttemptsContext(ctx context.Context, personID int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM person_enrichment_attempts WHERE person_id = ?)`, personID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check person enrichment history for deletion: %w", err)
+	}
+	return exists, nil
+}
+
 func (s *Store) ListPersonEnrichmentAttemptsContext(
 	ctx context.Context, filter PersonEnrichmentAttemptFilter,
 ) ([]PersonEnrichmentAttempt, error) {
 	if filter.Limit < 1 || filter.Limit > 200 || filter.PersonID < 0 || filter.RunID < 0 || filter.BeforeID < 0 ||
-		(filter.ProfileFingerprint != "" && !validLowerSHA256(filter.ProfileFingerprint)) ||
+		(filter.ProfileFingerprint != "" && !dbcore.ValidLowerSHA256(filter.ProfileFingerprint)) ||
 		(filter.State != "" && !validPersonEnrichmentAttemptState(filter.State)) {
 		return nil, errors.New("person enrichment attempt filter is invalid")
 	}
@@ -1521,7 +1534,7 @@ func (s *Store) ListPersonEnrichmentWorkContext(
 	ctx context.Context, filter PersonEnrichmentWorkFilter,
 ) ([]PersonEnrichmentWork, error) {
 	if filter.Limit < 1 || filter.Limit > 200 || filter.PersonID < 0 ||
-		(filter.ProfileFingerprint != "" && !validLowerSHA256(filter.ProfileFingerprint)) {
+		(filter.ProfileFingerprint != "" && !dbcore.ValidLowerSHA256(filter.ProfileFingerprint)) {
 		return nil, errors.New("person enrichment work filter is invalid")
 	}
 	query := `
