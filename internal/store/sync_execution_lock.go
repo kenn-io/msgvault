@@ -93,6 +93,14 @@ func newSyncExecutionLockState() *syncExecutionLockState {
 	}
 }
 
+func (state *syncExecutionLockState) clearReservations(sourceIDs []int64) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	for _, sourceID := range sourceIDs {
+		delete(state.bySource, sourceID)
+	}
+}
+
 // SyncExecution owns the process-level execution lock for one source. A
 // caller can create more than one durable sync run while retaining the same
 // ownership, as Gmail history recovery does for its full and catch-up phases.
@@ -205,11 +213,7 @@ func (s *Store) acquireSyncExecutionLocks(
 	var lock syncExecutionLock
 	defer func() {
 		if lock == nil {
-			state.mu.Lock()
-			defer state.mu.Unlock()
-			for _, sourceID := range sourceIDs {
-				delete(state.bySource, sourceID)
-			}
+			state.clearReservations(sourceIDs)
 		}
 	}()
 	lock, err := base.acquireBackendSyncExecutionLocks(ctx, sourceIDs)
@@ -375,6 +379,13 @@ func (s *Store) releaseOwnedSyncExecutionLock(sourceID int64, lock syncExecution
 	return s.releaseOwnedSyncExecutionLocks([]int64{sourceID}, lock)
 }
 
+func syncExecutionReleaseError(sourceIDs []int64, err error) error {
+	if len(sourceIDs) == 1 {
+		return fmt.Errorf("release source %d sync execution lock: %w", sourceIDs[0], err)
+	}
+	return fmt.Errorf("release sources %v sync execution lock: %w", sourceIDs, err)
+}
+
 func (s *Store) releaseOwnedSyncExecutionLocks(sourceIDs []int64, lock syncExecutionLock) (bool, error) {
 	state := s.withoutSyncScope().syncExecutionLocks
 	if state == nil {
@@ -394,11 +405,7 @@ func (s *Store) releaseOwnedSyncExecutionLocks(sourceIDs []int64, lock syncExecu
 	}
 	released, err := lock.release()
 	if err != nil {
-		if len(sourceIDs) == 1 {
-			err = fmt.Errorf("release source %d sync execution lock: %w", sourceIDs[0], err)
-		} else {
-			err = fmt.Errorf("release sources %v sync execution lock: %w", sourceIDs, err)
-		}
+		err = syncExecutionReleaseError(sourceIDs, err)
 	}
 	if !released {
 		return false, err
