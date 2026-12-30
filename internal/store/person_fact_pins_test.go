@@ -697,6 +697,7 @@ func TestPersonFactOwnedEmploymentRemainsAutomaticallyMutable(t *testing.T) {
 }
 
 func TestPersonFactEmploymentUpdatesPinProjectedRows(t *testing.T) {
+	st, _, _ := newPersonFactProjectionStore(t)
 	for _, operation := range []struct {
 		name, updatedRole  string
 		relation           personfacts.ClaimRelation
@@ -711,7 +712,7 @@ func TestPersonFactEmploymentUpdatesPinProjectedRows(t *testing.T) {
 		t.Run(operation.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st, personID, _ := newPersonFactProjectionStore(t)
+			personID := replacePersonFactPeople(t, st)
 			target := projectionTargetBySlug(t, st, "employment")
 			organization := createPersonFactOrganization(
 				t, st, "Externally Updated Employment", "external-update.example")

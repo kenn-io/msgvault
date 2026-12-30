@@ -45,9 +45,84 @@ func TestMeetingLinkDecisionReadsOnlyRequestedOccurrence(t *testing.T) {
 	r.Equal([]int64{firstNote}, record.MessageIDs)
 }
 
-func TestMeetingDecisionScopedReadHidesOtherSource(t *testing.T) {
-	r := require.New(t)
+// TestMeetingChoices runs the tests below on one archive, cleared before each.
+// Opening an archive and compiling its statements costs more than most of them.
+func TestMeetingChoices(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, *Store)
+	}{
+		{"ScopedReadHidesOtherSource", testMeetingDecisionScopedReadHidesOtherSource},
+		{"GroupsLinkAndSplit", testMeetingLinkDecisionGroupsLinkAndSplit},
+		{"TranscriptGroupsFollowChoices", testMeetingTranscriptGroupsFollowChoices},
+		{"ConflictIdempotenceAndClear", testMeetingLinkDecisionConflictIdempotenceAndClear},
+		{"SplitCopiesKeepsExplicitNoteLink", testMeetingLinkDecisionSplitCopiesKeepsExplicitNoteLink},
+		{"UndoKeepsDuplicateChoices", testMeetingLinkDecisionUndoKeepsDuplicateChoices},
+		{"FollowsStandaloneIntoSeries", testMeetingLinkDecisionFollowsStandaloneIntoSeries},
+		{"UnsupportedSeries", testMeetingLinkDecisionUnsupportedSeries},
+		{"FollowsOrphanExceptionToMaster", testMeetingLinkDecisionFollowsOrphanExceptionToMaster},
+		{"RemappedConflictRemainsReadable", testMeetingLinkDecisionRemappedConflictRemainsReadable},
+		{"JoinsEventsAndSplits", testMeetingLinkDecisionJoinsEventsAndSplits},
+		{"DropsInvalidEndpoint", testMeetingLinkDecisionDropsInvalidEndpoint},
+		{"ClearAfterBothCopiesDedup", testMeetingLinkDecisionClearAfterBothCopiesDedup},
+		{"ClearAfterDedupPreservesOtherOccurrence", testMeetingDecisionClearAfterDedupPreservesOtherOccurrence},
+		{"InterleavedCleanupUndo", testMeetingLinkDecisionInterleavedCleanupUndo},
+		{"DiscoversSavedDates", testMeetingLinkDecisionDiscoversSavedDates},
+		{"UntimedCopyBecomesSeries", testMeetingLinkDecisionUntimedCopyBecomesSeries},
+		{"SeriesChoices", testMeetingLinkDecisionSeriesChoices},
+		{"GraphResolvesLinkedOccurrencesWithinBudget", testMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget},
+		{"TranscriptGroupsRejectIncompleteRecurrenceExpansion", testMeetingTranscriptGroupsRejectIncompleteRecurrenceExpansion},
+		{"EditedOccurrenceReferences", testMeetingLinkDecisionEditedOccurrenceReferences},
+		{"RepeatingOriginalReferencesAfterDedup", testMeetingDecisionRepeatingOriginalReferencesAfterDedup},
+		{"ResetAfterSeriesUpdate", testMeetingDecisionResetAfterSeriesUpdate},
+		{"WrongKindResetDoesNotClearChoice", testMeetingDecisionWrongKindResetDoesNotClearChoice},
+		{"RejectsWrongOccurrence", testMeetingDecisionRejectsWrongOccurrence},
+		{"RejectsSameCopyAndInvalidDecision", testMeetingDecisionRejectsSameCopyAndInvalidDecision},
+		{"RescheduledReset", testMeetingDecisionRescheduledReset},
+		{"DedupCollisionPriority", testMeetingDecisionDedupCollisionPriority},
+		{"PurgeKeepsNewestChoice", testMeetingDecisionPurgeKeepsNewestChoice},
+		{"SourceMergeReplacesPreviouslyVisibleCopy", testMeetingDecisionSourceMergeReplacesPreviouslyVisibleCopy},
+		{"SourceMergeKeepsNewerSplit", testMeetingDecisionSourceMergeKeepsNewerSplit},
+		{"DedupBetweenDuplicates", testMeetingDecisionDedupBetweenDuplicates},
+		{"NotesOnlySavedChoices", testMeetingDecisionNotesOnlySavedChoices},
+		{"FractionalException", testMeetingDecisionFractionalException},
+		{"CleanupPreservesMergedChoice", testMeetingDecisionCleanupPreservesMergedChoice},
+		{"NotesSplitFromEarlierEvent", testMeetingNotesSplitFromEarlierEvent},
+		{"ChannelPurgePreservesChoice", testMeetingDecisionChannelPurgePreservesChoice},
+		{"SurvivesRemovalOfVisibleCopy", testMeetingDecisionSurvivesRemovalOfVisibleCopy},
+		{"RemovalKeepsNewestChoiceOnRestoredCopy", testMeetingDecisionRemovalKeepsNewestChoiceOnRestoredCopy},
+		{"RemovalRestoresChosenCopyAmongDuplicates", testMeetingDecisionRemovalRestoresChosenCopyAmongDuplicates},
+		{"GCAfterSourceMerges", testMeetingDecisionGCAfterSourceMerges},
+		{"PurgeAnotherBatchKeepsSurvivingChoices", testMeetingDecisionPurgeAnotherBatchKeepsSurvivingChoices},
+		{"PurgeKeepsVisibleChoiceOnCollision", testMeetingDecisionPurgeKeepsVisibleChoiceOnCollision},
+		{"PurgeAndUndoCopies", testMeetingDecisionPurgeAndUndoCopies},
+		{"ClearCopiesThatResolveToSameMessage", testMeetingDecisionClearCopiesThatResolveToSameMessage},
+		{"SourceMergeFollowNewLiveCalendarCopy", testMeetingDecisionSourceMergeFollowNewLiveCalendarCopy},
+		{"RemoveSourceWithKeptAndLinkedCopies", testMeetingDecisionRemoveSourceWithKeptAndLinkedCopies},
+		{"DedupEditedOccurrenceWithoutSeries", testMeetingDecisionDedupEditedOccurrenceWithoutSeries},
+		{"RemoveSeriesSourceAfterEditedCopyMerge", testMeetingDecisionRemoveSeriesSourceAfterEditedCopyMerge},
+		{"EditedCopyFollowsMergedSeries", testMeetingDecisionEditedCopyFollowsMergedSeries},
+		{"ScopedReadFollowsEditedCopyToSeries", testMeetingDecisionScopedReadFollowsEditedCopyToSeries},
+		{"PurgeRescheduledCopyKeepsOriginalChoice", testMeetingDecisionPurgeRescheduledCopyKeepsOriginalChoice},
+		{"PurgeRescheduledCopyKeepsNewestChoice", testMeetingDecisionPurgeRescheduledCopyKeepsNewestChoice},
+		{"EditedCopyAfterSeriesShortened", testMeetingDecisionEditedCopyAfterSeriesShortened},
+		{"EditsAfterSeriesMerge", testMeetingDecisionEditsAfterSeriesMerge},
+		{"PurgeEditedCopy", testMeetingDecisionPurgeEditedCopy},
+		{"UndatedEditGainsTime", testMeetingDecisionUndatedEditGainsTime},
+		{"RemoveSourceKeepsEditedOccurrenceKey", testMeetingDecisionRemoveSourceKeepsEditedOccurrenceKey},
+		{"EditedOriginalTimeChanges", testMeetingDecisionEditedOriginalTimeChanges},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearSources(t, st)
+			tc.run(t, st)
+		})
+	}
+}
+
+func testMeetingDecisionScopedReadHidesOtherSource(t *testing.T, st *Store) {
+	t.Helper()
+	r := require.New(t)
 	visible, err := st.GetOrCreateSource("meeting_import", "visible@example.com")
 	r.NoError(err)
 	hidden, err := st.GetOrCreateSource("meeting_import", "hidden@example.com")
@@ -73,9 +148,9 @@ func TestMeetingDecisionScopedReadHidesOtherSource(t *testing.T) {
 	r.Equal([]int64{refs[0].MessageID, refs[1].MessageID}, record.MessageIDs)
 }
 
-func TestMeetingLinkDecisionGroupsLinkAndSplit(t *testing.T) {
+func testMeetingLinkDecisionGroupsLinkAndSplit(t *testing.T, st *Store) {
+	t.Helper()
 	requirements := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	groups := [2][]int64{}
 	for group := range 2 {
 		raw := fmt.Sprintf(`{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"group%d_20270314T100000Z"}}`, group)
@@ -113,10 +188,10 @@ func TestMeetingLinkDecisionGroupsLinkAndSplit(t *testing.T) {
 	requirements.Equal(all, record.MessageIDs)
 }
 
-func TestMeetingTranscriptGroupsFollowChoices(t *testing.T) {
+func testMeetingTranscriptGroupsFollowChoices(t *testing.T, st *Store) {
+	t.Helper()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	raw := `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"group_20270314T100000Z"}}`
 	_, first := projectionFixture(t, st, "group-first", "granola_json", raw)
 	_, copyID := projectionFixture(t, st, "group-copy", "granola_json", raw)
@@ -153,7 +228,7 @@ func TestMeetingTranscriptGroupsFollowChoices(t *testing.T) {
 
 	t.Run("weekly occurrences", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		start := time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC)
 		calendarFixture(t, st, "weekly-series", `{"id":"series","iCalUID":"weekly@example.test","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "projection@example.com")
 		_, first := projectionFixture(t, st, "weekly-granola", "granola_json", `{"owner":{"email":"projection@example.com"},"calendar_event":{"calendar_event_id":"series_20270314T100000Z"}}`)
@@ -170,10 +245,11 @@ func TestMeetingTranscriptGroupsFollowChoices(t *testing.T) {
 	})
 }
 
-func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
+func testMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T, st *Store) {
+	t.Helper()
 	// Each case links its own notes, so the cases share an archive.
-	st := newRFC822IDBackfillBackendStore(t)
-	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+	// Each note takes each role once, so message ID order cannot decide a result.
+	for _, order := range [][3]int{{0, 1, 2}, {1, 2, 0}, {2, 0, 1}} {
 		for _, reverse := range []bool{false, true} {
 			t.Run(fmt.Sprintf("split_order_%v_reverse_%v", order, reverse), func(t *testing.T) {
 				r := require.New(t)
@@ -232,7 +308,7 @@ func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
 		}
 	}
 	assertions, requirements := assert.New(t), require.New(t)
-	st = newRFC822IDBackfillBackendStore(t)
+	clearSources(t, st)
 	var refs []meetinglink.Ref
 	var firstData *MessagePersistData
 	for _, name := range []string{"conflict-a", "conflict-b", "conflict-c", "conflict-d"} {
@@ -295,9 +371,9 @@ func TestMeetingLinkDecisionConflictIdempotenceAndClear(t *testing.T) {
 	assertions.Equal([]int64{refs[0].MessageID, refs[1].MessageID, refs[2].MessageID, refs[3].MessageID}, record.MessageIDs)
 }
 
-func TestMeetingLinkDecisionSplitCopiesKeepsExplicitNoteLink(t *testing.T) {
+func testMeetingLinkDecisionSplitCopiesKeepsExplicitNoteLink(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	raw := `{"id":"event","iCalUID":"shared@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 	_, first := calendarFixture(t, st, "split-first", raw, "first@example.com")
 	_, second := calendarFixture(t, st, "split-second", raw, "second@example.com")
@@ -341,7 +417,7 @@ func TestMeetingLinkDecisionSplitCopiesKeepsExplicitNoteLink(t *testing.T) {
 	r.Empty(record.Links)
 	t.Run("transitive event bridge", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		_, first := calendarFixture(t, st, "bridge-first", `{"id":"first","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`, "first@example.com")
 		_, second := calendarFixture(t, st, "bridge-second", `{"id":"second","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`, "second@example.com")
 		_, bridge := projectionFixture(t, st, "bridge-note", "meeting_json", `{}`)
@@ -361,14 +437,15 @@ func TestMeetingLinkDecisionSplitCopiesKeepsExplicitNoteLink(t *testing.T) {
 	})
 }
 
-func TestMeetingLinkDecisionUndoKeepsDuplicateChoices(t *testing.T) {
+func testMeetingLinkDecisionUndoKeepsDuplicateChoices(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct {
 		decision string
 		joined   bool
 	}{{"link", true}, {"unlink", false}} {
 		t.Run(tc.decision, func(t *testing.T) {
 			requirements := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			var ids []int64
 			for _, name := range []string{"survivor", "first-duplicate", "second-duplicate", "other"} {
 				format, raw := "meeting_json", `{}`
@@ -402,9 +479,9 @@ func TestMeetingLinkDecisionUndoKeepsDuplicateChoices(t *testing.T) {
 	}
 }
 
-func TestMeetingLinkDecisionFollowsStandaloneIntoSeries(t *testing.T) {
+func testMeetingLinkDecisionFollowsStandaloneIntoSeries(t *testing.T, st *Store) {
+	t.Helper()
 	assertions, requirements := assert.New(t), require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	data, event := calendarFixture(t, st, "growing", `{"id":"growing","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"}}`)
 	_, note := projectionFixture(t, st, "growing-note", "meeting_json", `{}`)
 	noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
@@ -426,7 +503,8 @@ func TestMeetingLinkDecisionFollowsStandaloneIntoSeries(t *testing.T) {
 	assertions.Empty(record.Links)
 }
 
-func TestMeetingLinkDecisionUnsupportedSeries(t *testing.T) {
+func testMeetingLinkDecisionUnsupportedSeries(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct {
 		name, initial string
 		warnings      bool
@@ -437,7 +515,7 @@ func TestMeetingLinkDecisionUnsupportedSeries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			raw := `{"id":"event","iCalUID":"shared@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}`
 			if tc.initial == "series" {
 				raw += `,"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]`
@@ -482,14 +560,15 @@ func TestMeetingLinkDecisionUnsupportedSeries(t *testing.T) {
 	}
 }
 
-func TestMeetingLinkDecisionFollowsOrphanExceptionToMaster(t *testing.T) {
+func testMeetingLinkDecisionFollowsOrphanExceptionToMaster(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct {
 		name   string
 		unlink bool
 	}{{"clear after series arrives", false}, {"unlink then clear", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, exception := calendarFixture(t, st, "orphan", `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"status":"cancelled"}`)
 			_, note := projectionFixture(t, st, "orphan-note", "meeting_json", `{}`)
 			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
@@ -517,9 +596,9 @@ func TestMeetingLinkDecisionFollowsOrphanExceptionToMaster(t *testing.T) {
 	}
 }
 
-func TestMeetingLinkDecisionRemappedConflictRemainsReadable(t *testing.T) {
+func testMeetingLinkDecisionRemappedConflictRemainsReadable(t *testing.T, st *Store) {
+	t.Helper()
 	assertions, requirements := assert.New(t), require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	var refs []meetinglink.Ref
 	for _, name := range []string{"remap-a", "remap-b", "remap-c", "remap-d"} {
 		_, id := projectionFixture(t, st, name, "meeting_json", `{}`)
@@ -544,9 +623,9 @@ func TestMeetingLinkDecisionRemappedConflictRemainsReadable(t *testing.T) {
 	}
 }
 
-func TestMeetingLinkDecisionJoinsEventsAndSplits(t *testing.T) {
+func testMeetingLinkDecisionJoinsEventsAndSplits(t *testing.T, st *Store) {
+	t.Helper()
 	assertions, requirements := assert.New(t), require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, first := calendarFixture(t, st, "event-a", `{"id":"event-a","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`, "a@example.com")
 	_, second := calendarFixture(t, st, "event-b", `{"id":"event-b","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`, "b@example.com")
 	left := meetinglink.Ref{Kind: "evt", MessageID: first}
@@ -568,9 +647,9 @@ func TestMeetingLinkDecisionJoinsEventsAndSplits(t *testing.T) {
 	}
 }
 
-func TestMeetingLinkDecisionDropsInvalidEndpoint(t *testing.T) {
+func testMeetingLinkDecisionDropsInvalidEndpoint(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, note := projectionFixture(t, st, "still-note", "meeting_json", `{}`)
 	left := meetinglink.Ref{Kind: "msg", MessageID: note}
 	data, event := calendarFixture(t, st, "shrinking-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
@@ -595,9 +674,9 @@ func TestMeetingLinkDecisionDropsInvalidEndpoint(t *testing.T) {
 	r.ErrorIs(err, sql.ErrNoRows)
 }
 
-func TestMeetingLinkDecisionClearAfterBothCopiesDedup(t *testing.T) {
+func testMeetingLinkDecisionClearAfterBothCopiesDedup(t *testing.T, st *Store) {
+	t.Helper()
 	requirements := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, survivor := projectionFixture(t, st, "date-survivor", "meeting_json", `{}`)
 	_, duplicate := projectionFixture(t, st, "date-duplicate", "meeting_json", `{}`)
 	_, event := calendarFixture(t, st, "date-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
@@ -624,9 +703,9 @@ func TestMeetingLinkDecisionClearAfterBothCopiesDedup(t *testing.T) {
 	requirements.Equal(fmt.Sprintf("evt:%d@20270321T100000Z", event), record.Links[0].Ref)
 }
 
-func TestMeetingDecisionClearAfterDedupPreservesOtherOccurrence(t *testing.T) {
+func testMeetingDecisionClearAfterDedupPreservesOtherOccurrence(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, survivor := calendarFixture(t, st, "clear-single", `{"id":"single","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
 	_, duplicate := calendarFixture(t, st, "clear-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "other@example.com")
 	_, note := projectionFixture(t, st, "clear-note", "meeting_json", `{}`)
@@ -824,9 +903,9 @@ func TestMeetingLinkDecisionConcurrentClearAndDedup(t *testing.T) {
 	requirements.Equal([]int64{other}, record.MessageIDs)
 }
 
-func TestMeetingLinkDecisionInterleavedCleanupUndo(t *testing.T) {
+func testMeetingLinkDecisionInterleavedCleanupUndo(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	var ids []int64
 	for _, name := range []string{"history-a", "history-b", "history-c", "history-x", "history-y"} {
 		_, id := projectionFixture(t, st, name, "meeting_json", `{}`)
@@ -862,9 +941,9 @@ func TestMeetingLinkDecisionInterleavedCleanupUndo(t *testing.T) {
 	r.Equal([]int64{ids[0]}, record.MessageIDs)
 }
 
-func TestMeetingLinkDecisionDiscoversSavedDates(t *testing.T) {
+func testMeetingLinkDecisionDiscoversSavedDates(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	data, event := calendarFixture(t, st, "moving", `{"id":"moving","iCalUID":"moving@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
 	_, a := projectionFixture(t, st, "moving-a", "meeting_json", `{}`)
 	_, b := projectionFixture(t, st, "moving-b", "meeting_json", `{}`)
@@ -899,11 +978,12 @@ func TestMeetingLinkDecisionDiscoversSavedDates(t *testing.T) {
 	}
 }
 
-func TestMeetingLinkDecisionUntimedCopyBecomesSeries(t *testing.T) {
+func testMeetingLinkDecisionUntimedCopyBecomesSeries(t *testing.T, st *Store) {
+	t.Helper()
 	for _, action := range []string{"clear", "link"} {
 		t.Run(action, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			data, event := calendarFixture(t, st, "untimed-to-series", `{"id":"event","status":"cancelled"}`)
 			_, note := projectionFixture(t, st, "untimed-note", "meeting_json", `{}`)
 			noteRef := meetinglink.Ref{Kind: "msg", MessageID: note}
@@ -940,11 +1020,12 @@ func TestMeetingLinkDecisionUntimedCopyBecomesSeries(t *testing.T) {
 	}
 }
 
-func TestMeetingLinkDecisionSeriesChoices(t *testing.T) {
+func testMeetingLinkDecisionSeriesChoices(t *testing.T, st *Store) {
+	t.Helper()
 	for _, eventPair := range []bool{false, true} {
 		t.Run(fmt.Sprintf("event_pair_%v", eventPair), func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, first := calendarFixture(t, st, "choices-first", `{"id":"first","iCalUID":"first@example.org","start":{"dateTime":"2026-12-01T10:00:00Z"},"end":{"dateTime":"2026-12-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=6"]}`, "first@example.com")
 			var second int64
 			if eventPair {
@@ -989,6 +1070,17 @@ func TestMeetingLinkDecisionSeriesChoices(t *testing.T) {
 	}
 }
 
+// clearSources removes every source with its messages and choices, so the cases
+// of one test can share an archive instead of each opening a new one.
+func clearSources(t *testing.T, st *Store) {
+	t.Helper()
+	// These keep a merged source from being deleted, so they go first.
+	for _, table := range []string{"source_merge_messages", "source_merge_conversations", "source_merge_attachments", "source_merges", "source_settings", "sources"} {
+		_, err := st.db.ExecContext(t.Context(), `DELETE FROM `+table)
+		require.NoError(t, err, "clear %s", table)
+	}
+}
+
 // saveMeetingLink stores a link choice as DecideMeetingLinkContext does, without
 // its checks, for tests that only read choices.
 func saveMeetingLink(t *testing.T, st *Store, left, right meetinglink.Ref) {
@@ -1001,9 +1093,9 @@ func saveMeetingLink(t *testing.T, st *Store, left, right meetinglink.Ref) {
 	require.NoError(t, err)
 }
 
-func TestMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget(t *testing.T) {
+func testMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	st.meetingChoiceBatch = 2
 	_, series := calendarFixture(t, st, "budget-series", `{"id":"series","iCalUID":"series@example.org","start":{"dateTime":"2026-11-01T10:00:00Z"},"end":{"dateTime":"2026-11-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=40"]}`, "owner@example.test")
 	// The links need three choice batches. Each occurrence is at least 30 dates
@@ -1036,9 +1128,9 @@ func TestMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget(t *testing.T)
 	r.Len(roots, linkCount)
 }
 
-func TestMeetingTranscriptGroupsRejectIncompleteRecurrenceExpansion(t *testing.T) {
+func testMeetingTranscriptGroupsRejectIncompleteRecurrenceExpansion(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	recurrence := `"recurrence":["RRULE:FREQ=DAILY;COUNT=60000"]`
 	start := `"start":{"dateTime":"1880-01-01T10:00:00Z"},"end":{"dateTime":"1880-01-01T11:00:00Z"}`
 	calendarFixture(t, st, "long-series-first", fmt.Sprintf(`{"id":"first-series","iCalUID":"shared@example.org",%s,%s}`, start, recurrence), "first@example.test")
@@ -1056,7 +1148,8 @@ func TestMeetingTranscriptGroupsRejectIncompleteRecurrenceExpansion(t *testing.T
 	r.Nil(groups)
 }
 
-func TestMeetingLinkDecisionEditedOccurrenceReferences(t *testing.T) {
+func testMeetingLinkDecisionEditedOccurrenceReferences(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct{ name, start, end, original, movedStart, movedEnd, first, second string }{
 		{"timed", `{"dateTime":"2027-03-14T10:00:00Z"}`, `{"dateTime":"2027-03-14T11:00:00Z"}`, `{"dateTime":"2027-03-14T10:00:00Z"}`, `{"dateTime":"2027-03-15T10:00:00Z"}`, `{"dateTime":"2027-03-15T11:00:00Z"}`, "20270314T100000Z", "20270321T100000Z"},
 		{"all-day", `{"date":"2027-03-14"}`, `{"date":"2027-03-15"}`, `{"date":"2027-03-14"}`, `{"date":"2027-03-15"}`, `{"date":"2027-03-16"}`, "20270314", "20270321"},
@@ -1072,7 +1165,7 @@ func TestMeetingLinkDecisionEditedOccurrenceReferences(t *testing.T) {
 					}
 					t.Run(tc.name+"/"+rule+"/"+order+"/"+side, func(t *testing.T) {
 						r := require.New(t)
-						st := newRFC822IDBackfillBackendStore(t)
+						clearSources(t, st)
 						var series, edit int64
 						makeSeries := func() {
 							_, series = calendarFixture(t, st, "series", fmt.Sprintf(`{"id":"series","start":%s,"end":%s,"recurrence":[%q]}`, tc.start, tc.end, rule))
@@ -1141,9 +1234,9 @@ func TestMeetingLinkDecisionEditedOccurrenceReferences(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionRepeatingOriginalReferencesAfterDedup(t *testing.T) {
+func testMeetingDecisionRepeatingOriginalReferencesAfterDedup(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, survivor := projectionFixture(t, st, "survivor-repeat", "meeting_json", `{}`)
 	_, duplicate := projectionFixture(t, st, "duplicate-repeat", "meeting_json", `{}`)
 	_, other := projectionFixture(t, st, "other-repeat", "meeting_json", `{}`)
@@ -1163,7 +1256,7 @@ func TestMeetingDecisionRepeatingOriginalReferencesAfterDedup(t *testing.T) {
 	r.ElementsMatch([]int64{survivor, other}, record.MessageIDs)
 	t.Run("single event", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		raw := `{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 		_, survivor := calendarFixture(t, st, "repeat-survivor", raw)
 		_, duplicate := calendarFixture(t, st, "repeat-duplicate", raw, "duplicate@example.com")
@@ -1183,7 +1276,8 @@ func TestMeetingDecisionRepeatingOriginalReferencesAfterDedup(t *testing.T) {
 	})
 }
 
-func TestMeetingDecisionResetAfterSeriesUpdate(t *testing.T) {
+func testMeetingDecisionResetAfterSeriesUpdate(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct {
 		name, initial, clearKey                string
 		dateDuplicate, keepChoice, otherChoice bool
@@ -1194,7 +1288,7 @@ func TestMeetingDecisionResetAfterSeriesUpdate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			data, survivor := calendarFixture(t, st, "reset-survivor", tc.initial)
 			duplicateData, duplicate := calendarFixture(t, st, "reset-duplicate", tc.initial, "duplicate@example.com")
 			_, note := projectionFixture(t, st, "reset-note", "meeting_json", `{}`)
@@ -1246,9 +1340,9 @@ func TestMeetingDecisionResetAfterSeriesUpdate(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionWrongKindResetDoesNotClearChoice(t *testing.T) {
+func testMeetingDecisionWrongKindResetDoesNotClearChoice(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, first := projectionFixture(t, st, "wrong-kind-first", "meeting_json", `{}`)
 	_, second := projectionFixture(t, st, "wrong-kind-second", "meeting_json", `{}`)
 	a := meetinglink.Ref{Kind: "msg", MessageID: first}
@@ -1262,7 +1356,8 @@ func TestMeetingDecisionWrongKindResetDoesNotClearChoice(t *testing.T) {
 	r.ElementsMatch([]int64{first, second}, record.MessageIDs)
 }
 
-func TestMeetingDecisionRejectsWrongOccurrence(t *testing.T) {
+func testMeetingDecisionRejectsWrongOccurrence(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct {
 		name, raw, valid, wrong string
 		exception               bool
@@ -1274,7 +1369,7 @@ func TestMeetingDecisionRejectsWrongOccurrence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, event := calendarFixture(t, st, "wrong-occurrence", tc.raw)
 			_, note := projectionFixture(t, st, "wrong-occurrence-note", "meeting_json", `{}`)
 			wrong := meetinglink.Ref{Kind: "evt", MessageID: event, Identity: occurrenceIdentity(t, tc.wrong)}
@@ -1300,9 +1395,9 @@ func TestMeetingDecisionRejectsWrongOccurrence(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionRejectsSameCopyAndInvalidDecision(t *testing.T) {
+func testMeetingDecisionRejectsSameCopyAndInvalidDecision(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, master := calendarFixture(t, st, "decision-master", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
 	_, event := calendarFixture(t, st, "decision-edit", `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"status":"cancelled"}`)
 	occurrence := meetinglink.Ref{Kind: "evt", MessageID: master, Identity: occurrenceIdentity(t, "20270314T100000Z")}
@@ -1315,7 +1410,8 @@ func TestMeetingDecisionRejectsSameCopyAndInvalidDecision(t *testing.T) {
 	r.ErrorIs(err, ErrInvalidMeetingLinkDecision)
 }
 
-func TestMeetingDecisionRescheduledReset(t *testing.T) {
+func testMeetingDecisionRescheduledReset(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct {
 		name, kind       string
 		replace, current bool
@@ -1327,7 +1423,7 @@ func TestMeetingDecisionRescheduledReset(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			raw := `{"id":"single","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 			data, survivor := calendarFixture(t, st, "rescheduled-survivor", raw)
 			_, note := projectionFixture(t, st, "rescheduled-note", "meeting_json", `{}`)
@@ -1382,10 +1478,11 @@ func TestMeetingDecisionRescheduledReset(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionDedupCollisionPriority(t *testing.T) {
+func testMeetingDecisionDedupCollisionPriority(t *testing.T, st *Store) {
+	t.Helper()
 	t.Run("newest hidden choice wins", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		_, survivor := projectionFixture(t, st, "priority-kept", "meeting_json", `{}`)
 		_, duplicate := projectionFixture(t, st, "priority-hidden", "meeting_json", `{}`)
 		_, other := projectionFixture(t, st, "priority-other", "meeting_json", `{}`)
@@ -1407,7 +1504,7 @@ func TestMeetingDecisionDedupCollisionPriority(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, survivor := calendarFixture(t, st, "survivor", `{"id":"survivor","start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`)
 			_, duplicate := calendarFixture(t, st, "duplicate", `{"id":"duplicate","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
 			_, note := projectionFixture(t, st, "choice-note", "meeting_json", `{}`)
@@ -1433,7 +1530,7 @@ func TestMeetingDecisionDedupCollisionPriority(t *testing.T) {
 	}
 	t.Run("notes", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		raw := `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"shared_20270314T100000Z"}}`
 		_, survivor := projectionFixture(t, st, "collision-survivor", "granola_json", raw)
 		_, first := projectionFixture(t, st, "collision-first", "meeting_json", `{}`)
@@ -1461,7 +1558,7 @@ func TestMeetingDecisionDedupCollisionPriority(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				r := require.New(t)
-				st := newRFC822IDBackfillBackendStore(t)
+				clearSources(t, st)
 				var ids []int64
 				for _, name := range []string{"priority-hidden", "priority-survivor", "priority-link", "priority-split", "priority-destination"} {
 					_, id := projectionFixture(t, st, name, "meeting_json", `{}`)
@@ -1489,9 +1586,9 @@ func TestMeetingDecisionDedupCollisionPriority(t *testing.T) {
 	})
 }
 
-func TestMeetingDecisionPurgeKeepsNewestChoice(t *testing.T) {
+func testMeetingDecisionPurgeKeepsNewestChoice(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, survivor := projectionFixture(t, st, "purge-priority-kept", "meeting_json", `{}`)
 	_, duplicate := projectionFixture(t, st, "purge-priority-hidden", "meeting_json", `{}`)
 	_, other := projectionFixture(t, st, "purge-priority-other", "meeting_json", `{}`)
@@ -1509,7 +1606,8 @@ func TestMeetingDecisionPurgeKeepsNewestChoice(t *testing.T) {
 	assert.Equal(t, []int64{survivor, other}, record.MessageIDs)
 }
 
-func TestMeetingDecisionSourceMergeReplacesPreviouslyVisibleCopy(t *testing.T) {
+func testMeetingDecisionSourceMergeReplacesPreviouslyVisibleCopy(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct {
 		name        string
 		mergeSecond bool
@@ -1519,7 +1617,7 @@ func TestMeetingDecisionSourceMergeReplacesPreviouslyVisibleCopy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			raw := `{"id":"shared","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 			a, older := calendarFixture(t, st, "older", raw, "a@example.com")
 			b, newer := calendarFixture(t, st, "newer", raw, "b@example.com")
@@ -1560,7 +1658,7 @@ func TestMeetingDecisionSourceMergeReplacesPreviouslyVisibleCopy(t *testing.T) {
 	}
 	t.Run("notes", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		data, survivor := projectionFixture(t, st, "same-note", "meeting_json", `{}`)
 		_, other := projectionFixture(t, st, "other-note", "meeting_json", `{}`)
 		source, err := st.GetOrCreateSource("meeting_import", "copy@example.com")
@@ -1590,11 +1688,12 @@ func TestMeetingDecisionSourceMergeReplacesPreviouslyVisibleCopy(t *testing.T) {
 	})
 }
 
-func TestMeetingDecisionSourceMergeKeepsNewerSplit(t *testing.T) {
+func testMeetingDecisionSourceMergeKeepsNewerSplit(t *testing.T, st *Store) {
+	t.Helper()
 	for _, hiddenChoice := range []bool{false, true} {
 		t.Run(fmt.Sprintf("hidden_choice_%t", hiddenChoice), func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			from, err := st.GetOrCreateSource("meeting_import", "history@example.test")
 			r.NoError(err)
 			into, err := st.GetOrCreateSource("meeting_import", "live@example.test")
@@ -1638,9 +1737,9 @@ func TestMeetingDecisionSourceMergeKeepsNewerSplit(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionDedupBetweenDuplicates(t *testing.T) {
+func testMeetingDecisionDedupBetweenDuplicates(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, survivor := projectionFixture(t, st, "pair-survivor", "meeting_json", `{}`)
 	_, first := projectionFixture(t, st, "pair-first", "meeting_json", `{}`)
 	_, second := projectionFixture(t, st, "pair-second", "meeting_json", `{}`)
@@ -1657,8 +1756,8 @@ func TestMeetingDecisionDedupBetweenDuplicates(t *testing.T) {
 	r.NotContains(record.MessageIDs, survivor)
 }
 
-func TestMeetingDecisionNotesOnlySavedChoices(t *testing.T) {
-	st := newRFC822IDBackfillBackendStore(t)
+func testMeetingDecisionNotesOnlySavedChoices(t *testing.T, st *Store) {
+	t.Helper()
 	raw := `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"shared_20270314T100000Z"}}`
 	_, _ = calendarFixture(t, st, "notes-only-calendar", `{"id":"shared_20270314T100000Z","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`, "owner@example.com")
 	_, first := projectionFixture(t, st, "notes-only-first", "granola_json", raw)
@@ -1678,9 +1777,9 @@ func TestMeetingDecisionNotesOnlySavedChoices(t *testing.T) {
 	assert.Empty(t, record.Links)
 }
 
-func TestMeetingDecisionFractionalException(t *testing.T) {
+func testMeetingDecisionFractionalException(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, series := calendarFixture(t, st, "fraction-master", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00.500Z"},"end":{"dateTime":"2027-03-14T11:00:00.500Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
 	_, exception := calendarFixture(t, st, "fraction-exception", `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00.500Z"},"start":{"dateTime":"2027-03-14T12:00:00Z"},"end":{"dateTime":"2027-03-14T13:00:00Z"}}`)
 	_, note := projectionFixture(t, st, "fraction-note", "meeting_json", `{}`)
@@ -1696,11 +1795,12 @@ func TestMeetingDecisionFractionalException(t *testing.T) {
 	r.Equal(fmt.Sprintf("evt:%d", exception), record.Links[0].Ref)
 }
 
-func TestMeetingDecisionCleanupPreservesMergedChoice(t *testing.T) {
+func testMeetingDecisionCleanupPreservesMergedChoice(t *testing.T, st *Store) {
+	t.Helper()
 	for _, operation := range []string{"gc", "source", "serialized source"} {
 		t.Run(operation, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			if operation == "gc" && st.IsPostgreSQL() {
 				t.Skip("GC is SQLite-only")
 			}
@@ -1735,10 +1835,10 @@ func TestMeetingDecisionCleanupPreservesMergedChoice(t *testing.T) {
 	}
 }
 
-func TestMeetingNotesSplitFromEarlierEvent(t *testing.T) {
+func testMeetingNotesSplitFromEarlierEvent(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
 	a := assert.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, event := calendarFixture(t, st, "earlier-event", `{"id":"event","iCalUID":"shared@example.com","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
 	raw := `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"shared@example.com","startsAt":"2027-03-14T10:00:00Z"}}`
 	_, first := projectionFixture(t, st, "twenty-first", "twenty_json", raw)
@@ -1756,9 +1856,9 @@ func TestMeetingNotesSplitFromEarlierEvent(t *testing.T) {
 	a.Empty(record.Links)
 }
 
-func TestMeetingDecisionChannelPurgePreservesChoice(t *testing.T) {
+func testMeetingDecisionChannelPurgePreservesChoice(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	source, err := st.GetOrCreateSource("slack", "channel@example.com")
 	r.NoError(err)
 	_, kept := projectionFixture(t, st, "channel-kept", "meeting_json", `{}`)
@@ -1777,11 +1877,12 @@ func TestMeetingDecisionChannelPurgePreservesChoice(t *testing.T) {
 	assert.Equal(t, []int64{kept, note}, record.MessageIDs)
 }
 
-func TestMeetingDecisionSurvivesRemovalOfVisibleCopy(t *testing.T) {
+func testMeetingDecisionSurvivesRemovalOfVisibleCopy(t *testing.T, st *Store) {
+	t.Helper()
 	for _, operation := range []string{"source", "gc"} {
 		t.Run(operation, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			if operation == "gc" && st.IsPostgreSQL() {
 				t.Skip("GC is SQLite-only")
 			}
@@ -1815,9 +1916,9 @@ func TestMeetingDecisionSurvivesRemovalOfVisibleCopy(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionRemovalKeepsNewestChoiceOnRestoredCopy(t *testing.T) {
+func testMeetingDecisionRemovalKeepsNewestChoiceOnRestoredCopy(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	source, err := st.GetOrCreateSource("meeting_import", "removed-visible@example.com")
 	r.NoError(err)
 	visible, err := st.PersistMessage(&MessagePersistData{Message: &Message{SourceID: source.ID, SourceMessageID: "visible-priority", MessageType: "meeting_transcript"}, Conversation: &ConversationPersistData{SourceConversationID: "visible-priority", ConversationType: "meeting"}, RawMIME: []byte(`{}`), RawFormat: "meeting_json"})
@@ -1839,9 +1940,9 @@ func TestMeetingDecisionRemovalKeepsNewestChoiceOnRestoredCopy(t *testing.T) {
 	r.Equal("split", decision)
 }
 
-func TestMeetingDecisionRemovalRestoresChosenCopyAmongDuplicates(t *testing.T) {
+func testMeetingDecisionRemovalRestoresChosenCopyAmongDuplicates(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	source, err := st.GetOrCreateSource("meeting_import", "removed-many@example.com")
 	r.NoError(err)
 	visible, err := st.PersistMessage(&MessagePersistData{Message: &Message{SourceID: source.ID, SourceMessageID: "visible-many", MessageType: "meeting_transcript"}, Conversation: &ConversationPersistData{SourceConversationID: "visible-many", ConversationType: "meeting"}, RawMIME: []byte(`{}`), RawFormat: "meeting_json"})
@@ -1862,11 +1963,12 @@ func TestMeetingDecisionRemovalRestoresChosenCopyAmongDuplicates(t *testing.T) {
 	r.Equal([]int64{chosen, note}, record.MessageIDs)
 }
 
-func TestMeetingDecisionGCAfterSourceMerges(t *testing.T) {
+func testMeetingDecisionGCAfterSourceMerges(t *testing.T, st *Store) {
+	t.Helper()
 	for _, count := range []int{1, 2} {
 		t.Run(fmt.Sprintf("%d merges", count), func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			if st.IsPostgreSQL() {
 				t.Skip("GC is SQLite-only")
 			}
@@ -1902,9 +2004,9 @@ func TestMeetingDecisionGCAfterSourceMerges(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionPurgeAnotherBatchKeepsSurvivingChoices(t *testing.T) {
+func testMeetingDecisionPurgeAnotherBatchKeepsSurvivingChoices(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, kept := projectionFixture(t, st, "choices-kept", "meeting_json", `{}`)
 	_, purged := projectionFixture(t, st, "choices-purged", "meeting_json", `{}`)
 	_, restored := projectionFixture(t, st, "choices-restored", "meeting_json", `{}`)
@@ -1930,9 +2032,9 @@ func TestMeetingDecisionPurgeAnotherBatchKeepsSurvivingChoices(t *testing.T) {
 	r.Equal("split", choice)
 }
 
-func TestMeetingDecisionPurgeKeepsVisibleChoiceOnCollision(t *testing.T) {
+func testMeetingDecisionPurgeKeepsVisibleChoiceOnCollision(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, kept := projectionFixture(t, st, "collision-kept", "meeting_json", `{}`)
 	_, deleted := projectionFixture(t, st, "collision-deleted", "meeting_json", `{}`)
 	_, restored := projectionFixture(t, st, "collision-restored", "meeting_json", `{}`)
@@ -1961,11 +2063,12 @@ func TestMeetingDecisionPurgeKeepsVisibleChoiceOnCollision(t *testing.T) {
 	r.Equal([]int64{kept, note}, record.MessageIDs)
 }
 
-func TestMeetingDecisionPurgeAndUndoCopies(t *testing.T) {
+func testMeetingDecisionPurgeAndUndoCopies(t *testing.T, st *Store) {
+	t.Helper()
 	for _, mode := range []string{"clear batch", "clear all", "no choice", "unrelated choice", "same survivor", "two survivors", "nearest survivor"} {
 		t.Run(mode, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, first := projectionFixture(t, st, "purge-first", "meeting_json", `{}`)
 			_, middle := projectionFixture(t, st, "purge-middle", "meeting_json", `{}`)
 			_, kept := projectionFixture(t, st, "purge-kept", "meeting_json", `{}`)
@@ -2159,9 +2262,9 @@ func TestMeetingRecordBatchesCopyScans(t *testing.T) {
 	r.LessOrEqual(copyScans, 2)
 }
 
-func TestMeetingDecisionClearCopiesThatResolveToSameMessage(t *testing.T) {
+func testMeetingDecisionClearCopiesThatResolveToSameMessage(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, kept := projectionFixture(t, st, "clear-same-kept", "meeting_json", `{}`)
 	_, first := projectionFixture(t, st, "clear-same-first", "meeting_json", `{}`)
 	_, second := projectionFixture(t, st, "clear-same-second", "meeting_json", `{}`)
@@ -2183,9 +2286,9 @@ func TestMeetingDecisionClearCopiesThatResolveToSameMessage(t *testing.T) {
 	r.Equal([]int64{first}, record.MessageIDs)
 }
 
-func TestMeetingDecisionSourceMergeFollowNewLiveCalendarCopy(t *testing.T) {
+func testMeetingDecisionSourceMergeFollowNewLiveCalendarCopy(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	raw := `{"id":"live-event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 	from, archived := calendarFixture(t, st, "archived-event", raw, "from@example.com")
 	into, _ := calendarFixture(t, st, "destination-other", `{"id":"other"}`, "into@example.com")
@@ -2214,9 +2317,9 @@ func TestMeetingDecisionSourceMergeFollowNewLiveCalendarCopy(t *testing.T) {
 	r.Empty(record.Links)
 }
 
-func TestMeetingDecisionRemoveSourceWithKeptAndLinkedCopies(t *testing.T) {
+func testMeetingDecisionRemoveSourceWithKeptAndLinkedCopies(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	source, err := st.GetOrCreateSource("meeting_import", "removed-copies@example.com")
 	r.NoError(err)
 	makeNote := func(key string) int64 {
@@ -2242,10 +2345,10 @@ func TestMeetingDecisionRemoveSourceWithKeptAndLinkedCopies(t *testing.T) {
 	r.ElementsMatch([]int64{restored, note}, record.MessageIDs)
 }
 
-func TestMeetingDecisionDedupEditedOccurrenceWithoutSeries(t *testing.T) {
+func testMeetingDecisionDedupEditedOccurrenceWithoutSeries(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
 	a := assert.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, series := calendarFixture(t, st, "copy-series", `{"id":"series","iCalUID":"copy@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "original@example.com")
 	raw := `{"id":"edit","iCalUID":"copy@example.org","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
 	_, original := calendarFixture(t, st, "original-edit", raw, "original@example.com")
@@ -2314,9 +2417,9 @@ func TestMeetingDecisionDedupEditedOccurrenceWithoutSeries(t *testing.T) {
 	checkAutomatic()
 }
 
-func TestMeetingDecisionRemoveSeriesSourceAfterEditedCopyMerge(t *testing.T) {
+func testMeetingDecisionRemoveSeriesSourceAfterEditedCopyMerge(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	series, seriesID := calendarFixture(t, st, "remove-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "removed-series@example.com")
 	raw := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
 	_, original := calendarFixture(t, st, "remove-edit", raw, "removed-series@example.com")
@@ -2337,9 +2440,9 @@ func TestMeetingDecisionRemoveSeriesSourceAfterEditedCopyMerge(t *testing.T) {
 	r.NotContains(record.MessageIDs, otherNote)
 }
 
-func TestMeetingDecisionEditedCopyFollowsMergedSeries(t *testing.T) {
+func testMeetingDecisionEditedCopyFollowsMergedSeries(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	seriesRaw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`
 	editRaw := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
 	_, unrelated := calendarFixture(t, st, "unrelated-series", seriesRaw, "unrelated@example.com")
@@ -2365,14 +2468,15 @@ func TestMeetingDecisionEditedCopyFollowsMergedSeries(t *testing.T) {
 	r.NotContains(record.MessageIDs, note)
 }
 
-func TestMeetingDecisionScopedReadFollowsEditedCopyToSeries(t *testing.T) {
+func testMeetingDecisionScopedReadFollowsEditedCopyToSeries(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct{ name, series, edit string }{
 		{"timed", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`},
 		{"all-day", `{"id":"series","start":{"date":"2027-03-14"},"end":{"date":"2027-03-15"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, `{"id":"edit","recurringEventId":"series","originalStartTime":{"date":"2027-03-14"},"start":{"date":"2027-03-15"},"end":{"date":"2027-03-16"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			series, _ := calendarFixture(t, st, "scoped-series", tc.series, "original@example.com")
 			_, original := calendarFixture(t, st, "scoped-original-edit", tc.edit, "original@example.com")
 			copyData, copyID := calendarFixture(t, st, "scoped-edit-copy", tc.edit, "copy@example.com")
@@ -2389,9 +2493,9 @@ func TestMeetingDecisionScopedReadFollowsEditedCopyToSeries(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionPurgeRescheduledCopyKeepsOriginalChoice(t *testing.T) {
+func testMeetingDecisionPurgeRescheduledCopyKeepsOriginalChoice(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	original := `{"id":"single","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 	_, duplicate := calendarFixture(t, st, "purge-original", original, "old@example.com")
 	data, survivor := calendarFixture(t, st, "purge-survivor", original, "new@example.com")
@@ -2413,11 +2517,12 @@ func TestMeetingDecisionPurgeRescheduledCopyKeepsOriginalChoice(t *testing.T) {
 	r.Contains(record.MessageIDs, note)
 }
 
-func TestMeetingDecisionPurgeRescheduledCopyKeepsNewestChoice(t *testing.T) {
+func testMeetingDecisionPurgeRescheduledCopyKeepsNewestChoice(t *testing.T, st *Store) {
+	t.Helper()
 	for _, newest := range []string{"link", "unlink"} {
 		t.Run(newest, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			original := `{"id":"single","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 			_, duplicate := calendarFixture(t, st, "priority-original", original, "old@example.com")
 			data, survivor := calendarFixture(t, st, "priority-survivor", original, "new@example.com")
@@ -2452,9 +2557,9 @@ func TestMeetingDecisionPurgeRescheduledCopyKeepsNewestChoice(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionEditedCopyAfterSeriesShortened(t *testing.T) {
+func testMeetingDecisionEditedCopyAfterSeriesShortened(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	series, _ := calendarFixture(t, st, "short-series", `{"id":"series","start":{"dateTime":"2027-03-07T10:00:00Z"},"end":{"dateTime":"2027-03-07T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"]}`, "a@example.com")
 	raw := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
 	_, original := calendarFixture(t, st, "short-edit", raw, "a@example.com")
@@ -2484,11 +2589,12 @@ func TestMeetingDecisionEditedCopyAfterSeriesShortened(t *testing.T) {
 	r.Empty(record.Links)
 }
 
-func TestMeetingDecisionEditsAfterSeriesMerge(t *testing.T) {
+func testMeetingDecisionEditsAfterSeriesMerge(t *testing.T, st *Store) {
+	t.Helper()
 	for _, ambiguous := range []bool{false, true} {
 		t.Run(fmt.Sprintf("ambiguous_%t", ambiguous), func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			series := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`
 			editA := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
 			editB := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-16T10:00:00Z"},"end":{"dateTime":"2027-03-16T11:00:00Z"}}`
@@ -2547,7 +2653,7 @@ func TestMeetingDecisionEditsAfterSeriesMerge(t *testing.T) {
 	}
 	t.Run("slot link follows merged edit", func(t *testing.T) {
 		r := require.New(t)
-		st := newRFC822IDBackfillBackendStore(t)
+		clearSources(t, st)
 		_, series := calendarFixture(t, st, "slot-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "a@example.com")
 		_, note := projectionFixture(t, st, "slot-note", "meeting_json", `{}`)
 		slot := meetinglink.Ref{Kind: "evt", MessageID: series, Identity: occurrenceIdentity(t, "20270314T100000Z")}
@@ -2566,9 +2672,9 @@ func TestMeetingDecisionEditsAfterSeriesMerge(t *testing.T) {
 	})
 }
 
-func TestMeetingDecisionPurgeEditedCopy(t *testing.T) {
+func testMeetingDecisionPurgeEditedCopy(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, _ = calendarFixture(t, st, "purge-edit-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, "a@example.com")
 	raw := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
 	_, old := calendarFixture(t, st, "purge-edit-old", raw, "a@example.com")
@@ -2591,9 +2697,9 @@ func TestMeetingDecisionPurgeEditedCopy(t *testing.T) {
 	r.Equal(kept, record.Links[0].MessageID)
 }
 
-func TestMeetingDecisionUndatedEditGainsTime(t *testing.T) {
+func testMeetingDecisionUndatedEditGainsTime(t *testing.T, st *Store) {
+	t.Helper()
 	r := require.New(t)
-	st := newRFC822IDBackfillBackendStore(t)
 	_, series := calendarFixture(t, st, "undated-edit-series", `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`)
 	data, edit := calendarFixture(t, st, "undated-edit", `{"id":"edit","recurringEventId":"series","status":"cancelled"}`)
 	_, note := projectionFixture(t, st, "undated-edit-note", "meeting_json", `{}`)
@@ -2616,14 +2722,15 @@ func TestMeetingDecisionUndatedEditGainsTime(t *testing.T) {
 	r.NotContains(record.MessageIDs, note)
 }
 
-func TestMeetingDecisionRemoveSourceKeepsEditedOccurrenceKey(t *testing.T) {
+func testMeetingDecisionRemoveSourceKeepsEditedOccurrenceKey(t *testing.T, st *Store) {
+	t.Helper()
 	for _, tc := range []struct{ name, initial, updated, wantKey string }{
 		{"new original time", `{"id":"edit","recurringEventId":"series","status":"cancelled"}`, `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`, "20270314T100000Z"},
 		{"inactive saved time", `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`, `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-21T10:00:00Z"},"start":{"dateTime":"2027-03-22T10:00:00Z"},"end":{"dateTime":"2027-03-22T11:00:00Z"}}`, "20270314T100000Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			seriesRaw := `{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`
 			source, oldSeries := calendarFixture(t, st, "remove-undated-series", seriesRaw, "old@example.com")
 			edit, editID := calendarFixture(t, st, "remove-undated-edit", tc.initial, "old@example.com")
@@ -2655,11 +2762,12 @@ func TestMeetingDecisionRemoveSourceKeepsEditedOccurrenceKey(t *testing.T) {
 	}
 }
 
-func TestMeetingDecisionEditedOriginalTimeChanges(t *testing.T) {
+func testMeetingDecisionEditedOriginalTimeChanges(t *testing.T, st *Store) {
+	t.Helper()
 	for _, mode := range []string{"restore", "clear", "clear dated"} {
 		t.Run(mode, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			initial := `{"id":"edit","recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-14T10:00:00Z"},"start":{"dateTime":"2027-03-15T10:00:00Z"},"end":{"dateTime":"2027-03-15T11:00:00Z"}}`
 			data, edit := calendarFixture(t, st, "changing-original-edit", initial)
 			_, note := projectionFixture(t, st, "changing-original-note", "meeting_json", `{}`)
