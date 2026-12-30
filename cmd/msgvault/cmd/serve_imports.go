@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clioutput"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -83,12 +84,20 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	ctx := cmd.Context()
 	state := invocationFromContext(ctx)
 	cfg, logger, errOut := state.cfg, state.logger, cmd.ErrOrStderr()
-	// Without a configuration file, the archive keeps the policy it has. Only the
-	// daemon log needs to know.
-	daemonState := *state
-	daemonState.logger = repairLogger(a.logger)
 	settlePolicy := func(ctx context.Context) error {
-		return refreshConversationPolicyForSync(withInvocation(ctx, &daemonState), a.store, currentConversationPolicySettingsSource(state), time.Now())
+		file, err := config.ReadConfigFile(cfg.ConfigFilePath())
+		if err != nil {
+			return fmt.Errorf("load config: %w", err)
+		}
+		if file.Exists {
+			return initializeConversationPolicy(ctx, a.store, cfg, time.Now())
+		}
+		// Without a configuration file, the archive keeps the policy it has.
+		settings, err := a.store.ConversationPolicySettingsContext(ctx)
+		if err != nil {
+			return fmt.Errorf("read retained conversation policy: %w", err)
+		}
+		return initializeConversationPolicySettings(ctx, a.store, settings, time.Now())
 	}
 	if err := settlePolicy(ctx); err != nil {
 		return err

@@ -558,4 +558,12 @@ func TestDaemonImportKeepsPolicyWithoutConfigFile(t *testing.T) {
 	got, err := f.store.ConversationPolicySettingsContext(t.Context())
 	require.NoError(err)
 	require.Equal(50, got.MaxParticipants["slack"])
+
+	// A setting that only the daemon's start checks must not hide a policy edit.
+	require.NoError(os.WriteFile(f.cfg.ConfigFilePath(), []byte("[slack]\nmax_participants = 75\n[integrations.kata]\nenabled = true\nendpoint = \"not a URL\"\n"), 0o600))
+	_, stderr, err = f.run(t.Context(), "import-telegram", dir)
+	require.NoError(err, stderr)
+	got, err = f.store.ConversationPolicySettingsContext(t.Context())
+	require.NoError(err)
+	require.Equal(75, got.MaxParticipants["slack"])
 }

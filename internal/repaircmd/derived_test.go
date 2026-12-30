@@ -77,7 +77,8 @@ type cancelingWriter struct {
 
 func (w cancelingWriter) Write(p []byte) (int, error) {
 	w.cancel()
-	return w.Buffer.Write(p)
+	_, _ = w.Buffer.Write(p)
+	return len(p), nil
 }
 
 func TestRepairDerivedSourceRebuildsEmail(t *testing.T) {
