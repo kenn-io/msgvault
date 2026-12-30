@@ -1,4 +1,4 @@
-package store_test
+package enrichment_test
 
 import (
 	"slices"
@@ -11,8 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func enrichmentTestProfile(t *testing.T) personenrichment.ProviderProfile {
@@ -55,24 +56,25 @@ func TestPersonEnrichmentConsentLifecycleAndDistinctAuthority(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	profile := enrichmentTestProfile(t)
 
-	status, err := st.PersonEnrichmentConsentStatus(t.Context(), profile.Fingerprint)
+	repo := enrichment.New(st)
+	status, err := repo.PersonEnrichmentConsentStatus(t.Context(), profile.Fingerprint)
 	require.NoError(err)
 	assert.Equal(profile.Fingerprint, status.Fingerprint)
 	assert.False(status.ProfileExists)
 	assert.False(status.Active)
 	assert.Nil(status.Consent)
 
-	_, _, err = st.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "cli")
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "cli")
 	require.ErrorContains(err, "does not exist")
 
-	created, err := st.EnsurePersonEnrichmentProfile(t.Context(), profile)
+	created, err := repo.EnsurePersonEnrichmentProfile(t.Context(), profile)
 	require.NoError(err)
 	assert.True(created)
-	created, err = st.EnsurePersonEnrichmentProfile(t.Context(), profile)
+	created, err = repo.EnsurePersonEnrichmentProfile(t.Context(), profile)
 	require.NoError(err)
 	assert.False(created)
 
-	consent, created, err := st.GrantPersonEnrichmentConsent(
+	consent, created, err := repo.GrantPersonEnrichmentConsent(
 		t.Context(), profile.Fingerprint, "cli")
 	require.NoError(err)
 	assert.True(created)
@@ -80,27 +82,27 @@ func TestPersonEnrichmentConsentLifecycleAndDistinctAuthority(t *testing.T) {
 	assert.Equal("cli", consent.GrantedBy)
 	assert.Nil(consent.RevokedAt)
 
-	again, created, err := st.GrantPersonEnrichmentConsent(
+	again, created, err := repo.GrantPersonEnrichmentConsent(
 		t.Context(), profile.Fingerprint, "second-actor")
 	require.NoError(err)
 	assert.False(created)
 	assert.Equal(consent.ID, again.ID)
 	assert.Equal("cli", again.GrantedBy)
 
-	active, err := st.HasActivePersonEnrichmentConsent(t.Context(), profile.Fingerprint)
+	active, err := repo.HasActivePersonEnrichmentConsent(t.Context(), profile.Fingerprint)
 	require.NoError(err)
 	assert.True(active)
 
-	changed, err := st.RevokePersonEnrichmentConsent(
+	changed, err := repo.RevokePersonEnrichmentConsent(
 		t.Context(), profile.Fingerprint, "privacy-admin")
 	require.NoError(err)
 	assert.True(changed)
-	changed, err = st.RevokePersonEnrichmentConsent(
+	changed, err = repo.RevokePersonEnrichmentConsent(
 		t.Context(), profile.Fingerprint, "privacy-admin")
 	require.NoError(err)
 	assert.False(changed)
 
-	status, err = st.PersonEnrichmentConsentStatus(t.Context(), profile.Fingerprint)
+	status, err = repo.PersonEnrichmentConsentStatus(t.Context(), profile.Fingerprint)
 	require.NoError(err)
 	assert.True(status.ProfileExists)
 	assert.False(status.Active)
@@ -110,21 +112,21 @@ func TestPersonEnrichmentConsentLifecycleAndDistinctAuthority(t *testing.T) {
 	require.NotNil(status.LastRevoked.RevokedBy)
 	assert.Equal("privacy-admin", *status.LastRevoked.RevokedBy)
 
-	regranted, created, err := st.GrantPersonEnrichmentConsent(
+	regranted, created, err := repo.GrantPersonEnrichmentConsent(
 		t.Context(), profile.Fingerprint, "cli")
 	require.NoError(err)
 	assert.True(created)
 	assert.NotEqual(consent.ID, regranted.ID)
 
-	inferenceProfile := inferenceTestProfile(t)
+	inferenceProfile := storetest.InferenceProfile(t)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), inferenceProfile)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), inferenceProfile.Fingerprint, "cli")
 	require.NoError(err)
-	active, err = st.HasActivePersonEnrichmentConsent(t.Context(), inferenceProfile.Fingerprint)
+	active, err = repo.HasActivePersonEnrichmentConsent(t.Context(), inferenceProfile.Fingerprint)
 	require.NoError(err)
 	assert.False(active, "inference consent must never authorize enrichment")
-	_, _, err = st.GrantPersonEnrichmentConsent(t.Context(), inferenceProfile.Fingerprint, "cli")
+	_, _, err = repo.GrantPersonEnrichmentConsent(t.Context(), inferenceProfile.Fingerprint, "cli")
 	require.ErrorContains(err, "does not exist")
 }
 
@@ -133,7 +135,8 @@ func TestPersonEnrichmentConsentRejectsImmutableProfileCollisions(t *testing.T) 
 	st := testutil.NewTestStore(t)
 	profile := enrichmentTestProfile(t)
 
-	_, err := st.EnsurePersonEnrichmentProfile(t.Context(), profile)
+	repo := enrichment.New(st)
+	_, err := repo.EnsurePersonEnrichmentProfile(t.Context(), profile)
 	requirements.NoError(err)
 
 	mutations := []struct {
@@ -175,7 +178,7 @@ func TestPersonEnrichmentConsentRejectsImmutableProfileCollisions(t *testing.T) 
 			colliding.Targets = slices.Clone(profile.Targets)
 			colliding.PolicyJSON = slices.Clone(profile.PolicyJSON)
 			mutation.mutate(&colliding)
-			_, collisionErr := st.EnsurePersonEnrichmentProfile(t.Context(), colliding)
+			_, collisionErr := repo.EnsurePersonEnrichmentProfile(t.Context(), colliding)
 			require.Error(t, collisionErr)
 		})
 	}
@@ -186,7 +189,8 @@ func TestPersonEnrichmentConsentConcurrentGrantAndRevoke(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	profile := enrichmentTestProfile(t)
-	_, err := st.EnsurePersonEnrichmentProfile(t.Context(), profile)
+	repo := enrichment.New(st)
+	_, err := repo.EnsurePersonEnrichmentProfile(t.Context(), profile)
 	require.NoError(err)
 
 	const workers = 8
@@ -196,7 +200,7 @@ func TestPersonEnrichmentConsentConcurrentGrantAndRevoke(t *testing.T) {
 	grantErrors := make(chan error, workers)
 	for range workers {
 		grants.Go(func() {
-			consent, created, grantErr := st.GrantPersonEnrichmentConsent(
+			consent, created, grantErr := repo.GrantPersonEnrichmentConsent(
 				t.Context(), profile.Fingerprint, "cli")
 			if grantErr != nil {
 				grantErrors <- grantErr
@@ -228,7 +232,7 @@ func TestPersonEnrichmentConsentConcurrentGrantAndRevoke(t *testing.T) {
 	revokeErrors := make(chan error, workers)
 	for range workers {
 		revokes.Go(func() {
-			changed, revokeErr := st.RevokePersonEnrichmentConsent(
+			changed, revokeErr := repo.RevokePersonEnrichmentConsent(
 				t.Context(), profile.Fingerprint, "cli")
 			if revokeErr != nil {
 				revokeErrors <- revokeErr
@@ -254,16 +258,16 @@ func TestRevokeAllPersonEnrichmentConsentsSerializesRacingGrant(t *testing.T) {
 	first := enrichmentTriggerProfile(t, "revoke-all-first", "https://first.example.test/search")
 	second := enrichmentTriggerProfile(t, "revoke-all-second", "https://second.example.test/search")
 	for _, profile := range []personenrichment.ProviderProfile{first, second} {
-		_, err := st.EnsurePersonEnrichmentProfile(t.Context(), profile)
+		_, err := enrichment.New(st).EnsurePersonEnrichmentProfile(t.Context(), profile)
 		requirements.NoError(err)
 	}
-	_, _, err := st.GrantPersonEnrichmentConsent(t.Context(), first.Fingerprint, "test")
+	_, _, err := enrichment.New(st).GrantPersonEnrichmentConsent(t.Context(), first.Fingerprint, "test")
 	requirements.NoError(err)
 
 	snapshotted := make(chan struct{})
 	release := make(chan struct{})
 	var snapshotOnce sync.Once
-	store.SetPersonEnrichmentTxBarrierForTest(st, func(phase string) {
+	enrichment.SetPersonEnrichmentTxBarrierForTest(st, func(phase string) {
 		if phase == "revoke_all_consents_snapshotted" {
 			snapshotOnce.Do(func() { close(snapshotted) })
 			<-release
@@ -275,7 +279,7 @@ func TestRevokeAllPersonEnrichmentConsentsSerializesRacingGrant(t *testing.T) {
 	}
 	revokeDone := make(chan revokeResult, 1)
 	go func() {
-		count, revokeErr := st.RevokeAllPersonEnrichmentConsents(t.Context(), "privacy-test")
+		count, revokeErr := enrichment.New(st).RevokeAllPersonEnrichmentConsents(t.Context(), "privacy-test")
 		revokeDone <- revokeResult{count: count, err: revokeErr}
 	}()
 	<-snapshotted
@@ -288,7 +292,7 @@ func TestRevokeAllPersonEnrichmentConsentsSerializesRacingGrant(t *testing.T) {
 	grantDone := make(chan grantResult, 1)
 	go func() {
 		close(grantStarted)
-		_, created, grantErr := st.GrantPersonEnrichmentConsent(
+		_, created, grantErr := enrichment.New(st).GrantPersonEnrichmentConsent(
 			t.Context(), second.Fingerprint, "racing-grant")
 		grantDone <- grantResult{created: created, err: grantErr}
 	}()
@@ -312,9 +316,9 @@ func TestRevokeAllPersonEnrichmentConsentsSerializesRacingGrant(t *testing.T) {
 		"grant must wait until revoke-all releases the authority lock")
 	checks.Equal(int64(1), revoked.count)
 	checks.True(grant.created)
-	active, err := st.HasActivePersonEnrichmentConsent(t.Context(), second.Fingerprint)
+	active, err := enrichment.New(st).HasActivePersonEnrichmentConsent(t.Context(), second.Fingerprint)
 	requirements.NoError(err)
 	checks.True(active, "the serialized grant occurs after revoke-all")
 }
 
-var _ personenrichment.ConsentChecker = (*store.Store)(nil)
+var _ personenrichment.ConsentChecker = (*enrichment.Store)(nil)

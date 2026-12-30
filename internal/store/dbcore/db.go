@@ -5,6 +5,7 @@ import "time"
 type Dialect interface {
 	Rebind(query string) string
 	Now() string
+	SelectForUpdate() string
 	TimestampParam(t time.Time) any
 }
 

@@ -1,4 +1,5 @@
-package store
+// Package providerconsent stores grants scoped to one exact purpose and profile.
+package providerconsent
 
 import (
 	"context"
@@ -8,31 +9,32 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
-// ConsentPurpose names one exact egress purpose. A grant authorizes only the
+// Purpose names one exact egress purpose. A grant authorizes only the
 // purpose it was recorded under, even when fingerprints coincide.
-type ConsentPurpose string
+type Purpose string
 
 const (
-	ConsentPeopleCommitments       ConsentPurpose = "people_commitments"
-	ConsentPeopleInference         ConsentPurpose = "people_inference"
-	ConsentPersonEnrichment        ConsentPurpose = "person_enrichment"
-	ConsentPersonSemanticEmbedding ConsentPurpose = "person_semantic_embedding"
+	PeopleCommitments       Purpose = "people_commitments"
+	PeopleInference         Purpose = "people_inference"
+	PersonEnrichment        Purpose = "person_enrichment"
+	PersonSemanticEmbedding Purpose = "person_semantic_embedding"
 )
 
-var consentPurposes = map[ConsentPurpose]struct{ profileTable, label string }{
-	ConsentPeopleCommitments:       {"person_inference_profiles", "people commitments (both conversation sides)"},
-	ConsentPeopleInference:         {"person_inference_profiles", "people inference"},
-	ConsentPersonEnrichment:        {"person_enrichment_profiles", "person enrichment"},
-	ConsentPersonSemanticEmbedding: {"person_semantic_embedding_profiles", "semantic person embedding"},
+var consentPurposes = map[Purpose]struct{ profileTable, label string }{
+	PeopleCommitments:       {"person_inference_profiles", "people commitments (both conversation sides)"},
+	PeopleInference:         {"person_inference_profiles", "people inference"},
+	PersonEnrichment:        {"person_enrichment_profiles", "person enrichment"},
+	PersonSemanticEmbedding: {"person_semantic_embedding_profiles", "semantic person embedding"},
 }
 
-var errConsentChangedConcurrent = errors.New("provider consent changed concurrently")
+var ErrChangedConcurrent = errors.New("provider consent changed concurrently")
 
-// ProviderConsent is one preserved grant and its optional revocation.
-type ProviderConsent struct {
+// Record is one preserved grant and its optional revocation.
+type Record struct {
 	ID                 int64      `json:"id"`
 	ProfileFingerprint string     `json:"profile_fingerprint"`
 	GrantedBy          string     `json:"granted_by"`
@@ -41,33 +43,33 @@ type ProviderConsent struct {
 	RevokedAt          *time.Time `json:"revoked_at,omitempty"`
 }
 
-// ProviderConsentStatus reports authority for one exact purpose and
+// Status reports authority for one exact purpose and
 // fingerprint without exposing any credential value.
-type ProviderConsentStatus struct {
-	Fingerprint   string           `json:"fingerprint"`
-	ProfileExists bool             `json:"profile_exists"`
-	Active        bool             `json:"active"`
-	Consent       *ProviderConsent `json:"consent,omitzero" nullable:"false"`
-	LastRevoked   *ProviderConsent `json:"last_revoked,omitzero" nullable:"false"`
+type Status struct {
+	Fingerprint   string  `json:"fingerprint"`
+	ProfileExists bool    `json:"profile_exists"`
+	Active        bool    `json:"active"`
+	Consent       *Record `json:"consent,omitzero" nullable:"false"`
+	LastRevoked   *Record `json:"last_revoked,omitzero" nullable:"false"`
 }
 
 const providerConsentColumns = `id, fingerprint, granted_by, granted_at, revoked_by, revoked_at`
 
-// activeConsentsSQL is a derived table of active grants for one purpose.
+// ActiveSQL is a derived table of active grants for one purpose.
 // purpose comes only from the constants above, never from input.
-func activeConsentsSQL(purpose ConsentPurpose) string { //nolint:unparam // each join names its purpose so a new purpose cannot inherit another's grants
+func ActiveSQL(purpose Purpose) string {
 	return `(SELECT id, fingerprint FROM provider_consents WHERE purpose = '` +
 		string(purpose) + `' AND revoked_at IS NULL)`
 }
 
-func validateConsentFingerprint(purpose ConsentPurpose, fingerprint string) error {
+func validateConsentFingerprint(purpose Purpose, fingerprint string) error {
 	if !dbcore.ValidLowerSHA256(fingerprint) {
 		return fmt.Errorf("%s consent requires a lowercase SHA-256 fingerprint", consentPurposes[purpose].label)
 	}
 	return nil
 }
 
-func validateConsentInput(purpose ConsentPurpose, fingerprint, actor string) (string, error) {
+func ValidateInput(purpose Purpose, fingerprint, actor string) (string, error) {
 	if err := validateConsentFingerprint(purpose, fingerprint); err != nil {
 		return "", err
 	}
@@ -78,8 +80,8 @@ func validateConsentInput(purpose ConsentPurpose, fingerprint, actor string) (st
 	return actor, nil
 }
 
-func consentProfileExists(
-	ctx context.Context, q contextStatementQuerier, purpose ConsentPurpose, fingerprint string,
+func ProfileExists(
+	ctx context.Context, q dbcore.Querier, purpose Purpose, fingerprint string,
 ) (bool, error) {
 	var exists bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+
@@ -87,12 +89,12 @@ func consentProfileExists(
 	return exists, err
 }
 
-// grantConsentOnce inserts the next per-purpose ID. A concurrent grant for the
+// GrantOnce inserts the next per-purpose ID. A concurrent grant for the
 // same fingerprint or a colliding ID leaves the insert empty; the active row,
 // if any, is then returned as an idempotent success.
-func grantConsentOnce(
-	ctx context.Context, q contextStatementQuerier, purpose ConsentPurpose, fingerprint, actor string,
-) (*ProviderConsent, bool, error) {
+func GrantOnce(
+	ctx context.Context, q dbcore.Querier, purpose Purpose, fingerprint, actor string,
+) (*Record, bool, error) {
 	label := consentPurposes[purpose].label
 	consent, err := scanProviderConsent(q.QueryRowContext(ctx, `
 		INSERT INTO provider_consents (purpose, id, fingerprint, granted_by)
@@ -113,19 +115,19 @@ func grantConsentOnce(
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, fmt.Errorf("read active %s consent: %w", label, err)
 	}
-	return nil, false, errConsentChangedConcurrent
+	return nil, false, ErrChangedConcurrent
 }
 
-// grantConsent grants one exact existing profile outside a transaction.
-func (s *Store) grantConsent(
-	ctx context.Context, purpose ConsentPurpose, fingerprint, actor string,
-) (*ProviderConsent, bool, error) {
-	actor, err := validateConsentInput(purpose, fingerprint, actor)
+// Grant grants one exact existing profile outside a transaction.
+func Grant(
+	ctx context.Context, q dbcore.Querier, purpose Purpose, fingerprint, actor string,
+) (*Record, bool, error) {
+	actor, err := ValidateInput(purpose, fingerprint, actor)
 	if err != nil {
 		return nil, false, err
 	}
 	label := consentPurposes[purpose].label
-	exists, err := consentProfileExists(ctx, s.db, purpose, fingerprint)
+	exists, err := ProfileExists(ctx, q, purpose, fingerprint)
 	if err != nil {
 		return nil, false, fmt.Errorf("check %s profile: %w", label, err)
 	}
@@ -133,20 +135,20 @@ func (s *Store) grantConsent(
 		return nil, false, fmt.Errorf("%s consent profile does not exist", label)
 	}
 	for range 3 {
-		consent, created, err := grantConsentOnce(ctx, s.db, purpose, fingerprint, actor)
-		if !errors.Is(err, errConsentChangedConcurrent) {
+		consent, created, err := GrantOnce(ctx, q, purpose, fingerprint, actor)
+		if !errors.Is(err, ErrChangedConcurrent) {
 			return consent, created, err
 		}
 	}
 	return nil, false, fmt.Errorf("%s consent changed concurrently; retry", label)
 }
 
-// revokeConsent stamps the current exact grant. Missing or already-revoked
+// Revoke stamps the current exact grant. Missing or already-revoked
 // consent is an idempotent no-op.
-func revokeConsent(
-	ctx context.Context, q contextStatementQuerier, purpose ConsentPurpose, fingerprint, actor string,
+func Revoke(
+	ctx context.Context, q dbcore.Querier, purpose Purpose, fingerprint, actor string,
 ) (bool, error) {
-	actor, err := validateConsentInput(purpose, fingerprint, actor)
+	actor, err := ValidateInput(purpose, fingerprint, actor)
 	if err != nil {
 		return false, err
 	}
@@ -165,10 +167,10 @@ func revokeConsent(
 	return true, nil
 }
 
-// revokeAllConsents stamps every active grant for one purpose, including
+// RevokeAll stamps every active grant for one purpose, including
 // grants for profiles no longer present in the runtime configuration.
-func revokeAllConsents(
-	ctx context.Context, q contextStatementQuerier, purpose ConsentPurpose, actor string,
+func RevokeAll(
+	ctx context.Context, q dbcore.Querier, purpose Purpose, actor string,
 ) (int64, error) {
 	label := consentPurposes[purpose].label
 	actor = strings.TrimSpace(actor)
@@ -189,7 +191,7 @@ func revokeAllConsents(
 	return changed, nil
 }
 
-func activeConsentFingerprints(ctx context.Context, tx *loggedTx, purpose ConsentPurpose) ([]string, error) {
+func ActiveFingerprints(ctx context.Context, tx dbcore.Querier, purpose Purpose) ([]string, error) {
 	label := consentPurposes[purpose].label
 	rows, err := tx.QueryContext(ctx, `SELECT fingerprint FROM provider_consents
 		WHERE purpose = ? AND revoked_at IS NULL ORDER BY fingerprint`, string(purpose))
@@ -214,12 +216,12 @@ func activeConsentFingerprints(ctx context.Context, tx *loggedTx, purpose Consen
 	return fingerprints, nil
 }
 
-func (s *Store) hasActiveConsent(ctx context.Context, purpose ConsentPurpose, fingerprint string) (bool, error) {
+func HasActive(ctx context.Context, q dbcore.Querier, purpose Purpose, fingerprint string) (bool, error) {
 	if err := validateConsentFingerprint(purpose, fingerprint); err != nil {
 		return false, err
 	}
 	var active bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM provider_consents
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM provider_consents
 		WHERE purpose = ? AND fingerprint = ? AND revoked_at IS NULL)`,
 		string(purpose), fingerprint).Scan(&active)
 	if err != nil {
@@ -228,10 +230,10 @@ func (s *Store) hasActiveConsent(ctx context.Context, purpose ConsentPurpose, fi
 	return active, nil
 }
 
-// lockActiveConsentTx reads the active grant under a row lock so a commit
+// LockActive reads the active grant under a row lock so a commit
 // that depends on it linearizes with a concurrent revoke.
-func lockActiveConsentTx(
-	ctx context.Context, tx *loggedTx, dialect Dialect, purpose ConsentPurpose, fingerprint string,
+func LockActive(
+	ctx context.Context, tx dbcore.Querier, lock string, purpose Purpose, fingerprint string,
 ) (bool, error) {
 	if err := validateConsentFingerprint(purpose, fingerprint); err != nil {
 		return false, err
@@ -239,7 +241,7 @@ func lockActiveConsentTx(
 	var id int64
 	err := tx.QueryRowContext(ctx, `SELECT id FROM provider_consents
 		WHERE purpose = ? AND fingerprint = ? AND revoked_at IS NULL
-		ORDER BY id DESC LIMIT 1`+dialect.SelectForUpdate(), string(purpose), fingerprint).Scan(&id)
+		ORDER BY id DESC LIMIT 1`+lock, string(purpose), fingerprint).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -249,16 +251,16 @@ func lockActiveConsentTx(
 	return id > 0, nil
 }
 
-// consentStatus reports exact current and historical state for one purpose.
-func consentStatus(
-	ctx context.Context, q contextStatementQuerier, purpose ConsentPurpose, fingerprint string,
-) (*ProviderConsentStatus, error) {
+// ReadStatus reports exact current and historical state for one purpose.
+func ReadStatus(
+	ctx context.Context, q dbcore.Querier, purpose Purpose, fingerprint string,
+) (*Status, error) {
 	if err := validateConsentFingerprint(purpose, fingerprint); err != nil {
 		return nil, err
 	}
 	label := consentPurposes[purpose].label
-	status := &ProviderConsentStatus{Fingerprint: fingerprint}
-	exists, err := consentProfileExists(ctx, q, purpose, fingerprint)
+	status := &Status{Fingerprint: fingerprint}
+	exists, err := ProfileExists(ctx, q, purpose, fingerprint)
 	if err != nil {
 		return nil, fmt.Errorf("check %s profile status: %w", label, err)
 	}
@@ -286,18 +288,18 @@ func consentStatus(
 }
 
 func activeConsent(
-	ctx context.Context, q contextStatementQuerier, purpose ConsentPurpose, fingerprint string,
-) (*ProviderConsent, error) {
+	ctx context.Context, q dbcore.Querier, purpose Purpose, fingerprint string,
+) (*Record, error) {
 	return scanProviderConsent(q.QueryRowContext(ctx, `
 		SELECT `+providerConsentColumns+` FROM provider_consents
 		WHERE purpose = ? AND fingerprint = ? AND revoked_at IS NULL
 		ORDER BY id DESC LIMIT 1`, string(purpose), fingerprint))
 }
 
-func scanProviderConsent(row scanner) (*ProviderConsent, error) {
+func scanProviderConsent(row dbcore.Scanner) (*Record, error) {
 	var (
-		consent              ProviderConsent
-		grantedAt, revokedAt nullableTimestamp
+		consent              Record
+		grantedAt, revokedAt sqliteutil.NullableTimestamp
 		revokedBy            sql.NullString
 	)
 	if err := row.Scan(
@@ -314,6 +316,6 @@ func scanProviderConsent(row scanner) (*ProviderConsent, error) {
 		value := revokedBy.String
 		consent.RevokedBy = &value
 	}
-	consent.RevokedAt = optionalTimestamp(revokedAt)
+	consent.RevokedAt = revokedAt.Ptr()
 	return &consent, nil
 }

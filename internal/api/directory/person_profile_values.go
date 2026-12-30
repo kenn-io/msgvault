@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 const MaxPersonProfilePatchBytes = 12 << 20
@@ -353,7 +354,7 @@ func (s *Handler) writePersonProfileValueError(w http.ResponseWriter, err error)
 		apiwire.WriteError(w, http.StatusNotFound, "person_profile_not_found", "Person profile not found")
 	case errors.Is(err, store.ErrPersonRevisionConflict):
 		apiwire.WriteError(w, http.StatusConflict, "person_revision_conflict", "Person profile changed; reload and retry")
-	case errors.Is(err, store.ErrPersonEnrichmentDispatchInProgress):
+	case errors.Is(err, ledger.ErrDispatchInProgress):
 		apiwire.WriteError(w, http.StatusConflict, "person_enrichment_dispatch_in_progress",
 			"Person enrichment is being sent; retry the profile change after it finishes")
 	case errors.Is(err, store.ErrServiceAliasConflict):
