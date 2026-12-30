@@ -1097,14 +1097,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			return 1
 		})
 		record := func(sourceMessageID string, raw *gmail.RawMessage, updated bool, err error) error {
-			_, committed := errors.AsType[*committedMessageError](err)
-			if err == nil || committed {
-				if _, marked := markedGmailMessageIDs[sourceMessageID]; marked {
-					if _, clearErr := s.clearRestoredGmailMessage(ctx, sourceID, sourceMessageID, raw.LabelIDs); clearErr != nil {
-						return fmt.Errorf("clear Gmail deletion mark for restored message %s: %w", sourceMessageID, clearErr)
-					}
-				}
-			}
 			if err != nil {
 				if errors.Is(err, errDeferredIMAPIdentity) || errors.Is(err, errDuplicateRFC822) {
 					if updated {
@@ -1356,59 +1348,67 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 
 			threadID := threadIDs[sourceMessageID]
-			// Remote images need a download after each commit, which IMAP won't retry.
-			if s.opts.SourceType != sourceTypeIMAP || s.opts.RemoteImages != nil {
-				updated, err := s.ingestMessage(ctx, sourceID, raw, threadID, labelMap)
-				if err := record(sourceMessageID, raw, updated, err); err != nil {
-					return nil, err
+			// Remote image downloads must follow each commit because IMAP won't retry them.
+			if s.opts.SourceType == sourceTypeIMAP && s.opts.RemoteImages == nil {
+				data, err := s.prepareMessage(sourceID, raw, threadID, false)
+				var updated bool
+				if err == nil {
+					// Deduplication only sees committed copies of this Message-ID.
+					id := data.message.RFC822MessageID
+					if batchBytes+len(raw.Raw) > store.MailBatchBytes || id.Valid && slices.ContainsFunc(batch, func(p *store.MessagePersistData) bool {
+						return p.Message.RFC822MessageID == id
+					}) {
+						if err := flush(); err != nil {
+							return nil, err
+						}
+					}
+					updated, err = s.resolveNewMessage(ctx, data, raw, threadID, labelMap)
 				}
-				continue
-			}
-			data, err := s.prepareMessage(sourceID, raw, threadID, false)
-			var updated bool
-			if err == nil {
-				// Deduplication only sees committed copies of this Message-ID.
-				id := data.message.RFC822MessageID
-				if batchBytes+len(raw.Raw) > store.MailBatchBytes || id.Valid && slices.ContainsFunc(batch, func(p *store.MessagePersistData) bool {
-					return p.Message.RFC822MessageID == id
-				}) {
-					if err := flush(); err != nil {
+				if err != nil {
+					if err := record(sourceMessageID, raw, updated, err); err != nil {
 						return nil, err
 					}
+					continue
 				}
-				updated, err = s.resolveNewMessage(ctx, data, raw, threadID, labelMap)
-			}
-			if err != nil {
-				if err := record(sourceMessageID, raw, updated, err); err != nil {
-					return nil, err
+				snapshot := data.resolvedSnapshot(labelMap)
+				if s.opts.AttachmentsDir != "" && len(data.attachments) > 0 {
+					var writes []store.AttachmentWrite
+					for _, att := range data.attachments {
+						write, err := StoreMIMEAttachment(s.opts.AttachmentsDir, &att)
+						if err != nil {
+							s.logger.Warn("failed to store attachment", "message", sourceMessageID, "attachment", att.Filename, "error", err)
+						} else if write.StoragePath != "" {
+							writes = append(writes, write)
+						}
+					}
+					snapshot.MIMEAttachmentReplacement = &writes
 				}
+				batch = append(batch, snapshot)
+				raws = append(raws, raw)
+				batchBytes += len(raw.Raw)
 				continue
 			}
-			snapshot := s.messagePersistData(data, labelMap)
-			if s.opts.AttachmentsDir != "" && len(data.attachments) > 0 {
-				var writes []store.AttachmentWrite
-				for _, att := range data.attachments {
-					write, err := StoreMIMEAttachment(s.opts.AttachmentsDir, &att)
-					if err != nil {
-						s.logger.Warn("failed to store attachment", "message", sourceMessageID, "attachment", att.Filename, "error", err)
-					} else if write.StoragePath != "" {
-						writes = append(writes, write)
+			updated, err := s.ingestMessage(
+				ctx, sourceID, raw, threadID, labelMap)
+			_, committed := errors.AsType[*committedMessageError](err)
+			if err == nil || committed {
+				if _, marked := markedGmailMessageIDs[sourceMessageID]; marked {
+					if _, clearErr := s.clearRestoredGmailMessage(ctx, sourceID, sourceMessageID, raw.LabelIDs); clearErr != nil {
+						return nil, fmt.Errorf("clear Gmail deletion mark for restored message %s: %w", sourceMessageID, clearErr)
 					}
 				}
-				snapshot.MIMEAttachmentReplacement = &writes
 			}
-			batch = append(batch, snapshot)
-			raws = append(raws, raw)
-			batchBytes += len(raw.Raw)
+			if err := record(sourceMessageID, raw, updated, err); err != nil {
+				return nil, err
+			}
 		}
 		if groups.err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
 			if len(groups.missing) == 0 {
 				return nil, groups.err
 			}
-			s.recordMissingGroups(syncID, &groups, checkpoint)
+			if ctx.Err() == nil {
+				s.recordMissingGroups(syncID, &groups, checkpoint)
+			}
 			return nil, fmt.Errorf("fetch messages: %w", groups.err)
 		}
 
@@ -2333,43 +2333,10 @@ func (s *Syncer) isGmailChat(labelIDs []string) bool {
 	return slices.Contains(labelIDs, labelIDChat)
 }
 
-func (s *Syncer) messagePersistData(data *messageData, labelMap map[string]int64) *store.MessagePersistData {
-	// Build recipient sets
-	recipients := []struct {
-		typ   string
-		addrs []mime.Address
-	}{
-		{"from", data.from},
-		{"to", data.to},
-		{"cc", data.cc},
-		{"bcc", data.bcc},
-	}
-	var recipientSets []store.RecipientSet
-	for _, r := range recipients {
-		rs := buildRecipientSet(r.typ, r.addrs, data.participantMap)
-		recipientSets = append(recipientSets, rs)
-	}
-	if data.relayType != "" {
-		recipientSets[0] = store.RelayedFromRecipient(data.from[0], data.message.SenderID.Int64)
-	}
-
-	return &store.MessagePersistData{
-		Message:     data.message,
-		Metadata:    data.metadata,
-		BodyText:    sql.NullString{String: data.bodyText, Valid: data.bodyText != ""},
-		BodyHTML:    sql.NullString{String: data.bodyHTML, Valid: data.bodyHTML != ""},
-		RawMIME:     data.rawMIME,
-		Recipients:  recipientSets,
-		LabelIDs:    labelIDsFor(data.gmailLabelIDs, labelMap),
-		SyncRunItem: s.acquisitionResolution(data.message.SourceMessageID),
-		FTS: &store.FTSDoc{
-			Subject:  data.message.Subject.String,
-			Body:     data.bodyText,
-			FromAddr: joinEmails(data.from),
-			ToAddrs:  joinEmails(data.to),
-			CcAddrs:  joinEmails(data.cc),
-		},
-	}
+func (data *messageData) resolvedSnapshot(labelMap map[string]int64) *store.MessagePersistData {
+	snapshot := data.snapshot(data.message, data.participantMap)
+	snapshot.LabelIDs = labelIDsFor(data.gmailLabelIDs, labelMap)
+	return snapshot
 }
 
 // persistMessage stores a parsed message and all related data, returning
@@ -2379,7 +2346,7 @@ func (s *Syncer) messagePersistData(data *messageData, labelMap map[string]int64
 func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap map[string]int64) (int64, error) {
 	// Retain the original even if later file publication fails. A pending
 	// acquisition is settled only after its required files have been stored.
-	snapshot := s.messagePersistData(data, labelMap)
+	resolution := s.acquisitionResolution(data.message.SourceMessageID)
 	materialize := s.opts.AttachmentsDir != "" && len(data.attachments) > 0
 	work := s.requiredMaterialization(data)
 	gmailMaterialization := (s.opts.SourceType == "" || s.opts.SourceType == sourceTypeGmail) && work != 0
@@ -2389,10 +2356,12 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 		}
 		// This obligation and RAW are one transaction. A process exit or a
 		// rejected ledger write cannot leave committed RAW without retry debt.
-		snapshot.SyncRunItem = &store.SyncRunItem{SyncRunID: s.acquisitionSyncID, SourceMessageID: data.message.SourceMessageID,
+		resolution = &store.SyncRunItem{SyncRunID: s.acquisitionSyncID, SourceMessageID: data.message.SourceMessageID,
 			Phase: syncItemPhaseIngest, Status: store.SyncRunItemStatusError, ErrorKind: materializationKind(work), ErrorMessage: store.SyncRunItemFilesPendingMessage}
 	}
 	// Publish the search document with RAW before interruptible file I/O.
+	snapshot := data.resolvedSnapshot(labelMap)
+	snapshot.SyncRunItem = resolution
 	messageID, err := s.store.PersistMessageContext(ctx, snapshot)
 	if err != nil {
 		return 0, err

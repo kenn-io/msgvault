@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -6801,13 +6802,9 @@ func TestIMAPReusedMessageID(t *testing.T) {
 			require.NoError(t, err)
 			ids, err := env.Store.GetMessageIDsByRFC822ID(t.Context(), source.ID, "<scan@example.test>")
 			require.NoError(t, err)
-			var copies [][]byte
-			for _, id := range ids {
-				raw, err := env.Store.GetMessageRawContext(t.Context(), id)
-				require.NoError(t, err)
-				copies = append(copies, raw)
-			}
-			assert.ElementsMatch(t, [][]byte{scanMessage("Monday"), scanMessage("Tuesday")}, copies)
+			copies, err := env.Store.GetMessageRawsContext(t.Context(), ids)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, [][]byte{scanMessage("Monday"), scanMessage("Tuesday")}, slices.Collect(maps.Values(copies)))
 			testutil.AppendIMAPRawMessage(t, user, folder, scanMessage("Tuesday"))
 			env.Syncer = New(newSyncTestIMAPClient(t, addr, imapclient.WithForceFullEnumeration()), env.Store, opts)
 			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(0))})
