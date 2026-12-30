@@ -105,7 +105,7 @@ func TestRemoteAgentReadCommands(t *testing.T) {
 	t.Cleanup(func() { _ = owner.Close() })
 	grant, err := owner.IssueAgentToken(t.Context(), "reader", []string{"search.read", "message.read", "stats.read"}, []int64{src.ID}, nil, nil, time.Time{})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("selected", "", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "selected", "", []int64{src.ID})
 	requirements.NoError(err)
 	tokenFile := filepath.Join(t.TempDir(), "agent.token")
 	requirements.NoError(os.WriteFile(tokenFile, []byte(grant.Secret), 0600))

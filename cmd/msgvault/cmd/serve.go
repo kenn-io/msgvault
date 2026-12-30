@@ -2840,10 +2840,6 @@ func (a *storeAPIAdapter) GetSourcesByTypeAndAccountContext(
 	return a.store.GetSourcesByTypeAndAccountContext(ctx, sourceType, accountEmail)
 }
 
-func (a *storeAPIAdapter) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
-	return a.store.GetCollectionByName(name)
-}
-
 func (a *storeAPIAdapter) GetCollectionByNameContext(
 	ctx context.Context,
 	name string,
@@ -2851,29 +2847,14 @@ func (a *storeAPIAdapter) GetCollectionByNameContext(
 	return a.store.GetCollectionByNameContext(ctx, name)
 }
 
-func (a *storeAPIAdapter) GetCollectionSourceIDs(name string) ([]int64, error) {
-	return a.store.GetCollectionSourceIDs(name)
-}
-
 func (a *storeAPIAdapter) GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error) {
 	return a.store.GetCollectionSourceIDsContext(ctx, name)
-}
-
-func (a *storeAPIAdapter) ListCollections() ([]*store.CollectionWithSources, error) {
-	return a.store.ListCollections()
 }
 
 func (a *storeAPIAdapter) ListCollectionsContext(
 	ctx context.Context,
 ) ([]*store.CollectionWithSources, error) {
 	return a.store.ListCollectionsContext(ctx)
-}
-
-func (a *storeAPIAdapter) CreateCollection(
-	name, description string,
-	sourceIDs []int64,
-) (*store.Collection, error) {
-	return a.store.CreateCollection(name, description, sourceIDs)
 }
 
 func (a *storeAPIAdapter) CreateCollectionContext(
@@ -2884,20 +2865,12 @@ func (a *storeAPIAdapter) CreateCollectionContext(
 	return a.store.CreateCollectionContext(ctx, name, description, sourceIDs)
 }
 
-func (a *storeAPIAdapter) AddSourcesToCollection(name string, sourceIDs []int64) error {
-	return a.store.AddSourcesToCollection(name, sourceIDs)
-}
-
 func (a *storeAPIAdapter) AddSourcesToCollectionContext(
 	ctx context.Context,
 	name string,
 	sourceIDs []int64,
 ) error {
 	return a.store.AddSourcesToCollectionContext(ctx, name, sourceIDs)
-}
-
-func (a *storeAPIAdapter) RemoveSourcesFromCollection(name string, sourceIDs []int64) error {
-	return a.store.RemoveSourcesFromCollection(name, sourceIDs)
 }
 
 func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
@@ -2910,10 +2883,6 @@ func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
 
 func (a *storeAPIAdapter) RenameCollectionContext(ctx context.Context, name, newName string) error {
 	return a.store.RenameCollectionContext(ctx, name, newName)
-}
-
-func (a *storeAPIAdapter) DeleteCollection(name string) error {
-	return a.store.DeleteCollection(name)
 }
 
 func (a *storeAPIAdapter) DeleteCollectionContext(ctx context.Context, name string) error {
