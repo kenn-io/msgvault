@@ -1097,6 +1097,7 @@ func testMeetingDecisionGraphResolvesLinkedOccurrencesWithinBudget(t *testing.T,
 	t.Helper()
 	r := require.New(t)
 	st.meetingChoiceBatch = 2
+	t.Cleanup(func() { st.meetingChoiceBatch = 0 }) // the next cases share st
 	_, series := calendarFixture(t, st, "budget-series", `{"id":"series","iCalUID":"series@example.org","start":{"dateTime":"2026-11-01T10:00:00Z"},"end":{"dateTime":"2026-11-01T11:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=40"]}`, "owner@example.test")
 	// The links need three choice batches. Each occurrence is at least 30 dates
 	// into the series, so the budget covers one expansion but not one per link.
