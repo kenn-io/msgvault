@@ -415,7 +415,7 @@ func TestDeleteStagedRetryFailures(t *testing.T) {
 			require.Len(t, failed, 1)
 			assert.Equal(t, &deletion.SourceReference{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}, failed[0].Source)
 			var list bytes.Buffer
-			listCmd := deletioncmd.Runtime{DataDir: deletionRuntime.DataDir}.List()
+			listCmd := deletioncmd.Runtime{ManifestConfig: deletionRuntime.ManifestConfig}.List()
 			listCmd.SetArgs([]string{})
 			listCmd.SetOut(&list)
 			require.NoError(t, listCmd.ExecuteContext(ctx))
@@ -471,7 +471,7 @@ func TestDeleteStagedPrioritizesNewWorkAndCancelsRetry(t *testing.T) {
 	assert.Equal(t, []string{retry.ID}, plan.PlannedBatchIDs)
 	assert.Contains(t, plan.Stdout, "Messages: 1")
 
-	cmd := deletioncmd.Runtime{DataDir: deletionRuntime.DataDir, UsageError: usageErr}.Cancel()
+	cmd := deletioncmd.Runtime{ManifestConfig: deletionRuntime.ManifestConfig, UsageError: usageErr}.Cancel()
 	cmd.SetArgs([]string{retry.ID})
 	require.NoError(t, cmd.ExecuteContext(ctx))
 	assert.True(t, mgr.ManifestCancelled(retry.ID))

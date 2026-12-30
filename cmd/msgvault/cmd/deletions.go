@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -30,12 +31,12 @@ var deletionRuntime = deletioncmd.Runtime{
 		client, _, err := openHTTPStoreWithStartupCacheIntent(ctx, intent)
 		return client, err
 	},
-	DataDir: func(cmd *cobra.Command) (string, error) {
+	ManifestConfig: func(cmd *cobra.Command) (string, *slog.Logger, error) {
 		state := invocationFromCommand(cmd)
 		if state == nil || state.cfg == nil {
-			return "", errors.New("configuration is unavailable")
+			return "", nil, errors.New("configuration is unavailable")
 		}
-		return state.cfg.Data.DataDir, nil
+		return state.cfg.Data.DataDir, state.logger, nil
 	},
 	RunDaemon:  runDaemonCLICommandHTTPFromCobra,
 	UsageError: usageErr,
@@ -284,6 +285,7 @@ func (a *storeAPIAdapter) executeStaged(cmd *cobra.Command, args []string, opts 
 		opts.BatchID = args[0]
 	}
 	opts.SourceIDSet = cmd.Flags().Changed("source-id")
+	opts.Logger = logger
 	plan, err := deletioncmd.BuildPlan(cfg.Data.DataDir, opts.PlanOptions)
 	if err != nil {
 		return err

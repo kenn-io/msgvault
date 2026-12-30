@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -19,14 +20,14 @@ import (
 
 // Runtime connects the deletion commands to the CLI's configuration and daemon runner.
 type Runtime struct {
-	Open       func(context.Context, daemonanalytics.Intent) (*daemonclient.Client, error)
-	DataDir    func(*cobra.Command) (string, error)
-	RunDaemon  func(*cobra.Command, []string) error
-	UsageError func(*cobra.Command, error) error
+	Open           func(context.Context, daemonanalytics.Intent) (*daemonclient.Client, error)
+	ManifestConfig func(*cobra.Command) (string, *slog.Logger, error)
+	RunDaemon      func(*cobra.Command, []string) error
+	UsageError     func(*cobra.Command, error) error
 }
 
-func openManager(dataDir string) (*deletion.Manager, error) {
-	manager, err := deletion.NewManager(filepath.Join(dataDir, "deletions"))
+func openManager(dataDir string, logger *slog.Logger) (*deletion.Manager, error) {
+	manager, err := deletion.NewManagerWithLogger(filepath.Join(dataDir, "deletions"), logger)
 	if err != nil {
 		return nil, fmt.Errorf("create manager: %w", err)
 	}
@@ -45,11 +46,11 @@ full, untruncated batch IDs suitable for show-deletion and delete-staged.`,
 		Args: cobra.NoArgs,
 	}
 	clioutput.BindResult(cmd, func(cmd *cobra.Command, _ []string) (deletionBatches, error) {
-		dataDir, err := r.DataDir(cmd)
+		dataDir, logger, err := r.ManifestConfig(cmd)
 		if err != nil {
 			return deletionBatches{}, err
 		}
-		manager, err := openManager(dataDir)
+		manager, err := openManager(dataDir, logger)
 		if err != nil {
 			return deletionBatches{}, err
 		}
@@ -58,7 +59,7 @@ full, untruncated batch IDs suitable for show-deletion and delete-staged.`,
 	cmd.Flags().Lookup("json").Usage = "Output as JSON with full batch IDs"
 	if r.RunDaemon != nil {
 		clioutput.RunFirst(cmd, func(cmd *cobra.Command, args []string) (bool, error) {
-			if _, err := r.DataDir(cmd); err != nil {
+			if _, _, err := r.ManifestConfig(cmd); err != nil {
 				return false, err
 			}
 			return true, r.RunDaemon(cmd, args)
@@ -167,7 +168,7 @@ func (r Runtime) Show() *cobra.Command {
 		Short: "Show details of a deletion batch",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := r.DataDir(cmd)
+			dataDir, logger, err := r.ManifestConfig(cmd)
 			if err != nil {
 				return err
 			}
@@ -179,7 +180,7 @@ func (r Runtime) Show() *cobra.Command {
 				return r.RunDaemon(cmd, args)
 			}
 
-			manager, err := openManager(dataDir)
+			manager, err := openManager(dataDir, logger)
 			if err != nil {
 				return err
 			}
@@ -208,7 +209,7 @@ Examples:
   msgvault cancel-deletion --all`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := r.DataDir(cmd)
+			dataDir, logger, err := r.ManifestConfig(cmd)
 			if err != nil {
 				return err
 			}
@@ -219,7 +220,7 @@ Examples:
 				return r.RunDaemon(cmd, args)
 			}
 
-			manager, err := openManager(dataDir)
+			manager, err := openManager(dataDir, logger)
 			if err != nil {
 				return err
 			}

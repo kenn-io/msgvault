@@ -37,7 +37,7 @@ func (a *storeAPIAdapter) maintenanceCommand(req api.CLIRunRequest) (*cobra.Comm
 			return repaircmd.Runtime{Store: a.store, Logger: loggerFromContext(cmd.Context()), Refresh: refreshMaintenanceCache}, nil
 		},
 	}
-	manifests := deletioncmd.Runtime{DataDir: deletionRuntime.DataDir, UsageError: usageErr}
+	manifests := deletioncmd.Runtime{ManifestConfig: deletionRuntime.ManifestConfig, UsageError: usageErr}
 	switch req.Args[0] {
 	case "gc":
 		return newGCCmd(a.store), args
@@ -161,7 +161,7 @@ func (a *storeAPIAdapter) runMaintenance(ctx context.Context, command *cobra.Com
 	if ctx.Err() != nil {
 		return errors.Join(ctx.Err(), err)
 	}
-	renderCLIError(stderr, classifyCLIError(executed, err), false)
+	renderCLIError(stderr, classifyCommandError(executed, err, true), cliJSONRequested(executed, args))
 	if streamErr != nil {
 		return streamErr
 	}

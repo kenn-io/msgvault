@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -125,6 +128,83 @@ func TestMaintenanceRemovalRepack(t *testing.T) {
 			assert.Equal(t, !tc.removed, has)
 		})
 	}
+}
+
+func TestMaintenanceManifestDiagnostics(t *testing.T) {
+	ensureCommandGrammar(rootCmd)
+	list, _, err := rootCmd.Find([]string{"deletion", "list"})
+	require.NoError(t, err)
+	// A proxied failure sets SilenceErrors on the shared CLI command.
+	silence := list.SilenceErrors
+	t.Cleanup(func() { list.SilenceErrors = silence })
+	cfg := lifecycleTestConfig(t.TempDir())
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg, logger: testDiscardLogger()}
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: a, Logger: a.logger})
+	home := resultCommandHome(t, srv.Router().ServeHTTP)
+	run := func(args ...string) (string, string, error) {
+		var out, stderr bytes.Buffer
+		err := executeRootForTest(t.Context(), nil, &out, &stderr, append([]string{"--home", home}, args...)...)
+		return out.String(), stderr.String(), err
+	}
+
+	// A regular file blocks directory creation even when the test runs as root.
+	dir := filepath.Join(cfg.Data.DataDir, "deletions")
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	out, stderr, err := run("deletion", "list")
+	require.ErrorIs(t, err, errCLISubprocessProxied)
+	assert.Empty(t, out)
+	assert.Contains(t, stderr, "Error: create manager:")
+	assert.Equal(t, 1, strings.Count(stderr, "\n"), stderr)
+
+	out, stderr, err = run("deletion", "list", "--json")
+	require.ErrorIs(t, err, errCLISubprocessProxied)
+	assert.Empty(t, out)
+	var result struct {
+		Error cliErrorRecord `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &result), stderr)
+	assert.Equal(t, "unavailable", result.Error.Code)
+	assert.Equal(t, 7, result.Error.ExitCode)
+	assert.Contains(t, result.Error.Message, "create manager:")
+	assert.Empty(t, result.Error.Hint)
+
+	require.NoError(t, os.Remove(dir))
+	mgr, err := deletion.NewManager(dir)
+	require.NoError(t, err)
+	m, err := mgr.CreateManifest("valid", []string{"message"}, deletion.Filters{})
+	require.NoError(t, err)
+	for _, file := range []string{"bad id.json", "broken.json"} {
+		require.NoError(t, os.WriteFile(filepath.Join(mgr.PendingDir(), file), []byte("{"), 0o600))
+	}
+	out, stderr, err = run("deletion", "list", "--verbose", "--json")
+	require.NoError(t, err, stderr)
+	var batches []struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &batches))
+	require.Len(t, batches, 1)
+	assert.Equal(t, m.ID, batches[0].ID)
+	assert.Contains(t, stderr, "skipping invalid manifest filename bad id.json")
+	assert.Contains(t, stderr, "broken.json")
+	assert.Equal(t, 2, strings.Count(stderr, "WARNING: skipping invalid manifest"))
+	_, stderr, err = run("deletion", "list")
+	require.NoError(t, err, stderr)
+	assert.Empty(t, stderr)
+}
+
+func TestMaintenanceMarkMissingRelativePathError(t *testing.T) {
+	cfg := lifecycleTestConfig(t.TempDir())
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	var stderr strings.Builder
+	err := a.RunCLICommand(t.Context(), api.CLIRunRequest{
+		Cwd: t.TempDir(), Args: []string{"deletion", "mark-missing", "missing.txt", "--source-id", "1"},
+	}, func(event api.CLIRunEvent) error {
+		stderr.WriteString(event.Data)
+		return nil
+	})
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr.String(), "Error: open missing.txt:")
+	assert.NotContains(t, stderr.String(), "daemon status")
 }
 
 func TestMaintenanceMarkHelp(t *testing.T) {

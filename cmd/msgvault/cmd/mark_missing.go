@@ -58,6 +58,10 @@ message that would be marked. To clear a wrong mark before 'msgvault gc', use
 			}
 			f, err := os.Open(path)
 			if err != nil {
+				// Report the caller's path, as opening from their working directory did.
+				if pathErr, ok := errors.AsType[*os.PathError](err); ok {
+					pathErr.Path = args[0]
+				}
 				return err
 			}
 			listed, err := importer.ReadMessageIDs(f, notmuch)
