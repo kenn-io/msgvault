@@ -107,6 +107,13 @@ func TestChangedSQLiteStoreIsNotReused(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
+	var leaked *sql.Conn
+	leak := func(t *testing.T, st *store.Store) {
+		t.Helper()
+		var err error
+		leaked, err = st.DB().Conn(t.Context())
+		require.NoError(t, err)
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*testing.T, *store.Store)
@@ -115,16 +122,11 @@ func TestChangedSQLiteStoreIsNotReused(t *testing.T) {
 		{"temporary trigger", exec(`CREATE TEMP TRIGGER fail AFTER INSERT ON sources BEGIN SELECT RAISE(ABORT, 'forced'); END`)},
 		{"connection setting", exec(`PRAGMA foreign_keys = OFF`)},
 		{"planner statistics", exec(`UPDATE sqlite_stat1 SET stat = '1000 1'`)},
-		{"query left open", func(t *testing.T, st *store.Store) {
-			t.Helper()
-			_, err := st.DB().Conn(t.Context())
-			require.NoError(t, err)
-		}},
+		{"query left open", leak},
 		{"only connection left in use", func(t *testing.T, st *store.Store) {
 			t.Helper()
 			st.DB().SetMaxOpenConns(1)
-			_, err := st.DB().Conn(t.Context())
-			require.NoError(t, err)
+			leak(t, st)
 		}},
 		{"closed store", func(t *testing.T, st *store.Store) {
 			t.Helper()
@@ -140,6 +142,13 @@ func TestChangedSQLiteStoreIsNotReused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reuseSQLiteStoresForTest(t)
+			t.Cleanup(func() {
+				// Windows cannot delete the archive while a connection is open.
+				if leaked != nil {
+					_ = leaked.Close()
+					leaked = nil
+				}
+			})
 			var changed *sql.DB
 			t.Run("change", func(t *testing.T) {
 				st := NewSQLiteTestStore(t)
