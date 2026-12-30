@@ -115,6 +115,27 @@ Object.defineProperty(globalThis, 'ResizeObserver', {
   value: TestResizeObserver
 });
 
+// jsdom has no layout or intersection notifications. kit-ui uses this to
+// load more Typeahead rows near the end of a long list; scrolling is tested
+// in the browser suite.
+class TestIntersectionObserver implements IntersectionObserver {
+  readonly root = null;
+  readonly rootMargin = '0px';
+  readonly thresholds = [0];
+  disconnect(): void {}
+  observe(): void {}
+  unobserve(): void {}
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+}
+
+Object.defineProperty(globalThis, 'IntersectionObserver', {
+  configurable: true,
+  writable: true,
+  value: TestIntersectionObserver
+});
+
 Object.defineProperty(Element.prototype, 'scrollIntoView', {
   configurable: true,
   writable: true,
