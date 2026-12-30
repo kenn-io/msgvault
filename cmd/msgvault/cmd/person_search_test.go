@@ -740,18 +740,18 @@ func TestPersonSearchProductionCompositionDoesNotPublishReadyWithoutThePersonEng
 
 func newPersonSearchTestCommand(ctx context.Context, t *testing.T) (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
-	savedLimit, savedJSON, savedOrganization := personSearchLimit, personSearchJSON, personSearchOrganizationID
+	savedLimit, savedOrganization := personSearchLimit, personSearchOrganizationID
 	personSearchOrganizationID = 0
-	personSearchLimit, personSearchJSON = defaultPersonSearchLimit, false
+	personSearchLimit = defaultPersonSearchLimit
 	t.Cleanup(func() {
-		personSearchLimit, personSearchJSON, personSearchOrganizationID = savedLimit, savedJSON, savedOrganization
+		personSearchLimit, personSearchOrganizationID = savedLimit, savedOrganization
 	})
 	command := &cobra.Command{
 		Use: personSearchCmd.Use, Args: personSearchCmd.Args, RunE: personSearchCmd.RunE,
 	}
 	command.Flags().Int64Var(&personSearchOrganizationID, "organization-id", 0, "")
 	command.Flags().IntVar(&personSearchLimit, "limit", defaultPersonSearchLimit, "")
-	command.Flags().BoolVar(&personSearchJSON, flagJSON, false, "")
+	addJSONFlag(t, command, personSearchCmd)
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
 	command.SetOut(stdout)
 	command.SetErr(stderr)

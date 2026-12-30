@@ -38,7 +38,6 @@ The wording rules read English only.`,
 
 func newLoopsListCommand() *cobra.Command {
 	var opts daemonclient.LoopListOptions
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "list",
 		Short: "List conversations waiting on replies",
@@ -50,25 +49,21 @@ func newLoopsListCommand() *cobra.Command {
 	}
 	command.Flags().IntVar(&opts.Limit, "limit", loops.DefaultLimit, "Maximum loops (1 through 200)")
 	command.Flags().Int64Var(&opts.PersonID, "person", 0, "Show loops with this person ID")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
-	command.RunE = func(cmd *cobra.Command, _ []string) error {
+	clioutput.BindResult(command, func(cmd *cobra.Command, _ []string) (result generated.LoopListResponse, err error) {
 		if cmd.Flags().Changed("person") && opts.PersonID <= 0 {
-			return usageErr(cmd, errors.New("--person must be a positive person ID"))
+			return result, usageErr(cmd, errors.New("--person must be a positive person ID"))
 		}
 		if opts.Limit < 1 || opts.Limit > loops.MaxLimit {
-			return usageErr(cmd, fmt.Errorf("--limit must be from 1 through %d", loops.MaxLimit))
+			return result, usageErr(cmd, fmt.Errorf("--limit must be from 1 through %d", loops.MaxLimit))
 		}
-		return withLoopsClient(cmd, func(client *daemonclient.Client) error {
-			result, err := client.ListLoops(cmd.Context(), opts)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return clioutput.WriteCompactJSON(cmd.OutOrStdout(), result)
-			}
-			return writeLoops(cmd.OutOrStdout(), result, opts.Limit, time.Now())
+		err = withLoopsClient(cmd, func(client *daemonclient.Client) error {
+			result, err = client.ListLoops(cmd.Context(), opts)
+			return err
 		})
-	}
+		return result, err
+	}, clioutput.WriteCompactJSON, func(w io.Writer, result generated.LoopListResponse) error {
+		return writeLoops(w, result, opts.Limit, time.Now())
+	})
 	return command
 }
 

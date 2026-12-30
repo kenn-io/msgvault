@@ -17,12 +17,9 @@ JSON rows have key, count, total_size, and attachment_size.`,
 	Example: `  msgvault list-senders -n 20 --after 2026-01-01 --json
   msgvault list-senders --after 2024-01-01 --before 2024-06-01`,
 	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return runAggregateListCommand(cmd, query.ViewSenders, "No senders found.", "Sender", "sender")
-	},
 }
 
 func init() {
 	rootCmd.AddCommand(listSendersCmd)
-	addCommonAggregateFlags(listSendersCmd)
+	bindAggregateList(listSendersCmd, query.ViewSenders, "No senders found.", "Sender", "sender")
 }

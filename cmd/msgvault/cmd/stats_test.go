@@ -119,7 +119,7 @@ func TestStatsCommand_ScopedUsesLocalDaemonHTTPAndPreservesLocalOutput(t *testin
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cmd := &cobra.Command{Use: "stats", RunE: runStats}
+	cmd := &cobra.Command{Use: "stats", RunE: statsCmd.RunE}
 	cmd.SetContext(testCtx)
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
@@ -178,7 +178,7 @@ func TestStatsCommand_UnscopedUsesLocalDaemonHTTPAndPreservesLocalOutput(t *test
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cmd := &cobra.Command{Use: "stats", RunE: runStats}
+	cmd := &cobra.Command{Use: "stats", RunE: statsCmd.RunE}
 	cmd.SetContext(testCtx)
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
@@ -325,7 +325,7 @@ func TestStatsCommand_SourceID(t *testing.T) {
 	saved := statsSourceID
 	defer func() { statsSourceID = saved }()
 	var out bytes.Buffer
-	cmd := &cobra.Command{Use: "stats", RunE: runStats, SilenceUsage: true, SilenceErrors: true}
+	cmd := &cobra.Command{Use: "stats", RunE: statsCmd.RunE, SilenceUsage: true, SilenceErrors: true}
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true}))
 	cmd.Flags().Int64Var(&statsSourceID, "source-id", 0, "")
 	cmd.SetArgs([]string{"--source-id", "42"})

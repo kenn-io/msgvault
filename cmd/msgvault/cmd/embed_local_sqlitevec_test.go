@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
@@ -120,11 +121,13 @@ func TestLocalEmbeddingStatusDiscoversWithoutInstallation(t *testing.T) {
 	people.vectorConfig = func() vector.Config { return cfg.Vector }
 	var output bytes.Buffer
 	status.SetOut(&output)
-	require.NoError(runPersonSemanticProviderStatus(status, people, false, true))
+	view, err := runPersonSemanticProviderStatus(status, people, false)
+	require.NoError(err)
+	require.NoError(clioutput.WriteCompactJSON(&output, view.JSON))
 	assert.NotContains(output.String(), `"local_only"`)
 	require.NoError(runPersonSemanticProviderConsent(status, people, true, true))
 	cfg.Vector.Enabled = false
-	_, err := resolveLocalVectorConfig(ctx, cfg.Vector)
+	_, err = resolveLocalVectorConfig(ctx, cfg.Vector)
 	require.NoError(err)
 }
 

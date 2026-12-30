@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/feeds"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -98,47 +99,48 @@ func followOPML(ctx context.Context, s *store.Store, path string, out io.Writer)
 }
 
 func newListFeedsCmd() *cobra.Command {
+	var all bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List followed feeds and their status",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			request := sourceRequestFrom(cmd)
-			if request == nil {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
-			}
-			all, err := cmd.Flags().GetBool("all")
-			if err != nil {
-				return fmt.Errorf("read --all: %w", err)
-			}
-			asJSON, err := cmd.Flags().GetBool("json")
-			if err != nil {
-				return fmt.Errorf("read --json: %w", err)
-			}
-			env, cleanup, err := request.open(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			list, err := feeds.NewRegistry(env.Store).List(cmd.Context())
-			if err != nil {
-				return err
-			}
-			shown := make([]feeds.Feed, 0, len(list))
-			for _, feed := range list {
-				if all || feed.Followed() {
-					shown = append(shown, feed)
-				}
-			}
-			if asJSON {
-				return writeFeedsJSON(cmd.OutOrStdout(), shown)
-			}
-			return writeFeedsTable(cmd.OutOrStdout(), shown)
-		},
 	}
-	cmd.Flags().Bool("all", false, "include removed feeds")
-	cmd.Flags().Bool("json", false, "output JSON")
+	clioutput.BindResult(cmd, func(cmd *cobra.Command, _ []string) ([]feeds.Feed, error) {
+		env, cleanup, err := sourceRequestFrom(cmd).open(cmd.Context())
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		list, err := feeds.NewRegistry(env.Store).List(cmd.Context())
+		if err != nil {
+			return nil, err
+		}
+		shown := make([]feeds.Feed, 0, len(list))
+		for _, feed := range list {
+			if all || feed.Followed() {
+				shown = append(shown, feed)
+			}
+		}
+		return shown, nil
+	}, writeFeedsJSON, writeFeedsTable)
+	cmd.Flags().Lookup(flagJSON).Usage = "output JSON"
+	clioutput.RunFirst(cmd, func(cmd *cobra.Command, args []string) (bool, error) {
+		if sourceRequestFrom(cmd) != nil {
+			return false, nil
+		}
+		return true, runDaemonCLICommandHTTPFromCobra(cmd, args)
+	})
+	cmd.Flags().BoolVar(&all, "all", false, "include removed feeds")
 	return cmd
+}
+
+// forwardCLICommandWithLocalFiles runs a command whose arguments name files on
+// this machine in the daemon's child process, unless this process is that child.
+func forwardCLICommandWithLocalFiles(cmd *cobra.Command, args []string) (bool, error) {
+	if isDaemonCLISubprocess() {
+		return false, nil
+	}
+	return true, runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 }
 
 type feedJSON struct {

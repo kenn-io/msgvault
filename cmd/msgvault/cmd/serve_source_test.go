@@ -168,13 +168,18 @@ func TestSourceRequestKeepsRunningVectorIndex(t *testing.T) {
 func TestSourceCommandsNeedNoConfigFile(t *testing.T) {
 	cfg := sourceTestConfig(t)
 	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
-	var out strings.Builder
-	err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", "feeds", "list"}}, func(event api.CLIRunEvent) error {
-		out.WriteString(event.Data)
-		return nil
-	})
-	require.NoError(t, err, out.String())
-	assert.Contains(t, out.String(), "No feeds followed")
+	for flag, want := range map[string]string{
+		"--json=false": "No feeds followed. Add one with msgvault source feeds add <url>.\n",
+		"--json":       "[]\n",
+	} {
+		var out strings.Builder
+		err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", "feeds", "list", flag}}, func(event api.CLIRunEvent) error {
+			out.WriteString(event.Data)
+			return nil
+		})
+		require.NoError(t, err, out.String())
+		assert.Equal(t, want, out.String())
+	}
 	assert.NoFileExists(t, cfg.ConfigFilePath())
 }
 
