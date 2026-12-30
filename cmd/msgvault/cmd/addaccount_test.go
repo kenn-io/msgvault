@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/oauth"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -75,7 +74,6 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 				source, err := s.GetOrCreateSource("gmail", "user@acme.com")
 				require.NoError(err, "create source")
 				require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{String: "acme", Valid: true}), "set oauth_app")
-				_ = s.Close()
 
 				tokensDir := filepath.Join(tmpDir, "tokens")
 				require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir")
@@ -349,7 +347,6 @@ func TestAddAccount_RebindWithExistingToken(t *testing.T) {
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "old-app", Valid: true,
 	}), "set oauth_app")
-	_ = s.Close()
 
 	// Write a fake token file
 	tokensDir := filepath.Join(tmpDir, "tokens")
@@ -418,11 +415,8 @@ func TestAddAccount_RebindWithExistingToken(t *testing.T) {
 	assert.False(os.IsNotExist(statErr), "token file was deleted during rebind")
 
 	// Binding should be updated to "new-app"
-	s2, err := store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	defer func() { _ = s2.Close() }()
 
-	src, err := findGmailSource(s2, "user-a@example.com")
+	src, err := findGmailSource(s, "user-a@example.com")
 	require.NoError(err, "find source")
 	require.NotNil(src, "source not found after rebind")
 	assert.True(src.OAuthApp.Valid && src.OAuthApp.String == "new-app",
@@ -445,7 +439,6 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "old-app", Valid: true,
 	}), "set oauth_app")
-	_ = s.Close()
 
 	secretsPath := filepath.Join(tmpDir, "secret.json")
 	require.NoError(os.WriteFile(
@@ -500,11 +493,8 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 	require.Error(err, "expected error from cancelled auth")
 
 	// Binding should still be "old-app"
-	s2, err := store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	defer func() { _ = s2.Close() }()
 
-	src, err := findGmailSource(s2, "user@acme.com")
+	src, err := findGmailSource(s, "user@acme.com")
 	require.NoError(err, "find source")
 	require.NotNil(src, "source not found")
 	assert.True(t, src.OAuthApp.Valid && src.OAuthApp.String == "old-app",
@@ -528,7 +518,6 @@ func TestAddAccount_HeadlessExplicitEmptyOAuthApp(t *testing.T) {
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "acme", Valid: true,
 	}), "set oauth_app")
-	_ = s.Close()
 
 	// Save/restore globals
 	savedCfg := cfg

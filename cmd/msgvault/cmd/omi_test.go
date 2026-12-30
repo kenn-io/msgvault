@@ -84,6 +84,8 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 			require.NoError(err)
 			ids, err := st.MessageExistsBatch(src.ID, []string{"recent", "older"})
 			require.NoError(err)
+			var beforeEdit int64
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&beforeEdit))
 			changed = true
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
@@ -109,11 +111,12 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 				require.NoError(err)
 				assert.Zero(sum.MeetingsAdded)
 				assert.Zero(sum.MeetingsUpdated)
-				// The analytics cache rebuilds edited messages when this count of
-				// completed runs grows. It ignores paused runs.
-				var completedUpdates int64
-				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT SUM(messages_updated) FROM sync_runs WHERE status = 'completed'`).Scan(&completedUpdates))
-				assert.Equal(int64(1), completedUpdates)
+				// The analytics cache rebuilds a message when this journal names it,
+				// even though the completed run counted no update.
+				var journaled bool
+				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM cache_related_change_journal
+					WHERE dataset = 'message_facts' AND message_id = ? AND seq > ?)`, ids["recent"], beforeEdit).Scan(&journaled))
+				assert.True(journaled)
 				return
 			case "scheduled":
 				require.NoError(runConfiguredOmiSync(t.Context(), st, t.TempDir(), source))

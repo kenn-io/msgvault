@@ -15,7 +15,6 @@ import (
 
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestRestoreSecuresCredentialsAndNamesSettingsToCheck(t *testing.T) {
@@ -33,7 +32,7 @@ api_port = 8080
 `
 	dataDir := t.TempDir()
 	dbPath := filepath.Join(dataDir, "msgvault.db")
-	require.NoError(t, testutil.NewSQLiteTestStoreAt(t, dbPath).Close())
+	emptyArchive.place(t, dbPath)
 	attachments := filepath.Join(dataDir, "attachments")
 	require.NoError(t, os.MkdirAll(attachments, 0o700))
 	clientFile := "client_secret" + "_test.json"
