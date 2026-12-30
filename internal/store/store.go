@@ -664,6 +664,17 @@ func (s *Store) Close() error {
 		// reduces the risk of corruption from stale WAL entries.
 		_ = s.CheckpointWAL()
 	}
+	return s.closeConnections()
+}
+
+// CloseForTest closes a store whose database is about to be deleted. It leaves
+// out the statistics refresh and WAL checkpoint that Close runs for the next
+// process to open the file. It is the counterpart of OpenForTest.
+func (s *Store) CloseForTest() error {
+	return s.closeConnections()
+}
+
+func (s *Store) closeConnections() error {
 	lockErr := s.releaseAllSyncExecutionLocks()
 	err := s.db.Close()
 	if s.closeCleanup != nil {

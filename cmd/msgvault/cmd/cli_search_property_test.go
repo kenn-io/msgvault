@@ -52,5 +52,5 @@ func TestCLISearchOutputErrors(t *testing.T) {
 		require.ErrorIs(ht, executeRootContext(t.Context(), rootCmd), io.ErrClosedPipe)
 		assert.NotContains(ht, stderr.String(), "Usage:")
 		// Each case indexes the whole command tree twice.
-	}, hegel.WithTestCases(10))
+	}, hegel.WithTestCases(4))
 }

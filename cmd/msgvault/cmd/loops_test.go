@@ -105,12 +105,17 @@ func TestLoopsDoneAndSnooze(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	ctx, anchor, _ := loopsDaemon(t)
+	reopen := func() {
+		t.Helper()
+		_, err := runLoops(ctx, t, "reopen", strconv.FormatInt(anchor, 10))
+		require.NoError(err)
+	}
 
 	output, err := runLoops(ctx, t, "snooze", strconv.FormatInt(anchor, 10), "--until", "48h")
 	require.NoError(err)
 	assert.Regexp(fmt.Sprintf(`^Snoozed %d until \w{3} \w{3} \d{1,2} \d{1,2}:\d{2} [AP]M \S+\.\n$`, anchor), output)
 
-	ctx, anchor, _ = loopsDaemon(t)
+	reopen()
 	date := time.Now().UTC().AddDate(0, 0, 3).Format(time.DateOnly)
 	start, err := time.Parse(time.DateOnly, date)
 	require.NoError(err)
@@ -122,7 +127,7 @@ func TestLoopsDoneAndSnooze(t *testing.T) {
 	_, err = runLoops(ctx, t, "done", strconv.FormatInt(missing, 10))
 	require.EqualError(err, fmt.Sprintf("%d isn't an open loop.", missing))
 
-	ctx, anchor, _ = loopsDaemon(t)
+	reopen()
 	_, err = runLoops(ctx, t, "done", strconv.FormatInt(anchor, 10), "--questions", fmt.Sprintf("%d,%d", anchor, missing))
 	require.EqualError(err, fmt.Sprintf("%d isn't an open loop.", anchor), "a listed question outside the loop refuses the action")
 	output, err = runLoops(ctx, t, "done", strconv.FormatInt(anchor, 10), "--questions", strconv.FormatInt(anchor, 10))

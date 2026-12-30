@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestImportInstagramRejectsClientFilesOnRemote(t *testing.T) {
@@ -37,6 +38,7 @@ func TestImportInstagramEndToEndAndFailedMessageFiles(t *testing.T) {
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Data.DataDir = t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	refreshes := recordCacheRebuilds(t, cfg)
 
 	root := t.TempDir()

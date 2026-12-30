@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestImportTelegramEndToEnd(t *testing.T) {
@@ -32,6 +32,7 @@ func TestImportTelegramEndToEnd(t *testing.T) {
 		homeFlag.Changed = previousHomeChanged
 	})
 	tmp := t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, filepath.Join(tmp, "msgvault.db"))
 	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
 	t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
 	fixture, err := filepath.Abs("../../../internal/telegram/testdata/full")
@@ -51,10 +52,11 @@ func TestImportTelegramEndToEnd(t *testing.T) {
 }
 
 func TestImportTelegramRefreshesCacheAfterPartialFailure(t *testing.T) {
-	useRealCacheRebuild(t)
 	assert := assert.New(t)
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
+	refreshes := recordCacheRebuilds(t, cfg)
 	testCtx := withStoreResolverConfig(t, cfg)
 	root := t.TempDir()
 	require.NoError(os.WriteFile(filepath.Join(root, "result.json"), []byte(`{"personal_information":{"user_id":1},"chats":{"list":[{"id":2,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","from_id":"user1","text":"committed before failure"}]},{"id":3,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"invalid"}]}]}}`), 0600))
@@ -64,14 +66,7 @@ func TestImportTelegramRefreshesCacheAfterPartialFailure(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	err := runImportTelegram(cmd, root, telegramCLIOptions{})
 	require.ErrorContains(err, "date_unixtime")
-	db, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	t.Cleanup(func() { _ = db.Close() })
-	var n int
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT count(*) FROM read_parquet(?, hive_partitioning=true)`, filepath.Join(cfg.AnalyticsDir(), "messages", "**", "*.parquet")).Scan(&n))
-	assert.Equal(1, n)
-	require.NoError(db.QueryRowContext(t.Context(), `SELECT count(*) FROM read_parquet(?)`, filepath.Join(cfg.AnalyticsDir(), "owner_participants", "*.parquet")).Scan(&n))
-	assert.Equal(1, n)
+	assert.Equal([]int{1}, *refreshes, "the committed message must reach the cache")
 }
 
 func TestImportTelegramRejectsClientFilesOnRemote(t *testing.T) {

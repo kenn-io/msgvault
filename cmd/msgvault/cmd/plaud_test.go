@@ -106,6 +106,7 @@ func TestPlaudOwnerMismatchStopsBeforeAuthorization(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	state := testInvocationWithConfig(cfg)
 	func() {
 		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(t.Context(), state)
@@ -135,6 +136,7 @@ func TestPlaudOwnerPreflightAllowsUnboundSource(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	state := testInvocationWithConfig(cfg)
 	func() {
 		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(t.Context(), state)
@@ -421,6 +423,7 @@ func TestPlaudManualMissingSourceStopsBeforeAuth(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	tmp := t.TempDir()
 	cfg := &config.Config{HomeDir: tmp, Data: config.DataConfig{DataDir: tmp}, Plaud: []config.PlaudSource{{Identifier: "work", AccountEmail: "owner@example.com", Endpoint: "http://127.0.0.1:1/mcp"}}}
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	cmd := newSyncPlaudCmd()
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	cmd.SetArgs([]string{"work"})

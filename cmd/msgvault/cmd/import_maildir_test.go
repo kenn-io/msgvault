@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestImportMaildirCommandArchivesMail(t *testing.T) {
@@ -17,6 +18,7 @@ func TestImportMaildirCommandArchivesMail(t *testing.T) {
 	require := require.New(t)
 	dataDir := t.TempDir()
 	testCfg := lifecycleTestConfig(dataDir)
+	testutil.WriteSQLiteTestArchive(t, testCfg.DatabaseDSN())
 	testCtx := withStoreResolverConfig(t, testCfg)
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	root := filepath.Join(dataDir, "mail")

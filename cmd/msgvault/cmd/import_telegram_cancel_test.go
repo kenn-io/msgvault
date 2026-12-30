@@ -21,6 +21,7 @@ import (
 func TestImportTelegramInterruptedFirstImportRecordsDefaultIdentity(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	testCtx := withStoreResolverConfig(t, cfg)
 	root := t.TempDir()
 	require.NoError(os.WriteFile(filepath.Join(root, "result.json"), []byte(`{"personal_information":{"user_id":1},"chats":{"list":[{"id":2,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","from_id":"user1","text":"first"}]},{"id":3,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","from_id":"user1","text":"second"}]}]}}`), 0600))

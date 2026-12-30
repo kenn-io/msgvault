@@ -10,12 +10,14 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestImportRedditRefreshesCacheAfterPartialFailure(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	refreshes := recordCacheRebuilds(t, cfg)
 	root := t.TempDir()
 	require.NoError(os.WriteFile(filepath.Join(root, "comments.csv"), []byte("id,body,date,media,permalink\n"+
@@ -51,6 +53,7 @@ func TestImportRedditRejectsClientFilesOnRemote(t *testing.T) {
 
 func TestImportRedditPreflightFailureOmitsTotalLine(t *testing.T) {
 	cfg := lifecycleTestConfig(t.TempDir())
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	cmd := &cobra.Command{Use: "import-reddit"}
 	cmd.SetContext(withStoreResolverConfig(t, cfg))
 	var out bytes.Buffer

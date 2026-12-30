@@ -12,10 +12,30 @@ import (
 	"go.kenn.io/msgvault/internal/cligrammar"
 )
 
-func TestCLIGrammarCanonicalAndLegacyCommands(t *testing.T) {
+// TestCLIGrammar runs its checks in one child process, since each start of the
+// test binary costs more than the checks do.
+func TestCLIGrammar(t *testing.T) {
 	if helpTestSubprocess(t) {
 		return
 	}
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"cligrammar canonical and legacy commands", testCLIGrammarCanonicalAndLegacyCommands},
+		{"cligrammar subcommand move preserves beeper reanchor", testCLIGrammarSubcommandMovePreservesBeeperReanchor},
+		{"cligrammar legacy notice goes to stderr not stdout", testCLIGrammarLegacyNoticeGoesToStderrNotStdout},
+		{"cligrammar daemon forwarding sends legacy wire names", testCLIGrammarDaemonForwardingSendsLegacyWireNames},
+		{"cligrammar agent delegated canonical parity", testCLIGrammarAgentDelegatedCanonicalParity},
+		{"cligrammar import group validation", testCLIGrammarImportGroupValidation},
+		{"commands refuse unused args", testCommandsRefuseUnusedArgs},
+		{"aliases for show search and account", testAliasesForShowSearchAndAccount},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func testCLIGrammarCanonicalAndLegacyCommands(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -51,10 +71,7 @@ func flagNames(fs *pflag.FlagSet) []string {
 	return names
 }
 
-func TestCLIGrammarSubcommandMovePreservesBeeperReanchor(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarSubcommandMovePreservesBeeperReanchor(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -81,10 +98,7 @@ func TestCLIGrammarSubcommandMovePreservesBeeperReanchor(t *testing.T) {
 	assert.Contains(stdout.String(), "reanchor")
 }
 
-func TestCLIGrammarLegacyNoticeGoesToStderrNotStdout(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarLegacyNoticeGoesToStderrNotStdout(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -107,10 +121,7 @@ func TestCLIGrammarLegacyNoticeGoesToStderrNotStdout(t *testing.T) {
 	assert.NotEmpty(stdout.String())
 }
 
-func TestCLIGrammarDaemonForwardingSendsLegacyWireNames(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarDaemonForwardingSendsLegacyWireNames(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -138,10 +149,7 @@ func TestCLIGrammarDaemonForwardingSendsLegacyWireNames(t *testing.T) {
 	}
 }
 
-func TestCLIGrammarAgentDelegatedCanonicalParity(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarAgentDelegatedCanonicalParity(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -169,10 +177,7 @@ func TestCLIGrammarAgentDelegatedCanonicalParity(t *testing.T) {
 	}
 }
 
-func TestCLIGrammarImportGroupValidation(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCLIGrammarImportGroupValidation(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -191,10 +196,7 @@ func TestCLIGrammarImportGroupValidation(t *testing.T) {
 	assert.Contains(stderr.String(), "hint: run 'msgvault import --help' for flags and examples")
 }
 
-func TestCommandsRefuseUnusedArgs(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testCommandsRefuseUnusedArgs(t *testing.T) {
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
 	home := t.TempDir()
@@ -263,10 +265,7 @@ func TestCanonicalHelpTextAvoidsDoublePrefixAndPreservesPaths(t *testing.T) {
 	assert.Equal("--build-cache", canonicalHelpText("--build-cache"))
 }
 
-func TestAliasesForShowSearchAndAccount(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
+func testAliasesForShowSearchAndAccount(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 

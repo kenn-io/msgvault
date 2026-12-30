@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/line/linetest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func lineE2EFixture() linetest.Fixture {
@@ -46,6 +47,7 @@ func TestImportLineEndToEnd(t *testing.T) {
 		homeFlag.Changed = previousHomeChanged
 	})
 	tmp := t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, filepath.Join(tmp, "msgvault.db"))
 	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
 	t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
 	fixture := linetest.Write(t, t.TempDir(), lineE2EFixture())

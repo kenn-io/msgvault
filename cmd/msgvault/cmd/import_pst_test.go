@@ -20,6 +20,10 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+// skippedPstFolders names the folders of support.pst that hold messages. Tests
+// of the steps around an import skip them.
+var skippedPstFolders = []string{"Drafts", "Sent Messages"}
+
 func saveImportPstState(t *testing.T) func() {
 	t.Helper()
 	prevSourceType := importPstSourceType
@@ -66,6 +70,7 @@ func TestImportPstRunsPostSourceMigrationForEligibleSourceTypes(t *testing.T) {
 	importPstNoResume = true
 	importPstCheckpointInterval = 200
 	importPstNoAttachments = true
+	importPstSkipFolders = skippedPstFolders
 
 	var stdout bytes.Buffer
 	cmd := &cobra.Command{Use: "import-pst"}
@@ -184,6 +189,7 @@ func TestImportPstInterruptedRunsMigrationAndPrintsSummary(t *testing.T) {
 	importPstNoResume = true
 	importPstCheckpointInterval = 200
 	importPstNoAttachments = true
+	importPstSkipFolders = []string{"Drafts"}
 
 	// Interrupt after the importer records the omission so cancellation takes precedence.
 	ctx, cancel := context.WithCancel(testCtx)
@@ -232,17 +238,20 @@ func TestImportPstReturnsErrorForUnreadableFolderAndLaterOmission(t *testing.T) 
 
 	var stdout bytes.Buffer
 	cmd := &cobra.Command{Use: "import-pst"}
-	cmd.SetContext(withStoreResolverConfig(t, lifecycleTestConfig(tmp)))
+	cfg := lifecycleTestConfig(tmp)
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
+	cmd.SetContext(withStoreResolverConfig(t, cfg))
 	cmd.SetOut(&stdout)
 	cmd.SetErr(io.Discard)
 	args := []string{"archive@example.com", path}
+	importPstSkipFolders = []string{"Drafts"}
 	require.ErrorContains(t, importPstCmd.RunE(cmd, args), "import completed with errors")
 	assert.Contains(t, stdout.String(), "Import complete (with errors).")
 	assert.Contains(t, stdout.String(), "Sent Messages: couldn't read the folder's messages")
 
 	// Skipping the folder avoids new errors but leaves the earlier omission unresolved.
 	stdout.Reset()
-	importPstSkipFolders = []string{"Sent Messages"}
+	importPstSkipFolders = skippedPstFolders
 	require.ErrorContains(t, importPstCmd.RunE(cmd, args), "import completed with errors")
 	assert.Contains(t, stdout.String(), "Errors:         0")
 	assert.Contains(t, stdout.String(), "Sent Messages: couldn't read the folder's messages")
@@ -273,6 +282,7 @@ func TestImportPstFailurePrintsWhatWasNotImported(t *testing.T) {
 	importPstNoResume = true
 	importPstCheckpointInterval = 200
 	importPstNoAttachments = true
+	importPstSkipFolders = []string{"Drafts"}
 
 	var stdout bytes.Buffer
 	cmd := &cobra.Command{Use: "import-pst"}
@@ -314,6 +324,7 @@ func TestImportPstMigrationFailurePrintsWhatWasNotImported(t *testing.T) {
 	importPstNoResume = true
 	importPstCheckpointInterval = 200
 	importPstNoAttachments = true
+	importPstSkipFolders = []string{"Drafts"}
 
 	var stdout bytes.Buffer
 	cmd := &cobra.Command{Use: "import-pst"}
@@ -370,7 +381,9 @@ func TestImportPstMissingFileIsNotFound(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
 	cmd := &cobra.Command{Use: "import-pst"}
-	cmd.SetContext(withStoreResolverConfig(t, lifecycleTestConfig(t.TempDir())))
+	cfg := lifecycleTestConfig(t.TempDir())
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
+	cmd.SetContext(withStoreResolverConfig(t, cfg))
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 
@@ -394,7 +407,10 @@ func (w cancelOnPstSummary) Write(p []byte) (int, error) {
 func TestImportPstCancelDuringSummary(t *testing.T) {
 	markDaemonCLISubprocessForTest(t)
 	t.Cleanup(saveImportPstState(t))
-	ctx, cancel := context.WithCancel(withStoreResolverConfig(t, lifecycleTestConfig(t.TempDir())))
+	importPstSkipFolders = skippedPstFolders
+	cfg := lifecycleTestConfig(t.TempDir())
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
+	ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
 	defer cancel()
 	cmd := &cobra.Command{Use: "import-pst"}
 	cmd.SetContext(ctx)

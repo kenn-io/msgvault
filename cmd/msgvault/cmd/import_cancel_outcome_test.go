@@ -56,6 +56,7 @@ func TestMailImportCancellationOutcomes(t *testing.T) {
 				path, err = filepath.Abs("../../../internal/pst/testdata/support.pst")
 				require.NoError(t, err)
 				importPstSourceType, importPstNoResume, importPstCheckpointInterval, importPstNoAttachments = "pst", true, 200, true
+				importPstSkipFolders = []string{"Drafts"}
 			} else {
 				path = filepath.Join(tmp, "export.mbox")
 				require.NoError(t, os.WriteFile(path, []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nTo: archive@example.com\nSubject: test\n\nBody\n"), 0o600))

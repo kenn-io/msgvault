@@ -51,7 +51,7 @@ func (a *seededArchive) open(t *testing.T, dbPath string) *store.Store {
 	require.NoError(t, os.WriteFile(dbPath, a.data, 0o600))
 	st, err := store.OpenForTest(t.Context(), dbPath)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() { _ = st.CloseForTest() })
 	return st
 }
 
@@ -91,7 +91,7 @@ func (a *cachedArchive) openUncached(t *testing.T) (cfg *config.Config, st *stor
 	copyFiles(false)
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() { _ = st.CloseForTest() })
 	return cfg, st, func() { copyFiles(true) }
 }
 

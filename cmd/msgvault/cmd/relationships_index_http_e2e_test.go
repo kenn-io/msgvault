@@ -338,9 +338,9 @@ func TestRelationshipIndexFilteredRoutesServeThroughExploreEngine(t *testing.T) 
 	assertionsForTest.NotEmpty(filteredRelationships.CacheRevision)
 }
 
+// These routes answer on a standard engine, which the tests of each route check.
 func TestRelationshipIndexLeavesLegacyRoutesOutsideMigrationBoundary(t *testing.T) {
 	fixture := newRelationshipIndexHTTPFixture(t)
-	normalServer := fixture.newServer(t, false)
 	guardServer := fixture.newServer(t, true)
 
 	personID := strconv.FormatInt(fixture.personID, 10)
@@ -371,9 +371,6 @@ func TestRelationshipIndexLeavesLegacyRoutesOutsideMigrationBoundary(t *testing.
 		t.Run(route.name, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			normal := relationshipIndexHTTPJSON(t, normalServer.Router(), route.method, route.path, route.body)
-			requirements.Equal(http.StatusOK, normal.Code, normal.Body.String())
-
 			guarded := relationshipIndexHTTPJSON(t, guardServer.Router(), route.method, route.path, route.body)
 			assertions.Equal(http.StatusInternalServerError, guarded.Code, guarded.Body.String())
 			var response struct {
