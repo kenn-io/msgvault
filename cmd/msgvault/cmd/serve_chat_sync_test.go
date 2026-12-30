@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,14 +26,20 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
+	"go.kenn.io/msgvault/internal/slack"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegramsync"
 )
 
 // chatSyncFixture is a daemon adapter whose Matrix accounts use a fake
-// homeserver. Each account has one room with one message.
+// homeserver. Each account has one room, named like it, with one message.
 type chatSyncFixture struct {
 	adapter *storeAPIAdapter
 	cfg     *config.Config
+	// extraRoom, when set, is a second room in every account.
+	extraRoom string
+	mu        sync.Mutex
+	history   []string // rooms whose older messages were requested
 	// onSync, when set, runs inside each provider sync request.
 	onSync atomic.Pointer[func(account string, r *http.Request)]
 }
@@ -52,7 +60,13 @@ func newChatSyncFixture(t *testing.T, accounts ...string) *chatSyncFixture {
 		if hook := f.onSync.Load(); hook != nil {
 			(*hook)(account(r), r)
 		}
-		_, _ = fmt.Fprintf(w, `{"next_batch":"next","rooms":{"join":{"!%[1]s:example.org":{"state":{"events":[]},"timeline":{"events":[{"type":"m.room.message","event_id":"$%[1]s","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"hello"}}]}}}}}`, account(r))
+		var rooms []string
+		for _, room := range []string{account(r), f.extraRoom} {
+			if room != "" {
+				rooms = append(rooms, fmt.Sprintf(`"!%[1]s:example.org":{"state":{"events":[]},"timeline":{"prev_batch":"older","events":[{"type":"m.room.message","event_id":"$%[1]s","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"hello"}}]}}`, room))
+			}
+		}
+		_, _ = fmt.Fprintf(w, `{"next_batch":"next","rooms":{"join":{%s}}}`, strings.Join(rooms, ","))
 	})
 	mux.HandleFunc("GET /_matrix/client/v3/user/{user}/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{}`))
@@ -60,7 +74,10 @@ func newChatSyncFixture(t *testing.T, accounts ...string) *chatSyncFixture {
 	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{"display_name":"Member"}}}`))
 	})
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/messages", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/messages", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.history = append(f.history, r.PathValue("room"))
+		f.mu.Unlock()
 		_, _ = w.Write([]byte(`{"chunk":[],"end":""}`))
 	})
 	server := httptest.NewServer(mux)
@@ -169,23 +186,35 @@ func TestManualChatSyncCancellationSavesAndReleases(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newChatSyncFixture(t, "archive")
+	f.extraRoom = "second"
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	f.setOnSync(func(_ string, r *http.Request) {
-		cancel()
-		<-r.Context().Done()
-	})
 	var events chatSyncEvents
-	err := f.adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"sync-matrix"}}, events.emit)
+	// The importer reports a finished room just before it saves that room, so
+	// the save happens after the cancellation.
+	err := f.adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"sync-matrix"}}, func(event api.CLIRunEvent) error {
+		if strings.Contains(event.Data, "!archive:example.org") {
+			cancel()
+		}
+		return events.emit(event)
+	})
 	require.ErrorContains(err, cliSubprocessExitSentinel)
 	require.ErrorContains(err, "context canceled")
 	assert.Contains(events.stderr.String(), "Interrupted. Saving Matrix checkpoint...")
 	assert.Contains(events.stderr.String(), "Error: ")
+	assert.Equal([]string{"!archive:example.org"}, f.history, "the second room had not started")
+	assert.Equal(1, f.messages(t))
+	source, err := f.adapter.store.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeMatrix, "@archive:example.org")
+	require.NoError(err)
+	run, err := f.adapter.store.GetLatestSync(source.ID)
+	require.NoError(err)
+	assert.NotEqual(store.SyncStatusCompleted, run.Status)
+	assert.Contains(run.CursorBefore.String, `"backfilled":true`, "the finished room is saved")
 	f.requireLeaseReleased(t)
 
-	f.setOnSync(func(string, *http.Request) {})
 	require.NoError(f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, events.emit))
-	assert.Equal(1, f.messages(t))
+	assert.Equal([]string{"!archive:example.org", "!second:example.org"}, f.history, "the next run does not read the finished room's history again")
+	assert.Equal(2, f.messages(t))
 }
 
 func TestManualChatSyncFinishesAfterOutputFailure(t *testing.T) {
@@ -251,23 +280,66 @@ func TestManualChatSyncsKeepRequestsApart(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newChatSyncFixture(t, "archive")
-	_, err := f.adapter.store.GetOrCreateSource(sourceTypeSlack, "T01:UME")
+	_, err := f.adapter.store.GetOrCreateSource(sourceTypeSlack, "T01:U01")
 	require.NoError(err)
-	// A whole Slack request runs while the Matrix request waits on its provider.
-	var matrixEvents, slackEvents chatSyncEvents
-	var slackErr error
-	f.setOnSync(func(string, *http.Request) {
-		slackErr = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-slack", "--full", "--log-sql", "T01"}}, slackEvents.emit)
+	require.NoError(slack.SaveToken(f.cfg.TokensDir(), "T01", "example", "U01", "xoxp-synthetic"))
+	inSlack, finishSlack := make(chan struct{}), make(chan struct{})
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "slack.com" {
+			return original.RoundTrip(r)
+		}
+		body := `{"ok":true}`
+		switch path.Base(r.URL.Path) {
+		case "auth.test":
+			body = `{"ok":true,"team_id":"T01","user_id":"U01"}`
+		case "users.list":
+			body = `{"ok":true,"members":[{"id":"U01","name":"demo"}]}`
+		case "conversations.list", "users.conversations":
+			body = `{"ok":true,"channels":[{"id":"C01","name":"general","is_channel":true,"is_member":true}]}`
+		case "conversations.members":
+			body = `{"ok":true,"members":["U01"]}`
+		case "conversations.history":
+			close(inSlack)
+			<-finishSlack
+			body = `{"ok":true,"messages":[{"type":"message","user":"U01","text":"hello","ts":"1767225600.000100"}]}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Oauth-Scopes": {"channels:read,channels:history,users:read"}},
+			Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})
-	require.NoError(f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, matrixEvents.emit))
 
-	require.ErrorContains(slackErr, "no Slack token for UME in workspace T01")
+	// Slack is inside its traced import while Matrix runs twice, first without
+	// tracing and then with it. Slack queries the archive again afterwards.
+	var slackEvents, plain, traced chatSyncEvents
+	slackDone := make(chan error, 1)
+	go func() {
+		slackDone <- f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-slack", "--no-threads", "--log-sql"}}, slackEvents.emit)
+	}()
+	select {
+	case <-inSlack:
+	case err := <-slackDone:
+		require.FailNow("Slack ended before it read history", "%v: %s", err, slackEvents.stderr.String())
+	}
+	plainErr := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, plain.emit)
+	tracedErr := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix", "--log-sql"}}, traced.emit)
+	close(finishSlack)
+	require.NoError(<-slackDone, slackEvents.stderr.String())
+	require.NoError(plainErr)
+	require.NoError(tracedErr)
+
+	const matrixSQL, slackSQL = "FROM matrix_encrypted_events", "FROM identity_match_candidates"
+	assert.Empty(plain.stderr.String(), "Slack's tracing does not reach a request that did not ask for it")
+	assert.Contains(traced.stderr.String(), matrixSQL)
+	assert.NotContains(traced.stderr.String(), slackSQL)
+	assert.Contains(slackEvents.stderr.String(), slackSQL)
+	assert.NotContains(slackEvents.stderr.String(), matrixSQL)
 	assert.Contains(slackEvents.stdout.String(), "Syncing Slack workspace T01")
 	assert.NotContains(slackEvents.stdout.String(), "Matrix")
-	assert.Contains(slackEvents.stderr.String(), "msg=sql", "--log-sql traces this request")
-	assert.Contains(matrixEvents.stdout.String(), "Matrix @archive:example.org: 1 rooms, 1 messages")
-	assert.NotContains(matrixEvents.stdout.String(), "Slack")
-	assert.Empty(matrixEvents.stderr.String())
+	for _, events := range []*chatSyncEvents{&plain, &traced} {
+		assert.Contains(events.stdout.String(), "Matrix @archive:example.org:")
+		assert.NotContains(events.stdout.String(), "Slack")
+	}
 }
 
 func TestManualChatSyncMakesScheduledSyncYield(t *testing.T) {
@@ -327,12 +399,17 @@ func TestManualMediaBackfillRefreshesCacheInChildProcess(t *testing.T) {
 	require.NoError(f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, nil))
 	_, err := f.adapter.store.GetOrCreateSource(sourceTypeSlack, "T01:UME")
 	require.NoError(err)
+	// The cache child gets its storage paths from this context, so they must be
+	// the running store's even after the saved ones change.
+	require.NoError(os.WriteFile(filepath.Join(f.cfg.HomeDir, "config.toml"),
+		[]byte("[data]\ndata_dir = '"+filepath.ToSlash(t.TempDir())+"'\n"), 0o600))
 	builds := 0
 	refreshErr := errors.New("synthetic cache build failure")
 	stubBuildCacheSubprocess(t, func(ctx context.Context, fullRebuild bool) error {
 		builds++
 		require.NoError(ctx.Err())
 		assert.False(t, fullRebuild)
+		assert.Equal(t, f.cfg.Data, invocationFromContext(ctx).cfg.Data)
 		return refreshErr
 	})
 
