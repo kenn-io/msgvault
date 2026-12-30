@@ -139,9 +139,10 @@ func inlineImportOptions(cfg *config.Config, account config.InlineAccount) (inli
 	return inline.ImportOptions{Account: inline.Account{UserID: id, Origin: inline.ProductionOrigin}, ChatIDs: ids, AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: cfg.Inline.MediaPolicy(account.Identifier)}, nil
 }
 
-// inlineCLIPath leaves absolute paths and names found through PATH unchanged.
+// inlineCLIPath resolves a relative path. Absolute paths, names found through
+// PATH and the empty default stay as they are.
 func (r Runner) inlineCLIPath(path string) string {
-	if r.WorkDir == "" || filepath.IsAbs(path) || filepath.Base(path) == path {
+	if r.WorkDir == "" || filepath.IsAbs(path) || !strings.Contains(filepath.ToSlash(path), "/") {
 		return path
 	}
 	return filepath.Join(r.WorkDir, path)

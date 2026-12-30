@@ -32,22 +32,39 @@ esac
 	return executable
 }
 
-func TestInlineCommandsResolveExecutableFromCallerDirectory(t *testing.T) {
+func TestInlineCommandsFindConfiguredExecutable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX executable fixture")
 	}
 	executable := writeFakeInlineCLI(t)
 	dir, name := filepath.Split(executable)
-	cfg, st := newAddTelegramTestConfig(t)
 	account := inline.Account{UserID: 42, Origin: inline.ProductionOrigin}.Identifier()
-	cfg.Inline.Accounts = []config.InlineAccount{{Identifier: account, Transport: "cli", CLIPath: "./" + name}}
-	_, err := st.GetOrCreateSource(sourceTypeInline, account)
-	require.NoError(t, err)
-	adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
-	for _, args := range [][]string{{"sync-inline", "--probe"}, {"sync-inline"}, {"backfill-inline-media"}} {
-		var events chatSyncEvents
-		require.NoError(t, adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args, Cwd: dir}, events.emit), events.stderr.String())
-		require.Error(t, adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args, Cwd: t.TempDir()}, nil), "another directory has no such file")
+	for _, tt := range []struct {
+		name, path   string
+		fromPATH     bool
+		anyDirectory bool
+	}{
+		{name: "relative to the caller", path: "./" + name},
+		{name: "absolute", path: executable, anyDirectory: true},
+		{name: "default from PATH", path: "", fromPATH: true, anyDirectory: true},
+		{name: "name from PATH", path: name, fromPATH: true, anyDirectory: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.fromPATH {
+				t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
+			cfg, st := newAddTelegramTestConfig(t)
+			cfg.Inline.Accounts = []config.InlineAccount{{Identifier: account, Transport: "cli", CLIPath: tt.path}}
+			_, err := st.GetOrCreateSource(sourceTypeInline, account)
+			require.NoError(t, err)
+			adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
+			for _, args := range [][]string{{"sync-inline", "--probe"}, {"sync-inline"}, {"backfill-inline-media"}} {
+				var events chatSyncEvents
+				require.NoError(t, adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args, Cwd: dir}, events.emit), events.stderr.String())
+				err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args, Cwd: t.TempDir()}, nil)
+				assert.Equal(t, tt.anyDirectory, err == nil, "from another directory: %v", err)
+			}
+		})
 	}
 }
 
