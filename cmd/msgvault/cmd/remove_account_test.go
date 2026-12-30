@@ -211,7 +211,7 @@ func failCacheRebuildAfterRemoval(t *testing.T, cfg *config.Config, err error) *
 	return rebuilds
 }
 
-func executeRemoveAccount(t *testing.T, ctx context.Context, account string) error {
+func executeRemoveAccount(ctx context.Context, t *testing.T, account string) error {
 	t.Helper()
 	root := newTestRootCmd()
 	root.SetContext(ctx)
@@ -964,7 +964,7 @@ func TestRemoveNonMatrixAccountDoesNotWaitForMatrixLifecycleLock(t *testing.T) {
 		<-resumeCache
 	}
 	removeDone := make(chan error, 1)
-	go func() { removeDone <- executeRemoveAccount(t, ctx, "test@example.com") }()
+	go func() { removeDone <- executeRemoveAccount(ctx, t, "test@example.com") }()
 	finishRemoval := sync.OnceFunc(func() {
 		releaseMatrixLock()
 		close(resumeCache)
@@ -1017,7 +1017,7 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 		<-resumeRemoval
 	}
 	removeDone := make(chan error, 1)
-	go func() { removeDone <- executeRemoveAccount(t, testCtx, "user@example.com") }()
+	go func() { removeDone <- executeRemoveAccount(testCtx, t, "user@example.com") }()
 	resumed := false
 	t.Cleanup(func() {
 		if !resumed {
@@ -1070,7 +1070,7 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 
 	failCacheRebuildAfterRemoval(t, cfg, errors.New("simulated rebuild failure"))
 
-	err = executeRemoveAccount(t, testCtx, "user@example.com")
+	err = executeRemoveAccount(testCtx, t, "user@example.com")
 	require.Error(err, "mandatory cache rebuild failure must reach the command")
 	require.ErrorContains(err, "account was removed")
 	require.ErrorContains(err, "analytics cache refresh failed")
@@ -1114,7 +1114,7 @@ func TestRemoveAccountCmd_CascadeFailureKeepsAccountAndRebuildsCache(t *testing.
 	require.NoError(os.MkdirAll(filepath.Dir(tokenPath), 0o755))
 	require.NoError(os.WriteFile(tokenPath, []byte("token"), 0o600))
 
-	err = executeRemoveAccount(t, testCtx, "user@example.com")
+	err = executeRemoveAccount(testCtx, t, "user@example.com")
 	require.Error(err, "cascade failure must reach the command")
 	require.ErrorContains(err, "simulated cascade failure")
 	require.ErrorContains(err, "simulated recovery failure")
@@ -1151,7 +1151,7 @@ func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
 	require.NoError(os.MkdirAll(statePath, 0o755))
 	require.NoError(os.WriteFile(filepath.Join(statePath, "keep"), []byte("x"), 0o600))
 
-	err = executeRemoveAccount(t, testCtx, "test@example.com")
+	err = executeRemoveAccount(testCtx, t, "test@example.com")
 	require.Error(err, "invalidation failure must abort removal")
 	require.ErrorContains(err, "invalidate")
 

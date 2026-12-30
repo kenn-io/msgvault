@@ -92,9 +92,7 @@ func lendTestArchive(t *testing.T) *store.Store {
 func openLentArchive(t *testing.T) *lentArchive {
 	t.Helper()
 	require := require.New(t)
-	// The archive outlives this test, so it cannot use t.TempDir. TestMain
-	// removes GOTMPDIR.
-	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "lent-archive-")
+	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "lent-archive-") //nolint:usetesting // The archive outlives this test. TestMain removes GOTMPDIR.
 	require.NoError(err)
 	path := filepath.Join(dir, "msgvault.db")
 	emptyArchive.place(t, path)
@@ -227,55 +225,50 @@ func (a *lentArchive) restoreRows(ctx context.Context) error {
 	return errors.New("tables fill up again while they are cleared")
 }
 
-// TestLentArchiveStartsEmpty compares a used archive with a new one, table by table.
-func TestLentArchiveStartsEmpty(t *testing.T) {
-	contents := func(st *store.Store) map[string]string {
-		t.Helper()
-		rows, err := st.DB().QueryContext(t.Context(), `SELECT name FROM pragma_table_list
-			WHERE schema = 'main' AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite_stat%'`)
-		require.NoError(t, err)
+// archiveRows returns every row of every table except planner statistics.
+func archiveRows(t *testing.T, st *store.Store) map[string][]string {
+	t.Helper()
+	found := map[string][]string{}
+	var tables []string
+	collect := func(query string, add func(values []string)) {
+		rows, err := st.DB().QueryContext(t.Context(), query)
+		require.NoError(t, err, query)
 		defer func() { require.NoError(t, rows.Close()) }()
-		var tables []string
+		columns, err := rows.Columns()
+		require.NoError(t, err)
 		for rows.Next() {
-			var name string
-			require.NoError(t, rows.Scan(&name))
-			tables = append(tables, name)
+			raw := make([]sql.RawBytes, len(columns))
+			targets := make([]any, len(columns))
+			for i := range raw {
+				targets[i] = &raw[i]
+			}
+			require.NoError(t, rows.Scan(targets...))
+			values := make([]string, len(raw))
+			for i := range raw {
+				values[i] = string(raw[i])
+			}
+			add(values)
 		}
 		require.NoError(t, rows.Err())
-		found := make(map[string]string, len(tables))
-		for _, table := range tables {
-			columns, err := st.DB().QueryContext(t.Context(), `SELECT * FROM "`+table+`"`)
-			require.NoError(t, err, table)
-			names, err := columns.Columns()
-			require.NoError(t, err)
-			var all strings.Builder
-			for columns.Next() {
-				values := make([]any, len(names))
-				for i := range values {
-					values[i] = new(sql.RawBytes)
-				}
-				require.NoError(t, columns.Scan(values...))
-				for _, value := range values {
-					raw, _ := value.(*sql.RawBytes)
-					fmt.Fprintf(&all, "%q,", *raw)
-				}
-				all.WriteString("\n")
-			}
-			require.NoError(t, columns.Err())
-			require.NoError(t, columns.Close())
-			found[table] = all.String()
-		}
-		return found
 	}
+	collect(`SELECT name FROM pragma_table_list WHERE schema = 'main' AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite_stat%'`,
+		func(values []string) { tables = append(tables, values[0]) })
+	for _, table := range tables {
+		collect(`SELECT * FROM "`+table+`"`, func(values []string) { found[table] = append(found[table], fmt.Sprintf("%q", values)) })
+	}
+	return found
+}
+
+func TestLentArchiveStartsEmpty(t *testing.T) {
 	unused := idleArchives
 	idleArchives = nil
 	t.Cleanup(func() { idleArchives = append(idleArchives, unused...) })
 
 	var lent *store.Store
-	var first map[string]string
+	var first map[string][]string
 	t.Run("use", func(t *testing.T) {
 		lent = lendEmptyArchive(t)
-		first = contents(lent)
+		first = archiveRows(t, lent)
 		_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), lent, "archive@example.test", "message", "Subject", "Body")
 		require.NoError(t, err)
 		participant, err := lent.EnsureParticipant("person@example.test", "Person", "example.test")
@@ -288,7 +281,7 @@ func TestLentArchiveStartsEmpty(t *testing.T) {
 	t.Run("reuse", func(t *testing.T) {
 		again := lendEmptyArchive(t)
 		require.Same(t, lent, again)
-		assert.Equal(t, first, contents(again))
+		assert.Equal(t, first, archiveRows(t, again))
 	})
 	t.Run("running sync", func(t *testing.T) {
 		t.Run("leave", func(t *testing.T) {
