@@ -2047,6 +2047,18 @@ func (a *storeAPIAdapter) GetStats() (*api.StoreStats, error) {
 	return a.store.GetStats()
 }
 
+// ownPushedImport runs one import request. The API server recovers a panic and
+// keeps running, so the request's sync run must end here.
+func ownPushedImport[Req, Res any](
+	ctx context.Context, st *store.Store, req Req, run func(context.Context, Req) (Res, error),
+) (result Res, err error) {
+	err = st.OwnSyncRuns(ctx, func(ctx context.Context) error {
+		result, err = run(ctx, req)
+		return err
+	})
+	return result, err
+}
+
 func (a *storeAPIAdapter) ImportMeeting(
 	ctx context.Context,
 	req meetingimport.Request,
@@ -2054,7 +2066,7 @@ func (a *storeAPIAdapter) ImportMeeting(
 	if a == nil || a.meetingImporter == nil {
 		return meetingimport.Result{}, meetingimport.ErrUnavailable
 	}
-	return a.meetingImporter.Import(ctx, req)
+	return ownPushedImport(ctx, a.store, req, a.meetingImporter.Import)
 }
 
 func (a *storeAPIAdapter) ImportMessage(
@@ -2064,7 +2076,7 @@ func (a *storeAPIAdapter) ImportMessage(
 	if a == nil || a.messageImporter == nil {
 		return messageimport.Result{}, messageimport.ErrUnavailable
 	}
-	return a.messageImporter.Import(ctx, req)
+	return ownPushedImport(ctx, a.store, req, a.messageImporter.Import)
 }
 
 // ImportMuesliRecording uses the shared attachment writer; Docbank discovers it
@@ -2091,9 +2103,9 @@ func (a *storeAPIAdapter) ImportMuesli(ctx context.Context, req muesli.RemoteReq
 	if a == nil || a.store == nil {
 		return muesli.RemoteResult{}, errors.New("muesli import unavailable")
 	}
-	result, err := muesli.NewImporter(a.store).
-		WithLocation(dayLocation(invocationFromContext(a.invocationContext(ctx)))).
-		ImportRemote(ctx, req)
+	importer := muesli.NewImporter(a.store).
+		WithLocation(dayLocation(invocationFromContext(a.invocationContext(ctx))))
+	result, err := ownPushedImport(ctx, a.store, req, importer.ImportRemote)
 	if result.Changed {
 		queueActivityProjection(a.embeddingsScheduler, a.logger)
 	}
@@ -2133,7 +2145,7 @@ func (a *storeAPIAdapter) ImportHex(ctx context.Context, req hex.RemoteRequest) 
 	if a == nil || a.store == nil {
 		return hex.RemoteResult{}, errors.New("hex import unavailable")
 	}
-	result, err := hex.NewImporter(a.store).ImportRemote(ctx, req)
+	result, err := ownPushedImport(ctx, a.store, req, hex.NewImporter(a.store).ImportRemote)
 	if result.Changed {
 		queueActivityProjection(a.embeddingsScheduler, a.logger)
 	}
