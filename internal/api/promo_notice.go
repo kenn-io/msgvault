@@ -7,14 +7,16 @@ import (
 	"go.kenn.io/msgvault/internal/promo"
 )
 
+const promoClaimPath = "/api/v1/promo/claim"
+
 type promoNotice struct {
 	Text string `json:"text"`
 	URL  string `json:"url"`
 }
 
 // handlePromoClaim gives the bundled Web UI the one-time Kenn app notice. It
-// answers only the owner's own browser on the daemon's
-// computer, so shared and proxied archives never show the notice.
+// answers only the owner's own browser on the daemon's computer, so shared and
+// proxied archives never show the notice.
 func (s *Server) handlePromoClaim(w http.ResponseWriter, r *http.Request) {
 	mode := s.requestAuthentication(r).Mode
 	owner := (mode == AuthModeLoopback || mode == AuthModeSession) &&

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/promo"
@@ -19,9 +20,14 @@ func TestPromoClaim(t *testing.T) {
 	}
 	t.Setenv(promo.OptOutEnv, "")
 	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{TrustedProxies: []string{"127.0.0.1/32"}}}
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Logger: testLogger()})
+	gate := NewSerialOperationGate()
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Logger: testLogger(), OperationGate: gate})
+	// A page load must neither wait for a running sync nor ask it to yield.
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "scheduled sync")
+	require.True(t, ok)
+	t.Cleanup(release)
 	claim := func(peer, host, origin, forwarded string) *httptest.ResponseRecorder {
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/promo/claim", nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, promoClaimPath, nil)
 		r.RemoteAddr, r.Host = peer, host
 		r.Header.Set("Origin", origin)
 		if forwarded != "" {
@@ -36,7 +42,7 @@ func TestPromoClaim(t *testing.T) {
 	assert.NotEqual(t, http.StatusOK, claim(local, host, own, "192.0.2.1").Code, "reverse proxy")
 	// A trusted local proxy passes the request guard, so only the handler can
 	// tell that the browser is elsewhere.
-	proxied := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/promo/claim", nil)
+	proxied := httptest.NewRequestWithContext(t.Context(), http.MethodPost, promoClaimPath, nil)
 	proxied.RemoteAddr, proxied.Host = local, host
 	proxied.Header.Set("Origin", "http://127.0.0.1:5173")
 	proxied.Header.Set("X-Forwarded-Proto", "http")
