@@ -41,3 +41,16 @@ it.each([
   expect(screen.queryByRole('link')).toBeNull();
   expect(count('beta_notice_shown')).toBe(0);
 });
+
+it('waits for a background tab to become visible', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const { fetch } = setup(claimed);
+  expect(fetch).not.toHaveBeenCalled();
+
+  visibility.mockReturnValue('visible');
+  document.dispatchEvent(new Event('visibilitychange'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  await screen.findByRole('link');
+  expect(fetch).toHaveBeenCalledOnce();
+  visibility.mockRestore();
+});

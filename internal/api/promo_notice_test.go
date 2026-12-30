@@ -18,7 +18,7 @@ func TestPromoClaim(t *testing.T) {
 		t.Setenv(name, home)
 	}
 	t.Setenv(promo.OptOutEnv, "")
-	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{TrustedProxies: []string{"127.0.0.1/32"}}}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Logger: testLogger()})
 	claim := func(peer, host, origin, forwarded string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/promo/claim", nil)
@@ -34,7 +34,14 @@ func TestPromoClaim(t *testing.T) {
 	assert.NotEqual(t, http.StatusOK, claim("192.0.2.1:4242", host, own, "").Code, "another computer")
 	assert.NotEqual(t, http.StatusOK, claim(local, "mail.example.com", "http://mail.example.com", "").Code, "public host")
 	assert.NotEqual(t, http.StatusOK, claim(local, host, own, "192.0.2.1").Code, "reverse proxy")
-	assert.NotEqual(t, http.StatusOK, claim(local, host, "http://127.0.0.1:5173", "").Code, "local proxy that rewrites Host")
+	// A trusted local proxy passes the request guard, so only the handler can
+	// tell that the browser is elsewhere.
+	proxied := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/promo/claim", nil)
+	proxied.RemoteAddr, proxied.Host = local, host
+	proxied.Header.Set("Origin", "http://127.0.0.1:5173")
+	proxied.Header.Set("X-Forwarded-Proto", "http")
+	proxied.Header.Set("X-Forwarded-Host", "127.0.0.1:5173")
+	assert.Equal(t, http.StatusNoContent, serveTelemetry(srv, proxied).Code, "local proxy that rewrites Host")
 	cfg.DisablePromo = true
 	assert.Equal(t, http.StatusNoContent, claim(local, host, own, "").Code, "opted out")
 	cfg.DisablePromo = false

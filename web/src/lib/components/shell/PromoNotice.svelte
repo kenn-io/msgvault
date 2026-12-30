@@ -12,7 +12,7 @@
 
   let notice = $state<{ text: string; url: string }>();
 
-  onMount(async () => {
+  async function claim() {
     try {
       // The daemon answers with the notice once per archive, then with nothing.
       const response = await client.fetch('/api/v1/promo/claim', { method: 'POST' });
@@ -22,6 +22,18 @@
     } catch {
       // The notice is optional.
     }
+  }
+
+  onMount(() => {
+    // A background tab must not use up the notice before anyone sees it.
+    const claimWhenVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      document.removeEventListener('visibilitychange', claimWhenVisible);
+      void claim();
+    };
+    document.addEventListener('visibilitychange', claimWhenVisible);
+    claimWhenVisible();
+    return () => document.removeEventListener('visibilitychange', claimWhenVisible);
   });
 </script>
 
