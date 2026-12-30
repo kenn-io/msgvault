@@ -103,15 +103,16 @@ func storedKeyFingerprints(ctx context.Context, st ProfileRevocationStore, name 
 // Service writes named policies with config ETags and gates selection on the
 // exact check and consent records. It does not hold credentials in memory.
 type Service struct {
-	running *config.Config
-	store   ProfileRevocationStore
-	actor   string
+	running    *config.Config
+	store      ProfileRevocationStore
+	actor      string
+	editTables func(path, ifMatch string, edits []config.TableEdit) (config.ConfigFile, error)
 }
 
 // NewService uses the daemon's running policy as well as the saved settings
 // because a restart can be pending when a credential changes.
 func NewService(running *config.Config, store ProfileRevocationStore, actor string) *Service {
-	return &Service{running: running, store: store, actor: actor}
+	return &Service{running: running, store: store, actor: actor, editTables: config.EditConfigTables}
 }
 
 type Selection struct {
@@ -338,7 +339,12 @@ func (s *Service) RemoveProfile(
 	if err := peoplesweep.RevokeProviderAuthority(ctx, s.store, s.actor, fingerprints...); err != nil {
 		return Selection{}, err
 	}
-	written, err := config.EditConfigTables(s.running.ConfigFilePath(), snapshot.ETag, edits)
+	written, err := s.editTables(s.running.ConfigFilePath(), snapshot.ETag, edits)
+	if errors.Is(err, config.ErrConfigChanged) {
+		// The profile is gone from the file, but its key is not deleted yet.
+		_, restoreErr := config.RestoreConfigFile(s.running.ConfigFilePath(), written, snapshot)
+		err = errors.Join(err, restoreErr)
+	}
 	if err != nil {
 		return Selection{}, errors.Join(err, ErrConsentRevoked)
 	}

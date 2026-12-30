@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -159,6 +161,37 @@ func TestPersonProviderLoginAndModelsNeverProxy(t *testing.T) {
 	}
 }
 
+// approvedPersonProviderStore holds a check and both consents for name. The
+// returned function fails the test when any of them is gone.
+func approvedPersonProviderStore(t *testing.T, configured peoplesweep.Config, name string) (*store.Store, func()) {
+	t.Helper()
+	st := testutil.NewSQLiteTestStore(t)
+	configured.Enabled = true
+	configured.Provider = peoplesweep.ProviderSelection{Name: name}
+	profile, err := configured.Profile()
+	require.NoError(t, err)
+	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
+	require.NoError(t, err)
+	require.NoError(t, st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{
+		ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now(),
+		DriverVersion: profile.DriverVersion, OutputMode: profile.OutputMode, ModelVersion: profile.Model,
+	}))
+	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
+	require.NoError(t, err)
+	_, _, err = st.GrantPersonCommitmentConsent(t.Context(), profile.Fingerprint, "cli")
+	require.NoError(t, err)
+	return st, func() {
+		t.Helper()
+		for _, has := range []func(context.Context, string) (bool, error){
+			st.HasSuccessfulPersonInferenceCheck, st.HasActivePersonInferenceConsent, st.HasActivePersonCommitmentConsent,
+		} {
+			kept, err := has(t.Context(), profile.Fingerprint)
+			require.NoError(t, err)
+			assert.True(t, kept, "a refused removal must not revoke anything")
+		}
+	}
+}
+
 func TestPersonProviderRemoveCompletesLocalPreflightBeforeRevoke(t *testing.T) {
 	for _, test := range []struct {
 		name       string
@@ -221,7 +254,7 @@ func TestPersonProviderRemoveCompletesLocalPreflightBeforeRevoke(t *testing.T) {
 			}
 			before, err := os.ReadFile(path)
 			require.NoError(t, err)
-			st := testutil.NewSQLiteTestStore(t)
+			st, assertApproved := approvedPersonProviderStore(t, test.configured, test.configured.Provider.Name)
 			deps := personProviderCommandDeps{
 				config:                     func() peoplesweep.Config { return test.configured },
 				openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
@@ -235,6 +268,7 @@ func TestPersonProviderRemoveCompletesLocalPreflightBeforeRevoke(t *testing.T) {
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
+			assertApproved()
 		})
 	}
 }
@@ -255,7 +289,7 @@ func TestPersonProviderLocalRemovePreflightsStoredCredentialBeforeRevoke(t *test
 	credentialPath := filepath.Join(tokensDir, "provider-credentials.json")
 	unreadable := []byte(`{"version":1,"credentials":` + providerSetupSecretCanary)
 	require.NoError(os.WriteFile(credentialPath, unreadable, 0o600))
-	st := testutil.NewSQLiteTestStore(t)
+	st, assertApproved := approvedPersonProviderStore(t, configured, "beta")
 	deps := personProviderCommandDeps{
 		config:                     func() peoplesweep.Config { return configured },
 		openStore:                  func() (personProviderStore, func(), error) { return st, func() {}, nil },
@@ -275,6 +309,7 @@ func TestPersonProviderLocalRemovePreflightsStoredCredentialBeforeRevoke(t *test
 	finalConfig, loadErr := config.Load(path, "")
 	require.NoError(loadErr)
 	assert.Contains(finalConfig.People.Sweep.Providers, "beta")
+	assertApproved()
 }
 
 func TestPersonProviderLocalRemoveSucceedsWithoutStoredKey(t *testing.T) {
