@@ -940,7 +940,7 @@ func TestRemoveNonMatrixAccountDoesNotWaitForMatrixLifecycleLock(t *testing.T) {
 	releaseMatrixLock := sync.OnceFunc(func() { close(releaseLock) })
 	lockDone := make(chan error, 1)
 	go func() {
-		lockDone <- matrixsource.WithCredentialLifecycleLock(testCfg.TokensDir(), func() error {
+		lockDone <- matrixsource.WithCredentialLifecycleLock(t.Context(), testCfg.TokensDir(), func() error {
 			close(lockHeld)
 			<-releaseLock
 			return nil

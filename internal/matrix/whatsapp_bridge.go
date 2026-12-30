@@ -503,8 +503,12 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 		total.MessagesDeleted += sum.MessagesDeleted
 		total.ErrorsCount += sum.ErrorsCount
 		if err != nil {
-			// Recount before failing the sync, including after cancellation.
-			if recountErr := scoped.RecomputeConversationStatsContext(context.WithoutCancel(ctx), source.ID); recountErr != nil {
+			// Recount before failing the sync, including after cancellation. The
+			// limit keeps a large account from holding the archive. The next
+			// complete run recounts anyway.
+			recountCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if recountErr := scoped.RecomputeConversationStatsContext(recountCtx, source.ID); recountErr != nil {
 				err = errors.Join(err, fmt.Errorf("recompute WhatsApp conversation stats: %w", recountErr))
 			}
 			_ = scoped.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, err.Error(), checkpoint())

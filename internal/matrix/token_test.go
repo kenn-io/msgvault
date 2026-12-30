@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -22,7 +23,7 @@ func TestCredentialLifecycleLockSerializesCallers(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- WithCredentialLifecycleLock(dir, func() error {
+		firstDone <- WithCredentialLifecycleLock(t.Context(), dir, func() error {
 			close(firstEntered)
 			<-releaseFirst
 			return nil
@@ -37,7 +38,7 @@ func TestCredentialLifecycleLockSerializesCallers(t *testing.T) {
 	var secondEntered atomic.Bool
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- WithCredentialLifecycleLock(dir, func() error {
+		secondDone <- WithCredentialLifecycleLock(t.Context(), dir, func() error {
 			secondEntered.Store(true)
 			return nil
 		})
@@ -48,6 +49,14 @@ func TestCredentialLifecycleLockSerializesCallers(t *testing.T) {
 	case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the first operation holds the lifecycle lock
 		assert.False(secondEntered.Load())
 	}
+	// A canceled caller stops waiting even though the lock is still held.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := WithCredentialLifecycleLock(canceled, dir, func() error {
+		assert.Fail("a canceled caller must not run")
+		return nil
+	})
+	require.ErrorIs(err, context.Canceled)
 	close(releaseFirst)
 	require.NoError(<-firstDone)
 	require.NoError(<-secondDone)

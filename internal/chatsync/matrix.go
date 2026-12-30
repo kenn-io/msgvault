@@ -60,7 +60,7 @@ func (r Runner) SyncMatrix(ctx context.Context, options MatrixOptions) error {
 		var needsBackupKey bool
 		var homeserver string
 		skippedRetired := false
-		syncErr := matrix.WithCredentialLifecycleLock(cfg.TokensDir(), func() error {
+		syncErr := matrix.WithCredentialLifecycleLock(ctx, cfg.TokensDir(), func() error {
 			current, lookupErr := s.GetSourceByIDContext(ctx, source.ID)
 			if lookupErr != nil {
 				return fmt.Errorf("reload Matrix source before sync: %w", lookupErr)
