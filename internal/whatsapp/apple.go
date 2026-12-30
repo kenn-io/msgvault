@@ -112,7 +112,7 @@ func (imp *Importer) importApple(
 	startedAt := time.Now()
 	summary = &ImportSummary{}
 
-	source, err := imp.store.GetOrCreateSource("whatsapp", opts.Phone)
+	source, err := imp.store.GetOrCreateSourceContext(ctx, "whatsapp", opts.Phone)
 	if err != nil {
 		return nil, fmt.Errorf("get or create source: %w", err)
 	}
@@ -121,32 +121,34 @@ func (imp *Importer) importApple(
 	}
 	summary.SourceID = source.ID
 
-	syncID, err := imp.store.StartSync(source.ID, "whatsapp_apple_import")
+	syncID, err := imp.store.StartSyncContext(ctx, source.ID, "whatsapp_apple_import")
 	if err != nil {
 		return nil, fmt.Errorf("start sync: %w", err)
 	}
 	scoped := *imp
 	scoped.store = imp.store.ScopedToSync(source.ID, syncID)
 	imp = &scoped
+	// The run record stays complete after cancellation.
+	recordCtx := context.WithoutCancel(ctx)
 	defer func() {
 		if summary != nil {
-			retErr = errors.Join(retErr, imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+			retErr = errors.Join(retErr, imp.store.UpdateSyncCheckpointContext(recordCtx, syncID, &store.Checkpoint{
 				MessagesProcessed: summary.MessagesProcessed, MessagesAdded: summary.MessagesAdded,
 				MessagesUpdated: summary.MessagesUpdated, ErrorsCount: summary.Errors,
 			}))
 		}
 		if retErr != nil {
 			if summary != nil {
-				_ = imp.store.FailSyncWithCheckpoint(syncID, retErr.Error(), &store.Checkpoint{
+				_ = imp.store.FailSyncWithCheckpointContext(recordCtx, syncID, retErr.Error(), &store.Checkpoint{
 					MessagesProcessed: summary.MessagesProcessed, MessagesAdded: summary.MessagesAdded,
 					MessagesUpdated: summary.MessagesUpdated, ErrorsCount: summary.Errors,
 				})
 			} else {
-				_ = imp.store.FailSync(syncID, retErr.Error())
+				_ = imp.store.FailSyncContext(recordCtx, syncID, retErr.Error())
 			}
 			return
 		}
-		if err := imp.store.CompleteSyncAndPreserveSourceCursorContext(context.WithoutCancel(ctx), syncID, source.ID, ""); err != nil {
+		if err := imp.store.CompleteSyncAndPreserveSourceCursorContext(recordCtx, syncID, source.ID, ""); err != nil {
 			retErr = fmt.Errorf("complete sync: %w", err)
 		}
 	}()
@@ -530,7 +532,7 @@ func (imp *Importer) importApple(
 			}
 			replies = appendAppleReplies(replies, quotedMessages, stored, duplicateStanzas)
 
-			if err := imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+			if err := imp.store.UpdateSyncCheckpointContext(recordCtx, syncID, &store.Checkpoint{
 				MessagesProcessed: summary.MessagesProcessed,
 				MessagesAdded:     summary.MessagesAdded,
 				MessagesUpdated:   summary.MessagesUpdated,

@@ -1201,7 +1201,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 	}{
 		{
 			name:        "allowlisted success",
-			args:        []string{importMboxCommand, "archive.mbox"},
+			args:        []string{"backfill-slack-media"},
 			wantPending: true,
 		},
 		{

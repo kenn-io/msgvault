@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -244,7 +245,7 @@ func TestPeopleSweepSchedulerRecoversJournalGap(t *testing.T) {
 	must.NoError(err)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	must.NoError(err)
-	_, err = st.EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
+	_, err = sweep.New(st).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
 		PersonID: personID, SourceLane: profile.AllowedSources[0],
 		ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint,
 	}})

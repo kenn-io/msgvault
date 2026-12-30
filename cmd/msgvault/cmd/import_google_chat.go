@@ -2,21 +2,14 @@ package cmd
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/googlechat"
+	"go.kenn.io/msgvault/internal/importcmd"
 )
 
-type googleChatCLIOptions struct {
-	Me                string
-	NoDefaultIdentity bool
-}
-
-func newImportGoogleChatCmd() *cobra.Command {
-	var opts googleChatCLIOptions
+func newImportGoogleChatCmd(run importRunner) *cobra.Command {
+	var opts importcmd.GoogleChatOptions
 	command := &cobra.Command{
 		Use:   "google-chat --me <email> <part-dir>...",
 		Short: "Import extracted Google Chat Takeout parts",
@@ -45,10 +38,8 @@ Examples:
 			if _, err := googlechat.NormalizeOwner(opts.Me); err != nil {
 				return err
 			}
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-			}
-			return runImportGoogleChat(cmd, args, opts)
+			opts.Dirs = args
+			return run(cmd, args, func(ctx context.Context, archive importcmd.Archive) error { return archive.GoogleChat(ctx, opts) })
 		},
 	}
 	command.Flags().StringVar(&opts.Me, "me", "", "exporting account email (required)")
@@ -56,31 +47,4 @@ Examples:
 	return command
 }
 
-func runImportGoogleChat(cmd *cobra.Command, roots []string, opts googleChatCLIOptions) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Re-run all supplied parts to continue.")
-	defer stop()
-	summary, err := googlechat.Import(ctx, st, googlechat.ImportOptions{Me: opts.Me, Roots: roots, AttachmentsDir: state.cfg.AttachmentsDir()})
-	// Always print committed partial results before returning any importer error.
-	out := cmd.OutOrStdout()
-	_, _ = fmt.Fprintf(out, "Google Chat supplied input (coverage is not completeness):\n  Conversations: %d\n  Messages: %d supplied, %d added, %d duplicates, %d unsupported\n  Reactions: %d supplied\n  Unknown senders: %d; unparsed dates: %d; unsupported roster members: %d\n  Attachments: %d stored, %d missing (%d unsupported, %d oversized)\n  Memberships without supplied messages: %d\n  Duration: %s\n", summary.Conversations, summary.MessagesSupplied, summary.MessagesAdded, summary.Duplicates, summary.Unsupported, summary.ReactionsSupplied, summary.UnknownSenders, summary.DatesUnparsed, summary.UnknownMembers, summary.AttachmentsStored, summary.AttachmentsMissing, summary.AttachmentsUnsupported, summary.AttachmentsOversized, summary.MembershipWithoutMessages, summary.Duration.Round(time.Millisecond))
-	if summary.SourceID != 0 {
-		// Refresh identities and cache for committed rows after cancellation or partial failure.
-		cleanupCtx := context.WithoutCancel(ctx)
-		err = errors.Join(err, runExportPostImportMigrations(cleanupCtx, out, st, summary.SourceID, opts.NoDefaultIdentity, state), rebuildCacheAfterWrite(cleanupCtx, state.cfg.DatabaseDSN(), state))
-	}
-	if err != nil {
-		return fmt.Errorf("google chat import stopped; re-run all supplied parts: %w", err)
-	}
-	return nil
-}
-
-func init() { importCmd.AddCommand(newImportGoogleChatCmd()) }
+func init() { importCmd.AddCommand(newImportGoogleChatCmd(forwardImport)) }

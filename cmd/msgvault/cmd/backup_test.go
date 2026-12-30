@@ -667,9 +667,8 @@ func TestBackupVerifyReportsBeforeFirstProgressEvent(t *testing.T) {
 }
 
 func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
-	seed := func(t *testing.T, dir, subject string) []int64 {
+	seed := func(t *testing.T, st *store.Store, subject string) []int64 {
 		t.Helper()
-		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "msgvault.db"))
 		source, err := st.GetOrCreateSource("gmail", "reader@example.test")
 		require.NoError(t, err)
 		conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
@@ -680,12 +679,18 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 				WithSentAt(time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC)).Create(t, st)
 			ids = append(ids, id)
 		}
-		require.NoError(t, st.Close())
 		return ids
 	}
 
 	source := lifecycleTestConfig(t.TempDir())
-	ids := seed(t, source.Data.DataDir, "Daylily")
+	sourceStore := testutil.NewSQLiteTestStoreAt(t, source.DatabaseDSN())
+	ids := seed(t, sourceStore, "Daylily")
+	require.NoError(t, sourceStore.Close())
+	// The archive to replace has the same message IDs with other subjects.
+	replaced := cachedArchive{seed: func(t *testing.T, st *store.Store) {
+		t.Helper()
+		require.Equal(t, ids, seed(t, st, "Marigold"))
+	}}
 	require.NoError(t, os.Mkdir(source.AttachmentsDir(), 0700))
 	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
@@ -703,11 +708,9 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			target := t.TempDir()
-			cfg := lifecycleTestConfig(target)
-			require.Equal(t, ids, seed(t, target, "Marigold"))
-			_, err := cachebuild.Build(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
-			require.NoError(t, err)
+			cfg, old := replaced.open(t)
+			require.NoError(t, old.Close())
+			target := cfg.Data.DataDir
 			if !tc.overwrite {
 				target = t.TempDir()
 				cfg.Data.DatabaseURL = filepath.Join(target, "msgvault.db")
@@ -737,6 +740,9 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, api.AnalyticsModeSQLFallback, mode)
 			checkSearch(live)
+			if !tc.overwrite {
+				return // the rebuild below does not depend on where the database is
+			}
 			stubBuildCacheSubprocess(t, func(ctx context.Context, full bool) error {
 				_, err := cachebuild.Build(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), full)
 				return err

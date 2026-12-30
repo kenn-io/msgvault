@@ -13,6 +13,7 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -39,7 +40,7 @@ func TestMailImportCancelDuringBatchLookup(t *testing.T) {
 			conn, err := st.DB().Conn(t.Context())
 			require.NoError(t, err)
 			require.NoError(t, conn.Raw(func(raw any) error {
-				connection, ok := raw.(*sqlite3.SQLiteConn)
+				connection, ok := sqliteutil.SQLiteConnection(raw)
 				require.True(t, ok)
 				connection.RegisterAuthorizer(func(action int, table, _, _ string) int {
 					if action == sqlite3.SQLITE_READ && table == tc.table {

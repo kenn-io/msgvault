@@ -32,8 +32,6 @@ func (r *githubPersonCacheRunner) RunCLICommand(_ context.Context, req api.CLIRu
 func TestGitHubPersonCreateRefreshesDaemonViews(t *testing.T) {
 	fixture := newRelationshipIndexHTTPFixture(t)
 	require.NoError(t, fixture.store.SetParticipantIdentifier(fixture.personID, "github", "octo-cat"))
-	_, err := cachebuild.Build(t.Context(), fixture.dbPath, fixture.analyticsDir, true)
-	require.NoError(t, err)
 	fakeGitHubProfiles(t, map[string]string{"octo-cat": `{"login":"octo-cat","type":"User","name":"Octo Cat"}`})
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = filepath.Dir(fixture.dbPath)

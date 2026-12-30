@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -403,7 +404,7 @@ func TestImportNewMessagesWithoutFiles(t *testing.T) {
 	conn, err := st.DB().Conn(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, conn.Raw(func(driverConn any) error {
-		sqlite, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqlite, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(t, ok, "expected SQLite connection, got %T", driverConn)
 		afterRaw := false
 		sqlite.RegisterUpdateHook(func(_ int, _, table string, _ int64) {

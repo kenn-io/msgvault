@@ -216,10 +216,16 @@ func TestWindowsAuthorityRejectsPreexistingDirectoryWriter(t *testing.T) {
 		assert.Contains(string(mustReadFile(t, path)), "dark")
 	}
 
+	// A writer in the config directory itself blocks an edit, but not a read.
+	// A read that failed here would also block that writer.
 	openWriter(parent)
-	_, err := pinWindowsConfigParent(filepath.Join(parent, "config.toml"))
-	require.Error(err)
-	assert.ErrorIs(err, windows.ERROR_SHARING_VIOLATION)
+	path := filepath.Join(parent, "config.toml")
+	snapshot, err := ReadConfigFile(path)
+	require.NoError(err)
+	assert.Contains(string(snapshot.Content), "dark")
+	_, err = EditConfigFile(path, snapshot.ETag, []Edit{{Key: "web.theme", Value: "light"}})
+	require.ErrorIs(err, windows.ERROR_SHARING_VIOLATION)
+	assert.Contains(string(mustReadFile(t, path)), "dark")
 }
 
 func TestWindowsEditConfigFileFullTransactions(t *testing.T) {

@@ -187,11 +187,11 @@ func TestAccountAttributionPersistTiers(t *testing.T) {
 		}
 		ids[name] = f.persist(attrMail{raw: string(raw), from: envelope("From"), to: envelope("To"), cc: envelope("Cc")})
 	}
-	for name, address := range want {
-		for _, alias := range aliases {
-			for _, op := range []string{"account:", "received:"} {
-				found := slices.Contains(searchIDs(t, f.st, op+alias), ids[name])
-				assert.Equal(alias == address, found, "%s %s%s", name, op, alias)
+	for _, alias := range aliases {
+		for _, op := range []string{"account:", "received:"} {
+			matches := searchIDs(t, f.st, op+alias)
+			for name, address := range want {
+				assert.Equal(alias == address, slices.Contains(matches, ids[name]), "%s %s%s", name, op, alias)
 			}
 		}
 	}
@@ -904,10 +904,13 @@ func TestAccountAttributionColumnIsIndexed(t *testing.T) {
 	// Every sync looks for pending rows, so once a source is derived the
 	// lookup must not scan it.
 	f := newAttrFixtureOn(t, st, "mbox", "archive-1")
-	for range 200 {
-		f.persist(attrMail{raw: "To: friend@example.com\r\n\r\nbody", to: []string{"friend@example.com"}})
-	}
-	_, err := st.DB().ExecContext(t.Context(), `ANALYZE`)
+	derived := f.persist(attrMail{raw: "To: friend@example.com\r\n\r\nbody", to: []string{"friend@example.com"}})
+	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, account_address, account_path)
+		SELECT m.source_id, m.conversation_id, 'copy-' || n.i, m.message_type, m.account_address, m.account_path
+		FROM messages m, n WHERE m.id = ?`, derived)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `ANALYZE`)
 	require.NoError(err)
 	rows, err := st.DB().QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+store.AccountPendingQueryForTest, f.source.ID, 0, 500)
 	require.NoError(err)

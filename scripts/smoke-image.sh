@@ -1,5 +1,6 @@
 #!/bin/sh
 # Runs inside the built image, both during Docker builds and after loading it.
+# The image has no shell or core utilities, so the caller mounts Busybox.
 set -eu
 
 scratch="$(mktemp -d)"
@@ -21,7 +22,12 @@ test ! -e "$scratch/config.toml"
 test -s "$scratch/tokens/server-api-key"
 cp "$scratch/tokens/server-api-key" "$scratch/first-server-key"
 wget -q -O /dev/null http://127.0.0.1:8080/health
+msgvault daemon status --check
 msgvault daemon stop
+if msgvault daemon status --check; then
+  echo 'status --check passed without a daemon' >&2
+  exit 1
+fi
 msgvault daemon start
 cmp "$scratch/first-server-key" "$scratch/tokens/server-api-key"
 test ! -e "$scratch/config.toml"
@@ -56,7 +62,13 @@ test -n "$asset"
 wget -q -O "$scratch/asset.js" "http://127.0.0.1:8080$asset"
 test -s "$scratch/asset.js"
 
-# Runtime is binary-only: no frontend toolchain or external asset tree.
+# The dynamic loader finds every library that Bubblewrap needs.
+/usr/bin/bwrap --version
+
+# Runtime is binary-only: no shell, package manager, frontend toolchain, or
+# external asset tree.
+test ! -e /bin/sh
+test ! -e /usr/bin/apt-get
 test ! -e /usr/local/bin/bun
 test ! -e /usr/local/bin/node
 test ! -d /usr/share/msgvault/web

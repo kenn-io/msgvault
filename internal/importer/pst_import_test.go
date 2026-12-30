@@ -102,7 +102,7 @@ func TestPstCheckpoint_RoundTrip(t *testing.T) {
 		MessagesProcessed: 42,
 		MessagesAdded:     40,
 	}
-	require.NoError(savePstCheckpoint(st, syncID, "/path/to/file.pst", "abc123", 3, "Inbox/Archive", 100, cp),
+	require.NoError(savePstCheckpoint(t.Context(), st, syncID, "/path/to/file.pst", "abc123", 3, "Inbox/Archive", 100, cp),
 		"savePstCheckpoint")
 
 	active, err := st.GetActiveSync(src.ID)
@@ -186,6 +186,7 @@ func TestImportPstCanceledDuringSetup(t *testing.T) {
 }
 
 func TestRecoveredLegacyNames(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	st := testutil.NewTestStore(t)
 	setPstFiles(t, nil, "original.bin")
 	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
@@ -201,7 +202,7 @@ func TestRecoveredLegacyNames(t *testing.T) {
 	_, err = ImportPst(t.Context(), st, laterPstExport(t), opts)
 	require.NoError(t, err)
 	_, before := pstCounts(t, st)
-	require.Equal(t, map[string]int{"original.bin": 17, "other.bin": 17}, before)
+	require.Equal(t, map[string]int{"original.bin": 2, "other.bin": 2}, before)
 	_, err = st.RepairHistoricalAttachmentRolesBatch(t.Context(), 100)
 	require.NoError(t, err)
 	_, after := pstCounts(t, st)
@@ -209,6 +210,7 @@ func TestRecoveredLegacyNames(t *testing.T) {
 }
 
 func TestRecoveredInvite(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	st := testutil.NewTestStore(t)
 	setPstFiles(t, pstreader.ErrAttachmentsOverLimit)
 	setPstHeaders(t, func(id string) string {
@@ -224,7 +226,7 @@ func TestRecoveredInvite(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, later.MessagesAdded)
 	_, files := pstCounts(t, st)
-	require.Equal(t, 17, files["invite.ics"])
+	require.Equal(t, 2, files["invite.ics"])
 	var events int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages WHERE message_type='calendar_event'").Scan(&events))
 	assert.Positive(t, events)

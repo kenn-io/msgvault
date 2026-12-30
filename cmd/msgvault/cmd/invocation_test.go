@@ -363,6 +363,14 @@ func TestInvocationMCPStatusOptions(t *testing.T) {
 	root := rootCmd
 	root.SetErr(io.Discard)
 	root.SetOut(io.Discard)
+	t.Cleanup(func() {
+		// A --json left set changes "mcp status" output in later tests.
+		command, _, err := root.Find([]string{"mcp", "status"})
+		require.NoError(err)
+		jsonFlag := command.Flags().Lookup(flagJSON)
+		require.NoError(jsonFlag.Value.Set("false"))
+		jsonFlag.Changed = false
+	})
 	status := func(args ...string) mcpdiscovery.Endpoint {
 		var output bytes.Buffer
 		root.SetOut(&output)

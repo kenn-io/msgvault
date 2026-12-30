@@ -10,6 +10,7 @@ import (
 )
 
 func TestListCalendarOccurrencesCancellationInheritance(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, fields, subject string
 		want                  []calevent.Attendee
@@ -56,7 +57,7 @@ func TestListCalendarOccurrencesCancellationInheritance(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, master := calendarFixture(t, st, "master", `{"id":"weekly","status":"confirmed","start":{"dateTime":"2027-03-02T17:00:00Z"},"end":{"dateTime":"2027-03-02T18:00:00Z"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"],"organizer":{"email":"owner@example.com"},"attendees":[{"email":"guest@example.com","responseStatus":"accepted"},{"email":"owner@example.com","organizer":true,"responseStatus":"accepted","displayName":"Series Owner","self":true}]}`)
 			fields := tc.fields
 			if fields != "" {

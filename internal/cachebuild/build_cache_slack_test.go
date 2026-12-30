@@ -79,17 +79,7 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 	opts := slack.ImportOptions{TeamID: "T01", UserID: "UME", NoMedia: true}
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(err)
-
-	duckDB, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	t.Cleanup(func() { _ = duckDB.Close() })
-	messagePattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
-	var snippet string
-	require.NoError(duckDB.QueryRowContext(t.Context(), `SELECT snippet FROM read_parquet(?, hive_partitioning=true)
-		WHERE source_message_id = 'C01:1750000060.000001'`, messagePattern).Scan(&snippet))
-	require.Equal("Original reply @Example", snippet)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	edited.Store(true)
 	// Plain syncs ignore edits to archived replies; a --full repair
@@ -121,10 +111,14 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 	stale := NeedsBuild(dbPath, analyticsDir)
 	assert.True(stale.HasRelatedRowDrift)
 	assert.True(stale.FullRebuild, "a recipient-only refresh cannot repair the reply snippet")
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
+	_, err = Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
+	require.NoError(err)
+	t.Cleanup(func() { _ = duckDB.Close() })
+	var snippet string
 	require.NoError(duckDB.QueryRowContext(t.Context(), `SELECT snippet FROM read_parquet(?, hive_partitioning=true)
-		WHERE source_message_id = 'C01:1750000060.000001'`, messagePattern).Scan(&snippet))
+		WHERE source_message_id = 'C01:1750000060.000001'`, filepath.Join(analyticsDir, "messages", "**", "*.parquet")).Scan(&snippet))
 	assert.Equal("Updated reply @Example", snippet)
 	assert.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild, "the repaired cache must converge")
 }

@@ -731,11 +731,16 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		return nil, fmt.Errorf("preserve subset draft evidence: %w", err)
 	}
 	result.Labels += preservedLabels
-	if present, err := subsetcopy.SourceTableExists(ctx, tx, "loop_decisions"); err != nil {
-		return nil, err
-	} else if present {
-		if _, err := subsetcopy.ByName(ctx, tx, "loop_decisions", `message_id IN (SELECT id FROM selected_messages)`); err != nil {
-			return nil, fmt.Errorf("copy loop decisions: %w", err)
+	for _, table := range []string{"loop_decisions", "message_commitments", "commitment_decisions"} {
+		present, err := subsetcopy.SourceTableExists(ctx, tx, table)
+		if err != nil {
+			return nil, err
+		}
+		if !present {
+			continue
+		}
+		if _, err := subsetcopy.ByName(ctx, tx, table, `message_id IN (SELECT id FROM selected_messages)`); err != nil {
+			return nil, fmt.Errorf("copy %s: %w", table, err)
 		}
 	}
 	if present, err := subsetcopy.SourceTableExists(ctx, tx, "meeting_link_decisions"); err != nil {

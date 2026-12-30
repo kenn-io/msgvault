@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/sweep"
 )
 
 // stubBriefAligner accepts archive evidence whose source ref is in accept, so a
@@ -91,9 +92,9 @@ func reserveBriefCall(
 	request.CallOrdinal = callOrdinal
 	request.Purpose = purpose
 	request.InputHash = hash
-	reservation, err := f.store.ReservePersonSweepBudget(t.Context(), request)
+	reservation, err := sweep.New(f.store).ReservePersonSweepBudget(t.Context(), request)
 	require.NoError(t, err)
-	require.NoError(t, f.store.MarkPersonSweepBudgetStarted(t.Context(), reservation, f.lease))
+	require.NoError(t, sweep.New(f.store).MarkPersonSweepBudgetStarted(t.Context(), reservation, f.lease))
 	return peoplesweep.CompletedBatch{Ordinal: 1, CallOrdinal: callOrdinal, Purpose: purpose,
 		ReservationID: reservation.ID, InputHash: hash, ProviderRequestID: "request-brief",
 		ProviderVersion: "provider-v1", ModelVersion: "model-v1",
@@ -236,9 +237,9 @@ func TestApplyPersonSweepStoresBriefOnStatusOnlyExtraction(t *testing.T) {
 	briefRequest.BatchOrdinal = 0
 	briefRequest.Purpose = peoplesweep.ProviderCallPurposeBrief
 	briefRequest.InputHash = strings.Repeat("4", 64)
-	reservation, err := f.store.ReservePersonSweepBudget(t.Context(), briefRequest)
+	reservation, err := sweep.New(f.store).ReservePersonSweepBudget(t.Context(), briefRequest)
 	requirements.NoError(err)
-	requirements.NoError(f.store.MarkPersonSweepBudgetStarted(t.Context(), reservation, f.lease))
+	requirements.NoError(sweep.New(f.store).MarkPersonSweepBudgetStarted(t.Context(), reservation, f.lease))
 	f.request.Batches = []peoplesweep.CompletedBatch{{Ordinal: 0, CallOrdinal: 0,
 		Purpose: peoplesweep.ProviderCallPurposeBrief, ReservationID: reservation.ID,
 		InputHash: briefRequest.InputHash, ProviderRequestID: "request-brief",

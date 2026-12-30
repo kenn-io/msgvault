@@ -246,6 +246,9 @@ func (s *Service) Disable(ctx context.Context, ifMatch string) (Selection, error
 		if _, err := s.store.RevokePersonInferenceConsent(ctx, fingerprint, s.actor); err != nil {
 			return Selection{}, err
 		}
+		if _, err := s.store.RevokePersonCommitmentConsent(ctx, fingerprint, s.actor); err != nil {
+			return Selection{}, err
+		}
 	}
 	written, err := config.EditConfigTables(s.running.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{
 		Path: []string{"people", "sweep"}, Values: map[string]any{"enabled": false},

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -53,7 +52,7 @@ func registerScheduledParcelJob(sched *scheduler.Scheduler, st *store.Store, sta
 			if summary.SourceID == 0 {
 				return recordSyncAttempt(ctx, parcelsync.SourceType, cfg.AccountEmail, err)
 			}
-			migrationErr := runExportPostImportMigrations(ctx, io.Discard, st, summary.SourceID, true, state)
+			migrationErr := runExportPostImportMigrations(ctx, st, summary.SourceID, state)
 			// A cancelled run can leave archived updates that the cache needs to pick up.
 			cacheErr := rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), job)
 			return errors.Join(err, migrationErr, cacheErr)
@@ -88,7 +87,7 @@ func newSyncParcelCmd() *cobra.Command {
 			if errors.Is(err, store.ErrSyncAlreadyActive) {
 				return sourceops.StateError(err, parcelsync.SourceType)
 			}
-			migrationErr := runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, true, state)
+			migrationErr := runExportPostImportMigrations(ctx, st, summary.SourceID, state)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Archived %d new Parcel messages. Updated: %d. Skipped: %d. Failed: %d.\n",
 				summary.Added, summary.Updated, summary.Skipped, summary.Failed)
 			return errors.Join(err, migrationErr, rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state))

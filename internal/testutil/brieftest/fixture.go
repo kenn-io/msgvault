@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -123,7 +124,7 @@ func New(t *testing.T, suffix string) Fixture {
 
 	runner := &Runner{T: t}
 	ids := []string{"run-" + suffix, "attempt-" + suffix}
-	worker := peoplesweep.Worker{Config: config, Store: f.Store, Source: f.Store,
+	worker := peoplesweep.Worker{Config: config, Store: sweep.New(f.Store), Source: f.Store,
 		Context: peoplesweep.NewContextRetriever(f.Store), Sink: f.Store, Runner: runner,
 		Catalog: f.Store, Brief: f.Store, Archive: f.Store,
 		Clock: func() time.Time { return now },
