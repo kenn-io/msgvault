@@ -25,6 +25,7 @@ type Attempt struct {
 	ProviderFingerprint string
 	Status              peoplesweep.AttemptStatus
 	FailureClass        peoplesweep.FailureClass
+	leaseCurrent        bool
 }
 
 func LockAttempt(
