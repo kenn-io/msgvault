@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -23,7 +22,6 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/loops"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
-	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -32,37 +30,12 @@ import (
 
 func loopOperationMCPSession(t *testing.T, backend *daemonMCPOperations, families []mcpserver.OperationFamily, clientOptions *sdkmcp.ClientOptions) *sdkmcp.ClientSession {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	directory := filepath.Join(t.TempDir(), "mcp")
-	opts := daemonMCPServeOptions(ctx, backend.client, nil)
+	opts := daemonMCPServeOptions(t.Context(), backend.client, nil)
 	opts.Operations = backend
 	opts.OperationCapabilities = backend.capabilities()
 	opts.OperationWriteFamilies = families
 	opts.AllowProfileWrites = slices.Contains(families, mcpserver.OperationFamilyRecords)
-	done := make(chan error, 1)
-	go func() {
-		done <- mcpserver.ServeHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{Addr: "127.0.0.1:0", DiscoveryDirectory: directory, AllowWrites: true})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			assert.ErrorIs(t, err, context.Canceled)
-		case <-time.After(10 * time.Second):
-			assert.Fail(t, "MCP listener did not stop")
-		}
-	})
-	var endpoints []mcpdiscovery.Endpoint
-	require.Eventually(t, func() bool {
-		var err error
-		endpoints, err = mcpdiscovery.List(directory)
-		return err == nil && len(endpoints) == 1
-	}, 10*time.Second, 10*time.Millisecond)
-	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "synthetic-client", Version: "1"}, clientOptions)
-	session, err := client.Connect(ctx, &sdkmcp.StreamableClientTransport{Endpoint: endpoints[0].URL}, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = session.Close() })
-	return session
+	return inMemoryMCPSession(t, opts, clientOptions)
 }
 
 func loopOperationFixture(t *testing.T) (*storetest.Fixture, *daemonMCPOperations, int64) {

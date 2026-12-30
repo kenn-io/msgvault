@@ -193,33 +193,6 @@ func seedMessageWithAttachment(
 		storagePath, contentHash, 0), "UpsertAttachment")
 }
 
-func seedQueryableMessageWithAttachment(t *testing.T, s *store.Store) {
-	t.Helper()
-	require := require.New(t)
-	const email = "test@example.com"
-	const storagePath = "aa/bb/a.pdf"
-	src, err := s.GetOrCreateSource(sourceTypeGmail, email)
-	require.NoError(err)
-	convID, err := s.EnsureConversation(t.Context(), src.ID, "thread-1", "Thread")
-	require.NoError(err)
-	senderID, err := s.EnsureParticipant(email, "Sender", "example.com")
-	require.NoError(err)
-	msgID, err := s.UpsertMessage(&store.Message{
-		ConversationID:  convID,
-		SourceID:        src.ID,
-		SourceMessageID: "message-1",
-		MessageType:     "email",
-		SentAt:          sql.NullTime{Time: time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC), Valid: true},
-		SenderID:        sql.NullInt64{Int64: senderID, Valid: true},
-	})
-	require.NoError(err)
-	require.NoError(s.ReplaceMessageRecipients(msgID, "from", []int64{senderID}, []string{""}))
-	require.NoError(s.UpsertAttachment(t.Context(), msgID, "a.pdf", "application/pdf", storagePath, "hash-a", 10))
-}
-
-// removableAccountArchive holds one account whose message is in the cache.
-var removableAccountArchive = cachedArchive{seed: seedQueryableMessageWithAttachment}
-
 // failCacheRebuildAfterRemoval makes the cache rebuild that follows a removal
 // fail with err. The result counts the rebuilds. A parallel test must not call it.
 func failCacheRebuildAfterRemoval(t *testing.T, cfg *config.Config, err error) *int {
@@ -238,14 +211,12 @@ func failCacheRebuildAfterRemoval(t *testing.T, cfg *config.Config, err error) *
 	return rebuilds
 }
 
-func executeRemoveAccount(t *testing.T, contexts ...context.Context) error {
+func executeRemoveAccount(t *testing.T, ctx context.Context, account string) error {
 	t.Helper()
 	root := newTestRootCmd()
-	if len(contexts) > 0 {
-		root.SetContext(contexts[0])
-	}
+	root.SetContext(ctx)
 	root.AddCommand(newRemoveAccountLocalTestCmd())
-	root.SetArgs([]string{"remove-account", "test@example.com", "--yes"})
+	root.SetArgs([]string{"remove-account", account, "--yes"})
 	if err := root.Execute(); err != nil {
 		return fmt.Errorf("execute remove-account: %w", err)
 	}
@@ -993,7 +964,7 @@ func TestRemoveNonMatrixAccountDoesNotWaitForMatrixLifecycleLock(t *testing.T) {
 		<-resumeCache
 	}
 	removeDone := make(chan error, 1)
-	go func() { removeDone <- executeRemoveAccount(t, ctx) }()
+	go func() { removeDone <- executeRemoveAccount(t, ctx, "test@example.com") }()
 	finishRemoval := sync.OnceFunc(func() {
 		releaseMatrixLock()
 		close(resumeCache)
@@ -1015,7 +986,7 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 	useRealCacheRebuild(t)
 	require := require.New(t)
 	assert := assert.New(t)
-	cfg, s := removableAccountArchive.open(t)
+	cfg, s := singleMessageArchive.open(t)
 	src, err := s.GetOrCreateSource(sourceTypeGmail, "kept@example.com")
 	require.NoError(err)
 	convID, err := s.EnsureConversation(t.Context(), src.ID, "kept-thread", "Kept")
@@ -1046,7 +1017,7 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 		<-resumeRemoval
 	}
 	removeDone := make(chan error, 1)
-	go func() { removeDone <- executeRemoveAccount(t, testCtx) }()
+	go func() { removeDone <- executeRemoveAccount(t, testCtx, "user@example.com") }()
 	resumed := false
 	t.Cleanup(func() {
 		if !resumed {
@@ -1090,7 +1061,7 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	cfg, s := removableAccountArchive.open(t)
+	cfg, s := singleMessageArchive.open(t)
 	dbPath := cfg.DatabaseDSN()
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	stateFile := filepath.Join(cfg.AnalyticsDir(), "_last_sync.json")
@@ -1099,7 +1070,7 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 
 	failCacheRebuildAfterRemoval(t, cfg, errors.New("simulated rebuild failure"))
 
-	err = executeRemoveAccount(t, testCtx)
+	err = executeRemoveAccount(t, testCtx, "user@example.com")
 	require.Error(err, "mandatory cache rebuild failure must reach the command")
 	require.ErrorContains(err, "account was removed")
 	require.ErrorContains(err, "analytics cache refresh failed")
@@ -1115,7 +1086,7 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 	require.NoError(inspectErr)
 	assert.Equal(cachepub.CacheInterrupted, readiness)
 
-	_, sourceErr := s.GetSourceByIdentifier(t.Context(), "test@example.com")
+	_, sourceErr := s.GetSourceByIdentifier(t.Context(), "user@example.com")
 	require.ErrorIs(sourceErr, store.ErrSourceNotFound, "source deletion committed")
 
 	_, lockErr := cachepub.AcquireReadyCacheReadLock(testCtx, cfg.AnalyticsDir())
@@ -1125,8 +1096,9 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 func TestRemoveAccountCmd_CascadeFailureKeepsAccountAndRebuildsCache(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	cfg, s := removableAccountArchive.open(t)
+	cfg, s := singleMessageArchive.open(t)
 	attachmentPath := seedAttachmentFile(t, cfg.AttachmentsDir(), "aa/bb/a.pdf", "attachment")
+	require.NoError(s.UpsertAttachment(t.Context(), 1, "a.pdf", "application/pdf", "aa/bb/a.pdf", "hash-a", 10))
 
 	_, err := s.DB().ExecContext(t.Context(), `
 		CREATE TRIGGER abort_source_delete
@@ -1138,11 +1110,11 @@ func TestRemoveAccountCmd_CascadeFailureKeepsAccountAndRebuildsCache(t *testing.
 	rebuilds := failCacheRebuildAfterRemoval(t, cfg, errors.New("simulated recovery failure"))
 
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	tokenPath := oauth.TokenFilePath(cfg.TokensDir(), "test@example.com")
+	tokenPath := oauth.TokenFilePath(cfg.TokensDir(), "user@example.com")
 	require.NoError(os.MkdirAll(filepath.Dir(tokenPath), 0o755))
 	require.NoError(os.WriteFile(tokenPath, []byte("token"), 0o600))
 
-	err = executeRemoveAccount(t, testCtx)
+	err = executeRemoveAccount(t, testCtx, "user@example.com")
 	require.Error(err, "cascade failure must reach the command")
 	require.ErrorContains(err, "simulated cascade failure")
 	require.ErrorContains(err, "simulated recovery failure")
@@ -1151,7 +1123,7 @@ func TestRemoveAccountCmd_CascadeFailureKeepsAccountAndRebuildsCache(t *testing.
 	require.NoError(inspectErr)
 	assert.Equal(cachepub.CacheInterrupted, readiness)
 
-	_, err = s.GetSourceByIdentifier(t.Context(), "test@example.com")
+	_, err = s.GetSourceByIdentifier(t.Context(), "user@example.com")
 	require.NoError(err, "source remains after rolled-back cascade")
 	_, err = os.Stat(attachmentPath)
 	require.NoError(err, "attachment cleanup must not run after failed cascade")
@@ -1167,7 +1139,8 @@ func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
 
 	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	seedQueryableMessageWithAttachment(t, s)
+	_, err := s.GetOrCreateSource(sourceTypeGmail, "test@example.com")
+	require.NoError(err)
 
 	savedCfg := cfg
 	t.Cleanup(func() { cfg = savedCfg })
@@ -1178,7 +1151,7 @@ func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
 	require.NoError(os.MkdirAll(statePath, 0o755))
 	require.NoError(os.WriteFile(filepath.Join(statePath, "keep"), []byte("x"), 0o600))
 
-	err := executeRemoveAccount(t, testCtx)
+	err = executeRemoveAccount(t, testCtx, "test@example.com")
 	require.Error(err, "invalidation failure must abort removal")
 	require.ErrorContains(err, "invalidate")
 
