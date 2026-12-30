@@ -707,52 +707,58 @@ API returns `409 person_uid_ambiguous`.
 
 ### Message archiving
 
-`POST /api/v1/messages/{id}/archive` sets a Gmail message's archive state or the
-state of the entire Beeper chat containing a message.
-Requires API schema 5.49.0 and owner authorization or a `message.archive` grant
-for the message's source. Beeper requires `whole_chat: true`.
-Other providers return 501 `archive_unsupported`.
-Beeper chat archive state changes only in Beeper; the local archive does not change.
+Use `POST /api/v1/messages/{id}/archive` to set the archive state of a Gmail
+message or of the entire Beeper chat that contains a message. This endpoint
+requires API schema 5.49.0 along with owner authorization or a `message.archive`
+grant for the message's source. For Beeper, you must also pass
+`whole_chat: true`, and the change applies only in Beeper without modifying the
+local archive. Other providers return 501 `archive_unsupported`.
 
 ```json
 {"archived":true,"dry_run":false}
 ```
 
-`archived` is required: `true` removes Gmail's `INBOX` label and `false` restores
-it. `dry_run` defaults to `false`; a preview changes neither Gmail nor the local
-archive. The result contains `message_id`, `source_id`, `archived`, `changed`,
-`dry_run`, and `verified`. Previews report the projected state and are unverified.
+You must supply `archived`: `true` removes Gmail's `INBOX` label, and `false`
+restores it. `dry_run` defaults to `false`; a preview leaves both Gmail and the
+local archive untouched. The response includes `message_id`, `source_id`,
+`archived`, `changed`, `dry_run`, and `verified`. Previews report the projected
+state as unverified.
 
-For Gmail, the daemon reads current labels from Gmail before modifying. A write
-modifies only `INBOX` when needed, reads it back, and saves the verified snapshot
-locally. Unrelated labels and read/unread state are preserved. Source ownership
-and the daemon work gate follow the [native tag write rules](#native-email-tags).
-For 409 `sync_active`, retry after the active sync finishes.
+For Gmail, the daemon reads the current labels from Gmail first. During a write,
+it modifies only `INBOX` and reads the labels back when a change is needed, then
+saves the verified snapshot locally. Unrelated labels and read/unread state stay
+intact. Source ownership and the daemon work gate follow the
+[native tag write rules](#native-email-tags). If a request returns 409
+`sync_active`, retry after the active sync finishes.
 
-For Beeper, send `{"archived":true,"whole_chat":true}` (or `archived:false`
-to restore the chat). This affects the whole chat, including messages newer than
-the local archive. The result also includes `chat_id`. Sender-restricted grants
-cannot archive Beeper chats and receive `404 message_not_found`; use an owner
-or a source-wide `message.archive` grant. Beeper state is read live, checked
-against the source account, and verified after writing. Missing archive state
-returns `archive_unsupported`; a rejected write returns `provider_write_failed`,
-and an uncertain write or failed readback returns `remote_unknown`.
+For Beeper, send `{"archived":true,"whole_chat":true}` to archive the chat, or
+`archived:false` to restore it. This affects the entire chat, including messages
+newer than the local archive, and the response also includes `chat_id`.
+Sender-restricted grants cannot archive Beeper chats and receive
+`404 message_not_found`; use an owner or a source-wide `message.archive` grant.
+The daemon reads Beeper's state live, checks it against the source account, and
+verifies it after writing. Missing archive state returns `archive_unsupported`,
+a rejected write returns `provider_write_failed`, and an uncertain write or
+failed readback returns `remote_unknown`.
 
-Owners may issue `incoming_senders`, a map from selected source IDs to nonempty
-incoming mailbox lists, with read, archive, or `draft.create` permissions only.
-Each source view exposes its `incoming_senders`. Omission allows any sender on
-that source. Addresses are canonicalized; invalid or duplicate addresses,
-empty/null lists, unselected sources, and grants carrying permissions outside
-the sender-scoped set (`draft.edit`, `draft.delete`, `calendar.*`) are rejected.
-These lists limit reads, reply parents, and archive writes independently of
-outgoing `sender_selections`. Grants with `incoming_senders` on a source cannot
-retrieve managed drafts on that source with `draft-get`. Responses omit shared conversation titles for
-sender-restricted sources. Verification checks use the complete archived context,
-including the title. Every recorded literal From address must be allowed. Missing
-From envelopes, including legacy NULL envelopes, fail closed for sender-restricted
-grants. This literal From filter does not authenticate the sender. Disallowed,
+As an owner, you can issue `incoming_senders` (a map from selected source IDs to
+nonempty incoming mailbox lists) with read, archive, or `draft.create`
+permissions only. Each source view exposes its `incoming_senders`, and omitting
+a source from the map allows any sender on that source. The daemon canonicalizes
+addresses and rejects the issue request if it contains invalid or duplicate
+addresses, empty or null lists, unselected sources, or permissions outside the
+sender-scoped set (`draft.edit`, `draft.delete`, `calendar.*`).
+
+Sender lists limit reads, reply parents, and archive writes independently of
+outgoing `sender_selections`. On a source restricted by `incoming_senders`, a
+grant cannot retrieve managed drafts with `draft-get`, and API responses omit
+shared conversation titles. Verification checks still use the complete archived
+context, including the title. For sender-restricted grants, every recorded
+literal From address must be allowed, and missing From envelopes (including
+legacy NULL envelopes) fail closed; this literal From filter does not
+authenticate the sender. Disallowed,
 missing, or invalid From targets return `404 message_not_found`, matching
-wrong-source targets. A token without `message.archive` receives
+wrong-source targets, while a token without `message.archive` receives
 `403 permission_denied` before the message lookup.
 
 Raw API callers must check that `/api/v1/health` reports `api_schema_version` 5.49.0 or newer before issuing `incoming_senders`: older daemons ignore this field and issue an unrestricted grant.
@@ -2863,26 +2869,25 @@ forwarded-address headers do not replace it.
 #### Group keyword matches by conversation
 
 API schema 5.147.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
-`GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`.
-With DuckDB, grouped searches run against the live SQL database.
-Each endpoint applies its usual filters before grouping. Omit `group_by` for
-individual messages. Empty, repeated or unsupported `group_by` values return
-`400 invalid_group_by`. Engines without grouped search return
+`GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`. Omit
+`group_by` when you want individual messages. With DuckDB, grouped searches run
+against the live SQL database, and each endpoint applies its usual filters
+before grouping. Empty, repeated, or unsupported `group_by` values return
+`400 invalid_group_by`, while engines without grouped search return
 `501 conversation_search_unavailable`.
 
-`limit` and `offset` count conversations. The `conversations` array contains
-one entry per conversation, newest matching message first. Each entry includes
-the best-ranked matching `message`, `newest_at`, `message_count`, and
-`participants` (senders and To/Cc recipients). The date, count, and participants
-cover every message in the conversation that the search's deletion filter and the
-caller's access allow, matching or not, so `newest_at` can be out of order.
-An archive owner who sent a message is listed last.
-Distinct people can have identical labels.
-Ties and searches without a relevance score use the newest match.
-The nested `message.sent_at` can precede `newest_at`.
-Undated groups use the same zero timestamp as undated messages.
-Use `has_more` to page forward.
-An omitted `has_more` means the page is final.
+`limit` and `offset` count conversations. The `conversations` array holds one
+entry per conversation, ordered newest matching message first unless CLI search
+uses `sort=relevance`. Each entry includes the best-ranked matching `message`
+(ties and searches without a relevance score pick the newest match), `newest_at`,
+`message_count`, and `participants` (senders and To/Cc recipients). The date,
+count, and participants cover every message in the conversation that the
+search's deletion filter and your access allow, matching or not, so `newest_at`
+can appear out of order. The nested `message.sent_at` can also precede
+`newest_at`. Within `participants`, an archive owner who sent a message is
+listed last, and distinct people can share identical labels. Undated groups use
+the same zero timestamp as undated messages. Use `has_more` to page forward; an
+omitted `has_more` means the page is final.
 
 On the final page of grouped body search, `total_count` gives the total
 number of matching conversations when known. It is `-1` on earlier pages
@@ -3402,36 +3407,40 @@ Requires API schema 5.56.0 or newer. Prefer the native
 and upload receipts. Both endpoints require owner credentials; delegated agents
 and read-only remote keys cannot import meetings or audio.
 
-The JSON endpoint accepts `action` (`register`, `upsert`, or `refresh`), `source`
+Send JSON requests with `action` (`register`, `upsert`, or `refresh`), `source`
 (`identifier`, optional `display_name`, and `account_email`), an optional Hex
 `meeting`, and optional `full`, `build_cache`, and `no_build_cache` flags.
-Register the source before upserting stopped meetings; its account email must
-match the registered identity. `build_cache` requires `refresh` and cannot be
-combined with `no_build_cache`. Local paths are not part of this contract.
+Register the source before you upsert stopped meetings, and keep its account
+email matching the registered identity. You can only pass `build_cache` with
+`refresh`, and you cannot combine it with `no_build_cache`. Local paths are not
+part of this contract.
 
-Requests are limited to 16 MiB. Unknown or duplicate members, trailing input and
-invalid UTF-8 are rejected. Errors use `400` for malformed JSON, `422` for invalid
-source or meeting evidence, `413` for oversized requests, and `404` for a missing
-source. Validation errors omit field values. A busy operation gate returns
-`503` / `operation_in_progress`; rate limiting returns `429` with `Retry-After`.
-Native clients retry the same body until cancelled.
+JSON requests are capped at 16 MiB, and the server rejects unknown or duplicate
+members, trailing input, and invalid UTF-8. It returns `400` for malformed JSON,
+`422` for invalid source or meeting evidence, `413` for oversized requests, and
+`404` for a missing source; validation errors omit field values. If the
+operation gate is busy, the server returns `503` / `operation_in_progress`, and
+rate limiting returns `429` with `Retry-After`. Native clients retry those busy
+and rate-limited requests with the same body until cancelled.
 
-Responses contain `status`, `source_id`, optional `message_id`, `changed`, and
-optional `warnings`. Statuses are `registered`, `created`, `updated`, `unchanged`
-and `refreshed`; creation returns `201`, other success returns `200`. An incomplete
-replacement can return `unchanged` with a warning while preserving the archived
-transcript. Successful payloads receive recorder-side receipts, including these
-retained replacements. `full` reoffers them. Invalid or newer stored evidence
-is refused rather than overwritten.
+JSON responses include `status`, `source_id`, optional `message_id`, `changed`,
+and optional `warnings`. The `status` field is `registered`, `created`,
+`updated`, `unchanged`, or `refreshed`; creation returns `201`, and other
+successful actions return `200`. An incomplete replacement can return
+`unchanged` with a warning while preserving the archived transcript. Successful
+payloads receive recorder-side receipts, including those retained replacements,
+and `full` reoffers every receipted payload. If the archive already holds
+invalid or newer stored evidence, the server refuses the update rather than
+overwriting it.
 
-The recording endpoint streams `audio/wav` for one archived message. Required
-query parameters are `identifier`, `account_email`, `message_id`, `track`
-(`system` or `microphone`), `sha256`, and `size`; `no_build_cache` is optional.
-The message must belong to that Hex source. Hash, size, media and the daemon's
-`hex_recording_max_bytes` cap are verified before publishing an attachment.
-Tracks are acknowledged independently; failed or changed audio retries even
-when the transcript payload already has a receipt. See [Hex recording limits
-and incomplete-file behavior](usage/meetings.md#hex).
+Use the recording endpoint to stream `audio/wav` for a single archived message
+that belongs to the target Hex source. Pass the required query parameters
+`identifier`, `account_email`, `message_id`, `track` (`system` or `microphone`),
+`sha256`, and `size`, plus optional `no_build_cache`. Before publishing an
+attachment, the daemon verifies the hash, size, media, and its
+`hex_recording_max_bytes` cap. Tracks receive independent acknowledgments, and
+failed or changed audio retries even when the transcript payload already has a
+receipt. See [Hex recording limits and incomplete-file behavior](usage/meetings.md#hex).
 
 ### Import a recorder-local Muesli meeting
 
@@ -3942,19 +3951,20 @@ source 2 plus conversation 812 from another account.
 {"filters":[{"field":"conversation_scope","operator":"in","values":["source:2","conversation:812"]}]}
 ```
 
-Each value takes a positive decimal ID from this archive. Use the local
-`conversation_id` for a room. A provider room ID or title won't match.
-The same values work with `"dimension":"conversation_scope"` in Explore.
-Other filters narrow the selection, so drilling into a source keeps only
-the selected entries from that source. Entries retain their original
-accounts. The view leaves other history in place and infers no network.
+Each value takes a positive decimal ID from this archive. For a room, pass its
+local `conversation_id`; a provider room ID or title won't match. You can also
+pass these same values with `"dimension":"conversation_scope"` in Explore. Other
+filters narrow the selection, so drilling into a source keeps only the selected
+entries from that source. Entries keep their original accounts, and the view
+leaves other history in place without inferring any network.
 
-Provider mailbox filters accept `inbox_state` values `inbox`, `outside`, or
-`unknown`, and `read_state` values `unread`, `read`, or `unknown`. Each dimension
-appears at most once. These are the provider facts last
-observed by sync, separate from msgvault's local read state. Missing metadata
-stays Unknown. See [provider filters in the Web UI](web-ui.md#saved-views).
-For an Inbox Unread view across accounts, use:
+For provider mailbox filters, pass `inbox_state` values of `inbox`, `outside`,
+or `unknown`, and `read_state` values of `unread`, `read`, or `unknown`. You can
+include each dimension at most once. Both fields reflect the provider facts last
+observed by sync, and they are separate from msgvault's local read state;
+missing metadata stays Unknown. See
+[provider filters in the Web UI](web-ui.md#saved-views). To build an Inbox
+Unread view across accounts, use:
 
 ```json
 {"filters":[{"field":"inbox_state","operator":"eq","values":["inbox"]},{"field":"read_state","operator":"eq","values":["unread"]}]}

@@ -55,11 +55,11 @@ diagnostic.
 
 ## Supply a remote API token
 
-For a [remote](../configuration.md#remote) without a `delegation` table,
-`credential_provider` can supply a short-lived token for any API call the
-server permits. The CLI, TUI and `msgvault mcp` use the same protocol.
-This setting changes the connection to the daemon. An HTTP MCP listener
-still has [its own inbound authentication](../cli-reference.md#mcp).
+When a [remote](../configuration.md#remote) has no `delegation` table, you can
+use `credential_provider` to supply a short-lived token for any API call the
+server permits. The CLI, TUI, and `msgvault mcp` all use the same protocol. This
+setting applies to msgvault's outgoing connection to the daemon; an HTTP MCP
+listener still uses [its own inbound authentication](../cli-reference.md#mcp).
 
 ```toml
 [remote]
@@ -81,18 +81,19 @@ JSON object to stdout and exit with status 0.
 {"version":1,"token":"synthetic-example-token","expires_at":"2030-01-02T15:04:05Z"}
 ```
 
-Return the token without a `Bearer` prefix. Only `expires_at` is optional.
-Use an absolute RFC 3339 timestamp. Unknown, duplicate and null fields,
-additional documents, invalid tokens and expired credentials fail the call.
-The same 60-second and 16 KiB limits apply. The helper is responsible for
-getting a fresh token each time it runs.
+Return the token without a `Bearer` prefix; only `expires_at` is optional, and
+when you include it, format it as an absolute RFC 3339 timestamp. The call fails
+on unknown, duplicate, or null fields, additional documents, invalid tokens, or
+expired credentials. The same 60-second and 16 KiB limits apply, and your helper
+is responsible for fetching a fresh token each time it runs.
 
-msgvault sends `Authorization: Bearer <token>` only to the configured origin
-and refuses redirects. Each client caches its token in memory. Concurrent
-requests share a refresh. The client renews 30 seconds before expiry,
-or halfway through the lifetime for tokens lasting less than a minute. Both wall and monotonic
-elapsed time count, including time spent running the helper. Without
-`expires_at`, the client keeps the token until a 401 or process exit.
+msgvault sends `Authorization: Bearer <token>` only to the configured origin and
+refuses redirects. Each client caches its token in memory, and concurrent
+requests share a single refresh. The client renews a token 30 seconds before it
+expires, or halfway through its lifetime for tokens lasting less than a minute.
+Both wall and monotonic elapsed time count against that lifetime, including the
+time spent running the helper. If you omit `expires_at`, the client keeps the
+token until a 401 response or process exit.
 
 A 401 retires only the credential used for that request. The caller receives
 the error and the next request asks for a fresh credential. msgvault never
