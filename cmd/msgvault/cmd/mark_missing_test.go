@@ -24,7 +24,7 @@ import (
 // The owner has to see which messages a run hides, because a later gc removes
 // them for good.
 func TestMarkMissingNamesTheMessages(t *testing.T) {
-	stubBuildCacheSubprocess(t, func(ctx context.Context, _ bool) error {
+	stubMaintenanceCache(t, func(ctx context.Context) error {
 		cfg := invocationFromContext(ctx).cfg
 		_, err := cachebuild.BuildAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
 		return err

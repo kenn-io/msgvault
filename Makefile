@@ -140,6 +140,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/chatresume \
 	./internal/chatwoot \
 	./internal/circleback \
+	./internal/cliarchive \
 	./internal/cliauth \
 	./internal/cliscope \
 	./internal/collectionops \

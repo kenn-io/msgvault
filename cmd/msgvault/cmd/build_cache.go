@@ -240,6 +240,11 @@ func runBuildCacheLocalMode(ctx context.Context, mode buildCacheMode, state *inv
 		return err
 	}
 
+	// An automatic refresh is part of another operation. Only explicit
+	// build-cache requests print the standalone command's completion banner.
+	if mode == buildCacheModeAuto {
+		return nil
+	}
 	switch {
 	case result.Skipped && result.IdentityOnly:
 		fmt.Println("Identity datasets already current; nothing republished.")

@@ -343,7 +343,7 @@ func TestPlanCLIDeleteStagedEscalatesLegacyGmailTokenForPermanentDelete(t *testi
 }
 
 func TestDeleteStagedRetryFailures(t *testing.T) {
-	stubBuildCacheSubprocess(t, func(context.Context, bool) error { return nil })
+	stubMaintenanceCache(t, func(context.Context) error { return nil })
 	for _, interrupt := range []bool{false, true} {
 		t.Run("interrupt-"+strconv.FormatBool(interrupt), func(t *testing.T) {
 			token, restore := seedTokenEnv(t, gmailOnlyTokenJSON)

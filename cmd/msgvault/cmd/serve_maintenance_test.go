@@ -21,6 +21,13 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
+func stubMaintenanceCache(t *testing.T, build func(context.Context) error) {
+	t.Helper()
+	old := buildMaintenanceCache
+	buildMaintenanceCache = build
+	t.Cleanup(func() { buildMaintenanceCache = old })
+}
+
 func maintenanceOutput(ctx context.Context, a *storeAPIAdapter, args ...string) (string, error) {
 	var out strings.Builder
 	err := a.RunCLICommand(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {

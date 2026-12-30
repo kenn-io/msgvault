@@ -21,7 +21,7 @@ func TestRepairDerivedAttachmentMessage(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	testutil.SkipIfPostgres(t, "command fixture opens its own local SQLite archive")
-	stubBuildCacheSubprocess(t, func(context.Context, bool) error { return nil })
+	stubMaintenanceCache(t, func(context.Context) error { return nil })
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
