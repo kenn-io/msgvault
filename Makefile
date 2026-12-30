@@ -254,6 +254,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/chatdedup \
 	./internal/store/conversationtest \
 	./internal/store/directorytest \
+	./internal/store/enrichment \
 	./internal/store/icalendartest \
 	./internal/store/identitytest \
 	./internal/store/indextest \

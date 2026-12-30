@@ -1,4 +1,4 @@
-package store
+package enrichment
 
 import (
 	"context"
@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 )
 
 var (
@@ -19,7 +22,6 @@ var (
 
 const (
 	personEnrichmentStateRunning       = "running"
-	personEnrichmentStateSucceeded     = "succeeded"
 	personEnrichmentStateFailed        = "failed"
 	personEnrichmentRestartedSafeError = "daemon_restarted"
 )
@@ -57,7 +59,7 @@ func (o personEnrichmentRunOutcome) state() string {
 }
 
 func derivePersonEnrichmentRunOutcomeTx(
-	ctx context.Context, tx *loggedTx, runID int64,
+	ctx context.Context, tx dbcore.BoundTx, runID int64,
 ) (personEnrichmentRunOutcome, error) {
 	var outcome personEnrichmentRunOutcome
 	err := tx.QueryRowContext(ctx, `
@@ -89,7 +91,7 @@ func (s *Store) StartRun(
 	input.RequestedAt = input.RequestedAt.UTC()
 	var run *personenrichment.DurableRun
 	var created bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		var err error
 		run, created, err = s.startPersonEnrichmentRunTx(ctx, tx, input)
 		return err
@@ -114,17 +116,17 @@ func (s *Store) StartManualPersonEnrichmentRunContext(
 	requestedAt = requestedAt.UTC()
 	var run *personenrichment.DurableRun
 	var created bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		if s.personEnrichmentTxBarrier != nil {
-			s.personEnrichmentTxBarrier("manual_before_person_lock")
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if s.runtime.Hooks.Tx != nil {
+			s.runtime.Hooks.Tx("manual_before_person_lock")
 		}
-		if err := s.lockPersonEnrichmentAuthorityMutationTx(ctx, tx); err != nil {
+		if err := ledger.LockAuthority(ctx, tx); err != nil {
 			return err
 		}
 		existing, err := scanDurableRun(tx.QueryRowContext(ctx, `
 			SELECT id, kind, requested_by, state, requested_at
 			FROM person_enrichment_runs
-			WHERE kind = 'manual' AND requested_by = ?`+s.dialect.SelectForUpdate(),
+			WHERE kind = 'manual' AND requested_by = ?`+tx.SelectForUpdate(),
 			idempotencyKey))
 		if err == nil {
 			if err := s.bindManualPersonEnrichmentRunTargetTx(
@@ -137,19 +139,19 @@ func (s *Store) StartManualPersonEnrichmentRunContext(
 		if !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read existing manual person enrichment run: %w", err)
 		}
-		if _, err := lockPersonEnrichmentPersonTx(ctx, tx, s.dialect, personID); err != nil {
+		if _, err := ledger.LockPerson(ctx, tx, personID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return ErrPersonNotFound
+				return s.runtime.ErrPersonNotFound
 			}
 			return err
 		}
-		if s.personEnrichmentTxBarrier != nil {
-			s.personEnrichmentTxBarrier("manual_person_locked")
+		if s.runtime.Hooks.Tx != nil {
+			s.runtime.Hooks.Tx("manual_person_locked")
 		}
 		var authorized bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM person_tracking pt
-			JOIN `+activeConsentsSQL(ConsentPersonEnrichment)+` c ON c.fingerprint = ?
+			JOIN `+providerconsent.ActiveSQL(providerconsent.PersonEnrichment)+` c ON c.fingerprint = ?
 			WHERE pt.person_id = ?)`, profileFingerprint, personID).Scan(&authorized); err != nil {
 			return fmt.Errorf("authorize manual person enrichment run: %w", err)
 		}
@@ -175,10 +177,10 @@ func (s *Store) StartManualPersonEnrichmentRunContext(
 		var leaseOwner sql.NullString
 		err = tx.QueryRowContext(ctx, `SELECT run_id, lease_owner
 			FROM person_enrichment_work WHERE person_id = ? AND profile_fingerprint = ?`+
-			s.dialect.SelectForUpdate(), personID, profileFingerprint).Scan(&existingRun, &leaseOwner)
+			tx.SelectForUpdate(), personID, profileFingerprint).Scan(&existingRun, &leaseOwner)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			mask, maskErr := personEnrichmentTriggerMask(personenrichment.TriggerManual)
+			mask, maskErr := ledger.TriggerMask(personenrichment.TriggerManual)
 			if maskErr != nil {
 				return maskErr
 			}
@@ -197,7 +199,7 @@ func (s *Store) StartManualPersonEnrichmentRunContext(
 		if existingRun.Valid && existingRun.Int64 == run.ID {
 			return nil
 		}
-		if err := putPersonEnrichmentWorkWithExecer(ctx, tx, EnrichmentTriggerInput{
+		if err := ledger.PutWork(ctx, tx, ledger.TriggerInput{
 			PersonID: personID, ProfileFingerprint: profileFingerprint,
 			Kind: personenrichment.TriggerManual, Generation: "manual:" + idempotencyKey,
 			DueAt: requestedAt,
@@ -221,7 +223,7 @@ func (s *Store) StartManualPersonEnrichmentRunContext(
 
 func (s *Store) bindManualPersonEnrichmentRunTargetTx(
 	ctx context.Context,
-	tx *loggedTx,
+	tx dbcore.BoundTx,
 	runID, personID int64,
 	profileFingerprint string,
 	created bool,
@@ -238,7 +240,7 @@ func (s *Store) bindManualPersonEnrichmentRunTargetTx(
 	var boundFingerprint string
 	err := tx.QueryRowContext(ctx, `SELECT person_id, profile_fingerprint
 		FROM person_enrichment_manual_run_targets WHERE run_id = ?`+
-		s.dialect.SelectForUpdate(), runID).Scan(&boundPersonID, &boundFingerprint)
+		tx.SelectForUpdate(), runID).Scan(&boundPersonID, &boundFingerprint)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrManualRunIdempotencyConflict
 	}
@@ -252,7 +254,7 @@ func (s *Store) bindManualPersonEnrichmentRunTargetTx(
 }
 
 func (s *Store) startPersonEnrichmentRunTx(
-	ctx context.Context, tx *loggedTx, input personenrichment.RunStart,
+	ctx context.Context, tx dbcore.BoundTx, input personenrichment.RunStart,
 ) (*personenrichment.DurableRun, bool, error) {
 	result, err := tx.ExecContext(ctx, `
 			INSERT INTO person_enrichment_runs
@@ -364,12 +366,12 @@ func (s *Store) ClaimQueuedPersonEnrichmentRunContext(
 	}
 	var run *personenrichment.DurableRun
 	claimed := false
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		var err error
 		run, err = scanDurableRun(tx.QueryRowContext(ctx, fmt.Sprintf(`UPDATE person_enrichment_runs
 			SET state = 'running', started_at = COALESCE(started_at, %s)
 			WHERE id = ? AND state = 'queued'
-			RETURNING id, kind, requested_by, state, requested_at`, s.dialect.Now()), runID))
+			RETURNING id, kind, requested_by, state, requested_at`, s.db.Now()), runID))
 		if errors.Is(err, sql.ErrNoRows) {
 			run = nil
 			return nil
@@ -392,7 +394,7 @@ func (s *Store) RecoverPersonEnrichmentRunsContext(ctx context.Context, recovere
 	}
 	recoveredAt = recoveredAt.UTC()
 	var recovered int64
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT id FROM person_enrichment_runs
 			WHERE state = 'running' ORDER BY id`)
 		if err != nil {
@@ -487,7 +489,7 @@ func (s *Store) RecoverPersonEnrichmentRunsContext(ctx context.Context, recovere
 				return fmt.Errorf("close invalid person enrichment attempt costs: %w", err)
 			}
 			for _, attemptID := range attemptIDs {
-				if _, err := reconcilePersonEnrichmentCostTx(ctx, tx, s.dialect, attemptID,
+				if _, err := ledger.ReconcileCost(ctx, tx, attemptID,
 					personenrichment.Cost{}, true, recoveredAt); err != nil {
 					return fmt.Errorf("reconcile invalid person enrichment attempt cost: %w", err)
 				}
@@ -541,8 +543,8 @@ func (s *Store) GetPersonEnrichmentRunContext(
 	}
 	var (
 		run                    PersonEnrichmentRun
-		requestedAt, startedAt nullableTimestamp
-		completedAt            nullableTimestamp
+		requestedAt, startedAt sqliteutil.NullableTimestamp
+		completedAt            sqliteutil.NullableTimestamp
 		failureClass, safeErr  sql.NullString
 	)
 	err := s.db.QueryRowContext(ctx, `
@@ -563,8 +565,8 @@ func (s *Store) GetPersonEnrichmentRunContext(
 		return nil, errors.New("person enrichment run has invalid requested_at")
 	}
 	run.RequestedAt = requestedAt.Time
-	run.StartedAt = optionalTimestamp(startedAt)
-	run.CompletedAt = optionalTimestamp(completedAt)
+	run.StartedAt = startedAt.Ptr()
+	run.CompletedAt = completedAt.Ptr()
 	if failureClass.Valid {
 		value := failureClass.String
 		run.FailureClass = &value
@@ -579,12 +581,12 @@ func (s *Store) GetPersonEnrichmentRunContext(
 func (s *Store) CompleteRun(
 	ctx context.Context, runID int64, completion personenrichment.RunCompletion,
 ) error {
-	if completion.State != "" && completion.State != personEnrichmentStateSucceeded &&
+	if completion.State != "" && completion.State != ledger.StateSucceeded &&
 		completion.State != "partial" && completion.State != "failed" {
 		return errors.New("person enrichment run completion is invalid")
 	}
 	if completion.CompletedAt.IsZero() {
-		completion.CompletedAt = s.personEnrichmentTime()
+		completion.CompletedAt = s.runtime.Now()
 	}
 	var failureClass, safeMessage any
 	if completion.Failure != nil {
@@ -594,13 +596,13 @@ func (s *Store) CompleteRun(
 		failureClass = string(completion.Failure.Class)
 		safeMessage = safeFailureMessage(completion.Failure.Message)
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		if s.personEnrichmentRunBarrier != nil {
-			s.personEnrichmentRunBarrier("complete_before_run_lock")
+	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if s.runtime.Hooks.Run != nil {
+			s.runtime.Hooks.Run("complete_before_run_lock")
 		}
 		var state string
 		if err := tx.QueryRowContext(ctx, `SELECT state FROM person_enrichment_runs WHERE id = ?`+
-			s.dialect.SelectForUpdate(), runID).Scan(&state); err != nil {
+			tx.SelectForUpdate(), runID).Scan(&state); err != nil {
 			return fmt.Errorf("lock person enrichment run: %w", err)
 		}
 		if state != personEnrichmentStateRunning {
@@ -647,9 +649,9 @@ func (s *Store) CompleteRun(
 	})
 }
 
-func scanDurableRun(row scanner) (*personenrichment.DurableRun, error) {
+func scanDurableRun(row dbcore.Scanner) (*personenrichment.DurableRun, error) {
 	var run personenrichment.DurableRun
-	var requestedAt nullableTimestamp
+	var requestedAt sqliteutil.NullableTimestamp
 	if err := row.Scan(&run.ID, &run.Kind, &run.RequestedBy, &run.State, &requestedAt); err != nil {
 		return nil, err
 	}

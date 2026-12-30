@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 const PeoplePath = "/api/v1/people"
@@ -400,7 +401,7 @@ func (s *Handler) writePersonError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrPersonMergeActive):
 		apiwire.WriteError(w, http.StatusConflict, "person_merge_active",
 			"Split the person's active merge lineage before deleting this profile")
-	case errors.Is(err, store.ErrPersonEnrichmentDispatchInProgress):
+	case errors.Is(err, ledger.ErrDispatchInProgress):
 		apiwire.WriteError(w, http.StatusConflict, "person_enrichment_dispatch_in_progress",
 			"Person enrichment is being sent; retry the change after it finishes")
 	case errors.Is(err, store.ErrParticipantNotFound), errors.Is(err, store.ErrInvalidParticipantID):

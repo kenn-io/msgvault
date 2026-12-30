@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 var (
@@ -650,8 +651,7 @@ func (s *Store) claimEmploymentPeopleTx(
 		return err
 	}
 	for _, personID := range sortedUniqueInt64s(personIDs...) {
-		if err := s.rejectPersonEnrichmentDispatchInProgressTx(
-			ctx, tx, personID, ""); err != nil {
+		if err := ledger.RejectDispatchInProgress(ctx, s.coreTx(tx), s.personEnrichmentTime, personID, ""); err != nil {
 			return err
 		}
 	}

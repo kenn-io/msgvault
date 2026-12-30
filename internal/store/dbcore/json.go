@@ -1,4 +1,4 @@
-package store
+package dbcore
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/jsonexact"
 )
 
-func equalJSON(first, second []byte) bool {
+func EqualJSON(first, second []byte) bool {
 	decode := func(value []byte) (any, error) {
 		decoder := jsontext.NewDecoder(bytes.NewReader(value), jsonexact.PreserveNumbers)
 

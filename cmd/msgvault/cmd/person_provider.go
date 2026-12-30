@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -38,14 +39,14 @@ const (
 type personProviderStore interface {
 	sweep.Database
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
-	GrantPersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
+	GrantPersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error)
 	RevokePersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (bool, error)
 	HasActivePersonCommitmentConsent(ctx context.Context, fingerprint string) (bool, error)
 	ListPersonInferenceProfiles(ctx context.Context) ([]peoplesweep.ProviderProfile, error)
-	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
+	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error)
 	RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error)
 	RevokeAllPersonInferenceConsents(ctx context.Context, actor string) (int64, error)
-	GetPersonInferenceConsentStatus(ctx context.Context, fingerprint string) (*store.ProviderConsentStatus, error)
+	GetPersonInferenceConsentStatus(ctx context.Context, fingerprint string) (*providerconsent.Status, error)
 	HasSuccessfulPersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 	InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 	RecordPersonInferenceCheck(ctx context.Context, check store.PersonInferenceCheck) error
@@ -53,10 +54,10 @@ type personProviderStore interface {
 	HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error)
 	EnsurePersonSemanticEmbeddingProfile(ctx context.Context, profile vector.SemanticPersonEmbeddingProfile) (bool, error)
 	ListPersonSemanticEmbeddingProfiles(ctx context.Context) ([]vector.SemanticPersonEmbeddingProfile, error)
-	GrantPersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
+	GrantPersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error)
 	RevokePersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (bool, error)
 	RevokeAllPersonSemanticEmbeddingConsents(ctx context.Context, actor string) (int64, error)
-	GetPersonSemanticEmbeddingConsentStatus(ctx context.Context, fingerprint string) (*store.ProviderConsentStatus, error)
+	GetPersonSemanticEmbeddingConsentStatus(ctx context.Context, fingerprint string) (*providerconsent.Status, error)
 	HasActivePersonSemanticEmbeddingConsent(ctx context.Context, fingerprint string) (bool, error)
 }
 
@@ -100,7 +101,7 @@ type personProviderStatusOutput struct {
 	Name                string                              `json:"name,omitempty"`
 	Profile             peoplesweep.ProviderProfile         `json:"profile"`
 	Check               *store.PersonInferenceCheck         `json:"check,omitzero"`
-	Consent             store.ProviderConsentStatus         `json:"consent"`
+	Consent             providerconsent.Status              `json:"consent"`
 	CommitmentsConsent  *bool                               `json:"commitments_consent_active,omitempty"`
 	StaleProgramCheck   bool                                `json:"stale_program_check,omitzero"`
 	StaleProgramConsent bool                                `json:"stale_program_consent,omitzero"`
@@ -175,7 +176,7 @@ type personProviderRevokeFingerprintOutput struct {
 
 type personSemanticProviderStatusOutput struct {
 	Profile vector.SemanticPersonEmbeddingProfile `json:"profile"`
-	Consent store.ProviderConsentStatus           `json:"consent"`
+	Consent providerconsent.Status                `json:"consent"`
 }
 
 type personSemanticProviderStatusesOutput struct {
