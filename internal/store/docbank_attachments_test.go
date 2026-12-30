@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -59,9 +60,11 @@ func TestDocbankAttachmentDiscoveryBoundsConcurrentImports(t *testing.T) {
 	f := storetest.New(t)
 	mid := f.CreateMessage("continuous-import")
 	add := func(start int) {
-		for i := start; i < start+501; i++ {
-			require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{Filename: "metadata", SourcePartKey: fmt.Sprintf("part:%d", i)}))
-		}
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
+			INSERT INTO attachments (message_id, filename, storage_path, source_part_key)
+			WITH RECURSIVE filler(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM filler WHERE i < 500)
+			SELECT CAST(? AS BIGINT), 'metadata', '', 'part:' || (i + ?) FROM filler`), mid, start)
+		require.NoError(err)
 	}
 	add(0)
 	hash := strings.Repeat("a", 64)
@@ -200,6 +203,7 @@ func TestDocbankAttachmentReceiptsBeyondChunk(t *testing.T) {
 }
 
 func TestDocbankAttachmentDiscoveryEligibility(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	for _, tc := range []struct {
 		name, change string
 		eligible     bool
@@ -226,7 +230,9 @@ func TestDocbankAttachmentDiscoveryEligibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			f := storetest.New(t)
+			f := reuseArchive(t, st)
+			// Discovery progress is saved per destination.
+			destination := tc.name
 			hash := strings.Repeat("a", 64)
 			mid := f.CreateMessage("discovery")
 			require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Filename: "file.pdf", MIMEType: "application/pdf", StoragePath: "aa/" + hash, Size: 10, State: "stored"}))
@@ -240,14 +246,14 @@ func TestDocbankAttachmentDiscoveryEligibility(t *testing.T) {
 				_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET deleted_from_source_at=CURRENT_TIMESTAMP`)
 				require.NoError(err)
 			}
-			page, err := f.Store.NextDocbankAttachmentPage(t.Context(), "dest")
+			page, err := f.Store.NextDocbankAttachmentPage(t.Context(), destination)
 			require.NoError(err)
 			assert.Len(page.Files, map[bool]int{true: 1}[tc.eligible])
-			status, err := f.Store.DocbankAttachmentStatus(t.Context(), "dest")
+			status, err := f.Store.DocbankAttachmentStatus(t.Context(), destination)
 			require.NoError(err)
 			assert.Equal(map[bool]int64{true: 1}[tc.eligible], status.Remaining)
-			require.NoError(f.Store.FinishDocbankAttachmentPage(t.Context(), "dest", page))
-			status, err = f.Store.DocbankAttachmentStatus(t.Context(), "dest")
+			require.NoError(f.Store.FinishDocbankAttachmentPage(t.Context(), destination, page))
+			status, err = f.Store.DocbankAttachmentStatus(t.Context(), destination)
 			require.NoError(err)
 			assert.Equal(map[bool]int64{true: 1}[tc.eligible], status.Remaining, "discovery alone leaves eligible files undelivered")
 		})

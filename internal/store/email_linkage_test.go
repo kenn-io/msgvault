@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,10 +137,9 @@ func TestEmailLinkageRepairResumesAtCommittedPage(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newAttrFixture(t, "imap", "pages@example.test")
-	for i := range 501 {
-		_, err := f.st.DB().ExecContext(t.Context(), f.st.Rebind(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type) VALUES (?, ?, ?, 'email')`), f.source.ID, f.conv, fmt.Sprintf("pending-%d", i))
-		require.NoError(err)
-	}
+	insertFamilyMails(t, f, 501, "NULL", "")
+	_, err := f.st.DB().ExecContext(t.Context(), `UPDATE messages SET email_linkage_outcome = NULL`)
+	require.NoError(err)
 	ctx, cancel := context.WithCancel(t.Context())
 	sum, err := f.st.RepairEmailLinkageContext(ctx, f.source.ID, func(store.EmailLinkageRepairSummary) { cancel() })
 	require.ErrorIs(err, context.Canceled)
@@ -160,9 +158,7 @@ func TestEmailLinkagePendingLookupUsesPartialIndex(t *testing.T) {
 		t.Skip("EXPLAIN QUERY PLAN is SQLite-specific; the PostgreSQL index build is covered by the concurrent index tests")
 	}
 	f := newAttrFixtureOn(t, st, "mbox", "archive-1")
-	for range 200 {
-		f.persist(attrMail{raw: "In-Reply-To: <p@example.test>\r\n\r\nbody"})
-	}
+	insertFamilyMails(t, f, 200, "'m' || i || '@example.test'", "")
 	_, err := st.DB().ExecContext(t.Context(), `ANALYZE`)
 	require.NoError(err)
 	rows, err := st.DB().QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+store.EmailLinkagePendingQueryForTest, f.source.ID, 0, 500)
@@ -200,14 +196,11 @@ func TestEmailLinkageSubsetPreservesKeys(t *testing.T) {
 		t.Skip("subset copies SQLite files")
 	}
 	srcPath := filepath.Join(t.TempDir(), "source.db")
-	st, err := store.Open(srcPath)
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(st.Close()) })
-	require.NoError(st.InitSchemaContext(t.Context()))
+	st := testutil.NewSQLiteTestStoreAt(t, srcPath)
 	f := newAttrFixtureOn(t, st, "imap", "subset@example.test")
 	id := f.persist(attrMail{raw: "In-Reply-To: <copied@example.test>\r\nReferences: <ancestor@example.test>\r\n\r\n"})
 	dstDir := t.TempDir()
-	_, err = store.CopySubset(t.Context(), srcPath, dstDir, 1, false)
+	_, err := store.CopySubset(t.Context(), srcPath, dstDir, 1, false)
 	require.NoError(err)
 	dst, err := store.Open(filepath.Join(dstDir, "msgvault.db"))
 	require.NoError(err)

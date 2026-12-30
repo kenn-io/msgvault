@@ -36,7 +36,21 @@ type enrichmentClaimResult struct {
 
 func newEnrichmentResultFixture(t *testing.T) *enrichmentResultFixture {
 	t.Helper()
-	st, personID, targets := newPersonFactProjectionStore(t)
+	st, personID, _ := newPersonFactProjectionStore(t)
+	return newEnrichmentResultFixtureOn(t, st, personID)
+}
+
+// reuseEnrichmentResultFixture replaces the people and runs in st.
+func reuseEnrichmentResultFixture(t *testing.T, st *Store) *enrichmentResultFixture {
+	t.Helper()
+	personID := replacePersonFactPeople(t, st)
+	_, err := st.db.ExecContext(t.Context(), `DELETE FROM person_enrichment_runs`)
+	require.NoError(t, err)
+	return newEnrichmentResultFixtureOn(t, st, personID)
+}
+
+func newEnrichmentResultFixtureOn(t *testing.T, st *Store, personID int64) *enrichmentResultFixture {
+	t.Helper()
 	_, err := st.AddPersonContactPointContext(t.Context(), personID, PersonContactPointInput{
 		AddressKind: ContactAddressURL, OriginalValue: "https://profiles.example.test/result-person",
 		Envelope: ValueEnvelopeInput{Source: ProvenanceUser},
@@ -45,8 +59,8 @@ func newEnrichmentResultFixture(t *testing.T) *enrichmentResultFixture {
 	person, err := st.GetPersonContext(t.Context(), personID)
 	require.NoError(t, err)
 	selected := []personfacts.TargetDescriptor{
-		targets[AttributeSlugPrimaryChannel],
-		targets[AttributeSlugAskMeAbout],
+		projectionTargetBySlug(t, st, AttributeSlugPrimaryChannel),
+		projectionTargetBySlug(t, st, AttributeSlugAskMeAbout),
 	}
 	profile, err := (personenrichment.ProviderConfig{
 		Name: "exa-results", Kind: personenrichment.ProviderExa, Enabled: true,
@@ -756,6 +770,7 @@ func TestCommitEnrichmentClaimsReusesCitationAcrossAttempts(t *testing.T) {
 }
 
 func TestCommitEnrichmentClaimsRejectsChangedCitationMetadata(t *testing.T) {
+	st, _, _ := newPersonFactProjectionStore(t)
 	for _, tc := range []struct {
 		name   string
 		change func(*personenrichment.Citation)
@@ -770,7 +785,7 @@ func TestCommitEnrichmentClaimsRejectsChangedCitationMetadata(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			checks := assert.New(t)
 			requirements := require.New(t)
-			f := newEnrichmentResultFixture(t)
+			f := reuseEnrichmentResultFixture(t, st)
 			citation := f.result.Citations[0]
 			_, err := f.store.db.ExecContext(t.Context(), `INSERT INTO person_enrichment_citations
 				(person_id, citation_key, canonical_url, title, publisher, excerpt, published_at, retrieved_at)
@@ -816,6 +831,7 @@ func TestCommitEnrichmentClaimsRanksUnsupportedAggregatorEvidenceBelowThreshold(
 }
 
 func TestCommitEnrichmentClaimsRecordsMismatchedExternalEvidenceAsInvalid(t *testing.T) {
+	st, _, _ := newPersonFactProjectionStore(t)
 	tests := []struct {
 		name   string
 		claim  func(*enrichmentResultFixture) personfacts.ProposedClaim
@@ -856,7 +872,7 @@ func TestCommitEnrichmentClaimsRecordsMismatchedExternalEvidenceAsInvalid(t *tes
 		t.Run(test.name, func(t *testing.T) {
 			checks := assert.New(t)
 			requirements := require.New(t)
-			f := newEnrichmentResultFixture(t)
+			f := reuseEnrichmentResultFixture(t, st)
 			f.result.Claims = []personfacts.ProposedClaim{test.claim(f)}
 			f.reseal(t)
 			outcome, err := f.store.CommitEnrichmentClaims(t.Context(), f.commit)
