@@ -341,7 +341,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 		return err
 	}
 	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
-	if err != nil || status.DownloadBytes != 0 {
+	if err != nil || !status.Installed {
 		return err
 	}
 	return c.enable(ctx, report, true, nil)

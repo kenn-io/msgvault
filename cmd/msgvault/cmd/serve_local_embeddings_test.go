@@ -936,10 +936,8 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 			}
 			f.controller.choice = func() (bool, error) { return tc.choice, nil }
 			f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
-				if tc.missing {
-					return embedlocal.Status{DownloadBytes: 1}, nil
-				}
-				return embedlocal.Status{}, nil
+				// An installed server can still offer an optional upgrade.
+				return embedlocal.Status{Installed: !tc.missing, DownloadBytes: 1}, nil
 			}
 			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			switch tc.name {
@@ -1186,7 +1184,7 @@ func TestLocalEmbeddingsStartRespectsDisableDuringModelInspection(t *testing.T) 
 	inspected := false
 	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
 		inspected = true
-		return embedlocal.Status{}, os.WriteFile(path, append(content, "\n[vector]\nenabled = false\n"...), 0o600)
+		return embedlocal.Status{Installed: true}, os.WriteFile(path, append(content, "\n[vector]\nenabled = false\n"...), 0o600)
 	}
 
 	assert.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
@@ -1260,7 +1258,9 @@ max_input_chars = 2000
 				}
 				f.controller.choice = func() (bool, error) { return true, nil }
 				if !tc.manual {
-					f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
+					f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+						return embedlocal.Status{Installed: true}, nil
+					}
 				}
 				f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			}
@@ -2037,10 +2037,7 @@ func TestLocalEmbeddingsDirFollowsRunningServers(t *testing.T) {
 			oldInspect := inspectLocalEmbeddingInstallation
 			inspectLocalEmbeddingInstallation = func(_ context.Context, opts embedlocal.Options) (embedlocal.Status, error) {
 				assert.Equal(t, filepath.Join(shared, "granite"), opts.DataDir)
-				if tc.installed {
-					return embedlocal.Status{}, nil
-				}
-				return embedlocal.Status{DownloadBytes: 1}, nil
+				return embedlocal.Status{Installed: tc.installed, DownloadBytes: 1}, nil
 			}
 			t.Cleanup(func() { inspectLocalEmbeddingInstallation = oldInspect })
 			old := localEmbeddingsDir
@@ -2243,7 +2240,7 @@ func TestLocalEmbeddingsTurnOffKeepsAdoptedBuiltin(t *testing.T) {
 	f.start(t)
 	f.controller.choice = func() (bool, error) { return true, nil }
 	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
-		return embedlocal.Status{}, nil
+		return embedlocal.Status{Installed: true}, nil
 	}
 	report := func(api.LocalEmbeddingsStatus) {}
 	require.NoError(t, f.controller.Start(f.ctx, report))
