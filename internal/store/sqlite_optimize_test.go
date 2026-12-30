@@ -600,7 +600,7 @@ func TestCheckpointWALContextInterruptsBusyCheckpoint(t *testing.T) {
 	seedLiveMessages(t, s, 10)
 	s.db.SetMaxOpenConns(1)
 
-	const deadlineBudget = 200 * time.Millisecond
+	const deadlineBudget = 50 * time.Millisecond
 	var configuredBusyTimeout int64
 	require.NoError(s.db.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&configuredBusyTimeout))
 	require.Greater(configuredBusyTimeout, deadlineBudget.Milliseconds())

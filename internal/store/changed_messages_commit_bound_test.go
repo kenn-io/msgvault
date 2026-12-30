@@ -430,7 +430,12 @@ func TestListChangedMessages_SameInstantUncommittedChangeIsNotStranded(t *testin
 	require.NoError(err, "the pending change")
 
 	// The consumer polls while it is pending, then again once it lands.
-	waitForDatabaseClockPast(t, st, shared)
+	// Read the clock directly: asking the feed would sit out its lock probe.
+	require.Eventually(func() bool {
+		var now string
+		err := st.DB().QueryRowContext(t.Context(), `SELECT strftime('%Y-%m-%d %H:%M:%f', 'now')`).Scan(&now)
+		return err == nil && now > shared.UTC().Format(store.SQLiteTimestampLayout)
+	}, databaseClockAdvanceBudget, time.Millisecond, "the database clock must leave the shared instant")
 	consumer.mustPoll(t, st)
 	require.NoError(tx.Commit(), "commit the pending change")
 
