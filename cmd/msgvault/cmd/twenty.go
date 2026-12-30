@@ -73,7 +73,7 @@ func newAddTwentyCmd() *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			if _, err := registerMeetingSource(cmd.OutOrStdout(), env.Store, sourceTypeTwenty, source.Identifier, email); err != nil {
+			if _, err := registerMeetingSource(cmd.Context(), cmd.OutOrStdout(), env.Store, sourceTypeTwenty, source.Identifier, email); err != nil {
 				return err
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwenty source %s registered.\nRun: msgvault sync-twenty %s\n", source.Identifier, source.Identifier)

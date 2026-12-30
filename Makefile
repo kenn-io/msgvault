@@ -201,6 +201,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/meetingarchive \
 	./internal/meetingidentity \
 	./internal/meetingimport \
+	./internal/meetingsync \
 	./internal/messageimport \
 	./internal/meta \
 	./internal/mscalendar \

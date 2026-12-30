@@ -111,7 +111,7 @@ func TestBlandSyncContinuesPastBrokenSources(t *testing.T) {
 		_, err := st.GetOrCreateSource(bland.SourceType, id)
 		requirements.NoError(err)
 	}
-	out, stderr, err := runManualCallSync(t, &storeAPIAdapter{config: cfg, store: st}, "sync-bland", "--limit", "1")
+	out, stderr, err := runMeetingCLI(t, &storeAPIAdapter{config: cfg, store: st}, "sync-bland", "--limit", "1")
 	requirements.EqualError(err, cliSubprocessExitSentinel)
 	assertions.Contains(stderr, `bland call source "removed" is not registered; run msgvault add-bland removed first`)
 	assertions.Contains(stderr, `[[bland]] entry "nokey" has no API key`)

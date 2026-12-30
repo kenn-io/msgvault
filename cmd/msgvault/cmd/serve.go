@@ -2490,8 +2490,10 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			return a.runSourceCommand(ctx, command, req, emit)
 		}
 		args := req.Args
-		if len(args) > 0 && (args[0] == "sync-bland" || args[0] == "sync-twilio") {
-			return a.runCallSync(ctx, args, emitSubprocess)
+		if len(args) > 0 {
+			if command := a.meetingCommand(args[0], req.Env); command != nil {
+				return a.runMeetingCommand(ctx, command, args[1:], emitSubprocess)
+			}
 		}
 		if req.GrantDecided {
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)

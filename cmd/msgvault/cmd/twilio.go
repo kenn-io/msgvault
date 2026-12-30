@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -60,43 +59,35 @@ func runTwilioProbe(ctx context.Context, out io.Writer, client *twilio.Client) e
 	return nil
 }
 
-var addTwilioCmd = &cobra.Command{
-	Use:   "add-twilio [identifier]",
-	Short: "Register and validate a Twilio call source",
-	Args:  cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		source, err := twilioSources(cfg).one(args)
-		if err != nil {
-			return err
-		}
-		client, err := newTwilioSourceClient(*source)
-		if err != nil {
-			return err
-		}
-		if err := runTwilioProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
-			return err
-		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, sourceTypeTwilio,
-			source.Identifier, source.AccountEmail); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwilio source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-twilio %s\n", source.Identifier)
-		return nil
-	},
+func newAddTwilioCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "add-twilio [identifier]",
+		Short: "Register and validate a Twilio call source",
+		Args:  cobra.MaximumNArgs(1),
+		RunE:  runDaemonCLICommandHTTPFromCobra,
+	}
+}
+
+func (a *storeAPIAdapter) addTwilio(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	source, err := twilioSources(cfg).one(args)
+	if err != nil {
+		return err
+	}
+	client, err := newTwilioSourceClient(*source)
+	if err != nil {
+		return err
+	}
+	if err := runTwilioProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
+		return err
+	}
+
+	if err := a.registerMeeting(cmd.Context(), cmd, sourceTypeTwilio, source.Identifier, source.AccountEmail); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwilio source %s registered.\n", source.Identifier)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-twilio %s\n", source.Identifier)
+	return nil
 }
 
 func newSyncTwilioCmd(flags *callSyncFlags) *cobra.Command {
@@ -147,5 +138,5 @@ func runConfiguredTwilioSync(ctx context.Context, st *store.Store, source config
 }
 
 func init() {
-	rootCmd.AddCommand(addTwilioCmd, newSyncTwilioCmd(&callSyncFlags{}))
+	rootCmd.AddCommand(newAddTwilioCmd(), newSyncTwilioCmd(&callSyncFlags{}))
 }

@@ -85,43 +85,35 @@ func newBlandSourceClient(source config.BlandSource) (*bland.Client, error) {
 	return client, nil
 }
 
-var addBlandCmd = &cobra.Command{
-	Use:   "add-bland [identifier]",
-	Short: "Register and validate a Bland recorded calls source",
-	Args:  cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		source, err := blandSources(cfg).one(args)
-		if err != nil {
-			return err
-		}
-		client, err := newBlandSourceClient(*source)
-		if err != nil {
-			return err
-		}
-		if err := runBlandProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
-			return err
-		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		if _, err := registerMeetingSource(cmd.OutOrStdout(), st, bland.SourceType,
-			source.Identifier, source.AccountEmail); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nBland call source %s registered.\n", source.Identifier)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-bland %s\n", source.Identifier)
-		return nil
-	},
+func newAddBlandCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "add-bland [identifier]",
+		Short: "Register and validate a Bland recorded calls source",
+		Args:  cobra.MaximumNArgs(1),
+		RunE:  runDaemonCLICommandHTTPFromCobra,
+	}
+}
+
+func (a *storeAPIAdapter) addBland(cmd *cobra.Command, args []string) error {
+	cfg := invocationFromCommand(cmd).cfg
+	source, err := blandSources(cfg).one(args)
+	if err != nil {
+		return err
+	}
+	client, err := newBlandSourceClient(*source)
+	if err != nil {
+		return err
+	}
+	if err := runBlandProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
+		return err
+	}
+
+	if err := a.registerMeeting(cmd.Context(), cmd, bland.SourceType, source.Identifier, source.AccountEmail); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nBland call source %s registered.\n", source.Identifier)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-bland %s\n", source.Identifier)
+	return nil
 }
 
 func newSyncBlandCmd(flags *callSyncFlags) *cobra.Command {
@@ -173,5 +165,5 @@ func runConfiguredBlandSync(ctx context.Context, st *store.Store, source config.
 }
 
 func init() {
-	rootCmd.AddCommand(addBlandCmd, newSyncBlandCmd(&callSyncFlags{}))
+	rootCmd.AddCommand(newAddBlandCmd(), newSyncBlandCmd(&callSyncFlags{}))
 }
