@@ -1,0 +1,54 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/promo"
+)
+
+func TestPromoClaim(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(name, home)
+	}
+	t.Setenv(promo.OptOutEnv, "")
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Logger: testLogger()})
+	claim := func(peer, host, forwarded string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/promo/claim", nil)
+		r.RemoteAddr, r.Host = peer, host
+		if forwarded != "" {
+			r.Header.Set("X-Forwarded-For", forwarded)
+		}
+		return serveTelemetry(srv, r)
+	}
+	const local, host = "127.0.0.1:4242", "127.0.0.1:8080"
+
+	assert.NotEqual(t, http.StatusOK, claim("192.0.2.1:4242", host, "").Code, "another computer")
+	assert.NotEqual(t, http.StatusOK, claim(local, "mail.example.com", "").Code, "public host")
+	assert.NotEqual(t, http.StatusOK, claim(local, host, "192.0.2.1").Code, "reverse proxy")
+	cfg.DisablePromo = true
+	assert.Equal(t, http.StatusNoContent, claim(local, host, "").Code, "opted out")
+	cfg.DisablePromo = false
+	first := claim(local, host, "")
+	assert.Equal(t, http.StatusOK, first.Code)
+	assert.JSONEq(t, `{"text":"`+promo.Text+`","url":"`+promo.URL+`"}`, first.Body.String())
+	assert.Equal(t, http.StatusNoContent, claim(local, host, "").Code, "already seen")
+}
+
+func TestTelemetryRouteAcceptsBetaNoticeEvents(t *testing.T) {
+	srv, _ := newTelemetryTestServer(t, "")
+	for _, event := range []string{"beta_notice_shown", "beta_notice_clicked"} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, telemetryEventsPath,
+			strings.NewReader(`{"event":"`+event+`","properties":{}}`))
+		r.RemoteAddr = "127.0.0.1:4242"
+		r.Header.Set("Content-Type", "application/json")
+		assert.Equal(t, http.StatusAccepted, serveTelemetry(srv, r).Code, event)
+	}
+}

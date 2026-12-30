@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/mcpevents"
+	"go.kenn.io/msgvault/internal/promo"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/scheduler/pushsync"
 	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
@@ -204,6 +205,7 @@ func waitForDaemon(ctx context.Context, r *serveRuntime) error {
 	fmt.Printf("  Data directory: %s\n", cfg.Data.DataDir)
 	fmt.Println()
 	fmt.Println("Press Ctrl+C to stop.")
+	promo.Show(cfg.Data.DataDir, cfg.DisablePromo, os.Stdout, os.Stderr)
 	fmt.Println()
 
 	// Print schedule info

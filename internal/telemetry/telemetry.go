@@ -51,6 +51,9 @@ const (
 	EventSearchEmpty  = "search_empty"
 	EventErrorShown   = "error_shown"
 	EventSyncFailed   = "sync_failed"
+	// EventBetaNoticeShown and EventBetaNoticeClicked count the Kenn app notice.
+	EventBetaNoticeShown   = "beta_notice_shown"
+	EventBetaNoticeClicked = "beta_notice_clicked"
 	// propertySurface names the interface that reported an event.
 	propertySurface = "surface"
 	application     = "msgvault"
@@ -104,6 +107,8 @@ func buildReporter(opts Options, apiKey, endpoint string) (*posthog.Reporter, er
 	claims := posthog.NewDailyClaims(filepath.Join(opts.DataDir, "telemetry-screen-claims.json"))
 	allowed := []posthog.Option{
 		posthog.WithAllowedEvent(posthog.EventDaemonActive),
+		posthog.WithAllowedEvent(EventBetaNoticeShown),
+		posthog.WithAllowedEvent(EventBetaNoticeClicked),
 		posthog.WithAllowedEvent(EventAppOpened, posthog.AllowProperty(propertySurface, posthog.AllowStringValues("web"))),
 		posthog.WithAllowedEvent(EventScreenViewed,
 			posthog.AllowProperty("screen", posthog.AllowStringValues(screenNames...)),

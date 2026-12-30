@@ -110,6 +110,10 @@ pixi global install msgvault
 conda install -c conda-forge msgvault
 ```
 
+msgvault works on its own, and even better with the Kenn app, which is free and
+adds session history, persistent tasks, and background commit review to your
+coding agents. [Join the private beta](https://kenn.io/#waitlist).
+
 ## Quick Start
 
 For Gmail, first create an OAuth credential with the

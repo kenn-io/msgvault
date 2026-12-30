@@ -680,6 +680,8 @@ func (c SenderAuthConfig) Pins() map[int64][]string {
 }
 
 type Config struct {
+	// DisablePromo turns off the one-time notice about the Kenn app.
+	DisablePromo       bool                      `toml:"disable_promo,omitempty"`
 	RelayedSenders     []mime.RelayedSenderRule  `toml:"relayed_senders"`
 	SenderAuth         SenderAuthConfig          `toml:"sender_auth"`
 	ConversationPolicy ConversationPolicyConfig  `toml:"conversation_policy"`

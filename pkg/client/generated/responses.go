@@ -7991,6 +7991,12 @@ type PatchPersonRelationshipResp struct {
 	JSONDefault  *PatchPersonRelationshipErrorResponseJSONDefault
 }
 
+type ClaimPromoNoticeResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+}
+
 type RunQueryResp struct {
 	HTTPResponse *http.Response
 	Body         []byte
