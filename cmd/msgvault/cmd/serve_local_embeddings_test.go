@@ -2233,6 +2233,20 @@ func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
 	}
 }
 
+func TestLocalEmbeddingsTurnOffAlsoTurnsOffReranking(t *testing.T) {
+	f := newLocalActivationFixture(t, "custom-model")
+	f.editConfig(t, []config.TableEdit{{Path: []string{"vector", "rerank"}, Values: map[string]any{
+		"enabled": true, "endpoint": "https://rerank.example.test/v1", "model": "example-reranker",
+	}}})
+	f.start(t)
+	require.NoError(t, f.controller.Disable(f.ctx))
+	saved, err := config.Load(f.cfg.ConfigFilePath(), "")
+	require.NoError(t, err)
+	assert.False(t, saved.Vector.Enabled)
+	assert.False(t, saved.Vector.Rerank.Enabled)
+	assert.Equal(t, "example-reranker", saved.Vector.Rerank.Model)
+}
+
 func TestEmbeddingsBuildRunsAfterHandEditedTurnOn(t *testing.T) {
 	f := newLocalActivationFixture(t, "custom-model")
 	f.start(t)

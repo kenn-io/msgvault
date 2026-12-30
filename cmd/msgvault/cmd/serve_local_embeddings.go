@@ -239,6 +239,10 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 		}
 		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "multimodal"}, Values: values})
 	}
+	// Reranking needs search by meaning, so the config rejects one without the other.
+	if loaded.Vector.Rerank.Enabled {
+		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "rerank"}, Values: map[string]any{"enabled": false}})
+	}
 	remove := config.CaseInsensitiveKeyRemovals(keys, tomlTableVector, "enabled", true)
 	saved, err := config.EditConfigTablesAfter(loaded.ConfigFilePath(), snapshot.ETag, remove, edits)
 	if err != nil {

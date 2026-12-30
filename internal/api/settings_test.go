@@ -1576,29 +1576,34 @@ func TestPatchSettingsClearsEmbeddingsAPIKeyEnvWhenEndpointOriginChanges(t *test
 	assertions.Empty(*byKey["vector.embeddings.api_key_env"].Value.String)
 }
 
-func TestPatchSettingsClearsMultimodalAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
+func TestPatchSettingsClearsProviderAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
 	t.Parallel()
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	srv, path := newSettingsTestServer(t,
-		"[vector.multimodal]\nendpoint = \"https://api.voyageai.com/v1\"\n"+
-			"api_key_env = \"SYNTHETIC_VOYAGE_KEY\"\n")
+	for _, table := range []string{"vector.multimodal", "vector.rerank"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			srv, path := newSettingsTestServer(t,
+				"["+table+"]\nendpoint = \"https://api.voyageai.com/v1\"\n"+
+					"api_key_env = \"SYNTHETIC_PROVIDER_KEY\"\n")
 
-	resp := patchSettings(t, srv,
-		`{"updates":[{"key":"vector.multimodal.endpoint","value":{"string":"https://voyage.example.test/v1"}}]}`)
-	requirements.Equal(http.StatusOK, resp.Code, resp.Body.String())
+			resp := patchSettings(t, srv,
+				`{"updates":[{"key":"`+table+`.endpoint","value":{"string":"https://provider.example.test/v1"}}]}`)
+			requirements.Equal(http.StatusOK, resp.Code, resp.Body.String())
 
-	got, err := os.ReadFile(path)
-	requirements.NoError(err)
-	assertions.Contains(string(got), `endpoint = "https://voyage.example.test/v1"`)
-	assertions.NotContains(string(got), "SYNTHETIC_VOYAGE_KEY")
+			got, err := os.ReadFile(path)
+			requirements.NoError(err)
+			assertions.Contains(string(got), `endpoint = "https://provider.example.test/v1"`)
+			assertions.NotContains(string(got), "SYNTHETIC_PROVIDER_KEY")
 
-	var body SettingsResponse
-	requirements.NoError(json.Unmarshal(resp.Body.Bytes(), &body))
-	keySetting := settingsByKey(body.Settings)["vector.multimodal.api_key_env"]
-	requirements.NotNil(keySetting.Value)
-	requirements.NotNil(keySetting.Value.String)
-	assertions.Empty(*keySetting.Value.String)
+			var body SettingsResponse
+			requirements.NoError(json.Unmarshal(resp.Body.Bytes(), &body))
+			keySetting := settingsByKey(body.Settings)[table+".api_key_env"]
+			requirements.NotNil(keySetting.Value)
+			requirements.NotNil(keySetting.Value.String)
+			assertions.Empty(*keySetting.Value.String)
+		})
+	}
 }
 
 func TestPatchSettingsKeepsAPIKeyEnvOnTheSameServer(t *testing.T) {
