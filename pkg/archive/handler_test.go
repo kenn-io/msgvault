@@ -136,9 +136,10 @@ func TestEmbeddedServerPagesOperationHistory(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("mbox", "history@example.test")
 	require.NoError(err)
-	for range 2 {
+	for processed := range int64(2) {
 		run, err := st.StartSync(source.ID, "import-mbox")
 		require.NoError(err)
+		require.NoError(st.UpdateSyncCheckpoint(run, &store.Checkpoint{MessagesProcessed: processed + 1}))
 		require.NoError(st.CompleteSync(run, ""))
 	}
 	srv := archive.NewServer(archive.ServerOptions{Store: st, OperationHistoryReader: archive.OperationHistory(st)})
@@ -146,27 +147,33 @@ func TestEmbeddedServerPagesOperationHistory(t *testing.T) {
 	t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	handler := srv.Handler(func(http.ResponseWriter, *http.Request, archive.Operation) bool { return true })
 
-	seen := map[string]bool{}
-	cursor := ""
-	for range 2 {
-		target := "https://archive.example/api/v1/operations/runs?limit=1&cursor=" + url.QueryEscape(cursor)
-		if cursor == "" {
-			target = "https://archive.example/api/v1/operations/runs?limit=1"
+	// Each run ID holds random bytes, so tell the runs apart by their counts.
+	read := func(cursor string) (processed int64, next string) {
+		target := "https://archive.example/api/v1/operations/runs?limit=1"
+		if cursor != "" {
+			target += "&cursor=" + url.QueryEscape(cursor)
 		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil))
 		require.Equal(http.StatusOK, w.Code, w.Body.String())
 		var page struct {
 			Runs []struct {
-				ID string `json:"id"`
+				Counters []struct {
+					Name  string `json:"name"`
+					Value int64  `json:"value"`
+				} `json:"counters"`
 			} `json:"runs"`
 			NextCursor string `json:"next_cursor"`
 		}
 		require.NoError(json.Unmarshal(w.Body.Bytes(), &page))
 		require.Len(page.Runs, 1)
-		seen[page.Runs[0].ID] = true
-		cursor = page.NextCursor
+		require.Equal("processed", page.Runs[0].Counters[0].Name)
+		return page.Runs[0].Counters[0].Value, page.NextCursor
 	}
-	require.Len(seen, 2)
+	newest, cursor := read("")
+	require.Equal(int64(2), newest)
+	require.NotEmpty(cursor)
+	oldest, cursor := read(cursor)
+	require.Equal(int64(1), oldest)
 	require.Empty(cursor)
 }
