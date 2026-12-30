@@ -134,7 +134,7 @@ func runMatrixClient(t *testing.T, url string, args ...string) (stdout, stderr s
 	cmd.SetContext(configureRemoteDaemonForTest(t, url))
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
-	cmd.SetArgs(args)
+	cmd.SetArgs(append([]string{}, args...)) // nil would read the test binary's own arguments
 	err = cmd.Execute()
 	return out.String(), errOut.String(), err
 }
@@ -254,13 +254,14 @@ func TestManualChatSyncsKeepRequestsApart(t *testing.T) {
 	var matrixEvents, slackEvents chatSyncEvents
 	var slackErr error
 	f.setOnSync(func(string, *http.Request) {
-		slackErr = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-slack", "--full", "T01"}}, slackEvents.emit)
+		slackErr = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-slack", "--full", "--log-sql", "T01"}}, slackEvents.emit)
 	})
 	require.NoError(f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, matrixEvents.emit))
 
 	require.ErrorContains(slackErr, "no Slack token for UME in workspace T01")
 	assert.Contains(slackEvents.stdout.String(), "Syncing Slack workspace T01")
 	assert.NotContains(slackEvents.stdout.String(), "Matrix")
+	assert.Contains(slackEvents.stderr.String(), "msg=sql", "--log-sql traces this request")
 	assert.Contains(matrixEvents.stdout.String(), "Matrix @archive:example.org: 1 rooms, 1 messages")
 	assert.NotContains(matrixEvents.stdout.String(), "Slack")
 	assert.Empty(matrixEvents.stderr.String())
