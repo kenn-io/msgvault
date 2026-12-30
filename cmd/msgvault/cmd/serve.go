@@ -2453,21 +2453,6 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if api.IsCLIRunMessageSend(req.Args) {
 		return a.runCLIMessageSend(ctx, req, emit)
 	}
-	if api.IsCLIRunDraftCreate(req.Args) {
-		if api.IsCLIRunDraftForward(req.Args) {
-			return a.runCLIForwardDraft(ctx, req, emit)
-		}
-		if api.IsCLIRunDraftCompose(req.Args) {
-			return a.runCLIComposeDraft(ctx, req, emit)
-		}
-		return a.runCLIReplyDraft(ctx, req, emit)
-	}
-	if api.IsCLIRunDraftSendAs(req.Args) {
-		return a.runCLIDraftSendAs(ctx, req, emit)
-	}
-	if api.IsCLIRunDraftLifecycle(req.Args) {
-		return a.runCLIDraftLifecycle(ctx, req, emit)
-	}
 	runSubprocess := func(ctx context.Context) error {
 		args := req.Args
 		if req.GrantDecided {

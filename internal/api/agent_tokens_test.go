@@ -888,8 +888,8 @@ func TestAgentCommandRefusedWhenItsTokenEndedWhileItWaited(t *testing.T) {
 	merge := func() {}
 	srv, secret := newDelegatedTestServerWithGate(t, mergingGate{func() { merge() }})
 	run := func() int {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run",
-			strings.NewReader(`{"args":["draft-reply","42","--from=alice@example.com","--body=hi"]}`))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft",
+			strings.NewReader(`{"operation":"draft-reply","message_id":42,"from":"alice@example.com","body":"hi"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		w := httptest.NewRecorder()

@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
@@ -76,7 +77,7 @@ func TestDraftLifecycleCancelledAfterClaimBeforeAppend(t *testing.T) {
 	}))
 	defer slog.SetDefault(previous)
 	var events []api.CLIRunEvent
-	err := fixture.adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{Args: []string{"draft-edit", fixture.draft.DraftID, "--revision", "1", "--body", "unsent", "--json"}}, func(event api.CLIRunEvent) error {
+	err := fixture.adapter.RunDraft(ctx, testDraftRequest(t, []string{"draft-edit", fixture.draft.DraftID, "--revision", "1", "--body", "unsent", "--json"}), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -427,7 +428,7 @@ func TestDraftLifecyclePublicationFailure(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
-	root.SetArgs([]string{api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "candidate", "--json"})
+	root.SetArgs([]string{api.DraftEdit, created.DraftID, "--revision", "1", "--body", "candidate", "--json"})
 	err = root.ExecuteContext(testCtx)
 	assertions.Empty(stdout.String())
 	events := []api.CLIRunEvent{{Type: cliStreamStderr, Data: stderr.String()}}
@@ -484,7 +485,7 @@ func TestDraftLifecycleHumanAcknowledgedReceiptWhenRecordFails(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
-	root.SetArgs([]string{api.CLIRunDraftEditCommand, created.DraftID,
+	root.SetArgs([]string{api.DraftEdit, created.DraftID,
 		"--revision", "1", "--body", "candidate"})
 	err = root.ExecuteContext(testCtx)
 	requirements.Error(err)
@@ -537,7 +538,7 @@ func TestDraftLifecycleUnknownAppend(t *testing.T) {
 		return imaplib.NewClient(fixture.config, testutil.IMAPTestPassword), nil
 	}
 
-	events, err := runReviewLifecycle(t, fixture.adapter, api.CLIRunDraftEditCommand, fixture.draft.DraftID, "--revision", "1", "--body", "candidate", "--json")
+	events, err := runReviewLifecycle(t, fixture.adapter, api.DraftEdit, fixture.draft.DraftID, "--revision", "1", "--body", "candidate", "--json")
 	requirements.Error(err)
 	assertions.Equal("remote_unknown", err.Error())
 	requirements.Len(events, 1)
@@ -568,7 +569,7 @@ func TestDraftLifecycleUnknownAppend(t *testing.T) {
 			return imaplib.NewClient(fixture.config, testutil.IMAPTestPassword), nil
 		},
 	}
-	events, err = runReviewLifecycle(t, freshAdapter, api.CLIRunDraftEditCommand, fixture.draft.DraftID, "--revision", "1", "--body", "retry", "--json")
+	events, err = runReviewLifecycle(t, freshAdapter, api.DraftEdit, fixture.draft.DraftID, "--revision", "1", "--body", "retry", "--json")
 	requirements.Error(err)
 	assertions.Equal("pending_operation", err.Error())
 	assertions.Empty(events)
@@ -597,7 +598,7 @@ func TestDraftLifecycleHumanUnknownAppendThroughHTTP(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
-	root.SetArgs([]string{api.CLIRunDraftEditCommand, fixture.draft.DraftID,
+	root.SetArgs([]string{api.DraftEdit, fixture.draft.DraftID,
 		"--revision", "1", "--body", "candidate"})
 	err := root.ExecuteContext(testCtx)
 	requirements.Error(err)
@@ -630,7 +631,7 @@ func TestDraftLifecycleRetainedGet(t *testing.T) {
 		UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?
 	`), created.MessageID)
 	requirements.NoError(err)
-	events, err := runReviewLifecycle(t, adapter, api.CLIRunDraftGetCommand, created.DraftID, "--json")
+	events, err := runReviewLifecycle(t, adapter, api.DraftGet, created.DraftID, "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
 	assertions.Contains(events[0].Data, "retained")
@@ -639,7 +640,7 @@ func TestDraftLifecycleRetainedGet(t *testing.T) {
 
 	_, err = fixture.store.ClaimIMAPDraftContext(t.Context(), created.DraftID, 1, store.IMAPDraftOperationEdit, []byte("candidate raw"))
 	requirements.NoError(err)
-	events, err = runReviewLifecycle(t, adapter, api.CLIRunDraftGetCommand, created.DraftID, "--json")
+	events, err = runReviewLifecycle(t, adapter, api.DraftGet, created.DraftID, "--json")
 	requirements.NoError(err)
 	assertions.Contains(events[0].Data, `"candidate_content":"candidate raw"`)
 }
@@ -650,7 +651,7 @@ func TestDraftLifecycleRepeatedDelete(t *testing.T) {
 	fixture := newDraftReplyFixture(t)
 	adapter := fixture.grantedAdapter()
 	created := createReviewDraft(t, fixture, adapter, "discard me")
-	events, err := runReviewLifecycle(t, adapter, api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "1", "--json")
+	events, err := runReviewLifecycle(t, adapter, api.DraftDelete, created.DraftID, "--revision", "1", "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
 	var deleted struct {
@@ -663,15 +664,15 @@ func TestDraftLifecycleRepeatedDelete(t *testing.T) {
 		providerCalls.Add(1)
 		return nil, errors.New("discarded retry must be offline")
 	}
-	events, err = runReviewLifecycle(t, adapter, api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "2", "--json")
+	events, err = runReviewLifecycle(t, adapter, api.DraftDelete, created.DraftID, "--revision", "2", "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
 	assertions.Contains(events[0].Data, `"status":"already_discarded"`)
 	assertions.Zero(providerCalls.Load())
-	_, err = runReviewLifecycle(t, adapter, api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "1", "--json")
+	_, err = runReviewLifecycle(t, adapter, api.DraftDelete, created.DraftID, "--revision", "1", "--json")
 	requirements.Error(err)
 	assertions.Equal("revision_mismatch", err.Error())
-	_, err = runReviewLifecycle(t, adapter, api.CLIRunDraftEditCommand, created.DraftID, "--revision", "2", "--body", "new", "--json")
+	_, err = runReviewLifecycle(t, adapter, api.DraftEdit, created.DraftID, "--revision", "2", "--body", "new", "--json")
 	requirements.Error(err)
 	assertions.Equal("draft_discarded", err.Error())
 }
@@ -688,7 +689,7 @@ func TestDraftLifecycleExactCopy(t *testing.T) {
 	requirements.NoError(copyClient.Close())
 	requirements.NotEqual(uint32(0), copyReceipt.UID)
 	testutil.ExpungeIMAPMessage(t, fixture.config.Addr(), "Drafts", emersionimap.UID(1))
-	events, err := runReviewLifecycle(t, adapter, api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "must refuse", "--json")
+	events, err := runReviewLifecycle(t, adapter, api.DraftEdit, created.DraftID, "--revision", "1", "--body", "must refuse", "--json")
 	requirements.Error(err)
 	assertions.Equal("absent", err.Error())
 	requirements.Len(events, 1)
@@ -698,7 +699,7 @@ func TestDraftLifecycleExactCopy(t *testing.T) {
 	assertions.Nil(draft.Pending)
 
 	second := createReviewDraft(t, fixture, adapter, "valid second draft")
-	events, err = runReviewLifecycle(t, adapter, api.CLIRunDraftEditCommand, second.DraftID, "--revision", "1", "--body", "works", "--json")
+	events, err = runReviewLifecycle(t, adapter, api.DraftEdit, second.DraftID, "--revision", "1", "--body", "works", "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
 	assertions.Contains(events[0].Data, `"revision":2`)
@@ -720,13 +721,13 @@ func TestDraftLifecyclePolicy(t *testing.T) {
 		return nil, errors.New("policy refusal must precede provider")
 	}
 	adapter.draftPolicy[0].Mailbox = "Other"
-	events, err := runReviewLifecycle(t, adapter, api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "blocked", "--json")
+	events, err := runReviewLifecycle(t, adapter, api.DraftEdit, created.DraftID, "--revision", "1", "--body", "blocked", "--json")
 	requirements.Error(err)
 	assertions.Equal("invalid_mailbox", err.Error())
 	assertions.Empty(events)
 	assertions.Zero(providerCalls.Load())
 	adapter.draftPolicy = nil
-	events, err = runReviewLifecycle(t, adapter, api.CLIRunDraftGetCommand, created.DraftID, "--json")
+	events, err = runReviewLifecycle(t, adapter, api.DraftGet, created.DraftID, "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
 	assertions.Contains(events[0].Data, "policy")
@@ -736,7 +737,7 @@ func TestDraftLifecyclePolicy(t *testing.T) {
 	badConfig, err := (&imaplib.Config{Host: "127.0.0.1", Port: 1, Username: testutil.IMAPTestUsername}).ToJSON()
 	requirements.NoError(err)
 	requirements.NoError(fixture.store.UpdateSourceSyncConfig(t.Context(), fixture.source.ID, badConfig))
-	_, err = runReviewLifecycle(t, adapter, api.CLIRunDraftDeleteCommand, created.DraftID, "--revision", "1", "--json")
+	_, err = runReviewLifecycle(t, adapter, api.DraftDelete, created.DraftID, "--revision", "1", "--json")
 	requirements.Error(err)
 	assertions.Equal("invalid_source", err.Error())
 	assertions.Zero(providerCalls.Load())
@@ -767,7 +768,7 @@ func TestDraftLifecycleBoundaries(t *testing.T) {
 				_, err = fixture.store.FinishIMAPDraftRemovalContext(t.Context(), created.DraftID, 1)
 				requirements.NoError(err)
 			}
-			events, err := runReviewLifecycle(t, adapter, api.CLIRunDraftGetCommand, created.DraftID, "--json")
+			events, err := runReviewLifecycle(t, adapter, api.DraftGet, created.DraftID, "--json")
 			requirements.NoError(err)
 			requirements.Len(events, 1)
 			assertions.Contains(events[0].Data, "boundaries")
@@ -781,7 +782,7 @@ func TestDraftLifecycleBoundaries(t *testing.T) {
 }
 
 func TestDraftLifecycleCleanupOutcomeEvidence(t *testing.T) {
-	for _, operation := range []string{api.CLIRunDraftEditCommand, api.CLIRunDraftDeleteCommand} {
+	for _, operation := range []string{api.DraftEdit, api.DraftDelete} {
 		for _, fault := range []string{"none", "record", "read"} {
 			t.Run(fmt.Sprintf("%s/fault=%s", operation, fault), func(t *testing.T) {
 				requirements := require.New(t)
@@ -793,13 +794,14 @@ func TestDraftLifecycleCleanupOutcomeEvidence(t *testing.T) {
 				})
 				barrier.armed.Store(true)
 				args := []string{operation, fixture.draft.DraftID, "--revision", "1", "--json"}
-				if operation == api.CLIRunDraftEditCommand {
+				if operation == api.DraftEdit {
 					args = append(args, "--body", "candidate")
 				}
 				eventsCh := make(chan []api.CLIRunEvent, 1)
 				errCh := make(chan error, 1)
+				req := testDraftRequest(t, args)
 				go func() {
-					events, err := runReviewLifecycle(t, fixture.adapter, args...)
+					events, err := runReviewDraft(t.Context(), fixture.adapter, req)
 					eventsCh <- events
 					errCh <- err
 				}()
@@ -848,7 +850,7 @@ func TestDraftLifecycleCleanupOutcomeEvidence(t *testing.T) {
 					assertions.Equal("store_conflict", err.Error())
 					assertions.Equal("store_conflict", latest.Pending.Code)
 				}
-				if operation == api.CLIRunDraftEditCommand {
+				if operation == api.DraftEdit {
 					assertions.Contains(output.CandidateContent, "candidate")
 					assertions.Equal(uint32(2), output.Receipt.UID)
 					requirements.NotNil(output.PendingReceipt)
@@ -865,7 +867,7 @@ func TestDraftLifecycleCleanupOutcomeEvidence(t *testing.T) {
 
 func TestDraftLifecycleCleanup(t *testing.T) {
 	testutil.SkipIfPostgres(t, "finish failure injection uses a SQLite trigger")
-	for _, operation := range []string{api.CLIRunDraftEditCommand, api.CLIRunDraftDeleteCommand} {
+	for _, operation := range []string{api.DraftEdit, api.DraftDelete} {
 		t.Run(operation, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
@@ -887,11 +889,12 @@ func TestDraftLifecycleCleanup(t *testing.T) {
 			eventsCh := make(chan []api.CLIRunEvent, 1)
 			errCh := make(chan error, 1)
 			args := []string{operation, fixture.draft.DraftID, "--revision", "1", "--json"}
-			if operation == api.CLIRunDraftEditCommand {
+			if operation == api.DraftEdit {
 				args = append(args, "--body", "FIRST_NAME\nline two")
 			}
+			req := testDraftRequest(t, args)
 			go func() {
-				events, err := runReviewLifecycle(t, fixture.adapter, args...)
+				events, err := runReviewDraft(t.Context(), fixture.adapter, req)
 				eventsCh <- events
 				errCh <- err
 			}()
@@ -919,7 +922,7 @@ func TestDraftLifecycleCleanup(t *testing.T) {
 				return nil, errors.New("local completion must not connect to IMAP")
 			}
 			retryArgs := []string{operation, latest.DraftID, "--revision", strconv.FormatInt(latest.Revision, 10), "--json"}
-			if operation == api.CLIRunDraftEditCommand {
+			if operation == api.DraftEdit {
 				_, err = runReviewLifecycle(t, fixture.adapter, append(retryArgs, "--body", "different")...)
 				requirements.ErrorContains(err, "pending_operation")
 				retryArgs = append(retryArgs, "--body", "FIRST_NAME\r\nline two", "--strict")
@@ -928,10 +931,10 @@ func TestDraftLifecycleCleanup(t *testing.T) {
 			staleArgs[3] = "1"
 			_, err = runReviewLifecycle(t, fixture.adapter, staleArgs...)
 			requirements.ErrorContains(err, "revision_mismatch")
-			if operation == api.CLIRunDraftDeleteCommand {
-				_, err = runReviewLifecycle(t, fixture.adapter, api.CLIRunDraftEditCommand, latest.DraftID, "--revision", strconv.FormatInt(latest.Revision, 10), "--body", "candidate")
+			if operation == api.DraftDelete {
+				_, err = runReviewLifecycle(t, fixture.adapter, api.DraftEdit, latest.DraftID, "--revision", strconv.FormatInt(latest.Revision, 10), "--body", "candidate")
 			} else {
-				_, err = runReviewLifecycle(t, fixture.adapter, api.CLIRunDraftDeleteCommand, latest.DraftID, "--revision", strconv.FormatInt(latest.Revision, 10))
+				_, err = runReviewLifecycle(t, fixture.adapter, api.DraftDelete, latest.DraftID, "--revision", strconv.FormatInt(latest.Revision, 10))
 			}
 			requirements.ErrorContains(err, "pending_operation")
 			events, err = runReviewLifecycle(t, fixture.adapter, retryArgs...)
@@ -940,7 +943,7 @@ func TestDraftLifecycleCleanup(t *testing.T) {
 			finished, err := fixture.store.GetIMAPDraftContext(t.Context(), latest.DraftID)
 			requirements.NoError(err)
 			assertions.Nil(finished.Pending)
-			if operation == api.CLIRunDraftDeleteCommand {
+			if operation == api.DraftDelete {
 				assertions.NotNil(finished.DiscardedAt)
 				assertions.Equal(latest.Revision+1, finished.Revision)
 			} else {
@@ -954,7 +957,7 @@ func TestDraftLifecycleCleanup(t *testing.T) {
 
 func TestDraftLifecycleRemovedOutcomePersistenceFailure(t *testing.T) {
 	testutil.SkipIfPostgres(t, "removed outcome failure injection uses a SQLite trigger")
-	for _, operation := range []string{api.CLIRunDraftEditCommand, api.CLIRunDraftDeleteCommand} {
+	for _, operation := range []string{api.DraftEdit, api.DraftDelete} {
 		t.Run(operation, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
@@ -974,7 +977,7 @@ func TestDraftLifecycleRemovedOutcomePersistenceFailure(t *testing.T) {
 			`)
 			requirements.NoError(err)
 			args := []string{operation, fixture.draft.DraftID, "--revision", "1", "--json"}
-			if operation == api.CLIRunDraftEditCommand {
+			if operation == api.DraftEdit {
 				args = append(args, "--body", "candidate")
 			}
 			events, err := runReviewLifecycle(t, fixture.adapter, args...)
@@ -1020,7 +1023,7 @@ func TestDraftLifecycleHumanCleanupPartialThroughHTTP(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
-	root.SetArgs([]string{api.CLIRunDraftDeleteCommand, fixture.draft.DraftID,
+	root.SetArgs([]string{api.DraftDelete, fixture.draft.DraftID,
 		"--revision", "1"})
 
 	errCh := make(chan error, 1)
@@ -1069,7 +1072,7 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 		requirements.NoError(refreshCache())
 		adapter.draftCacheRefresh = func(context.Context, string) error { return refreshCache() }
 	}
-	events, err := runReviewLifecycle(t, adapter, api.CLIRunDraftEditCommand, created.DraftID, "--revision", "1", "--body", "projected", "--json")
+	events, err := runReviewLifecycle(t, adapter, api.DraftEdit, created.DraftID, "--revision", "1", "--body", "projected", "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
 	var output struct {
@@ -1164,7 +1167,7 @@ func TestDraftLifecycleCancellation(t *testing.T) {
 	args := []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10),
 		"--from", testutil.IMAPTestUsername, "--body", "known cancellation", "--json"}
 	var events []api.CLIRunEvent
-	err := adapter.runCLIReplyDraft(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+	err := adapter.RunDraft(ctx, testDraftRequest(t, args), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -1199,9 +1202,7 @@ func TestDraftLifecycleCleanupCompletesAfterLateCancellation(t *testing.T) {
 		testutil.AppendIMAPRawMessage(t, user, "Drafts", []byte("From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Original\r\n\r\noriginal\r\n"))
 	})
 	var events []api.CLIRunEvent
-	err := fixture.adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{
-		Args: []string{api.CLIRunDraftDeleteCommand, fixture.draft.DraftID, "--revision", "1", "--json"},
-	}, func(event api.CLIRunEvent) error {
+	err := fixture.adapter.RunDraft(ctx, testDraftRequest(t, []string{api.DraftDelete, fixture.draft.DraftID, "--revision", "1", "--json"}), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -1216,20 +1217,6 @@ func TestDraftLifecycleCleanupCompletesAfterLateCancellation(t *testing.T) {
 	assertions.Equal(int32(4), barrier.fetchCalls.Load())
 	assertions.Equal(int32(2), barrier.storeCalls.Load())
 	assertions.Equal(int32(1), barrier.expungeCalls.Load())
-}
-
-func TestDraftLifecycleRejectsEnvAndCwd(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	adapter := &storeAPIAdapter{}
-	for _, request := range []api.CLIRunRequest{
-		{Args: []string{api.CLIRunDraftGetCommand, "draft-test"}, Env: map[string]string{"HOME": "blocked"}},
-		{Args: []string{api.CLIRunDraftGetCommand, "draft-test"}, Cwd: "C:\\blocked"},
-	} {
-		err := adapter.runCLIDraftLifecycle(t.Context(), request, nil)
-		requirements.Error(err)
-		assertions.Equal("invalid_args", err.Error())
-	}
 }
 
 type reviewCreatedDraft struct {
@@ -1343,8 +1330,12 @@ func createReviewDraft(t *testing.T, fixture draftReplyFixture, adapter *storeAP
 
 func runReviewLifecycle(t *testing.T, adapter *storeAPIAdapter, args ...string) ([]api.CLIRunEvent, error) {
 	t.Helper()
+	return runReviewDraft(t.Context(), adapter, testDraftRequest(t, args))
+}
+
+func runReviewDraft(ctx context.Context, adapter *storeAPIAdapter, req apiprotocol.DraftRequest) ([]api.CLIRunEvent, error) {
 	var events []api.CLIRunEvent
-	err := adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+	err := adapter.RunDraft(ctx, req, nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})

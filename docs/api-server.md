@@ -242,7 +242,16 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **7.1.0**.
+it is separate from the binary release version. The current schema is **9.0.0**.
+
+Schema 9.0.0 moves managed drafts from `POST /api/v1/cli/run` to
+`POST /api/v1/cli/draft`. Send a `DraftRequest` with an operation and its
+fields, for example `{"operation":"draft-get","draft_id":"d1","json":true}`.
+The response still streams CLI events as newline-delimited JSON.
+
+Schema 8.0.0 removes `web.theme` and `web.density` from the settings API.
+The browser stores both preferences. Sending either key to
+`PATCH /api/v1/settings` returns HTTP 400.
 
 Schema 7.1.0 answers `message_hidden` for the ID of a message that deduplication hid, so clients do not try that number as a provider ID.
 
