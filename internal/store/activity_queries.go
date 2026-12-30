@@ -574,7 +574,12 @@ func (s *Store) attachActivityCounterpartsQueryerContext(
 	return candidates, nil
 }
 
-func (s *Store) activityCounterpartQuery(messageIDs []any) (string, []any) {
+func (s *Store) attachActivityCounterpartChunkContext(
+	ctx context.Context,
+	queryer contextRowsQuerier,
+	byMessageID map[int64]*ActivityCandidate,
+	messageIDs []any,
+) error {
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
 
 	// Keep the two absence checks uncorrelated so SQLite can build each
@@ -737,17 +742,7 @@ func (s *Store) activityCounterpartQuery(messageIDs []any) (string, []any) {
 	args = append(args, messageIDs...)
 	args = append(args, messageIDs...)
 	args = append(args, messageIDs...)
-	return s.dialect.Rebind(query), args
-}
-
-func (s *Store) attachActivityCounterpartChunkContext(
-	ctx context.Context,
-	queryer contextRowsQuerier,
-	byMessageID map[int64]*ActivityCandidate,
-	messageIDs []any,
-) error {
-	query, args := s.activityCounterpartQuery(messageIDs)
-	rows, err := queryer.QueryContext(ctx, query, args...)
+	rows, err := queryer.QueryContext(ctx, s.dialect.Rebind(query), args...)
 	if err != nil {
 		return fmt.Errorf("load activity counterparts: %w", err)
 	}
