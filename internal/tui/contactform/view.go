@@ -47,6 +47,10 @@ func (form *Model) OverlayView(background string, width int, styles *render.Styl
 }
 
 func (form *Model) View(styles *render.Styles) string {
+	if form.ConfirmDiscard {
+		return styles.ModalTitle.Render("Discard unsaved changes?") +
+			"\n\nWhat you entered has not been saved.\n\n[Y] Yes [N/Esc] No"
+	}
 	switch form.Overlay {
 	case NewField:
 		return form.fieldView(styles)
@@ -84,7 +88,9 @@ func (form *Model) fieldView(styles *render.Styles) string {
 	} else if form.Notice != "" {
 		lines = append(lines, "", styles.Err.Render(strings.Join(render.WrapText(form.Notice, 60), "\n")))
 	}
-	lines = append(lines, "", "Tab moves · Esc cancels")
+	if !form.Submitting {
+		lines = append(lines, "", "Tab moves · Esc cancels")
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -140,9 +146,11 @@ func (form *Model) valueView(styles *render.Styles) string {
 	} else if form.Notice != "" {
 		lines = append(lines, "", styles.Err.Render(strings.Join(render.WrapText(form.Notice, 60), "\n")))
 	}
-	if form.LongText {
+	switch {
+	case form.Submitting:
+	case form.LongText:
 		lines = append(lines, "", "Ctrl+S saves · Enter inserts newline · Esc cancels")
-	} else {
+	default:
 		lines = append(lines, "", "Enter saves · Esc cancels")
 	}
 	return strings.Join(lines, "\n")
