@@ -3,12 +3,14 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -223,17 +225,41 @@ func TestSourceSyncStreamsDiagnosticsToItsCaller(t *testing.T) {
 }
 
 func TestSourceSyncStopsWhenOutputFails(t *testing.T) {
-	adapter := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(feedCommandsAtom)) })
+	var requests atomic.Int64
+	adapter := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(feedCommandsAtom))
+	})
 	require.NoError(t, adapter.config.Save())
 	closed := errors.New("closed output")
 	for _, args := range [][]string{
-		{"source", "feeds", "sync"}, {"source", "feeds", "list"}, {"source", "github", "sync"},
-		{"source", "feeds", "sync", "--log-sql"}, {"sync-calendar"},
+		{"source", "feeds", "sync"}, {"source", "feeds", "list"}, {"source", "github", "sync"}, {"sync-calendar"},
 	} {
 		err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(api.CLIRunEvent) error { return closed })
 		require.ErrorIs(t, err, closed, strings.Join(args, " "))
 	}
-	_, _, err := runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync")
+
+	// With a second feed, a sync that ignores the failure keeps fetching.
+	list, err := feeds.NewRegistry(adapter.store).List(t.Context())
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	_, _, err = feeds.NewRegistry(adapter.store).Add(t.Context(), list[0].URL+"?second", "")
+	require.NoError(t, err)
+	for _, before := range []int64{0, 1} {
+		t.Run(fmt.Sprintf("after %d requests", before), func(t *testing.T) {
+			requests.Store(0)
+			// SQL diagnostics are written before, between and after fetches.
+			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", "feeds", "sync", "--log-sql"}}, func(api.CLIRunEvent) error {
+				if requests.Load() >= before {
+					return closed
+				}
+				return nil
+			})
+			require.ErrorIs(t, err, closed)
+			assert.Equal(t, before, requests.Load(), "no provider request may follow the failure")
+		})
+	}
+	_, _, err = runDaemonSource(t.Context(), t, adapter, "source", "feeds", "sync")
 	require.NoError(t, err, "a failed stream must not hold the source")
 }
 
