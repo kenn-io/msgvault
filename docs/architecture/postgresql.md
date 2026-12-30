@@ -150,14 +150,8 @@ realistic data before PostgreSQL becomes your primary backend.
 
 `msgvault build-cache` only runs on SQLite archives. On PostgreSQL, the
 cache-backed endpoints for Explore (Messages), Files, and the People workspace
-(including domains, relationship rankings, and timelines) return HTTP 503 with `analytical_cache_unsupported` and
-the message “This feature requires a SQLite archive; this archive uses PostgreSQL”.
-You can still list saved people through `GET /api/v1/people` and `GET /api/v1/people/directory`.
-
-Linking or unlinking an identity saves the change and reports `cache_state: "stale"`.
-An explicit refresh at `/api/v1/identity/cache-refresh` returns
-`identity_cache_unsupported` with the message “People and relationship analytics
-are unavailable with PostgreSQL.”
+(including domains, relationship rankings, and timelines) return HTTP 503 with
+`analytical_cache_unsupported` and the message “This feature requires a SQLite archive; this archive uses PostgreSQL”.
 
 ## Current Scope
 
