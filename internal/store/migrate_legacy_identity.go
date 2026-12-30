@@ -5,10 +5,24 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
 const migrationLegacyIdentity = "legacy_identity_to_per_account"
+
+// PendingLegacyIdentitySourcesContext lists sources for which the daemon
+// may need to confirm a default address before applying legacy aliases.
+func (s *Store) PendingLegacyIdentitySourcesContext(ctx context.Context, addresses []string) ([]*Source, error) {
+	if !slices.ContainsFunc(addresses, func(a string) bool { return strings.TrimSpace(a) != "" }) {
+		return nil, nil
+	}
+	applied, err := s.IsMigrationAppliedContext(ctx, migrationLegacyIdentity, 1)
+	if err != nil || applied {
+		return nil, err
+	}
+	return s.ListSourcesContext(ctx, "")
+}
 
 // MigrateLegacyIdentityConfig migrates a list of legacy global identity
 // addresses into per-account confirmed records. It runs at most once:

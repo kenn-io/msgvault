@@ -649,7 +649,7 @@ func (s *Syncer) startFullSync(ctx context.Context, execution *store.SyncExecuti
 func (s *Syncer) initHistoryRecoveryState(
 	ctx context.Context, sourceID int64, execution *store.SyncExecution,
 ) (*syncState, error) {
-	prior, err := s.store.GetLatestCheckpointedSync(sourceID)
+	prior, err := s.store.GetLatestCheckpointedSyncContext(ctx, sourceID)
 	if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 		return nil, fmt.Errorf("check checkpointed history recovery: %w", err)
 	}
@@ -1389,7 +1389,7 @@ func (s *Syncer) FullWithFinalizer(
 	}
 	return s.runWithSyncExecution(ctx, resolvedSource.ID, func(execution *store.SyncExecution) (*gmail.SyncSummary, error) {
 		if sourceType == sourceTypeGmail {
-			prior, priorErr := s.store.GetLatestCheckpointedSync(resolvedSource.ID)
+			prior, priorErr := s.store.GetLatestCheckpointedSyncContext(ctx, resolvedSource.ID)
 			if priorErr != nil && !errors.Is(priorErr, store.ErrSyncRunNotFound) {
 				return nil, fmt.Errorf("check checkpointed history recovery: %w", priorErr)
 			}
@@ -1576,7 +1576,7 @@ func (s *Syncer) incrementalWithHistoryRecovery(
 	onRecovery func(resumed bool),
 	execution *store.SyncExecution,
 ) (*gmail.SyncSummary, error) {
-	prior, err := s.store.GetLatestCheckpointedSync(source.ID)
+	prior, err := s.store.GetLatestCheckpointedSyncContext(ctx, source.ID)
 	if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 		return nil, fmt.Errorf("check checkpointed history recovery: %w", err)
 	}

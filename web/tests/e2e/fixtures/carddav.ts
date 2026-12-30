@@ -318,8 +318,6 @@ function capture(method: string, url: URL, body?: unknown): CardDAVCapturedReque
 function settingsDocument(configured: boolean): SettingsResponse {
   return {
     settings: [
-      setting('web.theme', 'browser', 'string', { string: 'light' }),
-      setting('web.density', 'browser', 'string', { string: 'compact' }),
       setting('carddav.base_url', 'integrations', 'string', {
         string: configured ? 'https://carddav.example.test/' : '',
       }),

@@ -11,9 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
-func newPolicyService(t *testing.T) (*Service, *memoryRemote, store.CardDAVAddressBook) {
+func newPolicyService(t *testing.T) (*Service, *memoryRemote, carddavrecord.AddressBook) {
 	t.Helper()
 	st, book := memoryBook(t)
 	remote := newMemoryRemote()
@@ -112,9 +114,9 @@ func TestUnpublishUnpublishedRequiresApprovedTarget(t *testing.T) {
 	svc, _, book := newPolicyService(t)
 	person := policyPerson(t, svc.store, "Synthetic Person")
 	setPublishPolicy(t, svc, book.ID, "all")
-	require.ErrorIs(t, svc.UnpublishPersonFromBook(t.Context(), person.ID, book.ID+1), store.ErrCardDAVPublicationChanged)
+	require.ErrorIs(t, svc.UnpublishPersonFromBook(t.Context(), person.ID, book.ID+1), carddavrecord.ErrPublicationChanged)
 	require.NoError(t, svc.store.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
-	require.ErrorIs(t, svc.UnpublishPersonFromBook(t.Context(), person.ID, book.ID), store.ErrCardDAVPublicationChanged)
+	require.ErrorIs(t, svc.UnpublishPersonFromBook(t.Context(), person.ID, book.ID), carddavrecord.ErrPublicationChanged)
 	require.NoError(t, svc.UnpublishPerson(t.Context(), person.ID))
 	require.ErrorIs(t, svc.UnpublishPerson(t.Context(), person.ID+100000), store.ErrPersonNotFound)
 }
@@ -157,7 +159,7 @@ func TestPublishPolicyAcceptRemoteDeletion(t *testing.T) {
 			}
 			_, err := svc.Sync(ctx, SyncOptions{})
 			require.NoError(t, err)
-			resource, err := svc.store.GetCardDAVResourceContext(ctx, book.ID, href)
+			resource, err := carddavrepo.New(svc.store.Core()).GetResource(ctx, book.ID, href)
 			require.NoError(t, err)
 			require.NotNil(t, resource.PersonID)
 			id := *resource.PersonID
@@ -248,7 +250,7 @@ func TestPublishPolicyStaleCandidate(t *testing.T) {
 				}
 				puts := remote.puts
 				release()
-				require.ErrorIs(t, <-done, store.ErrCardDAVPublicationChanged)
+				require.ErrorIs(t, <-done, carddavrecord.ErrPublicationChanged)
 				assert.Equal(t, puts, remote.puts)
 			})
 		})
@@ -268,11 +270,11 @@ func TestPublishPolicySkipsAmbiguousAndGroupCards(t *testing.T) {
 	remote.set(book.CanonicalURL+"second", duplicate)
 	_, err = svc.Sync(ctx, SyncOptions{})
 	require.NoError(t, err)
-	resource, err := svc.store.GetCardDAVResourceContext(ctx, book.ID, first)
+	resource, err := carddavrepo.New(svc.store.Core()).GetResource(ctx, book.ID, first)
 	require.NoError(t, err)
 	require.NotNil(t, resource.PersonID)
-	_, err = svc.store.GetCardDAVResourceForPersonContext(ctx, book.ID, *resource.PersonID)
-	require.ErrorIs(t, err, store.ErrCardDAVResourceAmbiguous)
+	_, err = carddavrepo.New(svc.store.Core()).GetResourceForPerson(ctx, book.ID, *resource.PersonID)
+	require.ErrorIs(t, err, carddavrecord.ErrResourceAmbiguous)
 	// A legacy mapping can still hold a group, even though new pulls filter them.
 	group := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:group\r\nFN:Family\r\nKIND:group\r\nEND:VCARD\r\n")
 	update, err := svc.store.DB().ExecContext(ctx, svc.store.Rebind(`UPDATE carddav_resources SET remote_body = ? WHERE href = ?`), group, groupHref)
@@ -280,7 +282,7 @@ func TestPublishPolicySkipsAmbiguousAndGroupCards(t *testing.T) {
 	affected, err := update.RowsAffected()
 	require.NoError(t, err)
 	require.Equal(t, int64(1), affected)
-	groupResource, err := svc.store.GetCardDAVResourceContext(ctx, book.ID, groupHref)
+	groupResource, err := carddavrepo.New(svc.store.Core()).GetResource(ctx, book.ID, groupHref)
 	require.NoError(t, err)
 	require.NotNil(t, groupResource.PersonID)
 	setPublishPolicy(t, svc, book.ID, "all")
@@ -290,14 +292,14 @@ func TestPublishPolicySkipsAmbiguousAndGroupCards(t *testing.T) {
 		}
 		require.NoError(t, svc.publishByPolicy(ctx, book))
 		assert.Zero(t, remote.puts)
-		ids, err := svc.store.ListCardDAVPublicationPersonIDsContext(ctx, book.AccountID)
+		ids, err := carddavrepo.New(svc.store.Core()).ListPublicationPersonIDs(ctx, book.AccountID)
 		require.NoError(t, err)
 		assert.NotContains(t, ids, *resource.PersonID)
 		assert.NotContains(t, ids, *groupResource.PersonID, "group edited: %t", edited)
 	}
 }
 
-func policySource(t *testing.T, svc *Service) (*Service, *memoryRemote, store.CardDAVAddressBook) {
+func policySource(t *testing.T, svc *Service) (*Service, *memoryRemote, carddavrecord.AddressBook) {
 	t.Helper()
 	ctx := t.Context()
 	account, books, err := svc.store.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
@@ -324,7 +326,7 @@ func TestPublishPolicyOnlyRunsForTargetConnection(t *testing.T) {
 	assert.Zero(t, remote.puts)
 }
 
-func syncAmbiguousIdentity(t *testing.T, svc *Service, remote *memoryRemote, book store.CardDAVAddressBook) *store.Person {
+func syncAmbiguousIdentity(t *testing.T, svc *Service, remote *memoryRemote, book carddavrecord.AddressBook) *store.Person {
 	t.Helper()
 	ctx := t.Context()
 	first := policyPerson(t, svc.store, "First")
@@ -377,7 +379,7 @@ func TestPublishPolicyRejectedCardDoesNotBlockImport(t *testing.T) {
 	remote.writeErr = &StatusError{StatusCode: http.StatusBadRequest}
 	_, err := svc.Sync(ctx, SyncOptions{})
 	require.ErrorIs(t, err, remote.writeErr)
-	runs, err := svc.store.ListCardDAVSyncRunsContext(ctx, 1, nil, store.AllCardDAVAccounts)
+	runs, err := carddavrepo.New(svc.store.Core()).ListSyncRuns(ctx, 1, nil, carddavrecord.AllAccounts)
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
 	assert.Equal(t, "upstream_failed", runs[0].ErrorCode)
@@ -398,7 +400,7 @@ func TestPublishPolicyHoldsConflictInAnotherBook(t *testing.T) {
 	other.set(href, conflictCard("alice", "Alice"))
 	_, err := source.Sync(ctx, SyncOptions{})
 	require.NoError(t, err)
-	resource, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
+	resource, err := carddavrepo.New(svc.store.Core()).GetResource(ctx, work.ID, href)
 	require.NoError(t, err)
 	require.NotNil(t, resource.PersonID)
 	id := *resource.PersonID
@@ -446,7 +448,7 @@ func TestPublishPolicyOptOutAllowsSourceChanges(t *testing.T) {
 	other.set(href, conflictCard("alice", "Alice"))
 	_, err := source.Sync(ctx, SyncOptions{})
 	require.NoError(t, err)
-	resource, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
+	resource, err := carddavrepo.New(svc.store.Core()).GetResource(ctx, work.ID, href)
 	require.NoError(t, err)
 	require.NotNil(t, resource.PersonID)
 	require.NoError(t, svc.UnpublishPerson(ctx, *resource.PersonID))
@@ -475,7 +477,7 @@ func TestPublishPolicyOptOutSurvivesSourceUnsubscribe(t *testing.T) {
 			other.set(href, conflictCard("10000000-0000-4000-8000-000000000001", "Alice"))
 			_, err := source.Sync(ctx, SyncOptions{})
 			require.NoError(t, err)
-			resource, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
+			resource, err := carddavrepo.New(svc.store.Core()).GetResource(ctx, work.ID, href)
 			require.NoError(t, err)
 			require.NotNil(t, resource.PersonID)
 			id := *resource.PersonID
@@ -490,7 +492,7 @@ func TestPublishPolicyOptOutSurvivesSourceUnsubscribe(t *testing.T) {
 			require.NoError(t, err)
 			_, err = svc.Sync(ctx, SyncOptions{})
 			require.NoError(t, err)
-			reimport, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
+			reimport, err := carddavrepo.New(svc.store.Core()).GetResource(ctx, work.ID, href)
 			require.NoError(t, err)
 			require.NotNil(t, reimport.PersonID)
 			if uid == "replacement" {
@@ -516,7 +518,7 @@ func TestPublishPolicyDeletionBeforeTargetSwitch(t *testing.T) {
 			remote.set(href, conflictCard("alice", "Alice"))
 			_, err := source.Sync(ctx, SyncOptions{})
 			require.NoError(t, err)
-			resource, err := svc.store.GetCardDAVResourceContext(ctx, book.ID, href)
+			resource, err := carddavrepo.New(svc.store.Core()).GetResource(ctx, book.ID, href)
 			require.NoError(t, err)
 			require.NotNil(t, resource.PersonID)
 

@@ -247,6 +247,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/carddavrepo \
 	./internal/store/carddavtest \
 	./internal/store/chatdedup \
 	./internal/store/conversationtest \

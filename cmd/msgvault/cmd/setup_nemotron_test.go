@@ -694,7 +694,7 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)
 				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{{
-					Path: []string{"web"}, Values: map[string]any{"theme": "dark"},
+					Path: []string{"web"}, Values: map[string]any{"default_search_mode": "hybrid"},
 				}})
 				require.NoError(t, err)
 				return before(ctx)
@@ -706,7 +706,7 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 		saved, err := f.cfg.ReloadConfigFile(file)
 		require.NoError(t, err)
 		assert.Equal(t, embedlocal.Nemotron35Embed8BModel, saved.Vector.Embeddings.Model)
-		assert.Equal(t, "dark", saved.Web.Theme)
+		assert.Equal(t, "hybrid", saved.Web.DefaultSearchMode)
 		_, marker, err := config.GraniteMigrationDigest(file)
 		require.NoError(t, err)
 		assert.Empty(t, marker)

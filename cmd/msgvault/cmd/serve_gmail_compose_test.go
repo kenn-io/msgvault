@@ -56,9 +56,9 @@ func TestGmailComposeAndForwardDrafts(t *testing.T) {
 			}
 			var events []api.CLIRunEvent
 			emit := func(e api.CLIRunEvent) error { events = append(events, e); return nil }
-			req := api.CLIRunRequest{Args: args}
+			var grant *agentgrant.Grant
 			if tc.delegated {
-				req.Grant = &agentgrant.Grant{
+				grant = &agentgrant.Grant{
 					Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
 					Sources: []agentgrant.SourceRef{{
 						ID: f.source.ID, Type: "gmail", Identifier: f.source.Identifier,
@@ -66,12 +66,7 @@ func TestGmailComposeAndForwardDrafts(t *testing.T) {
 					}},
 				}
 			}
-			var err error
-			if tc.command == "draft-compose" {
-				err = f.adapter.runCLIComposeDraft(t.Context(), req, emit)
-			} else {
-				err = f.adapter.runCLIForwardDraft(t.Context(), req, emit)
-			}
+			err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, emit)
 			require.NoError(err)
 			require.Len(events, 1)
 			var out gmailDraftReplyOutput
@@ -100,7 +95,7 @@ func TestGmailComposeAndForwardDrafts(t *testing.T) {
 			f.client.updateDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
 				ID: "updated-message", ThreadID: draft.CurrentReceipt.ThreadID,
 			}}
-			_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "revised note")
+			_, err = f.lifecycle(t, api.DraftEdit, draft, "revised note")
 			require.NoError(err)
 			updated, err := f.store.GetGmailDraft(out.DraftID)
 			require.NoError(err)
@@ -153,11 +148,11 @@ func TestGmailForwardOfflineParent(t *testing.T) {
 	require.NoError(err)
 
 	var events []api.CLIRunEvent
-	err = f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+	err = f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 		"draft-forward", strconv.FormatInt(offlineID, 10),
 		"--source-id", strconv.FormatInt(f.source.ID, 10),
 		"--to", "to@example.test", "--body", "from archive", "--json",
-	}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil })
+	}), nil, func(e api.CLIRunEvent) error { events = append(events, e); return nil })
 	require.NoError(err)
 	require.Len(events, 1)
 	var out gmailDraftReplyOutput
@@ -192,14 +187,11 @@ func TestGmailComposeIncomingSenderAndDelegatedBoundaries(t *testing.T) {
 	}
 
 	var events []api.CLIRunEvent
-	err := f.adapter.runCLIComposeDraft(t.Context(), api.CLIRunRequest{
-		Args: []string{
-			"draft-compose", "--source-id", strconv.FormatInt(f.source.ID, 10),
-			"--from", f.source.Identifier, "--to", "sender@example.test",
-			"--subject", "Hello", "--body", "body", "--json",
-		},
-		Grant: grant,
-	}, func(e api.CLIRunEvent) error { events = append(events, e); return nil })
+	err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
+		"draft-compose", "--source-id", strconv.FormatInt(f.source.ID, 10),
+		"--from", f.source.Identifier, "--to", "sender@example.test",
+		"--subject", "Hello", "--body", "body", "--json",
+	}), grant, func(e api.CLIRunEvent) error { events = append(events, e); return nil })
 	require.NoError(err)
 	require.Len(events, 1)
 	var out gmailDraftReplyOutput
@@ -209,22 +201,16 @@ func TestGmailComposeIncomingSenderAndDelegatedBoundaries(t *testing.T) {
 	assert.Empty(out.Warnings)
 
 	// Incoming-sender restricted grants cannot read managed drafts with draft-get.
-	err = f.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{
-		Args:  []string{api.CLIRunDraftGetCommand, out.DraftID, "--json"},
-		Grant: grant,
-	}, func(api.CLIRunEvent) error { return nil })
+	err = f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{api.DraftGet, out.DraftID, "--json"}), grant, func(api.CLIRunEvent) error { return nil })
 	require.EqualError(err, "not_permitted")
 
 	// Delegated tokens cannot run draft-forward on Gmail sources.
 	beforeCalls := f.client.createCalls
-	err = f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{
-		Args: []string{
-			"draft-forward", strconv.FormatInt(f.parentID, 10),
-			"--source-id", strconv.FormatInt(f.source.ID, 10),
-			"--to", "to@example.test", "--body", "note", "--json",
-		},
-		Grant: grant,
-	}, func(api.CLIRunEvent) error { return nil })
+	err = f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
+		"draft-forward", strconv.FormatInt(f.parentID, 10),
+		"--source-id", strconv.FormatInt(f.source.ID, 10),
+		"--to", "to@example.test", "--body", "note", "--json",
+	}), grant, func(api.CLIRunEvent) error { return nil })
 	require.EqualError(err, "not_permitted")
 	assert.Equal(beforeCalls, f.client.createCalls)
 }
@@ -250,10 +236,10 @@ func TestGmailForwardRetainsAttachmentsThroughEdit(t *testing.T) {
 	f.adapter.attachmentMaintenance = maintenance
 
 	var events []api.CLIRunEvent
-	require.NoError(f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+	require.NoError(f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 		"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
 		"--to", "to@example.test", "--body", "note", "--json",
-	}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
+	}), nil, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
 	require.Len(events, 1)
 	var out gmailDraftReplyOutput
 	require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
@@ -271,7 +257,7 @@ func TestGmailForwardRetainsAttachmentsThroughEdit(t *testing.T) {
 	f.client.updateDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
 		ID: "edited-message", ThreadID: draft.CurrentReceipt.ThreadID,
 	}}
-	_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "new note")
+	_, err = f.lifecycle(t, api.DraftEdit, draft, "new note")
 	require.NoError(err)
 	latest, err := f.store.GetGmailDraft(out.DraftID)
 	require.NoError(err)
@@ -322,10 +308,10 @@ func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
 			f.adapter.attachmentMaintenance = maintenance
 
 			var events []api.CLIRunEvent
-			require.NoError(f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+			require.NoError(f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 				"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
 				"--to", "to@example.test", "--body", "note", "--json",
-			}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
+			}), nil, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
 			require.Len(events, 1)
 			var out gmailDraftReplyOutput
 			require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
@@ -393,7 +379,7 @@ func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
 				ID: "recovered-msg", ThreadID: draft.CurrentReceipt.ThreadID, Raw: replacement.Raw,
 			}}
 			// Retrying the accepted forward edit returns its receipt.
-			_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "recovered note")
+			_, err = f.lifecycle(t, api.DraftEdit, draft, "recovered note")
 			require.NoError(err)
 
 			adopted, err := f.store.GetGmailDraft(out.DraftID)
@@ -428,7 +414,7 @@ func TestGmailForwardRecoveryPreservesAttachmentCatalog(t *testing.T) {
 			f.client.updateDraft = &gmail.Draft{ID: adopted.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
 				ID: "post-recovery-edit", ThreadID: adopted.CurrentReceipt.ThreadID,
 			}}
-			_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, adopted, "after recovery note")
+			_, err = f.lifecycle(t, api.DraftEdit, adopted, "after recovery note")
 			require.NoError(err)
 			edited, err := f.store.GetGmailDraft(out.DraftID)
 			require.NoError(err)
@@ -477,10 +463,10 @@ func TestGmailForwardExternalAttachmentEditWhenSynced(t *testing.T) {
 		f.adapter.attachmentMaintenance = maintenance
 
 		var events []api.CLIRunEvent
-		require.NoError(f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+		require.NoError(f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 			"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
 			"--to", "to@example.test", "--body", "note", "--json",
-		}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
+		}), nil, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
 		require.Len(events, 1)
 		var out gmailDraftReplyOutput
 		require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
@@ -525,7 +511,7 @@ func TestGmailForwardExternalAttachmentEditWhenSynced(t *testing.T) {
 		f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
 			ID: "external-added-att", ThreadID: draft.CurrentReceipt.ThreadID, Raw: modifiedForward.Raw,
 		}}
-		_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "my edit")
+		_, err = f.lifecycle(t, api.DraftEdit, draft, "my edit")
 		require.EqualError(err, "changed_externally")
 
 		adopted, err := f.store.GetGmailDraft(out.DraftID)
@@ -558,7 +544,7 @@ func TestGmailForwardExternalAttachmentEditWhenSynced(t *testing.T) {
 		f.client.updateDraft = &gmail.Draft{ID: adopted.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
 			ID: "post-adopt-edit", ThreadID: adopted.CurrentReceipt.ThreadID,
 		}}
-		_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, adopted, "revised after adopt")
+		_, err = f.lifecycle(t, api.DraftEdit, adopted, "revised after adopt")
 		require.NoError(err)
 		edited, err := f.store.GetGmailDraft(out.DraftID)
 		require.NoError(err)
@@ -589,10 +575,10 @@ func TestGmailForwardExternalAttachmentEditWhenSynced(t *testing.T) {
 		f.adapter.attachmentMaintenance = maintenance
 
 		var events []api.CLIRunEvent
-		require.NoError(f.adapter.runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+		require.NoError(f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{
 			"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
 			"--to", "to@example.test", "--body", "note", "--json",
-		}}, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
+		}), nil, func(e api.CLIRunEvent) error { events = append(events, e); return nil }))
 		var out gmailDraftReplyOutput
 		require.NoError(json.Unmarshal([]byte(events[0].Data), &out))
 		draft, err := f.store.GetGmailDraft(out.DraftID)
@@ -636,7 +622,7 @@ func TestGmailForwardExternalAttachmentEditWhenSynced(t *testing.T) {
 		f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
 			ID: "external-complete-att", ThreadID: draft.CurrentReceipt.ThreadID, Raw: modifiedForward.Raw,
 		}}
-		_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "my edit")
+		_, err = f.lifecycle(t, api.DraftEdit, draft, "my edit")
 		require.EqualError(err, "changed_externally")
 
 		refs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), syncedMessageID)
@@ -687,7 +673,7 @@ func TestGmailForwardExternalAttachmentEditWhenSynced(t *testing.T) {
 		f.client.getDraft = &gmail.Draft{ID: draft.CurrentReceipt.GmailDraftID, Message: gmail.RawMessage{
 			ID: "external-non-forward", ThreadID: draft.CurrentReceipt.ThreadID, Raw: externalRaw,
 		}}
-		_, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "my edit")
+		_, err = f.lifecycle(t, api.DraftEdit, draft, "my edit")
 		require.EqualError(err, "changed_externally")
 
 		refs, err := f.store.MessageMIMEAttachmentsContext(t.Context(), syncedMessageID)

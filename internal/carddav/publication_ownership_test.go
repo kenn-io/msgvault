@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -31,7 +32,7 @@ func TestPublicationOwnershipFollowsServerReorderingAndPreservesResidue(t *testi
 	reordered := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nNOTE:Owned detail\r\nPRODID:server\r\nX-REMOTE:Retained\r\nFN:Alice Example\r\nUID:person\r\nEND:VCARD\r\n")
 	require.NoError(st.CommitCardDAVPublicationContext(t.Context(), store.CardDAVCanonicalMutation{
 		Publication: *pending,
-		Remote:      store.CardDAVRemoteResource{Href: pending.Href, RemoteUID: "person", RemoteETag: `"canonical"`, RemoteBody: reordered, SemanticHash: pending.OutgoingSemanticHash},
+		Remote:      carddavrecord.RemoteResource{Href: pending.Href, RemoteUID: "person", RemoteETag: `"canonical"`, RemoteBody: reordered, SemanticHash: pending.OutgoingSemanticHash},
 	}))
 	rebound, err := st.GetVCardResourceEnvelopeContext(t.Context(), fmt.Sprintf("carddav:%d", book.ID), pending.Href)
 	require.NoError(err)
@@ -75,9 +76,9 @@ func TestPublicationOwnershipRejectsAmbiguousDuplicateResponse(t *testing.T) {
 		Publication: *pending,
 		// Hold the caller's semantic hash equal to isolate the store's ownership
 		// check: this regression must fail if rebinding is removed.
-		Remote: store.CardDAVRemoteResource{Href: pending.Href, RemoteUID: "person", RemoteETag: `"canonical"`, RemoteBody: []byte(duplicated), SemanticHash: pending.OutgoingSemanticHash},
+		Remote: carddavrecord.RemoteResource{Href: pending.Href, RemoteUID: "person", RemoteETag: `"canonical"`, RemoteBody: []byte(duplicated), SemanticHash: pending.OutgoingSemanticHash},
 	})
-	require.ErrorIs(err, store.ErrCardDAVPublicationMismatch)
+	require.ErrorIs(err, carddavrecord.ErrPublicationMismatch)
 }
 
 // A server may add a property in a charset other than UTF-8. The write has
@@ -100,7 +101,7 @@ func TestPublicationOwnershipAcceptsServerPropertyInLegacyCharset(t *testing.T) 
 	body := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nNOTE:Owned detail\r\nPRODID;CHARSET=ISO-8859-1:Caf\xe9\r\nFN:Alice Example\r\nUID:person\r\nEND:VCARD\r\n")
 	require.NoError(st.CommitCardDAVPublicationContext(t.Context(), store.CardDAVCanonicalMutation{
 		Publication: *pending,
-		Remote:      store.CardDAVRemoteResource{Href: pending.Href, RemoteUID: "person", RemoteETag: `"canonical"`, RemoteBody: body, SemanticHash: pending.OutgoingSemanticHash},
+		Remote:      carddavrecord.RemoteResource{Href: pending.Href, RemoteUID: "person", RemoteETag: `"canonical"`, RemoteBody: body, SemanticHash: pending.OutgoingSemanticHash},
 	}))
 	rebound, err := st.GetVCardResourceEnvelopeContext(t.Context(), fmt.Sprintf("carddav:%d", book.ID), pending.Href)
 	require.NoError(err)

@@ -93,9 +93,6 @@ var addTwilioCmd = &cobra.Command{
 			source.Identifier, source.AccountEmail); err != nil {
 			return err
 		}
-		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
-		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwilio source %s registered.\n", source.Identifier)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Run: msgvault sync-twilio %s\n", source.Identifier)
 		return nil

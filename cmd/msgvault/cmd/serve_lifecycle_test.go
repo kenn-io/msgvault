@@ -31,7 +31,8 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -43,9 +44,9 @@ func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
 	require.NoError(err)
 	_, err = st.StartSync(source.ID, "incremental")
 	require.NoError(err)
-	_, err = st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{
-		AccountID: store.DefaultCardDAVAccountID,
-		Trigger:   store.CardDAVSyncTriggerScheduled,
+	_, err = carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{
+		AccountID: carddavrecord.DefaultAccountID,
+		Trigger:   carddavrepo.SyncTriggerScheduled,
 	})
 	require.NoError(err)
 	ledgers := []struct {

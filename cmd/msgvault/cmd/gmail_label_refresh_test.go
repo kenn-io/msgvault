@@ -139,12 +139,6 @@ func TestSyncFullLabelRefreshDaemonJourney(t *testing.T) {
 	}
 }
 
-func TestCLISyncSubprocessCarriesLabelRefresh(t *testing.T) {
-	t.Parallel()
-	args := cliSyncSubprocessArgs(api.CLISyncRequest{Full: true, SourceID: 42, SourceIDSet: true, RefreshLabels: true})
-	assert.Equal(t, []string{"sync-full", "--source-id", "42", "--refresh-labels"}, args)
-}
-
 func TestSyncFullLabelRefreshLocalRejectsOtherProviders(t *testing.T) {
 	for _, provider := range []string{"imap", "msmail"} {
 		for _, byID := range []bool{false, true} {
@@ -165,7 +159,7 @@ func TestSyncFullLabelRefreshLocalRejectsOtherProviders(t *testing.T) {
 					flags = append(flags, fmt.Sprintf("--source-id=%d", source.ID))
 				}
 				require.NoError(t, cmd.ParseFlags(flags))
-				require.ErrorContains(t, runSyncFullLocal(cmd, args), "exactly one configured Gmail source")
+				require.ErrorContains(t, syncFullFixture(cmd, args), "exactly one configured Gmail source")
 			})
 		}
 	}
