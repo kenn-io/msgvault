@@ -85,6 +85,14 @@ func (c *Client) SetBusyWaitLimit(limit time.Duration) {
 // operationBusyRetryDelay is variable only so tests can shorten it.
 var operationBusyRetryDelay = time.Second
 
+// SetOperationBusyRetryDelayForTest replaces the delay before a client asks a
+// busy daemon again. The returned function restores the previous delay.
+func SetOperationBusyRetryDelayForTest(delay time.Duration) func() {
+	previous := operationBusyRetryDelay
+	operationBusyRetryDelay = delay
+	return func() { operationBusyRetryDelay = previous }
+}
+
 // operationBusyWaitLimit bounds how long non-streaming requests retry when
 // another operation holds the daemon gate. Variable only so tests can shorten it.
 var operationBusyWaitLimit = time.Minute

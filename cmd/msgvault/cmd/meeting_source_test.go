@@ -87,6 +87,7 @@ func TestSyncGranolaOutputMatchesBase(t *testing.T) {
 	installGranolaClientFactory(t, server.URL)
 	markDaemonCLISubprocessForTest(t)
 	testCfg := lifecycleTestConfig(t.TempDir())
+	testutil.WriteSQLiteTestArchive(t, testCfg.DatabaseDSN())
 	testCfg.Granola = []config.GranolaSource{{Identifier: "work", AccountEmail: "user-a@example.com", APIKey: "grn_test"}}
 	testCtx := withStoreResolverConfig(t, testCfg)
 	savedRefresh := rebuildGranolaCacheAfterWrite

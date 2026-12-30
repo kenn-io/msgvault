@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -10,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -25,35 +23,13 @@ func TestPolicyListReportsEnforcedState(t *testing.T) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	cfg.ConversationPolicy.Overrides = []conversationpolicy.Override{{SourceType: "beeper", SourceIdentifier: "policy-cli-account", ConversationID: "room", Tier: conversationpolicy.Full}}
-	var readOpens, writeOpens int
-	deps := conversationPolicyDeps{
-		openReadOnly: func(context.Context) (*store.Store, func(), error) {
-			readOpens++
-			return st, func() {}, nil
-		},
-		open: func(context.Context) (*store.Store, func(), error) {
-			writeOpens++
-			return st, func() {}, nil
-		},
-		config: func(context.Context) *config.Config { return cfg },
-	}
 	run := func(args ...string) (string, error) {
-		readOpens, writeOpens = 0, 0
-		cmd := newPolicyLocalCmd(deps)
+		cmd := newPolicyCmd(st)
 		var out bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)
 		cmd.SetArgs(args)
 		err := cmd.ExecuteContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-		if err == nil {
-			if args[0] == "list" {
-				assertions.Equal(1, readOpens)
-				assertions.Equal(0, writeOpens)
-			} else {
-				assertions.Equal(0, readOpens)
-				assertions.Equal(1, writeOpens)
-			}
-		}
 		return out.String(), err
 	}
 	out, err := run("set", "1", "room", "cold")
@@ -89,7 +65,7 @@ func TestPolicyCommandRoutesToDaemon(t *testing.T) {
 	}, `{"type":"complete"}`)
 	ctx := configureRemoteDaemonForTest(t, server.URL)
 	cmd := &cobra.Command{Use: "msgvault"}
-	cmd.AddCommand(newPolicyCmd())
+	cmd.AddCommand(newPolicyCmd(nil))
 	cmd.SetArgs([]string{"policy", "set", "1", "room", "cold"})
 	require.NoError(t, cmd.ExecuteContext(ctx))
 	assertions.Equal(1, int(requests.Load()))

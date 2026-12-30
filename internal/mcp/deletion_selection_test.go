@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 func TestDeletionSelectionToolsFollowStageDeletion(t *testing.T) {
@@ -106,4 +107,12 @@ func toolMaps(t *testing.T, value any) []map[string]any {
 		tools = append(tools, tool)
 	}
 	return tools
+}
+
+func TestDeletionSelectionDescriptionNamesModeWithoutQuery(t *testing.T) {
+	selection := generated.ExploreSelection{Mode: "all_matching"}
+	assert.Equal(t, "selection: all_matching", deletionSelectionDescription(selection))
+	blank := " "
+	selection.Predicate.Query = &blank
+	assert.Equal(t, "selection: all_matching", deletionSelectionDescription(selection))
 }

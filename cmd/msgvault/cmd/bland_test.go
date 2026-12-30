@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/bland"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -112,11 +111,9 @@ func TestBlandSyncContinuesPastBrokenSources(t *testing.T) {
 	t.Cleanup(func() { newBlandClient, syncBlandLimit = previousClient, previousLimit })
 	newBlandClient = func(_, token string) *bland.Client { return bland.NewClient(srv.URL+"/v1", token) }
 	syncBlandLimit = 1
-	st, err := store.Open(cfg.DatabaseDSN())
-	requirements.NoError(err)
-	requirements.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	for _, id := range []string{"nokey", "work"} {
-		_, err = st.GetOrCreateSource(bland.SourceType, id)
+		_, err := st.GetOrCreateSource(bland.SourceType, id)
 		requirements.NoError(err)
 	}
 	requirements.NoError(st.Close())
@@ -125,7 +122,7 @@ func TestBlandSyncContinuesPastBrokenSources(t *testing.T) {
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	err = syncBlandCmd.RunE(cmd, nil)
+	err := syncBlandCmd.RunE(cmd, nil)
 	requirements.ErrorContains(err, `bland call source "removed" is not registered; run msgvault add-bland removed first`)
 	requirements.ErrorContains(err, `[[bland]] entry "nokey" has no API key`)
 	assertions.Contains(out.String(), "Syncing Bland calls for work")

@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestRunServeFailedRestartKeepsRunningDaemonKey(t *testing.T) { //nolint:paralleltest // process environment and daemon lifecycle
@@ -32,6 +33,7 @@ func TestRunServeFailedRestartKeepsRunningDaemonKey(t *testing.T) { //nolint:par
 	t.Setenv("MSGVAULT_REMOTE_URL", "")
 	t.Setenv("MSGVAULT_ALLOW_INSECURE", "false")
 	home := t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, filepath.Join(home, "msgvault.db"))
 	path := filepath.Join(home, "config.toml")
 	require.NoError(os.WriteFile(path, []byte("[server]\nbind_addr = '127.0.0.1'\napi_port = 0\ndaemon_auto_start = false\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n"), 0o600))
 	running, err := config.Load(path, home)
@@ -82,6 +84,7 @@ func TestRunServeRejectedContenderKeepsRunningDaemonKey(t *testing.T) { //nolint
 	t.Setenv("MSGVAULT_REMOTE_URL", "")
 	t.Setenv("MSGVAULT_ALLOW_INSECURE", "false")
 	home := t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, filepath.Join(home, "msgvault.db"))
 	path := filepath.Join(home, "config.toml")
 	require.NoError(os.WriteFile(path, []byte("[server]\nbind_addr = '127.0.0.1'\napi_port = 0\ndaemon_auto_start = false\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n"), 0o600))
 	running, err := config.Load(path, home)
@@ -173,6 +176,7 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 	assert := assert.New(t)
 	require := require.New(t)
 	home := t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, filepath.Join(home, "msgvault.db"))
 	t.Setenv("MSGVAULT_HOME", home)
 	t.Setenv("MSGVAULT_BIND_ADDR", "0.0.0.0")
 	t.Setenv("MSGVAULT_API_PORT", "0")

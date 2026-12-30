@@ -64,6 +64,7 @@ func (e morePagesEngine) SearchPeople(ctx context.Context, request query.PersonS
 }
 
 func TestPagedExploreSearchRejectsBadSemanticCursors(t *testing.T) {
+	t.Parallel()
 	endpoints := []struct {
 		path string
 		body string

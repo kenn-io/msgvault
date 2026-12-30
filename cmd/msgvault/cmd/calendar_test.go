@@ -218,6 +218,7 @@ func TestAddCalendarHeadlessNormalizesAccountEmail(t *testing.T) {
 		OAuth:   config.OAuthConfig{ClientSecrets: secretsPath},
 	}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	addCmd := newAddCalendarLocalCmd()

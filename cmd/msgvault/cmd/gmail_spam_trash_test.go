@@ -23,6 +23,7 @@ func TestSyncFullGmailSkipsSpamTrashBeforeAccountRegistration(t *testing.T) {
 	const email = "user@example.com"
 	_, state := setupCommandOAuth(t)
 	state.cfg.Analytics.AutoBuildCache = false
+	testutil.WriteSQLiteTestArchive(t, state.cfg.DatabaseDSN())
 	state.cfg.Accounts = []config.AccountSchedule{
 		{Email: "User@Example.com", GmailSkipSpamTrash: true},
 	}

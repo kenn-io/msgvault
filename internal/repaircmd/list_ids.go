@@ -19,7 +19,7 @@ modifying the archive. Pass --apply to write the repaired values. This command
 works entirely offline and never contacts a provider.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !c.IsSubprocess() {
+			if c.Proxy != nil {
 				return c.Proxy(cmd, args)
 			}
 			return c.runListIDs(cmd, apply)
@@ -34,22 +34,7 @@ func (c Commands) runListIDs(cmd *cobra.Command, apply bool) error {
 	if err != nil {
 		return err
 	}
-	cfg := rt.Config
-	var (
-		st      *store.Store
-		cleanup func()
-	)
-	if apply {
-		st, cleanup, err = rt.OpenWritable(cmd.Context())
-	} else {
-		st, err = store.OpenReadOnly(cfg.DatabaseDSN())
-		cleanup = func() { _ = st.Close() }
-	}
-	if err != nil {
-		return fmt.Errorf("open archive for List-Id repair: %w", err)
-	}
-	defer cleanup()
-
+	st := rt.Store
 	summary, err := st.RepairListIDs(cmd.Context(), store.ListIDRepairOptions{Apply: apply}, nil)
 	if err != nil {
 		return fmt.Errorf("repair List-Id values: %w", err)

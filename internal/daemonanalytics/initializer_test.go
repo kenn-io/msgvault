@@ -84,14 +84,12 @@ func TestPrepareDaemonAnalyticsEngineDuckDBKeepsGeneralSQLiteQueries(t *testing.
 func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := publishedStore(t)
+	publish := withholdCacheState(t, c)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
-	startup.Build = func(ctx context.Context, fullRebuild bool) error {
-		_, err := cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), fullRebuild)
-		return err
-	}
+	startup.Build = func(context.Context, bool) error { return publish() }
 
 	initial := query.NewEngine(s.DB(), false)
 	srv := api.NewServerWithOptions(api.ServerOptions{
@@ -126,26 +124,18 @@ func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
 func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	c, s := cachetest.OpenAnalyticsStore(t)
+	c, s := publishedStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
-	requirements.NoError(err)
-	state.SchemaVersion--
-	encoded, err := json.Marshal(state)
-	requirements.NoError(err)
-	requirements.NoError(os.WriteFile(cachepub.CacheStatePath(c.AnalyticsDir()), encoded, 0o600))
+	publish := editCacheState(t, c, func(state *cachepub.CacheSyncState) { state.SchemaVersion-- })
 	started := make(chan struct{})
 	release := make(chan struct{})
-	startup.Build = func(ctx context.Context, full bool) error {
+	startup.Build = func(ctx context.Context, _ bool) error {
 		close(started)
 		select {
 		case <-release:
-			_, err := cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
-			return err
+			return publish()
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -254,12 +244,10 @@ func TestCloseDaemonAnalyticsEnginesRequiresInitializerCompletion(t *testing.T) 
 
 func TestStartDaemonAnalyticsInitializerValidCacheWaitsForDuckDB(t *testing.T) {
 	require := require.New(t)
-	c, st := cachetest.OpenAnalyticsStore(t)
+	c, st := publishedStore(t)
 	startup := testStartup()
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
 	started, release := make(chan struct{}), make(chan struct{})
 	oldOpen := openDaemonDuckDBEngineForRun
 	openDaemonDuckDBEngineForRun = func(ctx context.Context, c *config.Config, st *store.Store) (*queryanalytics.Engine, error) {
@@ -294,18 +282,14 @@ func TestStartDaemonAnalyticsInitializerFullRebuildFailure(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			require := require.New(t)
 			assertions := assert.New(t)
-			c, st := cachetest.OpenAnalyticsStore(t)
+			c, st := stalePublishedStore(t)
 			startup := testStartup()
 			c.Analytics.Engine = config.AnalyticsEngineAuto
 			c.Analytics.AutoBuildCache = true
-			if scenario != "absent" {
-				publishStaleTestCache(t, c, st)
-				state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
-				require.NoError(err)
-				state.FullRebuildRequired = true
-				encoded, err := json.Marshal(state)
-				require.NoError(err)
-				require.NoError(os.WriteFile(cachepub.CacheStatePath(c.AnalyticsDir()), encoded, 0o600))
+			if scenario == "absent" {
+				require.NoError(os.RemoveAll(c.AnalyticsDir()))
+			} else {
+				editCacheState(t, c, func(state *cachepub.CacheSyncState) { state.FullRebuildRequired = true })
 			}
 			initial := query.NewEngine(st.DB(), false)
 			srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: api.AnalyticsModeSQLFallback, Logger: slog.Default()})
@@ -340,19 +324,17 @@ func TestOpenDaemonAnalyticsEngineFullRebuildHook(t *testing.T) {
 			}
 			t.Run(fmt.Sprintf("%s/%s", mode, intent), func(t *testing.T) {
 				require := require.New(t)
-				c, st := cachetest.OpenAnalyticsStore(t)
+				c, st := stalePublishedStore(t)
 				startup := testStartup()
 				c.Analytics.Engine = mode
 				c.Analytics.AutoBuildCache = true
-				publishStaleTestCache(t, c, st)
 				fired := false
 				calls := 0
-				build := func(ctx context.Context, full bool) error {
+				build := func(_ context.Context, full bool) error {
 					calls++
 					assert.Equal(t, intent == IntentFull, full)
 					assert.Equal(t, mode == config.AnalyticsEngineAuto && full, fired)
-					_, err := cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
-					return err
+					return nil
 				}
 				if intent == IntentNone {
 					startup.Build = build

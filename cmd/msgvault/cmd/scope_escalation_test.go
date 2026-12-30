@@ -356,6 +356,7 @@ func TestAddCalendarHeadless_PrintsInstructionsAndPreservesToken(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = os.Getenv("MSGVAULT_HOME")
 	cfg.Data.DataDir = cfg.HomeDir
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	cfg.OAuth.ClientSecrets = filepath.Join(cfg.HomeDir, "client_secret.json")
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	addCmd.SetContext(testCtx)

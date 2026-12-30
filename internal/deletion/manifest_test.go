@@ -1089,7 +1089,7 @@ func TestManager_CheckpointCancelSerialize(t *testing.T) {
 
 	// Complete the manifest's atomic write, then release the lock.
 	m.Execution.LastProcessedIndex = 5
-	require.NoError(writeManifestAtomic(m, inProgressPath), "writeManifestAtomic")
+	require.NoError(mgr.writeManifestAtomic(m, inProgressPath), "writeManifestAtomic")
 	require.NoError(held.Unlock(), "Unlock")
 
 	require.NoError(<-cancelDone, "CancelManifest")
@@ -1294,7 +1294,7 @@ func TestManager_ClaimManifest_ResumePreservesProgress(t *testing.T) {
 	m.Status = StatusInProgress
 	m.Execution = original
 	require.NoError(
-		writeManifestAtomic(m, filepath.Join(mgr.InProgressDir(), m.ID+".json")),
+		mgr.writeManifestAtomic(m, filepath.Join(mgr.InProgressDir(), m.ID+".json")),
 		"seed in_progress state",
 	)
 
@@ -1397,7 +1397,7 @@ func TestManager_FinalizeInProgress_RemovesStalePending(t *testing.T) {
 	m.Status = StatusInProgress
 	m.Execution = &Execution{StartedAt: time.Now(), Method: MethodTrash}
 	require.NoError(
-		writeManifestAtomic(m, filepath.Join(mgr.InProgressDir(), m.ID+".json")),
+		mgr.writeManifestAtomic(m, filepath.Join(mgr.InProgressDir(), m.ID+".json")),
 		"publish in_progress copy",
 	)
 	_, err := os.Stat(filepath.Join(mgr.PendingDir(), m.ID+".json"))
@@ -1428,7 +1428,7 @@ func TestManager_GetManifest_PrefersInProgressOverStalePending(t *testing.T) {
 	m.Status = StatusInProgress
 	m.Execution = &Execution{StartedAt: time.Now(), Method: MethodTrash, LastProcessedIndex: 3}
 	require.NoError(
-		writeManifestAtomic(m, filepath.Join(mgr.InProgressDir(), m.ID+".json")),
+		mgr.writeManifestAtomic(m, filepath.Join(mgr.InProgressDir(), m.ID+".json")),
 		"publish in_progress copy",
 	)
 
@@ -1462,7 +1462,7 @@ func TestManager_CancelManifest_PrefersInProgressOverStalePending(t *testing.T) 
 	m.Status = StatusInProgress
 	m.Execution = &Execution{StartedAt: time.Now(), Method: MethodTrash}
 	require.NoError(
-		writeManifestAtomic(m, filepath.Join(mgr.InProgressDir(), m.ID+".json")),
+		mgr.writeManifestAtomic(m, filepath.Join(mgr.InProgressDir(), m.ID+".json")),
 		"publish in_progress copy",
 	)
 	_, err := os.Stat(filepath.Join(mgr.PendingDir(), m.ID+".json"))

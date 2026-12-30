@@ -283,13 +283,7 @@ func TestStageDeletionSelectionRequiresAndConsumesExactPreflightAuthority(t *tes
 	st := &deletionMockStore{}
 	srv := newDeletionTestServer(t, st, engine)
 
-	explore := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["1"]}]}`)
-	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
-	var explored struct {
-		CacheRevision string `json:"cache_revision"`
-	}
-	requirements.NoError(json.Unmarshal(explore.Body.Bytes(), &explored))
-	selection := fmt.Sprintf(`{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["1"]}]},"exclusions":["source:1:message:m1"],"cache_revision":%q}`, explored.CacheRevision)
+	selection := fmt.Sprintf(`{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["1"]}]},"exclusions":["source:1:message:m1"],"cache_revision":%q}`, cacheRevision(t, srv))
 
 	withoutPreflight := postDeletions(t, srv, `{"selection":`+selection+`}`)
 	assertions.Equal(http.StatusPreconditionRequired, withoutPreflight.Code, withoutPreflight.Body.String())
@@ -371,13 +365,7 @@ func preflightDeletionSelection(t *testing.T, srv *Server) (selection, token str
 	t.Helper()
 	requirements := require.New(t)
 
-	explore := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["1"]}]}`)
-	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
-	var explored struct {
-		CacheRevision string `json:"cache_revision"`
-	}
-	requirements.NoError(json.Unmarshal(explore.Body.Bytes(), &explored))
-	selection = fmt.Sprintf(`{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["1"]}]},"exclusions":["source:1:message:m1"],"cache_revision":%q}`, explored.CacheRevision)
+	selection = fmt.Sprintf(`{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["1"]}]},"exclusions":["source:1:message:m1"],"cache_revision":%q}`, cacheRevision(t, srv))
 
 	preflight := postExploreJSON(t, srv, "/api/v1/explore/preflight", `{"selection":`+selection+`}`)
 	requirements.Equal(http.StatusOK, preflight.Code, preflight.Body.String())
@@ -465,15 +453,9 @@ func TestStageDeletionStagesDeletableSubsetOfMixedSelection(t *testing.T) {
 	st := &deletionMockStore{}
 	srv := newDeletionTestServer(t, st, engine)
 
-	explore := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["1"]}]}`)
-	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
-	var explored struct {
-		CacheRevision string `json:"cache_revision"`
-	}
-	requirements.NoError(json.Unmarshal(explore.Body.Bytes(), &explored))
 	selection := fmt.Sprintf(
 		`{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["1"]}]},"cache_revision":%q}`,
-		explored.CacheRevision)
+		cacheRevision(t, srv))
 
 	preflight := postExploreJSON(t, srv, "/api/v1/explore/preflight", `{"selection":`+selection+`}`)
 	requirements.Equal(http.StatusOK, preflight.Code, preflight.Body.String())
@@ -519,15 +501,9 @@ func TestStageDeletionRejectsSelectionWithNothingDeletable(t *testing.T) {
 	st := &deletionMockStore{}
 	srv := newDeletionTestServer(t, st, engine)
 
-	explore := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["2"]}]}`)
-	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
-	var explored struct {
-		CacheRevision string `json:"cache_revision"`
-	}
-	requirements.NoError(json.Unmarshal(explore.Body.Bytes(), &explored))
 	selection := fmt.Sprintf(
 		`{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}`,
-		explored.CacheRevision)
+		cacheRevision(t, srv))
 
 	preflight := postExploreJSON(t, srv, "/api/v1/explore/preflight", `{"selection":`+selection+`}`)
 	requirements.Equal(http.StatusOK, preflight.Code, preflight.Body.String())

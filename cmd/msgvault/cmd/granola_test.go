@@ -124,6 +124,7 @@ func TestManualGranolaPartialImportRefreshesCacheBeforeReturningError(t *testing
 	installGranolaClientFactory(t, server.URL)
 	markDaemonCLISubprocessForTest(t)
 	testCfg := lifecycleTestConfig(dataDir)
+	testutil.WriteSQLiteTestArchive(t, testCfg.DatabaseDSN())
 	testCfg.Granola = []config.GranolaSource{{
 		Identifier:   "work",
 		AccountEmail: "user-a@example.com",
@@ -273,6 +274,7 @@ func TestManualGranolaLaterFailureRefreshesEarlierSourceWrites(t *testing.T) {
 	t.Cleanup(func() { newGranolaClient = savedFactory })
 	markDaemonCLISubprocessForTest(t)
 	testCfg := lifecycleTestConfig(dataDir)
+	testutil.WriteSQLiteTestArchive(t, testCfg.DatabaseDSN())
 	testCfg.Granola = []config.GranolaSource{
 		{Identifier: "first", AccountEmail: "user-a@example.com", APIKey: "grn_clean"},
 		{Identifier: "second", AccountEmail: "user-b@example.com", APIKey: "grn_partial"},

@@ -1,4 +1,4 @@
-package cmd
+package repaircmd
 
 import (
 	"bytes"
@@ -32,15 +32,12 @@ func TestRepairDerivedTargetsRejectsUnknownSourceType(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_, err := st.GetOrCreateSource("gmail", "inbox@example.net")
 	require.NoError(err)
-	saved := repairDerivedSourceTypes
-	t.Cleanup(func() { repairDerivedSourceTypes = saved })
-
-	repairDerivedSourceTypes = []string{"gmial"}
-	_, err = repairDerivedTargets(st)
+	opts := DerivedOptions{SourceTypes: []string{"gmial"}}
+	_, err = opts.targets(t.Context(), st)
 	require.ErrorContains(err, `no source of type "gmial" to repair`)
 
-	repairDerivedSourceTypes = []string{"gmail"}
-	targets, err := repairDerivedTargets(st)
+	opts.SourceTypes = []string{"gmail"}
+	targets, err := opts.targets(t.Context(), st)
 	require.NoError(err)
 	require.Len(targets, 1)
 }

@@ -12,6 +12,7 @@ import (
 )
 
 func TestFilesSearchRetainsCachedAttachmentAfterProviderResync(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	f := newExploreIdentityAPIFixture(t)
