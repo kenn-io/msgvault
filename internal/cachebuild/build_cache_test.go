@@ -1601,7 +1601,7 @@ func TestBuildCache_ExportsMessageAndAttachmentValues(t *testing.T) {
 				{int64(2), "Re: Hello", nil, true, false, int64(2024)},
 				{int64(3), "Follow up", nil, false, true, int64(2024)},
 				{int64(7), "Old Message", nil, false, false, int64(2020)},
-			}, values(`SELECT id, subject, list_id, hidden_text_present, deleted_from_source_at IS NOT NULL, CAST(year AS BIGINT)
+			}, values(`SELECT id, subject, list_id, CAST(hidden_text_present AS BOOLEAN), deleted_from_source_at IS NOT NULL, CAST(year AS BIGINT)
 				FROM messages WHERE id NOT IN (4, 5) ORDER BY id`))
 			for _, year := range []string{"2020", "2024"} {
 				shards, err := filepath.Glob(filepath.Join(analyticsDir, "messages", "year="+year, "*.parquet"))
