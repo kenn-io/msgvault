@@ -1149,12 +1149,12 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.Len(tl.Days[0].Notes, 1)
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "Manual note before activity build")
-		assert.Contains(md, "Conversations will appear when activity has been indexed.")
+		assert.Contains(md, "Activity, history, and contact details may be incomplete until indexing finishes.")
 		tl.Days[0].Notes = nil
 		tl.ActivityUninitialized = false
 		md = timeline.Markdown(tl)
 		assert.Contains(md, "- (no projected activity)")
-		assert.NotContains(md, "Conversations will appear when activity has been indexed.")
+		assert.NotContains(md, "Activity, history, and contact details may be incomplete until indexing finishes.")
 	})
 
 	t.Run("over ten upcoming meetings tomorrow caps at ten and sets Truncated", func(t *testing.T) {

@@ -542,6 +542,9 @@ func TestTimelineDuringFirstIndex(t *testing.T) {
 	for _, date := range []time.Time{day, day.AddDate(0, 0, 1)} {
 		f.PersistEmail(storetest.EmailSpec{From: "sender@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: date})
 	}
+	sender := f.EnsureParticipant("sender@example.test", "Sender", "example.test")
+	_, _, err := f.Store.CreatePersonFromParticipant(sender)
+	require.NoError(t, err)
 	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC", BatchSize: 1, MaxBatches: 1})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
@@ -550,7 +553,7 @@ func TestTimelineDuringFirstIndex(t *testing.T) {
 	sched := newMockScheduler()
 	srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: sched, Logger: testLogger()})
 	t.Cleanup(func() { shutdownLoopServer(t, srv) })
-	for _, query := range []string{"?date=2024-02-01", ""} {
+	for _, query := range []string{"?date=2024-02-01", "", "?with=sender@example.test"} {
 		rec := httptest.NewRecorder()
 		srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline"+query, nil))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -558,8 +561,18 @@ func TestTimelineDuringFirstIndex(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
 		assert.True(t, tl.ActivityUninitialized)
 		assert.True(t, tl.ActivityPending)
-		assert.Empty(t, tl.History)
-		if query != "" {
+		switch query {
+		case "":
+			require.Len(t, tl.History, 1)
+			assert.Equal(t, day.Format(time.DateOnly), tl.History[0].Time.Format(time.DateOnly))
+		case "?with=sender@example.test":
+			require.NotNil(t, tl.Person)
+			assert.Positive(t, tl.Person.PersonID)
+			assert.Zero(t, tl.Person.InteractionCount)
+			assert.Nil(t, tl.Person.LastContactAt)
+			assert.Empty(t, tl.Person.CadenceStatus)
+		default:
+			assert.Empty(t, tl.History)
 			require.Len(t, tl.Days, 1)
 			assert.NotEmpty(t, tl.Days[0].Bursts)
 		}

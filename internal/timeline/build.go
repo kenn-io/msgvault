@@ -233,7 +233,7 @@ func buildLatestDay(ctx context.Context, src Sources, req Request, loc *time.Loc
 	if err := buildDay(ctx, src, req, loc, now, out); err != nil {
 		return err
 	}
-	if out.ActivityUninitialized || req.Date != "" || req.From != "" || req.To != "" || req.Days != 0 {
+	if req.Date != "" || req.From != "" || req.To != "" || req.Days != 0 {
 		return nil
 	}
 	for _, day := range out.Days {
@@ -531,15 +531,17 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 	}
 
 	if target.PersonID > 0 {
-		if state, err := src.Store.ContactStateContext(ctx, target.PersonID, now); err == nil {
-			header.FirstContactAt = state.FirstContactAt
-			header.LastContactAt = state.LastContactAt
-			header.LastInboundAt = state.LastInboundAt
-			header.LastOutboundAt = state.LastOutboundAt
-			header.InteractionCount = state.InteractionCount
-			header.InferredChannel = string(state.InferredChannel)
-			header.CadenceStatus = state.CadenceStatus
-			header.CadenceDueAt = state.CadenceDueAt
+		if !out.ActivityUninitialized {
+			if state, err := src.Store.ContactStateContext(ctx, target.PersonID, now); err == nil {
+				header.FirstContactAt = state.FirstContactAt
+				header.LastContactAt = state.LastContactAt
+				header.LastInboundAt = state.LastInboundAt
+				header.LastOutboundAt = state.LastOutboundAt
+				header.InteractionCount = state.InteractionCount
+				header.InferredChannel = string(state.InferredChannel)
+				header.CadenceStatus = state.CadenceStatus
+				header.CadenceDueAt = state.CadenceDueAt
+			}
 		}
 		if brief, err := src.Store.GetPersonBriefContext(ctx, target.PersonID, 0); err == nil && brief != nil && strings.TrimSpace(brief.RenderedText) != "" {
 			clipped := clipText(brief.RenderedText, maxBriefRunes)
