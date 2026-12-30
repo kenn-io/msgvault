@@ -1980,9 +1980,6 @@ func (imp *Importer) persistPage(
 						if err := imp.store.ReplaceMessageDiscordAttachmentsContext(ctx, messageID, current.Attachments); err != nil {
 							return fmt.Errorf("persist Discord message %s attachment metadata: %w", message.ID, err)
 						}
-						if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-							return fmt.Errorf("recompute Discord message %s attachment metadata: %w", message.ID, err)
-						}
 					}
 				}
 			}

@@ -147,8 +147,8 @@ func mapMessage(message *Message, conversationID, sourceID int64, channelNames m
 			ReceivedAt:      sql.NullTime{Time: message.Timestamp, Valid: !message.Timestamp.IsZero()},
 			Snippet:         sql.NullString{String: discordSnippet(body), Valid: body != ""},
 			SizeEstimate:    int64(len(raw)),
-			HasAttachments:  len(attachments) > 0,
-			AttachmentCount: len(attachments),
+			// Attachment replacement counts the rows that survive the import.
+			PreserveAttachmentStats: true,
 		},
 		BodyText:    body,
 		Metadata:    metadata,
