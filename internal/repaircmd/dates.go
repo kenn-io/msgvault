@@ -128,7 +128,7 @@ func (c Commands) runDates(
 		return fmt.Errorf("write date repair ledger: %w", err)
 	}
 
-	usesAnalyticsCache := dateRepairUsesAnalyticsCache(cfg.DatabaseDSN())
+	usesAnalyticsCache := !st.IsPostgreSQL()
 	if usesAnalyticsCache {
 		releaseCacheLocks, err := cachebuild.LockCacheAndInvalidateSyncState(ctx, st, cfg.AnalyticsDir(), cmd.OutOrStdout())
 		if err != nil {
@@ -210,10 +210,6 @@ func (c Commands) runDates(
 		return fmt.Errorf("write completed date repair summary: %w", err)
 	}
 	return nil
-}
-
-func dateRepairUsesAnalyticsCache(dsn string) bool {
-	return !store.IsPostgresURL(dsn)
 }
 
 func applyPlannedDateRepairs(

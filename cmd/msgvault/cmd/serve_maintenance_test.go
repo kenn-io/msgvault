@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -368,7 +369,7 @@ func stubLockedCache(t *testing.T) {
 		}
 		held, err := lock.TryLock()
 		if err != nil {
-			return err
+			return fmt.Errorf("probe builder lock: %w", err)
 		}
 		if held {
 			return errors.Join(errors.New("builder lock released before publication"), lock.Unlock())
@@ -464,6 +465,36 @@ func TestDaemonArchiveCancelRepairWaitingForBuilder(t *testing.T) {
 	}
 	out, err := maintenanceOutput(t.Context(), a, "remove-account", "fixture@example.test", "--dry-run")
 	cancel()
-	assert.ErrorIs(t, <-done, context.Canceled)
+	require.ErrorIs(t, <-done, context.Canceled)
 	require.NoError(t, err, out)
+}
+
+func TestDaemonArchivePostgresRepairsSkipAnalytics(t *testing.T) {
+	if !store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+		t.Skip("requires PostgreSQL")
+	}
+	cfg := sourceTestConfig(t)
+	st := testutil.NewTestStore(t)
+	require.True(t, st.IsPostgreSQL())
+	cfg.Data.DatabaseURL = os.Getenv("MSGVAULT_TEST_DB")
+	a := &storeAPIAdapter{store: st, config: cfg}
+	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture@example.test", "test", "Subject", "Body")
+	require.NoError(t, err)
+	actual := time.Date(2012, 4, 3, 10, 0, 0, 0, time.UTC)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET sent_at=?,internal_date=? WHERE id=?"), time.Unix(0, 0).UTC(), actual, id)
+	require.NoError(t, err)
+	out, err := maintenanceOutput(t.Context(), a, "repair-dates", "--apply")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Analytics cache not used for PostgreSQL.")
+	var text strings.Builder
+	err = a.RunCLIRepairEncoding(t.Context(), func(e api.CLIRepairEncodingEvent) error {
+		text.WriteString(e.Data)
+		return nil
+	})
+	require.NoError(t, err, text.String())
+	assert.Contains(t, text.String(), "No text fields needed repair.")
+	assert.NotContains(t, text.String(), "Analytics cache rebuilt.")
+	var date time.Time
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT sent_at FROM messages WHERE id=?"), id).Scan(&date))
+	assert.True(t, actual.Equal(date))
 }

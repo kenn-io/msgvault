@@ -86,11 +86,7 @@ func TestRunEmbeddingsRetire_PG_DeletesEmbeddings(t *testing.T) {
 	require.Equal(3, countEmbeddingRowsPG(t, db, gen), "precondition: vectors present before retire")
 
 	savedCfg := cfg
-
-	defer func() {
-		cfg = savedCfg
-
-	}()
+	defer func() { cfg = savedCfg }()
 	cfg = &config.Config{}
 	cfg.Data.DatabaseURL = dsn
 	testCtx := embeddingTestContext(t, cfg)
@@ -136,11 +132,7 @@ func TestRunEmbeddingsActivate_PG_AutoRetireDeletesPrevious(t *testing.T) {
 	genB := seedGenWithEmbeddingsPG(t, pgb, dsn, 3, 4)
 
 	savedCfg := cfg
-
-	defer func() {
-		cfg = savedCfg
-
-	}()
+	defer func() { cfg = savedCfg }()
 	cfg = &config.Config{}
 	cfg.Data.DatabaseURL = dsn
 	testCtx := embeddingTestContext(t, cfg)

@@ -760,7 +760,9 @@ func acquireCacheBuildLock(ctx context.Context, analyticsDir string, out io.Writ
 	if locked, err := buildLock.TryLock(); err != nil {
 		return nil, fmt.Errorf("acquire cache build lock: %w", err)
 	} else if !locked {
-		fmt.Fprintln(out, "Waiting for another msgvault process to finish a cache build...")
+		if _, err := fmt.Fprintln(out, "Waiting for another msgvault process to finish a cache build..."); err != nil {
+			return nil, fmt.Errorf("report cache lock wait: %w", err)
+		}
 		if _, err := buildLock.TryLockContext(ctx, BuilderLockPollInterval); err != nil {
 			return nil, fmt.Errorf("acquire cache build lock: %w", err)
 		}

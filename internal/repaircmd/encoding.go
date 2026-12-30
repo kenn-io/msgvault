@@ -26,9 +26,8 @@ func (rt Runtime) RepairEncoding(ctx context.Context, out, stderr io.Writer) (ru
 	cfg := rt.Config
 	logger := rt.Logger
 	s := rt.Store
-	dbPath := cfg.DatabaseDSN()
 	analyticsDir := cfg.AnalyticsDir()
-	usesAnalyticsCache := dateRepairUsesAnalyticsCache(dbPath)
+	usesAnalyticsCache := !s.IsPostgreSQL()
 	if usesAnalyticsCache {
 		releaseCacheLocks, err := cachebuild.LockCacheAndInvalidateSyncState(ctx, s, analyticsDir, out)
 		if err != nil {
@@ -55,7 +54,7 @@ func (rt Runtime) RepairEncoding(ctx context.Context, out, stderr io.Writer) (ru
 	// No-op when vector search is disabled — the column is harmless.
 	if len(reembedNeededIDs) > 0 {
 		if err := repairResetEmbeddings(ctx, s, reembedNeededIDs, cfg, out); err != nil {
-			fmt.Fprintf(stderr, "Warning: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "Warning: %v\n", err)
 		}
 	}
 
@@ -65,7 +64,7 @@ func (rt Runtime) RepairEncoding(ctx context.Context, out, stderr io.Writer) (ru
 	if buildErr := rt.RebuildLocked(ctx); buildErr != nil {
 		return fmt.Errorf("encoding repair completed, but analytics cache refresh failed: %w", buildErr)
 	}
-	fmt.Fprintln(out, "\nAnalytics cache rebuilt.")
+	_, _ = fmt.Fprintln(out, "\nAnalytics cache rebuilt.")
 	return nil
 }
 
@@ -116,7 +115,7 @@ func repairResetEmbeddings(ctx context.Context, s *store.Store, reembedNeededIDs
 		return fmt.Errorf("failed to mark %d repaired message(s) for re-embedding: %w",
 			len(reembedNeededIDs), err)
 	}
-	fmt.Fprintf(out, "Marked %d message(s) for re-embedding.\n", len(reembedNeededIDs))
+	_, _ = fmt.Fprintf(out, "Marked %d message(s) for re-embedding.\n", len(reembedNeededIDs))
 
 	// 3. Lower the watermark below the smallest repaired id. Clearing embed_gen
 	//    is not enough on its own: an incremental embed run resumes from the
@@ -191,57 +190,57 @@ func repairEncoding(ctx context.Context, s *store.Store, logger *slog.Logger, ou
 
 	// Summary
 	if stats.unrepairedIDs > 0 {
-		fmt.Fprintf(stderr, "Warning: %d RFC 822 Message-ID value(s) contain invalid UTF-8 and were left unchanged to avoid identifier collisions. Recover their original values separately from a verified source; the analytics cache exports them as NULL.\n", stats.unrepairedIDs)
+		_, _ = fmt.Fprintf(stderr, "Warning: %d RFC 822 Message-ID value(s) contain invalid UTF-8 and were left unchanged to avoid identifier collisions. Recover their original values separately from a verified source; the analytics cache exports them as NULL.\n", stats.unrepairedIDs)
 	}
 	total := stats.subjects + stats.bodyTexts + stats.bodyHTMLs + stats.snippets +
 		stats.displayNames + stats.labels + stats.filenames + stats.convTitles +
 		stats.convSourceIDs + stats.convPreviews + stats.emailAddrs + stats.domains
 	if total == 0 {
-		fmt.Fprintln(stats.out, "No text fields needed repair.")
+		_, _ = fmt.Fprintln(stats.out, "No text fields needed repair.")
 		return nil, nil
 	}
 
-	fmt.Fprintln(stats.out, "\n=== Repair Summary ===")
+	_, _ = fmt.Fprintln(stats.out, "\n=== Repair Summary ===")
 	if stats.subjects > 0 {
-		fmt.Fprintf(stats.out, "  Subjects:      %d\n", stats.subjects)
+		_, _ = fmt.Fprintf(stats.out, "  Subjects:      %d\n", stats.subjects)
 	}
 	if stats.bodyTexts > 0 {
-		fmt.Fprintf(stats.out, "  Body texts:    %d\n", stats.bodyTexts)
+		_, _ = fmt.Fprintf(stats.out, "  Body texts:    %d\n", stats.bodyTexts)
 	}
 	if stats.bodyHTMLs > 0 {
-		fmt.Fprintf(stats.out, "  Body HTMLs:    %d\n", stats.bodyHTMLs)
+		_, _ = fmt.Fprintf(stats.out, "  Body HTMLs:    %d\n", stats.bodyHTMLs)
 	}
 	if stats.snippets > 0 {
-		fmt.Fprintf(stats.out, "  Snippets:      %d\n", stats.snippets)
+		_, _ = fmt.Fprintf(stats.out, "  Snippets:      %d\n", stats.snippets)
 	}
 	if stats.displayNames > 0 {
-		fmt.Fprintf(stats.out, "  Display names: %d\n", stats.displayNames)
+		_, _ = fmt.Fprintf(stats.out, "  Display names: %d\n", stats.displayNames)
 	}
 	if stats.labels > 0 {
-		fmt.Fprintf(stats.out, "  Labels:        %d\n", stats.labels)
+		_, _ = fmt.Fprintf(stats.out, "  Labels:        %d\n", stats.labels)
 	}
 	if stats.filenames > 0 {
-		fmt.Fprintf(stats.out, "  Filenames:     %d\n", stats.filenames)
+		_, _ = fmt.Fprintf(stats.out, "  Filenames:     %d\n", stats.filenames)
 	}
 	if stats.convTitles > 0 {
-		fmt.Fprintf(stats.out, "  Conv titles:   %d\n", stats.convTitles)
+		_, _ = fmt.Fprintf(stats.out, "  Conv titles:   %d\n", stats.convTitles)
 	}
 	if stats.convSourceIDs > 0 {
-		fmt.Fprintf(stats.out, "  Conv src IDs:  %d\n", stats.convSourceIDs)
+		_, _ = fmt.Fprintf(stats.out, "  Conv src IDs:  %d\n", stats.convSourceIDs)
 	}
 	if stats.convPreviews > 0 {
-		fmt.Fprintf(stats.out, "  Conv previews: %d\n", stats.convPreviews)
+		_, _ = fmt.Fprintf(stats.out, "  Conv previews: %d\n", stats.convPreviews)
 	}
 	if stats.emailAddrs > 0 {
-		fmt.Fprintf(stats.out, "  Email addrs:   %d\n", stats.emailAddrs)
+		_, _ = fmt.Fprintf(stats.out, "  Email addrs:   %d\n", stats.emailAddrs)
 	}
 	if stats.domains > 0 {
-		fmt.Fprintf(stats.out, "  Domains:       %d\n", stats.domains)
+		_, _ = fmt.Fprintf(stats.out, "  Domains:       %d\n", stats.domains)
 	}
 	if stats.skippedRows > 0 {
-		fmt.Fprintf(stats.out, "  Skipped rows:  %d (scan errors)\n", stats.skippedRows)
+		_, _ = fmt.Fprintf(stats.out, "  Skipped rows:  %d (scan errors)\n", stats.skippedRows)
 	}
-	fmt.Fprintf(stats.out, "  Total fields:  %d\n", total)
+	_, _ = fmt.Fprintf(stats.out, "  Total fields:  %d\n", total)
 	return reembedNeededIDs, nil
 }
 
@@ -301,7 +300,7 @@ func (r *messageRepair) recoverText(ctx context.Context, s *store.Store) error {
 }
 
 func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) (reembedNeededIDs []int64, err error) {
-	fmt.Fprintln(stats.out, "Scanning messages for invalid UTF-8...")
+	_, _ = fmt.Fprintln(stats.out, "Scanning messages for invalid UTF-8...")
 
 	db := s.DB()
 	const fields = `
@@ -375,7 +374,7 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 			count++
 			scanned++
 			if scanned%100000 == 0 {
-				fmt.Fprintf(stats.out, "Scanned %d messages...\n", scanned)
+				_, _ = fmt.Fprintf(stats.out, "Scanned %d messages...\n", scanned)
 			}
 			// Message-ID is an identity key. Preserve the original bytes.
 			if !utf8.ValidString(messageID.String) {
@@ -509,9 +508,9 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 	}
 
 	if totalRepaired > 0 {
-		fmt.Fprintf(stats.out, "Repaired %d messages\n", totalRepaired)
+		_, _ = fmt.Fprintf(stats.out, "Repaired %d messages\n", totalRepaired)
 	} else {
-		fmt.Fprintln(stats.out, "No message text fields needed repair")
+		_, _ = fmt.Fprintln(stats.out, "No message text fields needed repair")
 	}
 	return reembedNeededIDs, nil
 }
@@ -538,7 +537,7 @@ func repairDisplayNames(ctx context.Context, s *store.Store, stats *repairStats,
 	}
 
 	for _, table := range tables {
-		fmt.Fprintf(stats.out, "Scanning %s display names for invalid UTF-8...\n", table.name)
+		_, _ = fmt.Fprintf(stats.out, "Scanning %s display names for invalid UTF-8...\n", table.name)
 
 		totalRepaired, err := repairDisplayNameTable(ctx, s, table.name, table.query, table.updateStmt, stats, logger)
 		if err != nil {
@@ -546,7 +545,7 @@ func repairDisplayNames(ctx context.Context, s *store.Store, stats *repairStats,
 		}
 
 		if totalRepaired > 0 {
-			fmt.Fprintf(stats.out, "Repaired %d %s display names\n", totalRepaired, table.name)
+			_, _ = fmt.Fprintf(stats.out, "Repaired %d %s display names\n", totalRepaired, table.name)
 		}
 	}
 
@@ -650,7 +649,7 @@ func repairDisplayNameTable(ctx context.Context, s *store.Store, tableName, quer
 
 			scanned++
 			if scanned%100000 == 0 {
-				fmt.Fprintf(stats.out, "Scanned %d %s display names...\n", scanned, tableName)
+				_, _ = fmt.Fprintf(stats.out, "Scanned %d %s display names...\n", scanned, tableName)
 			}
 
 			if !utf8.ValidString(name) {
@@ -681,7 +680,7 @@ func repairDisplayNameTable(ctx context.Context, s *store.Store, tableName, quer
 // the final message state. The compare-and-set store update preserves a
 // preview changed after this scan and makes a failed run safe to retry.
 func repairConversationPreviews(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) error {
-	fmt.Fprintln(stats.out, "Scanning conversations.last_message_preview for invalid UTF-8...")
+	_, _ = fmt.Fprintln(stats.out, "Scanning conversations.last_message_preview for invalid UTF-8...")
 
 	type previewRepair struct {
 		id       int64
@@ -729,7 +728,7 @@ func repairConversationPreviews(ctx context.Context, s *store.Store, stats *repa
 		}
 	}
 	if repaired > 0 {
-		fmt.Fprintf(stats.out, "Repaired %d conversations.last_message_preview values\n", repaired)
+		_, _ = fmt.Fprintf(stats.out, "Repaired %d conversations.last_message_preview values\n", repaired)
 	}
 	return nil
 }
@@ -789,7 +788,7 @@ func repairOtherStrings(ctx context.Context, s *store.Store, stats *repairStats,
 	}
 
 	for _, table := range tables {
-		fmt.Fprintf(stats.out, "Scanning %s.%s for invalid UTF-8...\n", table.name, table.column)
+		_, _ = fmt.Fprintf(stats.out, "Scanning %s.%s for invalid UTF-8...\n", table.name, table.column)
 
 		totalRepaired, err := repairOtherStringColumn(
 			ctx,
@@ -801,7 +800,7 @@ func repairOtherStrings(ctx context.Context, s *store.Store, stats *repairStats,
 		}
 
 		if totalRepaired > 0 {
-			fmt.Fprintf(stats.out, "Repaired %d %s.%s values\n", totalRepaired, table.name, table.column)
+			_, _ = fmt.Fprintf(stats.out, "Repaired %d %s.%s values\n", totalRepaired, table.name, table.column)
 		}
 	}
 
@@ -841,7 +840,7 @@ func repairOtherStringColumn(ctx context.Context, s *store.Store, tableName, col
 
 			scanned++
 			if scanned%100000 == 0 {
-				fmt.Fprintf(stats.out, "Scanned %d %s.%s...\n", scanned, tableName, column)
+				_, _ = fmt.Fprintf(stats.out, "Scanned %d %s.%s...\n", scanned, tableName, column)
 			}
 
 			if !utf8.ValidString(value) {

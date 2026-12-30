@@ -1283,9 +1283,9 @@ func TestStoreAPIAdapterRepackAfterSuccessfulRemovalOnly(t *testing.T) {
 				_, err := f.Store.GetOrCreateSource("mbox", "account@example.com")
 				require.NoError(err)
 			}
-			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"remove-account", "account@example.com", "--yes"}}, nil)
+			out, err := maintenanceOutput(t.Context(), adapter, "remove-account", "account@example.com", "--yes")
 			if tt.wantRemoved {
-				require.NoError(err)
+				require.NoError(err, out)
 			} else {
 				require.Error(err)
 			}

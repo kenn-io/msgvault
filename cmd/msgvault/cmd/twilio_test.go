@@ -87,7 +87,6 @@ func TestFinishTwilioSyncRefreshesAfterWrites(t *testing.T) {
 }
 
 func TestTwilioCommandsUseDaemonRunner(t *testing.T) {
-
 	for _, command := range []*cobra.Command{newAddTwilioCmd(), newSyncTwilioCmd(&callSyncFlags{})} {
 		t.Run(command.Name(), func(t *testing.T) {
 			server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {

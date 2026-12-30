@@ -3,11 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -58,23 +54,6 @@ Examples:
 		cmd.AddCommand(newSyncBeeperRepairMergedCmd(nil))
 	}
 	return addManualSyncCacheFlags(cmd)
-}
-
-// withInterruptCancel derives a context canceled on SIGINT/SIGTERM, printing
-// note to stderr on the first signal. The returned stop must be deferred.
-func withInterruptCancel(cmd *cobra.Command, note string) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(cmd.Context())
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		select {
-		case <-sigChan:
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), note)
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, func() { signal.Stop(sigChan); cancel() }
 }
 
 // runConfiguredBeeperSync is the daemon scheduler entrypoint.

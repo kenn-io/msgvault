@@ -388,7 +388,8 @@ func TestDaemonResultCommandsRenderTextAndJSON(t *testing.T) {
 
 func executeResultCommand(t *testing.T, home string, stdout, stderr io.Writer, args []string) error {
 	t.Helper()
-	if args[0] != "deletion" && args[0] != "person" {
+	forwardedPerson := args[0] == "person" && (args[1] == "provider" || args[1] == "sweep" || args[1] == "enrichment")
+	if args[0] != "deletion" && !forwardedPerson {
 		return executeRootForTest(t.Context(), nil, stdout, stderr, append([]string{"--home", home}, args...)...)
 	}
 

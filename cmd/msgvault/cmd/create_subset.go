@@ -109,15 +109,15 @@ The database can be used directly:
 			return fmt.Errorf("resolve output path: %w", err)
 		}
 
-		fmt.Fprintf(cmd.ErrOrStderr(),
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 			"Copying %d messages from %s...\n", subsetRows, srcDBPath,
 		)
 		if subsetIncludeAttributes {
-			fmt.Fprintln(cmd.ErrOrStderr(),
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
 				"WARNING: --include-attributes copies every included person's and referenced organization's current and historical attribute values, including sensitive content, provenance references, and actor metadata.")
 		}
 		if subsetIncludeProfiles {
-			fmt.Fprintln(cmd.ErrOrStderr(),
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
 				"WARNING: --include-profiles copies each person's profile details, history, media, contacts, relationships, jobs, and linked organizations' profiles, contacts, and media. It also copies where values came from.")
 		}
 		if subsetIncludeVCardResources {
@@ -127,7 +127,7 @@ The database can be used directly:
 			} else {
 				warning += " Merge packets require --include-attributes and will be reported as omitted."
 			}
-			fmt.Fprintln(cmd.ErrOrStderr(), warning)
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), warning)
 		}
 
 		result, err := store.CopySubsetWithOptions(cmd.Context(), srcDBPath, dstDir, subsetRows,
@@ -141,33 +141,33 @@ The database can be used directly:
 			return fmt.Errorf("create subset: %w", err)
 		}
 
-		fmt.Fprintf(cmd.ErrOrStderr(),
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 			"Created subset (%s)\n", result.Elapsed.Round(time.Millisecond),
 		)
-		fmt.Fprintf(cmd.OutOrStdout(), "Sources:       %d\n", result.Sources)
-		fmt.Fprintf(cmd.OutOrStdout(), "Messages:      %d\n", result.Messages)
-		fmt.Fprintf(cmd.OutOrStdout(), "Conversations: %d\n", result.Conversations)
-		fmt.Fprintf(cmd.OutOrStdout(), "Participants:  %d\n", result.Participants)
-		fmt.Fprintf(cmd.OutOrStdout(), "Labels:        %d\n", result.Labels)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Sources:       %d\n", result.Sources)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Messages:      %d\n", result.Messages)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Conversations: %d\n", result.Conversations)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Participants:  %d\n", result.Participants)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Labels:        %d\n", result.Labels)
 		if subsetIncludeProfiles {
-			fmt.Fprintf(cmd.OutOrStdout(), "Organizations: %d\n", result.Organizations)
-			fmt.Fprintf(cmd.OutOrStdout(), "Employments:   %d\n", result.Employments)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Organizations: %d\n", result.Organizations)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Employments:   %d\n", result.Employments)
 		}
 		if result.PersonMergePackets > 0 || result.OmittedPersonMergePackets > 0 {
-			fmt.Fprintf(cmd.OutOrStdout(), "Merge packets: %d copied, %d omitted\n",
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Merge packets: %d copied, %d omitted\n",
 				result.PersonMergePackets, result.OmittedPersonMergePackets)
 		}
 		writeAttachmentOmissionSummary(cmd.OutOrStdout(), cmd.ErrOrStderr(), result.OmittedAttachmentFiles)
-		fmt.Fprintf(cmd.OutOrStdout(), "Database size: %s\n", clioutput.FormatSize(result.DBSize))
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Database size: %s\n", clioutput.FormatSize(result.DBSize))
 
 		if int64(subsetRows) > result.Messages {
-			fmt.Fprintf(cmd.ErrOrStderr(),
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 				"Note: requested %d messages but source only had %d\n",
 				subsetRows, result.Messages,
 			)
 		}
 
-		fmt.Fprintf(cmd.ErrOrStderr(),
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 			"\nTo use: MSGVAULT_HOME=%s msgvault tui\n", dstDir,
 		)
 

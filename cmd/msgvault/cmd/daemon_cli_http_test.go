@@ -602,7 +602,6 @@ func TestDaemonMailImportInterruptedDuringStartup(t *testing.T) {
 }
 
 func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {
-
 	server, requests := newDaemonCLIRunnerTestServer(t, nil)
 	ctx := configureRemoteDaemonForTest(t, server.URL)
 	sms, whatsApp := newImportSynctechSMSCmd(forwardImport), newImportWhatsAppCmd(forwardImport)

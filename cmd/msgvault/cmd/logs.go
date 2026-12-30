@@ -70,7 +70,7 @@ Examples:
 		dir := cfg.LogsDir()
 
 		if logsPath {
-			fmt.Fprintln(cmd.OutOrStdout(), dir)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), dir)
 			return nil
 		}
 
@@ -79,8 +79,8 @@ Examples:
 			return err
 		}
 		if len(files) == 0 {
-			fmt.Fprintf(cmd.OutOrStdout(), "No log files in %s\n", dir)
-			fmt.Fprintln(cmd.OutOrStdout(), "(Nothing has been logged yet, or --no-log-file was used.)")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No log files in %s\n", dir)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "(Nothing has been logged yet, or --no-log-file was used.)")
 			return nil
 		}
 

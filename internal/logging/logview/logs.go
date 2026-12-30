@@ -284,7 +284,7 @@ func PrintTail(
 	}
 	for _, line := range ring {
 		if _, err := fmt.Fprintln(out, line); err != nil {
-			return err
+			return fmt.Errorf("write log line: %w", err)
 		}
 	}
 	return nil
@@ -330,7 +330,7 @@ func Follow(
 				trimmed := line[:len(line)-1]
 				if rendered, ok := renderLogLine(trimmed, filter); ok {
 					if _, err := fmt.Fprintln(out, rendered); err != nil {
-						return err
+						return fmt.Errorf("write log line: %w", err)
 					}
 				}
 				continue
