@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,18 +80,14 @@ func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, retur
 	if state == nil {
 		return nil
 	}
-	var unfinished []int64
 	state.mu.Lock()
-	for _, runID := range owner.runs {
-		run, held := state.byRun[runID]
-		if !returned || held && run.releaseWhenDone {
-			unfinished = append(unfinished, runID)
-		}
-	}
+	runs := slices.Clone(owner.runs)
 	state.mu.Unlock()
 	var err error
-	for _, runID := range unfinished {
-		// A canceled request must still end its runs.
+	for _, runID := range runs {
+		// Look at every run, also one whose source is already free: an importer
+		// can release it before the daemon recovers its panic. Finished runs
+		// keep their outcome. A canceled request must still end its runs.
 		runErr := base.recordExitedSyncRun(context.WithoutCancel(ctx), runID, owner.oneImport && !returned)
 		err = errors.Join(err, base.finalizeSyncExecution(runID, runErr))
 	}

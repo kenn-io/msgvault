@@ -418,3 +418,42 @@ func TestOwnImportKeepsOlderCheckpointAfterPanic(t *testing.T) {
 		})
 	}
 }
+
+// An importer that holds a SyncExecution frees its source on the way out, and
+// its caller can turn the panic into an error. The run must still end.
+func TestOwnSyncRunsEndsRunWhoseSourceIsFree(t *testing.T) {
+	require := require.New(t)
+	st := openTransactionTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "slack", "T01:U01")
+	require.NoError(err)
+	account := func(ctx context.Context, fail bool) (runID int64, err error) {
+		defer func() {
+			if recover() != nil {
+				err = ErrSyncPanicked
+			}
+		}()
+		execution, err := st.AcquireSyncExecutionContext(ctx, source.ID)
+		require.NoError(err)
+		defer func() { _ = execution.Release() }()
+		runID, err = execution.StartSyncContext(ctx, "slack", "")
+		require.NoError(err)
+		if fail {
+			panic("synthetic failure")
+		}
+		return runID, st.CompleteSyncContext(ctx, runID, "")
+	}
+	var finished, crashed int64
+	require.NoError(st.OwnSyncRuns(t.Context(), func(ctx context.Context) error {
+		var err error
+		finished, err = account(ctx, false)
+		require.NoError(err)
+		crashed, err = account(ctx, true)
+		require.ErrorIs(err, ErrSyncPanicked)
+		return nil
+	}))
+	for runID, want := range map[int64]string{finished: SyncStatusCompleted, crashed: SyncStatusFailed} {
+		var status string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT status FROM sync_runs WHERE id = ?`), runID).Scan(&status))
+		require.Equal(want, status)
+	}
+}
