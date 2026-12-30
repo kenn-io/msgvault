@@ -11,7 +11,7 @@ set -euo pipefail
 
 tags=${1:?build tags}
 files=$(go list -deps -tags "$tags" -f '{{$p := .}}{{range .GoFiles}}{{$p.ImportPath}} {{$p.Dir}}/{{.}}
-{{end}}' ./internal/store | grep '/msgvault/internal/store/')
+{{end}}' ./internal/store | grep '^go\.kenn\.io/msgvault/internal/store/')
 
 bad=$(while read -r package file; do
 	if grep -q '^func New' "$file"; then echo "$package"; fi
