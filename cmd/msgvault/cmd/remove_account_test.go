@@ -1585,9 +1585,17 @@ func TestRemoveAccountCmd_DiscordPreservesTokenWhenRemainingBindingCannotResolve
 	assert.NoError(err, "unresolved remaining source must conservatively preserve token")
 }
 
-func TestDiscordAddLifecycleBlocksFinalCredentialRemovalUntilGuildRegistration(t *testing.T) {
-	cfg := testConfigValue()
+type cancelDiscordLockWait struct {
+	context.Context
+	cancel context.CancelFunc
+}
 
+func (c cancelDiscordLockWait) Done() <-chan struct{} {
+	c.cancel()
+	return c.Context.Done()
+}
+
+func TestDiscordAddLifecycleBlocksFinalCredentialRemovalUntilGuildRegistration(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmpDir := t.TempDir()
@@ -1604,90 +1612,39 @@ func TestDiscordAddLifecycleBlocksFinalCredentialRemovalUntilGuildRegistration(t
 	require.NoError(manager.Save(t.Context(), record))
 	tokenPath := manager.TokenPath(record.BotUserID)
 
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
-	cfg = &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-
-	credentialSaved := make(chan struct{})
-	resumeAdd := make(chan struct{})
-	addDiscordAfterCredentialSaveHook = func() {
-		close(credentialSaved)
-		<-resumeAdd
-	}
-	t.Cleanup(func() { addDiscordAfterCredentialSaveHook = nil })
-
-	addDone := make(chan error, 1)
-	go func() {
-		addDone <- saveAndRegisterDiscordCredential(
-			t.Context(),
-			st, manager, record,
-			[]discord.Guild{{ID: "223456789012345678", Name: "Second Guild"}},
-			discordCommandDeps{
-				registerGuild:        registerDiscordGuild,
-				postSourceMigrations: func(*store.Store) error { return nil },
-			},
-		)
-	}()
-	select {
-	case <-credentialSaved:
-	case err := <-addDone:
-		require.FailNow("Discord add ended before lifecycle pause", "error: %v", err)
-	case <-time.After(5 * time.Second):
-		require.FailNow("timed out waiting for Discord credential save")
-	}
-
-	removeReachedLifecycleLock := make(chan struct{})
-	removeAccountBeforeDiscordLifecycleLockHook = func() {
-		close(removeReachedLifecycleLock)
-	}
-	t.Cleanup(func() { removeAccountBeforeDiscordLifecycleLockHook = nil })
-
-	removalFinishedCascade := make(chan struct{})
-	removeAccountAfterCascadeHook = func() { close(removalFinishedCascade) }
-	t.Cleanup(func() { removeAccountAfterCascadeHook = nil })
-
-	removeDone := make(chan error, 1)
-	go func() {
+	cfg := &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
+	remove := func(whileAdding bool) error {
 		root := newTestRootCmd()
-		root.SetContext(testCtx)
-		root.AddCommand(newRemoveAccountLocalTestCmd())
+		root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		cmd := newRemoveAccountLocalTestCmd()
+		root.AddCommand(cmd)
 		root.SetArgs([]string{"remove-account", first.Identifier, "--yes", "--type", sourceTypeDiscord})
-		removeDone <- root.Execute()
-	}()
-	select {
-	case <-removeReachedLifecycleLock:
-	case err := <-removeDone:
-		require.FailNow("removal ended before reaching Discord lifecycle lock", "error: %v", err)
-	case <-time.After(5 * time.Second):
-		require.FailNow("timed out waiting for removal to reach Discord lifecycle lock")
-	}
-	select {
-	case err := <-removeDone:
-		require.FailNow("removal bypassed Discord lifecycle lock", "error: %v", err)
-	case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the paused Discord add holds the lifecycle lock
+		if whileAdding {
+			// TryLockContext checks Done only after a failed lock attempt.
+			ctx, cancel := context.WithCancel(root.Context())
+			defer cancel()
+			removeAccountBeforeDiscordLifecycleLockHook = func() {
+				cmd.SetContext(cancelDiscordLockWait{ctx, cancel})
+			}
+			defer func() { removeAccountBeforeDiscordLifecycleLockHook = nil }()
+		}
+		return root.Execute()
 	}
 
-	close(resumeAdd)
-	waitResult := func(label string, result <-chan error) error {
-		select {
-		case err := <-result:
-			return err
-		case <-time.After(5 * time.Second):
-			require.FailNow("timed out waiting for Discord lifecycle operation", "operation: %s", label)
-			return errors.New("unreachable timeout")
-		}
-	}
-	require.NoError(waitResult("add", addDone))
-	select {
-	case <-removalFinishedCascade:
-	case <-time.After(5 * time.Second):
-		require.FailNow("timed out waiting for Discord removal cascade")
-	}
-	// Cache rebuilding follows the lifecycle operation and is bounded by the
-	// package timeout, not the deadline for observing the cascade.
-	require.NoError(<-removeDone)
+	var blocked error
+	addDiscordAfterCredentialSaveHook = func() { blocked = remove(true) }
+	t.Cleanup(func() { addDiscordAfterCredentialSaveHook = nil })
+	require.NoError(saveAndRegisterDiscordCredential(
+		t.Context(), st, manager, record,
+		[]discord.Guild{{ID: "223456789012345678", Name: "Second Guild"}},
+		discordCommandDeps{
+			registerGuild:        registerDiscordGuild,
+			postSourceMigrations: func(*store.Store) error { return nil },
+		},
+	))
+	require.ErrorIs(blocked, context.Canceled)
+	require.ErrorContains(blocked, "lock Discord credential lifecycle")
+	require.NoError(remove(false))
 	_, err = os.Stat(tokenPath)
 	require.NoError(err, "credential must survive because the newly registered guild references it")
 

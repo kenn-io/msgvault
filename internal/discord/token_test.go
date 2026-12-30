@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
@@ -238,35 +237,36 @@ func TestTokenManagerConcurrentSavePreservesBindingInvariants(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			const workers = 32
 			dir := t.TempDir()
-			start := make(chan struct{})
+			var saves sync.WaitGroup
+			t.Cleanup(saves.Wait)
+			lock := flock.New(filepath.Join(dir, ".discord-token.lock"), flock.SetPermissions(0600))
+			require.NoError(t, lock.Lock())
+			t.Cleanup(func() { require.NoError(t, lock.Unlock()) })
+			waiting := make(chan struct{}, workers)
 			results := make(chan error, workers)
-			var ready sync.WaitGroup
-			var done sync.WaitGroup
-			ready.Add(workers)
-			done.Add(workers)
-
 			for i := range workers {
-				go func() {
-					defer done.Done()
+				saves.Go(func() {
 					manager := NewTokenManager(dir)
 					record := newTestTokenRecord(
 						strconv.FormatUint(333456789012345678+uint64(i), 10),
 						"concurrent-bot", "concurrent-secret-"+strconv.Itoa(i), tt.binding,
 					)
-					ready.Done()
-					<-start
-					results <- manager.Save(t.Context(), record)
-				}()
+					notify := sync.OnceFunc(func() { waiting <- struct{}{} })
+					results <- manager.Save(onLockWait{t.Context(), notify}, record)
+				})
 			}
-
-			ready.Wait()
-			close(start)
-			done.Wait()
-			close(results)
+			for range workers {
+				select {
+				case <-waiting:
+				case err := <-results:
+					require.FailNow(t, "save returned before waiting for the lock", "%v", err)
+				}
+			}
+			require.NoError(t, lock.Unlock())
 
 			successes := 0
-			for err := range results {
-				if err == nil {
+			for range workers {
+				if <-results == nil {
 					successes++
 				}
 			}
@@ -364,16 +364,14 @@ func TestTokenManagerDeleteUsesCredentialStoreLock(t *testing.T) {
 
 	lock := flock.New(filepath.Join(dir, ".discord-token.lock"), flock.SetPermissions(0600))
 	require.NoError(lock.Lock())
-	done := make(chan error, 1)
-	go func() { done <- manager.Delete(t.Context(), testBotID1) }()
-
-	select {
-	case err := <-done:
-		require.FailNow("credential deletion bypassed store lock", "error: %v", err)
-	case <-time.After(50 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the held store lock keeps deletion waiting
-	}
-	require.NoError(lock.Unlock())
-	require.NoError(<-done)
+	t.Cleanup(func() { require.NoError(lock.Unlock()) })
+	waited := false
+	ctx := onLockWait{t.Context(), sync.OnceFunc(func() {
+		waited = true
+		require.NoError(lock.Unlock())
+	})}
+	require.NoError(manager.Delete(ctx, testBotID1))
+	require.True(waited, "credential deletion bypassed store lock")
 }
 
 func TestTokenManagerDeleteRejectsSymlinkedTokenRoot(t *testing.T) {
@@ -434,15 +432,15 @@ func TestTokenManagerDeleteRejectsNonDirectoryTokenRoot(t *testing.T) {
 	assert.Equal(t, "not a directory", string(data))
 }
 
-// cancelOnLockWait cancels the first time the lock checks for interruption.
-type cancelOnLockWait struct {
+// TryLockContext checks Done only after it fails to acquire the lock.
+type onLockWait struct {
 	context.Context
 
-	cancel context.CancelFunc
+	notify func()
 }
 
-func (c cancelOnLockWait) Done() <-chan struct{} {
-	c.cancel()
+func (c onLockWait) Done() <-chan struct{} {
+	c.notify()
 	return c.Context.Done()
 }
 
@@ -466,7 +464,7 @@ func TestTokenManagerCanceledLockWait(t *testing.T) {
 		},
 	} {
 		ctx, cancel := context.WithCancel(t.Context())
-		err := operation(cancelOnLockWait{ctx, cancel})
+		err := operation(onLockWait{ctx, cancel})
 		cancel()
 		require.ErrorIs(t, err, context.Canceled)
 		got, err := manager.Resolve(first.Binding)
