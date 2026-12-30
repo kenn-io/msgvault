@@ -54,9 +54,7 @@ never deletes archive messages.
 
 ## Message collections
 
-In an owner session, your assistant can call `list_message_collections` when the daemon advertises both collection discovery and membership lookup. To restrict a read to a collection's current sources, pass its name as `collection` to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `get_message`, `list_messages`, or `aggregate`. Other reads, including similar-message, thread, domain, and in-message searches, do not accept a collection scope.
-
-Do not combine `collection` with `account` or `source_id`. Passing an empty `collection` value is refused, while a collection with no sources matches no messages. Body search requires at most one source, and a collection with multiple sources is refused. Semantic search includes every source in the collection.
+Owner clients can call `list_message_collections` when the daemon advertises collection discovery and membership lookup. Pass a collection name to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `get_message`, `list_messages`, or `aggregate` to restrict that read to its current sources. Do not combine `collection` with `account` or `source_id`; an empty `collection` value is refused. An empty collection matches no messages. Body search requires at most one source; a collection with multiple sources is refused. Semantic search includes every source in a collection. Other reads, including similar-message, thread, domain and in-message searches, do not accept a collection scope.
 
 ## Accounts that share an address
 
@@ -229,19 +227,18 @@ available by default, while draft writes require `--http-allow-writes`.
 
 ### Draft lint and validation
 
-When you create or edit a draft, msgvault checks the submitted body and the computed envelope. Any findings appear in `warnings` with a code, severity, message, and, for placeholders, a code-point span. Clean receipts omit `warnings`.
+Draft creation and edits check the submitted body and the computed envelope. Findings appear in `warnings` with a code, severity, message, and, for placeholders, a code-point span. Clean receipts omit warnings.
 
 | Code | Severity | Channels |
 |---|---|---|
 | `empty_body` | error | All; forwards may have an empty note |
-| `unresolved_placeholder` | error; `<UPPER>`, `{name}`, `XXX`, and `TODO:` are warnings | All |
+| `unresolved_placeholder` | error; `<UPPER>` and `{name}` are warnings | All |
 | `recipient_provenance` | warn | Email creation |
 
-To refuse writes when lint reports an error, set `strict: true` (or pass `--strict` on the CLI). Technical text such as `see <URL>` and `use {id}` stays advisory even with `strict: true`, and quoted email history does not trigger placeholder findings.
+Set `strict: true` (CLI `--strict`) to refuse writes when lint reports an error. Technical text such as `see <URL>` and `use {id}` stays advisory.
+Quoted email history does not trigger placeholder findings.
 
-To compute the envelope and run lint without making a provider call or writing a draft, set `validate_only: true` (or pass `--validate-only` on the CLI). The response returns `status: "validated"`, `valid`, `warnings`, and `recipients`, where email drafts include `to`, `cc`, and `bcc` arrays and chat and Beeper drafts return `recipients: null`. Validation uses the command's existing permissions and destination checks, and the call itself succeeds even when `valid` is false. Recipient provenance is computed after creation and is absent from previews and refusals.
-
-Beeper compose previews require the chat to be archived under the selected source. A blank Beeper body returns `valid: false` with `empty_body`. Beeper previews do not inspect the live composer, so a valid preview does not guarantee that creation succeeds.
+Set `validate_only: true` (`--validate-only`) to compute the envelope and lint without a provider call or write. The result includes `status: "validated"`, `valid`, `warnings`, and `recipients`. Email recipients contain `to`, `cc`, and `bcc` arrays; chat and Beeper return `recipients: null`. Beeper compose previews require the chat to be archived under the selected source. A blank Beeper body returns `valid: false` with `empty_body`. Beeper previews don't inspect the live composer, so a valid preview doesn't guarantee creation will succeed. Validation succeeds even when `valid` is false, and uses the command's existing permissions and destination checks. Recipient provenance is computed after creation and is absent from previews and refusals.
 
 ### Recipient evidence on new drafts
 
@@ -289,23 +286,20 @@ body-only edits do not recompute it.
 
 ## Archive a message
 
-To remove a Gmail message from its inbox, call `archive_message` with
-`message_id` and `archived: true`. Pass `archived: false` to put the message
-back in the inbox, and pass the optional `dry_run` parameter to preview the
-change. Repeated calls preserve the requested state and leave unrelated labels
-unchanged.
-
-To archive or unarchive a Beeper message, pass `whole_chat: true` to act on its
-entire chat. Beeper archiving needs owner access or a source-wide grant without
-incoming sender restrictions, and its results include `chat_id`. Other
-providers return `archive_unsupported`.
+Use `archive_message` with `message_id` and `archived: true` to remove a Gmail
+message from its inbox. Set `archived: false` to restore it. Optional `dry_run`
+previews the change. Repeated calls preserve the requested state and leave
+unrelated labels unchanged. For a Beeper message, pass `whole_chat: true` to
+archive or unarchive its entire chat. This needs
+owner access or a source-wide grant without incoming sender restrictions;
+results include `chat_id`. Other providers return `archive_unsupported`.
 
 Delegated sessions list `archive_message` when the grant includes
-`message.archive`, and the daemon checks the message's source. Owners can
-restrict incoming senders with
-[`--incoming-sender`](../cli-reference.md#restrict-incoming-senders), and that
-incoming-sender restriction also applies to reads and reply parents. Owner HTTP
-sessions also require `--http-allow-writes`. See
+`message.archive`; the daemon checks the message's source.
+Owners can restrict incoming senders with
+[`--incoming-sender`](../cli-reference.md#restrict-incoming-senders).
+The restriction also applies to reads and reply parents. HTTP sessions also require
+`--http-allow-writes`. See
 [message archiving](../api-server.md#message-archiving) for provider consent,
 readback, and errors.
 
@@ -727,39 +721,33 @@ The MCP server exposes these tools to connected AI clients:
 | `list_directory_people` | List durable Directory people with filtering and last-contact ordering when the daemon supports API schema 2.13.0 or newer. `organization_id` selects current employment at an active canonical organization; unknown, merged or retired IDs return no people. `address` requires API schema 3.29.0 or newer and matches a literal, case-insensitive substring of current bound participant addresses and identifiers or curated contact points on saved people. Sparse or absent address matches can scan all saved people; combine a known `query` to narrow candidates. `last_contact_after` and `last_contact_before` accept inclusive RFC3339 timestamps or `YYYY-MM-DD` dates (midnight UTC). Pages default to 50 rows and are capped at 100. Sort defaults to `last_contact_desc`; allowed values are `last_contact_desc`, `last_contact_asc`, `name`, `most_overdue`, and `next_due`. Cadence filters require API schema 5.18.0 or newer; see [contact lists](people.md#keep-in-touch-with-contact-lists). Rows include identity, revision, contact state, last contact time, primary channel, categories, and organizations; API schema 3.10.0 or newer also provides the vCard UID and CardDAV bindings. Older daemons return empty values for those fields. `next_cursor` is opaque and belongs to the same filter set. `search_people` remains the separate observed-contact and profile search on older compatible daemons. | `query`, `address`, `cursor`, `limit`, `sort`, `last_contact_after`, `last_contact_before`, `contact_state`, `category`, `organization`, `organization_id`, `primary_channel`, `cadence`, `due_within_days` |
 | `list_relationships` | List ranked observed relationships, strongest first, with the saved person ID, contact-list cadence, and last-contact channel when the counterpart is a saved person. Unsaved contacts stay in the ranking without cadence. `cadence` (`overdue`, `due`, `no_list`, `unknown`) keeps only saved people and filters the full ranking before paging; `due_within_days` (0–3660) applies only with `cadence=due`. `show_all` includes inbound-only relationships. Pages default to 50 rows and are capped at 500. See [contact lists](people.md#keep-in-touch-with-contact-lists). | `cadence`, `due_within_days`, `show_all`, `cursor`, `limit` |
 
-In an owner session, you can inspect configured CardDAV state with
-`list_carddav_connections`, `list_carddav_books`, `list_carddav_runs`,
-`list_carddav_conflicts`, and `get_carddav_conflict`. Book and run listings
-accept an optional exact `connection`, and run listings also accept `limit`
-(1–100) and `before_id`. `sync_carddav` and `get_carddav_sync_status` also
-accept `connection`; a named selection is refused when the daemon cannot prove
-it supports the selector.
-
-Pass the book and conflict IDs from those reads to `update_carddav_book_roles`
-and `resolve_carddav_conflict`. If the book's roles or the current write target
-changed after approval, the role update is refused with
-`carddav_roles_changed`; read the books again. Conflict resolution applies only
-to the conflict version shown in the approval; if a sync replaced that version,
-the call is refused and you must read the conflict again.
-
-For `unpublish_carddav_person`, pass a durable person ID from Directory or
-profile reads. This tool removes the contact only from the book named in the
-approval and can remove the remote contact immediately. If the person was
-republished elsewhere or the write target moved, the call is refused with
-`carddav_publication_changed`.
-
-Every CardDAV write requires approval, and publication preview and approval
-remain separate calls. To enable CardDAV writes, pass `--allow-carddav-writes`
-to standalone `msgvault mcp` (plus `--http-allow-writes` over HTTP), or pass
-`--mcp-allow-writes` and `--mcp-allow-carddav-writes` to native
-`msgvault serve` for `/mcp/writes`. Both HTTP paths (standalone HTTP and
-`/mcp/writes`) require protocol `2026-07-28` or newer.
-
-CardDAV tools are advertised only when their native contracts are available.
-When every saved connection is orphaned, the list, conflict detail, and
-book-role tools stay available for the stored state, while conflict resolution,
-unpublication, sync, status, and publication tools (`get_carddav_publication`,
-`preview_carddav_publication`, `approve_carddav_publication`) stay hidden.
+Owner sessions can use `list_carddav_connections`,
+`list_carddav_books`, `list_carddav_runs`, `list_carddav_conflicts` and
+`get_carddav_conflict` to inspect configured CardDAV state. Books and runs
+accept an optional exact `connection`; runs also accept `limit` (1–100) and
+`before_id`. Use the returned book and conflict IDs with
+`update_carddav_book_roles` and `resolve_carddav_conflict`. A role change
+is refused with `carddav_roles_changed` if the book's roles or the current
+write target changed after approval; read the books again. A resolution
+applies only to the conflict version the approval showed; if a sync replaced
+it, the call is refused and the conflict must be read again. For
+`unpublish_carddav_person`, use a durable person ID from Directory or profile
+reads. It removes the contact only from the book the approval named; if the
+person was republished elsewhere or the write target moved, the call is
+refused with `carddav_publication_changed`. Each write requires approval. Standalone `msgvault mcp` requires
+`--allow-carddav-writes`, plus `--http-allow-writes` for HTTP. Native
+`msgvault serve` requires `--mcp-allow-writes` and
+`--mcp-allow-carddav-writes` on `/mcp/writes`. Both HTTP paths require
+protocol `2026-07-28` or newer. Unpublication can remove the remote contact
+immediately. `sync_carddav` and `get_carddav_sync_status`
+also accept `connection`; a named selection is refused when the daemon cannot
+prove it supports the selector. Tools are advertised only when their native
+contracts are available. When every saved connection is orphaned, the list,
+conflict detail and book-role tools stay available for the stored state, while
+conflict resolution, unpublication, sync, status and publication tools
+(`get_carddav_publication`, `preview_carddav_publication`,
+`approve_carddav_publication`) stay hidden. Publication preview and approval
+remain separate.
 
 `query_sql` requires a SQLite daemon with API schema 2.31.0 or newer. It can
 read archive analytics files and views, while DuckDB file access outside the
@@ -826,15 +814,15 @@ they do not run a separate count query:
 }
 ```
 
-On newer `main` builds, to page by conversation, pass
-`"group_by": "conversation"` to `search_metadata` or `search_message_bodies`.
-Both tools return `total = -1` and order rows by newest match; use `has_more`
-to continue paging. Within each conversation, `search_metadata` returns the
-newest match with its stored `snippet`, while `search_message_bodies` returns
-the best-ranked match, using recency to break ties, along with `matches`
-excerpts. The `newest_at`, `message_count`, and `participants` (senders and
-To/Cc recipients) fields cover every message in the conversation that search
-can show, matching or not. Pass the row's `id` to `list_thread`.
+On newer `main` builds, pass `"group_by": "conversation"` to `search_metadata`
+or `search_message_bodies` to page by conversation. Both return `total = -1`.
+Use `has_more` to continue. Rows are ordered by newest match.
+Metadata search returns the newest match. Body search returns the
+best-ranked match and uses recency to break ties. `newest_at`, `message_count`,
+and `participants` (senders and To/Cc recipients) cover every message in the
+conversation that search can show, matching or not.
+Metadata search shows the stored `snippet`, while body search supplies
+`matches` excerpts. Pass the row’s `id` to `list_thread`.
 
 `from:` accepts a sender name, address, or domain. See
 [sender matching](https://msgvault.io/docs/usage/searching/#domain-search) for
@@ -1402,15 +1390,11 @@ before retrying.
 
 ## People sweep
 
-In an owner session, your assistant can call `get_people_sweep_status` and `list_people_sweep_history` without enabling writes when the daemon supports API schema 5.55.0 or newer; older daemons hide these tools. `get_people_sweep_status` reports the configured `provider`, its `provider_fingerprint`, and `work_batch_size`, which caps the `limit` for a run. `list_people_sweep_history` accepts an optional configured `provider`, `person_id`, and a `limit` from 1 to 200. During maintenance, either read can be refused with `operation_in_progress`; retry later.
+Owner sessions can read `get_people_sweep_status` and `list_people_sweep_history` without enabling writes. These tools need daemon API schema 5.55.0 or newer; older daemons hide them. Status reports the configured `provider`, its `provider_fingerprint`, and the `work_batch_size` that caps a run. History accepts an optional configured `provider`, `person_id`, and `limit` from 1 to 200. Maintenance can refuse either read with `operation_in_progress`; retry later.
 
-To expose `run_people_sweep` in standalone `msgvault mcp`, pass `--allow-sweep-writes` (and `--http-allow-writes` over HTTP). To expose it on the daemon's `/mcp/writes` endpoint, run `msgvault serve --mcp-allow-sweep-writes --mcp-allow-writes`. Both HTTP paths require protocol `2026-07-28` or newer.
+For `run_people_sweep`, standalone `msgvault mcp` needs `--allow-sweep-writes`; standalone HTTP also needs `--http-allow-writes`. For the daemon's `/mcp/writes` endpoint, use `msgvault serve --mcp-allow-sweep-writes --mcp-allow-writes`. Both HTTP paths require protocol `2026-07-28` or newer.
 
-Each `run_people_sweep` call requires `provider_fingerprint` from status and a `limit` from 1 to `work_batch_size`, with optional `person_id` and `backstop` parameters. Naming `person_id` processes only that tracked person. Without `person_id`, the run first queues due work for every tracked person (and `backstop` makes that work due now), while later scheduled sweeps continue any remaining work.
-
-Before a run starts, the approval prompt shows the provider, its fingerprint, the limit, and the batch size. If the daemon's provider no longer has that fingerprint, the run is refused with `provider_changed` before any work starts, so read status again. The run uses the provider's existing consent. Environment-backed provider credentials come from the daemon's environment, and providers can also use stored credentials or no credentials; MCP does not forward credentials.
-
-If a call returns `provider_changed`, `invalid_limit`, `person_not_tracked`, or `people_sweep_disabled`, the run did not start. A response with `operation_may_have_completed: true` leaves the outcome uncertain.
+Each run requires `provider_fingerprint` from status and a `limit` from 1 to `work_batch_size`; `person_id` and `backstop` are optional. A run naming `person_id` processes only that tracked person. Without it, the run first queues due work for every tracked person, and `backstop` makes that work due now; later scheduled sweeps continue it. The approval shows the provider, its fingerprint, the limit, and the batch size. If the daemon's provider no longer has that fingerprint, the run is refused with `provider_changed` before any work, so read status again. The run uses the provider's existing consent. Environment-backed provider credentials come from the daemon's environment; providers can also use stored credentials or no credentials. MCP does not forward credentials. `provider_changed`, `invalid_limit`, `person_not_tracked`, and `people_sweep_disabled` mean the run did not start. A response with `operation_may_have_completed: true` leaves the outcome uncertain.
 
 ## Person facts
 
@@ -1463,11 +1447,7 @@ Enable only the write categories your assistant session needs:
 | Calendar events | `--allow-calendar-writes` | `--http-allow-writes --allow-calendar-writes` |
 | Kata issues and evidence links | `--allow-kata-writes` | `--http-allow-writes --allow-kata-writes` |
 
-Call `get_enrichment_policy` to read existing provider enabled states, numeric limits, the settings ETag, and restart state. Pass that exact ETag to `update_enrichment_policy` to change only enabled state or numeric limits after approval; provider setup remains operator-managed.
-
-After you edit the policy, restart the daemon. Enabling a provider does not enable global enrichment. When a provider is enabled under globally enabled enrichment, run `msgvault person enrichment profiles --json` to review the resulting policy, and if that exact fingerprint lacks active consent, run `msgvault person enrichment consent <fingerprint>`.
-
-Request caps affect the fingerprint, though changing a disabled provider's caps does not register a new profile. Retry and enabled-state changes alone do not change the fingerprint.
+`get_enrichment_policy` reads existing provider enabled states, numeric limits, the settings ETag, and restart state. `update_enrichment_policy` accepts that exact ETag and changes only enabled state or numeric limits after approval. Provider setup remains operator-managed. After editing, restart the daemon. For an enabled provider under globally enabled enrichment, inspect `msgvault person enrichment profiles --json`, review the resulting policy, and use `msgvault person enrichment consent <fingerprint>` if that exact fingerprint lacks active consent. Enabling a provider does not enable global enrichment. Request caps affect the fingerprint, but changing a disabled provider's caps does not register a new profile. Retry and enabled-state changes alone do not change the fingerprint.
 
 An edit proceeds only when the daemon response lets msgvault reconstruct the existing provider policy; otherwise it is refused. Exa reconstruction requires credential metadata from successful native credential-endpoint validation, which proves its omitted poll endpoint is empty. Missing metadata or a contradictory nonempty poll endpoint causes refusal; other required policy fields must also be reconstructable. SixtyFour edits require both endpoints to be available. A native update can remove a previously stored credential bound to a different origin. If a write reports `operation_may_have_completed: true`, read the policy again before retrying.
 
