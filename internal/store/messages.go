@@ -5146,9 +5146,9 @@ func (s *Store) CountMessagesForSourceContext(ctx context.Context, sourceID int6
 }
 
 // CountMessagesWithRaw returns the count of messages that have raw MIME stored.
-func (s *Store) CountMessagesWithRaw(sourceID int64) (int64, error) {
+func (s *Store) CountMessagesWithRaw(ctx context.Context, sourceID int64) (int64, error) {
 	var count int64
-	err := s.db.QueryRow(fmt.Sprintf(`
+	err := s.db.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT COUNT(*) FROM messages m
 		JOIN message_raw mr ON m.id = mr.message_id
 		WHERE m.source_id = ? AND %s AND %s
@@ -5189,9 +5189,9 @@ func (s *Store) CountMessagesPerMailbox(sourceID int64) (map[string]int64, error
 }
 
 // GetRandomMessageIDs returns a random sample of message IDs for a source.
-func (s *Store) GetRandomMessageIDs(sourceID int64, limit int) ([]int64, error) {
+func (s *Store) GetRandomMessageIDs(ctx context.Context, sourceID int64, limit int) ([]int64, error) {
 	live := LiveMessagesWhere("", true) + " AND " + SourceNativeMessagesWhere("messages", "sources")
-	rows, err := s.db.Query(fmt.Sprintf(`
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT id FROM messages
 		WHERE source_id = ? AND %s
 		ORDER BY RANDOM()
