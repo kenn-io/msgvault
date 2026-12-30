@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 func seedConversation(t *testing.T, messageType string, count int) (*Server, int64, []int64) {
@@ -142,32 +143,51 @@ func TestMessageTabTitles(t *testing.T) {
 		{"large ordinary HTML", "email_thread", "email", "Conversation", "Quarterly update", strings.Repeat("a", 1<<20), "Quarterly update", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource("test", "archive@example.com")
-			require.NoError(t, err)
-			conversationID, err := st.EnsureConversationWithType(source.ID, "conversation", tc.conversationType, tc.title)
-			require.NoError(t, err)
-			id, err := st.UpsertMessage(&store.Message{ConversationID: conversationID, SourceID: source.ID, SourceMessageID: "message", MessageType: tc.messageType, Subject: sql.NullString{String: tc.subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
-			require.NoError(t, err)
-			text, html := sql.NullString{String: tc.body, Valid: true}, sql.NullString{}
+			content := verification.Content{Subject: tc.subject, Title: tc.title, Text: tc.body}
 			if tc.html {
-				text, html = html, text
+				content.Text, content.HTML = "", tc.body
 			}
-			require.NoError(t, st.UpsertMessageBody(id, text, html))
-			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
-			for _, engine := range []bool{false, true} {
-				if engine {
-					srv.SetAnalyticsEngine(query.NewEngine(st.DB(), st.IsPostgreSQL()), AnalyticsModeSQL)
-				}
+			assert.Equal(t, tc.want, messageTabTitle(tc.conversationType, tc.messageType, content))
+		})
+	}
+}
+
+// Every message route passes its own fields to messageTabTitle.
+func TestMessageRoutesReturnTabTitles(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("test", "archive@example.com")
+	require.NoError(t, err)
+	servers := map[string]*Server{}
+	for _, name := range []string{"store", "engine"} {
+		servers[name] = NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	}
+	servers["engine"].SetAnalyticsEngine(query.NewEngine(st.DB(), st.IsPostgreSQL()), AnalyticsModeSQL)
+	for _, tc := range []struct {
+		name, conversationType, messageType, title, subject, body, html, want string
+	}{
+		{"subject", "email_thread", "email", "Conversation", "Your verification code is 123456", "", "", "Verification message"},
+		{"body", "email_thread", "email", "Conversation", "Account access", "Your verification code is 123456", "", "Verification message"},
+		{"HTML", "email_thread", "email", "Conversation", "Account access", "", "<p>Your verification code is 123456</p>", "Verification message"},
+		{"title", "email_thread", "email", "Your verification code is 123456", "", "", "", "Verification message"},
+		{"public comment", "public_comments", "facebook_comments", "Post text", "", "", "", ""},
+		{"chat", "direct_chat", "linkedin", "Chat title", "", "", "", "Chat title"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conversationID, err := st.EnsureConversationWithType(source.ID, tc.name, tc.conversationType, tc.title)
+			require.NoError(t, err)
+			id, err := st.UpsertMessage(&store.Message{ConversationID: conversationID, SourceID: source.ID, SourceMessageID: tc.name, MessageType: tc.messageType, Subject: sql.NullString{String: tc.subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+			require.NoError(t, err)
+			require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: tc.body, Valid: tc.body != ""}, sql.NullString{String: tc.html, Valid: tc.html != ""}))
+			for name, srv := range servers {
 				w := httptest.NewRecorder()
 				srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", id), nil))
 				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 				var raw map[string]any
 				require.NoError(t, json.NewDecoder(w.Body).Decode(&raw))
-				assert.Equal(t, tc.want, raw["tab_title"], "engine=%t", engine)
+				assert.Equal(t, tc.want, raw["tab_title"], name)
 			}
 			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d?anchor=%d", conversationID, id), nil))
+			servers["engine"].Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d?anchor=%d", conversationID, id), nil))
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			var response ConversationResponse
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
