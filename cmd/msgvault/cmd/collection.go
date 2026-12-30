@@ -263,7 +263,7 @@ func renderCollectionDeleteResult(out io.Writer, result collectionops.MutationRe
 func collectionAccountsFromFlag(cmd *cobra.Command) ([]string, error) {
 	accounts, err := cmd.Flags().GetString("accounts")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read --accounts: %w", err)
 	}
 	parsed, err := collectionops.ParseAccountsFlag(accounts)
 	if err != nil {
