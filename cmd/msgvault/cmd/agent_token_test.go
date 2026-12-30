@@ -37,14 +37,19 @@ func runAgentTokenCommand(
 	var output bytes.Buffer
 	cmd := &cobra.Command{Use: template.Use, Args: template.Args, RunE: template.RunE}
 	cmd.Flags().AddFlagSet(template.Flags())
-	cmd.Flags().VisitAll(func(flag *pflag.Flag) {
-		if value, ok := flag.Value.(pflag.SliceValue); ok && flag.DefValue == "[]" {
-			require.NoError(t, value.Replace(nil))
-		} else {
-			require.NoError(t, flag.Value.Set(flag.DefValue))
-		}
-		flag.Changed = false
-	})
+	resetFlags := func() {
+		cmd.Flags().VisitAll(func(flag *pflag.Flag) {
+			if value, ok := flag.Value.(pflag.SliceValue); ok && flag.DefValue == "[]" {
+				require.NoError(t, value.Replace(nil))
+			} else {
+				require.NoError(t, flag.Value.Set(flag.DefValue))
+			}
+			flag.Changed = false
+		})
+	}
+	resetFlags()
+	// AddFlagSet shares the template's flag values, including package globals.
+	defer resetFlags()
 	cmd.SetOut(&output)
 	cmd.SetErr(&output)
 	cmd.SetArgs(args)
