@@ -2504,10 +2504,10 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
 		}
 		return run(ctx, args, a.cliChildEnv(req), req.Cwd, emitSubprocess)
-	}	runCommand := func(ctx context.Context) error {
+	}
+	runCommand := func(ctx context.Context) error {
 		return a.store.OwnSyncRuns(ctx, runOwned)
 	}
-
 	if len(req.Args) > 0 && req.Args[0] == "repack-attachments" {
 		if !repackAttachmentsParentArgsAllowed(req.Args[1:]) {
 			return errors.New("repack-attachments accepts no command-specific arguments")
