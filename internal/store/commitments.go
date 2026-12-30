@@ -281,15 +281,22 @@ func (s *Store) ReserveCommitmentBudget(ctx context.Context, r peoplesweep.Commi
 	return nil
 }
 
-// SettleCommitmentRunBudget records a call on the run and settles the daily
-// reservation atomically. A lost lease can finish the run before the call returns.
-func (s *Store) SettleCommitmentRunBudget(ctx context.Context, r peoplesweep.CommitmentReservation, actual peoplesweep.Usage) error {
-	// Lease takeover settles abandoned batches against the day before
-	// updating the run. Take those locks in the same order.
+// SettleCommitmentBudget replaces a reservation with what the call used.
+func (s *Store) SettleCommitmentBudget(ctx context.Context, utcDate string, reserved, actual peoplesweep.Usage) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := ledger.AdjustDailyUsage(ctx, s.coreTx(tx), r.UTCDate, r.Estimate.Negate(), actual); err != nil {
-			return err
-		}
+		return ledger.AdjustDailyUsage(ctx, s.coreTx(tx), utcDate, reserved.Negate(), actual)
+	})
+}
+
+// SettleCommitmentRunBudget settles the daily budget before reporting usage
+// on the run. Takeover can update both rows in either order across attempts.
+// A failure after settlement can leave history short by this call, but the
+// budget is correct. Even a run finished by takeover owns its calls.
+func (s *Store) SettleCommitmentRunBudget(ctx context.Context, r peoplesweep.CommitmentReservation, actual peoplesweep.Usage) error {
+	if err := s.SettleCommitmentBudget(ctx, r.UTCDate, r.Estimate, actual); err != nil {
+		return err
+	}
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE person_sweep_runs SET
 			actual_requests = actual_requests + ?,
 			actual_input_tokens = actual_input_tokens + ?,

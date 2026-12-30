@@ -15,6 +15,11 @@ import (
 )
 
 func TestCommitmentSettlementDuringLeaseTakeover(t *testing.T) {
+	t.Run("day before run", func(t *testing.T) { testCommitmentTakeover(t, false) })
+	t.Run("first run before second attempt's day", func(t *testing.T) { testCommitmentTakeover(t, true) })
+}
+
+func testCommitmentTakeover(t *testing.T, multiple bool) {
 	f := brieftest.NewSweepBudget(t, "commitment-takeover")
 	if !f.Store.IsPostgreSQL() {
 		t.Skip("PostgreSQL row locks")
@@ -23,7 +28,21 @@ func TestCommitmentSettlementDuringLeaseTakeover(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	budget := generousSweepBudget()
-	_, err := f.Work.ReservePersonSweepBudget(ctx, sweepReservation(f, 0, 100, "provider-fingerprint", budget))
+	// For two attempts the first has no pending batch. Takeover updates
+	// its run before settling the second attempt against the same day.
+	batch := f
+	if multiple {
+		batch.RunID = "run-later"
+		batch.AttemptID = "attempt-later"
+		_, err := f.Work.StartPersonSweepRun(ctx, peoplesweep.StartRun{
+			ID: batch.RunID, Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
+			ProgramFingerprint: "program-fingerprint", CatalogFingerprint: "catalog-fingerprint",
+			ProviderFingerprint: "provider-fingerprint", StartedAt: brieftest.SweepBudgetNow(),
+		})
+		require.NoError(err)
+		require.NoError(f.Work.StartPersonSweepAttempt(ctx, brieftest.SweepStartAttempt(t, batch.AttemptID, batch.RunID, f.PersonID, 1)))
+	}
+	_, err := f.Work.ReservePersonSweepBudget(ctx, sweepReservation(batch, 0, 100, "provider-fingerprint", budget))
 	require.NoError(err)
 	call := peoplesweep.CommitmentReservation{
 		RunID: f.RunID, PersonID: f.PersonID, UTCDate: testSweepUTCDate, Budget: budget,
@@ -34,16 +53,23 @@ func TestCommitmentSettlementDuringLeaseTakeover(t *testing.T) {
 	_, err = db.ExecContext(ctx, `UPDATE person_sweep_work SET lease_until = '2000-01-01' WHERE person_id = $1`, f.PersonID)
 	require.NoError(err)
 
-	// Hold the attempt so takeover stops after settling its abandoned batch
-	// against the day, before it can update the run.
+	// Pause takeover between the two writes, then let settlement
+	// reach the row that takeover already holds.
+	block := `SELECT pg_backend_pid() FROM person_sweep_attempts WHERE id = $1 FOR UPDATE`
+	table, waitTable := "person_sweep_attempts", "person_sweep_daily_usage"
+	probe, key := `SELECT id FROM person_sweep_runs WHERE id = $1 FOR UPDATE NOWAIT`, f.RunID
+	if multiple {
+		block = `SELECT pg_backend_pid() FROM person_sweep_batches WHERE attempt_id = $1 FOR UPDATE`
+		table, waitTable = "person_sweep_batches", "person_sweep_runs"
+		probe, key = `SELECT utc_day FROM person_sweep_daily_usage WHERE utc_day = $1 AND actual_requests = 1 FOR UPDATE NOWAIT`, call.UTCDate
+	}
 	gate, err := db.BeginTx(ctx, nil)
 	require.NoError(err)
 	var workers sync.WaitGroup
 	defer workers.Wait()
 	defer func() { _ = gate.Rollback() }()
 	var pid int
-	require.NoError(gate.QueryRowContext(ctx,
-		`SELECT pg_backend_pid() FROM person_sweep_attempts WHERE id = $1 FOR UPDATE`, f.AttemptID).Scan(&pid))
+	require.NoError(gate.QueryRowContext(ctx, block, batch.AttemptID).Scan(&pid))
 	var lease *peoplesweep.Lease
 	var claimErr, settleErr error
 	workers.Go(func() {
@@ -51,13 +77,14 @@ func TestCommitmentSettlementDuringLeaseTakeover(t *testing.T) {
 			WorkerID: "successor", PersonID: f.PersonID, LeaseDuration: time.Minute,
 		})
 	})
-	claimPID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, f.Store, pid, "person_sweep_attempts", "takeover did not reach the attempt")
+	claimPID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, f.Store, pid, table, "takeover did not reach the blocked row")
 	workers.Go(func() { settleErr = f.Store.SettleCommitmentRunBudget(ctx, call, call.Estimate) })
-	storetest.WaitForPostgreSQLBlockedPID(ctx, t, f.Store, claimPID, "person_sweep_daily_usage", "settlement did not wait for takeover")
+	storetest.WaitForPostgreSQLBlockedPID(ctx, t, f.Store, claimPID, waitTable, "settlement did not wait for takeover")
 
-	// A retry could hide a deadlock if PostgreSQL aborts settlement. Check
-	// that takeover can still acquire the run before releasing the attempt.
-	_, lockErr := db.ExecContext(ctx, `SELECT id FROM person_sweep_runs WHERE id = $1 FOR UPDATE NOWAIT`, f.RunID)
+	// The other row must be free. In the second case the daily charge
+	// must already be visible while the run update is still waiting.
+	var locked string
+	lockErr := db.QueryRowContext(ctx, probe, key).Scan(&locked)
 	require.NoError(gate.Rollback())
 	workers.Wait()
 	require.NoError(claimErr)

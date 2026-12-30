@@ -70,9 +70,6 @@ func TestCommitmentUsageAlongsideFactAndBrief(t *testing.T) {
 	missingDay := call
 	missingDay.UTCDate = "2026-08-24"
 	require.Error(f.Store.SettleCommitmentRunBudget(ctx, missingDay, actual))
-	missingRun := call
-	missingRun.RunID = "missing"
-	require.ErrorContains(f.Store.SettleCommitmentRunBudget(ctx, missingRun, actual), "sweep run is missing")
 	require.NoError(f.Store.SettleCommitmentRunBudget(ctx, call, actual))
 
 	// A late attempt finalization must preserve calls already settled on the run.
@@ -96,4 +93,18 @@ func TestCommitmentUsageAlongsideFactAndBrief(t *testing.T) {
 		FROM person_sweep_daily_usage WHERE utc_day = ?`), testSweepUTCDate).Scan(
 		&daily.Requests, &daily.InputTokens, &daily.OutputTokens, &daily.EstimatedCostMicroUSD))
 	require.Equal(want, daily)
+}
+
+func TestMissingCommitmentRunStillSettlesBudget(t *testing.T) {
+	ctx := t.Context()
+	f := brieftest.NewSweepBudget(t, "missing-run")
+	call := peoplesweep.CommitmentReservation{RunID: f.RunID, PersonID: f.PersonID, UTCDate: testSweepUTCDate, Budget: generousSweepBudget(), Estimate: peoplesweep.Usage{Requests: 1, InputTokens: 12, OutputTokens: 3, EstimatedCostMicroUSD: 15}}
+	require.NoError(t, f.Store.ReserveCommitmentBudget(ctx, call))
+	call.RunID = "missing"
+	require.ErrorContains(t, f.Store.SettleCommitmentRunBudget(ctx, call, call.Estimate), "sweep run is missing")
+	var reserved, actual int
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(`SELECT reserved_requests,actual_requests
+    FROM person_sweep_daily_usage WHERE utc_day = ?`), call.UTCDate).Scan(&reserved, &actual))
+	require.Zero(t, reserved)
+	require.Equal(t, 1, actual)
 }
