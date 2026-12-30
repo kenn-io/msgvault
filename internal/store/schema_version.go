@@ -292,18 +292,24 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 			return nil, s.InitSchemaContext(ctx)
 		}
 	}
+	var journalMode string
+	if !s.IsPostgreSQL() {
+		if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil {
+			return nil, err
+		}
+	}
 	var deferred []func(context.Context) error
 	// NORMAL keeps WAL commits in order without flushing every step. After
 	// power loss the next start repeats any lost steps. The daemon doesn't
 	// save mail until FULL is restored, so its first commit flushes them too.
 	const normal, full = 1, 2
-	if !s.IsPostgreSQL() {
+	if journalMode == "wal" {
 		err = s.setSQLiteSynchronous(ctx, full, normal)
 	}
 	if err == nil {
 		err = s.initSchemaPhasesContext(ctx, &deferred)
 	}
-	if !s.IsPostgreSQL() {
+	if journalMode == "wal" {
 		// Restore even if cancellation interrupted the first pool sweep.
 		if restoreErr := s.setSQLiteSynchronous(context.WithoutCancel(ctx), normal, full); restoreErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore SQLite synchronous=FULL: %w", restoreErr))

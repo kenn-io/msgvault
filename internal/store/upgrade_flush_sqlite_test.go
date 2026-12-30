@@ -14,6 +14,30 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+func TestPrepareSchemaForDaemonRollbackJournal(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite connection settings")
+	ctx := t.Context()
+	s, err := store.Open("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "archive.db")) + "?_journal_mode=DELETE")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	require.NoError(t, s.InitSchemaContext(ctx))
+	db := s.DB()
+	var mode string
+	require.NoError(t, db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode))
+	require.Equal(t, "delete", mode)
+	_, err = db.ExecContext(ctx, `UPDATE archive_metadata SET value = '73' WHERE key = 'schema_version';
+		DELETE FROM applied_migrations WHERE name = 'drop_document_index_v1';
+		CREATE TRIGGER check_upgrade BEFORE INSERT ON applied_migrations
+		WHEN (SELECT synchronous FROM pragma_synchronous) <> 2
+		BEGIN SELECT RAISE(ABORT, 'expected FULL'); END`)
+	require.NoError(t, err)
+	_, err = s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(t, err)
+	var applied bool
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM applied_migrations WHERE name = 'drop_document_index_v1')").Scan(&applied))
+	require.True(t, applied)
+}
+
 func TestPrepareSchemaForDaemonSQLiteDurability(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite connection settings")
 	ctx := t.Context()
