@@ -583,18 +583,13 @@ func (s *Store) attachActivityCounterpartChunkContext(
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
 
 	query := `
-		WITH direct AS (
-			SELECT mr.message_id, mr.participant_id, mr.recipient_type,
-			       mr.email_address AS envelope_address
-			FROM message_recipients mr
-			WHERE mr.message_id IN (` + placeholders + `)
-		),
-		from_envelopes AS (
+		WITH from_envelopes AS (
 			SELECT message_id
-			FROM direct
-			WHERE recipient_type = 'from'
-			  AND envelope_address IS NOT NULL
-			  AND TRIM(envelope_address) <> ''
+			FROM message_recipients
+			WHERE message_id IN (` + placeholders + `)
+			  AND recipient_type = 'from'
+			  AND email_address IS NOT NULL
+			  AND TRIM(email_address) <> ''
 			GROUP BY message_id
 		),
 		sender_counterparts AS (
@@ -613,7 +608,7 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			WHERE m.id IN (` + placeholders + `)
 			  AND NOT EXISTS (
 				SELECT 1
-				FROM direct d
+				FROM message_recipients d
 				WHERE d.message_id = m.id
 				  AND d.recipient_type = 'from'
 			  )
@@ -652,7 +647,7 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			JOIN participants p ON p.id = cp.participant_id
 			WHERE m.id IN (` + placeholders + `)
 			  AND NOT EXISTS (
-				SELECT 1 FROM direct d
+				SELECT 1 FROM message_recipients d
 				WHERE d.message_id = m.id
 				  AND d.recipient_type IN ('to', 'cc', 'bcc')
 			  )
@@ -714,7 +709,7 @@ func (s *Store) attachActivityCounterpartChunkContext(
 					     AND sender_id IS NULL
 					     AND 1 = (
 						SELECT COUNT(DISTINCT d.participant_id)
-						FROM direct d
+						FROM message_recipients d
 						WHERE d.message_id = matched_counterparts.message_id
 						  AND d.recipient_type = 'from'
 					     )
