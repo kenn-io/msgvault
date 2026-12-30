@@ -70,7 +70,7 @@ func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
 // for the account identified by opts.Email. Returns a summary of the run.
 func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSummary, error) {
 	start := time.Now()
-	src, err := imp.store.GetOrCreateSource(sourceTypeTeams, opts.Email)
+	src, err := imp.store.GetOrCreateSourceContext(ctx, sourceTypeTeams, opts.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -90,22 +90,23 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		// GetLatestCheckpointedSync returns the newest recoverable checkpoint
 		// after the last completed run. Uncheckpointed interruptions are skipped;
 		// a completion still makes every preceding checkpoint stale.
-		if cp, cerr := imp.store.GetLatestCheckpointedSync(src.ID); cerr == nil && cp != nil && cp.CursorBefore.Valid {
+		if cp, cerr := imp.store.GetLatestCheckpointedSyncContext(ctx, src.ID); cerr == nil && cp != nil && cp.CursorBefore.Valid {
 			if cpState, lerr := LoadSyncState(cp.CursorBefore.String); lerr == nil {
 				state = cpState
 			}
 		}
 	}
 
-	syncID, err := imp.store.StartSync(src.ID, "teams")
+	syncID, err := imp.store.StartSyncContext(ctx, src.ID, "teams")
 	if err != nil {
 		return nil, err
 	}
 	imp = imp.scopedToSync(src.ID, syncID)
+	defer imp.store.FailSyncOnPanic(ctx, syncID)
 	defer func() {
 		if err != nil {
 			blob, _ := state.Marshal()
-			_ = imp.store.FailSyncWithCheckpoint(syncID, err.Error(), &store.Checkpoint{
+			_ = imp.store.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, err.Error(), &store.Checkpoint{
 				PageToken:         blob,
 				MessagesProcessed: sum.MessagesProcessed,
 				MessagesAdded:     sum.MessagesAdded,
@@ -117,7 +118,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 	if opts.Full {
 		// Preserve the empty state if the process stops before its first conversation.
 		blob, _ := state.Marshal()
-		if err = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: blob}); err != nil {
+		if err = imp.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &store.Checkpoint{PageToken: blob}); err != nil {
 			return sum, err
 		}
 		if err = imp.store.RemoveTeamsFileLinksContext(ctx, src.ID); err != nil {
@@ -142,7 +143,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 
 	blob, _ := state.Marshal()
 	// Errors can occur without any conversation reaching a checkpoint.
-	if err = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+	if err = imp.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &store.Checkpoint{
 		PageToken:         blob,
 		MessagesProcessed: sum.MessagesProcessed,
 		MessagesAdded:     sum.MessagesAdded,
@@ -150,7 +151,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 	}); err != nil {
 		return sum, err
 	}
-	if err = imp.store.CompleteSync(syncID, blob); err != nil {
+	if err = imp.store.CompleteSyncContext(context.WithoutCancel(ctx), syncID, blob); err != nil {
 		return sum, err
 	}
 	sum.Duration = time.Since(start)
@@ -165,7 +166,7 @@ func (imp *Importer) BackfillInlineMedia(ctx context.Context, opts ImportOptions
 	if opts.AttachmentsDir == "" {
 		return nil, errors.New("attachments dir required")
 	}
-	src, err := imp.store.GetOrCreateSource(sourceTypeTeams, opts.Email)
+	src, err := imp.store.GetOrCreateSourceContext(ctx, sourceTypeTeams, opts.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -436,7 +437,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 
 		// Flush checkpoint so an interrupted run can resume from this point.
 		if blob, merr := state.Marshal(); merr == nil {
-			_ = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+			_ = imp.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &store.Checkpoint{
 				PageToken:         blob,
 				MessagesProcessed: sum.MessagesProcessed,
 				MessagesAdded:     sum.MessagesAdded,
@@ -631,7 +632,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				return err
 			}
 			for _, pid := range imp.resolveRosterMembers(ctx, convID, roster.members) {
-				if cerr := imp.store.EnsureConversationParticipant(convID, pid, "member"); cerr != nil {
+				if cerr := imp.store.EnsureConversationParticipantContext(ctx, convID, pid, "member"); cerr != nil {
 					sum.Errors++
 				}
 			}
@@ -919,7 +920,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 
 			// Flush checkpoint so an interrupted run can resume from this point.
 			if blob, merr := state.Marshal(); merr == nil {
-				_ = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+				_ = imp.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &store.Checkpoint{
 					PageToken:         blob,
 					MessagesProcessed: sum.MessagesProcessed,
 					MessagesAdded:     sum.MessagesAdded,

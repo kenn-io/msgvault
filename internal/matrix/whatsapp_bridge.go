@@ -474,7 +474,7 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 // whatsAppBridgeSource returns the login's whatsapp source with its phone number
 // confirmed as the account's own identity, as import-whatsapp does.
 func whatsAppBridgeSource(ctx context.Context, s *store.Store, phone string) (*store.Source, error) {
-	source, err := s.GetOrCreateSource(whatsAppSourceType, phone)
+	source, err := s.GetOrCreateSourceContext(ctx, whatsAppSourceType, phone)
 	if err != nil {
 		return nil, err
 	}
@@ -510,6 +510,7 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 			_ = scoped.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, err.Error(), checkpoint())
 		}
 	}()
+	defer scoped.FailSyncOnPanic(ctx, syncID) // runs before the defer above
 	selfID, err := scoped.EnsureParticipantByPhone(ctx, login.Phone, "", whatsAppSourceType)
 	if err != nil {
 		return fmt.Errorf("ensure self participant: %w", err)

@@ -76,7 +76,7 @@ func (imp *Importer) repairQuietRoster(ctx context.Context, syncID, sourceID int
 			sum.RosterRepairErrors++
 			logging.FromContext(ctx).Warn("quiet Beeper roster repair failed", "chat", chatID, "error", cause)
 		}
-		imp.recordItem(syncID, chatID, "membership", status, reason, cause)
+		imp.recordItem(ctx, syncID, chatID, "membership", status, reason, cause)
 		return opts.stopRequested(), nil
 	}
 	failed := func(cause error) (bool, error) {

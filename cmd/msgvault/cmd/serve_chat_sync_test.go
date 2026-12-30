@@ -205,20 +205,23 @@ func TestManualChatSyncFinishesAfterOutputFailure(t *testing.T) {
 func TestManualChatSyncPanicFailsOnlyItsRequest(t *testing.T) {
 	require := require.New(t)
 	f := newChatSyncFixture(t, "archive")
-	original := newBeeperClient
-	t.Cleanup(func() { newBeeperClient = original })
-	newBeeperClient = func(string, desktop.TokenFunc, float64) *desktop.Client { panic("synthetic provider panic") }
-	require.NoError(desktop.SaveToken(f.cfg.TokensDir(), "synthetic"))
-	_, err := f.adapter.store.GetOrCreateSource(sourceTypeBeeper, "signal")
-	require.NoError(err)
-
 	var events chatSyncEvents
-	err = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-beeper"}}, events.emit)
+	panicked := false
+	// The first progress line comes from inside the running import.
+	err := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, func(event api.CLIRunEvent) error {
+		if !panicked {
+			panicked = true
+			panic("synthetic panic")
+		}
+		return events.emit(event)
+	})
 	require.ErrorContains(err, cliSubprocessExitSentinel)
-	assert.Contains(t, events.stderr.String(), "unexpected internal failure")
-	assert.NotContains(t, events.stderr.String(), "synthetic provider panic")
+	assert.Equal(t, "Error: unexpected internal failure\n", events.stderr.String())
 	f.requireLeaseReleased(t)
+
+	// The same account can sync again without a daemon restart.
 	require.NoError(f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-matrix"}}, events.emit))
+	assert.Equal(t, 1, f.messages(t))
 }
 
 func TestManualTelegramSyncReportsPause(t *testing.T) {
@@ -304,6 +307,18 @@ func TestManualChatSyncMakesScheduledSyncYield(t *testing.T) {
 	require.NoError(err, stderr)
 	assert.Contains(stdout, "Matrix @archive:example.org: 1 rooms, 1 messages")
 	assert.Zero(overlaps.Load(), "manual and scheduled syncs never run together")
+}
+
+func TestManualChatSyncTracesImporterQueries(t *testing.T) {
+	require := require.New(t)
+	f := newChatSyncFixture(t)
+	require.NoError(desktop.SaveToken(f.cfg.TokensDir(), "synthetic"))
+	_, err := f.adapter.store.GetOrCreateSource(sourceTypeBeeper, "signal")
+	require.NoError(err)
+	var events chatSyncEvents
+	err = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-beeper", "--log-sql"}}, events.emit)
+	require.ErrorContains(err, "1 account(s) failed to sync", "nothing answers for Beeper Desktop")
+	assert.Contains(t, events.stderr.String(), "cursor_before IS NOT NULL", "the importer's checkpoint lookup")
 }
 
 func TestManualMediaBackfillRefreshesCacheInChildProcess(t *testing.T) {
