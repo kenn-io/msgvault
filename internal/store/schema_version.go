@@ -293,7 +293,23 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 		}
 	}
 	var deferred []func(context.Context) error
-	if err := s.initSchemaPhasesContext(ctx, &deferred); err != nil {
+	// NORMAL keeps WAL commits in order without flushing every step. After
+	// power loss the next start repeats any lost steps. The daemon doesn't
+	// save mail until FULL is restored, so its first commit flushes them too.
+	const normal, full = 1, 2
+	if !s.IsPostgreSQL() {
+		err = s.setSQLiteSynchronous(ctx, full, normal)
+	}
+	if err == nil {
+		err = s.initSchemaPhasesContext(ctx, &deferred)
+	}
+	if !s.IsPostgreSQL() {
+		// Restore even if cancellation interrupted the first pool sweep.
+		if restoreErr := s.setSQLiteSynchronous(context.WithoutCancel(ctx), normal, full); restoreErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore SQLite synchronous=FULL: %w", restoreErr))
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context) error {
@@ -307,6 +323,28 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 		}
 		return nil
 	}, nil
+}
+
+// Hold each connection until we've visited the whole pool. Connections
+// opened later start at FULL, and test connections at OFF stay there.
+func (s *Store) setSQLiteSynchronous(ctx context.Context, from, to int) error {
+	for held := 0; held < s.db.Stats().OpenConnections; held++ {
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		var level int
+		if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&level); err != nil {
+			return err
+		}
+		if level == from {
+			if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = "+strconv.Itoa(to)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) sqliteIndexExists(ctx context.Context, q contextRowQuerier, name string) (bool, error) {
