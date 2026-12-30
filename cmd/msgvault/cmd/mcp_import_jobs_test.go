@@ -278,7 +278,7 @@ func TestImportFailureWhileWriteWaits(t *testing.T) {
 	require.ErrorIs(t, cause, jobctx.ErrYieldedToWaiter)
 	require.NoError(t, ctx.Err())
 	require.EqualError(t, err, cliSubprocessExitSentinel)
-	assert.NotErrorIs(t, err, errCLIInterrupted)
+	require.NotErrorIs(t, err, errCLIInterrupted)
 	assert.Contains(t, stderr.String(), "bad@example.test: malformed sync_config")
 	op, err := st.GetSyncOperation("failure")
 	require.NoError(t, err)
