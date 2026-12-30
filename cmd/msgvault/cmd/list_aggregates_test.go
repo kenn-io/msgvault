@@ -17,8 +17,8 @@ import (
 )
 
 func TestAggregateListsUseDaemonHTTPAndPreserveOutput(t *testing.T) {
-	savedLimit, savedAfter, savedBefore, savedJSON := aggLimit, aggAfter, aggBefore, aggJSON
-	t.Cleanup(func() { aggLimit, aggAfter, aggBefore, aggJSON = savedLimit, savedAfter, savedBefore, savedJSON })
+	savedLimit, savedAfter, savedBefore := aggLimit, aggAfter, aggBefore
+	t.Cleanup(func() { aggLimit, aggAfter, aggBefore = savedLimit, savedAfter, savedBefore })
 	for _, tc := range []struct {
 		command *cobra.Command
 		name    string
@@ -39,12 +39,15 @@ func TestAggregateListsUseDaemonHTTPAndPreserveOutput(t *testing.T) {
 			cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}, Remote: config.RemoteConfig{URL: "http://configured-daemonclient.invalid"}}
 			cmd := &cobra.Command{Use: tc.command.Use, RunE: tc.command.RunE}
 			cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true}))
-			aggLimit, aggAfter, aggBefore, aggJSON = 50, "", "", tc.asJSON
+			aggLimit, aggAfter, aggBefore = 50, "", ""
+			addJSONFlag(t, cmd, tc.command)
+			cmd.SetArgs([]string{fmt.Sprintf("--json=%t", tc.asJSON)})
 			var stderr bytes.Buffer
+			var stdout bytes.Buffer
+			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
-			done := captureStdout(t)
 			err := cmd.Execute()
-			out := done()
+			out := stdout.String()
 			require.NoError(err)
 			assert.Equal(int32(1), requests.Load())
 			if tc.name == "senders" {

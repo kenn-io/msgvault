@@ -2,8 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"maps"
@@ -642,12 +640,7 @@ func liveMCPTools(cfg *config.Config) []string {
 	return tools
 }
 
-func writeLaneReport(w io.Writer, report laneReport, jsonOutput bool) error {
-	if jsonOutput {
-		encoder := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-
-		return json.MarshalEncode(encoder, report, json.Deterministic(true))
-	}
+func writeLaneReport(w io.Writer, report laneReport) error {
 	table := newTableWriter(w)
 	_, _ = fmt.Fprintln(table, "LANE\tSTATE\tPROVIDER\tMODEL\tCONSENT\tSCHEDULE")
 	for _, lane := range report.Lanes {
