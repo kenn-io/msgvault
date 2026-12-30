@@ -1,10 +1,27 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import CronField from './CronField.svelte';
 import { chooseSelectOption } from '../../../test/kit-ui';
 
+// jsdom has no intersection notifications. The time zone Typeahead needs
+// the observer API for batched rows; browser tests cover scrolling.
+class TestIntersectionObserver implements IntersectionObserver {
+  readonly root = null;
+  readonly rootMargin = '0px';
+  readonly thresholds = [0];
+  disconnect(): void {}
+  observe(): void {}
+  unobserve(): void {}
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+}
+
 describe('CronField', () => {
+  beforeEach(() => vi.stubGlobal('IntersectionObserver', TestIntersectionObserver));
+  afterEach(() => vi.unstubAllGlobals());
+
   it('shows a preset as one menu and hides the expression editor', () => {
     render(CronField, { value: '0 9 * * 1-5', label: 'Schedule' });
 
