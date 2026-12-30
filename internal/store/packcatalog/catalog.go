@@ -16,7 +16,7 @@ import (
 // Database supplies the archive's logged queries and single-attempt writes.
 type Database interface {
 	Core() dbcore.Core
-	WriteOnce(context.Context, func(dbcore.BoundTx) error) error
+	WriteOnce(ctx context.Context, fn func(dbcore.BoundTx) error) error
 }
 
 // Catalog owns the live attachment pack index, verification cursor and repack transactions.

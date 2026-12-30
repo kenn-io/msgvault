@@ -2,6 +2,7 @@ package packcatalog_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +20,7 @@ import (
 // but before the maintainer can remove the previous copy.
 type interruptedCatalog struct {
 	packstore.Catalog
+
 	afterCommit bool
 	sealed      string
 }
@@ -27,7 +29,7 @@ func (c *interruptedCatalog) RecordPack(ctx context.Context, record packstore.Pa
 	c.sealed = record.PackID
 	if c.afterCommit {
 		if err := c.Catalog.RecordPack(ctx, record, entries); err != nil {
-			return err
+			return fmt.Errorf("record sealed pack: %w", err)
 		}
 	}
 	return context.Canceled
@@ -37,7 +39,7 @@ func (c *interruptedCatalog) CommitRepack(ctx context.Context, ids []string, rec
 	c.sealed = records[0].PackID
 	if c.afterCommit {
 		if err := c.Catalog.CommitRepack(ctx, ids, records, moves); err != nil {
-			return err
+			return fmt.Errorf("commit replacement pack: %w", err)
 		}
 	}
 	return context.Canceled
