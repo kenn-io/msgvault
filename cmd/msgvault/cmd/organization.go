@@ -372,10 +372,11 @@ func runOrganizationAttributeSet(cmd *cobra.Command, args []string) (*generated.
 	if err != nil {
 		return nil, err
 	}
-	if resp.JSON200 != nil {
-		return resp.JSON200, nil
+	write := resp.JSON200
+	if write == nil {
+		write = resp.JSON201
 	}
-	return resp.JSON201, nil
+	return clioutput.NonEmpty(write, "organization attribute response was empty")
 }
 
 var organizationAttributeClearCmd = &cobra.Command{Use: "clear <id> <slug>", Short: "Supersede an organization attribute value", Args: cobra.ExactArgs(2)}
@@ -419,7 +420,7 @@ func runOrganizationAttributeClear(cmd *cobra.Command, args []string) (*generate
 	if err != nil {
 		return nil, err
 	}
-	return resp.JSON200, nil
+	return clioutput.NonEmpty(resp.JSON200, "organization attribute response was empty")
 }
 
 func getCLIOrganization(cmd *cobra.Command, client *daemonclient.Client, id int64) (*generated.GetOrganizationResp, error) {
@@ -481,9 +482,6 @@ func writeCLIOrganizationProfile(w io.Writer, profile *generated.OrganizationPro
 	return nil
 }
 func writeCLIOrganizationAttribute(w io.Writer, write *generated.OrganizationAttributeWrite) error {
-	if write == nil {
-		return errors.New("organization attribute response was empty")
-	}
 	prefix := ""
 	if write.DryRun {
 		prefix = "Dry run: "

@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // Synthetic daemon records shared by the responses below.
@@ -57,6 +58,8 @@ const (
   "boundary": {}, "dropped_item_count": 1, "program_id": "example", "program_version": "v1", "renderer_policy": "v1",
   "provider": "example", "model": "example", "rejected_at": "2026-08-30T12:00:00Z", "rejected_reason": "Too short", "superseded_at": null
 }`
+
+	resultMatch = `{"id":21,"state":"candidate","basis":"exact_email","left_kind":"participant","left_id":1,"right_kind":"participant","right_id":2,"evidence":[{"evidence_kind":"email","source":"archive","detail":"alex@example.com","source_support":[]}],"review_token":"token-21","blocker":"shared_address","actionable":true,"application_pending":false,"source":"archive",` + resultTimes + `}`
 
 	resultRevision     = `sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
 	resultFactTarget   = `{"kind":"attribute","key":"favorite_tea","revision":"` + resultRevision + `"}`
@@ -127,6 +130,19 @@ func resultReplies() map[string]resultReply {
 		"POST /people/7/brief/generate":                     ok(`{ "run_id": "run-1", "attempt_id": "", "brief_version": 0, "brief_failure_class": "budget" }`),
 		"POST /people/7/brief/reject":                       ok(resultBrief),
 		"PUT /people/7/brief-enrollment":                    ok(`{ "person_id": 7, "enrolled": true, "actor": "cli", "enabled_at": null }` + "\n"),
+		"POST /people":                                      created(resultPerson7),
+		"GET /people":                                       ok(`{"people":[` + resultPerson7 + `,` + resultPerson8 + `]}`),
+		"GET /people/7":                                     ok(resultPerson7),
+		"PATCH /people/7":                                   ok(resultPerson7),
+		"GET /people/directory":                             ok(`{"people":[{"id":7,"display_name":"Alex Example","last_contact_at":"2026-08-20T12:30:00Z","cadence":{"list":"B","frequency_days":60,"due_at":"2026-10-19T12:30:00Z","status":"due","stale":false}}],"next_cursor":"cursor-2"}`),
+		"GET /people/7/identities":                          ok(`{"person_id":7,"identities":[{"kind":"email","value":"alex@example.com","supported":true},{"kind":"phone","value":"+15550100","supported":false}]}`),
+		"POST /people/search":                               ok(`{"results":[{"person":` + resultPerson7 + `,"score":0.75}]}`),
+		"POST /people/7/files/search":                       ok(`{"cache_revision":"r1","total_count":1,"search_provenance":{},"files":[{"id":31,"message_id":32,"conversation_id":33,"source_id":34,"source_identifier":"archive","source_type":"mbox","entry_key":"entry-1","key":"key-1","filename":"menu.pdf","mime_family":"pdf","mime_type":"application/pdf","containing_title":"Tea","content_state":"available","content_available":true,"occurred_at":"2026-08-20T12:30:00Z","size_bytes":10,"person_provenance":{"participant_ids":[1],"roles":["from"],"directions":["from_person"]}}]}`),
+		"POST /people/7/files/suggest":                      ok(`{"index_revision":"r1","candidate_limit_reached":true,"suggestions":[{"id":31,"message_id":32,"conversation_id":33,"source_id":34,"filename":"menu.pdf","filename_match":"substring","mime_family":"pdf","mime_type":"application/pdf","content_state":"available","content_available":true,"occurred_at":"2026-08-20T12:30:00Z","size_bytes":10,"person_provenance":{"participant_ids":[1],"roles":["from"],"directions":["from_person"]}}]}`),
+		"GET /identity/match-candidates":                    ok(`{"candidates":[` + resultMatch + `],"limit":100,"offset":0}`),
+		"GET /identity/match-candidates/21":                 ok(resultMatch),
+		"POST /identity/match-candidates/21/review/accept":  ok(`{"candidate":` + resultMatch + `,"identity_revision":5,"cache_state":"refreshed"}`),
+		"POST /identity/match-candidates/21/review/reject":  ok(`{"candidate":` + strings.Replace(resultMatch, `"state":"candidate"`, `"state":"rejected"`, 1) + `,"identity_revision":5,"cache_state":"refreshed"}`),
 		"POST /people/delivery-policy/read":                 ok(resultPolicy),
 		"POST /people/delivery-policy/write":                ok(resultSourcePolicy),
 		"GET /person-fact-targets":                          ok(`{ "targets": [{"kind":"attribute","key":"favorite_tea","revision":"r1","universal_id":"example-definition","slug":"favorite_tea","description":"Tea","value_type":"text","cardinality":"single","choices":[],"fields":[],"sensitive":false}] }`),
@@ -216,6 +232,35 @@ var resultCommandLines = [][]string{
 	{"person", "scoring", "revoke", "fixture-fingerprint"},
 	{"person", "scoring", "run"},
 	{"person", "scoring", "history"},
+	{"person", "promote", "1"},
+	{"person", "list"},
+	{"person", "set-display-name", "7", "Alex Example"},
+	{"person", "directory"},
+	{"person", "identities", "7"},
+	{"person", "search", "tea"},
+	{"person", "files", "7"},
+	{"person", "files", "7", "--fuzzy-filename", "--filename", "menu"},
+	{"identity", "matches", "list"},
+	{"identity", "matches", "show", "21"},
+	{"identity", "matches", "accept", "21", "--review-token", "token-21"},
+	{"identity", "matches", "reject", "21", "--review-token", "token-21"},
+}
+
+// daemonResultCommandLines lists commands the CLI forwards. The daemon's own
+// process returns the result and chooses the format, so these run there.
+var daemonResultCommandLines = [][]string{
+	{"person", "sweep", "status"},
+	{"person", "sweep", "history"},
+	{"person", "enrichment", "status"},
+	{"person", "enrichment", "profiles"},
+	{"person", "enrichment", "history"},
+	{"person", "enrichment", "revoke", "--all"},
+	{"person", "provider", "list"},
+	{"person", "provider", "status", "--all"},
+	{"person", "provider", "status", "--all", "--semantic-embeddings"},
+	{"person", "provider", "revoke", "--all"},
+	{"person", "provider", "revoke", "--all", "--semantic-embeddings"},
+	{"person", "provider", "history"},
 }
 
 // resultCommandHome points the CLI at a synthetic daemon.
@@ -242,9 +287,28 @@ func serveResultReplies(replies map[string]resultReply) http.HandlerFunc {
 	}
 }
 
-func eachResultCommand(t *testing.T, run func(t *testing.T, args []string, asJSON bool)) {
+// daemonResultHome makes this process the daemon's child for an archive that
+// has a configured people provider.
+func daemonResultHome(t *testing.T) string {
 	t.Helper()
-	for _, line := range resultCommandLines {
+	markDaemonCLISubprocessForTest(t)
+	home := t.TempDir()
+	st, err := store.OpenForTest(t.Context(), filepath.Join(home, "msgvault.db"))
+	require.NoError(t, err)
+	require.NoError(t, st.InitSchema())
+	require.NoError(t, st.Close())
+	config := `[people.sweep.providers.example]
+protocol = "openai_chat_completions"
+endpoint = "https://example.com/v1/chat/completions"
+model = "example"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600))
+	return home
+}
+
+func eachResultCommand(t *testing.T, lines [][]string, run func(t *testing.T, args []string, asJSON bool)) {
+	t.Helper()
+	for _, line := range lines {
 		for _, asJSON := range []bool{false, true} {
 			args := append([]string{}, line...)
 			if asJSON {
@@ -255,12 +319,21 @@ func eachResultCommand(t *testing.T, run func(t *testing.T, args []string, asJSO
 	}
 }
 
-// The golden transcript holds stdout and stderr for both formats of each
+// The golden transcripts hold stdout and stderr for both formats of each
 // command. Run with -update after an intended output change.
 func TestResultCommandsRenderTextAndJSON(t *testing.T) {
-	home := resultCommandHome(t, serveResultReplies(resultReplies()))
+	checkResultTranscript(t, resultCommandHome(t, serveResultReplies(resultReplies())),
+		resultCommandLines, "result_commands.golden.txt")
+}
+
+func TestDaemonResultCommandsRenderTextAndJSON(t *testing.T) {
+	checkResultTranscript(t, daemonResultHome(t), daemonResultCommandLines, "daemon_result_commands.golden.txt")
+}
+
+func checkResultTranscript(t *testing.T, home string, lines [][]string, golden string) {
+	t.Helper()
 	var transcript bytes.Buffer
-	eachResultCommand(t, func(t *testing.T, args []string, asJSON bool) {
+	eachResultCommand(t, lines, func(t *testing.T, args []string, asJSON bool) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
 		require.NoError(t, executeRootForTest(t.Context(), nil, &stdout, &stderr, append([]string{"--home", home}, args...)...), "%s", stderr.String())
@@ -272,7 +345,7 @@ func TestResultCommandsRenderTextAndJSON(t *testing.T) {
 			fmt.Fprintf(&transcript, "[stderr]\n%s", stderr.String())
 		}
 	})
-	path := filepath.Join("testdata", "result_commands.golden.txt")
+	path := filepath.Join("testdata", golden)
 	if *updateGolden {
 		require.NoError(t, os.WriteFile(path, transcript.Bytes(), 0o600))
 	}
@@ -287,7 +360,7 @@ func TestResultCommandsReportOperationErrors(t *testing.T) {
 		w.WriteHeader(http.StatusConflict)
 		_, _ = io.WriteString(w, `{"error":"synthetic_conflict","message":"Synthetic conflict"}`)
 	})
-	eachResultCommand(t, func(t *testing.T, args []string, asJSON bool) {
+	eachResultCommand(t, resultCommandLines, func(t *testing.T, args []string, asJSON bool) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
 		err := executeRootForTest(t.Context(), nil, &stdout, &stderr, append([]string{"--home", home}, args...)...)
@@ -304,13 +377,48 @@ type failingResultWriter struct{}
 func (failingResultWriter) Write([]byte) (int, error) { return 0, errResultWrite }
 
 func TestResultCommandsReportWriteFailures(t *testing.T) {
-	home := resultCommandHome(t, serveResultReplies(resultReplies()))
-	eachResultCommand(t, func(t *testing.T, args []string, _ bool) {
+	checkResultWriteFailures(t, resultCommandHome(t, serveResultReplies(resultReplies())), resultCommandLines)
+	checkResultWriteFailures(t, resultCommandHome(t, serveResultReplies(nil)), [][]string{
+		{"attribute-definition", "create", "--definition", resultNewDefinition, "--dry-run"},
+	})
+}
+
+func TestDaemonResultCommandsReportWriteFailures(t *testing.T) {
+	var lines [][]string
+	for _, line := range daemonResultCommandLines {
+		// These print nothing as text when the archive has no rows.
+		if name := line[len(line)-1]; name != "profiles" && (line[1] != "enrichment" || name != "history") {
+			lines = append(lines, line)
+		}
+	}
+	checkResultWriteFailures(t, daemonResultHome(t), lines)
+}
+
+func checkResultWriteFailures(t *testing.T, home string, lines [][]string) {
+	t.Helper()
+	eachResultCommand(t, lines, func(t *testing.T, args []string, _ bool) {
 		t.Helper()
 		err := executeRootForTest(t.Context(), nil, failingResultWriter{}, io.Discard, append([]string{"--home", home}, args...)...)
 		require.ErrorIs(t, err, errResultWrite)
 	})
-	err := executeRootForTest(t.Context(), nil, failingResultWriter{}, io.Discard,
-		"--home", home, "attribute-definition", "create", "--definition", resultNewDefinition, "--dry-run")
-	require.ErrorIs(t, err, errResultWrite)
+}
+
+func TestResultCommandsRejectAnEmptySuccessBody(t *testing.T) {
+	home := resultCommandHome(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+		}
+	})
+	eachResultCommand(t, [][]string{
+		{"organization", "attribute", "set", "4", "--definition", "industry_focus", "--text", "indexing"},
+		{"organization", "attribute", "clear", "4", "industry_focus"},
+		{"organization", "create", "Example Org"},
+	}, func(t *testing.T, args []string, _ bool) {
+		t.Helper()
+		var stdout bytes.Buffer
+		err := executeRootForTest(t.Context(), nil, &stdout, io.Discard, append([]string{"--home", home}, args...)...)
+		require.ErrorContains(t, err, "JSON response body")
+		assert.Empty(t, stdout.String())
+	})
 }

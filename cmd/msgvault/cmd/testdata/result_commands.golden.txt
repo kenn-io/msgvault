@@ -561,3 +561,85 @@ $ msgvault person scoring history
 Next before ID: 3
 $ msgvault person scoring history --json
 {"candidate_id":17,"judgments":[{"blockers":[],"candidate_id":17,"created_at":"2026-07-30T12:00:00Z","fingerprint":"aa","id":3,"model_id":"example","outcome":"match","policy_version":"v1","probability":0.81,"question_version":"v1","status":"scored"}],"limit":100,"next_before_id":3}
+$ msgvault person promote 1
+Person: 7
+Display name: Alex Example
+vCard UID: uid-7
+Participants: [1]
+Revision: 4
+$ msgvault person promote 1 --json
+{"created_at":"2026-07-30T12:00:00Z","display_name":"Alex Example","id":7,"participant_ids":[1],"revision":4,"updated_at":"2026-07-30T12:00:00Z","vcard_uid":"uid-7"}
+$ msgvault person list
+ID  DISPLAY NAME   VCARD UID  PARTICIPANTS  REVISION
+7   Alex Example   uid-7      1             4
+8   Blair Example  uid-8      1             1
+$ msgvault person list --json
+[{"created_at":"2026-07-30T12:00:00Z","display_name":"Alex Example","id":7,"participant_ids":[1],"revision":4,"updated_at":"2026-07-30T12:00:00Z","vcard_uid":"uid-7"},{"created_at":"2026-07-30T12:00:00Z","display_name":"Blair Example","id":8,"participant_ids":[2],"revision":1,"updated_at":"2026-07-30T12:00:00Z","vcard_uid":"uid-8"}]
+$ msgvault person set-display-name 7 Alex Example
+Person: 7
+Display name: Alex Example
+vCard UID: uid-7
+Participants: [1]
+Revision: 4
+$ msgvault person set-display-name 7 Alex Example --json
+{"created_at":"2026-07-30T12:00:00Z","display_name":"Alex Example","id":7,"participant_ids":[1],"revision":4,"updated_at":"2026-07-30T12:00:00Z","vcard_uid":"uid-7"}
+$ msgvault person directory
+ID  DISPLAY NAME  LIST  LAST CONTACT          DUE                   STATUS
+7   Alex Example  B     2026-08-20T12:30:00Z  2026-10-19T12:30:00Z  due
+Next cursor: cursor-2
+$ msgvault person directory --json
+{"next_cursor":"cursor-2","people":[{"cadence":{"due_at":"2026-10-19T12:30:00Z","frequency_days":60,"list":"B","stale":false,"status":"due"},"carddav_bindings":[],"categories":[],"contact_state":"","display_name":"Alex Example","id":7,"last_contact_at":"2026-08-20T12:30:00Z","organizations":[],"revision":0,"vcard_uid":""}]}
+$ msgvault person identities 7
+KIND   VALUE             DRAFTS
+email  alex@example.com  supported
+phone  +15550100         unsupported
+$ msgvault person identities 7 --json
+{"identities":[{"kind":"email","supported":true,"value":"alex@example.com"},{"kind":"phone","supported":false,"value":"+15550100"}],"person_id":7}
+$ msgvault person search tea
+ID  DISPLAY NAME  SCORE
+7   Alex Example  0.750000
+$ msgvault person search tea --json
+{"results":[{"id":7,"display_name":"Alex Example","score":0.75,"vcard_uid":"uid-7"}]}
+$ msgvault person files 7
+METADATA  available
+LANE      RANK  ATTACHMENT  MESSAGE  CONVERSATION  SOURCE  ENTRY    SOURCE-MESSAGE  DATE                  FILE      PARTICIPANTS  ROLES   DIRECTIONS     MATCH
+metadata  1     31          32       33            34      entry-1  -               2026-08-20T12:30:00Z  menu.pdf  [1]           [from]  [from_person]  -
+$ msgvault person files 7 --json
+{"person_id":7,"requested_lane":"metadata","availability":{"metadata":{"available":true}},"metadata":{"cache_revision":"r1","files":[{"containing_title":"Tea","content_available":true,"content_state":"available","conversation_id":33,"entry_key":"entry-1","filename":"menu.pdf","id":31,"key":"key-1","message_id":32,"mime_family":"pdf","mime_type":"application/pdf","occurred_at":"2026-08-20T12:30:00Z","person_provenance":{"directions":["from_person"],"participant_ids":[1],"roles":["from"]},"size_bytes":10,"source_id":34,"source_identifier":"archive","source_type":"mbox"}],"search_provenance":{},"total_count":1}}
+$ msgvault person files 7 --fuzzy-filename --filename menu
+ATTACHMENT  MESSAGE  CONVERSATION  SOURCE  DATE                  FILE      MIME             SIZE  CONTENT    MATCH      PARTICIPANTS  ROLES   DIRECTIONS
+31          32       33            34      2026-08-20T12:30:00Z  menu.pdf  application/pdf  10    available  substring  [1]           [from]  [from_person]
+Candidate limit reached; suggestions may be incomplete.
+$ msgvault person files 7 --fuzzy-filename --filename menu --json
+{"candidate_limit_reached":true,"index_revision":"r1","suggestions":[{"content_available":true,"content_state":"available","conversation_id":33,"filename":"menu.pdf","filename_match":"substring","id":31,"message_id":32,"mime_family":"pdf","mime_type":"application/pdf","occurred_at":"2026-08-20T12:30:00Z","person_provenance":{"directions":["from_person"],"participant_ids":[1],"roles":["from"]},"size_bytes":10,"source_id":34}]}
+$ msgvault identity matches list
+ID  STATE      ENDPOINTS                      BASIS        EVIDENCE  REVIEW TOKEN  BLOCKER
+21  candidate  participant:1 → participant:2  exact_email  1         token-21      shared_address
+$ msgvault identity matches list --json
+{"candidates":[{"actionable":true,"application_pending":false,"basis":"exact_email","blocker":"shared_address","created_at":"2026-07-30T12:00:00Z","evidence":[{"candidate_id":0,"created_at":"0001-01-01T00:00:00Z","detail":"alex@example.com","evidence_kind":"email","id":0,"source":"archive"}],"id":21,"left_id":1,"left_kind":"participant","review_token":"token-21","right_id":2,"right_kind":"participant","source":"archive","state":"candidate","updated_at":"2026-07-30T12:00:00Z"}],"limit":100,"offset":0}
+$ msgvault identity matches show 21
+Match 21: participant:1 → participant:2
+State: candidate
+Basis: exact_email
+Evidence: 1
+Review token: token-21
+  - email (archive; 0 archive source(s)): alex@example.com
+Blocker: shared_address
+$ msgvault identity matches show 21 --json
+{"actionable":true,"application_pending":false,"basis":"exact_email","blocker":"shared_address","created_at":"2026-07-30T12:00:00Z","evidence":[{"candidate_id":0,"created_at":"0001-01-01T00:00:00Z","detail":"alex@example.com","evidence_kind":"email","id":0,"source":"archive"}],"id":21,"left_id":1,"left_kind":"participant","review_token":"token-21","right_id":2,"right_kind":"participant","source":"archive","state":"candidate","updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault identity matches accept 21 --review-token token-21
+Match 21: candidate
+Identity revision: 5
+Cache: refreshed
+Application pending: false
+Next: Inspect the resulting person and CardDAV publication.
+$ msgvault identity matches accept 21 --review-token token-21 --json
+{"cache_state":"refreshed","candidate":{"actionable":true,"application_pending":false,"basis":"exact_email","blocker":"shared_address","created_at":"2026-07-30T12:00:00Z","evidence":[{"candidate_id":0,"created_at":"0001-01-01T00:00:00Z","detail":"alex@example.com","evidence_kind":"email","id":0,"source":"archive"}],"id":21,"left_id":1,"left_kind":"participant","review_token":"token-21","right_id":2,"right_kind":"participant","source":"archive","state":"candidate","updated_at":"2026-07-30T12:00:00Z"},"identity_revision":5}
+$ msgvault identity matches reject 21 --review-token token-21
+Match 21: rejected
+Identity revision: 5
+Cache: refreshed
+Application pending: false
+Next: No identity link was created.
+$ msgvault identity matches reject 21 --review-token token-21 --json
+{"cache_state":"refreshed","candidate":{"actionable":true,"application_pending":false,"basis":"exact_email","blocker":"shared_address","created_at":"2026-07-30T12:00:00Z","evidence":[{"candidate_id":0,"created_at":"0001-01-01T00:00:00Z","detail":"alex@example.com","evidence_kind":"email","id":0,"source":"archive"}],"id":21,"left_id":1,"left_kind":"participant","review_token":"token-21","right_id":2,"right_kind":"participant","source":"archive","state":"rejected","updated_at":"2026-07-30T12:00:00Z"},"identity_revision":5}

@@ -990,7 +990,7 @@ func executeSavedPersonProviderCheck(
 		if err != nil {
 			return err
 		}
-		return writePersonProviderCheckOutput(out, output, false)
+		return writePersonProviderCheckOutput(out, output)
 	}
 	selected, err := selectPersonProviderConfig(deps.config(), name)
 	if err != nil {
