@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/imap"
@@ -218,15 +219,9 @@ func (f gmailDraftTestFixture) create(t *testing.T, body string, asJSON bool) ([
 
 func (f gmailDraftTestFixture) createContext(ctx context.Context, t *testing.T, body string, asJSON bool) ([]api.CLIRunEvent, error) {
 	t.Helper()
-	args := []string{
-		api.CLIRunDraftReplyCommand, strconv.FormatInt(f.parentID, 10),
-		"--from", f.source.Identifier, "--body", body,
-	}
-	if asJSON {
-		args = append(args, "--json")
-	}
+	req := apiprotocol.DraftRequest{Operation: api.DraftReply, MessageID: f.parentID, From: &f.source.Identifier, Body: &body, JSON: asJSON}
 	var events []api.CLIRunEvent
-	err := f.adapter.runCLIReplyDraft(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+	err := f.adapter.RunDraft(ctx, req, nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -256,19 +251,7 @@ func (f gmailDraftTestFixture) seedDraft(t *testing.T) store.GmailDraft {
 
 func (f gmailDraftTestFixture) lifecycle(t *testing.T, operation string, draft store.GmailDraft, body string) ([]api.CLIRunEvent, error) {
 	t.Helper()
-	args := []string{
-		operation, draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10),
-	}
-	if operation == api.CLIRunDraftEditCommand {
-		args = append(args, "--body", body)
-	}
-	args = append(args, "--json")
-	var events []api.CLIRunEvent
-	err := f.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
-		events = append(events, event)
-		return nil
-	})
-	return events, err
+	return f.lifecycleContext(t.Context(), operation, draft, body)
 }
 
 func TestGmailDraftInferredSenderRequiresSendAs(t *testing.T) {
@@ -276,9 +259,7 @@ func TestGmailDraftInferredSenderRequiresSendAs(t *testing.T) {
 	f := newGmailDraftTestFixture(t)
 	requirements.NoError(f.store.AddAccountIdentity(f.source.ID, "shop@example.test", "manual"))
 	setDraftParentRecipient(t, f.store, f.parentID, "to")
-	err := f.adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{
-		Args: []string{"draft-reply", strconv.FormatInt(f.parentID, 10), "--body", "reply"},
-	}, func(api.CLIRunEvent) error { return nil })
+	err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{"draft-reply", strconv.FormatInt(f.parentID, 10), "--body", "reply"}), nil, func(api.CLIRunEvent) error { return nil })
 	requirements.Error(err)
 	assertions.Zero(f.client.createCalls)
 	assertions.Equal(1, f.client.listCalls)
@@ -315,9 +296,7 @@ func TestGmailDraftCreateAndSendAsUseLocalBehavior(t *testing.T) {
 	assert.Equal(1, labelCount)
 
 	var sendAsEvents []api.CLIRunEvent
-	err = fixture.adapter.runCLIDraftSendAs(t.Context(), api.CLIRunRequest{
-		Args: []string{api.CLIRunDraftSendAsCommand, fixture.source.Identifier, "--json"},
-	}, func(event api.CLIRunEvent) error {
+	err = fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{api.DraftSendAs, fixture.source.Identifier, "--json"}), nil, func(event api.CLIRunEvent) error {
 		sendAsEvents = append(sendAsEvents, event)
 		return nil
 	})
@@ -396,9 +375,7 @@ func TestGmailDraftReplyAllInfersSenderAndIndexesCc(t *testing.T) {
 	raw = []byte("Cc: copy@example.test\r\n" + string(raw))
 	requirements.NoError(fixture.store.UpsertMessageRaw(fixture.parentID, raw))
 	var events []api.CLIRunEvent
-	err = fixture.adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{
-		Args: []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--all", "--body", "reply", "--json"},
-	}, func(event api.CLIRunEvent) error {
+	err = fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--all", "--body", "reply", "--json"}), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -430,9 +407,7 @@ func TestGmailDraftRejectsCrossSourceReply(t *testing.T) {
 	requirements.NoError(fixture.store.AddAccountIdentity(other.ID, other.Identifier, "manual"))
 	fixture.adapter.gmailDraftPolicy = append(fixture.adapter.gmailDraftPolicy,
 		config.GmailDraftSource{SourceID: other.ID, Enabled: true})
-	err = fixture.adapter.runCLIReplyDraft(t.Context(), api.CLIRunRequest{
-		Args: []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--source-id", strconv.FormatInt(other.ID, 10), "--body", "reply"},
-	}, nil)
+	err = fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{"draft-reply", strconv.FormatInt(fixture.parentID, 10), "--source-id", strconv.FormatInt(other.ID, 10), "--body", "reply"}), nil, nil)
 	requirements.ErrorContains(err, "draft_disabled")
 	assertions.Zero(fixture.client.createCalls)
 }
@@ -440,9 +415,7 @@ func TestGmailDraftRejectsCrossSourceReply(t *testing.T) {
 func TestGmailDraftSendAsFailureIsReportedLocally(t *testing.T) {
 	fixture := newGmailDraftTestFixture(t)
 	fixture.client.sendAsErr = errors.New("send-as unavailable")
-	err := fixture.adapter.runCLIDraftSendAs(t.Context(), api.CLIRunRequest{
-		Args: []string{api.CLIRunDraftSendAsCommand, fixture.source.Identifier},
-	}, nil)
+	err := fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{api.DraftSendAs, fixture.source.Identifier}), nil, nil)
 	require.Error(t, err)
 	assert.Equal(t, "provider_refused", err.Error())
 }
@@ -456,7 +429,7 @@ func TestGmailDraftLifecyclePublishesEditAndDelete(t *testing.T) {
 		ID:      "gmail-draft-managed",
 		Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"},
 	}
-	events, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, draft, "edited")
+	events, err := fixture.lifecycle(t, api.DraftEdit, draft, "edited")
 	require.NoError(err)
 	require.Len(events, 1)
 	assert.Contains(events[0].Data, `"status":"edited"`)
@@ -469,7 +442,7 @@ func TestGmailDraftLifecyclePublishesEditAndDelete(t *testing.T) {
 		ID:      "gmail-draft-managed",
 		Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"},
 	}
-	events, err = fixture.lifecycle(t, api.CLIRunDraftDeleteCommand, updated, "")
+	events, err = fixture.lifecycle(t, api.DraftDelete, updated, "")
 	require.NoError(err)
 	require.Len(events, 1)
 	assert.Contains(events[0].Data, `"status":"deleted"`)
@@ -484,7 +457,7 @@ func TestGmailDraftRecoverIsNotSupported(t *testing.T) {
 	fixture := newGmailDraftTestFixture(t)
 	draft := fixture.seedDraft(t)
 
-	events, err := fixture.lifecycle(t, api.CLIRunDraftRecoverCommand, draft, "")
+	events, err := fixture.lifecycle(t, api.DraftRecover, draft, "")
 	require.Error(err)
 	assert.Equal("not_supported", err.Error())
 	assert.Empty(events)
@@ -514,25 +487,25 @@ func TestGmailDraftLifecycleDelegatedGrantManagesDraft(t *testing.T) {
 		permission agentgrant.Permission
 		body       string
 	}{
-		{name: "get with create", operation: api.CLIRunDraftGetCommand, permission: agentgrant.PermissionDraftCreate},
-		{name: "get with edit", operation: api.CLIRunDraftGetCommand, permission: agentgrant.PermissionDraftEdit},
-		{name: "get with delete", operation: api.CLIRunDraftGetCommand, permission: agentgrant.PermissionDraftDelete},
-		{name: "edit with edit", operation: api.CLIRunDraftEditCommand, permission: agentgrant.PermissionDraftEdit, body: "edited"},
-		{name: "delete with delete", operation: api.CLIRunDraftDeleteCommand, permission: agentgrant.PermissionDraftDelete},
+		{name: "get with create", operation: api.DraftGet, permission: agentgrant.PermissionDraftCreate},
+		{name: "get with edit", operation: api.DraftGet, permission: agentgrant.PermissionDraftEdit},
+		{name: "get with delete", operation: api.DraftGet, permission: agentgrant.PermissionDraftDelete},
+		{name: "edit with edit", operation: api.DraftEdit, permission: agentgrant.PermissionDraftEdit, body: "edited"},
+		{name: "delete with delete", operation: api.DraftDelete, permission: agentgrant.PermissionDraftDelete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			fixture := newGmailDraftTestFixture(t)
 			draft := fixture.seedDraft(t)
-			if tc.operation == api.CLIRunDraftEditCommand {
+			if tc.operation == api.DraftEdit {
 				fixture.client.updateDraft = &gmail.Draft{
 					ID:      "gmail-draft-managed",
 					Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"},
 				}
 			}
 			args := []string{tc.operation, draft.DraftID}
-			if tc.operation != api.CLIRunDraftGetCommand {
+			if tc.operation != api.DraftGet {
 				args = append(args, "--revision", strconv.FormatInt(draft.Revision, 10))
 			}
 			if tc.body != "" {
@@ -541,7 +514,7 @@ func TestGmailDraftLifecycleDelegatedGrantManagesDraft(t *testing.T) {
 			args = append(args, "--json")
 			grant := delegatedGmailDraftGrant(fixture, []agentgrant.Permission{tc.permission}, fixture.source.SourceType, fixture.source.Identifier)
 			var events []api.CLIRunEvent
-			err := fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+			err := fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				return nil
 			})
@@ -558,15 +531,15 @@ func TestGmailDraftLifecycleDelegatedGrantManagesDraft(t *testing.T) {
 				assert.NotEmpty(output.RawMIME)
 			}
 			switch tc.operation {
-			case api.CLIRunDraftGetCommand:
+			case api.DraftGet:
 				assert.Equal("gmail", output.Provider)
 				assert.Zero(fixture.client.getCalls + fixture.client.updateCalls + fixture.client.deleteCalls)
-			case api.CLIRunDraftEditCommand:
+			case api.DraftEdit:
 				assert.Equal("edited", output.Status)
 				assert.Equal(int64(2), output.Revision)
 				assert.Equal(1, fixture.client.getCalls)
 				assert.Equal(1, fixture.client.updateCalls)
-			case api.CLIRunDraftDeleteCommand:
+			case api.DraftDelete:
 				assert.Equal("deleted", output.Status)
 				assert.Equal("discarded", output.Lifecycle)
 				assert.Equal(1, fixture.client.deleteCalls)
@@ -580,11 +553,11 @@ func TestGmailDraftLifecycleDelegatedSenderScopeFailsClosed(t *testing.T) {
 		operation  string
 		permission agentgrant.Permission
 	}{
-		{api.CLIRunDraftGetCommand, agentgrant.PermissionDraftCreate},
-		{api.CLIRunDraftGetCommand, agentgrant.PermissionDraftEdit},
-		{api.CLIRunDraftGetCommand, agentgrant.PermissionDraftDelete},
-		{api.CLIRunDraftEditCommand, agentgrant.PermissionDraftEdit},
-		{api.CLIRunDraftDeleteCommand, agentgrant.PermissionDraftDelete},
+		{api.DraftGet, agentgrant.PermissionDraftCreate},
+		{api.DraftGet, agentgrant.PermissionDraftEdit},
+		{api.DraftGet, agentgrant.PermissionDraftDelete},
+		{api.DraftEdit, agentgrant.PermissionDraftEdit},
+		{api.DraftDelete, agentgrant.PermissionDraftDelete},
 	} {
 		for _, tc := range []struct {
 			name       string
@@ -612,16 +585,14 @@ func TestGmailDraftLifecycleDelegatedSenderScopeFailsClosed(t *testing.T) {
 				}
 				grant := delegatedGmailDraftGrant(fixture, []agentgrant.Permission{access.permission}, fixture.source.SourceType, fixture.source.Identifier, tc.senderKeys)
 				args := []string{access.operation, draft.DraftID, "--json"}
-				if access.operation != api.CLIRunDraftGetCommand {
+				if access.operation != api.DraftGet {
 					args = append(args, "--revision", "99")
 				}
-				if access.operation == api.CLIRunDraftEditCommand {
+				if access.operation == api.DraftEdit {
 					args = append(args, "--body", "edited")
 				}
 				var events []api.CLIRunEvent
-				err := fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{
-					Args: args, Grant: grant,
-				}, func(event api.CLIRunEvent) error {
+				err := fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 					events = append(events, event)
 					return nil
 				})
@@ -649,14 +620,14 @@ func TestGmailDraftLifecycleDelegatedDenialPrecedesProviderWork(t *testing.T) {
 		wrongRevision bool
 		emptyPolicy   bool
 	}{
-		{name: "edit with create", operation: api.CLIRunDraftEditCommand, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}},
-		{name: "delete with edit", operation: api.CLIRunDraftDeleteCommand, permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit}},
-		{name: "get with wrong identifier", operation: api.CLIRunDraftGetCommand, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, identifier: "other@example.test"},
-		{name: "edit with wrong source type", operation: api.CLIRunDraftEditCommand, permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit}, sourceType: "imap"},
-		{name: "edit with wrong permission and revision", operation: api.CLIRunDraftEditCommand, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, wrongRevision: true},
-		{name: "edit with wrong permission and policy", operation: api.CLIRunDraftEditCommand, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, emptyPolicy: true},
-		{name: "unknown draft ID", operation: api.CLIRunDraftGetCommand, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, draftID: "draft-unknown"},
-		{name: "Gmail recovery", operation: api.CLIRunDraftRecoverCommand, permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit, agentgrant.PermissionDraftDelete}},
+		{name: "edit with create", operation: api.DraftEdit, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}},
+		{name: "delete with edit", operation: api.DraftDelete, permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit}},
+		{name: "get with wrong identifier", operation: api.DraftGet, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, identifier: "other@example.test"},
+		{name: "edit with wrong source type", operation: api.DraftEdit, permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit}, sourceType: "imap"},
+		{name: "edit with wrong permission and revision", operation: api.DraftEdit, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, wrongRevision: true},
+		{name: "edit with wrong permission and policy", operation: api.DraftEdit, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, emptyPolicy: true},
+		{name: "unknown draft ID", operation: api.DraftGet, permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, draftID: "draft-unknown"},
+		{name: "Gmail recovery", operation: api.DraftRecover, permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit, agentgrant.PermissionDraftDelete}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -686,18 +657,18 @@ func TestGmailDraftLifecycleDelegatedDenialPrecedesProviderWork(t *testing.T) {
 				draftID = tc.draftID
 			}
 			args := []string{tc.operation, draftID}
-			if tc.operation != api.CLIRunDraftGetCommand {
+			if tc.operation != api.DraftGet {
 				revision := draft.Revision
 				if tc.wrongRevision {
 					revision++
 				}
 				args = append(args, "--revision", strconv.FormatInt(revision, 10))
 			}
-			if tc.operation == api.CLIRunDraftEditCommand {
+			if tc.operation == api.DraftEdit {
 				args = append(args, "--body", "delegated")
 			}
 			var events []api.CLIRunEvent
-			err := fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+			err := fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				return nil
 			})
@@ -723,9 +694,9 @@ func TestGmailDraftDelegatedUncertainEditStaysPending(t *testing.T) {
 		State: gmail.DraftStateRemoteUnknown, Code: "remote_unknown", Err: errors.New("response lost"),
 	}
 	grant := delegatedGmailDraftGrant(fixture, []agentgrant.Permission{agentgrant.PermissionDraftEdit}, fixture.source.SourceType, fixture.source.Identifier)
-	args := []string{api.CLIRunDraftEditCommand, draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10), "--body", "candidate", "--json"}
+	args := []string{api.DraftEdit, draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10), "--body", "candidate", "--json"}
 	var events []api.CLIRunEvent
-	err := fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+	err := fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -743,9 +714,9 @@ func TestGmailDraftDelegatedUncertainEditStaysPending(t *testing.T) {
 	require.NotNil(latest.Pending)
 	assert.Equal("edit", latest.Pending.Operation)
 	updateCalls := fixture.client.updateCalls
-	getArgs := []string{api.CLIRunDraftGetCommand, draft.DraftID, "--json"}
+	getArgs := []string{api.DraftGet, draft.DraftID, "--json"}
 	events = nil
-	err = fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: getArgs, Grant: grant}, func(event api.CLIRunEvent) error {
+	err = fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, getArgs), grant, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -759,12 +730,12 @@ func TestGmailDraftDelegatedUncertainEditStaysPending(t *testing.T) {
 
 	grant.Permissions = []agentgrant.Permission{agentgrant.PermissionDraftDelete}
 	for _, asJSON := range []bool{false, true} {
-		args := []string{api.CLIRunDraftGetCommand, draft.DraftID}
+		args := []string{api.DraftGet, draft.DraftID}
 		if asJSON {
 			args = append(args, "--json")
 		}
 		events = nil
-		err = fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+		err = fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 			events = append(events, event)
 			return nil
 		})
@@ -790,9 +761,9 @@ func TestGmailDraftLifecycleDelegatedStaleRevisionStopsBeforeProvider(t *testing
 		return factory(ctx, source)
 	}
 	grant := delegatedGmailDraftGrant(fixture, []agentgrant.Permission{agentgrant.PermissionDraftEdit}, fixture.source.SourceType, fixture.source.Identifier)
-	args := []string{api.CLIRunDraftEditCommand, draft.DraftID, "--revision", "2", "--body", "stale"}
+	args := []string{api.DraftEdit, draft.DraftID, "--revision", "2", "--body", "stale"}
 	var events []api.CLIRunEvent
-	err := fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+	err := fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -838,7 +809,7 @@ func TestGmailDraftDeleteFinishFailureIsRetryableWithoutProviderMutation(t *test
 			`)
 			require.NoError(err)
 
-			events, err := fixture.lifecycle(t, api.CLIRunDraftDeleteCommand, draft, "")
+			events, err := fixture.lifecycle(t, api.DraftDelete, draft, "")
 			require.Error(err)
 			assert.Equal("cleanup_local_failed", err.Error())
 			require.Len(events, 1)
@@ -868,7 +839,7 @@ func TestGmailDraftDeleteFinishFailureIsRetryableWithoutProviderMutation(t *test
 					require.NoError(err)
 				}
 
-				events, err = fixture.lifecycle(t, api.CLIRunDraftDeleteCommand, draft, "")
+				events, err = fixture.lifecycle(t, api.DraftDelete, draft, "")
 				require.Error(err)
 				assert.Equal("draft_disabled", err.Error())
 				assert.Empty(events)
@@ -888,7 +859,7 @@ func TestGmailDraftDeleteFinishFailureIsRetryableWithoutProviderMutation(t *test
 					require.NoError(err)
 				}
 			}
-			events, err = fixture.lifecycle(t, api.CLIRunDraftDeleteCommand, draft, "")
+			events, err = fixture.lifecycle(t, api.DraftDelete, draft, "")
 			require.NoError(err)
 			require.Len(events, 1)
 			var finishedOutput gmailDraftLifecycleOutput
@@ -923,7 +894,7 @@ func TestGmailDraftUncertainOutcomeRecordFailureReturnsLocalPersistenceCode(t *t
 		State: gmail.DraftStateRemoteUnknown, Code: "remote_unknown", Err: errors.New("response lost"),
 	}
 
-	events, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, draft, "candidate")
+	events, err := fixture.lifecycle(t, api.DraftEdit, draft, "candidate")
 	require.Error(err)
 	assert.Equal("local_persistence_failed", err.Error())
 	require.Len(events, 1)
@@ -957,7 +928,7 @@ func TestGmailDraftDeleteOutcomeRecordFailureIsRetryableAfterReinspection(t *tes
 	`)
 	require.NoError(err)
 
-	events, err := fixture.lifecycle(t, api.CLIRunDraftDeleteCommand, draft, "")
+	events, err := fixture.lifecycle(t, api.DraftDelete, draft, "")
 	require.Error(err)
 	assert.Equal("local_persistence_failed", err.Error())
 	require.Len(events, 1)
@@ -970,7 +941,7 @@ func TestGmailDraftDeleteOutcomeRecordFailureIsRetryableAfterReinspection(t *tes
 	_, err = fixture.store.DB().ExecContext(t.Context(), "DROP TRIGGER fail_gmail_draft_delete_outcome")
 	require.NoError(err)
 	fixture.client.getErr = &gmail.NotFoundError{Path: "/drafts/gmail-draft-managed"}
-	events, err = fixture.lifecycle(t, api.CLIRunDraftDeleteCommand, draft, "")
+	events, err = fixture.lifecycle(t, api.DraftDelete, draft, "")
 	require.NoError(err)
 	require.Len(events, 1)
 	assert.Equal(deleteCalls, fixture.client.deleteCalls)
@@ -993,7 +964,7 @@ func TestGmailDraftExternalAdoptionReturnsFailure(t *testing.T) {
 			Raw: gmailDraftTestRaw("external", "gmail-external@example.test"),
 		},
 	}
-	events, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, draft, "candidate")
+	events, err := fixture.lifecycle(t, api.DraftEdit, draft, "candidate")
 	require.Error(err)
 	assert.Equal("changed_externally", err.Error())
 	require.Len(events, 1)
@@ -1015,14 +986,14 @@ func TestGmailDraftExternalAdoptionAfterUnbuildableArchive(t *testing.T) {
 	draft := fixture.seedDraft(t)
 	fixture.client.getDraft.Message.ID = "gmail-message-multipart"
 	fixture.client.getDraft.Message.Raw = gmailDraftTestRawWithAttachment("multipart@example.test")
-	_, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, draft, "candidate")
+	_, err := fixture.lifecycle(t, api.DraftEdit, draft, "candidate")
 	require.EqualError(t, err, "changed_externally")
 	adopted, err := fixture.store.GetGmailDraftContext(t.Context(), draft.DraftID)
 	require.NoError(t, err)
 
 	fixture.client.getDraft.Message.ID = "gmail-message-plain"
 	fixture.client.getDraft.Message.Raw = gmailDraftTestRaw("plain text", "plain@example.test")
-	events, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, adopted, "candidate")
+	events, err := fixture.lifecycle(t, api.DraftEdit, adopted, "candidate")
 	require.EqualError(t, err, "changed_externally")
 	require.Len(t, events, 1)
 	var output gmailDraftLifecycleOutput
@@ -1038,7 +1009,7 @@ func TestGmailDraftExternalAdoptionAfterUnbuildableArchive(t *testing.T) {
 }
 
 func TestGmailDraftDelegatedExternalAdoptionChecksSender(t *testing.T) {
-	for _, operation := range []string{api.CLIRunDraftEditCommand, api.CLIRunDraftDeleteCommand} {
+	for _, operation := range []string{api.DraftEdit, api.DraftDelete} {
 		for _, sender := range []string{"owner@example.test", "other@example.test"} {
 			t.Run(operation+"/"+sender, func(t *testing.T) {
 				require := require.New(t)
@@ -1049,14 +1020,14 @@ func TestGmailDraftDelegatedExternalAdoptionChecksSender(t *testing.T) {
 				fixture.client.getDraft.Message.Raw = []byte(strings.Replace(string(gmailDraftTestRaw("external body", "external@example.test")), "From: owner@example.test", "From: "+sender, 1))
 				permissions := []agentgrant.Permission{agentgrant.PermissionDraftEdit}
 				args := []string{operation, draft.DraftID, "--revision", "1", "--json"}
-				if operation == api.CLIRunDraftEditCommand {
+				if operation == api.DraftEdit {
 					args = append(args, "--body", "candidate")
 				} else {
 					permissions = []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionDraftDelete}
 				}
 				grant := delegatedGmailDraftGrant(fixture, permissions, fixture.source.SourceType, fixture.source.Identifier)
 				var events []api.CLIRunEvent
-				err := fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+				err := fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 					events = append(events, event)
 					return nil
 				})
@@ -1091,7 +1062,7 @@ func TestGmailDraftExternalAdoptionPersistsAttachments(t *testing.T) {
 		},
 	}
 
-	events, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, draft, "candidate")
+	events, err := fixture.lifecycle(t, api.DraftEdit, draft, "candidate")
 	require.Error(err)
 	assert.Equal("changed_externally", err.Error())
 	require.Len(events, 1)
@@ -1107,7 +1078,7 @@ func TestGmailDraftExternalAdoptionPersistsAttachments(t *testing.T) {
 	assert.Equal(int64(len("attachment bytes")), message.Attachments[0].Size)
 	assert.NotEmpty(message.Attachments[0].ContentHash)
 
-	_, err = fixture.lifecycle(t, api.CLIRunDraftEditCommand, adopted, "candidate")
+	_, err = fixture.lifecycle(t, api.DraftEdit, adopted, "candidate")
 	require.Error(err)
 	assert.Equal("invalid_draft", err.Error())
 	assert.Equal(0, fixture.client.updateCalls)
@@ -1135,7 +1106,7 @@ func TestGmailDraftExternalAdoptionUsesHTMLWhenPlainTextBlank(t *testing.T) {
 		},
 	}
 
-	_, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, draft, "candidate")
+	_, err := fixture.lifecycle(t, api.DraftEdit, draft, "candidate")
 	require.Error(err)
 	assert.Equal("changed_externally", err.Error())
 
@@ -1149,7 +1120,7 @@ func TestGmailDraftExternalAdoptionUsesHTMLWhenPlainTextBlank(t *testing.T) {
 }
 
 func TestGmailDraftCancellationClearsClaim(t *testing.T) {
-	for _, operation := range []string{api.CLIRunDraftEditCommand, api.CLIRunDraftDeleteCommand} {
+	for _, operation := range []string{api.DraftEdit, api.DraftDelete} {
 		t.Run(operation, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
@@ -1163,14 +1134,14 @@ func TestGmailDraftCancellationClearsClaim(t *testing.T) {
 			fixture.client.updateErr = &gmail.DraftWriteError{
 				State: gmail.DraftStateCancelled, Code: "cancelled", Err: context.Canceled,
 			}
-			if operation == api.CLIRunDraftDeleteCommand {
+			if operation == api.DraftDelete {
 				fixture.client.updateErr = nil
 				fixture.client.deleteErr = &gmail.DraftWriteError{
 					State: gmail.DraftStateCancelled, Code: "cancelled", Err: context.Canceled,
 				}
 			}
 			fixture.client.updateHook = cancel
-			if operation == api.CLIRunDraftDeleteCommand {
+			if operation == api.DraftDelete {
 				fixture.client.updateHook = nil
 				fixture.client.deleteErr = &gmail.DraftWriteError{
 					State: gmail.DraftStateCancelled, Code: "cancelled", Err: context.Canceled,
@@ -1180,7 +1151,7 @@ func TestGmailDraftCancellationClearsClaim(t *testing.T) {
 				ID:      "gmail-draft-managed",
 				Message: gmail.RawMessage{ID: "gmail-message-original", ThreadID: "gmail-thread-1"},
 			}
-			if operation == api.CLIRunDraftDeleteCommand {
+			if operation == api.DraftDelete {
 				fixture.client.deleteErr = &gmail.DraftWriteError{
 					State: gmail.DraftStateCancelled, Code: "cancelled", Err: context.Canceled,
 				}
@@ -1198,13 +1169,13 @@ func TestGmailDraftCancellationClearsClaim(t *testing.T) {
 }
 
 func TestGmailDraftAcceptedResponseSurvivesCancellation(t *testing.T) {
-	for _, operation := range []string{api.CLIRunDraftEditCommand, api.CLIRunDraftDeleteCommand} {
+	for _, operation := range []string{api.DraftEdit, api.DraftDelete} {
 		t.Run(operation, func(t *testing.T) {
 			require := require.New(t)
 			fixture := newGmailDraftTestFixture(t)
 			draft := fixture.seedDraft(t)
 			ctx, cancel := context.WithCancel(t.Context())
-			if operation == api.CLIRunDraftEditCommand {
+			if operation == api.DraftEdit {
 				fixture.client.updateDraft = &gmail.Draft{
 					ID:      "gmail-draft-managed",
 					Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"},
@@ -1218,7 +1189,7 @@ func TestGmailDraftAcceptedResponseSurvivesCancellation(t *testing.T) {
 			require.Len(events, 1)
 			latest, loadErr := fixture.store.GetGmailDraftContext(t.Context(), draft.DraftID)
 			require.NoError(loadErr)
-			if operation == api.CLIRunDraftEditCommand {
+			if operation == api.DraftEdit {
 				require.Equal(int64(2), latest.Revision)
 				require.Equal("gmail-message-edited", latest.CurrentReceipt.GmailMessageID)
 			} else {
@@ -1231,9 +1202,9 @@ func TestGmailDraftAcceptedResponseSurvivesCancellation(t *testing.T) {
 
 func TestGmailDraftLifecycleRefreshRunsAfterOutput(t *testing.T) {
 	for _, operation := range []string{
-		api.CLIRunDraftEditCommand,
-		api.CLIRunDraftDeleteCommand,
-		api.CLIRunDraftEditCommand + " external adoption",
+		api.DraftEdit,
+		api.DraftDelete,
+		api.DraftEdit + " external adoption",
 	} {
 		t.Run(operation, func(t *testing.T) {
 			require := require.New(t)
@@ -1241,12 +1212,12 @@ func TestGmailDraftLifecycleRefreshRunsAfterOutput(t *testing.T) {
 			fixture := newGmailDraftTestFixture(t)
 			draft := fixture.seedDraft(t)
 			switch operation {
-			case api.CLIRunDraftEditCommand:
+			case api.DraftEdit:
 				fixture.client.updateDraft = &gmail.Draft{
 					ID:      "gmail-draft-managed",
 					Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"},
 				}
-			case api.CLIRunDraftEditCommand + " external adoption":
+			case api.DraftEdit + " external adoption":
 				fixture.client.getDraft = &gmail.Draft{
 					ID: "gmail-draft-managed",
 					Message: gmail.RawMessage{
@@ -1265,12 +1236,12 @@ func TestGmailDraftLifecycleRefreshRunsAfterOutput(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			args := []string{api.CLIRunDraftDeleteCommand, draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10), "--json"}
-			if operation == api.CLIRunDraftEditCommand || strings.HasSuffix(operation, "external adoption") {
-				args[0] = api.CLIRunDraftEditCommand
+			args := []string{api.DraftDelete, draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10), "--json"}
+			if operation == api.DraftEdit || strings.HasSuffix(operation, "external adoption") {
+				args[0] = api.DraftEdit
 				args = append(args, "--body", "candidate")
 			}
-			err := fixture.adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+			err := fixture.adapter.RunDraft(ctx, testDraftRequest(t, args), nil, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				cancel()
 				return nil
@@ -1300,10 +1271,10 @@ func TestGmailDraftCreateOutputsReceiptBeforeCacheRefreshAfterCancellation(t *te
 		return nil
 	}
 	args := []string{
-		api.CLIRunDraftReplyCommand, strconv.FormatInt(fixture.parentID, 10),
+		api.DraftReply, strconv.FormatInt(fixture.parentID, 10),
 		"--from", fixture.source.Identifier, "--body", "created after cancellation", "--json",
 	}
-	err := fixture.adapter.runCLIReplyDraft(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+	err := fixture.adapter.RunDraft(ctx, testDraftRequest(t, args), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		cancel()
 		return nil
@@ -1317,13 +1288,12 @@ func TestGmailDraftCreateOutputsReceiptBeforeCacheRefreshAfterCancellation(t *te
 }
 
 func (f gmailDraftTestFixture) lifecycleContext(ctx context.Context, operation string, draft store.GmailDraft, body string) ([]api.CLIRunEvent, error) {
-	args := []string{operation, draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10)}
-	if operation == api.CLIRunDraftEditCommand {
-		args = append(args, "--body", body)
+	req := apiprotocol.DraftRequest{Operation: operation, DraftID: draft.DraftID, Revision: &draft.Revision, JSON: true}
+	if operation == api.DraftEdit {
+		req.Body = &body
 	}
-	args = append(args, "--json")
 	var events []api.CLIRunEvent
-	err := f.adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+	err := f.adapter.RunDraft(ctx, req, nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -1358,7 +1328,7 @@ func TestGmailDraftAcceptedReplacementReceiptIsOutputWhenPublicationFails(t *tes
 		Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"},
 	}
 
-	events, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, draft, "candidate")
+	events, err := fixture.lifecycle(t, api.DraftEdit, draft, "candidate")
 	require.Error(err)
 	assert.Equal("accepted_local_failed", err.Error())
 	require.Len(events, 1)
@@ -1400,7 +1370,7 @@ func TestGmailDraftAcceptedReplacementReceiptIsOutputWhenOutcomeRecordFails(t *t
 		Message: gmail.RawMessage{ID: "gmail-message-edited", ThreadID: "gmail-thread-1"},
 	}
 
-	events, err := fixture.lifecycle(t, api.CLIRunDraftEditCommand, draft, "candidate")
+	events, err := fixture.lifecycle(t, api.DraftEdit, draft, "candidate")
 	require.Error(err)
 	assert.Equal("accepted_local_failed", err.Error())
 	require.Len(events, 1)
@@ -1454,7 +1424,7 @@ func TestGmailDraftPendingDeleteReconciles(t *testing.T) {
 				if absent {
 					f.client.getErr = &gmail.NotFoundError{Path: "/drafts/gmail-draft-managed"}
 				}
-				_, err = f.lifecycle(t, api.CLIRunDraftDeleteCommand, draft, "")
+				_, err = f.lifecycle(t, api.DraftDelete, draft, "")
 				require.NoError(err)
 				latest, err := f.store.GetGmailDraftContext(t.Context(), draft.DraftID)
 				require.NoError(err)
@@ -1522,7 +1492,7 @@ func TestGmailDraftPendingEditReconciles(t *testing.T) {
 			if strings.HasPrefix(observed, "strict ") {
 				events, err = lintRun(t, f.adapter, nil, "draft-edit", draft.DraftID, "--revision", strconv.FormatInt(draft.Revision, 10), "--body", "FIRST_NAME", "--strict", "--json")
 			} else {
-				events, err = f.lifecycle(t, api.CLIRunDraftEditCommand, draft, "new body")
+				events, err = f.lifecycle(t, api.DraftEdit, draft, "new body")
 			}
 			switch observed {
 			case "original":
@@ -1555,7 +1525,7 @@ func TestGmailDraftPendingEditReconciles(t *testing.T) {
 			if observed == "absent" {
 				require.NotNil(latest.Pending)
 				assert.Equal(raw, latest.Pending.Raw)
-				_, err = f.lifecycle(t, api.CLIRunDraftDeleteCommand, latest, "")
+				_, err = f.lifecycle(t, api.DraftDelete, latest, "")
 				require.NoError(err)
 				latest, err = f.store.GetGmailDraftContext(t.Context(), draft.DraftID)
 				require.NoError(err)
@@ -1583,9 +1553,7 @@ func TestGmailDraftPendingEditReconciles(t *testing.T) {
 
 func TestGmailDraftSendAsRefusesDelegatedGrant(t *testing.T) {
 	f := newGmailDraftTestFixture(t)
-	err := f.adapter.runCLIDraftSendAs(t.Context(), api.CLIRunRequest{
-		Args: []string{api.CLIRunDraftSendAsCommand, f.source.Identifier}, Grant: &agentgrant.Grant{},
-	}, nil)
+	err := f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{api.DraftSendAs, f.source.Identifier}), &agentgrant.Grant{}, nil)
 	require.ErrorContains(t, err, "not_permitted")
 	assert.Zero(t, f.client.listCalls)
 }
@@ -1595,7 +1563,7 @@ func TestGmailDraftLifecycleReportsStoreReadFailure(t *testing.T) {
 	draft := f.seedDraft(t)
 	_, err := f.store.DB().ExecContext(t.Context(), "DROP TABLE gmail_drafts")
 	require.NoError(t, err)
-	err = f.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: []string{api.CLIRunDraftGetCommand, draft.DraftID}}, nil)
+	err = f.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{api.DraftGet, draft.DraftID}), nil, nil)
 	require.ErrorContains(t, err, "draft_read_failed")
 }
 

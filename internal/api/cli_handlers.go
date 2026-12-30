@@ -1444,17 +1444,10 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Args = cligrammar.Legacy(req.Args)
-	if !cliRunCommandAllowed(req.Args) {
+	auth := s.requestAuthentication(r)
+	if auth.Mode == AuthModeDelegated || !cliRunCommandAllowed(req.Args) {
 		apiwire.WriteError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
 		return
-	}
-	auth := s.requestAuthentication(r)
-	if auth.Mode == AuthModeDelegated {
-		if !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
-			apiwire.WriteError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
-			return
-		}
-		req.Grant = auth.Grant
 	}
 	if flag := forwardedCLIPathFlag(r, req.Args); flag != "" {
 		apiwire.WriteError(w, http.StatusForbidden, "forwarded_path_forbidden",
@@ -1544,7 +1537,7 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 	if name == clirun.EnvTelegramLogin {
 		return len(args) > 0 && args[0] == "add-telegram"
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
+	if IsCLIRunMessageSend(args) {
 		return false
 	}
 	if len(args) >= 3 && args[0] == cliRunPersonCommand {
@@ -1850,13 +1843,7 @@ func cliRunCommandAllowed(args []string) bool {
 	if args[0] == "embeddings" && slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "__") }) {
 		return false
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
-		return len(args) >= 2
-	}
-	if IsCLIRunDraftSendAs(args) {
-		return len(args) >= 2
-	}
-	if IsCLIRunDraftLifecycle(args) {
+	if IsCLIRunMessageSend(args) {
 		return len(args) >= 2
 	}
 	if args[0] == "attachment" {

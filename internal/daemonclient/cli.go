@@ -635,6 +635,19 @@ func (c *Client) RunCLIRepairMessageWithPreflight(
 	)
 }
 
+func (c *Client) RunDraft(ctx context.Context, req apiprotocol.DraftRequest, output func(stream, data string) error) error {
+	body := generated.RunDraftBody{
+		Operation: generated.DraftRequestOperation(req.Operation), DraftID: optionalString(req.DraftID),
+		Account: req.Account, SourceID: req.SourceID, From: req.From, To: req.To, Cc: req.Cc, Bcc: req.Bcc,
+		Subject: req.Subject, Body: req.Body, Conversation: req.Conversation, ReplyTo: req.ReplyTo, Revision: req.Revision,
+		All: optionalBool(req.All), Strict: optionalBool(req.Strict), ValidateOnly: optionalBool(req.ValidateOnly), JSON: optionalBool(req.JSON),
+	}
+	if req.MessageID != 0 {
+		body.MessageID = &req.MessageID
+	}
+	return c.runCLIStream(ctx, "/api/v1/cli/draft", "run", &generated.RunDraftRequestOptions{Body: &body}, output)
+}
+
 func (c *Client) RunCLICommand(
 	ctx context.Context,
 	req CLIRunRequest,

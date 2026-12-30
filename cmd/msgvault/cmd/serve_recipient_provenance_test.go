@@ -25,7 +25,7 @@ func composeProvenanceDraft(t *testing.T, f draftReplyFixture, grant *agentgrant
 		args = append(args, "--to", address)
 	}
 	var events []api.CLIRunEvent
-	err := f.grantedAdapter().runCLIComposeDraft(t.Context(), api.CLIRunRequest{Args: args, Grant: grant}, func(event api.CLIRunEvent) error {
+	err := f.grantedAdapter().RunDraft(t.Context(), testDraftRequest(t, args), grant, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})
@@ -78,10 +78,10 @@ func TestDraftRecipientProvenanceForwardReportsChosenDestination(t *testing.T) {
 	requirements := require.New(t)
 	f := newDraftReplyFixture(t)
 	var events []api.CLIRunEvent
-	err := f.grantedAdapter().runCLIForwardDraft(t.Context(), api.CLIRunRequest{Args: []string{
+	err := f.grantedAdapter().RunDraft(t.Context(), testDraftRequest(t, []string{
 		"draft-forward", strconv.FormatInt(f.parentID, 10), "--source-id", strconv.FormatInt(f.source.ID, 10),
 		"--from", testutil.IMAPTestUsername, "--to", "new@example.test", "--json",
-	}}, func(event api.CLIRunEvent) error { events = append(events, event); return nil })
+	}), nil, func(event api.CLIRunEvent) error { events = append(events, event); return nil })
 	requirements.NoError(err)
 	requirements.Len(events, 1)
 	var result draftReplyOutput
