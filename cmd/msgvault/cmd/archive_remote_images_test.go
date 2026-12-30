@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
@@ -100,6 +99,8 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
 	refreshes := recordCacheRebuilds(t, configuration)
+	before, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
 
 	command := newArchiveRemoteImagesCmd()
 	command.SetContext(testCtx)
@@ -110,7 +111,8 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 	require.Same(configuration, invocationFromCommand(command).cfg)
 	require.NoError(command.ExecuteContext(testCtx))
 	assert.Equal([]int{1}, *refreshes, "reused images must refresh the outdated cache")
-	// An attachment refresh alone would leave the message's cached attachment count.
-	staleness := cachebuild.NeedsBuild(configuration.DatabaseDSN(), configuration.AnalyticsDir())
-	assert.True(staleness.FullRebuild, "reused images must request a full rebuild: %+v", staleness)
+	// Without a new revision the rebuild would keep the message's cached attachment count.
+	after, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
+	assert.Equal(before+1, after, "reused images must mark derived data as changed")
 }
