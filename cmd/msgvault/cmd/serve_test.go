@@ -1196,7 +1196,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 	}{
 		{
 			name:        "allowlisted success",
-			args:        []string{"backfill-slack-media"},
+			args:        []string{"archive-remote-images"},
 			wantPending: true,
 		},
 		{
@@ -1205,7 +1205,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 		},
 		{
 			name:           "allowlisted failure",
-			args:           []string{"sync-discord", "example-guild"},
+			args:           []string{"archive-remote-images"},
 			predecessorErr: errors.New("command subprocess failed"),
 			wantPending:    true,
 		},
