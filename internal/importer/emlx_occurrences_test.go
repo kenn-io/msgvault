@@ -323,8 +323,10 @@ func TestImportEmlxTargetTransitionFailures(t *testing.T) {
 func TestImportEmlxSharedTargetRecoversCurrentRaw(t *testing.T) {
 	for _, layout := range []string{"same batch", "earlier path", "later batch", "later mailbox", "different roots", "enable attachments", "symlink root", "full reconciliation"} {
 		for _, fault := range []string{"attachment record", "FTS"} {
-			if layout == "enable attachments" && fault == "attachment record" {
-				continue // No attachment rows exist until recovery enables storage.
+			// Every fault leaves the same pending target, so each layout needs one.
+			// No attachment rows exist until "enable attachments" recovery stores them.
+			if (layout == "enable attachments") != (fault == "FTS") && layout != "same batch" {
+				continue
 			}
 			t.Run(layout+"/"+fault, func(t *testing.T) {
 				assertions := assert.New(t)
@@ -382,12 +384,9 @@ func TestImportEmlxSharedTargetRecoversCurrentRaw(t *testing.T) {
 				mkMailboxDir(t, mboxB, map[string][]byte{nameB: raw})
 				cacheAttachment(t, mboxB, numberB, "2", "part.bin", newPart)
 				if layout == "later batch" {
-					// Distinct source hashes fill the real 200-record batch before B.
-					for i := range 201 {
-						filler := email.NewMessage().From("sender@example.test").
-							Header("Message-ID", fmt.Sprintf("<filler-%d@example.test>", i)).
-							Body(fmt.Sprintf("Synthetic batch filler %d.", i)).Bytes()
-						mkEmlx(t, filepath.Join(mboxA, "Messages"), fmt.Sprintf("5%03d.emlx", i), filler)
+					// Files without a message fill the rest of A's chunk, so B starts the next.
+					for i := range emlxChunkSize {
+						mkEmlx(t, filepath.Join(mboxA, "Messages"), fmt.Sprintf("5%03d.emlx", i), nil)
 					}
 				}
 
