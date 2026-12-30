@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -222,7 +223,11 @@ func (c *writeCacheConn) clear() error {
 	return err
 }
 
-// singleWrite reports whether query is one INSERT, UPDATE, DELETE, or REPLACE.
+// Match the write after the last CTE. A match inside a literal or comment
+// can only put a read in the write cache.
+var withWrite = regexp.MustCompile(`(?i)\)\s*(INSERT|UPDATE|DELETE)\b`)
+
+// singleWrite reports whether query looks like one INSERT, UPDATE, DELETE, or REPLACE.
 // A statement can compile only the first of several, so any semicolon, even
 // inside a literal, leaves the query to the driver.
 func singleWrite(query string) bool {
@@ -234,6 +239,8 @@ func singleWrite(query string) bool {
 	switch strings.ToUpper(strings.TrimSpace(verb)) {
 	case "INSERT", "UPDATE", "DELETE", "REPLACE":
 		return true
+	case "WITH":
+		return withWrite.MatchString(query)
 	}
 	return false
 }

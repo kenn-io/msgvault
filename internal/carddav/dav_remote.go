@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -14,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/netguard"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // davRemote is the CardDAV Remote. Google uses it with google set, because
@@ -85,7 +85,7 @@ func (r *davRemote) Pull(
 		}
 		if err != nil {
 			// Someone else can write this card. It must not stop the others.
-			slog.WarnContext(ctx, "skip unreadable CardDAV contact", "href", member.Href, "error", err)
+			sqltrace.FromContext(ctx).Logger.WarnContext(ctx, "skip unreadable CardDAV contact", "href", member.Href, "error", err)
 			skipped = append(skipped, member.Href)
 			continue
 		}
@@ -330,13 +330,13 @@ func (r *davRemote) fetchCollectionSyncToken(
 		if SameCollectionURL(resolved, collection) {
 			token := mergeSuccessfulProperties(davResponse.PropStats).SyncToken
 			if token == "" {
-				slog.WarnContext(ctx, r.kind().name+" collection reported no sync token; every sync will enumerate the collection",
+				sqltrace.FromContext(ctx).Logger.WarnContext(ctx, r.kind().name+" collection reported no sync token; every sync will enumerate the collection",
 					"collection", collection.String())
 			}
 			return token, nil
 		}
 	}
-	slog.WarnContext(ctx, r.kind().name+" collection omitted its own response; every sync will enumerate the collection",
+	sqltrace.FromContext(ctx).Logger.WarnContext(ctx, r.kind().name+" collection omitted its own response; every sync will enumerate the collection",
 		"collection", collection.String())
 	return "", nil
 }

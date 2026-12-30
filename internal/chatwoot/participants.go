@@ -3,10 +3,10 @@ package chatwoot
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 func actorKind(a Actor) string {
@@ -81,7 +81,7 @@ func (imp *Importer) resolveActor(ctx context.Context, sourceID int64, a Actor, 
 	// Skip unusable phones for both identity matching and contact observations.
 	if a.PhoneNumber != "" {
 		if _, err := store.NormalizeServiceValue(nil, store.ContactAddressPhone, a.PhoneNumber); err != nil {
-			slog.Warn("Skipping invalid Chatwoot phone number", "actor_id", a.ID)
+			sqltrace.FromContext(ctx).Logger.Warn("Skipping invalid Chatwoot phone number", "actor_id", a.ID)
 			a.PhoneNumber = ""
 		}
 	}

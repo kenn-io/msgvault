@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/githubsync"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/synccmd"
 	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -177,7 +178,7 @@ func runPersonCreateGitHub(
 	if person != nil {
 		person.Ensure = &store.PersonEnsureInfo{Status: store.PersonEnsureMatchedExisting, MatchBasis: []store.PersonMatchBasis{}, UnappliedContacts: []store.PersonUnappliedContact{}}
 	} else {
-		client, err := newConfiguredGitHubClient(state.cfg)
+		client, err := synccmd.OpenGitHub(state.cfg)
 		if err != nil {
 			return err
 		}

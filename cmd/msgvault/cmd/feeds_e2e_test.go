@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -37,8 +38,8 @@ const feedCommandsAtom = `<?xml version="1.0" encoding="utf-8"?>
   </entry>
 </feed>`
 
-// runRootForTest runs one msgvault command line in this process, as the
-// daemon's CLI child would, and returns its stdout.
+// runRootForTest runs one msgvault command line in this process and returns
+// its stdout.
 func runRootForTest(t *testing.T, home string, args ...string) (string, error) {
 	t.Helper()
 	var stdout bytes.Buffer
@@ -127,9 +128,12 @@ func executeRootForTest(ctx context.Context, stdin io.Reader, stdout, stderr io.
 func TestFeedCommandsEndToEnd(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	markDaemonCLISubprocessForTest(t)
-	home := t.TempDir()
-	testutil.WriteSQLiteTestArchive(t, filepath.Join(home, "msgvault.db"))
+	st := testutil.NewTestStore(t)
+	adapter := &storeAPIAdapter{store: st, config: sourceTestConfig(t)}
+	run := func(args ...string) (string, error) {
+		out, _, err := runDaemonSource(t.Context(), t, adapter, args...)
+		return out, err
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/releases.atom" {
 			http.NotFound(w, r)
@@ -145,39 +149,45 @@ func TestFeedCommandsEndToEnd(t *testing.T) {
 	t.Cleanup(server.Close)
 	feedURL := server.URL + "/releases.atom"
 
-	out, err := runRootForTest(t, home, "source", "feeds", "add", feedURL)
+	out, err := run("source", "feeds", "add", feedURL)
 	require.NoError(err)
 	assert.Contains(out, "Example Project releases: 1 new of 1 items")
 
-	out, err = runRootForTest(t, home, "source", "feeds", "list")
+	out, err = run("source", "feeds", "list")
 	require.NoError(err)
 	assert.Contains(out, "Example Project releases")
 	assert.Contains(out, feedURL)
 
-	out, err = runRootForTest(t, home, "source", "feeds", "sync")
+	out, err = run("source", "feeds", "sync")
 	require.NoError(err)
 	assert.Contains(out, "Example Project releases: unchanged")
 
-	out, err = runRootForTest(t, home, "source", "feeds", "add", server.URL+"/missing.atom")
+	out, err = run("source", "feeds", "add", server.URL+"/missing.atom")
 	require.Error(err, "a URL that is not a feed fails the command")
 	assert.Contains(out, "failed")
 
-	out, err = runRootForTest(t, home, "source", "feeds", "remove", feedURL)
+	out, err = run("source", "feeds", "remove", feedURL)
 	require.NoError(err)
 	assert.Contains(out, "Stopped following")
-	out, err = runRootForTest(t, home, "source", "feeds", "list")
+	out, err = run("source", "feeds", "list")
 	require.NoError(err)
 	assert.Contains(out, "No feeds followed")
-	out, err = runRootForTest(t, home, "source", "feeds", "list", "--all", "--json")
+	out, err = run("source", "feeds", "list", "--all", "--json")
 	require.NoError(err)
 	assert.Contains(out, `"followed":false`)
 
-	opml := filepath.Join(t.TempDir(), "subscriptions.opml")
+	dir := t.TempDir()
+	opml := filepath.Join(dir, "subscriptions.opml")
 	require.NoError(os.WriteFile(opml, []byte(`<opml version="2.0"><body>
   <outline type="rss" text="Releases" xmlUrl="`+feedURL+`"/>
   <outline type="rss" text="Other" xmlUrl="https://other.example.com/feed.xml"/>
 </body></opml>`), 0o600))
-	out, err = runRootForTest(t, home, "source", "feeds", "add", "--opml", opml)
+	// The daemon resolves a relative path against the caller's directory.
+	var opmlOut strings.Builder
+	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", "feeds", "add", "--opml", "subscriptions.opml"}, Cwd: dir}, func(event api.CLIRunEvent) error {
+		opmlOut.WriteString(event.Data)
+		return nil
+	})
 	require.NoError(err)
-	assert.Contains(out, "Following 2 new feeds (0 already followed)")
+	assert.Contains(opmlOut.String(), "Following 2 new feeds (0 already followed)")
 }

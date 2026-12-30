@@ -7,6 +7,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiimport"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 const SourceType = "parcel"
@@ -44,6 +45,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	st := s.store.ScopedToSync(source.ID, run)
 	var state resumeState
 	defer func() { retErr = s.finish(ctx, st, run, source.ID, &state, summary, retErr) }()
+	defer func() { syncerr.Recovered(recover(), &retErr) }()
 
 	if state, err = s.resume(ctx, source.ID); err != nil {
 		return summary, err

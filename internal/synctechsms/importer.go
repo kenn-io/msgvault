@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
+	"go.kenn.io/msgvault/internal/syncerr"
 	"go.kenn.io/msgvault/internal/textimport"
 )
 
@@ -124,6 +125,7 @@ func (i *Importer) ImportPathIntoSource(ctx context.Context, sourceID int64, pat
 // existing source without owning sync lifecycle. It reports a file it cannot
 // read after importing the others.
 func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, files []BackupFile) (summary ImportSummary, err error) {
+	defer func() { syncerr.Recovered(recover(), &err) }()
 	summary.FilesSeen = len(files)
 	if i.opts.IncludeAttachments && i.opts.IncludeMMS && i.countedLarge == nil {
 		i.countedLarge = make(map[string]bool)

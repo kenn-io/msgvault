@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/synccmd"
 
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
@@ -84,7 +85,7 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 			importer := chatwoot.NewImporter(st, client)
 			_, err = importer.Register(t.Context(), []chatwoot.Inbox{{ID: 7, Name: "Example Inbox"}})
 			require.NoError(err)
-			_, err = importer.Import(t.Context(), chatwootImportOptions(cfg.Chatwoot[0], 7, cfg))
+			_, err = importer.Import(t.Context(), synccmd.ChatwootImportOptions(cfg.Chatwoot[0], 7, cfg))
 			require.NoError(err)
 			if tc.storedMediaType != "" {
 				// Earlier imports kept the provider's file type even when the MIME type was audio.
@@ -168,7 +169,7 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	src := config.ChatwootSource{URL: producer.URL, AccountID: 3}
-	opts := chatwootImportOptions(src, 7, cfg)
+	opts := synccmd.ChatwootImportOptions(src, 7, cfg)
 	_, err = importer.Import(t.Context(), opts)
 	require.NoError(err)
 	candidates, err := st.ListBeeperMediaCandidates(t.Context(), 0, 100)
