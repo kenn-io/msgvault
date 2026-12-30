@@ -126,9 +126,9 @@ This boundary protects sent-message provenance. If Alice's Sent copy and Bob's I
 
 ## Duplicate Beeper chats after an account merge
 
-A later Beeper backfill can create new conversations containing messages already
-moved by `account merge`. This mode supports Beeper sources only. Preview one
-account first:
+If a later Beeper backfill creates new conversations containing messages already
+moved by `account merge`, you can review and hide those duplicates here. This
+mode supports Beeper sources only. Start by previewing one account:
 
 ```bash
 msgvault deduplicate --account <name> --across-conversations --dry-run
@@ -146,24 +146,29 @@ select several pairs in one batch:
 msgvault deduplicate --account <name> --across-conversations --yes --pair <archive>:<live>:<fingerprint>
 ```
 
-The command hides only unambiguous exact matches from the archive-only side.
-It compares timestamps, effective direction, subject, full text and HTML, and all
-attachment occurrences. In group chats it also compares sender identity. A reply
-matches only when both parents are visible, are not replies themselves, sit in
-their own conversations, and are identical; the parents are part of the review
-token. Messages whose declared or Beeper-listed attachments are not all stored,
-or whose Beeper details cannot be read, stay visible. Mixed-provider rows, foreign
-raw formats, and unknown metadata stay visible. Raw individual and room mentions
-must match.
-Repeats, competing copies anywhere in the source, missing evidence, replies to
-the archive copy, differing mentions, unique labels, reactions or loop decisions,
-and uncertain MIME or attachment content remain visible for review. Source-deleted
-messages are skipped. Each token binds the rows to hide and their match evidence.
-If that action or its evidence changes, the whole batch fails; run the preview
-again. Renames and new unmatched messages do not invalidate a token. `--dry-run`
-never writes, even with `--yes`. On PostgreSQL, apply locks evidence tables and
-fails immediately if concurrent writers hold conflicting locks; retry after sync
-or other archive writes finish.
+msgvault hides only unambiguous exact matches from the archive-only side. To
+match two messages, it compares timestamps, effective direction, subject, full
+text and HTML, all attachment occurrences, and raw individual and room mentions.
+In group chats, it also compares sender identity. A reply matches only when both
+parents are visible, are not replies themselves, sit in their own conversations,
+and are identical; those parents are part of the review token.
+
+Source-deleted messages are skipped, and msgvault leaves these copies visible:
+
+- Messages whose declared or Beeper-listed attachments are not all stored, or
+  whose Beeper details cannot be read.
+- Mixed-provider rows, foreign raw formats, and unknown metadata.
+- Repeats, competing copies anywhere in the source, missing evidence, and
+  uncertain MIME or attachment content.
+- Replies to the archive copy, differing mentions, and unique labels, reactions,
+  or loop decisions.
+
+Each token binds the rows to hide and their match evidence. If either that
+action or its evidence changes, the whole batch fails; run the preview again.
+Renames and new unmatched messages do not invalidate a token, and `--dry-run`
+never writes, even with `--yes`. On PostgreSQL, applying a batch locks the
+evidence tables and fails immediately if concurrent writers hold conflicting
+locks; retry after sync or other archive writes finish.
 
 The command prints a batch ID for `msgvault deduplicate --undo <batch-id>`,
 which restores visibility. No loop decisions are copied. This command deletes
