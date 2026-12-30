@@ -65,7 +65,7 @@ func TestForEachTeamsHostedContentBody(t *testing.T) {
 
 	var seen []int64
 	var seenBodies []string
-	err = st.ForEachTeamsHostedContentBody(src.ID, func(messageID int64, bodyHTML string) error {
+	err = st.ForEachTeamsHostedContentBody(t.Context(), src.ID, func(messageID int64, bodyHTML string) error {
 		seen = append(seen, messageID)
 		seenBodies = append(seenBodies, bodyHTML)
 		return nil
@@ -358,7 +358,7 @@ func TestForEachTeamsHostedContentBody_WriteInsideCallback(t *testing.T) {
 		ids = append(ids, id)
 	}
 
-	err = st.ForEachTeamsHostedContentBody(src.ID, func(messageID int64, bodyHTML string) error {
+	err = st.ForEachTeamsHostedContentBody(t.Context(), src.ID, func(messageID int64, bodyHTML string) error {
 		// Write inside the callback — must not error/deadlock. Use the message
 		// id in the content hash so each row is distinct.
 		hash := fmt.Sprintf("hash-%d", messageID)

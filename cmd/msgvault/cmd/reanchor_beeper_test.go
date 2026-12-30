@@ -38,7 +38,7 @@ func TestSyncBeeperReanchorCommandUsesDaemonRunner(t *testing.T) {
 
 	var stdout bytes.Buffer
 	root := &cobra.Command{Use: "msgvault"}
-	root.AddCommand(newSyncBeeperCmd())
+	root.AddCommand(newSyncBeeperCmd(nil))
 	root.SetContext(testCtx)
 	root.SetOut(&stdout)
 	root.SetErr(&stdout)
@@ -149,7 +149,7 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	runReanchor := func(args ...string) (string, error) {
 		var out bytes.Buffer
-		cmd := newSyncBeeperCmd()
+		cmd := newSyncBeeperCmd(nil)
 		cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
 		cmd.SetOut(&out)
 		cmd.SetErr(&out)

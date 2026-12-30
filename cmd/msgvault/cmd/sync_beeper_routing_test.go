@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper"
-	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beepercmd"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/scheduler/syncattempt"
@@ -82,32 +81,9 @@ func TestBeeperMissingTokenRecordsResolvedAccountFailures(t *testing.T) {
 	assert.Equal(2, events, "each resolved account records a failure")
 }
 
-func TestOpenBeeperImporterExplainsFilteredAccountsWithoutBlamingHistoryOnly(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Beeper.ExcludeAccounts = []string{"signal"}
-	require.NoError(desktop.SaveToken(cfg.TokensDir(), "synthetic-token"))
-
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	_, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")
-	require.NoError(err)
-	require.NoError(st.Close())
-
-	importer, _, accountIDs, dbPath, cleanup, err := openBeeperImporter(t.Context(), nil, testInvocationWithConfig(cfg), false)
-	if cleanup != nil {
-		cleanup()
-	}
-	require.ErrorContains(err, "no active Beeper accounts to sync")
-	assert.Nil(importer)
-	assert.Empty(accountIDs)
-	assert.Empty(dbPath)
-	assert.NotContains(err.Error(), "history-only")
-}
-
 func TestPrintBeeperSummaryReportsIdentityReplayPending(t *testing.T) {
 	assert := assert.New(t)
-	cmd := newSyncBeeperCmd()
+	cmd := newSyncBeeperCmd(nil)
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 
@@ -120,25 +96,8 @@ func TestPrintBeeperSummaryReportsIdentityReplayPending(t *testing.T) {
 	assert.Contains(stdout.String(), "1 errors")
 }
 
-func resetSyncBeeperRoutingGlobals(t *testing.T) {
-	t.Helper()
-	oldLimit := syncBeeperLimit
-	oldFull := syncBeeperFull
-	oldAccounts := syncBeeperAccounts
-	t.Cleanup(func() {
-		syncBeeperLimit = oldLimit
-		syncBeeperFull = oldFull
-		syncBeeperAccounts = oldAccounts
-	})
-	syncBeeperLimit = 0
-	syncBeeperFull = false
-	syncBeeperAccounts = nil
-}
-
 func TestSyncBeeperCommandUsesDaemonRunner(t *testing.T) {
 	assert := assert.New(t)
-
-	resetSyncBeeperRoutingGlobals(t)
 
 	server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
 		assert.Equal([]string{
@@ -153,7 +112,7 @@ func TestSyncBeeperCommandUsesDaemonRunner(t *testing.T) {
 	_ = testCtx
 
 	var stdout bytes.Buffer
-	cmd := newSyncBeeperCmd()
+	cmd := newSyncBeeperCmd(nil)
 	cmd.SetContext(testCtx)
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stdout)

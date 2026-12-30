@@ -362,6 +362,22 @@ func ResolveConsoleLevel(
 	return &lv
 }
 
+type loggerContextKey struct{}
+
+// WithLogger returns a context whose work logs to logger, so a daemon request
+// can show its own warnings to the client that made it.
+func WithLogger(ctx context.Context, logger *slog.Logger) context.Context {
+	return context.WithValue(ctx, loggerContextKey{}, logger)
+}
+
+// FromContext returns the logger set by WithLogger, or the process default.
+func FromContext(ctx context.Context) *slog.Logger {
+	if logger, ok := ctx.Value(loggerContextKey{}).(*slog.Logger); ok {
+		return logger
+	}
+	return slog.Default()
+}
+
 // newRunID returns a 6-byte hex string for attaching to every log
 // record in this process. The alphabet and length are picked to
 // stay short enough to eyeball in a shared log file but wide

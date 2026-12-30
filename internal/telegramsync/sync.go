@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/namematch"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegram"
@@ -536,7 +536,7 @@ func resolveDialogSelection(
 		if !severalAccounts {
 			return nil, unknown
 		}
-		slog.Warn("Telegram chat filter matches nothing in this account", "error", unknown)
+		logging.FromContext(ctx).Warn("Telegram chat filter matches nothing in this account", "error", unknown)
 		// An empty selection would mean every chat.
 		effectiveChats = append(effectiveChats, unknownInclude...)
 	}

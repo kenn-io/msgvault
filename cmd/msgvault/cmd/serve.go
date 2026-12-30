@@ -86,7 +86,6 @@ import (
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
 	"go.kenn.io/msgvault/internal/synctechsms"
-	"go.kenn.io/msgvault/internal/teams"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/twilio"
 	"go.uber.org/fx"
@@ -2482,6 +2481,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if command, args := a.maintenanceCommand(req); command != nil {
 		return a.runMaintenance(ctx, command, args, emitSubprocess)
 	}
+	if command := a.newDaemonChatSyncCmd(req.Args); command != nil {
+		return a.runDaemonChatSync(ctx, command, emitSubprocess)
+	}
 	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
@@ -4200,41 +4202,16 @@ func runScheduledTeamsSync(ctx context.Context, src *store.Source, s *store.Stor
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
 	logger := state.logger
 	email := src.Identifier
 
-	// Seed the default identity and converge legacy migrations before
-	// syncing, for parity with the Gmail/IMAP daemon paths. add-teams
-	// already does both, so this is a no-op in the normal flow, but it
-	// ensures a Teams source created by another path still gets its
-	// "me" identity. Auto-default-identity must run BEFORE the legacy
-	// migration retry (see account_identity.go); serve is a daemon, so
-	// the confirmation message has no terminal and is discarded.
+	// add-teams already confirms the account's own identity. This covers a
+	// Teams source created another way, and changes nothing otherwise.
 	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, src.ID, email, email, "account-identifier", logger)
-	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
-
 	if err := refreshConversationPolicyForSync(ctx, s, currentConversationPolicySettingsSource(state), time.Now()); err != nil {
 		return err
 	}
-	client, err := newTeamsClient(ctx, cfg, logger, email)
-	if err != nil {
-		return err
-	}
-	opts := scheduledTeamsImportOptions(email, cfg)
-	_, err = teams.NewImporter(s, client).WithLocation(cfg.DayLocation()).Import(ctx, opts)
-	return err
-}
-
-func scheduledTeamsImportOptions(email string, cfg *config.Config) teams.ImportOptions {
-	return teams.ImportOptions{
-		Email:           email,
-		AttachmentsDir:  cfg.AttachmentsDir(),
-		MediaPolicy:     cfg.Teams.MediaPolicy(email),
-		IncludeChannels: true,
-	}
+	return newChatRunner(state, s, io.Discard).SyncScheduledTeams(ctx, email)
 }
 
 func (a *storeAPIAdapter) LoadMessageMarks(ctx context.Context, ids []int64) (map[int64]store.MessageMarks, error) {

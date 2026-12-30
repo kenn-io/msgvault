@@ -1730,6 +1730,15 @@ func (s *Store) FailSync(syncID int64, errMsg string) error {
 	return s.FailSyncContext(context.Background(), syncID, errMsg)
 }
 
+// FailSyncOnPanic marks the run failed when its importer panics, which releases
+// the source for the next sync, and then panics again. Defer it directly.
+func (s *Store) FailSyncOnPanic(ctx context.Context, syncID int64) {
+	if recovered := recover(); recovered != nil {
+		_ = s.FailSyncContext(context.WithoutCancel(ctx), syncID, "unexpected internal failure")
+		panic(recovered)
+	}
+}
+
 // RecordNotStartedSync records a failed run for an attempt that stopped
 // before its importer started one, so source status shows that failure
 // instead of the previous run's result.

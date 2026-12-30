@@ -9,7 +9,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
@@ -245,7 +245,7 @@ func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
 // so a resumed run skips already-covered work.
 func (imp *Importer) loadResumeState(ctx context.Context, sourceID int64, full bool) (*SyncState, error) {
 	prev, _ := imp.store.GetLastSuccessfulSyncContext(ctx, sourceID)
-	cp, _ := imp.store.GetLatestCheckpointedSync(sourceID)
+	cp, _ := imp.store.GetLatestCheckpointedSyncContext(ctx, sourceID)
 	return resumeState(prev, cp, full)
 }
 
@@ -297,7 +297,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	imp.res = newParticipantResolver(imp.store, opts.AccountID)
 	imp.obs = newObservationRecorder(imp.store)
 	imp.matcher = newIdentityMatcher(imp.store)
-	src, err := imp.store.GetOrCreateSource(sourceTypeBeeper, opts.AccountID)
+	src, err := imp.store.GetOrCreateSourceContext(ctx, sourceTypeBeeper, opts.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -429,11 +429,12 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return sum, nil
 	}
 
-	syncID, err := imp.store.StartSync(src.ID, sourceTypeBeeper)
+	syncID, err := imp.store.StartSyncContext(ctx, src.ID, sourceTypeBeeper)
 	if err != nil {
 		return nil, err
 	}
 	imp = imp.scopedToSync(src.ID, syncID)
+	defer imp.store.FailSyncOnPanic(ctx, syncID)
 	syncCompleted := false
 	// Failures below must ASSIGN to err (never shadow it with :=) so this
 	// defer records them on the run. A completed partial run is already
@@ -445,7 +446,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 				defer cancel()
 				_ = imp.store.FailSyncContext(failCtx, syncID, err.Error())
 			} else {
-				_ = imp.store.FailSync(syncID, err.Error())
+				_ = imp.store.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error())
 			}
 		}
 	}()
@@ -504,9 +505,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		} else if aerr != nil {
 			sum.IdentityReplayErrors++
 			sum.Errors++
-			slog.Warn("re-applying accepted identity matches failed", "error", aerr)
+			logging.FromContext(ctx).Warn("re-applying accepted identity matches failed", "error", aerr)
 		} else if applied > 0 {
-			slog.Info("applied accepted identity matches", "count", applied)
+			logging.FromContext(ctx).Info("applied accepted identity matches", "count", applied)
 		}
 		if opts.stopRequested() {
 			sum.Stopped = true
@@ -516,7 +517,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	// A tail scan must see every chat, not just recently-active ones: a chat
 	// gains backfilled history without its lastActivity moving, so the usual
 	// enumeration filter would skip exactly the chats worth probing.
-	discardFutureWatermarks(state, start)
+	discardFutureWatermarks(ctx, state, start)
 	tailScan := opts.Full || state.TailScanStarted != "" || tailScanDue(state.LastTailScan, start)
 	if tailScan && state.TailScanStarted == "" {
 		state.TailScanStarted = tailScanCycleID(start)
@@ -883,7 +884,7 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			); err != nil {
 				return nil, fmt.Errorf("invalidate route evidence for deferred Beeper chat %q: %w", chatID, err)
 			}
-			imp.recordItem(syncID, chatID, "fetch", store.SyncRunItemStatusSkipped, "beeper_probe_deferred", nil)
+			imp.recordItem(ctx, syncID, chatID, "fetch", store.SyncRunItemStatusSkipped, "beeper_probe_deferred", nil)
 			sum.failChat(chatID, false, errors.New("probe deferred after an earlier timeout"))
 			sum.FetchErrors++
 			sum.Errors++
@@ -917,7 +918,7 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			}
 			cs.Done = true
 			cs.OldestUncertain = false
-			imp.recordItem(syncID, chatID, "fetch", store.SyncRunItemStatusSkipped, "beeper_chat_gone", gerr)
+			imp.recordItem(ctx, syncID, chatID, "fetch", store.SyncRunItemStatusSkipped, "beeper_chat_gone", gerr)
 			continue
 		}
 		if gerr != nil {
@@ -929,7 +930,7 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			); err != nil {
 				return nil, fmt.Errorf("invalidate route evidence for failed Beeper chat %q: %w", chatID, err)
 			}
-			imp.recordItem(syncID, chatID, "fetch", store.SyncRunItemStatusError, "beeper_fetch_error", gerr)
+			imp.recordItem(ctx, syncID, chatID, "fetch", store.SyncRunItemStatusError, "beeper_fetch_error", gerr)
 			sum.failChat(chatID, false, gerr)
 			sum.FetchErrors++
 			sum.Errors++
@@ -945,12 +946,12 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 // run lists every chat again. An interrupted cycle starts over as well: the
 // chats it had visited can have new messages by now, and the new boundary would
 // move past them.
-func discardFutureWatermarks(state *SyncState, now time.Time) {
+func discardFutureWatermarks(ctx context.Context, state *SyncState, now time.Time) {
 	listed := parseWatermark(state.ListWatermark).After(now)
 	if !listed && !parseWatermark(state.CycleWatermark).After(now) {
 		return
 	}
-	slog.Warn("saved Beeper activity time is in the future; checking chats again",
+	logging.FromContext(ctx).Warn("saved Beeper activity time is in the future; checking chats again",
 		"saved", state.ListWatermark, "cycle", state.CycleWatermark)
 	if listed {
 		state.ListWatermark = ""
@@ -1372,12 +1373,12 @@ func (imp *Importer) ensureConversation(
 			}
 			if ch.Participants.HasMore {
 				detailFailed = true
-				imp.recordItem(syncID, ch.ID, "fetch", store.SyncRunItemStatusError, "beeper_fetch_error", gerr)
+				imp.recordItem(ctx, syncID, ch.ID, "fetch", store.SyncRunItemStatusError, "beeper_fetch_error", gerr)
 				sum.failChat(ch.ID, false, gerr)
 				sum.FetchErrors++
 				sum.Errors++
 			} else {
-				imp.recordItem(syncID, ch.ID, "membership", store.SyncRunItemStatusSkipped, "beeper_roster_verification_deferred", gerr)
+				imp.recordItem(ctx, syncID, ch.ID, "membership", store.SyncRunItemStatusSkipped, "beeper_roster_verification_deferred", gerr)
 			}
 			membershipComplete = false
 		} else {
@@ -1557,7 +1558,7 @@ func (imp *Importer) ensureConversation(
 			work.DetailBacked = true
 		}
 		if verifyErr != nil {
-			imp.recordItem(syncID, ch.ID, "membership", store.SyncRunItemStatusSkipped, "beeper_roster_verification_deferred", verifyErr)
+			imp.recordItem(ctx, syncID, ch.ID, "membership", store.SyncRunItemStatusSkipped, "beeper_roster_verification_deferred", verifyErr)
 			membership.known = membership.known && verified == nil
 			work.Verified = false
 		} else {
@@ -1673,7 +1674,7 @@ func (imp *Importer) recordChatFetchError(ctx context.Context, cc *chatScope, su
 			return fmt.Errorf("invalidate route evidence for missing Beeper chat %q: %w", cc.chatID, ierr)
 		}
 	}
-	imp.recordItem(cc.syncID, cc.chatID, "fetch", store.SyncRunItemStatusError, "beeper_fetch_error", err)
+	imp.recordItem(ctx, cc.syncID, cc.chatID, "fetch", store.SyncRunItemStatusError, "beeper_fetch_error", err)
 	sum.failChat(cc.chatID, false, err)
 	sum.FetchErrors++
 	sum.Errors++
@@ -1866,7 +1867,7 @@ func (imp *Importer) captureObservations(
 		BridgePrefix: bridgePrefix,
 	})
 	if err != nil && ctx.Err() == nil {
-		slog.Warn("beeper observation capture failed",
+		logging.FromContext(ctx).Warn("beeper observation capture failed",
 			"participant_id", participantID, "beeper_user_id", u.ID, "error", err)
 		sum.Errors++
 	}
@@ -1881,7 +1882,7 @@ func (imp *Importer) captureObservations(
 		if merr != nil {
 			imp.obs = newObservationRecorder(imp.store)
 			if ctx.Err() == nil {
-				slog.Warn("beeper identity matching failed",
+				logging.FromContext(ctx).Warn("beeper identity matching failed",
 					"participant_id", participantID, "beeper_user_id", u.ID, "error", merr)
 				sum.Errors++
 			}
@@ -2726,7 +2727,7 @@ func (imp *Importer) tryReconnectInvalidatedMessage(
 			"live message %s in chat %s has no timestamp and retired timestampless archived message(s) [%s] exist; skipped without duplicating or overwriting archived history",
 			m.ID, cc.chatID, strings.Join(candidateIDs, ", "),
 		)
-		imp.recordItem(cc.syncID, m.ID, "reanchor", store.SyncRunItemStatusSkipped, "beeper_retired_match_uncertain", ambigErr)
+		imp.recordItem(ctx, cc.syncID, m.ID, "reanchor", store.SyncRunItemStatusSkipped, "beeper_retired_match_uncertain", ambigErr)
 		sum.SkippedRetiredMatches = append(sum.SkippedRetiredMatches, SkippedRetiredMatch{
 			ChatID:             cc.chatID,
 			LiveMessageID:      m.ID,
@@ -2850,7 +2851,7 @@ func (imp *Importer) tryReconnectInvalidatedMessage(
 			"live message %s in chat %s matches retired archived message(s) [%s] ambiguously or with changed/incomplete metadata; skipped without duplicating or overwriting archived history",
 			m.ID, cc.chatID, strings.Join(candidateIDs, ", "),
 		)
-		imp.recordItem(cc.syncID, m.ID, "reanchor", store.SyncRunItemStatusSkipped, "beeper_retired_match_uncertain", ambigErr)
+		imp.recordItem(ctx, cc.syncID, m.ID, "reanchor", store.SyncRunItemStatusSkipped, "beeper_retired_match_uncertain", ambigErr)
 		sum.SkippedRetiredMatches = append(sum.SkippedRetiredMatches, SkippedRetiredMatch{
 			ChatID:             cc.chatID,
 			LiveMessageID:      m.ID,
@@ -3173,7 +3174,7 @@ func (imp *Importer) flushReplies(ctx context.Context, cc *chatScope, sum *Impor
 				return
 			}
 			sum.Errors++
-			imp.recordItem(cc.syncID, pr[0], "reply", store.SyncRunItemStatusError, "beeper_reply_link_error",
+			imp.recordItem(ctx, cc.syncID, pr[0], "reply", store.SyncRunItemStatusError, "beeper_reply_link_error",
 				fmt.Errorf("link reply %s in chat %s: %w", pr[0], cc.chatID, err))
 			failed = append(failed, pr)
 		}
@@ -3216,13 +3217,14 @@ func (imp *Importer) checkpointNowContext(ctx context.Context, syncID int64, sta
 	return err
 }
 
-// recordItem records a per-item outcome on the sync run.
-func (imp *Importer) recordItem(syncID int64, sourceMessageID, phase, status, kind string, err error) {
+// recordItem records a per-item outcome on the sync run, including the one
+// that a cancellation caused.
+func (imp *Importer) recordItem(ctx context.Context, syncID int64, sourceMessageID, phase, status, kind string, err error) {
 	msg := ""
 	if err != nil {
 		msg = err.Error()
 	}
-	_ = imp.store.RecordSyncRunItem(store.SyncRunItem{
+	_ = imp.store.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{
 		SyncRunID:       syncID,
 		SourceMessageID: sourceMessageID,
 		Phase:           phase,
@@ -3287,14 +3289,14 @@ func (imp *Importer) fetchLinkedMessage(ctx context.Context, cc *chatScope, m *w
 		return nil, false, errRetryPage
 	}
 	if errors.Is(err, desktop.ErrNotFound) {
-		imp.recordItem(cc.syncID, m.ID, phase, store.SyncRunItemStatusSkipped, "beeper_"+phase+"_target_missing", err)
+		imp.recordItem(ctx, cc.syncID, m.ID, phase, store.SyncRunItemStatusSkipped, "beeper_"+phase+"_target_missing", err)
 		return nil, false, nil
 	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
 		}
-		imp.recordItem(cc.syncID, m.ID, phase, store.SyncRunItemStatusError, "beeper_fetch_error", err)
+		imp.recordItem(ctx, cc.syncID, m.ID, phase, store.SyncRunItemStatusError, "beeper_fetch_error", err)
 		sum.failChat(cc.chatID, false, err)
 		sum.FetchErrors++
 		sum.Errors++
