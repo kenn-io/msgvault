@@ -84,7 +84,13 @@ func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 		args = append(args, "--bind", "127.0.0.1", "--port", strconv.Itoa(overridePort))
 	}
 	var oldPort int
-	for cycle := range 3 {
+	// Only the automatic port also covers rejected and changed settings, which
+	// need a third start.
+	cycles := 2
+	if !overridden && !clearPort {
+		cycles = 3
+	}
+	for cycle := range cycles {
 		os.Args = args
 		root := newRootCommand()
 		leaf := markStrictConfig(&cobra.Command{Use: "serve", RunE: runServe})
@@ -119,7 +125,7 @@ func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 				assert.Equal(t, "127.0.0.1", runtime.Host)
 			}
 		}
-		if cycle == 2 {
+		if cycle == cycles-1 {
 			cancel()
 			require.NoError(t, <-done)
 			continue
@@ -131,12 +137,10 @@ func testServeRestartKeepsListener(t *testing.T, overridden, clearPort bool) {
 			config = strings.Replace(config, configPortLine, "", 1)
 			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 		}
-		if cycle == 1 && !overridden {
+		if cycle == 1 {
 			testServeRestartRejectsInvalidConfig(t, configPath, config, address, replaced)
-			if !clearPort {
-				dataDir = filepath.Join(home, "new-data")
-				config = strings.Replace(config, fmt.Sprintf("data_dir = %q", home), fmt.Sprintf("data_dir = %q", dataDir), 1)
-			}
+			dataDir = filepath.Join(home, "new-data")
+			config = strings.Replace(config, fmt.Sprintf("data_dir = %q", home), fmt.Sprintf("data_dir = %q", dataDir), 1)
 			config = strings.Replace(config, "[analytics]", invalidEnrichment+"\n[analytics]", 1)
 			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 		}

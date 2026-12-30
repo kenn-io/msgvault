@@ -706,6 +706,66 @@ describe('SourcesWorkspace', () => {
     } finally { view.unmount(); }
   });
 
+  it('keeps the sync notice until the archive upgrade ends, even if a newer run appears', async () => {
+    const events: unknown[] = [];
+    const notice = "Couldn't start the sync because msgvault was upgrading your archive. Try again in a few minutes.";
+    let pending = true;
+    let latest = run('failed', 0);
+    const fetchFn = api([], (url, request) => {
+      if (request.method === 'POST') return Response.json({ error: 'operation_in_progress', message: 'archive upgrade has been running for 12s' }, { status: 503 });
+      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source({ latest_sync: latest })] }, {
+        headers: pending ? { 'X-Msgvault-Archive-Upgrade': 'pending' } : {}
+      });
+    });
+    render(SourcesWorkspace, { client: createCaptureClient(fetchFn, events) });
+    await screen.findByText('Failed');
+    await fireEvent.click(screen.getByRole('button', { name: 'Sync now Archive' }));
+    await screen.findByText(notice);
+    expect(screen.queryByText("Couldn't start the sync.")).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sync now Archive' }).textContent).toContain('Sync now');
+
+    latest = run('completed', 3, { id: 10 });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByText('Failed')).toBeNull());
+    expect(screen.getByText(notice)).toBeDefined();
+
+    pending = false;
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
+    expect(events).toEqual([]);
+  });
+
+  it.each([
+    ['no sources', []],
+    ['only unscheduled sources', [source({ scheduled: false, can_sync: false, sync_unavailable_reason: 'sync_not_configured' })]]
+  ])('does not keep reading status on an idle page with %s', async (_name, sources) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let reads = 0;
+    const fetchFn = api([], url => {
+      if (!url.pathname.endsWith('/sources/status')) return undefined;
+      reads += 1;
+      return Response.json({ sources });
+    });
+    const view = render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(reads).toBe(1);
+    view.unmount();
+  });
+
+  it('shows the sync error and Retry when the archive upgrade failed', async () => {
+    const message = 'archive upgrade failed and is retrying every minute; writes stay paused until it succeeds. Check the daemon log.';
+    const fetchFn = api([], (url, request) => {
+      if (request.method === 'POST') return Response.json({ error: 'operation_in_progress', message }, { status: 503 });
+      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source()] }, { headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } });
+    });
+    render(SourcesWorkspace, { client: createCaptureClient(fetchFn, []) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Sync now Archive' }));
+    const alert = await screen.findByRole('alert');
+    within(alert).getByText("Couldn't start the sync.");
+    expect(within(alert).getByText(message).closest('details')?.open).toBe(false);
+    expect(screen.getByRole('button', { name: 'Retry sync Archive' }).textContent).toContain('Retry');
+  });
+
   it('reports each rejected click despite an unchanged stored run, and drops Retry once a newer run appears', async () => {
     const events: unknown[] = [];
     let latest = run('failed', 0);

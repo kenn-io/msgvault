@@ -2,20 +2,13 @@ package cmd
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/reddit"
+	"go.kenn.io/msgvault/internal/importcmd"
 )
 
-type redditCLIOptions struct {
-	Me                string
-	NoDefaultIdentity bool
-}
-
-func newImportRedditCmd() *cobra.Command {
-	var opts redditCLIOptions
+func newImportRedditCmd(run importRunner) *cobra.Command {
+	var opts importcmd.RedditOptions
 	cmd := &cobra.Command{
 		Use: "import-reddit <export-dir>", Short: "Import a Reddit account-data export",
 		Long: `Import Chat, legacy private messages, and your own posts and comments from
@@ -37,10 +30,8 @@ Example:
   msgvault import-reddit --me fictional_owner ./reddit-export`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-			}
-			return runImportReddit(cmd, args[0], opts)
+			opts.Dir = args[0]
+			return run(cmd, args, func(ctx context.Context, archive importcmd.Archive) error { return archive.Reddit(ctx, opts) })
 		},
 	}
 	cmd.Flags().StringVar(&opts.Me, "me", "", "your Reddit handle (fallback when statistics.csv has no account name)")
@@ -48,35 +39,4 @@ Example:
 	return cmd
 }
 
-func runImportReddit(cmd *cobra.Command, dir string, opts redditCLIOptions) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Re-run the export directory to finish.")
-	defer stop()
-	summary, importErr := reddit.Import(ctx, s, reddit.ImportOptions{RootDir: dir, Me: opts.Me})
-	out := cmd.OutOrStdout()
-	for _, f := range summary.Files {
-		_, _ = fmt.Fprintf(out, "%s: %d rows, %d added, %d already archived (original retained), %d malformed, %d missing IDs; %d unknown dates, %d unknown senders; %d missing media references\n", f.Filename, f.Rows, f.Added, f.Unchanged, f.Malformed, f.MissingIDs, f.UnknownDates, f.UnknownSenders, f.MissingMedia)
-	}
-	for _, name := range summary.Unsupported {
-		_, _ = fmt.Fprintf(out, "Unsupported: %s\n", name)
-	}
-	if len(summary.Files) > 1 {
-		_, _ = fmt.Fprintf(out, "Total: %d added, %d already archived; %d malformed, %d missing IDs\n", summary.Added, summary.Unchanged, summary.Malformed, summary.MissingIDs)
-	}
-	if summary.SourceID != 0 {
-		// Refresh identities and cache for committed rows after an interrupted import.
-		finalize := context.WithoutCancel(ctx)
-		err = errors.Join(runExportPostImportMigrations(finalize, out, s, summary.SourceID, opts.NoDefaultIdentity, state), rebuildCacheAfterWrite(finalize, state.cfg.DatabaseDSN(), state))
-	}
-	return errors.Join(importErr, err)
-}
-
-func init() { rootCmd.AddCommand(newImportRedditCmd()) }
+func init() { rootCmd.AddCommand(newImportRedditCmd(forwardImport)) }

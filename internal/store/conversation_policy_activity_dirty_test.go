@@ -18,12 +18,13 @@ import (
 // A completed write may be interrupted before its provider batching seam.
 // Configure/expiry must recover that hint without requiring another sync.
 func TestConversationPolicyActivityDirtyRecovery(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, operation := range []string{"upsert", "persist", "mention", "reply", "clear reply", "replace reply", "withdraw own", "move own", "from"} {
 		t.Run(operation, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			f := newActivityFixture(t)
+			f := newActivityFixtureOn(t, shared)
 			settings := conversationpolicy.RecommendedSettings()
 			parent := f.message(t, "parent", activityNow.AddDate(-3, 0, 0), true)
 			child := f.message(t, "child", activityNow.Add(-time.Hour), false)
@@ -81,13 +82,28 @@ func TestConversationPolicyActivityDirtyRecovery(t *testing.T) {
 }
 
 func TestConversationPolicyActivityBeeperSelfProof(t *testing.T) {
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	require.NoError(t, err)
+	tier := func(t *testing.T, room int64) conversationpolicy.Tier {
+		t.Helper()
+		rows, err := s.ListConversationPolicies(t.Context())
+		require.NoError(t, err)
+		for _, row := range rows {
+			if row.ConversationID == room {
+				return row.EffectiveTier
+			}
+		}
+		require.FailNow(t, "the room has no policy")
+		return ""
+	}
 	for _, variant := range []string{"unknown roster", "wrong account", "wrong room", "network label", "bad network", "account failure", "remove proof", "membership fetch failure", "deleted source messages", "room account lookup failure", "room not connected", "room account binding failure", "room chat binding failure", "room network failure", "unknown proof failure"} {
 		t.Run(variant, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			s := testutil.NewTestStore(t)
-			src, err := s.GetOrCreateSource("beeper", "account")
+			account := "account " + variant
+			src, err := s.GetOrCreateSource("beeper", account)
 			requirements.NoError(err)
 			room, err := s.EnsureConversationWithType(src.ID, "room", "group_chat", "Room")
 			requirements.NoError(err)
@@ -96,9 +112,7 @@ func TestConversationPolicyActivityBeeperSelfProof(t *testing.T) {
 			id, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "mention", MessageType: "beeper", SentAt: sql.NullTime{Time: activityNow.Add(-time.Hour), Valid: true}})
 			requirements.NoError(err)
 			requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{self}, nil))
-			_, err = s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
-			requirements.NoError(err)
-			proof := store.MessagingRouteEvidence{ChatID: "room", AccountID: "account", Network: "slack", ProviderType: "group", ObservedAt: activityNow.Add(-time.Hour), SelfParticipantIDs: []int64{self}}
+			proof := store.MessagingRouteEvidence{ChatID: "room", AccountID: account, Network: "slack", ProviderType: "group", ObservedAt: activityNow.Add(-time.Hour), SelfParticipantIDs: []int64{self}}
 			switch variant {
 			case "wrong account":
 				proof.AccountID = "other"
@@ -132,22 +146,17 @@ func TestConversationPolicyActivityBeeperSelfProof(t *testing.T) {
 			}
 			_, err = s.ExpireConversationPolicy(t.Context(), activityNow)
 			requirements.NoError(err)
-			rows, err := s.ListConversationPolicies(t.Context())
-			requirements.NoError(err)
-			requirements.Len(rows, 1)
 			want := conversationpolicy.Cold
 			if variant == "unknown roster" || variant == "remove proof" || variant == "membership fetch failure" || variant == "deleted source messages" {
 				want = conversationpolicy.Full
 			}
-			assertions.Equal(want, rows[0].EffectiveTier)
+			assertions.Equal(want, tier(t, room))
 			if variant == "remove proof" {
 				proof.SelfParticipantIDs = nil
 				requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, proof))
 				_, err = s.ExpireConversationPolicy(t.Context(), activityNow)
 				requirements.NoError(err)
-				rows, err = s.ListConversationPolicies(t.Context())
-				requirements.NoError(err)
-				assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
+				assertions.Equal(conversationpolicy.Cold, tier(t, room))
 			}
 		})
 	}
@@ -289,7 +298,7 @@ func TestSourceRouteFailureWaitsForPolicyRefreshFence(t *testing.T) {
 		release, err = s.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyExclusive)
 		requirements.NoError(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the refresh's exclusive policy fence stays held
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the refresh's exclusive policy fence stays held
 	defer cancel()
 	requirements.Error(s.SetSourceMessagingRouteFailureContext(ctx, src.ID, "account_lookup_failed"))
 	var recorded int
@@ -381,7 +390,7 @@ func TestEnsureExistingConversationSkipsExclusivePolicyFence(t *testing.T) {
 		if tc.source == "chat" {
 			sourceID = chat.ID
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the reader's shared policy fence stays held
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the reader's shared policy fence stays held
 		_, err = s.EnsureConversationWithTypeContext(ctx, sourceID, tc.id, "group_chat", "Pending")
 		cancel()
 		assertions.Error(err, tc.name+" must wait for the exclusive fence")
@@ -436,10 +445,7 @@ func TestEnsureExistingConversationHoldsSQLiteWriterBeforeReading(t *testing.T) 
 	assertions := assert.New(t)
 
 	path := filepath.Join(t.TempDir(), "archive.db")
-	s, err := store.OpenForTest(t.Context(), path)
-	requirements.NoError(err)
-	t.Cleanup(func() { requirements.NoError(s.Close()) })
-	requirements.NoError(s.InitSchemaContext(t.Context()))
+	s := testutil.NewSQLiteTestStoreAt(t, path)
 	mail, err := s.GetOrCreateSource("gmail", "writer@example.test")
 	requirements.NoError(err)
 	_, err = s.EnsureConversationWithTypeContext(t.Context(), mail.ID, "thread", "email_thread", "Thread")

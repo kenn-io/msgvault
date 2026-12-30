@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -87,20 +88,12 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 	// Manual sync previously loaded the saved mail settings on each run.
 	// Keep the daemon's storage locations paired with its open archive.
 	state := newInvocationWithLogger(a.logger)
-	state.cfg = a.config
 	state.options = a.options
-	snapshot, err := config.ReadConfigFile(a.config.ConfigFilePath())
+	cfg, err := savedRequestConfig(a.config)
 	if err != nil {
 		return err
 	}
-	if snapshot.Exists {
-		cfg, err := a.config.ReloadClientConfigFile(snapshot)
-		if err != nil {
-			return err
-		}
-		cfg.Data = a.config.Data
-		state.cfg = cfg
-	}
+	state.cfg = cfg
 	// Registration may have stopped after saving the first source. Retry
 	// deferred migrations with the daemon logger before opening the stream.
 	daemonState := *state
@@ -109,34 +102,14 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 	if err := migrate(); err != nil {
 		return err
 	}
-	level := state.options.logLevel
-	if level == "" {
-		level = state.cfg.Log.Level
-	}
-	if err := logging.ValidateLevel(level); err != nil {
-		return err
-	}
-	trace := state.options.logSQL || state.cfg.Log.SQLTrace
-	override := logging.ResolveConsoleLevel(level, state.options.verbose, true, false, true)
-	human := override != nil
-	if state.options.verbose {
-		override = new(slog.LevelDebug)
-	} else if trace {
-		override = nil
-		human = false
-	}
-	logs, err := logging.BuildHandler(logging.Options{FileDisabled: true, LevelString: level, LevelOverride: override, HumanConsole: human, Stderr: stderr})
+	logger, trace, closeLogs, err := requestLogger(state, stderr)
 	if err != nil {
 		return err
 	}
-	defer logs.Close()
-	state.logger = slog.New(logs.Handler)
-	slow := state.options.logSQLSlow
-	if slow == 0 {
-		slow = state.cfg.Log.SQLSlowMs
-	}
+	defer closeLogs()
+	state.logger = logger
 	ctx = withInvocation(ctx, state)
-	ctx = sqltrace.WithLogger(ctx, state.logger, sqltrace.Options{FullTrace: trace, SlowMs: slow})
+	ctx = sqltrace.WithLogger(ctx, logger, trace)
 	if err := initializeConversationPolicy(ctx, a.store, state.cfg, time.Now()); err != nil {
 		return err
 	}
@@ -149,6 +122,47 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 		}
 	}()
 	return runManualSync(ctx, a.store, req, out, migrate)
+}
+
+// savedRequestConfig applies settings saved since the daemon started. Storage
+// locations stay with the archive the daemon has open.
+func savedRequestConfig(running *config.Config) (*config.Config, error) {
+	snapshot, err := config.ReadConfigFile(running.ConfigFilePath())
+	if err != nil || !snapshot.Exists {
+		return running, err
+	}
+	saved, err := running.ReloadClientConfigFile(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	saved.Data = running.Data
+	return saved, nil
+}
+
+// requestLogger writes one request's log to its caller, at the level the caller
+// chose or else warnings only. SQL tracing asks for info-level output.
+func requestLogger(state *invocation, stderr io.Writer) (*slog.Logger, sqltrace.Options, func(), error) {
+	trace := sqltrace.Options{
+		FullTrace: state.options.logSQL || state.cfg.Log.SQLTrace,
+		SlowMs:    cmp.Or(state.options.logSQLSlow, state.cfg.Log.SQLSlowMs),
+	}
+	level := cmp.Or(state.options.logLevel, state.cfg.Log.Level)
+	if err := logging.ValidateLevel(level); err != nil {
+		return nil, trace, nil, err
+	}
+	override := logging.ResolveConsoleLevel(level, state.options.verbose, true, false, true)
+	human := override != nil
+	if state.options.verbose {
+		override = new(slog.LevelDebug)
+	} else if trace.FullTrace {
+		override = nil
+		human = false
+	}
+	logs, err := logging.BuildHandler(logging.Options{FileDisabled: true, LevelString: level, LevelOverride: override, HumanConsole: human, Stderr: stderr})
+	if err != nil {
+		return nil, trace, nil, err
+	}
+	return slog.New(logs.Handler), trace, logs.Close, nil
 }
 
 // Direct HTTP callers bypass the CLI's flag checks. Never let a blank

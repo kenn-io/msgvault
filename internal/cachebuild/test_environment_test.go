@@ -5,16 +5,20 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	_ "time/tzdata"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(testutil.RunWithTempHome(m, func(_, home string) error {
+	duckdbutil.SkipExtensionSignaturesForTest()
+	os.Exit(testutil.RunWithTempHome(m, func(root, home string) error {
+		publishedCaches.root = filepath.Join(root, "published")
 		return errors.Join(os.Setenv("MSGVAULT_HOME", home), os.Unsetenv(clirun.EnvBeeperToken))
 	}))
 }

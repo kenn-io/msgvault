@@ -26,7 +26,6 @@ import (
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -59,12 +58,9 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	mainPath := filepath.Join(root, "main.db")
-	st, err := store.OpenForTest(ctx, mainPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, st.Close()) })
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, mainPath)
 
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO sources (id, source_type, identifier)
+	_, err := st.DB().ExecContext(ctx, `INSERT INTO sources (id, source_type, identifier)
 		VALUES (1, 'gmail', 'mail@example.test'), (2, 'whatsapp', 'chat@example.test')`)
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)

@@ -13,10 +13,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
@@ -194,7 +194,7 @@ func TestImportStopDuringConversationStatsCompletesSync(t *testing.T) {
 				conn, err := st.DB().Conn(t.Context())
 				require.NoError(err)
 				err = conn.Raw(func(driverConn any) error {
-					sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+					sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 					require.True(ok, "driver connection is SQLite")
 					return sqliteConn.RegisterFunc("wait_for_beeper_stats_yield", func() (int, error) {
 						startOnce.Do(func() { close(statsStarted) })
@@ -322,7 +322,7 @@ func TestQuietRosterStatsBudgetExpiryCompletesMessageSync(t *testing.T) {
 		conn, err := st.DB().Conn(t.Context())
 		require.NoError(err)
 		err = conn.Raw(func(driverConn any) error {
-			sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+			sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 			require.True(ok, "driver connection is SQLite")
 			return sqliteConn.RegisterFunc("wait_for_quiet_roster_stats", func() (int, error) {
 				startOnce.Do(func() { close(statsStarted) })
@@ -426,7 +426,7 @@ func TestQuietRosterRepairWritesOutlastProbeTimeout(t *testing.T) {
 		conn, err := st.DB().Conn(t.Context())
 		requirements.NoError(err)
 		err = conn.Raw(func(driverConn any) error {
-			sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+			sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 			requirements.True(ok, "driver connection is SQLite")
 			return sqliteConn.RegisterFunc("slow_quiet_roster_write", func() int {
 				// Hold the roster write open past the probe deadline it must outlast.

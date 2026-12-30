@@ -284,10 +284,11 @@ func TestMeetingSuggestionsLimit(t *testing.T) {
 }
 
 func TestMeetingSuggestionsDeduplicatedSeed(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, kind := range []string{"msg", "evt", "recurring"} {
 		t.Run(kind, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			recurring := kind == "recurring"
 			raw := `{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 			if recurring {
@@ -356,6 +357,7 @@ func TestMeetingSuggestionsKeepsEligibleGroupedNote(t *testing.T) {
 }
 
 func TestMeetingSuggestionsIncompleteEventWarnings(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct{ name, raw string }{
 		{"missing end", `{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"}}`},
 		{"cancelled", `{"id":"event","status":"cancelled"}`},
@@ -363,7 +365,7 @@ func TestMeetingSuggestionsIncompleteEventWarnings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			clearSources(t, st)
 			_, event := calendarFixture(t, st, "incomplete-event", tc.raw)
 			data, _ := projectionFixture(t, st, "incomplete-note", "meeting_json", `{}`)
 			data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), Valid: true}

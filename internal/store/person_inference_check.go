@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // PersonInferenceCheck records one successful synthetic capability check for
@@ -70,7 +71,7 @@ func (s *Store) GetPersonInferenceCheck(
 	ctx context.Context,
 	fingerprint string,
 ) (*PersonInferenceCheck, error) {
-	if !validLowerSHA256(fingerprint) {
+	if !dbcore.ValidLowerSHA256(fingerprint) {
 		return nil, errors.New("people inference check requires a lowercase SHA-256 fingerprint")
 	}
 	var check PersonInferenceCheck
@@ -125,7 +126,7 @@ func (s *Store) HasSuccessfulPersonInferenceCheck(
 // credential or authenticated account changes. The immutable profile and its
 // historical consent record remain available for audit.
 func (s *Store) InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error) {
-	if !validLowerSHA256(fingerprint) {
+	if !dbcore.ValidLowerSHA256(fingerprint) {
 		return false, errors.New("people inference check requires a lowercase SHA-256 fingerprint")
 	}
 	result, err := s.db.ExecContext(ctx,
@@ -141,7 +142,7 @@ func (s *Store) InvalidatePersonInferenceCheck(ctx context.Context, fingerprint 
 }
 
 func validatePersonInferenceCheck(check PersonInferenceCheck) error {
-	if !validLowerSHA256(check.ProfileFingerprint) {
+	if !dbcore.ValidLowerSHA256(check.ProfileFingerprint) {
 		return errors.New("people inference check requires a lowercase SHA-256 fingerprint")
 	}
 	if check.CheckedAt.IsZero() {

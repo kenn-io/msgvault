@@ -112,7 +112,6 @@ func TestConflictOwnedIntentSurvivesLegacyTableUpgrade(t *testing.T) {
 	var id int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO carddav_conflicts(address_book_id,href,base_local_hash,local_hash,base_remote_hash,base_remote_etag,remote_etag,mapping_revision,local_body,remote_body,local_mutation_intent,local_envelope_metadata,review_revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`), c.AddressBookID, c.Href, c.BaseLocalHash, c.LocalHash, c.BaseRemoteHash, c.BaseRemoteETag, c.RemoteETag, c.MappingRevision, c.LocalBody, c.RemoteBody, c.LocalMutationIntent, c.LocalEnvelopeMetadata, c.ReviewRevision).Scan(&id))
 	require.NoError(st.InitSchema())
-	require.NoError(st.InitSchema())
 	reopened, err := store.Open(store.DBPathForTest(st))
 	require.NoError(err)
 	t.Cleanup(func() { _ = reopened.Close() })

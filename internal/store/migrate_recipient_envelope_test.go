@@ -33,10 +33,7 @@ func TestEnsureRecipientEnvelopeUniqueIndex_LegacyTableRebuild(t *testing.T) {
 	// nameable table constraint, and the alias-row behavior it enables is
 	// covered by the merge and discovery tests on both backends.
 	dbPath := filepath.Join(t.TempDir(), "envelope_unique.db")
-	st, err := Open(dbPath)
-	require.NoError(err, "Open")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "InitSchema")
+	st := sqliteTestStoreAt(t, dbPath)
 
 	// Seed rows the rebuilt table's foreign keys will point at.
 	source, err := st.GetOrCreateSource("gmail", "owner@example.test")
@@ -182,9 +179,7 @@ func TestInitSchema_RepairsDanglingLegacyRecipients(t *testing.T) {
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "dangling_recipients.db")
 
-	seed, err := Open(dbPath)
-	require.NoError(err, "open seed archive")
-	require.NoError(seed.InitSchema(), "initialize seed archive")
+	seed := sqliteTestStoreAt(t, dbPath)
 	source, err := seed.GetOrCreateSource("gmail", "owner@example.test")
 	require.NoError(err, "create source")
 	conversationID, err := seed.EnsureConversation(t.Context(), source.ID, "thread-dangling-recipients", "")
@@ -333,9 +328,7 @@ func TestInitSchema_LegacyRecipientRebuildRestoresActivityTriggers(t *testing.T)
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "legacy_recipient_activity.db")
 
-	seed, err := Open(dbPath)
-	require.NoError(err, "open seed archive")
-	require.NoError(seed.InitSchema(), "initialize seed archive")
+	seed := sqliteTestStoreAt(t, dbPath)
 	source, err := seed.GetOrCreateSource("gmail", "owner@example.test")
 	require.NoError(err, "create source")
 	conversationID, err := seed.EnsureConversation(
@@ -543,10 +536,7 @@ func TestInitSchemaLegacyRecipientTableCreatesFromAddressIndexAfterColumns(t *te
 
 func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 	require := require.New(t)
-	st, err := Open(filepath.Join(t.TempDir(), "from_index_plan.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "from_index_plan.db"))
 	plan := func(query string, args ...any) string {
 		t.Helper()
 		rows, err := st.db.Query("EXPLAIN QUERY PLAN "+query, args...)

@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
 func (s *Store) personSweepEligibleSQL(ctx context.Context) (string, []any) {
@@ -131,7 +132,7 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 func (s *Store) applySweepExclusions(ctx context.Context, lease peoplesweep.Lease, g personfacts.GenerationInput, withdrawn []int64) (peoplesweep.ApplyMutationMetadata, error) {
 	var counts peoplesweep.ApplyMutationMetadata
 	err := s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
-		current, err := s.lockPersonSweepWorkRowTx(ctx, tx, lease)
+		current, err := ledger.LockWork(ctx, s.coreTx(tx), lease)
 		if err != nil {
 			return err
 		}

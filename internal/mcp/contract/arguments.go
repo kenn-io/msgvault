@@ -29,6 +29,7 @@ const (
 	ArgSourceID      = "source_id"
 	ArgThreadID      = "thread_id"
 	ArgMinScore      = "min_score"
+	ArgRerank        = "rerank"
 	ArgMaxChars      = "max_chars"
 	ArgAttachmentID  = "attachment_id"
 	ArgDestination   = "destination"

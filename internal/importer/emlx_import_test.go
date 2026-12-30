@@ -509,7 +509,7 @@ func TestImportEmlxDir_MailboxPathMismatchRechecksDiscovery(t *testing.T) {
 	syncID, err := st.StartSync(src.ID, "import-emlx")
 	require.NoError(err, "start sync")
 	require.NoError(saveEmlxCheckpoint(
-		st, syncID, absRoot, 0,
+		t.Context(), st, syncID, absRoot, 0,
 		"/old/path/to/OtherMailbox.mbox", "",
 		&store.Checkpoint{},
 	), "save checkpoint")
@@ -580,7 +580,7 @@ func TestImportEmlxDir_RootMismatchDoesNotResume(t *testing.T) {
 	absRootA, err := filepath.Abs(filepath.Join(tmp, "MailA"))
 	require.NoError(err, "abs root A")
 	require.NoError(saveEmlxCheckpoint(
-		st, syncID, absRootA, 0, "", "", &store.Checkpoint{},
+		t.Context(), st, syncID, absRootA, 0, "", "", &store.Checkpoint{},
 	), "save checkpoint")
 	require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
 

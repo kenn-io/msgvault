@@ -334,7 +334,7 @@ func translateSavedViewRunError(err error) *contract.Result {
 		advice = "the daemon cannot serve this Saved View right now; retry after it finishes preparing"
 	case "invalid_cursor", "invalid_filter", "invalid_identity_filter", "invalid_grouping", "invalid_limit",
 		"invalid_presentation", "invalid_query", "invalid_search", "invalid_search_mode", "invalid_sort",
-		"invalid_explore_request":
+		"invalid_explore_request", "analytical_cache_unsupported":
 		advice = "Saved View execution failed"
 	default:
 		return nil

@@ -1,26 +1,15 @@
 package cmd
 
 import (
+	"context"
 	"errors"
-	"fmt"
-	"os"
-	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/line"
+	"go.kenn.io/msgvault/internal/importcmd"
 )
 
-// lineCLIOptions holds import-line's flags for the closure-built command,
-// mirroring the Telegram command's shape.
-type lineCLIOptions struct {
-	Me                string
-	Limit             int
-	NoResume          bool
-	NoDefaultIdentity bool
-}
-
-func newImportLineCmd() *cobra.Command {
-	var opts lineCLIOptions
+func newImportLineCmd(run importRunner) *cobra.Command {
+	var opts importcmd.LineOptions
 	cmd := &cobra.Command{
 		Use:   "import-line <path>",
 		Short: "Import LINE chats from iPhone backups",
@@ -53,10 +42,8 @@ Examples:
 			if opts.Limit < 0 {
 				return errors.New("--limit must be non-negative")
 			}
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-			}
-			return runImportLine(cmd, args[0], opts)
+			opts.Path = args[0]
+			return run(cmd, args, func(ctx context.Context, archive importcmd.Archive) error { return archive.Line(ctx, opts) })
 		},
 	}
 	cmd.Flags().StringVar(&opts.Me, "me", "", "your LINE user ID (overrides the store's Keep Memo chat)")
@@ -66,81 +53,6 @@ Examples:
 	return cmd
 }
 
-func runImportLine(cmd *cobra.Command, path string, opts lineCLIOptions) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("source path not found: %w", err)
-	}
-
-	dbPath := cfg.DatabaseDSN()
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving checkpoint...")
-	defer stop()
-
-	owner := opts.Me
-	if owner == "" {
-		owner = "from store"
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing LINE messages from %s\n", path)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Me: %s\n\n", owner)
-
-	summary, err := line.Import(ctx, s, line.ImportOptions{
-		Me:       opts.Me,
-		Path:     path,
-		Limit:    opts.Limit,
-		NoResume: opts.NoResume,
-		Logger:   state.logger,
-	})
-	err = errors.Join(err, runExportPostImportMigrations(ctx, cmd.OutOrStdout(), s, summary.SourceID, opts.NoDefaultIdentity, state))
-	if err != nil {
-		var cacheErr error
-		if summary.SourceID != 0 {
-			cacheErr = rebuildCacheAfterWrite(ctx, dbPath, state)
-		}
-		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run to continue.")
-		}
-		return errors.Join(fmt.Errorf("import failed: %w", err), cacheErr)
-	}
-
-	_, _ = fmt.Fprintln(cmd.OutOrStdout())
-	if summary.WasResumed {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Resumed from checkpoint.")
-	}
-	if summary.LimitReached {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import paused at --limit.")
-	} else {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import complete!")
-	}
-	if summary.OwnerFromStore {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Owner:            %s (from the store's Keep Memo chat)\n", summary.Owner)
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:         %s\n", summary.Duration.Round(time.Millisecond))
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Chats:            %d processed, %d skipped\n", summary.ChatsProcessed, summary.ChatsSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:         %d added, %d skipped\n", summary.MessagesAdded, summary.MessagesSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Media skipped:    %d (the iOS store holds no media bytes)\n", summary.MediaSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Stickers skipped: %d\n", summary.StickersSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Calls skipped:    %d\n", summary.CallsSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  System skipped:   %d\n", summary.SystemSkipped)
-	if summary.UnsentSkipped > 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unsent skipped:   %d\n", summary.UnsentSkipped)
-	}
-	if summary.UnsupportedSkipped > 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unsupported skipped: %d\n", summary.UnsupportedSkipped)
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Participants:     %d\n", summary.ParticipantsResolved)
-	return rebuildCacheAfterWrite(ctx, dbPath, state)
-}
-
 func init() {
-	rootCmd.AddCommand(newImportLineCmd())
+	rootCmd.AddCommand(newImportLineCmd(forwardImport))
 }

@@ -364,7 +364,7 @@ func SetupSQLite(t *testing.T) string {
 // rows when id == 0) exist across the cache's hive-partitioned Parquet files.
 func CountCachedMessages(t *testing.T, analyticsDir string, id int64) int {
 	t.Helper()
-	duck, err := sql.Open("duckdb", "")
+	duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
 	require.NoError(t, err, "open duckdb")
 	defer func() { _ = duck.Close() }()
 	pattern := strings.ReplaceAll(filepath.Join(analyticsDir, "messages", "**", "*.parquet"), "'", "''")
@@ -667,7 +667,7 @@ func ReadCalendarBoundarySnippet(t *testing.T, analyticsDir string) string {
 	t.Helper()
 	require := require.New(t)
 
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", "?threads=1&async_threads=1")
 	require.NoError(err, "open DuckDB")
 	defer func() {
 		assert.NoError(t, duckDB.Close(), "close DuckDB")
@@ -709,12 +709,9 @@ func NewUnsentSource(t *testing.T) UnsentFixture {
 	t.Helper()
 	testutil.SkipIfPostgres(t, "analytics cache is SQLite-only")
 	require := require.New(t)
-	dbPath := filepath.Join(t.TempDir(), "archive.db")
-	analytics := filepath.Join(t.TempDir(), "analytics")
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	dir := t.TempDir()
+	dbPath, analytics := filepath.Join(dir, "archive.db"), filepath.Join(dir, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	src, err := st.GetOrCreateSource("gmail", "owner@example.test")
 	require.NoError(err)
 	require.NoError(st.AddAccountIdentity(src.ID, "owner@example.test", "manual"))

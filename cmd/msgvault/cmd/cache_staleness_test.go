@@ -13,18 +13,7 @@ import (
 func TestLabelsOnNewMessageKeepCacheBuildIncremental(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
-	_, err := s.DB().ExecContext(t.Context(), `
-        INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
-        INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
-            VALUES (1, 1, 'thread-1', 'email_thread');
-        INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-            VALUES (1, 1, 'message-1', 1, 'email', '2024-01-01 00:00:00');
-        INSERT INTO labels (id, name) VALUES (1, 'synthetic');
-    `)
-	require.NoError(err)
-	_, err = cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
+	c, s := singleMessageArchive.open(t)
 	shards, err := filepath.Glob(filepath.Join(c.AnalyticsDir(), "messages", "*", "*.parquet"))
 	require.NoError(err)
 	require.NotEmpty(shards)
