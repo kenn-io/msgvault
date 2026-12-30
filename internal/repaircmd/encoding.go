@@ -1,12 +1,10 @@
 package repaircmd
 
 import (
-	"compress/zlib"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -20,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -280,44 +279,157 @@ func repairEncoding(ctx context.Context, s *store.Store, logger *slog.Logger) (r
 	return reembedNeededIDs, nil
 }
 
-// repairEncodingBatchSize controls how many message repairs commit per transaction.
+// repairEncodingBatchSize limits the rows scanned per page and written per transaction.
 var repairEncodingBatchSize = 1000
+
+// A page keeps only the damaged fields. The MIME copy can be larger than
+// the original, so check the same budget again before grouping writes.
+var repairEncodingMaxBatchBytes = 32 << 20
+
+type messageRepair struct {
+	id                                       int64
+	newSubject, newBody, newHTML, newSnippet sql.NullString
+}
+
+func (r *messageRepair) size() int {
+	return len(r.newSubject.String) + len(r.newBody.String) + len(r.newHTML.String) + len(r.newSnippet.String)
+}
+
+func (r *messageRepair) recoverText(ctx context.Context, s *store.Store) error {
+	if !r.newSubject.Valid && !r.newBody.Valid && !r.newHTML.Valid {
+		return nil
+	}
+	raw, err := s.GetMessageRawContext(ctx, r.id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, rawmessage.ErrInvalid) {
+		return fmt.Errorf("read raw message %d: %w", r.id, err)
+	}
+	var parsed *mime.Message
+	if len(raw) > 0 {
+		parsed, _ = mime.Parse(raw)
+	}
+	// A missing or unreadable original falls back to the stored text.
+	recoverField := func(field *sql.NullString, original string) {
+		if parsed != nil && utf8.ValidString(original) {
+			field.String = original
+		} else {
+			field.String = textutil.EnsureUTF8(field.String)
+		}
+	}
+	var subject, body, html string
+	if parsed != nil {
+		subject, html = parsed.Subject, parsed.BodyHTML
+		if r.newBody.Valid {
+			body = parsed.GetBodyText()
+		}
+	}
+	if r.newSubject.Valid {
+		recoverField(&r.newSubject, subject)
+	}
+	if r.newBody.Valid {
+		recoverField(&r.newBody, body)
+	}
+	if r.newHTML.Valid {
+		recoverField(&r.newHTML, html)
+	}
+	return nil
+}
 
 func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) (reembedNeededIDs []int64, err error) {
 	fmt.Println("Scanning messages for invalid UTF-8...")
 
 	db := s.DB()
-
-	// Query all messages with their raw data
-	rows, err := db.QueryContext(ctx, `
+	const fields = `
 		SELECT m.id, m.message_type, m.subject, m.rfc822_message_id,
-		       mb.body_text, mb.body_html, m.snippet,
-		       mr.raw_data, mr.compression
+		       mb.body_text, mb.body_html, m.snippet
 		FROM messages m
-		LEFT JOIN message_bodies mb ON mb.message_id = m.id
-		LEFT JOIN message_raw mr ON mr.message_id = m.id
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("query messages: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	type messageRepair struct {
-		id                                       int64
-		newSubject, newBody, newHTML, newSnippet sql.NullString
-	}
-
-	batchSize := repairEncodingBatchSize
-	var repairs []messageRepair
+		LEFT JOIN message_bodies mb ON mb.message_id = m.id`
+	firstPage := s.Rebind(fields + ` ORDER BY m.id LIMIT ?`)
+	nextPage := s.Rebind(fields + ` WHERE m.id > ? ORDER BY m.id LIMIT ?`)
+	var after sql.NullInt64
 	scanned := 0
 	totalRepaired := 0
 
-	// Helper to apply a batch of repairs
-	applyBatch := func() error {
-		if len(repairs) == 0 {
-			return nil
+	// Release the read cursor before looking up MIME or writing, even on
+	// stores with just one connection. Clean rows advance the cursor too.
+	readPage := func() ([]messageRepair, bool, error) {
+		query, args := firstPage, []any{repairEncodingBatchSize}
+		if after.Valid {
+			query, args = nextPage, []any{after.Int64, repairEncodingBatchSize}
 		}
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, false, fmt.Errorf("query messages: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
 
+		var repairs []messageRepair
+		count, pendingBytes := 0, 0
+		for rows.Next() {
+			var id sql.NullInt64
+			var messageType string
+			var subject, messageID, bodyText, bodyHTML, snippet sql.NullString
+			if err := rows.Scan(&id, &messageType, &subject, &messageID, &bodyText, &bodyHTML, &snippet); err != nil {
+				if !id.Valid {
+					return nil, false, fmt.Errorf("scan message ID: %w", err)
+				}
+				logger.Warn("skipping message row with scan error", "error", err)
+				stats.skippedRows++
+				after = id
+				count++
+				continue
+			}
+
+			r := messageRepair{id: id.Int64}
+			if !utf8.ValidString(subject.String) {
+				r.newSubject = subject
+			}
+			if !utf8.ValidString(bodyText.String) {
+				r.newBody = bodyText
+			}
+			if !utf8.ValidString(bodyHTML.String) {
+				r.newHTML = bodyHTML
+			}
+			if !utf8.ValidString(snippet.String) {
+				// Only the historical body[:200] cut can be reconstructed.
+				repaired := textutil.EnsureUTF8(snippet.String)
+				if messageType == gcal.MessageTypeCalendarEvent && len(snippet.String) == 200 &&
+					!r.newBody.Valid && strings.HasPrefix(bodyText.String, snippet.String) {
+					repaired = calsync.Snippet(bodyText.String)
+				}
+				r.newSnippet = sql.NullString{String: repaired, Valid: true}
+			}
+
+			// Retry this row on the next page if it won't fit. A single
+			// oversized message must still make progress.
+			size := r.size()
+			if len(repairs) > 0 && pendingBytes+size > repairEncodingMaxBatchBytes {
+				return repairs, true, nil
+			}
+			after = id
+			count++
+			scanned++
+			if scanned%100000 == 0 {
+				fmt.Printf("Scanned %d messages...\n", scanned)
+			}
+			// Message-ID is an identity key. Preserve the original bytes.
+			if !utf8.ValidString(messageID.String) {
+				stats.unrepairedIDs++
+			}
+			if r.newSubject.Valid || r.newBody.Valid || r.newHTML.Valid || r.newSnippet.Valid {
+				repairs = append(repairs, r)
+				pendingBytes += size
+				if pendingBytes >= repairEncodingMaxBatchBytes {
+					return repairs, true, nil
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, false, fmt.Errorf("iterate messages: %w", err)
+		}
+		return repairs, count == repairEncodingBatchSize, nil
+	}
+
+	applyBatch := func(repairs []messageRepair) error {
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin transaction: %w", err)
@@ -332,14 +444,17 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 			var msgUpdates []string
 			var msgArgs []any
 			if r.newHTML.Valid {
+				stats.bodyHTMLs++
 				msgUpdates = append(msgUpdates, "hidden_text_present = ?")
 				msgArgs = append(msgArgs, mime.HTMLHasHiddenText(r.newHTML.String))
 			}
 			if r.newSubject.Valid {
+				stats.subjects++
 				msgUpdates = append(msgUpdates, "subject = ?")
 				msgArgs = append(msgArgs, r.newSubject.String)
 			}
 			if r.newSnippet.Valid {
+				stats.snippets++
 				msgUpdates = append(msgUpdates, "snippet = ?")
 				msgArgs = append(msgArgs, r.newSnippet.String)
 			}
@@ -359,6 +474,7 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 			if r.newBody.Valid || r.newHTML.Valid {
 				var bodyText, bodyHTML any
 				if r.newBody.Valid {
+					stats.bodyTexts++
 					bodyText = r.newBody.String
 				}
 				if r.newHTML.Valid {
@@ -393,116 +509,38 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 		reembedNeededIDs = append(reembedNeededIDs, batchReembedIDs...)
 
 		totalRepaired += len(repairs)
-		repairs = repairs[:0] // Clear slice, keep capacity
+		clear(repairs)
 		return nil
 	}
 
-	for rows.Next() {
-		var id int64
-		var messageType string
-		var subject, messageID, bodyText, bodyHTML, snippet sql.NullString
-		var rawData []byte
-		var compression sql.NullString
-
-		if err := rows.Scan(&id, &messageType, &subject, &messageID, &bodyText, &bodyHTML, &snippet, &rawData, &compression); err != nil {
-			logger.Warn("skipping message row with scan error", "error", err)
-			stats.skippedRows++
-			continue
+	for {
+		repairs, more, err := readPage()
+		if err != nil {
+			return reembedNeededIDs, err
 		}
-
-		scanned++
-		if scanned%100000 == 0 {
-			fmt.Printf("Scanned %d messages...\n", scanned)
-		}
-
-		// Check each field for invalid UTF-8
-		var repair messageRepair
-		repair.id = id
-		var parsed *mime.Message
-		needsRepair := false
-
-		// Message-ID is an identity key. Preserve its original bytes: both
-		// charset decoding and replacement characters can create collisions.
-		if messageID.Valid && !utf8.ValidString(messageID.String) {
-			stats.unrepairedIDs++
-		}
-
-		// Subject
-		if subject.Valid && !utf8.ValidString(subject.String) {
-			if parsed == nil {
-				parsed = tryParseMIME(rawData, compression)
+		start, pendingBytes := 0, 0
+		for i := range repairs {
+			if err := repairs[i].recoverText(ctx, s); err != nil {
+				return reembedNeededIDs, err
 			}
-			if parsed != nil && utf8.ValidString(parsed.Subject) {
-				repair.newSubject = sql.NullString{String: parsed.Subject, Valid: true}
-			} else {
-				repair.newSubject = sql.NullString{String: textutil.EnsureUTF8(subject.String), Valid: true}
-			}
-			needsRepair = true
-			stats.subjects++
-		}
-
-		// Body text
-		if bodyText.Valid && !utf8.ValidString(bodyText.String) {
-			if parsed == nil {
-				parsed = tryParseMIME(rawData, compression)
-			}
-			if parsed != nil && utf8.ValidString(parsed.GetBodyText()) {
-				repair.newBody = sql.NullString{String: parsed.GetBodyText(), Valid: true}
-			} else {
-				repair.newBody = sql.NullString{String: textutil.EnsureUTF8(bodyText.String), Valid: true}
-			}
-			needsRepair = true
-			stats.bodyTexts++
-		}
-
-		// Body HTML
-		if bodyHTML.Valid && !utf8.ValidString(bodyHTML.String) {
-			if parsed == nil {
-				parsed = tryParseMIME(rawData, compression)
-			}
-			if parsed != nil && utf8.ValidString(parsed.BodyHTML) {
-				repair.newHTML = sql.NullString{String: parsed.BodyHTML, Valid: true}
-			} else {
-				repair.newHTML = sql.NullString{String: textutil.EnsureUTF8(bodyHTML.String), Valid: true}
-			}
-			needsRepair = true
-			stats.bodyHTMLs++
-		}
-
-		// Only the exact historical body[:200] signature can be reconstructed from
-		// canonical body text. Every other case retains the generic repair.
-		if snippet.Valid && !utf8.ValidString(snippet.String) {
-			repairedSnippet := textutil.EnsureUTF8(snippet.String)
-			if messageType == gcal.MessageTypeCalendarEvent &&
-				len(snippet.String) == 200 &&
-				bodyText.Valid && utf8.ValidString(bodyText.String) &&
-				strings.HasPrefix(bodyText.String, snippet.String) {
-				repairedSnippet = calsync.Snippet(bodyText.String)
-			}
-			repair.newSnippet = sql.NullString{String: repairedSnippet, Valid: true}
-			needsRepair = true
-			stats.snippets++
-		}
-
-		if needsRepair {
-			repairs = append(repairs, repair)
-
-			// Apply batch when full
-			if len(repairs) >= batchSize {
-				if err := applyBatch(); err != nil {
+			size := repairs[i].size()
+			if i > start && pendingBytes+size > repairEncodingMaxBatchBytes {
+				if err := applyBatch(repairs[start:i]); err != nil {
 					return reembedNeededIDs, err
 				}
+				start, pendingBytes = i, 0
+			}
+			pendingBytes += size
+			if pendingBytes >= repairEncodingMaxBatchBytes || i == len(repairs)-1 {
+				if err := applyBatch(repairs[start : i+1]); err != nil {
+					return reembedNeededIDs, err
+				}
+				start, pendingBytes = i+1, 0
 			}
 		}
-	}
-
-	if err := rows.Err(); err != nil {
-		return reembedNeededIDs, fmt.Errorf("iterate messages: %w", err)
-	}
-
-	// Apply remaining repairs
-	if err := applyBatch(); err != nil {
-		return reembedNeededIDs, err
+		if !more {
+			break
+		}
 	}
 
 	if totalRepaired > 0 {
@@ -864,45 +902,4 @@ func repairOtherStringColumn(ctx context.Context, s *store.Store, tableName, col
 	}
 
 	return totalRepaired, nil
-}
-
-// tryParseMIME attempts to parse raw MIME data, returning nil on failure.
-func tryParseMIME(rawData []byte, compression sql.NullString) *mime.Message {
-	if len(rawData) == 0 {
-		return nil
-	}
-
-	// Decompress if needed
-	if compression.Valid && compression.String == "zlib" {
-		r, err := zlib.NewReader(io.NopCloser(&byteReader{data: rawData}))
-		if err != nil {
-			return nil
-		}
-		rawData, err = io.ReadAll(r)
-		_ = r.Close()
-		if err != nil {
-			return nil
-		}
-	}
-
-	parsed, err := mime.Parse(rawData)
-	if err != nil {
-		return nil
-	}
-	return parsed
-}
-
-// byteReader wraps a byte slice for use with zlib.NewReader.
-type byteReader struct {
-	data []byte
-	pos  int
-}
-
-func (r *byteReader) Read(p []byte) (n int, err error) {
-	if r.pos >= len(r.data) {
-		return 0, io.EOF
-	}
-	n = copy(p, r.data[r.pos:])
-	r.pos += n
-	return n, nil
 }
