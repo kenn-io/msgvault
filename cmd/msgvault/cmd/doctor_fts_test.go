@@ -22,7 +22,7 @@ func TestDiagnoseFTSOutputAndExit(t *testing.T) {
 		for _, indexed := range []bool{false, true} {
 			t.Run(strings.Join([]string{map[bool]string{true: "json", false: "text"}[jsonOut], map[bool]string{true: "matched", false: "missing"}[indexed]}, "/"), func(t *testing.T) {
 				a, r := assert.New(t), require.New(t)
-				f := storetest.New(t)
+				f := storetest.NewOn(t, lendTestArchive(t))
 				id := f.CreateMessage("private-synthetic-identifier")
 				r.NoError(f.Store.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "private-synthetic-body", Valid: true}, sql.NullString{}))
 				if indexed {

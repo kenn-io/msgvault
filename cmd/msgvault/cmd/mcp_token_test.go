@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func setMCPTokenTestFlags(t *testing.T, values map[string]string) {
@@ -142,6 +143,7 @@ func TestMCPLocalDaemonKeyLifecycle(t *testing.T) { //nolint:paralleltest // pro
 			t.Setenv("MSGVAULT_REMOTE_URL", "")
 			t.Setenv("MSGVAULT_ALLOW_INSECURE", "false")
 			home := t.TempDir()
+			testutil.WriteSQLiteTestArchive(t, filepath.Join(home, "msgvault.db"))
 			path := filepath.Join(home, "config.toml")
 			require.NoError(os.WriteFile(path, []byte(fmt.Sprintf("[server]\nbind_addr = '0.0.0.0'\napi_port = 0\ndaemon_auto_start = %t\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n", tc.autostart)), 0o600))
 			cfg, err := config.Load(path, home)

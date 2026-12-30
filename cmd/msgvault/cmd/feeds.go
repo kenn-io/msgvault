@@ -12,17 +12,13 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/feeds"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-func feedUserAgent() string {
-	return "msgvault/" + Version + " (+https://msgvault.io)"
-}
-
-func newFeedSyncer(s *store.Store, state *invocation) *feeds.Syncer {
-	var logger = state.logger
-	return feeds.NewSyncer(s, feeds.NewFetcher(feedUserAgent()), logger)
+func newFeedFetcher() *feeds.Fetcher {
+	return feeds.NewFetcher("msgvault/" + Version + " (+https://msgvault.io)")
 }
 
 func newAddFeedCmd() *cobra.Command {
@@ -48,31 +44,25 @@ removed feed again resumes it.`,
 			if (opml == "") == (len(args) == 0) {
 				return usageErr(cmd, errors.New("pass feed URLs or --opml <file>, not both"))
 			}
-			if !isDaemonCLISubprocess() {
+			request := sourceRequestFrom(cmd)
+			if request == nil {
 				if opml != "" {
 					return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 				}
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			env, cleanup, err := request.open(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer cleanup()
 			if opml != "" {
-				return followOPML(cmd.Context(), s, opml, cmd.OutOrStdout())
+				return followOPML(cmd.Context(), env.Store, importcmd.CallerPath(request.cwd, opml), cmd.OutOrStdout())
 			}
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving feed progress...")
-			defer stop()
-			summary, err := newFeedSyncer(s, state).Follow(ctx, args)
-			err = errors.Join(err, runPostSourceCreateMigrationsForInvocation(ctx, s, state))
+			defer request.noteInterrupt(cmd, "\nInterrupted. Saving feed progress...")()
+			summary, err := feeds.NewSyncer(env.Store, newFeedFetcher(), env.Logger).Follow(cmd.Context(), args)
 			printFeedSummary(cmd.OutOrStdout(), summary)
-			cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
-			return errors.Join(err, feedFailures(summary), cacheErr)
+			return errors.Join(err, feedFailures(summary))
 		},
 	}
 	cmd.Flags().String("opml", "", "OPML subscription file")
@@ -117,16 +107,12 @@ func newListFeedsCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 	}
 	clioutput.BindResult(cmd, func(cmd *cobra.Command, _ []string) ([]feeds.Feed, error) {
-		state := invocationFromCommand(cmd)
-		if state == nil {
-			return nil, errors.New("configuration is unavailable")
-		}
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+		env, cleanup, err := sourceRequestFrom(cmd).open(cmd.Context())
 		if err != nil {
 			return nil, err
 		}
 		defer cleanup()
-		list, err := feeds.NewRegistry(s).List(cmd.Context())
+		list, err := feeds.NewRegistry(env.Store).List(cmd.Context())
 		if err != nil {
 			return nil, err
 		}
@@ -139,18 +125,14 @@ func newListFeedsCmd() *cobra.Command {
 		return shown, nil
 	}, writeFeedsJSON, writeFeedsTable)
 	cmd.Flags().Lookup(flagJSON).Usage = "output JSON"
-	clioutput.RunFirst(cmd, forwardCLICommand)
+	clioutput.RunFirst(cmd, func(cmd *cobra.Command, args []string) (bool, error) {
+		if sourceRequestFrom(cmd) != nil {
+			return false, nil
+		}
+		return true, runDaemonCLICommandHTTPFromCobra(cmd, args)
+	})
 	cmd.Flags().BoolVar(&all, "all", false, "include removed feeds")
 	return cmd
-}
-
-// forwardCLICommand runs a command in the daemon's child process unless this
-// process is already that child.
-func forwardCLICommand(cmd *cobra.Command, args []string) (bool, error) {
-	if isDaemonCLISubprocess() {
-		return false, nil
-	}
-	return true, runDaemonCLICommandHTTPFromCobra(cmd, args)
 }
 
 type feedJSON struct {
@@ -222,19 +204,16 @@ again to resume it.`,
 		Example: "  msgvault source feeds remove https://example.com/releases.atom",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			request := sourceRequestFrom(cmd)
+			if request == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			state := invocationFromCommand(cmd)
-			if state == nil {
-				return errors.New("configuration is unavailable")
-			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			env, cleanup, err := request.open(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer cleanup()
-			registry := feeds.NewRegistry(s)
+			registry := feeds.NewRegistry(env.Store)
 			var errs []error
 			for _, raw := range args {
 				feed, err := registry.Remove(cmd.Context(), raw)
@@ -260,32 +239,26 @@ that fails is reported and the others still sync.`,
 		Example: `  msgvault source feeds sync
   msgvault source feeds sync https://example.com/releases.atom`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			request := sourceRequestFrom(cmd)
+			if request == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
-			}
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
 			}
 			full, err := cmd.Flags().GetBool("full")
 			if err != nil {
 				return fmt.Errorf("read --full: %w", err)
 			}
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+			env, cleanup, err := request.open(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer cleanup()
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving feed progress...")
-			defer stop()
-			summary, err := newFeedSyncer(s, state).Sync(ctx, feeds.SyncOptions{URLs: args, Full: full})
+			defer request.noteInterrupt(cmd, "\nInterrupted. Saving feed progress...")()
+			summary, err := env.Feeds(cmd.Context(), newFeedFetcher(), feeds.SyncOptions{URLs: args, Full: full})
 			printFeedSummary(cmd.OutOrStdout(), summary)
-			cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
-			err = recordSyncAttempt(ctx, feeds.SourceType, feeds.SourceIdentifier, err)
 			if !errors.Is(err, feeds.ErrEveryFeedFailed) {
 				err = errors.Join(err, feedFailures(summary))
 			}
-			return errors.Join(err, cacheErr)
+			return err
 		},
 	}
 	cmd.Flags().Bool("full", false, "download every feed again, even when unchanged")
@@ -294,13 +267,12 @@ that fails is reported and the others still sync.`,
 
 // runConfiguredFeedSync is the [feeds] scheduler job.
 func runConfiguredFeedSync(ctx context.Context, s *store.Store) error {
-	state := invocationFromContext(ctx)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
+	env, err := sourceEnv(ctx, s)
+	if err != nil {
+		return err
 	}
 	// One broken feed is recorded on the run; Sync fails when every feed does.
-	_, err := newFeedSyncer(s, state).Sync(ctx, feeds.SyncOptions{})
-	err = recordSyncAttempt(ctx, feeds.SourceType, feeds.SourceIdentifier, err)
+	_, err = env.Feeds(ctx, newFeedFetcher(), feeds.SyncOptions{})
 	return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), feeds.SourceType))
 }
 

@@ -2479,9 +2479,15 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if api.IsCLIRunMessageSend(req.Args) {
 		return a.runCLIMessageSend(ctx, req, emit)
 	}
+	if command, args := a.maintenanceCommand(req); command != nil {
+		return a.runMaintenance(ctx, command, args, emitSubprocess)
+	}
 	runSubprocess := func(ctx context.Context) error {
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
+		}
+		if command := newSourceCommand(req.Args); command != nil {
+			return a.runSourceCommand(ctx, command, req, emit)
 		}
 		args := req.Args
 		if req.GrantDecided {
@@ -2510,7 +2516,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return nil
 	}
 	if !attachmentProducingCommand(req.Args) {
-		if !attachmentRemovalCommand(req.Args) {
+		if len(req.Args) == 0 || req.Args[0] != removeAccountCommandName {
 			return runSubprocess(ctx)
 		}
 		emitWarning := func(message string) error {

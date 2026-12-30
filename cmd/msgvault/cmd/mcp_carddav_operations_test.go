@@ -26,7 +26,6 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -55,7 +54,7 @@ func TestCardDAVMCPOptOutBeforeFirstPublication(t *testing.T) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	cfg.CardDAV = config.CardDAVConfig{BaseURL: "https://contacts.example/dav", Username: "synthetic@example.com"}
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	account, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
 		BaseURL: cfg.CardDAV.BaseURL, Username: cfg.CardDAV.Username,
 		PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/",
@@ -109,7 +108,7 @@ func cardDAVOperationFixture(t *testing.T, observe ...func(*http.Request, []byte
 	cfg.Data.DataDir = cfg.HomeDir
 	cfg.CardDAV = config.CardDAVConfig{BaseURL: "https://contacts.example/default", Username: "default@example.com"}
 	cfg.CardDAVConnections = map[string]config.CardDAVConfig{"work": {BaseURL: "https://contacts.example/dav", Username: "work@example.com", OAuthApp: "private-app"}}
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{ConnectionName: "default", BaseURL: "https://contacts.example/default", Username: "default@example.com", PrincipalURL: "https://contacts.example/default/principal/", HomeURL: "https://contacts.example/default/books/", Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/default/books/one/", DisplayName: "Default", CanCreate: new(true)}}})
 	require.NoError(t, err)
 	account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{ConnectionName: "work", BaseURL: "https://contacts.example/dav", Username: "work@example.com", PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/", Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/one/", DisplayName: "Example", CanCreate: new(true)}}})

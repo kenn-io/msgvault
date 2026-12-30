@@ -32,7 +32,7 @@ func TestHexRecorderToHTTPArchiveAndMeetingContext(t *testing.T) {
 	check := assert.New(t)
 	must := require.New(t)
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
@@ -133,7 +133,7 @@ recordings = true
 	cfg, err := config.Load(configPath, "")
 	require.NoError(t, err)
 	options := hexImportOptions(cfg.Hex[0])
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	_, err = st.GetOrCreateSource(hex.SourceType, options.Identifier)
 	require.NoError(t, err)
 
@@ -185,13 +185,11 @@ func TestSyncHexContinuesAfterMissingFolder(t *testing.T) {
 				cmd.SetContext(configureRemoteDaemonForTest(t, server.URL, cfg))
 			} else {
 				t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-				st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), invocationFromCommand(cmd))
-				require.NoError(t, err)
+				st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 				for _, source := range cfg.Hex {
-					_, err = st.GetOrCreateSource(hex.SourceType, source.Identifier)
+					_, err := st.GetOrCreateSource(hex.SourceType, source.Identifier)
 					require.NoError(t, err)
 				}
-				cleanup()
 			}
 			var out strings.Builder
 			cmd.SetOut(&out)

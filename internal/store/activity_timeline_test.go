@@ -713,7 +713,8 @@ func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
 		{"the owner reads the profile with an email address", "whatsapp", false, true, "", phone, email},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			contact, err := f.Store.EnsureParticipantByPhone(t.Context(), phone, phone, tc.identifier)
 			require.NoError(t, err)
 			if tc.merged {

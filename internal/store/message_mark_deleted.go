@@ -19,7 +19,7 @@ func (s *Store) SetMessagesDeletedFromSourceByID(ctx context.Context, messageIDs
 	uniqueIDs := slices.Clone(messageIDs)
 	slices.Sort(uniqueIDs)
 	uniqueIDs = slices.Compact(uniqueIDs)
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withTxContext(withSQLiteWriter(ctx), func(tx *loggedTx) error {
 		found := 0
 		err := queryInChunksContext(ctx, tx, uniqueIDs, nil,
 			`SELECT id FROM messages WHERE id IN (%s)`,

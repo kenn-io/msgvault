@@ -1438,7 +1438,7 @@ func TestWaitForUsableBackgroundRuntimeWaitsWhileChildInitializing(t *testing.T)
 	require.NoError(err, "write runtime record")
 
 	rt, lock, err := waitForUsableBackgroundRuntimeOrLaunchLock(
-		t.Context(), dataDir, config.DaemonAutoRestartNewer, 750*time.Millisecond, //nolint:kennlint // deadlinetest: the wait must expire while the live child has no usable endpoint
+		t.Context(), dataDir, config.DaemonAutoRestartNewer, 100*time.Millisecond, //nolint:kennlint // deadlinetest: the wait must expire while the live child has no usable endpoint
 	)
 	require.NoError(err, "wait should reach the timeout path without error")
 	assert.Nil(rt, "initializing child is not yet usable")

@@ -1,14 +1,12 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"io"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/clioutput"
-	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 )
 
 var packAttachmentsCmd = &cobra.Command{
@@ -27,40 +25,7 @@ daemon and is serialized against syncs and backups.
 To go back to loose files (e.g., before downgrading msgvault), run
 'msgvault unpack-attachments'.`,
 	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if isDaemonCLISubprocess() {
-			return runPackAttachmentsLocal(cmd)
-		}
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	},
-}
-
-func runPackAttachmentsLocal(cmd *cobra.Command) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	s, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	maintenance, err := attachmentjobs.New(
-		s, cfg.AttachmentsDir(), nil, !cfg.Data.LooseAttachments,
-	)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = maintenance.Close() }()
-	stats, err := maintenance.Pack(cmd.Context(), 0)
-	if err != nil {
-		return err
-	}
-
-	writePackAttachmentsStats(cmd.OutOrStdout(), stats)
-	return nil
+	RunE: runDaemonCLICommandHTTPFromCobra,
 }
 
 func writePackAttachmentsStats(out io.Writer, stats packstore.PackStats) {

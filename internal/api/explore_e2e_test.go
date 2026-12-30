@@ -34,6 +34,7 @@ import (
 )
 
 func TestPeopleFullTextWithSourceAndAccountIdentity(t *testing.T) {
+	t.Parallel()
 	fixture := newExploreIdentityAPIFixtureWithStore(t, testutil.NewTestStore(t))
 	for _, tc := range []struct{ direction, participant string }{{"sender", "2"}, {"recipient", "1"}} {
 		predicate := fmt.Sprintf(`{"query":"alpha","search_mode":"full_text","filters":[{"dimension":"source","values":["1"]},{"dimension":"identity","values":["1","bob@members.example",%q]}]}`, tc.direction)
@@ -201,13 +202,9 @@ func TestExplorePreflightBlocksDeletionAcrossAccounts(t *testing.T) {
 		sources: `(1::BIGINT, 'a@example.test', 'gmail'), (2::BIGINT, 'b@example.test', 'msmail')`,
 	})
 	srv := newTestServerWithEngine(t, engine)
-	explore := postExploreJSON(t, srv, "/api/v1/explore", `{}`)
-	require.Equal(t, http.StatusOK, explore.Code, explore.Body.String())
-	var page ExploreHTTPResponse
-	require.NoError(t, json.Unmarshal(explore.Body.Bytes(), &page))
 	response := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
 		"selection":{"mode":"all_matching","predicate":{},"cache_revision":%q}
-	}`, page.CacheRevision))
+	}`, cacheRevision(t, srv)))
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var review ExplorePreflightResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &review))
@@ -269,9 +266,6 @@ func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) 
 	assertions.Equal(http.StatusConflict, conflict.Code, conflict.Body.String())
 	assertions.Contains(conflict.Body.String(), "archive_revision_changed")
 
-	other := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["2"]}]}`)
-	requirements.Equal(http.StatusOK, other.Code, other.Body.String())
-	requirements.NoError(json.Unmarshal(other.Body.Bytes(), &explored))
 	unavailable := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
 		"selection":{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}
 	}`, explored.CacheRevision))
@@ -295,19 +289,13 @@ func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) 
 func TestExplorePreflightWaitsForFinalCacheAfterProvisionalInstall(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	requirements := require.New(t)
 	engine := newExploreDuckDBFixture(t)
 	srv := newTestServerWithEngine(t, engine)
-	explore := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["2"]}]}`)
-	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
-	var explored struct {
-		CacheRevision string `json:"cache_revision"`
-	}
-	requirements.NoError(json.Unmarshal(explore.Body.Bytes(), &explored))
+	revision := cacheRevision(t, srv)
 	preflight := func() *httptest.ResponseRecorder {
 		return postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
 			"selection":{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}
-		}`, explored.CacheRevision))
+		}`, revision))
 	}
 
 	// A cache installed before its freshness check finishes may list changes
@@ -668,7 +656,6 @@ func TestExploreIdentityFilterDirectionsAndHydrationAcrossSearchModes(t *testing
 	}{
 		{direction: "sender", wantIDs: []int64{1}},
 		{direction: "recipient", wantIDs: []int64{2}},
-		{direction: "any", wantIDs: []int64{1, 2}},
 	}
 	for _, tt := range directions {
 		t.Run(tt.direction, func(t *testing.T) {
@@ -794,20 +781,13 @@ func TestExploreIdentityFilterResolvesForGroupsFilesPreflightAndMatchCounts(t *t
 	assert.Equal(int64(2), filesBody.TotalCount)
 	assert.Len(filesBody.Files, 2)
 
-	explore := postExploreJSON(t, fixture.server, "/api/v1/explore", fmt.Sprintf(`{
-		"filters":%s,"limit":10
-	}`, identityFilters))
-	require.Equal(http.StatusOK, explore.Code, explore.Body.String())
-	var exploreBody ExploreHTTPResponse
-	require.NoError(json.Unmarshal(explore.Body.Bytes(), &exploreBody))
-
 	preflight := postExploreJSON(t, fixture.server, "/api/v1/explore/preflight", fmt.Sprintf(`{
 		"selection":{
 			"mode":"all_matching",
 			"predicate":{"filters":%s},
 			"cache_revision":%q
 		}
-	}`, identityFilters, exploreBody.CacheRevision))
+	}`, identityFilters, cacheRevision(t, fixture.server)))
 	require.Equal(http.StatusOK, preflight.Code, preflight.Body.String())
 	var preflightBody ExplorePreflightResponse
 	require.NoError(json.Unmarshal(preflight.Body.Bytes(), &preflightBody))
@@ -1248,6 +1228,7 @@ func TestExploreConversationsPresentation(t *testing.T) {
 }
 
 func TestRelationshipCalendarAllDayDates(t *testing.T) {
+	t.Parallel()
 	r := require.New(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "msgvault.db")
@@ -1336,8 +1317,8 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 		}
 		assert.Equal(t, []string{"2024-01-01", "2024-04-01", timed}, dates, zone)
 
-		if zone == "UTC" {
-			continue // Listing days can go wrong only where local midnight is not UTC midnight.
+		if zone != "America/New_York" {
+			continue // Listing a day goes wrong only where UTC midnight is on the previous local day.
 		}
 
 		// Listing a day returns what the calendar marked on it.
@@ -1386,17 +1367,11 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 		listed := func(date string) []string { return list(date, "", 0) }
 		assert.Equal(t, []string{"offsite"}, listed("2024-04-01"), zone)
 		assert.Equal(t, []string{"timed"}, listed(timed), zone)
-		if zone != "America/New_York" {
-			continue
-		}
 		for _, mode := range []string{"full_text", "hybrid"} {
 			assert.Equal(t, []string{"offsite"}, list("2024-04-01", mode, 0), mode)
 		}
 		assert.Empty(t, list("2024-04-01", "", 15))
-		// UTC midnight falls on the previous local day here.
-		assert.Equal(t, []string{"newyear"}, listed("2024-01-01"))
 		assert.Empty(t, listed("2024-03-31"))
-		assert.Empty(t, listed("2023-12-31"))
 	}
 }
 

@@ -211,7 +211,7 @@ func (s *Store) ExecuteGCContext(
 
 	var deleted int64
 	var evidence []int64
-	err = s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+	err = s.runMaintenance(withSQLiteWriter(ctx), func(ctx context.Context, tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		actual, err := s.planGCWith(q, GCFilter{Labels: normalizedLabels})
 		if err != nil {

@@ -81,7 +81,8 @@ func TestPstThreadAliasEligibility(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			parent, parentConv := pstThreadMessage(t, st, f.Source.ID, "old-parent", "parent@example.test")
 			child, childConv := pstThreadMessage(t, st, f.Source.ID, "parent@example.test", "child@example.test")
 			switch state {

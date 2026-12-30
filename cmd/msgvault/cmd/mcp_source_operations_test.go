@@ -24,14 +24,13 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
-	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
-	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -39,37 +38,29 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
+// operationMCPSession connects a client to the daemon's MCP tools in memory. The
+// HTTP listener would build the tool catalog again for every request.
 func operationMCPSession(t *testing.T, backend *daemonMCPOperations, families []mcpserver.OperationFamily, clientOptions *sdkmcp.ClientOptions) *sdkmcp.ClientSession {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	directory := filepath.Join(t.TempDir(), "mcp")
-	opts := daemonMCPServeOptions(ctx, backend.client, nil)
+	opts := daemonMCPServeOptions(t.Context(), backend.client, nil)
 	opts.OperationWriteFamilies = families
 	opts.AllowProfileWrites = slices.Contains(families, mcpserver.OperationFamilyRecords)
 	opts.AllowCardDAVWrites = slices.Contains(families, mcpserver.OperationFamilyCardDAV)
+	return inMemoryMCPSession(t, opts, clientOptions)
+}
+
+func inMemoryMCPSession(t *testing.T, opts mcpserver.ServeOptions, clientOptions *sdkmcp.ClientOptions) *sdkmcp.ClientSession {
+	t.Helper()
+	// Offer every tool, including those for source types the archive lacks.
+	opts.DiscoverFamilies = nil
+	ctx, cancel := context.WithCancel(t.Context())
+	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
 	done := make(chan error, 1)
-	go func() {
-		done <- mcpserver.ServeHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{Addr: "127.0.0.1:0", DiscoveryDirectory: directory, AllowWrites: true})
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			assert.ErrorIs(t, err, context.Canceled)
-		case <-time.After(10 * time.Second):
-			assert.Fail(t, "MCP listener did not stop")
-		}
-	})
-	var endpoints []mcpdiscovery.Endpoint
-	require.Eventually(t, func() bool {
-		var err error
-		endpoints, err = mcpdiscovery.List(directory)
-		return err == nil && len(endpoints) == 1
-	}, 10*time.Second, 10*time.Millisecond)
+	go func() { done <- mcpserver.ServeTransport(ctx, opts, serverTransport) }()
 	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "synthetic-client", Version: "1"}, clientOptions)
-	session, err := client.Connect(ctx, &sdkmcp.StreamableClientTransport{Endpoint: endpoints[0].URL}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = session.Close() })
+	t.Cleanup(func() { _ = session.Close(); cancel(); <-done })
 	return session
 }
 
@@ -105,21 +96,10 @@ func operationOutput[T any](t *testing.T, result *mcpserver.OperationResult) T {
 	return output
 }
 
-func mcpSQLiteStoreWithPath(t *testing.T) (*store.Store, string) {
-	t.Helper()
-	requirements := require.New(t)
-	st := testutil.NewSQLiteTestStore(t)
-	var sequence int
-	var name, path string
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&sequence, &name, &path))
-	requirements.NotEmpty(path)
-	return st, path
-}
-
 func TestMCPSourceStatusAndConfirmedIdentitiesUseRealStore(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "sender@example.com")
 	requirements.NoError(err)
 	requirements.NoError(st.AddAccountIdentity(source.ID, "alias@example.com", "synthetic-confirmation"))
@@ -140,7 +120,7 @@ func TestMCPSourceStatusAndConfirmedIdentitiesUseRealStore(t *testing.T) {
 
 func TestMCPNamedPromotionPreservesNativeRefusal(t *testing.T) {
 	requirements, assertions := require.New(t), assert.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler)}))
 	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyRecords}, &sdkmcp.ClientOptions{ElicitationHandler: func(context.Context, *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
 		return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
@@ -287,7 +267,7 @@ dimension = 8
 func TestMCPPersonNameClearAndStaleRevisionUseOwnerCAS(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	participant, err := st.EnsureParticipant("contact@example.com", "Observed Example", "example.com")
 	requirements.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
@@ -313,7 +293,7 @@ func TestMCPPersonNameClearAndStaleRevisionUseOwnerCAS(t *testing.T) {
 
 func TestMCPPersonNameRetainsEnrichmentDispatchRefusal(t *testing.T) {
 	requirements, assertions := require.New(t), assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	participant, err := st.EnsureParticipant("contact@example.com", "Observed Example", "example.com")
 	requirements.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
@@ -366,7 +346,7 @@ func (w missingETagResponseWriter) Write(data []byte) (int, error) {
 func TestMCPPersonCommittedRenameWithMissingETagRemainsUncertain(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	participant, err := st.EnsureParticipant("contact@example.com", "Observed Example", "example.com")
 	requirements.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
@@ -439,7 +419,7 @@ func TestMCPParticipantIdentityPreservesCacheUnavailableCode(t *testing.T) {
 
 func TestMCPPromotionSDKPreservesNameDefaultsAndIdempotence(t *testing.T) {
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler)}))
 	approvals := 0
 	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyRecords}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, request *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
@@ -490,54 +470,44 @@ func TestMCPPromotionSDKPreservesNameDefaultsAndIdempotence(t *testing.T) {
 	}
 }
 
+// linkedPersonEngine answers person lookups like the analytics cache.
+type linkedPersonEngine struct {
+	*querytest.MockEngine
+	query.PeopleAnalyzer
+
+	person query.PersonSummary
+}
+
+func (e *linkedPersonEngine) GetPerson(context.Context, int64, query.Context, []int64) (*query.PersonSummary, error) {
+	person := e.person
+	return &person, nil
+}
+
 func TestMCPParticipantIdentityRetainsRealLinkedCluster(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	directory := t.TempDir()
-	analytics := filepath.Join(directory, "analytics")
-	st, dbPath := mcpSQLiteStoreWithPath(t)
+	st := lendEmptyArchive(t)
 	primary, err := st.EnsureParticipantByIdentifier("email", "primary@example.com", "Primary Example")
 	requirements.NoError(err)
 	const account = "example-account"
 	const beeperUser = "@example:example.com"
 	secondaryKey := fmt.Sprintf("beeper:%d:%s:%d:%s", len(account), account, len(beeperUser), beeperUser)
-	beeperSource, err := st.GetOrCreateSource("beeper", account)
-	requirements.NoError(err)
-	beeperConversation, err := st.EnsureConversationWithType(beeperSource.ID, "synthetic-chat", "direct_chat", "Synthetic Chat")
-	requirements.NoError(err)
-	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), beeperSource.ID, "synthetic-chat", conversationpolicy.Full))
 	secondary, err := st.EnsureParticipantByIdentifier("beeper", secondaryKey, "Secondary Example")
 	requirements.NoError(err)
 	service, err := st.ResolveCommunicationServiceContext(t.Context(), "whatsapp")
 	requirements.NoError(err)
 	requirements.NoError(st.ClassifyParticipantIdentifierServiceContext(t.Context(), "beeper", secondaryKey, &service.ID, nil, nil))
-	requirements.NoError(st.EnsureConversationParticipantContext(t.Context(), beeperConversation, secondary, "member"))
-	_, err = st.RecordContactObservationContext(t.Context(), secondary, store.ParticipantContactObservationInput{
-		SourceID: &beeperSource.ID, ConversationID: &beeperConversation,
-		AddressKind: store.ContactAddressProviderIdentity, ServiceSlug: new("whatsapp"),
-		ProviderUserID: &secondaryKey,
-		OriginalValue:  secondaryKey,
-		Envelope:       store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("beeper:" + account + ":" + beeperUser)},
-	})
-	requirements.NoError(err)
 	_, err = st.LinkParticipants(primary, secondary)
 	requirements.NoError(err)
-	source, err := st.GetOrCreateSource("gmail", "sender@example.com")
-	requirements.NoError(err)
-	conversation, err := st.EnsureConversation(t.Context(), source.ID, "synthetic-thread", "Synthetic Thread")
-	requirements.NoError(err)
-	for index, participant := range []int64{primary, secondary} {
-		_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: []string{"synthetic-primary", "synthetic-secondary"}[index], MessageType: "email", SenderID: sql.NullInt64{Int64: participant, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 9, index+1, 12, 0, 0, 0, time.UTC), Valid: true}, Subject: sql.NullString{String: "Synthetic subject", Valid: true}})
-		requirements.NoError(err)
-	}
-	_, err = cachebuild.Build(t.Context(), dbPath, analytics, true)
-	requirements.NoError(err)
-	engine, err := queryanalytics.Open(t.Context(), analytics, "", nil)
-	requirements.NoError(err)
-	t.Cleanup(func() {
-		assertions.NoError(engine.Close())
-	})
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st, analyticsDir: analytics}, Engine: engine, Logger: slog.New(slog.DiscardHandler)}))
+	// The analytics cache supplies the identifiers. The archive adds their
+	// services and the link between the two participants.
+	engine := &linkedPersonEngine{MockEngine: &querytest.MockEngine{}, person: query.PersonSummary{
+		ID: primary, Identifiers: []query.PersonIdentifier{
+			{Type: "email", Value: "primary@example.com", ParticipantID: primary},
+			{Type: "beeper", Value: secondaryKey, ParticipantID: secondary},
+		},
+	}}
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Engine: engine, Logger: slog.New(slog.DiscardHandler)}))
 	session := operationMCPSession(t, backend, nil, nil)
 	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "get_participant_identity", Arguments: map[string]any{"participant_id": primary}})
 	requirements.NoError(err)
@@ -753,7 +723,7 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 func TestListChangesReturnsLargeArchivedSnippet(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "large@example.com")
 	requirements.NoError(err)
 	conversation, err := st.EnsureConversationWithType(source.ID, "large-thread", "email_thread", "Large thread")

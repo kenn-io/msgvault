@@ -361,6 +361,7 @@ func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
 		"octo-bird": fmt.Sprintf(`{"login":"octo-bird","type":"User","company":%q}`, strings.Repeat("x", store.MaxPersonCreateOrgLength+1)),
 	})
 	cfg := githubPersonConfig(t)
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	t.Setenv(config.DefaultGitHubTokenEnv, "")
 	_, err := githubPersonCreate(t, cfg, "--github", "Octo-Cat")
 	require.ErrorContains(t, err, "GitHub token")

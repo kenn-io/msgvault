@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -315,7 +316,6 @@ var daemonResultCommandLines = [][]string{
 	{"diagnose", "acquisition", "--source-id", "1"},
 	{"mcp", "status"},
 	{"remote", "show"},
-	{"source", "feeds", "list"},
 }
 
 // resultCommandHome points the CLI at a synthetic daemon.
@@ -387,13 +387,35 @@ func TestDaemonResultCommandsRenderTextAndJSON(t *testing.T) {
 	checkResultTranscript(t, daemonResultHome(t), daemonResultCommandLines, "daemon_result_commands.golden.txt")
 }
 
+func executeResultCommand(t *testing.T, home string, stdout, stderr io.Writer, args []string) error {
+	t.Helper()
+	if args[0] != "deletion" {
+		return executeRootForTest(t.Context(), nil, stdout, stderr, append([]string{"--home", home}, args...)...)
+	}
+
+	// The daemon renders deletion lists on the open archive, with no CLI child.
+	cfg := lifecycleTestConfig(home)
+	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, st.Close()) })
+	a := &storeAPIAdapter{store: st, config: cfg}
+	return a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+		w := stdout
+		if event.Type == cliStreamStderr {
+			w = stderr
+		}
+		_, err := io.WriteString(w, event.Data)
+		return err
+	})
+}
+
 func checkResultTranscript(t *testing.T, home string, lines [][]string, golden string) {
 	t.Helper()
 	var transcript bytes.Buffer
 	eachResultCommand(t, lines, func(t *testing.T, args []string, asJSON bool) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		require.NoError(t, executeRootForTest(t.Context(), nil, &stdout, &stderr, append([]string{"--home", home}, args...)...), "%s", stderr.String())
+		require.NoError(t, executeResultCommand(t, home, &stdout, &stderr, args), "%s", stderr.String())
 		if asJSON {
 			assert.True(t, json.Valid(stdout.Bytes()), "%s", stdout.String())
 		}
@@ -455,7 +477,7 @@ func checkResultWriteFailures(t *testing.T, home string, lines [][]string) {
 	t.Helper()
 	eachResultCommand(t, lines, func(t *testing.T, args []string, _ bool) {
 		t.Helper()
-		err := executeRootForTest(t.Context(), nil, failingResultWriter{}, io.Discard, append([]string{"--home", home}, args...)...)
+		err := executeResultCommand(t, home, failingResultWriter{}, io.Discard, args)
 		require.ErrorIs(t, err, errResultWrite)
 	})
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func persistRelatedMail(t *testing.T, st *store.Store, sourceID, conv int64, key, messageID, headers string) int64 {
@@ -29,7 +28,7 @@ func persistRelatedMail(t *testing.T, st *store.Store, sourceID, conv int64, key
 func TestFamilyShowListsCopiesAndReplies(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	work, err := st.GetOrCreateSource("imap", "work@example.test")
 	require.NoError(err)
 	home, err := st.GetOrCreateSource("imap", "home@example.test")
@@ -122,7 +121,7 @@ func TestFamilyShowListsCopiesAndReplies(t *testing.T) {
 }
 
 func TestFamilyShowRejectsBadAndMissingIDs(t *testing.T) {
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	for _, arg := range []string{"0", "abc", "999999"} {
 		cmd, out, _ := emlArchiveCommand(t, st, nil)
 		related := newFamilyCmd()

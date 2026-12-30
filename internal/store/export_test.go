@@ -39,9 +39,13 @@ func SetPGTestStoreForTest(f func(*testing.T) *Store) {
 // several times more; keep that for tests of InitSchema and migrations.
 var sqliteTestStoreAt func(t *testing.T, dbPath string) *Store
 
+// sqliteTestStore returns testutil's reused SQLite archive. Prefer it to
+// sqliteTestStoreAt unless the test needs the path or changes the schema.
+var sqliteTestStore func(t *testing.T) *Store
+
 // SetSQLiteTestStoreForTest is SetPGTestStoreForTest for SQLite fixtures.
-func SetSQLiteTestStoreForTest(f func(t *testing.T, dbPath string) *Store) {
-	sqliteTestStoreAt = f
+func SetSQLiteTestStoreForTest(at func(t *testing.T, dbPath string) *Store, reused func(t *testing.T) *Store) {
+	sqliteTestStoreAt, sqliteTestStore = at, reused
 }
 
 // EmptyArchiveForTest removes every account, message, person and participant,
@@ -51,8 +55,9 @@ func SetSQLiteTestStoreForTest(f func(t *testing.T, dbPath string) *Store) {
 func EmptyArchiveForTest(t *testing.T, s *Store) {
 	t.Helper()
 	for _, table := range []string{
-		// Merge records name a source without a cascade. PostgreSQL checks that
-		// as it deletes each source, so they must go first.
+		// Merge records name a person or source without a cascade. PostgreSQL
+		// checks that as it deletes each of those, so they must go first.
+		"person_merge_rows", "person_merge_participants", "person_splits", "person_merges",
 		"source_merges", "source_merge_messages", "source_merge_conversations",
 		"source_merge_attachments", "source_settings",
 		"sources", "identity_match_candidates", "persons", "participants",

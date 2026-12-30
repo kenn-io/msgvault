@@ -44,6 +44,10 @@ type daemonImportFixture struct {
 	builds []int
 	// modes holds the kind of each requested build.
 	modes []buildCacheMode
+	// checkRefresh reports an import that changed the archive after its last
+	// analytics refresh. The cache would miss that change, such as an owner
+	// confirmed too late.
+	checkRefresh func()
 }
 
 // newDaemonImportFixture replaces the analytics child process, so a parallel
@@ -58,11 +62,19 @@ func newDaemonImportFixture(t *testing.T) *daemonImportFixture {
 		f.store = testutil.NewSQLiteTestStoreAt(t, f.cfg.DatabaseDSN())
 	}
 	f.adapter = &storeAPIAdapter{store: f.store, config: f.cfg, logger: slog.New(slog.DiscardHandler)}
+	refreshed := ""
+	f.checkRefresh = func() {
+		if refreshed != "" {
+			assert.Equal(t, refreshed, f.analyticsInputs(t), "the archive changed after the import refreshed analytics")
+		}
+		refreshed = ""
+	}
 	previous := buildCacheAfterDaemonImport
 	buildCacheAfterDaemonImport = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
 		f.modes = append(f.modes, mode)
 		require.NoError(t, ctx.Err(), "a canceled import must still refresh analytics")
 		f.builds = append(f.builds, f.count(t, "messages"))
+		refreshed = f.analyticsInputs(t)
 		return emit(api.CLICacheBuildEvent{Type: cliStreamStdout, Data: "Building analytics cache...\n"})
 	}
 	t.Cleanup(func() { buildCacheAfterDaemonImport = previous })
@@ -74,6 +86,25 @@ func (f *daemonImportFixture) count(t *testing.T, table string) int {
 	var n int
 	require.NoError(t, f.store.DB().QueryRowContext(context.WithoutCancel(t.Context()), "SELECT COUNT(*) FROM "+table).Scan(&n))
 	return n
+}
+
+// analyticsInputs describes what an analytics build reads: the messages, the
+// confirmed owners, and the revisions that make a published cache stale.
+func (f *daemonImportFixture) analyticsInputs(t *testing.T) string {
+	t.Helper()
+	var inputs strings.Builder
+	fmt.Fprintf(&inputs, "messages=%d owners=%d", f.count(t, "messages"), f.count(t, "account_identities"))
+	rows, err := f.store.DB().QueryContext(context.WithoutCancel(t.Context()),
+		"SELECT key, value FROM archive_metadata WHERE key LIKE '%revision' ORDER BY key")
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var key, value string
+		require.NoError(t, rows.Scan(&key, &value))
+		fmt.Fprintf(&inputs, " %s=%s", key, value)
+	}
+	require.NoError(t, rows.Err())
+	return inputs.String()
 }
 
 // assertBuilds checks analytics builds. PostgreSQL archives have no cache.
@@ -121,6 +152,7 @@ func (f *daemonImportFixture) runCanceled(
 		}
 		return nil
 	})
+	f.checkRefresh()
 	return out.String(), errOut.String(), ctx.Err() != nil, printedImportError(err, errOut.String())
 }
 
@@ -149,6 +181,7 @@ func (f *daemonImportFixture) runIn(ctx context.Context, dir string, args ...str
 		}
 		return nil
 	})
+	f.checkRefresh()
 	return out.String(), errOut.String(), printedImportError(err, errOut.String())
 }
 
