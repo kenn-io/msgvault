@@ -7,11 +7,11 @@ import {
   setThemeMode,
   type ThemeMode
 } from '@kenn-io/kit-ui';
+import { themeOptions } from './options';
 
 export type ThemePreference = ThemeMode;
 export type DensityPreference = 'compact' | 'comfortable';
 
-const THEME_STORAGE_KEY = 'msgvault.appearance.theme';
 const DENSITY_STORAGE_KEY = 'msgvault.appearance.density';
 const ROW_GEOMETRY_READINESS_FRAMES = 300;
 
@@ -95,7 +95,7 @@ export const appearance = {
 
 /** Applies the saved appearance and returns a function that stops the theme subscription. */
 export function startAppearance(): () => void {
-  initTheme({ storageKey: THEME_STORAGE_KEY });
+  initTheme(themeOptions);
   applyDensity();
   return cleanupTheme;
 }
