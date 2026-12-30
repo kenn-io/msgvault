@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/duckdbutil"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/sqliteutil"
@@ -195,7 +196,7 @@ func checkCLILocalSourceDefaults(t *testing.T, caller string, st *store.Store, c
 	require.NotEmpty(t, home)
 	require.NotEqual(t, caller, home)
 	require.Equal(t, home, cfg.Data.DataDir)
-	path, err := defaultChatDBPath()
+	path, err := importcmd.DefaultChatDBPath()
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(home, "Library", "Messages", "chat.db"), path)
 

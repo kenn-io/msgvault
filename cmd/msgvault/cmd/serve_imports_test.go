@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,11 +21,15 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/line/linetest"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
+	syncer "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/packfixture"
+	"go.kenn.io/msgvault/internal/testutil/signalfixture"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 // daemonImportFixture is a daemon that owns an open archive.
@@ -35,6 +40,8 @@ type daemonImportFixture struct {
 	// builds holds one entry per requested analytics build: the number of
 	// messages the archive had committed by then.
 	builds []int
+	// modes holds the kind of each requested build.
+	modes []buildCacheMode
 }
 
 // newDaemonImportFixture replaces the analytics child process, so a parallel
@@ -50,7 +57,8 @@ func newDaemonImportFixture(t *testing.T) *daemonImportFixture {
 	}
 	f.adapter = &storeAPIAdapter{store: f.store, config: f.cfg, logger: slog.New(slog.DiscardHandler)}
 	previous := buildCacheAfterDaemonImport
-	buildCacheAfterDaemonImport = func(ctx context.Context, emit func(api.CLICacheBuildEvent) error) error {
+	buildCacheAfterDaemonImport = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
+		f.modes = append(f.modes, mode)
 		require.NoError(t, ctx.Err(), "a canceled import must still refresh analytics")
 		f.builds = append(f.builds, f.count(t, "messages"))
 		return emit(api.CLICacheBuildEvent{Type: cliStreamStdout, Data: "Building analytics cache...\n"})
@@ -73,6 +81,45 @@ func (f *daemonImportFixture) assertBuilds(t *testing.T, want ...int) {
 		want = nil
 	}
 	assert.Equal(t, want, f.builds)
+}
+
+// runCacheChildren gives each analytics build a real cache child's arguments,
+// environment, and startup, in this process.
+func (f *daemonImportFixture) runCacheChildren(t *testing.T) {
+	t.Helper()
+	f.adapter.options = invocationOptions{homeDir: f.cfg.HomeDir}
+	buildCacheAfterDaemonImport = func(ctx context.Context, mode buildCacheMode, _ func(api.CLICacheBuildEvent) error) error {
+		child, err := newBuildCacheSubprocessCommand(ctx, mode)
+		require.NoError(t, err)
+		stdout, stderr, err := runChildCommandForTest(ctx, child)
+		require.NoError(t, err, "%s%s", stdout, stderr)
+		return nil
+	}
+}
+
+// runCanceled stops the request as soon as when accepts something the import
+// reported. The caller's own debug log reports each commit before the import
+// goes on.
+func (f *daemonImportFixture) runCanceled(
+	t *testing.T, when func(stream, data string) bool, args ...string,
+) (stdout, stderr string, canceled bool, err error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out, errOut bytes.Buffer
+	args = slices.Insert(slices.Clone(args), 1, "--log-level=debug")
+	err = f.adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+		if event.Type == cliStreamStderr {
+			errOut.WriteString(event.Data)
+		} else {
+			out.WriteString(event.Data)
+		}
+		if ctx.Err() == nil && when(event.Type, event.Data) {
+			cancel()
+		}
+		return nil
+	})
+	return out.String(), errOut.String(), ctx.Err() != nil, err
 }
 
 // publishCache closes the archive and builds its analytics cache in this process.
@@ -187,6 +234,14 @@ func TestDaemonImportsEveryConvertedFormat(t *testing.T) {
 	testutil.WriteFile(t, dir, "chat/Groups/DM a/messages.json", []byte(`{"messages":[{"message_id":"a/topic/one","creator":{"email":"owner@example.com"},"text":"hi","created_date":"Monday, January 18, 2021 at 1:27:33 PM UTC"}]}`))
 	testutil.WriteFile(t, dir, "irc/irc.example.#chat.weechatlog", []byte("2024-07-15 12:00:01\t@alex\thello\n"))
 	writeTelegramExport(t, filepath.Join(dir, "telegram"), telegramFirstChat)
+	testutil.WriteFile(t, dir, "messages.jsonl", []byte(`{"source":{"identifier":"north","account_email":"north@example.test"},"message":{"external_id":"m-1","message_type":"chat_line","conversation":{"external_id":"room"},"sender":{"name":"Mira Vale"},"sent_at":"2026-03-01T10:00:00Z","body_text":"hi"}}`+"\n"))
+	testutil.WriteFile(t, dir, "sms.xml", []byte(`<smses><sms address="+15550000002" date="1717214400000" type="1" body="hello"/></smses>`))
+	testutil.WriteFile(t, dir, "chat.txt", []byte("13/6/26, 10:00 - Mira: hello\n"))
+	signalDir := t.TempDir()
+	signalfixture.Write(t, signalDir, signalfixture.Current, 0)
+	chatPath, chat := testutil.NewIMessageChatDB(t)
+	_, err := chat.ExecContext(t.Context(), `INSERT INTO message (guid, date, text) VALUES ('guid-a', 700000000, 'hello')`)
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		sourceType string
 		args       []string
@@ -203,6 +258,16 @@ func TestDaemonImportsEveryConvertedFormat(t *testing.T) {
 		{"discord_package", []string{"import-discord-package", testdata("discord/testdata/package-csv")}, "Channels: 1 imported"},
 		{"tiktok", []string{"import-tiktok", "example", testdata("tiktokexport/testdata/json")}, "Messages: 4 added"},
 		{"linkedin_export", []string{"import-linkedin", "--me=https://www.linkedin.com/in/alex-example/", "example", testdata("linkedin/testdata/export")}, "Messages: 4 added"},
+		{"messages", []string{"import-messages", "messages.jsonl"}, "Messages: 1 created"},
+		{"slackdump", []string{"import-slackdump", "--me=UALICE", testdata("slack/testdata/slackdump/standard")}, "6 processed, 6 added"},
+		{"synctech_sms", []string{"import-synctech-sms", "--owner-phone=+15550000001", "sms.xml"}, ""},
+		{"imazing_csv", []string{"import-imazing-csv", "--me=+15550000001", "--timezone=UTC", writeIMazingCSVCommandFixture(t)}, "Messages:            1"},
+		{"google_voice", []string{"import-gvoice", writeGvoiceCLIExport(t)}, "Google Voice import complete!"},
+		{"messenger", []string{"import-messenger", "--me=test.user@facebook.messenger", testdata("fbmessenger/testdata/json_simple")}, "4 added"},
+		{"whatsapp", []string{"import-whatsapp", "--phone=+15555550100", createWhatsAppIdentityFixture(t, false, false)}, "1 added"},
+		{"whatsapp_text", []string{"import-whatsapp", "--format=text", "--phone=+12025550123", "--chat-id=garden", "--chat-type=group", "--timezone=UTC", "--date-order=dmy", "chat.txt"}, "1 added"},
+		{"signal", []string{"import-signal", "--phone=" + signalfixture.OwnPhone, signalDir}, "Import complete!"},
+		{"imessage", []string{"import-imessage", "--no-attachments", "--db-path=" + chatPath}, "1 imported, 1 added"},
 		{"line", []string{"import-line", linetest.Write(t, t.TempDir(), lineE2EFixture())}, "Import complete!"},
 	} {
 		t.Run(tc.sourceType, func(t *testing.T) {
@@ -224,25 +289,12 @@ func TestDaemonImportResumesAfterCancellation(t *testing.T) {
 	writeTelegramExport(t, filepath.Join(actual, "export"), telegramFirstChat+","+telegramSecondChat)
 	link := filepath.Join(t.TempDir(), "link")
 	require.NoError(os.Symlink(actual, link))
+	resolved, err := filepath.EvalSymlinks(actual)
+	require.NoError(err)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	var out, errOut bytes.Buffer
-	err := f.adapter.RunCLICommand(ctx, api.CLIRunRequest{
-		Args: []string{"import-telegram", "--log-level=debug", "export"}, Cwd: actual,
-	}, func(event api.CLIRunEvent) error {
-		if event.Type == cliStreamStdout {
-			out.WriteString(event.Data)
-			return nil
-		}
-		errOut.WriteString(event.Data)
-		// The caller's own log reports each commit before the import goes on.
-		if ctx.Err() == nil && strings.Contains(event.Data, "sql tx commit") && f.count(t, "messages") == 1 {
-			cancel()
-		}
-		return nil
-	})
-	stdout, stderr := out.String(), errOut.String()
+	stdout, stderr, _, err := f.runCanceled(t, func(_, data string) bool {
+		return strings.Contains(data, "sql tx commit") && f.count(t, "messages") == 1
+	}, "import-telegram", filepath.Join(resolved, "export"))
 	require.ErrorIs(err, context.Canceled)
 	assert.Contains(stdout, "Import interrupted. Re-run to continue.")
 	assert.Contains(stderr, "Interrupted. Saving checkpoint...")
@@ -407,14 +459,7 @@ func TestDaemonImportRefreshesCacheOfOpenArchive(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newDaemonImportFixture(t)
-	f.adapter.options = invocationOptions{homeDir: f.cfg.HomeDir}
-	buildCacheAfterDaemonImport = func(ctx context.Context, _ func(api.CLICacheBuildEvent) error) error {
-		child, err := newBuildCacheSubprocessCommand(ctx, buildCacheModeAuto)
-		require.NoError(err)
-		stdout, stderr, err := runChildCommandForTest(ctx, child)
-		require.NoError(err, "%s%s", stdout, stderr)
-		return nil
-	}
+	f.runCacheChildren(t)
 	saved := config.NewDefaultConfig()
 	saved.Data.DataDir = t.TempDir()
 	testutil.NewSQLiteTestStoreAt(t, saved.DatabaseDSN())
@@ -442,6 +487,29 @@ func TestDaemonCacheChildKeepsDatabasePasswordOutOfArguments(t *testing.T) {
 	stdout, stderr, err := runChildCommandForTest(t.Context(), child)
 	require.ErrorContains(err, "build-cache is SQLite-only")
 	require.NotContains(stdout+stderr+err.Error(), "synthetic-password")
+}
+
+// The daemon recovers a panicking request and keeps running, so a Gmail repair
+// that panics must not leave later attachment work waiting for its lease.
+func TestGmailRepairPanicReleasesAttachmentLease(t *testing.T) {
+	require := require.New(t)
+	fixture := storetest.New(t)
+	fixture.CreateMessage("gmail-42")
+	pack := packfixture.New(t, attachmentjobs.New, true)
+	adapter := &storeAPIAdapter{store: fixture.Store, attachmentMaintenance: pack.Maintenance}
+	archive := syncer.GmailArchive{
+		Store: fixture.Store,
+		OpenClient: func(context.Context, string, *store.Source) (gmail.API, error) {
+			panic("synthetic failure")
+		},
+	}
+	require.PanicsWithValue("synthetic failure", func() {
+		_ = adapter.repairGmailMessage(t.Context(), archive, api.CLIRepairMessageRequest{Reference: "gmail-42", SourceID: fixture.Source.ID}, io.Discard)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	_, err := pack.Maintenance.Pack(ctx, 0)
+	require.NoError(err)
 }
 
 func TestDaemonImportRejectsUnknownFormat(t *testing.T) {

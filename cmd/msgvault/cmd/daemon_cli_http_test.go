@@ -610,8 +610,9 @@ func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
 	server, requests := newDaemonCLIRunnerTestServer(t, nil)
 	ctx := configureRemoteDaemonForTest(t, server.URL)
-	sms := newImportSynctechSMSCmd()
+	sms, whatsApp := newImportSynctechSMSCmd(forwardImport), newImportWhatsAppCmd(forwardImport)
 	require.NoError(t, sms.Flags().Set("owner-phone", "+12025550123"))
+	require.NoError(t, whatsApp.Flags().Set("phone", "+12025550123"))
 
 	for _, tc := range []struct {
 		cmd  *cobra.Command
@@ -620,11 +621,11 @@ func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {
 		{importMboxCmd, []string{"alice@example.com", "export.mbox"}},
 		{importPstCmd, []string{"alice@example.com", "export.pst"}},
 		{importEmlxCmd, []string{"Mail"}},
-		{importGvoiceCmd, []string{"Voice"}},
-		{importMessengerCmd, []string{"messages"}},
+		{newImportGvoiceCmd(forwardImport), []string{"Voice"}},
+		{newImportMessengerCmd(forwardImport), []string{"messages"}},
 		{sms, []string{"backup.xml"}},
-		{importImessageCmd, nil},
-		{importWhatsappCmd, []string{"msgstore.db"}},
+		{newImportImessageCmd(forwardImport), nil},
+		{whatsApp, []string{"msgstore.db"}},
 	} {
 		t.Run(tc.cmd.Name(), func(t *testing.T) {
 			cmd := &cobra.Command{Use: tc.cmd.Use}

@@ -21,7 +21,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsOptimize(ctx context.Context, req api.
 	if len(req.Env) > 0 {
 		return errors.New("embeddings optimize does not accept environment overrides")
 	}
-	return runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
+	err := runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
 		group := &cobra.Command{Use: "embeddings"}
 		command := &cobra.Command{
 			Use: "optimize [generation-id]", Args: cobra.MaximumNArgs(1),
@@ -52,6 +52,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsOptimize(ctx context.Context, req api.
 		group.AddCommand(command)
 		root.AddCommand(group)
 	})
+	return errors.Join(err, ctx.Err())
 }
 
 func setupManagedEmbeddingsLogging(cmd *cobra.Command) (func(), error) {
@@ -82,6 +83,8 @@ func setupManagedEmbeddingsLogging(cmd *cobra.Command) (func(), error) {
 	return logs.Close, nil
 }
 
+// runManagedCLI runs one request's command tree inside the daemon. A command that
+// finishes before it notices a cancellation has succeeded.
 func runManagedCLI(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error, configure func(*cobra.Command)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -110,8 +113,7 @@ func runManagedCLI(ctx context.Context, req api.CLIRunRequest, emit func(api.CLI
 	root.SetOut(writer(cliStreamStdout))
 	root.SetErr(writer(cliStreamStderr))
 	root.SetArgs(req.Args)
-	err := root.ExecuteContext(ctx)
-	return errors.Join(err, outputErr, ctx.Err())
+	return errors.Join(root.ExecuteContext(ctx), outputErr)
 }
 
 type optimizeStreamWriter func([]byte) (int, error)

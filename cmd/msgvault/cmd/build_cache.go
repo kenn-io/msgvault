@@ -29,6 +29,7 @@ var fullRebuild bool
 var buildCacheAutoFlag bool
 var buildCacheDerivedOnlyFlag bool
 var buildCacheScheduledAutoFlag bool
+var buildCacheMessagesFlag bool
 var scheduledCacheBuildNow = time.Now
 
 const buildCacheDaemonSubprocessEnv = "MSGVAULT_DAEMON_BUILD_CACHE_PARENT_PID"
@@ -41,6 +42,7 @@ const (
 	buildCacheModeAuto
 	buildCacheModeDerived
 	buildCacheModeScheduledAuto
+	buildCacheModeMessages
 )
 
 var buildCacheCmd = &cobra.Command{
@@ -77,6 +79,7 @@ By default, this performs an incremental update (only adding new messages).
 			buildCacheAutoFlag,
 			buildCacheDerivedOnlyFlag,
 			buildCacheScheduledAutoFlag,
+			buildCacheMessagesFlag,
 		)
 		if err != nil {
 			return err
@@ -84,22 +87,22 @@ By default, this performs an incremental update (only adding new messages).
 		if isDaemonBuildCacheChild() {
 			return runBuildCacheLocalMode(cmd.Context(), mode, state)
 		}
-		if mode == buildCacheModeDerived || mode == buildCacheModeAuto || mode == buildCacheModeScheduledAuto {
-			return errors.New("--auto, --scheduled-auto, and --derived-only are internal daemon-child modes")
+		if mode != buildCacheModeDefault && mode != buildCacheModeFull {
+			return errors.New("--auto, --scheduled-auto, --derived-only, and --messages are internal daemon-child modes")
 		}
 		return runBuildCacheHTTP(cmd, fullRebuild)
 	},
 }
 
-func requestedBuildCacheMode(full, auto, derived, scheduledAuto bool) (buildCacheMode, error) {
+func requestedBuildCacheMode(full, auto, derived, scheduledAuto, messages bool) (buildCacheMode, error) {
 	selected := 0
-	for _, enabled := range []bool{full, auto, derived, scheduledAuto} {
+	for _, enabled := range []bool{full, auto, derived, scheduledAuto, messages} {
 		if enabled {
 			selected++
 		}
 	}
 	if selected > 1 {
-		return 0, errors.New("--full-rebuild, --auto, --scheduled-auto, and --derived-only are mutually exclusive")
+		return 0, errors.New("--full-rebuild, --auto, --scheduled-auto, --derived-only, and --messages are mutually exclusive")
 	}
 	switch {
 	case full:
@@ -110,6 +113,8 @@ func requestedBuildCacheMode(full, auto, derived, scheduledAuto bool) (buildCach
 		return buildCacheModeDerived, nil
 	case scheduledAuto:
 		return buildCacheModeScheduledAuto, nil
+	case messages:
+		return buildCacheModeMessages, nil
 	default:
 		return buildCacheModeDefault, nil
 	}
@@ -168,7 +173,7 @@ func runBuildCacheHTTP(cmd *cobra.Command, fullRebuild bool) error {
 }
 
 func runBuildCacheLocal(ctx context.Context, fullRebuild, auto bool, state *invocation) error {
-	mode, err := requestedBuildCacheMode(fullRebuild, auto, false, false)
+	mode, err := requestedBuildCacheMode(fullRebuild, auto, false, false, false)
 	if err != nil {
 		return err
 	}
@@ -229,6 +234,8 @@ func runBuildCacheLocalMode(ctx context.Context, mode buildCacheMode, state *inv
 			scheduledCacheBuildNow,
 			builderOverrides,
 		)
+	case buildCacheModeMessages:
+		result, err = cachebuild.BuildFullKeepingMailRecords(ctx, dbPath, analyticsDir, "iMessage post-import updates", builderOverrides)
 	case buildCacheModeFull:
 		result, err = cachebuild.Build(ctx, dbPath, analyticsDir, true, builderOverrides)
 	case buildCacheModeDefault:
@@ -239,7 +246,7 @@ func runBuildCacheLocalMode(ctx context.Context, mode buildCacheMode, state *inv
 	if err != nil {
 		return err
 	}
-	if mode == buildCacheModeAuto {
+	if mode == buildCacheModeAuto || mode == buildCacheModeMessages {
 		return nil // The write that requested this refresh reports its own result.
 	}
 
@@ -544,7 +551,7 @@ var runScheduledBuildCacheSubprocess = func(ctx context.Context) error {
 
 func buildCacheSubprocessStream(
 	ctx context.Context,
-	fullRebuild, auto bool,
+	mode buildCacheMode,
 	emit func(api.CLICacheBuildEvent) error,
 ) error {
 	if err := cachebuild.BuildMu.LockContext(ctx); err != nil {
@@ -552,13 +559,6 @@ func buildCacheSubprocessStream(
 	}
 	defer cachebuild.BuildMu.Unlock()
 
-	mode := buildCacheModeDefault
-	switch {
-	case auto:
-		mode = buildCacheModeAuto
-	case fullRebuild:
-		mode = buildCacheModeFull
-	}
 	cmd, err := newBuildCacheSubprocessCommand(ctx, mode)
 	if err != nil {
 		return err
@@ -626,6 +626,8 @@ func newBuildCacheSubprocessCommand(ctx context.Context, mode buildCacheMode) (*
 		args = append(args, "--derived-only")
 	case buildCacheModeScheduledAuto:
 		args = append(args, "--scheduled-auto")
+	case buildCacheModeMessages:
+		args = append(args, "--messages")
 	default:
 		return nil, fmt.Errorf("construct build-cache subprocess: unknown mode %d", mode)
 	}
@@ -886,4 +888,7 @@ func init() {
 		"Internal: scheduled staleness-derived build with lock-held interval recheck",
 	)
 	_ = buildCacheCmd.Flags().MarkHidden("scheduled-auto")
+	buildCacheCmd.Flags().BoolVar(&buildCacheMessagesFlag, "messages", false,
+		"Internal: re-export every message and keep unchanged email records")
+	_ = buildCacheCmd.Flags().MarkHidden("messages")
 }

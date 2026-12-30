@@ -35,7 +35,7 @@ func (a Archive) Telegram(ctx context.Context, opts TelegramOptions) error {
 	summary, err := telegram.Import(ctx, a.Store, telegram.ImportOptions{
 		Me:             opts.Me,
 		RootDir:        dir,
-		AttachmentsDir: a.AttachmentsDir,
+		AttachmentsDir: a.Config.AttachmentsDir(),
 		Limit:          opts.Limit,
 		NoResume:       opts.NoResume,
 		Logger:         a.Logger,
