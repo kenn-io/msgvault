@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"time"
 
@@ -54,8 +55,9 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 	}()
 	defer a.store.ReloadSQLitePlannerStatistics(ctx)
 	dir := req.Cwd
-	if dir != "" {
-		// Checkpoints record the directory without symbolic links.
+	if dir != "" && runtime.GOOS != "windows" {
+		// Checkpoints record the directory as a process running in it sees it:
+		// without symbolic links, except on Windows.
 		if dir, err = filepath.EvalSymlinks(dir); err != nil {
 			return fmt.Errorf("open the import's working directory: %w", err)
 		}

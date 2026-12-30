@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -230,10 +231,11 @@ func TestDaemonImportResumesAfterCancellation(t *testing.T) {
 	assert.Equal(1, f.count(t, "account_identities"), "the committed messages need an owner")
 	f.assertBuilds(t, 1)
 
-	// The checkpoint names the directory without symbolic links.
+	// The checkpoint names the directory without symbolic links. Windows keeps
+	// the link in a process's working directory, so there it names another export.
 	stdout, _, err = f.runIn(t.Context(), link, "import-telegram", "export")
 	require.NoError(err)
-	assert.Contains(stdout, "Resumed from checkpoint.")
+	assert.Equal(runtime.GOOS != "windows", strings.Contains(stdout, "Resumed from checkpoint."), stdout)
 	assert.Equal(2, f.count(t, "messages"))
 	f.assertBuilds(t, 1, 2)
 }
@@ -340,12 +342,20 @@ func TestDaemonImportResolvesPathsLikeCallerShell(t *testing.T) {
 	require := require.New(t)
 	f := newDaemonImportFixture(t)
 	target, caller := t.TempDir(), t.TempDir()
-	testutil.WriteFile(t, target, "events.ics", []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:20270302T120000Z\r\nSUMMARY:Example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+	for dir, summary := range map[string]string{target: "Followed link", caller: "Collapsed text"} {
+		testutil.WriteFile(t, dir, "events.ics", []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:20270302T120000Z\r\nSUMMARY:"+summary+"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+	}
 	require.NoError(os.Mkdir(filepath.Join(target, "inside"), 0o700))
 	require.NoError(os.Symlink(filepath.Join(target, "inside"), filepath.Join(caller, "link")))
 	_, stderr, err := f.runIn(t.Context(), caller, "import-ics", "--identifier=example", "link/../events.ics")
 	require.NoError(err, stderr)
-	require.Equal(1, f.count(t, "messages"))
+	// Windows removes "link/.." from the text before it opens the file. Other
+	// systems follow the link and then go up.
+	want := "Followed link"
+	if runtime.GOOS == "windows" {
+		want = "Collapsed text"
+	}
+	require.Equal(1, f.count(t, "messages WHERE subject = '"+want+"'"))
 
 	// An empty path is a mistake, not the caller's directory.
 	_, _, err = f.runIn(t.Context(), target, "import-telegram", "")
