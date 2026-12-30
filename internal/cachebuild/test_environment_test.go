@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	_ "time/tzdata"
 
@@ -16,7 +17,8 @@ import (
 
 func TestMain(m *testing.M) {
 	duckdbutil.SkipExtensionSignaturesForTest()
-	os.Exit(testutil.RunWithTempHome(m, func(_, home string) error {
+	os.Exit(testutil.RunWithTempHome(m, func(root, home string) error {
+		publishedCaches.root = filepath.Join(root, "published")
 		return errors.Join(os.Setenv("MSGVAULT_HOME", home), os.Unsetenv(clirun.EnvBeeperToken))
 	}))
 }

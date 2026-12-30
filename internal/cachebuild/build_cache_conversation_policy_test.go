@@ -329,11 +329,9 @@ func TestBuildCacheIncrementalPolicyChangeRejectsPublicationWithRevisions(t *tes
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	c, s := cachetest.PolicyFixture(t)
-	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
+	c, s := publishedPolicyFixture(t)
 	// Insert a new message so incremental build runs (replaceAll = false).
-	_, err = s.DB().ExecContext(t.Context(), `
+	_, err := s.DB().ExecContext(t.Context(), `
 		INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at,sender_id,subject,snippet,has_attachments,attachment_count,size_estimate)
 		VALUES(3,1,'m3',1,'beeper','2024-01-03 00:00:00',1,'needle incremental','retained inc',0,0,10);
 		INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES(3,1,'from');
@@ -570,14 +568,12 @@ func TestIdentityRefreshPolicyChangeForcesRebuild(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	c, s := cachetest.PolicyFixture(t)
-	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
+	c, s := publishedPolicyFixture(t)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
 	stale := NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
 	assertions.True(stale.FullRebuild)
 	assertions.False(stale.HasUsablePublication)
-	_, err = refreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
+	_, err := refreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
 	requirements.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
 	_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
 	requirements.NoError(err)
@@ -603,9 +599,7 @@ func TestIdentityRefreshPolicyChangeForcesRebuild(t *testing.T) {
 func TestCachePolicyMaintenanceInvalidatesBeforeExclusiveMutation(t *testing.T) {
 	requirements := require.New(t)
 
-	c, s := cachetest.PolicyFixture(t)
-	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
+	c, s := publishedPolicyFixture(t)
 	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
@@ -626,9 +620,7 @@ func TestCachePolicyMaintenanceInvalidatesBeforeExclusiveMutation(t *testing.T) 
 func TestConversationPolicyLexicalWorksWhileCacheRebuilds(t *testing.T) {
 	requirements := require.New(t)
 
-	c, s := cachetest.PolicyFixture(t)
-	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
+	c, s := publishedPolicyFixture(t)
 	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{PolicyStore: s})
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
@@ -650,9 +642,7 @@ func TestIdentityRefreshPolicyRaceRejectsPublication(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			requirements := require.New(t)
 
-			c, s := cachetest.PolicyFixture(t)
-			_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-			requirements.NoError(err)
+			c, s := publishedPolicyFixture(t)
 			before, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 			requirements.NoError(err)
 			_, err = s.DB().ExecContext(t.Context(), "UPDATE conversations SET title='Changed title' WHERE id=1")
@@ -726,10 +716,8 @@ func TestIdentityRefreshPolicyKeepsColdChildStatisticsExcluded(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	c, s := cachetest.PolicyFixture(t)
-	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-	_, err = s.DB().ExecContext(t.Context(), "UPDATE attachments SET size=70 WHERE id=2")
+	c, s := publishedPolicyFixture(t)
+	_, err := s.DB().ExecContext(t.Context(), "UPDATE attachments SET size=70 WHERE id=2")
 	requirements.NoError(err)
 	_, err = refreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)

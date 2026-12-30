@@ -49,11 +49,7 @@ func TestDerivedOnlyRefusesStaleSchemaBeforeCreatingStaging(t *testing.T) {
 func TestDerivedOnlyRefreshCarriesStatsAndRefreshesMembershipRollups(t *testing.T) {
 	requirementsForTest := require.New(t)
 	assertionsForTest := assert.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirementsForTest.NoError(err)
+	tmp, dbPath, analyticsDir := setupPublishedSQLite(t)
 	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirementsForTest.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
@@ -109,11 +105,7 @@ func TestDerivedOnlyRefreshCarriesStatsAndRefreshesMembershipRollups(t *testing.
 func TestDerivedOnlyRefreshWithNoChangesIsANoOp(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	before := cachetest.SnapshotCacheBytes(t, analyticsDir)
 
 	result, err := BuildDerivedOnly(t.Context(), dbPath, analyticsDir)
@@ -126,11 +118,7 @@ func TestDerivedOnlyRefreshWithNoChangesIsANoOp(t *testing.T) {
 }
 
 func TestMeetingGroupingFailurePreservesCache(t *testing.T) {
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(t, err)
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	before := cachetest.SnapshotCacheBytes(t, analyticsDir)
 	groupingError := errors.New("meeting grouping failed")
 	resolveCacheMeetingGroups = func(context.Context, store.SQLReader, int64) (map[int64]int64, error) {
@@ -149,11 +137,7 @@ func TestMeetingGroupingFailurePreservesCache(t *testing.T) {
 
 func TestDerivedOnlyFailurePreservesMarkerAndLeavesDetectableDrift(t *testing.T) {
 	requirementsForTest := require.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirementsForTest.NoError(err)
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 
 	st, err := store.Open(dbPath)
 	requirementsForTest.NoError(err)
@@ -178,11 +162,7 @@ func TestDerivedOnlyFailurePreservesMarkerAndLeavesDetectableDrift(t *testing.T)
 func TestConversationTypeDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
+	tmp, dbPath, analyticsDir := setupPublishedSQLite(t)
 	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	requirements.NotEmpty(before.ConversationTypesFingerprint)
@@ -251,11 +231,7 @@ func TestConversationTypeDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) 
 func TestConversationTitleDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
+	tmp, dbPath, analyticsDir := setupPublishedSQLite(t)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 
 	st, err := store.Open(dbPath)
@@ -335,11 +311,7 @@ func TestCSVInvalidConversationTitleKeepsIncrementalCacheFresh(t *testing.T) {
 func TestFullBuildForcedWhenTypeDriftCoincidesWithNewMessages(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 
 	st, err := store.Open(dbPath)
 	requirements.NoError(err)
@@ -367,11 +339,7 @@ func TestFullBuildForcedWhenTypeDriftCoincidesWithNewMessages(t *testing.T) {
 func TestParticipantDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
+	tmp, dbPath, analyticsDir := setupPublishedSQLite(t)
 	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
@@ -645,11 +613,7 @@ func TestRecipientOnlyRefreshRestagesParticipantIdentifiers(t *testing.T) {
 func TestParticipantIdentifierDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
+	tmp, dbPath, analyticsDir := setupPublishedSQLite(t)
 	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
@@ -718,11 +682,7 @@ func TestParticipantIdentifierDriftDetectedAndRepairedByDerivedRefresh(t *testin
 func TestParticipantIdentifierDriftCreatingParticipantRestagesParticipants(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
+	tmp, dbPath, analyticsDir := setupPublishedSQLite(t)
 	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
@@ -790,11 +750,7 @@ func TestParticipantIdentifierDriftCreatingParticipantRestagesParticipants(t *te
 func TestIncrementalBuildRepairsParticipantIdentifierDriftWithNewMessages(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 
 	st, err := store.Open(dbPath)
@@ -834,11 +790,7 @@ func TestIncrementalBuildRepairsParticipantIdentifierDriftWithNewMessages(t *tes
 func TestDerivedOnlyStaleSchemaRequiresAndCompletesFullRebuild(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	requirements.NoError(err)
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	state.SchemaVersion = 26

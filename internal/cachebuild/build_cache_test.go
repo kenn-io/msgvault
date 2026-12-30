@@ -138,12 +138,7 @@ func TestCacheBuildFileLockSurvivesAnalyticsDirRemoval(t *testing.T) {
 func TestBuildCacheFailedIncrementalStaysServableAndRebuildsCleanly(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(err, "read committed state")
 	filesBefore := snapshotCacheParquet(t, analyticsDir)
@@ -185,12 +180,7 @@ func TestBuildCacheFailedIncrementalStaysServableAndRebuildsCleanly(t *testing.T
 func TestBuildCacheDefaultRetryRepairsFailedDeletionRebuild(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	committedState, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err, "read committed state")
 
@@ -235,12 +225,7 @@ func TestBuildCacheStagingCleanupRemovesAbandonedBuild(t *testing.T) {
 
 func TestBuildCachePublishInterruptionKeepsCommittedCacheReadable(t *testing.T) {
 	require := require.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err, "open committed cache")
 	t.Cleanup(func() { _ = engine.Close() })
@@ -295,12 +280,7 @@ func TestBuildCacheEmptyStatelessReplacesStaleShards(t *testing.T) {
 func TestBuildCacheSnapshotDefersConcurrentDeletion(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	insertSixthMessage(t, dbPath)
 	enableSQLiteWAL(t, dbPath)
 
@@ -309,7 +289,7 @@ func TestBuildCacheSnapshotDefersConcurrentDeletion(t *testing.T) {
 	}
 	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
 
-	_, err = Build(t.Context(), dbPath, analyticsDir, false)
+	_, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err)
 	assert.Equal(1, cachetest.CountCachedMessages(t, analyticsDir, 6),
 		"the completed snapshot must retain a message deleted after its source read began")
@@ -377,12 +357,7 @@ func insertSixthMessage(t *testing.T, dbPath string) {
 func TestBuildCacheFailedStateWriteLeavesIncrementalDrift(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(err)
 	insertSixthMessage(t, dbPath)
@@ -450,14 +425,9 @@ func TestBuildCacheFailedStateWriteLeavesFullRebuildDrift(t *testing.T) {
 func TestBuildCacheRecoversFromInterruptedIncrementalBuild(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 	insertSixthMessage(t, dbPath)
-	_, err = Build(t.Context(), dbPath, analyticsDir, false)
+	_, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "incremental build")
 
 	// Simulate a crash inside the publish window, after live file moves but
@@ -481,12 +451,7 @@ func TestBuildCacheRecoversFromInterruptedIncrementalBuild(t *testing.T) {
 func TestBuildCacheEmptyArchiveKeepsMessagesGlobReadable(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
 
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(err, "open sqlite")
@@ -703,12 +668,7 @@ func TestBuildCache_BasicExport(t *testing.T) {
 
 func TestBuildCache_PublishesConversationParticipants(t *testing.T) {
 	require := require.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err)
+	_, _, analyticsDir := setupPublishedSQLite(t)
 
 	duckdb, err := sql.Open("duckdb", "")
 	require.NoError(err)
@@ -807,12 +767,7 @@ func TestBuildCache_ExportsRecipientEnvelopeAddress(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			cachetest.SetPairedCacheSnapshotMode(t, tc.forceCSV)
-			tmpDir := cachetest.SetupSQLite(t)
-			dbPath := filepath.Join(tmpDir, "test.db")
-			analyticsDir := filepath.Join(tmpDir, "analytics")
-
-			_, err := Build(t.Context(), dbPath, analyticsDir, false)
-			require.NoError(err)
+			_, _, analyticsDir := setupPublishedSQLite(t)
 
 			duckdb, err := sql.Open("duckdb", "")
 			require.NoError(err)
@@ -917,13 +872,7 @@ func TestBuildCache_ExportsListID(t *testing.T) {
 func TestBuildCache_DataIntegrity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	tmpDir := cachetest.SetupSQLite(t)
-
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "buildCache")
+	_, _, analyticsDir := setupPublishedSQLite(t)
 
 	// Open DuckDB to query the Parquet files
 	db, err := sql.Open("duckdb", "")

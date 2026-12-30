@@ -313,10 +313,8 @@ func TestCacheReuseChecksEnvelopeAndRecoversMissingShard(t *testing.T) {
 }
 
 func TestCacheReusePolicyReconciliationLeavesPublishedFilesIntact(t *testing.T) {
-	c, st := cachetest.PolicyFixture(t)
+	c, st := publishedPolicyFixture(t)
 	path, dir := c.DatabaseDSN(), c.AnalyticsDir()
-	_, err := Build(t.Context(), path, dir, true)
-	require.NoError(t, err)
 	before := snapshotCacheParquet(t, dir)
 	// The snapshot still matches. Change visibility once its files have been
 	// linked, then interrupt after the staged policy correction.
@@ -338,7 +336,7 @@ func TestCacheReusePolicyReconciliationLeavesPublishedFilesIntact(t *testing.T) 
 		return interrupted
 	}
 	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil })
-	_, err = BuildAuto(t.Context(), path, dir)
+	_, err := BuildAuto(t.Context(), path, dir)
 	buildCacheBeforePublicationMovesHook = nil
 	require.ErrorIs(t, err, interrupted)
 	require.Equal(t, 2, attempts)
