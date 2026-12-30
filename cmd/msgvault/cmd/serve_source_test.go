@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/feeds"
 	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/githubsync"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
@@ -394,18 +395,32 @@ func TestSourceSyncPanicReleasesSource(t *testing.T) {
 			return response, nil
 		})
 	}
-	for _, args := range [][]string{
-		{"sync-twenty"}, {"sync-calendar", "user@example.com"}, {"sync-calendar", "--full", "user@example.com"},
-		{"sync-synctech-sms", "pixel"}, {"source", "github", "sync"},
+	for _, tc := range []struct {
+		sourceType string
+		args       []string
+	}{
+		{twenty.SourceType, []string{"sync-twenty"}},
+		{sourceTypeCalendar, []string{"sync-calendar", "user@example.com"}},
+		{sourceTypeCalendar, []string{"sync-calendar", "--full", "user@example.com"}},
+		{synctechsms.SourceType, []string{"sync-synctech-sms", "pixel"}},
+		{githubsync.SourceType, []string{"source", "github", "sync"}},
 	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			setup(true)
-			out, stderr, err := runDaemonSource(t.Context(), t, adapter, args...)
+			out, stderr, err := runDaemonSource(t.Context(), t, adapter, tc.args...)
 			require.EqualError(t, err, cliSubprocessExitSentinel)
 			assert.Contains(t, stderr, "unexpected internal failure")
 			assert.NotContains(t, out+stderr, "sensitive payload")
+			// The next sync repairs an abandoned run, so check this one first.
+			sources, err := st.ListSourcesContext(t.Context(), tc.sourceType)
+			require.NoError(t, err)
+			require.Len(t, sources, 1)
+			run, err := st.GetLatestSync(sources[0].ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusFailed, run.Status)
+			assert.True(t, run.CompletedAt.Valid)
 			setup(false)
-			_, stderr, err = runDaemonSource(t.Context(), t, adapter, args...)
+			_, stderr, err = runDaemonSource(t.Context(), t, adapter, tc.args...)
 			require.NoError(t, err, stderr)
 		})
 	}
@@ -415,12 +430,20 @@ func TestChatwootCommandsRunOnOpenArchive(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	fixture := packfixture.New(t, attachmentjobs.New, true)
 	messages := chatwootapi.New(20, []map[string]any{chatwootapi.Message(101, 1700000000, nil)}, time.Now)
+	var secondInbox atomic.Bool
+	var secondInboxReads atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/accounts/3/inboxes" {
+		switch {
+		case r.URL.Path == "/api/v1/accounts/3/inboxes" && secondInbox.Load():
+			_, _ = w.Write([]byte(`{"payload":[{"id":7},{"id":8}]}`))
+		case r.URL.Path == "/api/v1/accounts/3/inboxes":
 			_, _ = w.Write([]byte(`{"payload":[{"id":7}]}`))
-			return
+		case r.URL.Query().Get("inbox_id") == "8":
+			secondInboxReads.Add(1)
+			_, _ = w.Write([]byte(`{"data":{"payload":[]}}`))
+		default:
+			messages.ServeHTTP(w, r)
 		}
-		messages.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
 	t.Setenv("EXAMPLE_CHATWOOT_TOKEN", "synthetic-token")
@@ -441,10 +464,18 @@ func TestChatwootCommandsRunOnOpenArchive(t *testing.T) {
 	assert.Contains(out, "Chatwoot support: 1 inbox(es), 1 messages processed (1 added)")
 	assert.True(fixture.Maintenance.PackPending(), "new media is packed after the sync")
 
-	// The next request starts from default flags.
+	// The next request starts from default flags, so it is not limited to the
+	// inbox that the request above selected.
+	secondInbox.Store(true)
+	out, stderr, err = runDaemonSource(t.Context(), t, adapter, "add-chatwoot")
+	require.NoError(err, stderr)
+	assert.Contains(out, "Registered 2 Chatwoot inbox(es) for support")
+	require.Zero(secondInboxReads.Load())
 	out, stderr, err = runDaemonSource(t.Context(), t, adapter, "sync-chatwoot")
 	require.NoError(err, stderr)
+	assert.Contains(out, "Chatwoot support: 2 inbox(es)")
 	assert.Contains(out, "(0 added)")
+	assert.Positive(secondInboxReads.Load())
 }
 
 func TestParcelSyncRunsOnOpenArchive(t *testing.T) {
