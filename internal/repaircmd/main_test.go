@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/sqliteutil"
@@ -21,27 +22,28 @@ func TestMain(m *testing.M) {
 }
 
 func localDates(cfg *config.Config, now time.Time) *cobra.Command {
-	c := localCommands(cfg)
+	c := Commands{IsSubprocess: func() bool { return true }, Local: func(*cobra.Command) (Runtime, error) { return localRuntime(cfg), nil }}
 	c.Now = func() time.Time { return now }
 	return c.Dates()
 }
 
-func localCommands(cfg *config.Config) Commands {
-	return Commands{
-		IsSubprocess: func() bool { return true },
-		Now:          time.Now,
-		Local:        func(*cobra.Command) (Runtime, error) { return localRuntime(cfg), nil },
-	}
+func localCommands(t *testing.T, cfg *config.Config) Commands {
+	t.Helper()
+	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	rt := localRuntime(cfg)
+	rt.Store = st
+	return Commands{Local: func(*cobra.Command) (Runtime, error) { return rt, nil }}
 }
 
-// Tests of address selection and sender recovery only need the archive write.
-func withoutCacheBuild(cfg *config.Config) Commands {
-	c := localCommands(cfg)
-	c.Local = func(*cobra.Command) (Runtime, error) {
-		rt := localRuntime(cfg)
-		rt.Refresh = func(context.Context) error { return nil }
-		return rt, nil
-	}
+func withoutCacheBuild(t *testing.T, cfg *config.Config) Commands {
+	t.Helper()
+	c := localCommands(t, cfg)
+	rt, err := c.Local(nil)
+	require.NoError(t, err)
+	rt.Refresh = func(context.Context) error { return nil }
+	c.Local = func(*cobra.Command) (Runtime, error) { return rt, nil }
 	return c
 }
 

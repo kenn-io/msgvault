@@ -82,7 +82,7 @@ func (options GCOptions) Run(ctx context.Context, st *store.Store, cfg *config.C
 	// blob files those rows were the last reference to. The sweep runs even
 	// when nothing was purged so a rerun retries orphans an earlier sweep
 	// failed to remove. The daemon holds the attachment mutation lease around
-	// this whole subprocess (gc is an attachment-removal command) and runs an
+	// the entire operation and runs an
 	// automatic repack afterwards for packed dead bytes.
 	removedBlobs, sweepErr := mediapurge.SweepLoose(
 		ctx, st, cfg.AttachmentsDir(), os.Remove,

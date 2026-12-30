@@ -145,7 +145,7 @@ func (s *Store) ExcludeAttachmentOccurrences(ctx context.Context, exclusions []A
 	if len(exclusions) == 0 {
 		return nil
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withTxContext(withSQLiteWriter(ctx), func(tx *loggedTx) error {
 		messageIDs := make(map[int64]bool)
 		for _, exclusion := range exclusions {
 			if exclusion.AttachmentID <= 0 || exclusion.Reason == "" || exclusion.Reason == attachmentpolicy.SkipFetchFailure {
