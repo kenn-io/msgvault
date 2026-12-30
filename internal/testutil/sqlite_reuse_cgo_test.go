@@ -60,16 +60,7 @@ func TestReusedSQLiteStoreHasTheContentOfANewArchive(t *testing.T) {
 	defer func() { require.NoError(t, conn.Close()) }()
 	_, err = conn.ExecContext(t.Context(), `ATTACH DATABASE ? AS template`, filepath.Join(sqliteReuse.dir, "template.db"))
 	require.NoError(t, err)
-	rows, err := conn.QueryContext(t.Context(), `SELECT name FROM template.sqlite_schema WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%'`)
-	require.NoError(t, err)
-	var tables []string
-	for rows.Next() {
-		var table string
-		require.NoError(t, rows.Scan(&table))
-		tables = append(tables, table)
-	}
-	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
+	tables := templateTables(t, conn)
 	require.Contains(t, tables, "sqlite_sequence", "row IDs restart")
 	for _, table := range tables {
 		where := ""
@@ -91,6 +82,21 @@ func TestReusedSQLiteStoreHasTheContentOfANewArchive(t *testing.T) {
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH ?`, term).Scan(&found))
 		assert.Equal(t, want, found, term)
 	}
+}
+
+func templateTables(t *testing.T, conn *sql.Conn) []string {
+	t.Helper()
+	rows, err := conn.QueryContext(t.Context(), `SELECT name FROM template.sqlite_schema WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%'`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var tables []string
+	for rows.Next() {
+		var table string
+		require.NoError(t, rows.Scan(&table))
+		tables = append(tables, table)
+	}
+	require.NoError(t, rows.Err())
+	return tables
 }
 
 func TestChangedSQLiteStoreIsNotReused(t *testing.T) {
