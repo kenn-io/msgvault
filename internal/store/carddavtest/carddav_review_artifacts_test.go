@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -41,10 +43,10 @@ func TestConflictReviewRejectsStaleArtifactWithoutRefreshing(t *testing.T) {
 				plan.ApprovalToken = "invalid"
 			}
 			require.NoError(err)
-			before, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			before, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(err)
 			require.ErrorIs(st.ApproveCardDAVConflictLocalContext(t.Context(), plan), store.ErrCardDAVReviewStale)
-			after, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			after, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(err)
 			assert.Equal(t, before, after)
 		})
@@ -86,11 +88,11 @@ func TestPendingReviewRejectsStaleArtifactWithoutAuthorizing(t *testing.T) {
 				plan.ApprovalToken = "invalid"
 			}
 			require.NoError(err)
-			before, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			before, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
 			_, err = st.ApprovePendingCardDAVCreateContext(t.Context(), plan)
 			require.ErrorIs(err, store.ErrCardDAVReviewStale)
-			after, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			after, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
 			assert.Equal(t, before, after)
 		})
@@ -126,8 +128,8 @@ func TestConflictLocalPreparationChecksDurableApproval(t *testing.T) {
 			require.NoError(err)
 			_, err = st.PrepareCardDAVConflictLocalContext(t.Context(), plan)
 			require.Error(err)
-			_, err = st.GetCardDAVPublicationContext(t.Context(), source.Person.ID)
-			require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+			_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), source.Person.ID)
+			require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 		})
 	}
 }

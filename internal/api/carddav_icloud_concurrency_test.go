@@ -9,7 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/carddav"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func TestICloudConcurrentPreflightReturnsExistingSyncActiveError(t *testing.T) {
@@ -34,7 +35,7 @@ func TestICloudConcurrentPreflightReturnsExistingSyncActiveError(t *testing.T) {
 	_, overlapErr := f.controller.Current().Sync(t.Context(), carddav.SyncOptions{})
 	close(release)
 	require.NoError(<-done)
-	require.ErrorIs(overlapErr, store.ErrCardDAVSyncActive)
+	require.ErrorIs(overlapErr, carddavrepo.ErrSyncActive)
 	assert.Equal(1, f.syncCalls)
 	assert.Equal([]string{"https://p42-contacts.icloud.com"}, f.discovered)
 }
@@ -46,14 +47,14 @@ func TestICloudNewRetryGateDuringBootstrapPreventsReplacement(t *testing.T) {
 	f.partition, f.partitionErr = "p43", &carddav.StatusError{StatusCode: http.StatusGone}
 	f.discoverHook = func(base string) {
 		if base == carddav.ICloudDiscoveryURL {
-			require.NoError(f.controller.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(time.Hour), store.DefaultCardDAVAccountID))
+			require.NoError(carddavrepo.New(f.controller.store.Core()).SetRetryAfter(t.Context(), time.Now().Add(time.Hour), carddavrecord.DefaultAccountID))
 		}
 	}
 	_, err := f.controller.Current().Sync(t.Context(), carddav.SyncOptions{})
-	require.ErrorIs(err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(err, carddavrecord.ErrRetryAfter)
 	assert.Equal("https://p42-contacts.icloud.com", f.controller.cardDAVConfigSnapshot().BaseURL)
 	assert.Zero(f.syncCalls)
-	gate, err := f.controller.store.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, err := carddavrepo.New(f.controller.store.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.NotNil(gate)
 }
@@ -82,7 +83,7 @@ func TestICloudLateRetryAfterDoesNotPauseReplacement(t *testing.T) {
 	close(release)
 	require.NoError(saveErr)
 	require.Error(<-done)
-	gate, err := f.controller.store.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, err := carddavrepo.New(f.controller.store.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Nil(gate)
 	assert.Equal("https://p43-contacts.icloud.com", f.controller.cardDAVConfigSnapshot().BaseURL)

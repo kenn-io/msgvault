@@ -9,6 +9,8 @@ import (
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -31,10 +33,10 @@ func chatHandleCreatePlan(t *testing.T, st *store.Store, personID int64) store.C
 	}
 }
 
-func commitChatHandleCreate(t *testing.T, st *store.Store, pending *store.CardDAVPublication, uid string) {
+func commitChatHandleCreate(t *testing.T, st *store.Store, pending *carddavrecord.Publication, uid string) {
 	t.Helper()
 	require.NoError(t, st.CommitCardDAVPublicationContext(t.Context(), store.CardDAVCanonicalMutation{
-		Publication: *pending, Remote: store.CardDAVRemoteResource{
+		Publication: *pending, Remote: carddavrecord.RemoteResource{
 			Href: pending.Href, RemoteUID: uid, RemoteETag: `"published"`,
 			RemoteBody: pending.OutgoingBody, SemanticHash: pending.OutgoingSemanticHash,
 		},
@@ -292,7 +294,7 @@ func TestChatHandleConsentFollowsWriteTarget(t *testing.T) {
 		{0, target, [2]bool{}},
 	} {
 		require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[tc.book].ID, tc.roles, nil))
-		saved, err := st.ListCardDAVAddressBooksContext(ctx, store.AllCardDAVAccounts)
+		saved, err := carddavrepo.New(st.Core()).ListAddressBooks(ctx, carddavrecord.AllAccounts)
 		require.NoError(t, err)
 		require.Len(t, saved, 2)
 		assert.Equal(t, tc.want, [2]bool{saved[0].IsChatHandles, saved[1].IsChatHandles})
@@ -308,7 +310,7 @@ func TestChatHandleConsentFollowsWriteTarget(t *testing.T) {
 	plan := chatHandleCreatePlan(t, st, person.ID)
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, bookID, optOut, nil))
 	_, err = st.PrepareCardDAVPublicationContext(ctx, plan)
-	require.ErrorIs(t, err, store.ErrCardDAVStalePlan)
+	require.ErrorIs(t, err, carddavrecord.ErrStalePlan)
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, bookID, optIn, nil))
 	pending, err := st.PrepareCardDAVPublicationContext(ctx, chatHandleCreatePlan(t, st, person.ID))
 	require.NoError(t, err)

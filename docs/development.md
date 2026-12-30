@@ -842,6 +842,10 @@ upgrade procedure.
   from the shared UI toolkit
 - **TUI**: Bubble Tea for model/update, lipgloss for styling
 - **Database**: All DB operations through the `Store` struct (`internal/store`)
+  or a repository package built on `Store.Core()`. `internal/store/carddavrepo`
+  owns transactions that touch only CardDAV tables. Keep Store from importing it,
+  or every CardDAV edit rebuilds Store and its callers again. Statements that both
+  run belong in `internal/store/carddavrecord` and take the caller's transaction.
 - **Error handling**: Return `error`, wrap with context via `fmt.Errorf`
 - **Tests**: Table-driven tests
 - **Cancellation**: Context-based cancellation for long operations

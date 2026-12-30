@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 )
 
 var (
@@ -35,13 +36,13 @@ func (s *Service) ConnectionName() string {
 	return s.connectionName
 }
 
-func (s *Service) scopedAccount(ctx context.Context) (*store.CardDAVAccount, error) {
-	account, err := s.store.GetCardDAVAccountByNameContext(ctx, s.ConnectionName())
+func (s *Service) scopedAccount(ctx context.Context) (*carddavrecord.Account, error) {
+	account, err := s.repo.GetAccountByName(ctx, s.ConnectionName())
 	if err != nil {
 		return nil, err
 	}
 	if s.connectionGeneration > 0 && (account == nil || account.ConnectionGeneration != s.connectionGeneration) {
-		return nil, store.ErrCardDAVStalePlan
+		return nil, carddavrecord.ErrStalePlan
 	}
 	return account, nil
 }
@@ -56,21 +57,21 @@ func (s *Service) scopedAccountID(ctx context.Context) (int64, error) {
 	}
 	// Preserve default history and empty-store reads before first discovery.
 	if s.ConnectionName() == config.DefaultCardDAVConnection {
-		return store.DefaultCardDAVAccountID, nil
+		return carddavrecord.DefaultAccountID, nil
 	}
 	return 0, ErrConnectionUnavailable
 }
 
-func (s *Service) scopedBooks(ctx context.Context) ([]store.CardDAVAddressBook, error) {
+func (s *Service) scopedBooks(ctx context.Context) ([]carddavrecord.AddressBook, error) {
 	id, err := s.scopedAccountID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.store.ListCardDAVAddressBooksContext(ctx, id)
+	return s.repo.ListAddressBooks(ctx, id)
 }
 
 func (s *Service) requireOwnBook(ctx context.Context, bookID int64) error {
-	owner, err := s.store.GetCardDAVAccountForBookContext(ctx, bookID)
+	owner, err := s.repo.GetAccountForBook(ctx, bookID)
 	if err != nil {
 		return err
 	}
@@ -81,7 +82,7 @@ func (s *Service) requireOwnBook(ctx context.Context, bookID int64) error {
 		return ErrConnectionMismatch
 	}
 	if s.connectionGeneration > 0 && owner.ConnectionGeneration != s.connectionGeneration {
-		return store.ErrCardDAVStalePlan
+		return carddavrecord.ErrStalePlan
 	}
 	return nil
 }
@@ -91,11 +92,11 @@ func (s *Service) checkRetry(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	err = s.store.CheckCardDAVRetryAfterContext(ctx, id)
-	if !errors.Is(err, store.ErrCardDAVRetryAfter) {
+	err = s.repo.CheckRetryAfter(ctx, id)
+	if !errors.Is(err, carddavrecord.ErrRetryAfter) {
 		return err
 	}
-	gate, gateErr := s.store.GetCardDAVRetryAfterContext(ctx, id)
+	gate, gateErr := s.repo.GetRetryAfter(ctx, id)
 	if gateErr != nil {
 		return errors.Join(err, gateErr)
 	}
@@ -110,7 +111,7 @@ func (s *Service) setRetry(ctx context.Context, gate time.Time) error {
 	if err != nil {
 		return err
 	}
-	return s.store.SetCardDAVRetryAfterContext(ctx, gate, id)
+	return s.repo.SetRetryAfter(ctx, gate, id)
 }
 
 func (s *Service) scopedPublicationIDs(ctx context.Context) ([]int64, error) {
@@ -118,15 +119,15 @@ func (s *Service) scopedPublicationIDs(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.store.ListCardDAVPublicationPersonIDsContext(ctx, id)
+	return s.repo.ListPublicationPersonIDs(ctx, id)
 }
 
-func (s *Service) scopedConflicts(ctx context.Context) ([]store.CardDAVConflict, error) {
+func (s *Service) scopedConflicts(ctx context.Context) ([]carddavrecord.Conflict, error) {
 	id, err := s.scopedAccountID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.store.ListCardDAVConflictsContext(ctx, true, id)
+	return s.repo.ListConflicts(ctx, true, id)
 }
 
 // SyncFailure exposes the same safe fixed messages recorded in run history.

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 // ErrInvalidSyncToken reports that the server no longer accepts a saved sync
@@ -25,9 +27,9 @@ type Remote interface {
 	Discover(ctx context.Context, entered string) (Discovery, error)
 	// Pull returns the changes in book since token. An empty token returns a
 	// complete snapshot.
-	Pull(ctx context.Context, book store.CardDAVAddressBook, token string, budget *Budget) (store.CardDAVSyncPlan, error)
+	Pull(ctx context.Context, book carddavrecord.AddressBook, token string, budget *Budget) (carddavrecord.SyncPlan, error)
 	// Get returns the current card at href, or absent when there is none.
-	Get(ctx context.Context, href string) (resource store.CardDAVRemoteResource, absent bool, err error)
+	Get(ctx context.Context, href string) (resource carddavrecord.RemoteResource, absent bool, err error)
 	// Put writes body to href. With create, it fails with 412 when href
 	// exists. Otherwise it fails with 412 when etag is not current. A failure
 	// before the write request is sent includes ErrWriteNotSent. A card
@@ -47,7 +49,11 @@ type Remote interface {
 // NewRemoteService runs the shared sync, publication and conflict logic
 // against remote.
 func NewRemoteService(st *store.Store, remote Remote) *Service {
-	return &Service{store: st, remote: remote}
+	service := &Service{store: st, remote: remote}
+	if st != nil {
+		service.repo = carddavrepo.New(st.Core())
+	}
+	return service
 }
 
 type gateKey struct{}
@@ -77,8 +83,8 @@ func (s *Service) gate(ctx context.Context, call func(context.Context) error) er
 	return err
 }
 
-func (s *Service) fetchCanonical(ctx context.Context, href string) (store.CardDAVRemoteResource, bool, error) {
-	var resource store.CardDAVRemoteResource
+func (s *Service) fetchCanonical(ctx context.Context, href string) (carddavrecord.RemoteResource, bool, error) {
+	var resource carddavrecord.RemoteResource
 	var absent bool
 	err := s.gate(ctx, func(ctx context.Context) error {
 		var err error
@@ -102,7 +108,7 @@ func (s *Service) operationTimeout() time.Duration {
 
 // NewRemoteResource parses a vCard into the resource that a Remote returns
 // from Pull and Get.
-func NewRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteResource, error) {
+func NewRemoteResource(href, etag string, body []byte) (carddavrecord.RemoteResource, error) {
 	return parseRemoteResource(href, etag, body)
 }
 

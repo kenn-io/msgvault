@@ -5,17 +5,19 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vcard"
 	"go.kenn.io/msgvault/internal/vcardmap"
 )
 
-func ApprovedStandaloneConflict(t *testing.T) (*store.Store, *store.CardDAVConflict) {
+func ApprovedStandaloneConflict(t *testing.T) (*store.Store, *carddavrecord.Conflict) {
 	t.Helper()
 	return StandaloneConflict(t, true)
 }
 
-func StandaloneConflict(t *testing.T, inferred bool) (*store.Store, *store.CardDAVConflict) {
+func StandaloneConflict(t *testing.T, inferred bool) (*store.Store, *carddavrecord.Conflict) {
 	t.Helper()
 	st, account, book := storetest.NewCardDAVStore(t)
 	_, seedErr := st.DB().ExecContext(t.Context(), `INSERT INTO persons(vcard_uid,display_name) VALUES ('standalone','Standalone')`)
@@ -23,9 +25,9 @@ func StandaloneConflict(t *testing.T, inferred bool) (*store.Store, *store.CardD
 	remote := RemoteResource(book.CanonicalURL+"standalone.vcf", "standalone", "Standalone", "", `"base"`)
 	remote.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:standalone\r\nFN:Standalone\r\nEND:VCARD\r\n")
 	remote.Emails = nil
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{remote}})
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{remote}})
 	require.NoError(t, err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, remote.Href)
 	require.NoError(t, err)
 	if inferred {
 		_, err = st.AppendPersonNoteContext(t.Context(), store.PersonNoteAppendInput{PersonID: *mapping.PersonID, Text: "Approved inference", Source: store.ProvenanceExtraction})
@@ -39,32 +41,32 @@ func StandaloneConflict(t *testing.T, inferred bool) (*store.Store, *store.CardD
 	require.NoError(t, err)
 	plan := ConflictApprovalPlan(t, st, c.ID)
 	require.NoError(t, st.ApproveCardDAVConflictLocalContext(t.Context(), plan))
-	c, err = st.GetCardDAVConflictContext(t.Context(), c.ID)
+	c, err = carddavrepo.New(st.Core()).GetConflict(t.Context(), c.ID)
 	require.NoError(t, err)
 	return st, c
 }
 
 func SeededConflictMapping(
 	t *testing.T,
-) (*store.Store, store.CardDAVAccount, store.CardDAVAddressBook, *store.CardDAVResource) {
+) (*store.Store, carddavrecord.Account, carddavrecord.AddressBook, *carddavrecord.Resource) {
 	t.Helper()
 	st, account, book := storetest.NewCardDAVStore(t)
 	remote := RemoteResource(
 		book.CanonicalURL+"alice.vcf", "remote-alice", "Alice", "alice@example.test", `"one"`,
 	)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, NextSyncToken: "token-1",
-		Upserts: []store.CardDAVRemoteResource{remote},
+		Upserts: []carddavrecord.RemoteResource{remote},
 	})
 	require.NoError(t, err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, remote.Href)
 	require.NoError(t, err)
 	return st, account, book, mapping
 }
 
-func ConflictCapture(mapping *store.CardDAVResource) store.CardDAVConflictCapture {
-	return store.CardDAVConflictCapture{
+func ConflictCapture(mapping *carddavrecord.Resource) carddavrecord.ConflictCapture {
+	return carddavrecord.ConflictCapture{
 		AddressBookID: mapping.AddressBookID,
 		Href:          mapping.Href, ExpectedMappingRevision: mapping.MappingRevision,
 		BaseLocalHash: mapping.LocalHash, LocalHash: mapping.LocalHash,
@@ -77,7 +79,7 @@ func ConflictCapture(mapping *store.CardDAVResource) store.CardDAVConflictCaptur
 
 func SeededTombstoneConflict(
 	t *testing.T, mappedPerson bool,
-) (*store.Store, store.CardDAVAccount, store.CardDAVAddressBook, *store.CardDAVResource, *store.CardDAVConflict, store.CardDAVRemoteResource) {
+) (*store.Store, carddavrecord.Account, carddavrecord.AddressBook, *carddavrecord.Resource, *carddavrecord.Conflict, carddavrecord.RemoteResource) {
 	t.Helper()
 	st, account, book, mapping := SeededConflictMapping(t)
 	if mappedPerson {
@@ -94,12 +96,12 @@ func SeededTombstoneConflict(
 			PersonID: *mapping.PersonID, Desired: false, AddressBookID: book.ID, Href: mapping.Href,
 		})
 		require.NoError(t, err)
-		mapping, err = st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+		mapping, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 		require.NoError(t, err)
 		remote := RemoteResource(mapping.Href, "remote-alice", "Alice Remote", "remote@example.test", `"two"`)
 		remote.SemanticHash = "semantic-remote-two"
 		conflict, err := st.RecordCardDAVPublicationConflictContext(t.Context(), *pending,
-			store.CardDAVConflictCapture{
+			carddavrecord.ConflictCapture{
 				AddressBookID: book.ID, Href: mapping.Href,
 				ExpectedMappingRevision: mapping.MappingRevision,
 				BaseLocalHash:           mapping.LocalHash, LocalHash: pending.LocalHash,
@@ -108,7 +110,7 @@ func SeededTombstoneConflict(
 				LocalTombstone: true,
 			})
 		require.NoError(t, err)
-		mapping, err = st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+		mapping, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 		require.NoError(t, err)
 		return st, account, book, mapping, conflict, remote
 	}
@@ -117,11 +119,11 @@ func SeededTombstoneConflict(
 	person, err := st.GetPersonContext(t.Context(), *mapping.PersonID)
 	require.NoError(t, err)
 	require.NoError(t, st.DeletePersonContext(t.Context(), person.ID, person.Revision))
-	mapping, err = st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+	mapping, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 	require.NoError(t, err)
 	remote := RemoteResource(mapping.Href, "remote-alice", "Alice Remote", "remote@example.test", `"two"`)
 	remote.SemanticHash = "semantic-remote-two"
-	conflict, err := st.RecordCardDAVConflictContext(t.Context(), store.CardDAVConflictCapture{
+	conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavrecord.ConflictCapture{
 		AddressBookID: book.ID, Href: mapping.Href,
 		ExpectedMappingRevision: mapping.MappingRevision,
 		BaseLocalHash:           mapping.LocalHash, LocalHash: mapping.LocalHash,
@@ -130,26 +132,26 @@ func SeededTombstoneConflict(
 		LocalTombstone: true,
 	})
 	require.NoError(t, err)
-	mapping, err = st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+	mapping, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, mapping.Href)
 	require.NoError(t, err)
 	return st, account, book, mapping, conflict, remote
 }
 
 func RefreshedTombstonePlan(
-	t *testing.T, st *store.Store, account store.CardDAVAccount, book store.CardDAVAddressBook,
-	mapping *store.CardDAVResource,
-) (store.CardDAVSyncPlan, store.CardDAVRemoteResource) {
+	t *testing.T, st *store.Store, account carddavrecord.Account, book carddavrecord.AddressBook,
+	mapping *carddavrecord.Resource,
+) (carddavrecord.SyncPlan, carddavrecord.RemoteResource) {
 	t.Helper()
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(t, err)
 	require.Len(t, books, 1)
 	latest := RemoteResource(mapping.Href, "remote-alice", "Alice Latest", "latest@example.test", `"latest"`)
 	latest.SemanticHash = "semantic-remote-latest"
-	return store.CardDAVSyncPlan{
+	return carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: books[0].SyncRevision, NextSyncToken: "latest-token",
-		Upserts: []store.CardDAVRemoteResource{latest},
-		Conflicts: []store.CardDAVConflictCapture{{
+		Upserts: []carddavrecord.RemoteResource{latest},
+		Conflicts: []carddavrecord.ConflictCapture{{
 			AddressBookID: book.ID, Href: mapping.Href,
 			ExpectedMappingRevision: mapping.MappingRevision,
 			BaseLocalHash:           mapping.LocalHash, LocalHash: mapping.LocalHash,
@@ -160,8 +162,8 @@ func RefreshedTombstonePlan(
 	}, latest
 }
 
-func RetainedRemote(href, etag string, body []byte) store.CardDAVRemoteResource {
-	return store.CardDAVRemoteResource{
+func RetainedRemote(href, etag string, body []byte) carddavrecord.RemoteResource {
+	return carddavrecord.RemoteResource{
 		Href: href, RemoteUID: "remote-alice", RemoteETag: etag,
 		RemoteBody: body, SemanticHash: "retained-remote-hash", DisplayName: "Remote",
 	}
@@ -174,9 +176,9 @@ func InferenceReviewPerson(t *testing.T, st *store.Store) int64 {
 	return id
 }
 
-func RemoteResource(href, uid, name, email, etag string) store.CardDAVRemoteResource {
+func RemoteResource(href, uid, name, email, etag string) carddavrecord.RemoteResource {
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:" + name + "\r\nEMAIL:" + email + "\r\nEND:VCARD\r\n")
-	return store.CardDAVRemoteResource{
+	return carddavrecord.RemoteResource{
 		Href: href, RemoteUID: uid, RemoteETag: etag, RemoteBody: body,
 		SemanticHash: "semantic-" + uid, DisplayName: name, Emails: []string{email},
 	}
@@ -197,7 +199,7 @@ func ConflictApprovalPlan(t *testing.T, st *store.Store, id int64) store.CardDAV
 	return store.CardDAVConflictLocalApprovalPlan{Fence: fence, Body: envelope.StoredBody, EnvelopeMetadata: metadata, ApprovalToken: ReviewToken(t, fence)}
 }
 
-func ApprovedInferenceConflict(t *testing.T) (*store.Store, *store.CardDAVConflict) {
+func ApprovedInferenceConflict(t *testing.T) (*store.Store, *carddavrecord.Conflict) {
 	t.Helper()
 	require := require.New(t)
 	st, _, _, mapping := SeededConflictMapping(t)
@@ -211,7 +213,7 @@ func ApprovedInferenceConflict(t *testing.T) (*store.Store, *store.CardDAVConfli
 	require.NoError(err)
 	plan := ConflictApprovalPlan(t, st, conflict.ID)
 	require.NoError(st.ApproveCardDAVConflictLocalContext(t.Context(), plan))
-	conflict, err = st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	conflict, err = carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
 	return st, conflict
 }

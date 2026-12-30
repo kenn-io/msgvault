@@ -6,11 +6,12 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
 func (s *Store) cardDAVImportedPersonUIDTx(
-	ctx context.Context, tx *loggedTx, resourceID int64, input CardDAVRemoteResource,
+	ctx context.Context, tx *loggedTx, resourceID int64, input carddavrecord.RemoteResource,
 ) (string, error) {
 	if isUsableCardDAVUID(input.RemoteUID) &&
 		cardDAVResourceHasOneUID(input.RemoteBody, input.RemoteUID) {
