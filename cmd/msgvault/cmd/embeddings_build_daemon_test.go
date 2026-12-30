@@ -492,6 +492,73 @@ func TestManagedEmbeddingsStreamsWorkerWarnings(t *testing.T) {
 	assert.Contains(t, stderr.String(), "embed batch failed", "build error: %v", err)
 }
 
+func TestDaemonPersonConsentTracksSavedPolicy(t *testing.T) {
+	ctx := t.Context()
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		assert.NoError(t, writeFakeEmbeddingResponse(w, 1, 4))
+	}))
+	t.Cleanup(provider.Close)
+	cfg := sourceTestConfig(t)
+	cfg.Vector = semanticPersonProviderTestConfig()
+	cfg.Vector.DBPath = filepath.Join(cfg.HomeDir, "vectors.db")
+	cfg.Vector.Embeddings.Endpoint = provider.URL
+	cfg.Vector.People.Enabled = false
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	adapter := &storeAPIAdapter{config: cfg, store: st}
+	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 4})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, backend.Close()) })
+	gate := vector.NewPinnedExactSemanticPersonEmbeddingGate(cfg.Vector, currentSemanticPersonVectorConfigSource(&invocation{cfg: cfg}), st)
+	runtime, err := newEmbeddingRuntime(cfg.Vector, embeddingRuntimeDeps{
+		Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st,
+		PersonGate: gate, APIKey: "synthetic-key",
+	})
+	require.NoError(t, err)
+	query := func() error {
+		_, err := runtime.PersonQueryClient.EmbedQuery(ctx, "synthetic person")
+		return err
+	}
+	saved := *cfg
+	saved.Vector.People.Enabled = true
+	saved.Vector.DBPath = filepath.Join(t.TempDir(), "other.db")
+	require.NoError(t, saved.Save())
+	grant := func() string {
+		t.Helper()
+		profile, err := saved.Vector.SemanticPersonEmbeddingProfile()
+		require.NoError(t, err)
+		out, err := maintenanceOutput(ctx, adapter, "person", "provider", "consent", "--semantic-embeddings", "--yes")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, profile.Fingerprint)
+		active, err := st.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
+		require.NoError(t, err)
+		require.True(t, active)
+		return profile.Fingerprint
+	}
+	first := grant()
+	require.NoError(t, query())
+	saved.Vector.People.RetentionPosture = "limited_retention"
+	require.NoError(t, saved.Save())
+	require.ErrorIs(t, query(), vector.ErrSemanticPersonEmbeddingConsentRequired)
+	second := grant()
+	require.NotEqual(t, first, second)
+	require.NoError(t, query())
+	out, err := maintenanceOutput(ctx, adapter, "person", "provider", "revoke", "--semantic-embeddings")
+	require.NoError(t, err, out)
+	require.ErrorIs(t, query(), vector.ErrSemanticPersonEmbeddingConsentRequired)
+	saved.Vector.Embeddings.Model = "replacement-model"
+	require.NoError(t, saved.Save())
+	third := grant()
+	require.NotEqual(t, second, third)
+	out, err = maintenanceOutput(ctx, adapter, "person", "provider", "status", "--semantic-embeddings")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, third)
+	require.ErrorIs(t, query(), vector.ErrSemanticPersonEmbeddingRuntimeStale)
+	assert.Equal(t, int32(2), requests.Load())
+	assert.NoFileExists(t, saved.Vector.DBPath)
+}
+
 func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
 	for _, scenario := range []string{"saved provider", "published builtin", "explicitly disabled", "explicitly disabled mixed case"} {
 		t.Run(scenario, func(t *testing.T) {

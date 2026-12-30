@@ -305,9 +305,13 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, req api.CLIRu
 	if err != nil {
 		return err
 	}
-	// The vector index belongs to the archive the daemon has open.
+	// The index belongs to the open archive. Consent and status describe
+	// the provider and policy in the saved file, including any recent edits.
 	cfg := *saved
-	cfg.Vector = a.publishedConfig(cmd.Context()).Vector
+	running := a.publishedConfig(cmd.Context()).Vector
+	cfg.Vector.DBPath = running.DBPath
+	cfg.Vector.Backend = running.Backend
+	cfg.Vector.SkipExtensionCreate = running.SkipExtensionCreate
 	state := newInvocationWithLogger(a.logger)
 	state.cfg, state.options, state.command = &cfg, a.options, cmd
 	state.archive = a.store
