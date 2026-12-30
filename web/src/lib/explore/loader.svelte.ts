@@ -307,6 +307,11 @@ export class ExploreLoader {
       });
   }
 
+  /** The newest row of the unfiltered archive, with its cache revision. */
+  private probeArchive(controller: AbortController): ReturnType<ExploreAPI['explore']> {
+    return this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
+  }
+
   /** While the daemon still prepares its analytical cache, the cache can
    * replace what this view shows. Once the refresh ends or the engine serving
    * requests changes, reload if the cache revision changed. */
@@ -314,7 +319,7 @@ export class ExploreLoader {
     this.clearCacheBuildRetry();
     this.stopRefreshWatch = watchCacheRefresh(this.client, servedBy, async () => {
       if (generation !== this.requestGeneration || controller.signal.aborted) return;
-      const probe = await this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
+      const probe = await this.probeArchive(controller);
       if (generation !== this.requestGeneration || controller.signal.aborted) return;
       if (probe.status === 'unavailable' || probe.result.cacheRevision !== this.pageAuthority?.cacheRevision) {
         this.#retryRevision += 1;
@@ -332,7 +337,7 @@ export class ExploreLoader {
       void (async () => {
         if (document.visibilityState === 'visible') {
           try {
-            const probe = await this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
+            const probe = await this.probeArchive(controller);
             if (generation !== this.requestGeneration) return;
             if (probe.status !== 'unavailable' && probe.result.rows.length > 0) {
               this.#retryRevision += 1;
