@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -444,7 +443,6 @@ func TestRemoveGmailAccountKeepsCalendarSignIn(t *testing.T) {
 	assert.Zero(f.revoked)
 
 	run(calendar.Identifier, "--type", sourceTypeCalendar)
-	_, err := os.Stat(f.tokens().TokenPath(signInTestEmail))
-	require.True(errors.Is(err, os.ErrNotExist))
+	assert.NoFileExists(f.tokens().TokenPath(signInTestEmail))
 	assert.Equal(1, f.revoked)
 }
