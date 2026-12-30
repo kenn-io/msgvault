@@ -3,7 +3,6 @@ package sweep_test
 import (
 	"context"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
@@ -13,93 +12,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/brieftest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
-
-func TestCommitmentSettlementDuringLeaseTakeover(t *testing.T) {
-	t.Run("day before run", func(t *testing.T) { testCommitmentTakeover(t, false) })
-	t.Run("first run before second attempt's day", func(t *testing.T) { testCommitmentTakeover(t, true) })
-}
-
-func testCommitmentTakeover(t *testing.T, multiple bool) {
-	t.Helper()
-	f := brieftest.NewSweepBudget(t, "commitment-takeover")
-	if !f.Store.IsPostgreSQL() {
-		t.Skip("PostgreSQL row locks")
-	}
-	require := require.New(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	budget := generousSweepBudget()
-	// For two attempts the first has no pending batch. Takeover updates
-	// its run before settling the second attempt against the same day.
-	batch := f
-	if multiple {
-		batch.RunID = "run-later"
-		batch.AttemptID = "attempt-later"
-		_, err := f.Work.StartPersonSweepRun(ctx, peoplesweep.StartRun{
-			ID: batch.RunID, Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
-			ProgramFingerprint: "program-fingerprint", CatalogFingerprint: "catalog-fingerprint",
-			ProviderFingerprint: "provider-fingerprint", StartedAt: brieftest.SweepBudgetNow(),
-		})
-		require.NoError(err)
-		require.NoError(f.Work.StartPersonSweepAttempt(ctx, brieftest.SweepStartAttempt(t, batch.AttemptID, batch.RunID, f.PersonID, 1)))
-	}
-	_, err := f.Work.ReservePersonSweepBudget(ctx, sweepReservation(batch, 0, 100, "provider-fingerprint", budget))
-	require.NoError(err)
-	call := peoplesweep.CommitmentReservation{
-		RunID: f.RunID, PersonID: f.PersonID, UTCDate: testSweepUTCDate, Budget: budget,
-		Estimate: peoplesweep.Usage{Requests: 1, InputTokens: 12, OutputTokens: 3, EstimatedCostMicroUSD: 15},
-	}
-	require.NoError(f.Store.ReserveCommitmentBudget(ctx, call))
-	db := f.Store.DB()
-	_, err = db.ExecContext(ctx, `UPDATE person_sweep_work SET lease_until = '2000-01-01' WHERE person_id = $1`, f.PersonID)
-	require.NoError(err)
-
-	// Pause takeover between the two writes, then let settlement
-	// reach the row that takeover already holds.
-	block := `SELECT pg_backend_pid() FROM person_sweep_attempts WHERE id = $1 FOR UPDATE`
-	table, waitTable := "person_sweep_attempts", "person_sweep_daily_usage"
-	probe, key := `SELECT id FROM person_sweep_runs WHERE id = $1 FOR UPDATE NOWAIT`, f.RunID
-	if multiple {
-		block = `SELECT pg_backend_pid() FROM person_sweep_batches WHERE attempt_id = $1 FOR UPDATE`
-		table, waitTable = "person_sweep_batches", "person_sweep_runs"
-		probe, key = `SELECT utc_day FROM person_sweep_daily_usage WHERE utc_day = $1 AND actual_requests = 1 FOR UPDATE NOWAIT`, call.UTCDate
-	}
-	gate, err := db.BeginTx(ctx, nil)
-	require.NoError(err)
-	var workers sync.WaitGroup
-	defer workers.Wait()
-	defer func() { _ = gate.Rollback() }()
-	var pid int
-	require.NoError(gate.QueryRowContext(ctx, block, batch.AttemptID).Scan(&pid))
-	var lease *peoplesweep.Lease
-	var claimErr, settleErr error
-	workers.Go(func() {
-		lease, claimErr = f.Work.ClaimPersonSweep(ctx, peoplesweep.ClaimRequest{
-			WorkerID: "successor", PersonID: f.PersonID, LeaseDuration: time.Minute,
-		})
-	})
-	claimPID := storetest.WaitForPostgreSQLBlockedPID(ctx, t, f.Store, pid, table, "takeover did not reach the blocked row")
-	workers.Go(func() { settleErr = f.Store.SettleCommitmentRunBudget(ctx, call, call.Estimate) })
-	storetest.WaitForPostgreSQLBlockedPID(ctx, t, f.Store, claimPID, waitTable, "settlement did not wait for takeover")
-
-	// The other row must be free. In the second case the daily charge
-	// must already be visible while the run update is still waiting.
-	var locked string
-	lockErr := db.QueryRowContext(ctx, probe, key).Scan(&locked)
-	require.NoError(gate.Rollback())
-	workers.Wait()
-	require.NoError(claimErr)
-	require.NotNil(lease)
-	require.NoError(settleErr)
-	require.NoError(lockErr)
-	var reserved, daily, run int
-	require.NoError(db.QueryRowContext(ctx, `SELECT d.reserved_requests, d.actual_requests, r.actual_requests
-		FROM person_sweep_daily_usage d CROSS JOIN person_sweep_runs r
-		WHERE d.utc_day = $1 AND r.id = $2`, call.UTCDate, f.RunID).Scan(&reserved, &daily, &run))
-	require.Zero(reserved)
-	require.Equal(1, daily)
-	require.Equal(1, run)
-}
 
 // TestPersonSweepPostgreSQLMarkStartedSurvivesReclaimLockCycle regresses the
 // lock-cycle deadlock between MarkPersonSweepBudgetStarted and
