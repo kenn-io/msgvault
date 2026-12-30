@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { setDensity } from './kit-ui';
+import { setTemporaryDensity } from './kit-ui';
 import { messagesScroller } from './messages-grid';
 
 const total = 300;
@@ -28,7 +28,7 @@ test('Everything preserves a deep focused row across density changes', async ({ 
   await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-250/);
   await expect(grid.getByText('Synthetic subject 250')).toBeVisible();
 
-  await setDensity(page, 'Comfortable');
+  await setTemporaryDensity(page, 'Comfortable');
 
   await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-250/);
   await expect(grid.getByRole('row', { name: /Synthetic subject 250\b/ })).toHaveCSS('height', '46px');
@@ -48,7 +48,7 @@ test('Group preserves a deep focused row across density changes', async ({ page 
   await expect(grid).toHaveAttribute('aria-activedescendant', /source-3A250/);
   await expect(grid.getByText('Source 250')).toBeVisible();
 
-  await setDensity(page, 'Comfortable');
+  await setTemporaryDensity(page, 'Comfortable');
 
   await expect(grid).toHaveAttribute('aria-activedescendant', /source-3A250/);
   await expect(grid.getByText('Source 250').locator('xpath=ancestor::*[@role="row"]')).toHaveCSS('height', '46px');
@@ -65,7 +65,7 @@ test('Files preserves a deep focused row across density changes', async ({ page 
   await expect(grid).toHaveAttribute('aria-activedescendant', 'file-row-250');
   await expect(grid.getByText('file-250.pdf')).toBeVisible();
 
-  await setDensity(page, 'Comfortable');
+  await setTemporaryDensity(page, 'Comfortable');
 
   await expect(grid).toHaveAttribute('aria-activedescendant', 'file-row-250');
   await expect(grid.getByText('file-250.pdf').locator('xpath=ancestor::*[@role="row"]')).toHaveCSS('height', '46px');
