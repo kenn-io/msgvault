@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/mailrecords"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/verification"
 )
@@ -171,7 +172,7 @@ func (s *Store) checkMessageCodes(ctx context.Context, ids []int64, next Changed
 		if !ok {
 			return nil // nothing of the feed was read yet
 		}
-		return setArchiveMetadataValueTx(ctx, tx, messageCodeCheckKey,
+		return dbcore.SetArchiveMetadataValue(ctx, tx, messageCodeCheckKey,
 			messageCodeCheckVersion+"|"+next.At().UTC().Format(time.RFC3339Nano)+"|"+strconv.FormatInt(id, 10))
 	})
 }

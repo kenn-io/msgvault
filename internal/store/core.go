@@ -40,6 +40,12 @@ func (c storeCore) Write(ctx context.Context, operation string, fn func(dbcore.T
 	})
 }
 
+func (c storeCore) Maintenance(ctx context.Context, fn func(dbcore.Tx) error) error {
+	return c.store.runMaintenance(ctx, func(_ context.Context, tx *loggedTx) error {
+		return fn(storeCoreTx{loggedTx: tx, store: c.store})
+	})
+}
+
 func (c storeCore) ReadSnapshot(ctx context.Context, fn func(dbcore.Querier) error) error {
 	return c.store.withReadSnapshotContext(ctx, func(tx *loggedTx) error { return fn(tx) })
 }

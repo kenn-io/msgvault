@@ -3610,7 +3610,7 @@ func TestHandleCLIAttachmentReturnsContentAddressedBytes(t *testing.T) {
 
 // buildTestPack seals content into a single-blob pack under
 // attachmentsDir/packs/ and returns the resulting store index entry.
-func buildTestPack(t *testing.T, attachmentsDir string, content []byte) store.PackIndexEntry {
+func buildTestPack(t *testing.T, attachmentsDir string, content []byte) packcatalog.PackIndexEntry {
 	t.Helper()
 	require := require.New(t)
 	staging := t.TempDir()
@@ -3625,7 +3625,7 @@ func buildTestPack(t *testing.T, attachmentsDir string, content []byte) store.Pa
 	require.NoError(err, "Seal")
 	require.Len(sealed, 1, "sealed entries")
 
-	return store.PackIndexEntry{
+	return packcatalog.PackIndexEntry{
 		BlobHash:  sealed[0].ID.String(),
 		PackID:    packID,
 		Offset:    int64(sealed[0].Offset),
@@ -3662,12 +3662,12 @@ func TestCLIAttachmentServesPackedBlob(t *testing.T) {
 	must.NoError(err, "UpsertMessage")
 	must.NoError(st.UpsertAttachment(t.Context(), msgID, "packed.bin", "application/octet-stream",
 		entry.BlobHash[:2]+"/"+entry.BlobHash, entry.BlobHash, len(content)), "UpsertAttachment packed")
-	must.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	must.NoError(packcatalog.New(st).RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID:      entry.PackID,
 		EntryCount:  1,
 		StoredBytes: entry.StoredLen,
 		CreatedAt:   time.Now(),
-	}, []store.PackIndexEntry{entry}), "RecordPackedBlobs")
+	}, []packcatalog.PackIndexEntry{entry}), "RecordPackedBlobs")
 
 	bs, err := attachmentstore.New(packcatalog.New(st), attachmentsDir)
 	require.NoError(t, err)

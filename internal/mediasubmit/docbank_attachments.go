@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 var errAttachmentSourceIO = errors.New("attachment source I/O failure")
@@ -144,9 +145,28 @@ func (w *AttachmentMirror) discover(ctx context.Context, deadline time.Time) (bo
 	}
 }
 
+// The mirror admits trusted path aliases without changing archive membership.
+type docbankAttachmentPackResolver struct{ store *store.Store }
+
+func (r docbankAttachmentPackResolver) Resolve(ctx context.Context, hash packstore.Hash) (packstore.Location, error) {
+	exists, err := r.store.HasDocbankAttachment(ctx, hash.String())
+	if err != nil || !exists {
+		return packstore.Location{}, err
+	}
+	entry, err := packcatalog.New(r.store).GetAttachmentPackEntry(ctx, hash.String())
+	if err != nil || entry == nil {
+		return packstore.Location{}, err
+	}
+	indexed, err := entry.IndexEntry()
+	if err != nil {
+		return packstore.Location{}, err
+	}
+	return packstore.Location{Member: true, Pack: &indexed}, nil
+}
+
 // drain uploads due intents until none remain or the deadline passes.
 func (w *AttachmentMirror) drain(ctx context.Context, deadline time.Time) (bool, error) {
-	packed, err := attachmentstore.New(store.NewDocbankAttachmentPackResolver(w.store), w.options.AttachmentsDir)
+	packed, err := attachmentstore.New(docbankAttachmentPackResolver{store: w.store}, w.options.AttachmentsDir)
 	if err != nil {
 		return false, attachmentSourceError(err)
 	}
@@ -370,7 +390,7 @@ func (w *AttachmentMirror) upload(
 	if attachmentOutcome(err) != "source_unavailable" {
 		return ref, err
 	}
-	entry, lookupErr := w.store.GetAttachmentPackEntry(ctx, d.ContentHash)
+	entry, lookupErr := packcatalog.New(w.store).GetAttachmentPackEntry(ctx, d.ContentHash)
 	if lookupErr != nil {
 		return ref, attachmentSourceError(lookupErr)
 	}

@@ -3,6 +3,7 @@ package dbcore
 import "time"
 
 type Dialect interface {
+	InsertOrIgnore(query string) string
 	Rebind(query string) string
 	Now() string
 	TimestampParam(t time.Time) any

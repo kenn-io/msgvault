@@ -81,7 +81,7 @@ func BenchmarkBackupRestoreLayouts(b *testing.B) {
 					var restored *store.Store
 					restored, restoreErr = store.OpenForTest(b.Context(), res.DBPath)
 					if restoreErr == nil {
-						restoreErr = restored.ClearAttachmentPackMetadataContext(ctx)
+						restoreErr = packcatalog.New(restored).ClearPackMetadata(ctx)
 					}
 					if restored != nil {
 						restoreErr = errors.Join(restoreErr, restored.Close())

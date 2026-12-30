@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/clitest"
 	"go.kenn.io/msgvault/internal/testutil/packfixture"
@@ -124,7 +125,7 @@ func TestMaintenanceRemovalRepack(t *testing.T) {
 			} else {
 				require.NoError(t, err, out)
 			}
-			has, err := f.Store.HasPackRecordContext(t.Context(), id)
+			has, err := packcatalog.New(f.Store).HasPackRecord(t.Context(), id)
 			require.NoError(t, err)
 			assert.Equal(t, !tc.removed, has)
 		})

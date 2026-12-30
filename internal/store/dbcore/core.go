@@ -48,6 +48,8 @@ type Core interface {
 	// when the database reports lock contention, so fn must not have effects
 	// outside it.
 	Write(ctx context.Context, operation string, fn func(Tx) error) error
+	// Maintenance runs once, with the statement timeout lifted for this transaction.
+	Maintenance(ctx context.Context, fn func(Tx) error) error
 	// ReadSnapshot gives fn one stable read-only view, joining ctx's snapshot
 	// if it already has one.
 	ReadSnapshot(ctx context.Context, fn func(Querier) error) error

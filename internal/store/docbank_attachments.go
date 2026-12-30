@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/kit/packstore"
-
 	"go.kenn.io/msgvault/internal/mediadelivery"
 )
 
@@ -153,29 +151,12 @@ func (s *Store) DocbankAttachmentStoragePaths(ctx context.Context, hash string) 
 	return paths, rows.Err()
 }
 
-type docbankAttachmentPackResolver struct{ store *Store }
-
-// NewDocbankAttachmentPackResolver admits trusted mirror aliases without changing archive membership.
-func NewDocbankAttachmentPackResolver(s *Store) packstore.Resolver {
-	return docbankAttachmentPackResolver{store: s}
-}
-
-func (r docbankAttachmentPackResolver) Resolve(ctx context.Context, hash packstore.Hash) (packstore.Location, error) {
+// HasDocbankAttachment checks mirror eligibility, including trusted path aliases.
+func (s *Store) HasDocbankAttachment(ctx context.Context, hash string) (bool, error) {
 	var exists bool
-	err := r.store.db.QueryRowContext(ctx, r.store.Rebind(`SELECT `+docbankAttachmentSourceExists("?")),
-		hash.String(), hash.String(), hash.String()).Scan(&exists)
-	if err != nil || !exists {
-		return packstore.Location{}, err
-	}
-	entry, err := r.store.GetAttachmentPackEntry(ctx, hash.String())
-	if err != nil || entry == nil {
-		return packstore.Location{}, err
-	}
-	indexed, err := entry.IndexEntry()
-	if err != nil {
-		return packstore.Location{}, err
-	}
-	return packstore.Location{Member: true, Pack: &indexed}, nil
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT `+docbankAttachmentSourceExists("?")),
+		hash, hash, hash).Scan(&exists)
+	return exists, err
 }
 
 // LoadDocbankAttachmentScan persists a generation so backfill rejects stale pages.

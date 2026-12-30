@@ -1,4 +1,4 @@
-package store
+package packcatalog
 
 import (
 	"context"
@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 const packVerificationCursorKey = "attachment_pack_verification_cursor"
@@ -43,8 +45,8 @@ func (p *PackVerificationPass) SkipLooseEnumeration() {
 	p.skipLooseEnumeration = true
 }
 
-// PackVerificationFromContext returns the verification pass started by BeginPackVerification.
-func PackVerificationFromContext(ctx context.Context) (*PackVerificationPass, bool) {
+// packVerificationFromContext returns the verification pass started by BeginPackVerification.
+func packVerificationFromContext(ctx context.Context) (*PackVerificationPass, bool) {
 	pass, ok := ctx.Value(packVerificationKey{}).(*PackVerificationPass)
 	return pass, ok
 }
@@ -52,21 +54,21 @@ func PackVerificationFromContext(ctx context.Context) (*PackVerificationPass, bo
 // PackVerificationSkipsLooseEnumeration reports whether this pass skipped
 // discovery of loose blobs that need packing.
 func PackVerificationSkipsLooseEnumeration(ctx context.Context) bool {
-	pass, ok := PackVerificationFromContext(ctx)
+	pass, ok := packVerificationFromContext(ctx)
 	return ok && pass.skipLooseEnumeration
 }
 
 // BeginPackVerification starts a bounded verification window after the
 // durable cursor. It is only for Pack, never Unpack, which must enumerate
 // every indexed blob.
-func (s *Store) BeginPackVerification(
+func (c *Catalog) BeginPackVerification(
 	ctx context.Context, maxEntries int, maxBytes int64,
 ) (context.Context, *PackVerificationPass, error) {
 	if maxEntries <= 0 || maxBytes <= 0 {
 		return ctx, nil, errors.New("pack verification limits must be positive")
 	}
 	var start string
-	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT value FROM archive_metadata WHERE key = ?`),
+	err := c.db.QueryRowContext(ctx, c.db.Rebind(`SELECT value FROM archive_metadata WHERE key = ?`),
 		packVerificationCursorKey).Scan(&start)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ctx, nil, fmt.Errorf("read pack verification cursor: %w", err)
@@ -75,16 +77,16 @@ func (s *Store) BeginPackVerification(
 	return context.WithValue(ctx, packVerificationKey{}, pass), pass, nil
 }
 
-// ListPackVerificationWindow fixes candidate hashes on the first listing and
+// listPackVerificationWindow fixes candidate hashes on the first listing and
 // rereads their current mappings on the second, under the maintenance lease.
-func (s *Store) ListPackVerificationWindow(ctx context.Context, pass *PackVerificationPass, root string) ([]PackIndexEntry, error) {
+func (c *Catalog) listPackVerificationWindow(ctx context.Context, pass *PackVerificationPass, root string) ([]PackIndexEntry, error) {
 	if pass.selected {
 		if len(pass.hashes) == 0 {
 			return nil, nil
 		}
-		return s.listPackVerificationCandidates(ctx, pass.hashes)
+		return c.listPackVerificationCandidates(ctx, pass.hashes)
 	}
-	hashes, err := s.packVerificationCandidates(ctx, root, pass.start, pass.maxEntries+1)
+	hashes, err := c.packVerificationCandidates(ctx, root, pass.start, pass.maxEntries+1)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +97,7 @@ func (s *Store) ListPackVerificationWindow(ctx context.Context, pass *PackVerifi
 		batchSize = 256
 	}
 	for start := 0; start < len(hashes) && !pass.more; start += batchSize {
-		batch, err := s.listPackVerificationCandidates(ctx, hashes[start:min(start+batchSize, len(hashes))])
+		batch, err := c.listPackVerificationCandidates(ctx, hashes[start:min(start+batchSize, len(hashes))])
 		if err != nil {
 			return nil, err
 		}
@@ -113,16 +115,20 @@ func (s *Store) ListPackVerificationWindow(ctx context.Context, pass *PackVerifi
 	return entries, nil
 }
 
+func placeholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
 // listPackVerificationCandidates returns the current mappings for hashes,
 // omitting hashes that have none.
-func (s *Store) listPackVerificationCandidates(ctx context.Context, hashes []string) ([]PackIndexEntry, error) {
+func (c *Catalog) listPackVerificationCandidates(ctx context.Context, hashes []string) ([]PackIndexEntry, error) {
 	args := make([]any, len(hashes))
 	for i, hash := range hashes {
 		args[i] = hash
 	}
 	query := `SELECT blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c
 		FROM attachment_pack_index WHERE blob_hash IN (` + placeholders(len(hashes)) + `) ORDER BY blob_hash`
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := c.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list pack verification candidates: %w", err)
 	}
@@ -135,7 +141,7 @@ func (s *Store) listPackVerificationCandidates(ctx context.Context, hashes []str
 // mappings without a pack record. Each batch of missing packs contributes at
 // most limit hashes: a window that reaches the last of them already holds
 // limit indexed candidates, so it never needs a later one.
-func (s *Store) packVerificationCandidates(ctx context.Context, root, after string, limit int) ([]string, error) {
+func (c *Catalog) packVerificationCandidates(ctx context.Context, root, after string, limit int) ([]string, error) {
 	layout, err := packstore.NewLayout(root, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	if err != nil {
 		return nil, fmt.Errorf("open attachment layout: %w", err)
@@ -158,7 +164,7 @@ func (s *Store) packVerificationCandidates(ctx context.Context, root, after stri
 			candidates[hash] = struct{}{}
 		}
 	}
-	missing, err := s.listMissingIndexedPacks(ctx, present)
+	missing, err := c.listMissingIndexedPacks(ctx, present)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +176,7 @@ func (s *Store) packVerificationCandidates(ctx context.Context, root, after stri
 			args = append(args, id)
 		}
 		args = append(args, limit)
-		rows, err := s.db.QueryContext(ctx, `SELECT blob_hash FROM attachment_pack_index
+		rows, err := c.db.QueryContext(ctx, `SELECT blob_hash FROM attachment_pack_index
 			WHERE blob_hash > ? AND pack_id IN (`+placeholders(len(batch))+`)
 			ORDER BY blob_hash LIMIT ?`, args...)
 		if err != nil {
@@ -191,8 +197,8 @@ func (s *Store) packVerificationCandidates(ctx context.Context, root, after stri
 }
 
 // listMissingIndexedPacks returns indexed pack IDs absent from present.
-func (s *Store) listMissingIndexedPacks(ctx context.Context, present map[string]struct{}) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT pack_id FROM attachment_pack_index`)
+func (c *Catalog) listMissingIndexedPacks(ctx context.Context, present map[string]struct{}) ([]string, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT pack_id FROM attachment_pack_index`)
 	if err != nil {
 		return nil, fmt.Errorf("list indexed packs: %w", err)
 	}
@@ -215,7 +221,7 @@ func (s *Store) listMissingIndexedPacks(ctx context.Context, present map[string]
 // FinishPackVerification advances only after Pack successfully verified its
 // entire window. A cancelled pass replays the window. Completing a cycle
 // resets the cursor so the next maintenance request starts a fresh check.
-func (s *Store) FinishPackVerification(ctx context.Context, pass *PackVerificationPass) (bool, error) {
+func (c *Catalog) FinishPackVerification(ctx context.Context, pass *PackVerificationPass) (bool, error) {
 	if !pass.selected {
 		return false, nil
 	}
@@ -223,8 +229,8 @@ func (s *Store) FinishPackVerification(ctx context.Context, pass *PackVerificati
 	if pass.more {
 		after = pass.hashes[len(pass.hashes)-1]
 	}
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		return setArchiveMetadataValueTx(ctx, tx, packVerificationCursorKey, after)
+	err := c.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		return dbcore.SetArchiveMetadataValue(ctx, tx, packVerificationCursorKey, after)
 	})
 	if err != nil {
 		return false, fmt.Errorf("checkpoint pack verification: %w", err)

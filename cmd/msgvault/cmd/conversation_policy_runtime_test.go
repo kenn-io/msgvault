@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -377,7 +378,7 @@ func TestConversationPolicyPreviewPreservesArchive(t *testing.T) {
 		return result
 	}
 	beforeFiles := files()
-	packBefore, err := st.GetAttachmentPackEntry(t.Context(), packedHash)
+	packBefore, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), packedHash)
 	requirements.NoError(err)
 	metadata := func() map[string]string {
 		result := make(map[string]string)
@@ -416,7 +417,7 @@ func TestConversationPolicyPreviewPreservesArchive(t *testing.T) {
 	assertions.Equal(pending, afterPending)
 	assertions.Equal(beforeMetadata, metadata(), "preview must not drain dirty hints or write metadata")
 	assertions.Equal(beforeFiles, files(), "preview must not remove loose blobs or repack sealed files")
-	packAfter, err := st.GetAttachmentPackEntry(t.Context(), packedHash)
+	packAfter, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), packedHash)
 	requirements.NoError(err)
 	assertions.Equal(packBefore, packAfter)
 }

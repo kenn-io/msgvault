@@ -9,8 +9,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -18,6 +20,7 @@ func TestPackUsageIsReferenceAwareAndDeterministic(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	const (
@@ -35,25 +38,25 @@ func TestPackUsageIsReferenceAwareAndDeterministic(t *testing.T) {
 	fx.addAttachment(liveB, liveB[:2]+"/"+liveB, 222)
 
 	created := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: packB, EntryCount: 1, StoredBytes: 70, CreatedAt: created,
-	}, []store.PackIndexEntry{{
+	}, []packcatalog.PackIndexEntry{{
 		BlobHash: liveB, PackID: packB, Offset: 6, StoredLen: 70, RawLen: 222,
 	}}))
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: packA, EntryCount: 3, StoredBytes: 120, CreatedAt: created,
-	}, []store.PackIndexEntry{
+	}, []packcatalog.PackIndexEntry{
 		{BlobHash: liveA, PackID: packA, Offset: 6, StoredLen: 40, RawLen: 111},
 		{BlobHash: liveA2, PackID: packA, Offset: 46, StoredLen: 20, RawLen: 90},
 		{BlobHash: staleA, PackID: packA, Offset: 66, StoredLen: 60, RawLen: 333},
 	}))
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: packC, EntryCount: 1, StoredBytes: 80, CreatedAt: created,
-	}, []store.PackIndexEntry{
+	}, []packcatalog.PackIndexEntry{
 		{BlobHash: staleC, PackID: packC, Offset: 6, StoredLen: 80, RawLen: 444},
 	}))
 
-	usage, err := st.ListPackUsage(t.Context())
+	usage, err := packs.ListPackUsage(t.Context())
 	require.NoError(err)
 	require.Len(usage, 3)
 	assert.Equal(packA, usage[0].PackID, "equal timestamps order by pack ID")
@@ -72,7 +75,7 @@ func TestPackUsageIsReferenceAwareAndDeterministic(t *testing.T) {
 	assert.Zero(usage[2].MaxLiveStoredLen, "zero-live pack has no referenced maximum")
 	assert.Zero(usage[2].MaxLiveRawLen, "zero-live pack has no referenced maximum")
 
-	entries, err := st.ListReferencedPackEntries(t.Context(), packA)
+	entries, err := packs.ListReferencedPackEntries(t.Context(), packA)
 	require.NoError(err)
 	require.Len(entries, 2)
 	assert.Equal(liveA, entries[0].BlobHash)
@@ -93,6 +96,7 @@ func TestPackMaintenanceUsesPreservedCaseAliasesForLiveness(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
+			packs := packcatalog.New(st)
 			forceCaseSensitiveSQLiteLike(t, st)
 			fx := newPackAttachmentFixture(t, st)
 
@@ -105,38 +109,38 @@ func TestPackMaintenanceUsesPreservedCaseAliasesForLiveness(t *testing.T) {
 			preservedPath := tc.path(uppercase)
 			fx.addAttachment(uppercase, preservedPath, 100)
 			created := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-			require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+			require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 				PackID: oldPack, EntryCount: 1, StoredBytes: 80, CreatedAt: created,
-			}, []store.PackIndexEntry{{
+			}, []packcatalog.PackIndexEntry{{
 				BlobHash: hash, PackID: oldPack, Offset: 6, StoredLen: 80, RawLen: 100,
 			}}))
 
-			usage, err := st.ListPackUsage(t.Context())
+			usage, err := packs.ListPackUsage(t.Context())
 			require.NoError(err)
 			require.Len(usage, 1)
 			assert.Equal(int64(1), usage[0].LiveEntries)
-			entries, err := st.ListReferencedPackEntries(t.Context(), oldPack)
+			entries, err := packs.ListReferencedPackEntries(t.Context(), oldPack)
 			require.NoError(err)
 			require.Len(entries, 1)
 			assert.Equal(hash, entries[0].BlobHash)
-			deleted, err := st.DeleteEmptyPackRecord(t.Context(), oldPack)
+			deleted, err := packs.DeleteEmptyPackRecord(t.Context(), oldPack)
 			require.NoError(err)
 			assert.False(deleted, "uppercase alias keeps the source pack live")
 
-			require.NoError(st.CommitRepack(t.Context(), []string{oldPack}, []store.PackRecord{{
+			require.NoError(packs.CommitRepack(t.Context(), []string{oldPack}, []packstore.PackRecord{{
 				PackID: newPack, EntryCount: 1, StoredBytes: 50, CreatedAt: created.Add(time.Hour),
-			}}, []store.RepackMove{{
+			}}, []packstore.RepackMove{{
 				OldPackID: oldPack,
-				NewEntry: store.PackIndexEntry{
-					BlobHash: hash, PackID: newPack, Offset: 6, StoredLen: 50, RawLen: 100,
+				NewEntry: packstore.IndexEntry{
+					Hash: packstore.Hash(hash), PackID: newPack, Offset: 6, StoredLen: 50, RawLen: 100,
 				},
 			}}))
 
-			entry, err := st.GetAttachmentPackEntry(t.Context(), hash)
+			entry, err := packs.GetAttachmentPackEntry(t.Context(), hash)
 			require.NoError(err)
 			require.NotNil(entry)
 			assert.Equal(newPack, entry.PackID)
-			entries, err = st.ListReferencedPackEntries(t.Context(), newPack)
+			entries, err = packs.ListReferencedPackEntries(t.Context(), newPack)
 			require.NoError(err)
 			assert.Len(entries, 1)
 			assert.Equal([]string{preservedPath}, fx.pathsForContentHash(uppercase),
@@ -150,6 +154,7 @@ func TestCommitRepackKeepsCanonicalIndexCASExactForCaseAliases(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	forceCaseSensitiveSQLiteLike(t, st)
 	fx := newPackAttachmentFixture(t, st)
 
@@ -161,27 +166,27 @@ func TestCommitRepackKeepsCanonicalIndexCASExactForCaseAliases(t *testing.T) {
 	uppercase := strings.ToUpper(hash)
 	fx.addAttachment(uppercase, "HTTPS://cdn.example.com/"+uppercase, 100)
 	created := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: oldPack, EntryCount: 1, StoredBytes: 80, CreatedAt: created,
-	}, []store.PackIndexEntry{{
+	}, []packcatalog.PackIndexEntry{{
 		BlobHash: hash, PackID: oldPack, Offset: 6, StoredLen: 80, RawLen: 100,
 	}}))
 
-	err := st.CommitRepack(t.Context(), []string{oldPack}, []store.PackRecord{{
+	err := packs.CommitRepack(t.Context(), []string{oldPack}, []packstore.PackRecord{{
 		PackID: newPack, EntryCount: 1, StoredBytes: 50, CreatedAt: created.Add(time.Hour),
-	}}, []store.RepackMove{{
+	}}, []packstore.RepackMove{{
 		OldPackID: oldPack,
-		NewEntry: store.PackIndexEntry{
-			BlobHash: uppercase, PackID: newPack, Offset: 6, StoredLen: 50, RawLen: 100,
+		NewEntry: packstore.IndexEntry{
+			Hash: packstore.Hash(uppercase), PackID: newPack, Offset: 6, StoredLen: 50, RawLen: 100,
 		},
 	}})
 
 	require.ErrorContains(err, "exact")
-	entry, getErr := st.GetAttachmentPackEntry(t.Context(), hash)
+	entry, getErr := packs.GetAttachmentPackEntry(t.Context(), hash)
 	require.NoError(getErr)
 	require.NotNil(entry)
 	assert.Equal(oldPack, entry.PackID)
-	has, getErr := st.HasPackRecordContext(t.Context(), newPack)
+	has, getErr := packs.HasPackRecord(t.Context(), newPack)
 	require.NoError(getErr)
 	assert.False(has, "case-mismatched CAS must roll back the output record")
 }
@@ -204,7 +209,7 @@ func TestPackUsageRejectsImpossibleAccounting(t *testing.T) {
 		VALUES (?, ?, 6, 2, 100, 0, 0)`), hash, packID)
 	require.NoError(err)
 
-	_, err = st.ListPackUsage(t.Context())
+	_, err = packcatalog.New(st).ListPackUsage(t.Context())
 	require.ErrorContains(err, "impossible accounting")
 }
 
@@ -225,7 +230,7 @@ func TestPackUsageRejectsNegativeTotals(t *testing.T) {
 				tc.storedBytes, time.Now().UTC().Format(time.RFC3339))
 			require.NoError(t, err)
 
-			_, err = st.ListPackUsage(t.Context())
+			_, err = packcatalog.New(st).ListPackUsage(t.Context())
 			require.ErrorContains(t, err, "impossible accounting")
 		})
 	}
@@ -260,7 +265,7 @@ func TestPackUsageRejectsInconsistentMaxima(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			_, err = st.ListPackUsage(t.Context())
+			_, err = packcatalog.New(st).ListPackUsage(t.Context())
 			require.ErrorContains(t, err, "impossible accounting",
 				"a maximum cannot exceed its nonnegative aggregate")
 		})
@@ -283,7 +288,7 @@ func TestPackUsageRejectsRawMaximumBeyondPackLimit(t *testing.T) {
 		VALUES (?, ?, 6, 10, ?, 0, 0)`), hash, packID, int64(pack.MaxRawLen)+1)
 	require.NoError(t, err)
 
-	_, err = st.ListPackUsage(t.Context())
+	_, err = packcatalog.New(st).ListPackUsage(t.Context())
 	require.ErrorContains(t, err, "impossible accounting")
 }
 
@@ -291,6 +296,7 @@ func TestCommitRepackSwapsAllSelectedMappingsAtomically(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	const (
@@ -303,27 +309,27 @@ func TestCommitRepackSwapsAllSelectedMappingsAtomically(t *testing.T) {
 	fx.addAttachment(hashA, hashA[:2]+"/"+hashA, 100)
 	fx.addAttachment(hashB, hashB[:2]+"/"+hashB, 200)
 	created := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: oldA, EntryCount: 1, StoredBytes: 80, CreatedAt: created,
-	}, []store.PackIndexEntry{{BlobHash: hashA, PackID: oldA, Offset: 6, StoredLen: 80, RawLen: 100}}))
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	}, []packcatalog.PackIndexEntry{{BlobHash: hashA, PackID: oldA, Offset: 6, StoredLen: 80, RawLen: 100}}))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: oldB, EntryCount: 1, StoredBytes: 90, CreatedAt: created,
-	}, []store.PackIndexEntry{{BlobHash: hashB, PackID: oldB, Offset: 6, StoredLen: 90, RawLen: 200}}))
+	}, []packcatalog.PackIndexEntry{{BlobHash: hashB, PackID: oldB, Offset: 6, StoredLen: 90, RawLen: 200}}))
 
-	record := store.PackRecord{PackID: newA, EntryCount: 2, StoredBytes: 120, CreatedAt: created.Add(time.Hour)}
-	moves := []store.RepackMove{
-		{OldPackID: oldA, NewEntry: store.PackIndexEntry{BlobHash: hashA, PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100}},
-		{OldPackID: oldB, NewEntry: store.PackIndexEntry{BlobHash: hashB, PackID: newA, Offset: 56, StoredLen: 70, RawLen: 200}},
+	record := packstore.PackRecord{PackID: newA, EntryCount: 2, StoredBytes: 120, CreatedAt: created.Add(time.Hour)}
+	moves := []packstore.RepackMove{
+		{OldPackID: oldA, NewEntry: packstore.IndexEntry{Hash: packstore.Hash(hashA), PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100}},
+		{OldPackID: oldB, NewEntry: packstore.IndexEntry{Hash: packstore.Hash(hashB), PackID: newA, Offset: 56, StoredLen: 70, RawLen: 200}},
 	}
-	require.NoError(st.CommitRepack(t.Context(), []string{oldA, oldB}, []store.PackRecord{record}, moves))
+	require.NoError(packs.CommitRepack(t.Context(), []string{oldA, oldB}, []packstore.PackRecord{record}, moves))
 
 	for _, hash := range []string{hashA, hashB} {
-		entry, err := st.GetAttachmentPackEntry(t.Context(), hash)
+		entry, err := packs.GetAttachmentPackEntry(t.Context(), hash)
 		require.NoError(err)
 		require.NotNil(entry)
 		assert.Equal(newA, entry.PackID)
 	}
-	has, err := st.HasPackRecordContext(t.Context(), newA)
+	has, err := packs.HasPackRecord(t.Context(), newA)
 	require.NoError(err)
 	assert.True(has)
 }
@@ -332,6 +338,7 @@ func TestCommitRepackRejectsWhollyOmittedSelectedPack(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	const (
@@ -344,28 +351,28 @@ func TestCommitRepackRejectsWhollyOmittedSelectedPack(t *testing.T) {
 	fx.addAttachment(hashA, hashA[:2]+"/"+hashA, 100)
 	fx.addAttachment(hashB, hashB[:2]+"/"+hashB, 200)
 	created := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: oldA, EntryCount: 1, StoredBytes: 80, CreatedAt: created,
-	}, []store.PackIndexEntry{{BlobHash: hashA, PackID: oldA, Offset: 6, StoredLen: 80, RawLen: 100}}))
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	}, []packcatalog.PackIndexEntry{{BlobHash: hashA, PackID: oldA, Offset: 6, StoredLen: 80, RawLen: 100}}))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: oldB, EntryCount: 1, StoredBytes: 90, CreatedAt: created,
-	}, []store.PackIndexEntry{{BlobHash: hashB, PackID: oldB, Offset: 6, StoredLen: 90, RawLen: 200}}))
+	}, []packcatalog.PackIndexEntry{{BlobHash: hashB, PackID: oldB, Offset: 6, StoredLen: 90, RawLen: 200}}))
 
-	err := st.CommitRepack(t.Context(), []string{oldA, oldB}, []store.PackRecord{{
+	err := packs.CommitRepack(t.Context(), []string{oldA, oldB}, []packstore.PackRecord{{
 		PackID: newA, EntryCount: 1, StoredBytes: 50, CreatedAt: created.Add(time.Hour),
-	}}, []store.RepackMove{{
+	}}, []packstore.RepackMove{{
 		OldPackID: oldA,
-		NewEntry:  store.PackIndexEntry{BlobHash: hashA, PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100},
+		NewEntry:  packstore.IndexEntry{Hash: packstore.Hash(hashA), PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100},
 	}})
 	require.ErrorContains(err, "exact")
 
 	for hash, wantPack := range map[string]string{hashA: oldA, hashB: oldB} {
-		entry, getErr := st.GetAttachmentPackEntry(t.Context(), hash)
+		entry, getErr := packs.GetAttachmentPackEntry(t.Context(), hash)
 		require.NoError(getErr)
 		require.NotNil(entry)
 		assert.Equal(wantPack, entry.PackID)
 	}
-	has, err := st.HasPackRecordContext(t.Context(), newA)
+	has, err := packs.HasPackRecord(t.Context(), newA)
 	require.NoError(err)
 	assert.False(has, "failed swap must roll back new pack records")
 }
@@ -379,7 +386,7 @@ func TestCommitRepackRejectsChangedExpectedMappingSets(t *testing.T) {
 	tests := []struct {
 		name   string
 		mutate func(t *testing.T, st *store.Store, hashA, hashB string)
-		moves  func(hashA, hashB string) []store.RepackMove
+		moves  func(hashA, hashB string) []packstore.RepackMove
 	}{
 		{
 			name: "missing current mapping",
@@ -389,10 +396,10 @@ func TestCommitRepackRejectsChangedExpectedMappingSets(t *testing.T) {
 					`DELETE FROM attachment_pack_index WHERE blob_hash = ?`), hashB)
 				require.NoError(t, err)
 			},
-			moves: func(hashA, hashB string) []store.RepackMove {
-				return []store.RepackMove{
-					{OldPackID: oldA, NewEntry: store.PackIndexEntry{BlobHash: hashA, PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100}},
-					{OldPackID: oldB, NewEntry: store.PackIndexEntry{BlobHash: hashB, PackID: newA, Offset: 56, StoredLen: 70, RawLen: 200}},
+			moves: func(hashA, hashB string) []packstore.RepackMove {
+				return []packstore.RepackMove{
+					{OldPackID: oldA, NewEntry: packstore.IndexEntry{Hash: packstore.Hash(hashA), PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100}},
+					{OldPackID: oldB, NewEntry: packstore.IndexEntry{Hash: packstore.Hash(hashB), PackID: newA, Offset: 56, StoredLen: 70, RawLen: 200}},
 				}
 			},
 		},
@@ -408,14 +415,14 @@ func TestCommitRepackRejectsChangedExpectedMappingSets(t *testing.T) {
 					    (blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c)
 					VALUES (?, ?, 96, 40, 300, 0, 0)`), extra, oldA)
 				require.NoError(t, err)
-				entry, err := st.GetAttachmentPackEntry(t.Context(), hashA)
+				entry, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), hashA)
 				require.NoError(t, err)
 				require.NotNil(t, entry)
 			},
-			moves: func(hashA, hashB string) []store.RepackMove {
-				return []store.RepackMove{
-					{OldPackID: oldA, NewEntry: store.PackIndexEntry{BlobHash: hashA, PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100}},
-					{OldPackID: oldB, NewEntry: store.PackIndexEntry{BlobHash: hashB, PackID: newA, Offset: 56, StoredLen: 70, RawLen: 200}},
+			moves: func(hashA, hashB string) []packstore.RepackMove {
+				return []packstore.RepackMove{
+					{OldPackID: oldA, NewEntry: packstore.IndexEntry{Hash: packstore.Hash(hashA), PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100}},
+					{OldPackID: oldB, NewEntry: packstore.IndexEntry{Hash: packstore.Hash(hashB), PackID: newA, Offset: 56, StoredLen: 70, RawLen: 200}},
 				}
 			},
 		},
@@ -427,10 +434,10 @@ func TestCommitRepackRejectsChangedExpectedMappingSets(t *testing.T) {
 					UPDATE attachment_pack_index SET pack_id = ? WHERE blob_hash = ?`), oldB, hashA)
 				require.NoError(t, err)
 			},
-			moves: func(hashA, hashB string) []store.RepackMove {
-				return []store.RepackMove{
-					{OldPackID: oldA, NewEntry: store.PackIndexEntry{BlobHash: hashA, PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100}},
-					{OldPackID: oldB, NewEntry: store.PackIndexEntry{BlobHash: hashB, PackID: newA, Offset: 56, StoredLen: 70, RawLen: 200}},
+			moves: func(hashA, hashB string) []packstore.RepackMove {
+				return []packstore.RepackMove{
+					{OldPackID: oldA, NewEntry: packstore.IndexEntry{Hash: packstore.Hash(hashA), PackID: newA, Offset: 6, StoredLen: 50, RawLen: 100}},
+					{OldPackID: oldB, NewEntry: packstore.IndexEntry{Hash: packstore.Hash(hashB), PackID: newA, Offset: 56, StoredLen: 70, RawLen: 200}},
 				}
 			},
 		},
@@ -441,27 +448,28 @@ func TestCommitRepackRejectsChangedExpectedMappingSets(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
+			packs := packcatalog.New(st)
 			fx := newPackAttachmentFixture(t, st)
 			hashA := packTestHash("a811")
 			hashB := packTestHash("a812")
 			fx.addAttachment(hashA, hashA[:2]+"/"+hashA, 100)
 			fx.addAttachment(hashB, hashB[:2]+"/"+hashB, 200)
 			created := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-			require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+			require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 				PackID: oldA, EntryCount: 1, StoredBytes: 80, CreatedAt: created,
-			}, []store.PackIndexEntry{{
+			}, []packcatalog.PackIndexEntry{{
 				BlobHash: hashA, PackID: oldA, Offset: 6, StoredLen: 80, RawLen: 100,
 			}}))
-			require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+			require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 				PackID: oldB, EntryCount: 1, StoredBytes: 90, CreatedAt: created,
-			}, []store.PackIndexEntry{{
+			}, []packcatalog.PackIndexEntry{{
 				BlobHash: hashB, PackID: oldB, Offset: 6, StoredLen: 90, RawLen: 200,
 			}}))
 
 			tt.mutate(t, st, hashA, hashB)
-			beforeA, err := st.GetAttachmentPackEntry(t.Context(), hashA)
+			beforeA, err := packs.GetAttachmentPackEntry(t.Context(), hashA)
 			require.NoError(err)
-			beforeB, err := st.GetAttachmentPackEntry(t.Context(), hashB)
+			beforeB, err := packs.GetAttachmentPackEntry(t.Context(), hashB)
 			require.NoError(err)
 
 			moves := tt.moves(hashA, hashB)
@@ -469,19 +477,19 @@ func TestCommitRepackRejectsChangedExpectedMappingSets(t *testing.T) {
 			for _, move := range moves {
 				stored += move.NewEntry.StoredLen
 			}
-			err = st.CommitRepack(t.Context(), []string{oldA, oldB}, []store.PackRecord{{
+			err = packs.CommitRepack(t.Context(), []string{oldA, oldB}, []packstore.PackRecord{{
 				PackID: newA, EntryCount: int64(len(moves)), StoredBytes: stored,
 				CreatedAt: created.Add(time.Hour),
 			}}, moves)
 			require.ErrorContains(err, "exact")
 
-			afterA, getErr := st.GetAttachmentPackEntry(t.Context(), hashA)
+			afterA, getErr := packs.GetAttachmentPackEntry(t.Context(), hashA)
 			require.NoError(getErr)
-			afterB, getErr := st.GetAttachmentPackEntry(t.Context(), hashB)
+			afterB, getErr := packs.GetAttachmentPackEntry(t.Context(), hashB)
 			require.NoError(getErr)
 			assert.Equal(beforeA, afterA, "failed swap preserves pre-call mapping A")
 			assert.Equal(beforeB, afterB, "failed swap preserves pre-call mapping B")
-			has, getErr := st.HasPackRecordContext(t.Context(), newA)
+			has, getErr := packs.HasPackRecord(t.Context(), newA)
 			require.NoError(getErr)
 			assert.False(has, "failed exact-set validation cannot publish a new record")
 		})
@@ -492,6 +500,7 @@ func TestDeleteEmptyPackRecordIsReferenceAware(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	const (
@@ -502,27 +511,27 @@ func TestDeleteEmptyPackRecordIsReferenceAware(t *testing.T) {
 	staleHash := packTestHash("f802")
 	fx.addAttachment(liveHash, liveHash[:2]+"/"+liveHash, 100)
 	created := time.Date(2026, 7, 7, 12, 0, 0, 0, time.UTC)
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: livePack, EntryCount: 1, StoredBytes: 80, CreatedAt: created,
-	}, []store.PackIndexEntry{{BlobHash: liveHash, PackID: livePack, Offset: 6, StoredLen: 80, RawLen: 100}}))
-	require.NoError(st.RecordPackedBlobs(t.Context(), store.PackRecord{
+	}, []packcatalog.PackIndexEntry{{BlobHash: liveHash, PackID: livePack, Offset: 6, StoredLen: 80, RawLen: 100}}))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: stalePack, EntryCount: 1, StoredBytes: 90, CreatedAt: created,
-	}, []store.PackIndexEntry{{BlobHash: staleHash, PackID: stalePack, Offset: 6, StoredLen: 90, RawLen: 200}}))
+	}, []packcatalog.PackIndexEntry{{BlobHash: staleHash, PackID: stalePack, Offset: 6, StoredLen: 90, RawLen: 200}}))
 
-	deleted, err := st.DeleteEmptyPackRecord(t.Context(), livePack)
+	deleted, err := packs.DeleteEmptyPackRecord(t.Context(), livePack)
 	require.NoError(err)
 	assert.False(deleted)
-	has, err := st.HasPackRecordContext(t.Context(), livePack)
+	has, err := packs.HasPackRecord(t.Context(), livePack)
 	require.NoError(err)
 	assert.True(has)
 
-	deleted, err = st.DeleteEmptyPackRecord(t.Context(), stalePack)
+	deleted, err = packs.DeleteEmptyPackRecord(t.Context(), stalePack)
 	require.NoError(err)
 	assert.True(deleted)
-	has, err = st.HasPackRecordContext(t.Context(), stalePack)
+	has, err = packs.HasPackRecord(t.Context(), stalePack)
 	require.NoError(err)
 	assert.False(has)
-	entry, err := st.GetAttachmentPackEntry(t.Context(), staleHash)
+	entry, err := packs.GetAttachmentPackEntry(t.Context(), staleHash)
 	require.NoError(err)
 	assert.Nil(entry, "stale index rows are deleted explicitly with the pack record")
 }
@@ -530,16 +539,17 @@ func TestDeleteEmptyPackRecordIsReferenceAware(t *testing.T) {
 func TestRepackMetadataMaintenanceHonorsCancellation(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	const packID = "01hzy3v7q8r9s0t1a2v3w4x6h1"
 
-	_, err := st.PruneUnreferencedPackIndex(ctx)
+	_, err := packs.PruneUnreferenced(ctx)
 	require.ErrorIs(err, context.Canceled)
-	_, err = st.ListPackUsage(ctx)
+	_, err = packs.ListPackUsage(ctx)
 	require.ErrorIs(err, context.Canceled)
-	_, err = st.ListReferencedPackEntries(ctx, packID)
+	_, err = packs.ListReferencedPackEntries(ctx, packID)
 	require.ErrorIs(err, context.Canceled)
-	_, err = st.DeleteEmptyPackRecord(ctx, packID)
+	_, err = packs.DeleteEmptyPackRecord(ctx, packID)
 	require.ErrorIs(err, context.Canceled)
 }

@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -190,7 +191,7 @@ func (s *Store) RefreshArchivedEmailCalendarContext(ctx context.Context, sourceI
 				return err
 			}
 			if summary.Changed > 0 {
-				if err := setArchiveMetadataValueTx(ctx, tx, pendingDerivedEmailRevisionKey, "1"); err != nil {
+				if err := dbcore.SetArchiveMetadataValue(ctx, tx, pendingDerivedEmailRevisionKey, "1"); err != nil {
 					return err
 				}
 			}

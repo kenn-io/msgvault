@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // migrateProviderConsents copies the three per-purpose consent tables into
@@ -19,7 +21,7 @@ func (s *Store) migrateProviderConsents(ctx context.Context) error {
 	}
 	present := legacy[:0]
 	for _, source := range legacy {
-		exists, err := s.tableExistsContext(ctx, source.table)
+		exists, err := dbcore.TableExists(ctx, s.Core(), source.table)
 		if err != nil {
 			return fmt.Errorf("check %s: %w", source.table, err)
 		}

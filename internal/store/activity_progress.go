@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ActivityProjectionCursorContext reads a resumable pass's last committed
@@ -49,6 +51,6 @@ func (s *Store) SetActivityProjectionCursorContext(ctx context.Context, pass, to
 		return fmt.Errorf("encode activity cursor: %w", err)
 	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		return setArchiveMetadataValueTx(ctx, tx, "activity_spine_cursor_"+pass, string(value))
+		return dbcore.SetArchiveMetadataValue(ctx, tx, "activity_spine_cursor_"+pass, string(value))
 	})
 }
