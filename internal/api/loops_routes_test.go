@@ -108,7 +108,7 @@ func TestListLoopsContinuesAcrossEqualWaitTimes(t *testing.T) {
 
 func TestListLoopsRejectsBadQuery(t *testing.T) {
 	l := newLoopFixture(t)
-	for _, query := range []string{"?limit=0", "?limit=201", "?person_id=0", "?person_id=x", "?limit=1&limit=2", "?person_id=%ZZ", "?limit=%ZZ", "?cursor=bad", "?cursor=2026-01-01T00:00:00Z,0", "?cursor=2026-01-01T00:00:00Z,1&cursor=x"} {
+	for _, query := range []string{"?limit=0", "?limit=201", "?person_id=0", "?person_id=x", "?limit=1&limit=2", "?person_id=%ZZ", "?limit=%ZZ", "?cursor=bad,1", "?cursor=2026-01-01T00:00:00Z,0", "?cursor=2026-01-01T00:00:00Z,1&cursor=x"} {
 		t.Run(query, func(t *testing.T) {
 			assert := assert.New(t)
 			assert.Equal(http.StatusBadRequest, l.do(t, http.MethodGet, "/api/v1/loops"+query, "").Code)

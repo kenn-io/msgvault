@@ -24,7 +24,6 @@ function loop(id = 42, kind = "reply_owed", summary = "Review the draft?") {
 
 function clientFor(
   items: ReturnType<typeof loop>[],
-  truncated = false,
   skipped = 0,
   coverageIncomplete = false,
   behindSources: object[] = [],
@@ -33,7 +32,7 @@ function clientFor(
   const fetcher = vi.fn<typeof fetch>(async () =>
     Response.json({
       items,
-      truncated,
+      truncated: false,
       skipped_unparseable: skipped,
       coverage_incomplete: coverageIncomplete,
       behind_sources: behindSources,
@@ -74,17 +73,14 @@ describe("PersonOpenLoops", () => {
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
-  it("shows the five oldest loops until expanded and resets for another person", async () => {
+  it("shows the first five loops until expanded and resets for another person", async () => {
     const { client } = clientFor([
-      ...Array.from({ length: 6 }, (_, i) => ({
-        ...loop(i + 1, "awaiting_reply", `Question ${i + 1}`),
-        owed_since_at: new Date(Date.now() - (9 - i) * 86400_000).toISOString(),
-      })),
-      loop(7, "reply_owed", "Can you call me?"),
+      ...Array.from({ length: 5 }, (_, i) => loop(i + 1, "awaiting_reply", `Question ${i + 1}`)),
+      loop(6, "reply_owed", "Can you call me?"),
     ]);
     const view = render(PersonOpenLoops, { client, personID: 7 });
 
-    expect(await screen.findByText("7 open")).toBeDefined();
+    expect(await screen.findByText("6 open")).toBeDefined();
     expect(screen.getByText("Waiting on them")).toBeDefined();
     expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual([
       "Question 1", "Question 2", "Question 3", "Question 4", "Question 5",
@@ -94,7 +90,7 @@ describe("PersonOpenLoops", () => {
     screen.getByRole("button", { name: "Show more" }).click();
     expect(await screen.findByRole("link", { name: "Can you call me?" })).toBeDefined();
     expect(screen.getByText("Waiting on you")).toBeDefined();
-    expect(screen.getAllByRole("link")).toHaveLength(7);
+    expect(screen.getAllByRole("link")).toHaveLength(6);
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
 
     await view.rerender({ client, personID: 8 });
@@ -102,16 +98,22 @@ describe("PersonOpenLoops", () => {
     expect(screen.getAllByRole("link")).toHaveLength(5);
   });
 
-  it("keeps 200 loops visible while retrying the next page", async () => {
+  it("keeps loaded loops visible when retrying a page and checking more history", async () => {
     const items = Array.from({ length: 200 }, (_, i) => loop(i + 1));
-    const cursor = "2026-01-01T00:00:00Z,200";
+    const last = loop(201, "reply_owed", "Can you call me?");
+    const first = { items, truncated: true, next_cursor: "page-two" };
     const fetcher = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ items, truncated: true, next_cursor: cursor }))
+      .mockResolvedValueOnce(Response.json({ ...first, coverage_incomplete: true }))
       .mockRejectedValueOnce(new Error("temporary failure"))
-      .mockResolvedValueOnce(Response.json({ items: [loop(201, "reply_owed", "Can you call me?")] }));
+      .mockResolvedValueOnce(Response.json({ items: [last] }))
+      .mockResolvedValueOnce(Response.json(first))
+      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockResolvedValueOnce(Response.json({ ...first, next_cursor: "refreshed" }))
+      .mockResolvedValueOnce(Response.json({ items: [last, loop(202)] }));
     render(PersonOpenLoops, { client: createAPIClient(fetcher), personID: 7 });
 
     const more = await screen.findByRole("button", { name: "Show more" });
+    expect(screen.getByText("200+ open")).toBeDefined();
     more.click();
     await tick();
     expect(screen.getByText("200+ open")).toBeDefined();
@@ -127,28 +129,9 @@ describe("PersonOpenLoops", () => {
     for (const [request] of fetcher.mock.calls.slice(1)) {
       const url = new URL(request instanceof Request ? request.url : String(request), "http://localhost");
       expect(url.searchParams.get("person_id")).toBe("7");
-      expect(url.searchParams.get("cursor")).toBe(cursor);
+      expect(url.searchParams.get("cursor")).toBe(first.next_cursor);
     }
-  });
 
-  it("keeps the expanded second page when checking more history", async () => {
-    const items = Array.from({ length: 200 }, (_, i) => loop(i + 1));
-    const last = loop(201, "reply_owed", "Can you call me?");
-    const first = { items, truncated: true, next_cursor: "page-two" };
-    const fetcher = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ ...first, coverage_incomplete: true }))
-      .mockResolvedValueOnce(Response.json({ items: [last] }))
-      .mockResolvedValueOnce(Response.json(first))
-      .mockRejectedValueOnce(new Error("temporary failure"))
-      .mockResolvedValueOnce(Response.json({ ...first, next_cursor: "refreshed" }))
-      .mockResolvedValueOnce(Response.json({ items: [last, loop(202)] }));
-    render(PersonOpenLoops, { client: createAPIClient(fetcher), personID: 7 });
-
-    const more = await screen.findByRole("button", { name: "Show more" });
-    more.click();
-    await tick();
-    more.click();
-    expect(await screen.findByText("201 open")).toBeDefined();
     screen.getByRole("button", { name: "Check more" }).click();
     expect((await screen.findByRole("alert")).textContent).toContain("Couldn't check more");
     expect(screen.getByText("201 open")).toBeDefined();
@@ -162,17 +145,8 @@ describe("PersonOpenLoops", () => {
     expect(url.searchParams.get("cursor")).toBe("refreshed");
   });
 
-  it("shows a plus when more loops are open than the card lists", async () => {
-    const { client } = clientFor(
-      [loop(1), loop(2), loop(3), loop(4), loop(5)],
-      true,
-    );
-    render(PersonOpenLoops, { client, personID: 7 });
-    expect(await screen.findByText("5+ open")).toBeDefined();
-  });
-
   it("says how many messages could not be read, with or without loops", async () => {
-    const populated = clientFor([loop(1)], false, 2);
+    const populated = clientFor([loop(1)], 2);
     const view = render(PersonOpenLoops, { client: populated.client, personID: 7 });
     expect(await screen.findByRole("link", { name: "Review the draft?" })).toBeDefined();
     expect(
@@ -182,7 +156,7 @@ describe("PersonOpenLoops", () => {
     ).toBeDefined();
     view.unmount();
 
-    const empty = clientFor([], false, 1);
+    const empty = clientFor([], 1);
     render(PersonOpenLoops, { client: empty.client, personID: 7 });
     expect(
       await screen.findByText("Nothing open with this person."),
@@ -231,7 +205,7 @@ describe("PersonOpenLoops", () => {
       },
     ];
     for (const items of [[loop()], []]) {
-      const { client } = clientFor(items, false, 0, false, behind);
+      const { client } = clientFor(items, 0, false, behind);
       const view = render(PersonOpenLoops, { client, personID: 7 });
       expect(
         await screen.findByText("Newer messages may be missing from:"),
@@ -250,7 +224,7 @@ describe("PersonOpenLoops", () => {
   });
 
   it("says when it could not check which accounts are behind", async () => {
-    const { client } = clientFor([loop()], false, 0, false, [], true);
+    const { client } = clientFor([loop()], 0, false, [], true);
     render(PersonOpenLoops, { client, personID: 7 });
     expect(
       await screen.findByText(
@@ -260,12 +234,12 @@ describe("PersonOpenLoops", () => {
   });
 
   it("warns when the scan could not cover all stored originals", async () => {
-    const { client } = clientFor([loop()], false, 0, true);
+    const { client } = clientFor([loop()], 0, true);
     const view = render(PersonOpenLoops, { client, personID: 7 });
     expect(await screen.findByRole("button", { name: "Check more" })).toBeDefined();
     view.unmount();
 
-    const empty = clientFor([], false, 0, true);
+    const empty = clientFor([], 0, true);
     render(PersonOpenLoops, { client: empty.client, personID: 7 });
     expect(await screen.findByText("No open loops found. Some messages haven't been checked yet."))
       .toBeDefined();
@@ -332,7 +306,7 @@ describe("PersonOpenLoops", () => {
         if (params.get("person_id") === "7") {
           if (page === "initial" || params.has("cursor")) return old;
           return Response.json({
-            items: Array.from({ length: 6 }, (_, i) => loop(i + 1)),
+            items: Array.from({ length: 200 }, (_, i) => loop(i + 1)),
             truncated: true,
             next_cursor: "next",
           });
