@@ -74,7 +74,7 @@ func (a *storeAPIAdapter) chatCommand(args []string, cwd string) ([]string, *cob
 		}
 		return args[:3], a.metaSyncCommand(args[1])
 	}
-	if len(args) > 1 && args[0] == "sync-beeper" && args[1] == "reanchor" {
+	if len(args) > 1 && args[0] == syncBeeperCommandName && args[1] == "reanchor" {
 		return args[:2], newSyncBeeperReanchorCmd(func(cmd *cobra.Command, opts chatsync.BeeperReanchorOptions) (report *beeper.ReanchorReport, err error) {
 			run := a.runChatRequest // a preview changes nothing, conversation tiers included
 			if opts.Apply {
@@ -125,7 +125,7 @@ func (a *storeAPIAdapter) metaSyncCommand(source string) *cobra.Command {
 
 func (a *storeAPIAdapter) accountSyncCommand(args []string, cwd string) *cobra.Command {
 	switch args[0] {
-	case "sync-beeper":
+	case syncBeeperCommandName:
 		if !attachmentProducingCommand(args) {
 			return nil // repair-merged does not sync
 		}

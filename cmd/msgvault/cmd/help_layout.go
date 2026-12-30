@@ -182,7 +182,7 @@ var topLevelCommandGroups = map[string]string{
 	"stats":                    helpGroupRead,
 	"timeline":                 helpGroupRead,
 	"sync":                     helpGroupSources,
-	"sync-beeper":              helpGroupSources,
+	syncBeeperCommandName:      helpGroupSources,
 	"sync-calendar":            helpGroupSources,
 	"sync-carddav":             helpGroupSources,
 	"sync-chatwoot":            helpGroupSources,
