@@ -723,7 +723,6 @@ describe('SourcesWorkspace', () => {
     await screen.findByText(notice);
     expect(screen.queryByText("Couldn't start the sync.")).toBeNull();
     expect(screen.getByRole('button', { name: 'Sync now Archive' }).textContent).toContain('Sync now');
-    expect(events).toEqual([]);
 
     latest = run('completed', 3, { id: 10 });
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
@@ -733,6 +732,7 @@ describe('SourcesWorkspace', () => {
     pending = false;
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
+    expect(events).toEqual([]);
   });
 
   it.each([
