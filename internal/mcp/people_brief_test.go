@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 const briefParagraphFixture = "Last time you talked (Aug 29, chat): they were preparing for a role change. " +
@@ -22,8 +23,8 @@ func briefProfileFixture() *peoplebrowser.PersonProfile {
 	return &peoplebrowser.PersonProfile{
 		Person: store.Person{ID: 7, VCardUID: "person-7"},
 		ContactState: &store.ContactState{
-			PersonID: 7, LastContactAt: &lastContact, LastContactChannel: store.ChannelChat,
-			InferredChannel: store.ChannelEmail, InteractionCount: 42, ComputedAt: generated,
+			PersonID: 7, LastContactAt: &lastContact, LastContactChannel: activityrecord.ChannelChat,
+			InferredChannel: activityrecord.ChannelEmail, InteractionCount: 42, ComputedAt: generated,
 		},
 		Brief: &peoplebrowser.PersonBrief{
 			Version: 2, Status: "current", GeneratedAt: generated,

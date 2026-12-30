@@ -30,7 +30,7 @@ func (s *Store) RegisterMicrosoftMail(ctx context.Context, source *Source, sourc
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO collection_sources (collection_id, source_id) SELECT id, ? FROM collections WHERE name = ?`), source.ID, DefaultCollectionName); err != nil {
+			if err := s.addToDefaultCollection(ctx, tx, source.ID); err != nil {
 				return err
 			}
 		}

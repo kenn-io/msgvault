@@ -304,7 +304,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	}
 	note, err := st.PersistMessage(&store.MessagePersistData{Message: &store.Message{SourceID: src.ID, SourceMessageID: "meeting-note", MessageType: "meeting_transcript"}, Conversation: &store.ConversationPersistData{SourceConversationID: "meeting-note", ConversationType: "meeting"}, RawMIME: []byte(`{"summary_text":"Meeting"}`), RawFormat: "granola_json"})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("Selected", "", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Selected", "", []int64{src.ID})
 	requirements.NoError(err)
 	hash := strings.Repeat("a", 64)
 	path, err := msgexport.StoragePath(cfg.AttachmentsDir(), hash)

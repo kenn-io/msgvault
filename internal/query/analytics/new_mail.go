@@ -9,6 +9,20 @@ import (
 	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
+// ArchiveWhileCacheEmpty lets the first sync list saved mail before the
+// first nonempty cache is published. Paging works only while the archive isn't
+// changing.
+func (e *Engine) ArchiveWhileCacheEmpty() *LiveExploreEngine {
+	if e.live == nil {
+		return nil
+	}
+	state, err := cachepub.ReadCacheSyncState(e.AnalyticsDir())
+	if err != nil || state.LastMessageID != 0 {
+		return nil
+	}
+	return e.live
+}
+
 // AddNewMail adds saved email to the newest unfiltered page and returns
 // the number of rows shown that aren't in the cache.
 func (e *Engine) AddNewMail(ctx context.Context, page *query.ExploreResponse, limit int) (int, error) {

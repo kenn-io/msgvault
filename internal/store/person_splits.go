@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 )
@@ -427,12 +429,12 @@ func (s *Store) splitPersonMergeOnce(
 		if err != nil {
 			return err
 		}
-		accountRevision, err := readAccountIdentityRevision(boundQuerier{ctx: ctx, q: tx})
+		accountRevision, err := dbcore.AccountIdentityRevision(ctx, tx)
 		if err != nil {
 			return err
 		}
 		if err := s.recomputePersonSplitActivityTx(
-			ctx, tx, request.SourcePersonID, newPersonID, ContactRevisions{
+			ctx, tx, request.SourcePersonID, newPersonID, activityrecord.Revisions{
 				IdentityRevision: identityRevision, AccountIdentityRevision: accountRevision,
 			},
 		); err != nil {
@@ -2516,7 +2518,7 @@ func (s *Store) recomputePersonSplitActivityTx(
 	ctx context.Context,
 	tx *loggedTx,
 	sourceID, newPersonID int64,
-	revisions ContactRevisions,
+	revisions activityrecord.Revisions,
 ) error {
 	contactIDs, err := s.reclassifyPersonActivityTx(
 		ctx, tx, []int64{sourceID, newPersonID}, revisions,
@@ -2525,7 +2527,7 @@ func (s *Store) recomputePersonSplitActivityTx(
 		return err
 	}
 	for _, personID := range contactIDs {
-		if err := s.recomputeContactStateTx(ctx, tx, personID, revisions, true); err != nil {
+		if err := activityrecord.RecomputeContact(ctx, s.coreTx(tx), s.ActivityRules(), personID, revisions, true); err != nil {
 			return err
 		}
 	}

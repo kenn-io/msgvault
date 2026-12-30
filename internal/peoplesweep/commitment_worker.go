@@ -50,7 +50,7 @@ type CommitmentStore interface {
 	CommitmentSources(ctx context.Context, q CommitmentQuery) ([]CommitmentSource, []int64, error)
 	SaveCommitmentReads(ctx context.Context, reads []CommitmentRead) error
 	ReserveCommitmentBudget(ctx context.Context, r CommitmentReservation) error
-	SettleCommitmentBudget(ctx context.Context, utcDate string, reserved, actual Usage) error
+	SettleCommitmentRunBudget(ctx context.Context, r CommitmentReservation, actual Usage) error
 }
 
 // commitmentPass reads unread messages once, after the people in a run.
@@ -214,10 +214,11 @@ func (p *commitmentPass) call(ctx context.Context, personID int64, sources []Com
 	}
 	estimate := Usage{Requests: 1, InputTokens: tokens.InputTokens, OutputTokens: tokens.OutputTokens, EstimatedCostMicroUSD: cost}
 	day := p.now.UTC().Format(time.DateOnly)
-	if err := p.Commitments.ReserveCommitmentBudget(ctx, CommitmentReservation{
+	reservation := CommitmentReservation{
 		RunID: p.runID, PersonID: personID, UTCDate: day,
 		PersonUsage: p.person, RunUsage: p.usage, Estimate: estimate, Budget: budget,
-	}); err != nil {
+	}
+	if err := p.Commitments.ReserveCommitmentBudget(ctx, reservation); err != nil {
 		return nil, err
 	}
 	started := false
@@ -238,7 +239,7 @@ func (p *commitmentPass) call(ctx context.Context, personID int64, sources []Com
 	}
 	settleCtx, cancel := personSweepCleanupContext(ctx)
 	defer cancel()
-	if err := p.Commitments.SettleCommitmentBudget(settleCtx, day, estimate, actual); err != nil {
+	if err := p.Commitments.SettleCommitmentRunBudget(settleCtx, reservation, actual); err != nil {
 		return nil, errors.Join(runErr, err)
 	}
 	if p.usage, err = p.usage.Add(actual); err != nil {

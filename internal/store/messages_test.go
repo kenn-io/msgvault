@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -1513,7 +1514,7 @@ func TestPersistRepairMessageSerializesIdentityGuardRevalidation(t *testing.T) {
 	}()
 
 	if fixture.Store.IsPostgreSQL() {
-		waitForPostgreSQLLockWait(t, fixture.Store,
+		activityfixture.WaitForLockWait(t, fixture.Store,
 			"%SELECT id, source_id, source_message_id%FROM messages%FOR UPDATE%")
 	} else {
 		require.Eventually(func() bool {
@@ -1572,7 +1573,7 @@ func TestPersistRepairMessageLocksParticipantDirectoryBeforeIdentityGuard(t *tes
 		)
 		result <- persistErr
 	}()
-	waitForPostgreSQLLockWait(t, fixture.Store, "%pg_advisory_xact_lock%")
+	activityfixture.WaitForLockWait(t, fixture.Store, "%pg_advisory_xact_lock%")
 
 	var messageID int64
 	require.NoError(blocker.QueryRowContext(ctx,
@@ -2657,7 +2658,7 @@ func TestEnsurePhoneParticipantContextCancelsBlockedNameBackfill(t *testing.T) {
 			assert.Fail(t, "phone participant write did not stop after releasing its blocker")
 		}
 	})
-	waitForPostgreSQLLockWait(t, st, "%UPDATE participants SET display_name =%")
+	activityfixture.WaitForLockWait(t, st, "%UPDATE participants SET display_name =%")
 	cancel()
 	select {
 	case err := <-result:

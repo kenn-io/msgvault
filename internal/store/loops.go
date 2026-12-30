@@ -20,6 +20,7 @@ import (
 	"github.com/gotd/td/tg"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -70,7 +71,7 @@ type LoopMessage struct {
 	ID             int64
 	ConversationID int64
 	OccurredAt     time.Time
-	Direction      ActivityDirection
+	Direction      activityrecord.Direction
 	// FromAddress preserves the archived sender envelope across participant merges.
 	FromAddress string
 	Sender      LoopParticipant
@@ -503,7 +504,7 @@ func (s *Store) loopOwnerIdentities(ctx context.Context) (loopOwners, error) {
 // loopMessages loads and classifies messages, keeping the order of ids and
 // leaving out those the activity rules do not count.
 //
-// ClassifyActivityCandidate sees you only through an account address of the
+// activityrecord.Classify sees you only through an account address of the
 // message's own source. Here any participant that holds an address of any of
 // your accounts, and any person who holds one, is you. A question sent to an
 // alias you linked in the Directory reads as inbound, a reply from one reads
@@ -513,7 +514,7 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	candidates, err := s.LoadActivityCandidatesByIDContext(ctx, ids)
+	candidates, err := activityrecord.LoadCandidates(ctx, s.db, s.ActivityRules(), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -535,14 +536,14 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 		m := details[c.MessageID]
 		m.ID, m.ConversationID = c.MessageID, *c.ConversationID
 		m.Sender.ParticipantID = resolvedLoopSenderID(m.Sender.ParticipantID, c.Counterparts)
-		m.Direction = ClassifyActivityCandidate(c, DefaultMaxDirectActivityCounterparts).Direction
+		m.Direction = activityrecord.Classify(c, activityrecord.DefaultMaxDirectCounterparts).Direction
 		for _, at := range []*time.Time{c.SentAt, c.ReceivedAt, c.InternalDate} {
-			if ActivityUsableTime(at) {
+			if activityrecord.UsableTime(at) {
 				m.OccurredAt = *at
 				break
 			}
 		}
-		ownerLinked := activityOwnerLinked(c.Counterparts)
+		ownerLinked := activityrecord.OwnerLinked(c.Counterparts)
 		recipientIsOwner := false
 		for _, cp := range c.Counterparts {
 			p := participants[cp.ParticipantID]
@@ -563,11 +564,11 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 		}
 		switch {
 		case m.Sender.IsOwner:
-			m.Direction = DirectionOutbound
-		case recipientIsOwner && m.Direction == DirectionObserved:
-			m.Direction = DirectionInbound
-		case c.directChatReceived() && m.Direction == DirectionObserved:
-			m.Direction = DirectionInbound
+			m.Direction = activityrecord.DirectionOutbound
+		case recipientIsOwner && m.Direction == activityrecord.DirectionObserved:
+			m.Direction = activityrecord.DirectionInbound
+		case c.DirectChatReceived() && m.Direction == activityrecord.DirectionObserved:
+			m.Direction = activityrecord.DirectionInbound
 		}
 		byID[m.ID] = m
 	}
@@ -583,7 +584,7 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 // resolvedLoopSenderID uses a lone From snapshot when an older or partially
 // repaired email has no messages.sender_id. Multiple distinct From
 // participants remain ambiguous and do not name a sender.
-func resolvedLoopSenderID(senderID int64, counterparts []ActivityCounterpart) int64 {
+func resolvedLoopSenderID(senderID int64, counterparts []activityrecord.Counterpart) int64 {
 	if senderID != 0 {
 		return senderID
 	}
@@ -681,7 +682,7 @@ func (s *Store) restoreImportedTelegramQuestions(ctx context.Context, ids []int6
 	return nil
 }
 
-func (s *Store) loopParticipants(ctx context.Context, candidates []ActivityCandidate) (map[int64]LoopParticipant, error) {
+func (s *Store) loopParticipants(ctx context.Context, candidates []activityrecord.Candidate) (map[int64]LoopParticipant, error) {
 	seen := map[int64]struct{}{}
 	var ids []int64
 	for _, c := range candidates {

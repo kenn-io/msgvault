@@ -19,7 +19,7 @@ func TestResolveAccountNumericIdentifierRemainsToken(t *testing.T) {
 	numeric, err := f.Store.GetOrCreateSource("synctech-sms", "15551234567")
 	require.NoError(err)
 
-	scope, err := ResolveAccount(f.Store, "15551234567")
+	scope, err := ResolveAccountContext(t.Context(), f.Store, "15551234567")
 	require.NoError(err)
 	require.NotNil(scope.Source)
 	assert.Equal(numeric.ID, scope.Source.ID)
@@ -38,7 +38,7 @@ func TestResolveAccountPreservesPrimaryThenCalendarOrdering(t *testing.T) {
 	require.NoError(err)
 	require.NoError(f.Store.UpdateSourceSyncConfig(t.Context(), calendar.ID, string(config)))
 
-	scope, err := ResolveAccount(f.Store, primary.Identifier)
+	scope, err := ResolveAccountContext(t.Context(), f.Store, primary.Identifier)
 	require.NoError(err)
 	assert.Equal([]int64{primary.ID, calendar.ID}, scope.SourceIDs())
 }
@@ -48,10 +48,10 @@ func TestResolveCollection(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		f := storetest.New(t)
-		_, err := f.Store.CreateCollection("Team", "", []int64{f.Source.ID})
+		_, err := f.Store.CreateCollectionContext(t.Context(), "Team", "", []int64{f.Source.ID})
 		require.NoError(err, "CreateCollection")
 
-		scope, err := ResolveCollection(f.Store, "Team")
+		scope, err := ResolveCollection(t.Context(), f.Store, "Team")
 
 		require.NoError(err, "ResolveCollection")
 		require.NotNil(scope.Collection, "collection")
@@ -64,7 +64,7 @@ func TestResolveCollection(t *testing.T) {
 		assert := assert.New(t)
 		f := storetest.New(t)
 
-		scope, err := ResolveCollection(f.Store, "")
+		scope, err := ResolveCollection(t.Context(), f.Store, "")
 
 		require.NoError(err, "ResolveCollection")
 		assert.Nil(scope.Collection, "collection")
@@ -76,7 +76,7 @@ func TestResolveCollection(t *testing.T) {
 		assert := assert.New(t)
 		f := storetest.New(t)
 
-		_, err := ResolveCollection(f.Store, f.Source.Identifier)
+		_, err := ResolveCollection(t.Context(), f.Store, f.Source.Identifier)
 
 		require.Error(err, "ResolveCollection")
 		assert.Equal(opserr.KindInvalid, opserr.KindOf(err), "error kind")
@@ -89,7 +89,7 @@ func TestResolveCollection(t *testing.T) {
 		assert := assert.New(t)
 		f := storetest.New(t)
 
-		_, err := ResolveCollection(f.Store, "missing")
+		_, err := ResolveCollection(t.Context(), f.Store, "missing")
 
 		require.Error(err, "ResolveCollection")
 		assert.Equal(opserr.KindNotFound, opserr.KindOf(err), "error kind")
@@ -103,10 +103,10 @@ func TestResolveCollection(t *testing.T) {
 		sharedName := "shared-name"
 		_, err := f.Store.GetOrCreateSource("mbox", sharedName)
 		require.NoError(err, "GetOrCreateSource")
-		_, err = f.Store.CreateCollection(sharedName, "", []int64{f.Source.ID})
+		_, err = f.Store.CreateCollectionContext(t.Context(), sharedName, "", []int64{f.Source.ID})
 		require.NoError(err, "CreateCollection")
 
-		scope, err := ResolveCollection(f.Store, sharedName)
+		scope, err := ResolveCollection(t.Context(), f.Store, sharedName)
 
 		require.NoError(err, "ResolveCollection")
 		require.NotNil(scope.Collection, "collection")
@@ -116,7 +116,7 @@ func TestResolveCollection(t *testing.T) {
 
 func TestRenameErrors(t *testing.T) {
 	f := storetest.New(t)
-	_, err := f.Store.CreateCollection("Team", "", []int64{f.Source.ID})
+	_, err := f.Store.CreateCollectionContext(t.Context(), "Team", "", []int64{f.Source.ID})
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, newName string

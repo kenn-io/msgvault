@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
@@ -65,7 +66,7 @@ func NewStoreSources(st *store.Store, cfg *config.Config) (Sources, error) {
 // activityState refuses reads across a timezone rebuild and reports whether
 // the index is unbuilt or behind the archive.
 func activityState(ctx context.Context, st *store.Store, loc *time.Location) (uninitialized, pending bool, err error) {
-	transition, err := st.ActivityTimezoneTransitionContext(ctx)
+	transition, err := activityrecord.ReadTimezoneTransition(ctx, st.Core())
 	if err != nil {
 		return false, false, err
 	}

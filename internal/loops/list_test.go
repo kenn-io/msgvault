@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
@@ -57,7 +58,7 @@ func TestListReplyOwedAndAwaiting(t *testing.T) {
 	assert.Equal(loops.AwaitingReply, result.Loops[0].Kind)
 	assert.Equal(owed, result.Loops[1].Anchor.ID)
 	assert.Equal(loops.ReplyOwed, result.Loops[1].Kind)
-	assert.Equal(store.ChannelEmail, result.Loops[1].Channel)
+	assert.Equal(activityrecord.ChannelEmail, result.Loops[1].Channel)
 }
 
 // endingContext ends with a chosen error when end is called, so a test can
@@ -867,7 +868,7 @@ func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	require.NoError(err)
 	require.Len(result.Loops, 1)
 	assert.Equal(question, result.Loops[0].Anchor.ID)
-	assert.Equal(store.ChannelChat, result.Loops[0].Channel)
+	assert.Equal(activityrecord.ChannelChat, result.Loops[0].Channel)
 	assert.Zero(counted.originals, "chat detection must skip email MIME evidence")
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -229,7 +230,7 @@ func TestPersonTiersRefuseWhileTheProjectionRebuilds(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	p := newTierPeople(t)
-	_, err := p.f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
+	_, err := activityrepo.New(p.f.Store).ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
 	require.NoError(err)
 	_, err = p.f.Store.PreviewPersonTiersContext(t.Context(), tierOptions())
 	require.ErrorIs(err, store.ErrPersonTierRebuilding)
@@ -240,7 +241,7 @@ func TestPersonTiersRefuseWhileTheProjectionRebuilds(t *testing.T) {
 	assert.Equal("America/New_York", after.Projection.Timezone)
 	assert.Len(after.People, 3, "the same people are listed once the rebuild finishes")
 
-	_, err = p.f.Store.ClaimActivityDirectLimitTransitionContext(t.Context(), 10)
+	_, err = activityrepo.New(p.f.Store).ClaimActivityDirectLimitTransitionContext(t.Context(), 10)
 	require.NoError(err)
 	_, err = p.f.Store.PreviewPersonTiersContext(t.Context(), tierOptions())
 	require.ErrorIs(err, store.ErrPersonTierRebuilding)

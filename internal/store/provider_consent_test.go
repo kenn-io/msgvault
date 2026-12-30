@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 // insertRawConsentProfiles stores one fingerprint in all three profile tables
@@ -54,31 +56,31 @@ func TestProviderConsentPurposeExact(t *testing.T) {
 	active, err := st.HasActivePersonInferenceConsent(ctx, fingerprint)
 	require.NoError(err)
 	assert.True(active)
-	active, err = st.HasActivePersonEnrichmentConsent(ctx, fingerprint)
+	active, err = enrichment.New(st).HasActivePersonEnrichmentConsent(ctx, fingerprint)
 	require.NoError(err)
 	assert.False(active, "an inference grant must not authorize enrichment")
 	active, err = st.HasActivePersonSemanticEmbeddingConsent(ctx, fingerprint)
 	require.NoError(err)
 	assert.False(active, "an inference grant must not authorize semantic embeddings")
 
-	require.NoError(st.EnqueuePersonEnrichmentContext(ctx, EnrichmentTriggerInput{
+	require.NoError(enrichment.New(st).EnqueuePersonEnrichmentContext(ctx, ledger.TriggerInput{
 		PersonID: personID, ProfileFingerprint: fingerprint,
 		Kind: personenrichment.TriggerManual, Generation: "manual:purpose-exact",
 		DueAt: time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC),
 	}))
-	work, err := st.ListPersonEnrichmentWorkContext(ctx, PersonEnrichmentWorkFilter{
+	work, err := enrichment.New(st).ListPersonEnrichmentWorkContext(ctx, enrichment.PersonEnrichmentWorkFilter{
 		PersonID: personID, ProfileFingerprint: fingerprint, Limit: 10,
 	})
 	require.NoError(err)
 	assert.Empty(work, "enrichment work must wait for an enrichment grant")
 
-	_, created, err = st.GrantPersonEnrichmentConsent(ctx, fingerprint, "cli")
+	_, created, err = enrichment.New(st).GrantPersonEnrichmentConsent(ctx, fingerprint, "cli")
 	require.NoError(err)
 	require.True(created)
 	revoked, err := st.RevokeAllPersonInferenceConsents(ctx, "cli")
 	require.NoError(err)
 	assert.Equal(int64(1), revoked)
-	active, err = st.HasActivePersonEnrichmentConsent(ctx, fingerprint)
+	active, err = enrichment.New(st).HasActivePersonEnrichmentConsent(ctx, fingerprint)
 	require.NoError(err)
 	assert.True(active, "revoking all inference grants must leave enrichment active")
 	active, err = st.HasActivePersonInferenceConsent(ctx, fingerprint)
@@ -96,12 +98,12 @@ func TestProviderConsentIDsGrowWithinPurpose(t *testing.T) {
 
 	first, _, err := st.GrantPersonInferenceConsent(ctx, fingerprint, "cli")
 	require.NoError(err)
-	enrichment, _, err := st.GrantPersonEnrichmentConsent(ctx, fingerprint, "cli")
+	enrichmentGrant, _, err := enrichment.New(st).GrantPersonEnrichmentConsent(ctx, fingerprint, "cli")
 	require.NoError(err)
 	semantic, _, err := st.GrantPersonSemanticEmbeddingConsent(ctx, fingerprint, "cli")
 	require.NoError(err)
 	assert.Equal(int64(1), first.ID)
-	assert.Equal(int64(1), enrichment.ID)
+	assert.Equal(int64(1), enrichmentGrant.ID)
 	assert.Equal(int64(1), semantic.ID)
 
 	again, created, err := st.GrantPersonInferenceConsent(ctx, fingerprint, "cli")
@@ -121,7 +123,7 @@ func TestProviderConsentIDsGrowWithinPurpose(t *testing.T) {
 	}
 	assert.Equal([]int64{1, 2, 3}, ids)
 
-	status, err := st.PersonEnrichmentConsentStatus(ctx, fingerprint)
+	status, err := enrichment.New(st).PersonEnrichmentConsentStatus(ctx, fingerprint)
 	require.NoError(err)
 	require.NotNil(status.Consent)
 	assert.Equal(int64(1), status.Consent.ID, "inference grants must not advance enrichment IDs")

@@ -84,10 +84,10 @@ func TestStore_CollectionSourceDeletedCount(t *testing.T) {
 	del := f.CreateMessage("coll-src-del-1")
 	setDeletedFromSource(t.Context(), f, del)
 
-	_, err := f.Store.CreateCollection("team", "", []int64{f.Source.ID})
+	_, err := f.Store.CreateCollectionContext(t.Context(), "team", "", []int64{f.Source.ID})
 	require.NoError(err, "CreateCollection")
 
-	coll, err := f.Store.GetCollectionByName("team")
+	coll, err := f.Store.GetCollectionByNameContext(t.Context(), "team")
 	require.NoError(err, "GetCollectionByName")
 	require.NotNil(coll, "collection")
 

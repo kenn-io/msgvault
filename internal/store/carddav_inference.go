@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/vcard"
 )
@@ -1067,8 +1068,8 @@ func (s *Store) getCardDAVInferenceExportStateTx(
 	if err != nil {
 		return carddavrecord.InferenceExportState{}, fmt.Errorf("load person inference export state: %w", err)
 	}
-	state.ApprovedConnectionGeneration = nullInt64Pointer(generation)
-	state.ApprovedAddressBookID = nullInt64Pointer(bookID)
+	state.ApprovedConnectionGeneration = dbcore.NullInt64(generation)
+	state.ApprovedAddressBookID = dbcore.NullInt64(bookID)
 	return state, nil
 }
 
