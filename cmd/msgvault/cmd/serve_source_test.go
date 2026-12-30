@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -546,7 +547,7 @@ func TestDaemonGmailInventoryRevokedGrant(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		terminal, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 		require.NoError(t, err)
-		defer terminal.Close()
+		defer func() { _ = terminal.Close() }()
 		require.True(t, isatty.IsTerminal(terminal.Fd()))
 		original := os.Stdin
 		os.Stdin = terminal
@@ -571,7 +572,7 @@ func TestDaemonGmailInventoryRevokedGrant(t *testing.T) {
 	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
 	source, err := a.store.GetOrCreateSource(sourceTypeGmail, scopeEscalationAccount)
 	require.NoError(t, err)
-	_, stderr, err := runDaemonSource(t.Context(), t, a, "diagnose-gmail-inventory", "--source-id", fmt.Sprint(source.ID))
+	_, stderr, err := runDaemonSource(t.Context(), t, a, "diagnose-gmail-inventory", "--source-id", strconv.FormatInt(source.ID, 10))
 	require.EqualError(t, err, cliSubprocessExitSentinel)
 	assert.Contains(t, stderr, "expired or revoked")
 	assert.Contains(t, stderr, "msgvault add-account "+scopeEscalationAccount+" --force")
