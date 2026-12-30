@@ -90,7 +90,7 @@ func TestTwentyCommandsUseSavedConfiguration(t *testing.T) {
 	cfg.Twenty = []config.TwentySource{twentySourceConfig("work")}
 	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
 	for _, command := range []string{"add-twenty", "sync-twenty"} {
-		_, stderr, err := runDaemonSource(t, t.Context(), adapter, command, "missing")
+		_, stderr, err := runDaemonSource(t.Context(), t, adapter, command, "missing")
 		require.EqualError(t, err, cliSubprocessExitSentinel)
 		assert.Contains(t, stderr, "configured: work")
 	}
@@ -204,11 +204,11 @@ func TestTwentyManualMultipleSourcesRefreshesEarlierWritesOnFailure(t *testing.T
 	}
 	adapter := &storeAPIAdapter{store: st, config: cfg}
 	for _, name := range []string{"first", "second"} {
-		out, stderr, err := runDaemonSource(t, t.Context(), adapter, "add-twenty", name)
+		out, stderr, err := runDaemonSource(t.Context(), t, adapter, "add-twenty", name)
 		require.NoError(err, stderr)
 		assert.Contains(out, "Twenty source "+name+" registered.")
 	}
-	_, stderr, err := runDaemonSource(t, t.Context(), adapter, "sync-twenty")
+	_, stderr, err := runDaemonSource(t.Context(), t, adapter, "sync-twenty")
 	require.EqualError(err, cliSubprocessExitSentinel)
 	assert.Contains(stderr, "discovery unavailable")
 	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), "twenty", "first")
@@ -244,7 +244,7 @@ func TestSyncTwentyContinuesAfterSourceImportFailure(t *testing.T) {
 		}
 		return secondClient, nil
 	}
-	out, stderr, err := runDaemonSource(t, t.Context(), &storeAPIAdapter{store: st, config: cfg}, "sync-twenty")
+	out, stderr, err := runDaemonSource(t.Context(), t, &storeAPIAdapter{store: st, config: cfg}, "sync-twenty")
 
 	require.EqualError(err, cliSubprocessExitSentinel)
 	assert.Contains(stderr, "twenty sync first failed: first discovery unavailable")
@@ -289,7 +289,7 @@ func TestSyncTwentyStopsAfterCanceledSource(t *testing.T) {
 		}
 		return secondClient, nil
 	}
-	_, stderr, err := runDaemonSource(t, ctx, &storeAPIAdapter{store: st, config: cfg}, "sync-twenty")
+	_, stderr, err := runDaemonSource(ctx, t, &storeAPIAdapter{store: st, config: cfg}, "sync-twenty")
 
 	require.EqualError(err, cliSubprocessExitSentinel)
 	assert.Contains(stderr, "Error: Interrupted")
@@ -326,7 +326,7 @@ func TestSyncTwentyContinuesWhenOneSourceHasNoAPIKey(t *testing.T) {
 		_, err := st.GetOrCreateSource(twenty.SourceType, source.Identifier)
 		require.NoError(err)
 	}
-	out, stderr, err := runDaemonSource(t, t.Context(), &storeAPIAdapter{store: st, config: cfg}, "sync-twenty")
+	out, stderr, err := runDaemonSource(t.Context(), t, &storeAPIAdapter{store: st, config: cfg}, "sync-twenty")
 
 	readySource, lookupErr := st.GetSourceByTypeAndIdentifier(t.Context(), twenty.SourceType, "ready")
 	require.NoError(lookupErr)

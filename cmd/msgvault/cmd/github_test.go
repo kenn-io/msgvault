@@ -18,7 +18,7 @@ import (
 func TestGitHubSyncEmptyTokenPrintsSummary(t *testing.T) {
 	t.Setenv(config.DefaultGitHubTokenEnv, "")
 	st := testutil.NewTestStore(t)
-	out, stderr, err := runDaemonSource(t, t.Context(), &storeAPIAdapter{store: st, config: sourceTestConfig(t)}, "source", "github", "sync")
+	out, stderr, err := runDaemonSource(t.Context(), t, &storeAPIAdapter{store: st, config: sourceTestConfig(t)}, "source", "github", "sync")
 	require.EqualError(t, err, cliSubprocessExitSentinel)
 	assert.Contains(t, stderr, "Error: ")
 	assert.Contains(t, out, "Archived 0 new GitHub messages. Failed: 0; Skipped: 0.")
@@ -68,7 +68,7 @@ func TestGitHubSyncEarlyFailureDoesNotConfirmNumericIdentity(t *testing.T) {
 				if mode == "scheduled" {
 					return runConfiguredGitHubSync(ctx, st)
 				}
-				_, _, err := runDaemonSource(t, ctx, &storeAPIAdapter{store: st, config: cfg}, "source", "github", "sync")
+				_, _, err := runDaemonSource(ctx, t, &storeAPIAdapter{store: st, config: cfg}, "source", "github", "sync")
 				return err
 			}
 			require.Error(t, run())

@@ -129,10 +129,6 @@ func TestBuildCalendarClientRejectsLegacyTokenWithoutCalendarScope(t *testing.T)
 	assert.Equal(string(before), string(after), "legacy token must not be rewritten with Calendar metadata")
 }
 
-func calendarSourceWithSyncConfig(syncConfig string) *store.Source {
-	return &store.Source{SyncConfig: sql.NullString{String: syncConfig, Valid: true}}
-}
-
 func TestCalendarStoredOAuthAppUsesRegisteredSource(t *testing.T) {
 	sources := []*store.Source{
 		{OAuthApp: sql.NullString{}},
@@ -378,7 +374,7 @@ func TestSyncCalendarExplicitDiscoveryWithOnlyRetiredSources(t *testing.T) {
 				clientBuilds++
 				return client, nil
 			}
-			out, stderr, err := runDaemonSource(t, t.Context(), &storeAPIAdapter{store: seed, config: cfg}, "sync-calendar", tt.flag, "user@example.test")
+			out, stderr, err := runDaemonSource(t.Context(), t, &storeAPIAdapter{store: seed, config: cfg}, "sync-calendar", tt.flag, "user@example.test")
 			require.NoError(err, stderr)
 			assert.Contains(out, "Calendar sync complete: 1 calendar(s)")
 

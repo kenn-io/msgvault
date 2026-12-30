@@ -30,7 +30,7 @@ func newDaemonSourceCommand(args []string) *cobra.Command {
 	if len(args) == 0 {
 		return nil
 	}
-	root := &cobra.Command{Use: "msgvault", SilenceErrors: true, SilenceUsage: true}
+	root := &cobra.Command{Use: daemonService, SilenceErrors: true, SilenceUsage: true}
 	switch args[0] {
 	case "sync-calendar":
 		root.AddCommand(newSyncCalendarCmd())

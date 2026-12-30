@@ -131,7 +131,7 @@ func TestFeedCommandsEndToEnd(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	adapter := &storeAPIAdapter{store: st, config: sourceTestConfig(t)}
 	run := func(args ...string) (string, error) {
-		out, _, err := runDaemonSource(t, t.Context(), adapter, args...)
+		out, _, err := runDaemonSource(t.Context(), t, adapter, args...)
 		return out, err
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

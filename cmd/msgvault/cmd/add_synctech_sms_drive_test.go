@@ -84,7 +84,7 @@ func TestSynctechSMSDriveRunCountsRepeatedBackup(t *testing.T) {
 		},
 	}
 
-	summary, err := runSynctechDriveForTest(t, testCtx, f.Store, src, client)
+	summary, err := runSynctechDriveForTest(testCtx, t, f.Store, src, client)
 	require.NoError(err, "sync Drive folder")
 	require.Len(summary.MessageIDs, 1, "summary message IDs")
 
@@ -104,7 +104,7 @@ func TestSynctechSMSDriveRunCountsRepeatedBackup(t *testing.T) {
 	assertSourceConversationCountsOneMessage(t, f.Store, source.ID)
 	client.files = []synctechsms.DriveFile{{ID: "backup-2", Name: "sms.xml", Checksum: "sum-2", ModifiedTime: time.Now().Add(-time.Hour)}}
 	client.downloads["backup-2"] = `<smses><sms address="+15551234567" date="1717214400000" type="1" body="hello from drive" read="1" status="-1" contact_name="Alice" /><sms address="+15551234567" date="1717214401000" type="1" body="second" /></smses>`
-	_, err = runSynctechDriveForTest(t, testCtx, f.Store, src, client)
+	_, err = runSynctechDriveForTest(testCtx, t, f.Store, src, client)
 	require.NoError(err)
 	var processed, added int
 	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT messages_processed, messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&processed, &added))
@@ -129,7 +129,7 @@ func TestSynctechSMSDriveRunSetsUpIdentityAndPostSourceMigration(t *testing.T) {
 	src.OwnerPhone = "+1 (555) 000-0001"
 	client := fakeSynctechDriveClient{}
 
-	_, err = runSynctechDriveForTest(t, testCtx, st, src, client)
+	_, err = runSynctechDriveForTest(testCtx, t, st, src, client)
 	require.NoError(err, "sync Drive folder")
 
 	synctechSource := getSynctechSource(t, st, src.OwnerPhone)
@@ -171,7 +171,7 @@ func TestSynctechSMSDriveRunRecordsZeroSelectedPoll(t *testing.T) {
 		}},
 	}
 
-	_, err := runSynctechDriveForTest(t, testCtx, f.Store, src, client)
+	_, err := runSynctechDriveForTest(testCtx, t, f.Store, src, client)
 	require.NoError(err, "sync Drive folder")
 
 	source := getSynctechSource(t, f.Store, src.OwnerPhone)
@@ -207,7 +207,7 @@ func TestSynctechSMSDriveRunMarksOuterSyncFailedOnDownloadError(t *testing.T) {
 		downloadErr: downloadErr,
 	}
 
-	_, err := runSynctechDriveForTest(t, testCtx, f.Store, src, client)
+	_, err := runSynctechDriveForTest(testCtx, t, f.Store, src, client)
 	require.ErrorIs(err, downloadErr, "sync Drive folder")
 
 	source := getSynctechSource(t, f.Store, src.OwnerPhone)
@@ -349,7 +349,7 @@ func TestRunConfiguredSynctechSMSSourceLeavesManualSyncMessagesUnstamped(t *test
 	}
 	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{src}
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	_, stderr, err := runDaemonSource(t, ctx, &storeAPIAdapter{store: st, config: cfg}, "sync-synctech-sms", "pixel-local")
+	_, stderr, err := runDaemonSource(ctx, t, &storeAPIAdapter{store: st, config: cfg}, "sync-synctech-sms", "pixel-local")
 	require.NoError(err, stderr)
 
 	source := getSynctechSource(t, st, src.OwnerPhone)
@@ -401,7 +401,7 @@ func stubSynctechDrive(t *testing.T, client synctechsms.DriveClient) {
 	t.Cleanup(func() { openSynctechDrive = old })
 }
 
-func runSynctechDriveForTest(t *testing.T, ctx context.Context, st *store.Store, src config.SynctechSMSSource, client synctechsms.DriveClient) (synctechsms.ImportSummary, error) {
+func runSynctechDriveForTest(ctx context.Context, t *testing.T, st *store.Store, src config.SynctechSMSSource, client synctechsms.DriveClient) (synctechsms.ImportSummary, error) {
 	t.Helper()
 	env, err := sourceEnv(ctx, st)
 	require.NoError(t, err)
@@ -584,7 +584,7 @@ func TestSynctechSMSDriveCancelRecomputesStatsForImportedFiles(t *testing.T) {
 		cancel:   cancel,
 	}
 
-	summary, err := runSynctechDriveForTest(t, ctx, f.Store, src, client)
+	summary, err := runSynctechDriveForTest(ctx, t, f.Store, src, client)
 	require.ErrorIs(err, context.Canceled, "sync Drive folder")
 	require.Equal(1, summary.FilesImported, "the first file imports before the cancel")
 
@@ -622,12 +622,12 @@ func TestSynctechSMSDriveFailureRecomputesStatsForSavedRecords(t *testing.T) {
 	}
 
 	client.downloads["backup-1"] = `<smses><sms address="+15551234567" date="1717214400000" type="1" body="saved before the failure" read="1" status="-1" contact_name="Alice" /></smses>`
-	_, err := runSynctechDriveForTest(t, testCtx, f.Store, src, client)
+	_, err := runSynctechDriveForTest(testCtx, t, f.Store, src, client)
 	require.NoError(err)
 	client.files[0].ID = "backup-2"
 	client.files[0].Checksum = "sum-2"
 	client.downloads["backup-2"] = `<smses><sms address="+15551234567" date="1717214400000" type="1" body="saved before the failure" read="1" status="-1" contact_name="Alice" /><sms address="+15551234567" date="1717214401000" type="1" body="new" /><sms date="17172`
-	summary, err := runSynctechDriveForTest(t, testCtx, f.Store, src, client)
+	summary, err := runSynctechDriveForTest(testCtx, t, f.Store, src, client)
 	require.ErrorContains(err, "unexpected EOF", "sync Drive folder")
 	require.Equal(0, summary.FilesImported, "the truncated file does not finish importing")
 	require.Equal(1, summary.SMSImported, "one record commits before the failure")
@@ -679,7 +679,7 @@ func TestSynctechSMSDriveCancelAfterFirstMessageRowRecomputesStats(t *testing.T)
 		return count > 0
 	})
 
-	summary, err := runSynctechDriveForTest(t, ctx, f.Store, src, client)
+	summary, err := runSynctechDriveForTest(ctx, t, f.Store, src, client)
 	require.ErrorIs(err, context.Canceled, "sync Drive folder")
 	require.True(canceled(), "the cancel must land after the first message row commits")
 	require.Equal(1, summary.SMSImported, "the message row committed before cancellation")
