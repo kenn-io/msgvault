@@ -64,7 +64,7 @@ func TestSetupVisualConsentMatchesCurrentGenerationAndManifest(t *testing.T) {
 	require.NoError(writeVisualCapabilityManifest(c.Vector.Multimodal.CapabilitiesFile, manifest))
 	fingerprint, err := policy.Fingerprint(manifest)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	generation, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{
 		Fingerprint: c.Vector.MultimodalGenerationFingerprint(),
 		Model:       c.Vector.Multimodal.Model, Dimension: c.Vector.Multimodal.Dimension,
@@ -125,7 +125,7 @@ func TestSetupVisualConsentResolvesAccountScope(t *testing.T) {
 	require.NoError(writeVisualCapabilityManifest(c.Vector.Multimodal.CapabilitiesFile, manifest))
 	policyFingerprint, err := policy.Fingerprint(manifest)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "visual@example.com")
 	require.NoError(err)
 	// Runtime generations bind source IDs, not the account names in TOML.

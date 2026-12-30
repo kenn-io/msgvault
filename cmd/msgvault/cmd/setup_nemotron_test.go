@@ -633,7 +633,7 @@ func TestNemotronArchiveBinding(t *testing.T) {
 	f.start(t)
 	requestNemotron(t, f, f.endpoint.URL)
 	// A replacement archive can have the same path and account settings.
-	f.controller.store = testutil.NewSQLiteTestStore(t)
+	f.controller.store = lendEmptyArchive(t)
 	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "different archive or scope")
 	assert.Zero(t, f.kitInputs.Load())
 }

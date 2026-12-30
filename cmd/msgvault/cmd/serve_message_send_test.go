@@ -22,7 +22,6 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 const (
@@ -109,7 +108,7 @@ type messageSendFixture struct {
 func newMessageSendFixture(t *testing.T, conversationType string) messageSendFixture {
 	t.Helper()
 	ctx := t.Context()
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("beeper", messageSendTestAccount)
 	require.NoError(t, err)
 	peer, err := st.EnsureParticipantByIdentifier("email", "peer@example.test", "Avery Example")

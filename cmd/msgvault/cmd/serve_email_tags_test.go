@@ -47,7 +47,7 @@ func (c *daemonTagGmailClient) MessageTags(ctx context.Context, id string, chang
 func TestDaemonMessageTagsGmailReconciles(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "owner@example.test")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Tags")
@@ -142,7 +142,7 @@ func TestDaemonMessageTagsGmailReconciles(t *testing.T) {
 func TestDaemonMessageTagsReleaseFailureKeepsSavedResult(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	if !st.IsPostgreSQL() {
 		t.Skip("requires PostgreSQL to disconnect the source lock session")
 	}
@@ -227,7 +227,7 @@ func TestDaemonMessageTagsRevokedGrantUsesDefaultFactory(t *testing.T) {
 	encoded, err := json.Marshal(secrets)
 	require.NoError(err)
 	require.NoError(os.WriteFile(cfg.OAuth.ClientSecrets, encoded, 0600))
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", scopeEscalationAccount)
 	require.NoError(err)
 	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Tags")
@@ -258,7 +258,7 @@ func TestDaemonMessageTagsReadonlyGrantDoesNotWrite(t *testing.T) {
 	cfg.HomeDir = home
 	cfg.Data.DataDir = home
 	cfg.OAuth.ClientSecrets = filepath.Join(home, "client_secret.json")
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", scopeEscalationAccount)
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Tags")
@@ -303,7 +303,7 @@ func TestDaemonMessageTagsValidationBeforeAcquisition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			source, err := st.GetOrCreateSource(tc.provider, "owner@example.test")
 			require.NoError(err)
 			conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Tags")
@@ -359,7 +359,7 @@ func TestDaemonMessageTagsIMAPNativeKeywords(t *testing.T) {
 	require.NoError(raw.Login(testutil.IMAPTestUsername, testutil.IMAPTestPassword).Wait())
 	selected, err := raw.Select("INBOX", nil).Wait()
 	require.NoError(err)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("imap", cfg.Identifier())
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Tags")

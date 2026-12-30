@@ -174,7 +174,7 @@ func TestConfiguredOmiSyncAndCacheRefresh(t *testing.T) {
 		t.Run(map[bool]string{false: "success", true: "partial error"}[failing], func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			_, err := st.GetOrCreateSource(omi.SourceType, "work")
 			require.NoError(err)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +212,7 @@ func TestConfiguredOmiSyncAndCacheRefresh(t *testing.T) {
 	}
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	err := runConfiguredOmiSync(t.Context(), st, t.TempDir(), config.OmiSource{Identifier: "missing", AccountEmail: "owner@example.com", APIKey: "test"})
 	require.ErrorContains(err, "add-omi missing")
 	sources, err := st.ListSources(omi.SourceType)

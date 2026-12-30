@@ -33,13 +33,12 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "startup-recovery@example.test")
 	require.NoError(err)
 	_, err = st.StartSync(source.ID, "incremental")

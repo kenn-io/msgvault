@@ -12,7 +12,6 @@ import (
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/mscalendar"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestMicrosoftCalendarSyncRejectsGoogleOnlyFlags(t *testing.T) {
@@ -37,7 +36,7 @@ func TestMicrosoftCalendarAddRejectsGoogleOnlyFlags(t *testing.T) {
 
 func TestMicrosoftAccountStaysMicrosoftWhenItsSourcesAreMerged(t *testing.T) {
 	requirements := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	from, err := st.GetOrCreateSource(mscalendar.SourceType, "me@example.com/cal-1")
 	requirements.NoError(err)
 	requirements.NoError(st.UpdateSourceSyncConfig(t.Context(), from.ID, `{"account_email":"me@example.com","calendar_id":"cal-1"}`))
@@ -53,7 +52,7 @@ func TestMicrosoftAccountStaysMicrosoftWhenItsSourcesAreMerged(t *testing.T) {
 
 func TestScheduledCalendarSyncRunsGoogleWhenMicrosoftFails(t *testing.T) {
 	requirements := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	for sourceType, id := range map[string]string{mscalendar.SourceType: "cal-ms", sourceTypeCalendar: "primary"} {
 		src, err := st.GetOrCreateSource(sourceType, "user@example.com/"+id)
 		requirements.NoError(err)

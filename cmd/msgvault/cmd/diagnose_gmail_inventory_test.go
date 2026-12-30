@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/gmail/inventory"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/gmailtest"
 )
 
@@ -26,7 +25,7 @@ import (
 func TestDiagnoseGmailInventoryCommand(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	markDaemonCLISubprocessForTest(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource(sourceTypeGmail, "inventory@example.test")
 	require.NoError(err)
 	gmailtest.Message(t, st, source.ID, "d")

@@ -19,7 +19,6 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestArchiveRemoteImagesRequiresTrackingConsentBeforeDispatch(t *testing.T) {
@@ -35,7 +34,7 @@ func TestArchiveRemoteImagesRequiresTrackingConsentBeforeDispatch(t *testing.T) 
 func TestArchivedRemoteImagesThroughDaemonAdapter(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	assert.True(attachmentProducingCommand([]string{"archive-remote-images", "--allow-tracking"}))
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	configuration := config.NewDefaultConfig()
 	configuration.Data.DataDir = t.TempDir()
 	src, err := st.GetOrCreateSource("eml", "user@example.com")

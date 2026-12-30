@@ -33,22 +33,8 @@ type seededArchive struct {
 	data []byte
 }
 
-// emptyArchive has the current schema and no rows.
-var emptyArchive = seededArchive{seed: func(*testing.T, *store.Store) {}}
-
 // open returns a private copy at dbPath, which must not exist yet.
 func (a *seededArchive) open(t *testing.T, dbPath string) *store.Store {
-	t.Helper()
-	a.place(t, dbPath)
-	st, err := store.OpenForTest(t.Context(), dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	return st
-}
-
-// place writes a private copy to dbPath without opening it. A command that
-// finds an archive there does not have to create the schema.
-func (a *seededArchive) place(t *testing.T, dbPath string) {
 	t.Helper()
 	a.once.Do(func() {
 		source := filepath.Join(t.TempDir(), "msgvault.db")
@@ -62,8 +48,11 @@ func (a *seededArchive) place(t *testing.T, dbPath string) {
 	})
 	require.NotEmpty(t, a.data, "the test that seeded this archive failed")
 	require.NoFileExists(t, dbPath)
-	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o700))
 	require.NoError(t, os.WriteFile(dbPath, a.data, 0o600))
+	st, err := store.OpenForTest(t.Context(), dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	return st
 }
 
 type cachedArchiveFile struct {

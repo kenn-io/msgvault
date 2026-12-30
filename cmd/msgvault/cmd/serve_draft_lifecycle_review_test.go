@@ -1257,7 +1257,7 @@ func newReviewDraftReplyFixtureAtAddr(t *testing.T, addr string) draftReplyFixtu
 	require.NoError(t, err)
 	imapConfig := &imaplib.Config{Host: host, Port: port, Username: testutil.IMAPTestUsername}
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
 	require.NoError(t, err)
 	configJSON, err := imapConfig.ToJSON()
@@ -1334,7 +1334,7 @@ func newReviewManagedLifecycleFixtureOnServer(t *testing.T, addr string, appendI
 	imapConfig := reviewIMAPConfig(t, addr)
 	appendInitial()
 	reviewStoreFlagsForLifecycle(t, addr, 1, emersionimap.StoreFlagsAdd, emersionimap.FlagDraft)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
 	require.NoError(t, err)
 	configJSON, err := imapConfig.ToJSON()

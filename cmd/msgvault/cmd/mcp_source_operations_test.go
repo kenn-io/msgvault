@@ -99,7 +99,7 @@ func operationOutput[T any](t *testing.T, result *mcpserver.OperationResult) T {
 func TestMCPSourceStatusAndConfirmedIdentitiesUseRealStore(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "sender@example.com")
 	requirements.NoError(err)
 	requirements.NoError(st.AddAccountIdentity(source.ID, "alias@example.com", "synthetic-confirmation"))
@@ -120,7 +120,7 @@ func TestMCPSourceStatusAndConfirmedIdentitiesUseRealStore(t *testing.T) {
 
 func TestMCPNamedPromotionPreservesNativeRefusal(t *testing.T) {
 	requirements, assertions := require.New(t), assert.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler)}))
 	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyRecords}, &sdkmcp.ClientOptions{ElicitationHandler: func(context.Context, *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
 		return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
@@ -267,7 +267,7 @@ dimension = 8
 func TestMCPPersonNameClearAndStaleRevisionUseOwnerCAS(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	participant, err := st.EnsureParticipant("contact@example.com", "Observed Example", "example.com")
 	requirements.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
@@ -293,7 +293,7 @@ func TestMCPPersonNameClearAndStaleRevisionUseOwnerCAS(t *testing.T) {
 
 func TestMCPPersonNameRetainsEnrichmentDispatchRefusal(t *testing.T) {
 	requirements, assertions := require.New(t), assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	participant, err := st.EnsureParticipant("contact@example.com", "Observed Example", "example.com")
 	requirements.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
@@ -346,7 +346,7 @@ func (w missingETagResponseWriter) Write(data []byte) (int, error) {
 func TestMCPPersonCommittedRenameWithMissingETagRemainsUncertain(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	participant, err := st.EnsureParticipant("contact@example.com", "Observed Example", "example.com")
 	requirements.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(participant)
@@ -419,7 +419,7 @@ func TestMCPParticipantIdentityPreservesCacheUnavailableCode(t *testing.T) {
 
 func TestMCPPromotionSDKPreservesNameDefaultsAndIdempotence(t *testing.T) {
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler)}))
 	approvals := 0
 	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyRecords}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, request *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
@@ -486,7 +486,7 @@ func (e *linkedPersonEngine) GetPerson(context.Context, int64, query.Context, []
 func TestMCPParticipantIdentityRetainsRealLinkedCluster(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	primary, err := st.EnsureParticipantByIdentifier("email", "primary@example.com", "Primary Example")
 	requirements.NoError(err)
 	const account = "example-account"
@@ -723,7 +723,7 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 func TestListChangesReturnsLargeArchivedSnippet(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "large@example.com")
 	requirements.NoError(err)
 	conversation, err := st.EnsureConversationWithType(source.ID, "large-thread", "email_thread", "Large thread")

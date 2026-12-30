@@ -390,7 +390,7 @@ func TestGmailDraftEditValidateOnlyChecksScope(t *testing.T) {
 func TestDraftChatPreviewAndLint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("slack", "synthetic")
 	require.NoError(err)
 	id, err := st.EnsureConversationWithType(source.ID, "C1", "channel", "General")

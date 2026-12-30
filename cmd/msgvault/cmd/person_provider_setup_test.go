@@ -23,7 +23,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 const providerSetupSecretCanary = "provider-setup-secret-canary"
@@ -908,7 +907,7 @@ func TestPersonProviderSetClosesStoreBeforeChecking(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	path, loaded := providerSetupConfigFile(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	deps := providerSetupCommandDeps(t, path, loaded, newCheckedPersonProviderChecker())
 	deps.isDaemonSubprocess = func() bool { return false }
 	deps.providerStoreOwnedByDaemon = func(context.Context) (bool, error) { return false, nil }
@@ -1272,7 +1271,7 @@ func providerSetupCommandDeps(
 	checker personProviderChecker,
 ) personProviderCommandDeps {
 	t.Helper()
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	deps := localPersonProviderDeps(loaded.People.Sweep, st, checker)
 	deps.config = func() peoplesweep.Config { return loaded.People.Sweep }
 	deps.readConfigFile = func() (config.ConfigFile, error) { return config.ReadConfigFile(path) }
@@ -1326,7 +1325,7 @@ func TestPersonProviderDefaultDependenciesResolveCredentialsAfterConfigLoad(t *t
 	t.Setenv("LIVE_PROVIDER_KEY", providerSetupSecretCanary)
 	deps := defaultPersonProviderCommandDeps()
 
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	checker := &fixedPersonProviderChecker{response: peoplesweep.StructuredResponse{
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "live-model-v1",
@@ -1398,7 +1397,7 @@ func TestPersonProviderDefaultDependenciesResolveStoredCredentialsAfterConfigLoa
 	emptyArchive.place(t, loaded.DatabaseDSN())
 	deps := defaultPersonProviderCommandDeps()
 
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	checker := &fixedPersonProviderChecker{response: peoplesweep.StructuredResponse{
 		Output: []byte(`{"ok":true}`), ProviderVersion: peoplesweep.OpenAIChatProviderVersion,
 		ModelVersion: "live-model-v1",
@@ -1493,7 +1492,7 @@ func TestPersonProviderBoundCheckerUsesBoundSetup(t *testing.T) {
 	deps := defaultPersonProviderCommandDeps()
 	deps.setup.credentials = peoplesweep.NewStoredCredentials(t.TempDir())
 	deps = personProviderDepsForContext(ctx, deps)
-	checker, err := deps.newChecker(peopleConfig, testutil.NewSQLiteTestStore(t), deps.setup)
+	checker, err := deps.newChecker(peopleConfig, lendEmptyArchive(t), deps.setup)
 	require.NoError(err)
 	require.NotNil(checker)
 }
@@ -1908,7 +1907,7 @@ func TestPersonProviderRemoveRevokesAndDeletesOnlyExactCredential(t *testing.T) 
 	credentialStore := peoplesweep.NewStoredCredentials(loaded.TokensDir())
 	savePeopleCredentialForTest(t, credentialStore, "old", oldProvider.Endpoint, providerSetupSecretCanary)
 	savePeopleCredentialForTest(t, credentialStore, "sibling", "https://sibling.example.test/v1", "sibling-secret")
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	selected := loaded.People.Sweep
 	selected.Enabled = true
 	selected.Provider = peoplesweep.ProviderSelection{Name: "old"}
@@ -2008,7 +2007,7 @@ func TestPersonProviderRemoveUsesOneFreshConfigSnapshotForAllSideEffects(t *test
 	staleSelection.Provider = peoplesweep.ProviderSelection{Name: "old"}
 	staleProfile, err := staleSelection.Profile()
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), staleProfile)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), staleProfile.Fingerprint, "cli")
@@ -2077,7 +2076,7 @@ func TestPersonProviderRemoveConfigConflictHasNoConsentOrCredentialSideEffects(t
 	selected.Provider = peoplesweep.ProviderSelection{Name: "old"}
 	profile, err := selected.Profile()
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")
@@ -2194,7 +2193,7 @@ func TestPersonProviderAddConfigFailureRejectsReplacementCredentialCleanup(t *te
 	path, loaded := providerSetupConfigFile(t)
 	before, err := os.ReadFile(path)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	baseStore := peoplesweep.NewStoredCredentials(loaded.TokensDir())
 	credentialStore := &replacingSaveCredentialStore{StoredCredentials: baseStore}
 	credentialStore.afterSave = func() {
@@ -2234,7 +2233,7 @@ func TestPersonProviderAddFinalCheckFailureRejectsReplacementCredentialCleanup(t
 	path, loaded := providerSetupConfigFile(t)
 	before, err := os.ReadFile(path)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	credentialStore := peoplesweep.NewStoredCredentials(loaded.TokensDir())
 	checker := callbackPersonProviderChecker(func(context.Context) (peoplesweep.StructuredResponse, error) {
 		replaceNewPersonProviderCredential(t, credentialStore, "check-race", "https://check-race.example.test/v1")
@@ -2348,7 +2347,7 @@ func TestPersonProviderAddFailedCheckRestoresOriginallyMissingConfig(t *testing.
 	path := filepath.Join(dir, "config.toml")
 	startup := config.NewDefaultConfig()
 	startup.HomeDir = dir
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	deps := localPersonProviderDeps(startup.People.Sweep, st,
 		&fixedPersonProviderChecker{err: errors.New("synthetic final check failed")})
 	deps.config = func() peoplesweep.Config { return startup.People.Sweep }
@@ -2514,7 +2513,7 @@ func TestPersonProviderRemoveDeletesKeyOfUnconfiguredProfile(t *testing.T) {
 	policy.Enabled = true
 	profile, err := policy.Profile()
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "cli")

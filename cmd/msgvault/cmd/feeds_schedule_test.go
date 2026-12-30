@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/feeds"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestScheduledFeedSyncFailsOnlyWhenEveryFeedFails(t *testing.T) {
@@ -33,7 +32,7 @@ func TestScheduledFeedSyncFailsOnlyWhenEveryFeedFails(t *testing.T) {
 		broken[path] = true
 	}
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	_, err := feeds.NewSyncer(st, feeds.NewFetcher("msgvault-test"), nil).
 		Follow(t.Context(), []string{server.URL + "/a.atom", server.URL + "/b.atom"})
 	require.NoError(err)

@@ -22,13 +22,12 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 func recordAttributesFixture(t *testing.T) (*daemonMCPOperations, *store.Store, int64) {
 	t.Helper()
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	person := addAttributePerson(t, st, "attribute@example.com")
 	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, Logger: slog.New(slog.DiscardHandler)}))
@@ -252,7 +251,7 @@ func TestMCPAttributePersonDefinitions(t *testing.T) {
 func TestMCPAttributeDefinitionMissingETagAfterWrite(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: st, Logger: slog.New(slog.DiscardHandler)})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fixture.Router().ServeHTTP(missingETagResponseWriter{w}, r)

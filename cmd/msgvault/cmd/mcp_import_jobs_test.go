@@ -41,7 +41,7 @@ func (s *importMCPStore) RunCLISync(ctx context.Context, req api.CLISyncRequest,
 
 func TestMCPImportJobNativeAcceptanceAndRefusals(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
-	st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t)}, requests: make(chan api.CLISyncRequest, 1), release: make(chan struct{})}
+	st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: lendEmptyArchive(t)}, requests: make(chan api.CLISyncRequest, 1), release: make(chan struct{})}
 	source, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
 	requirements.NoError(err)
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: st, Logger: slog.New(slog.DiscardHandler)})
@@ -67,7 +67,7 @@ func TestMCPImportJobNativeAcceptanceAndRefusals(t *testing.T) {
 
 func TestMCPImportDiscoveryAndDisclosure(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
-	st := &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t)}
+	st := &storeAPIAdapter{store: lendEmptyArchive(t)}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: st, Logger: slog.New(slog.DiscardHandler)})
 	t.Cleanup(func() { assertions.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	backend := sourceOperationFixture(t, srv)
@@ -113,7 +113,7 @@ func TestMCPImportDateValidationBeforeApproval(t *testing.T) {
 
 func TestMCPImportSDKDateValidation(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
-	st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t)}, requests: make(chan api.CLISyncRequest, 1), release: make(chan struct{})}
+	st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: lendEmptyArchive(t)}, requests: make(chan api.CLISyncRequest, 1), release: make(chan struct{})}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: st, Logger: slog.New(slog.DiscardHandler)})
 	t.Cleanup(func() { close(st.release); assertions.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	_, err := st.store.GetOrCreateSource("gmail", "archive@example.com")

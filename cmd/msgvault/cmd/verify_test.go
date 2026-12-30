@@ -16,7 +16,6 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	syncer "go.kenn.io/msgvault/internal/sync"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 // serial: http.DefaultTransport is a process global.
@@ -35,7 +34,7 @@ func TestDaemonVerifyRawSamples(t *testing.T) {
 	})
 
 	malformed := []byte("Content-Type: multipart/mixed\r\n\r\nmissing boundary")
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	for _, tc := range []struct {
 		name           string
 		raw            []byte
@@ -174,7 +173,7 @@ func TestIsFTSIntegrityError_Classification(t *testing.T) {
 
 func TestDaemonVerifyStreamFailureStopsBeforeGmail(t *testing.T) {
 	_, state := setupCommandOAuth(t)
-	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: state.cfg, logger: state.logger}
+	adapter := &storeAPIAdapter{store: lendTestArchive(t), config: state.cfg, logger: state.logger}
 	disconnected := errors.New("stream disconnected")
 	err := adapter.RunCLIVerify(t.Context(), api.CLIVerifyRequest{Email: "--config=/tmp/other.toml"}, func(event api.CLIVerifyEvent) error {
 		assert.Contains(t, event.Data, "integrity check")

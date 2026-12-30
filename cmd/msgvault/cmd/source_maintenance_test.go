@@ -12,13 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestSourceMaintenanceCLIThroughDaemon(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	from, err := st.GetOrCreateSource("beeper", "history-example")
 	require.NoError(err)
 	into, err := st.GetOrCreateSource("beeper", "live-example")
@@ -75,7 +74,7 @@ func TestSourceMaintenanceCLIRejectsInvalidUpdatesBeforeDaemon(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			source, err := st.GetOrCreateSource("beeper", "history-example")
 			require.NoError(err)
 			cfg := testConfigValue()

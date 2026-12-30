@@ -32,7 +32,7 @@ func TestHexRecorderToHTTPArchiveAndMeetingContext(t *testing.T) {
 	check := assert.New(t)
 	must := require.New(t)
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
@@ -133,7 +133,7 @@ recordings = true
 	cfg, err := config.Load(configPath, "")
 	require.NoError(t, err)
 	options := hexImportOptions(cfg.Hex[0])
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	_, err = st.GetOrCreateSource(hex.SourceType, options.Identifier)
 	require.NoError(t, err)
 

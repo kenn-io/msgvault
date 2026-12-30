@@ -347,7 +347,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 func TestCalendarControlDelegatedSetupHidesConfiguration(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	team, err := st.GetOrCreateSource(sourceTypeCalendar, "person@example.com/team@example.com")
 	requirements.NoError(err)
 	other, err := st.GetOrCreateSource(sourceTypeCalendar, "person@example.com/other@example.com")
