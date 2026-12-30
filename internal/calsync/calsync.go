@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 const (
@@ -269,9 +270,14 @@ func (s *Syncer) syncCalendarFull(
 	limitHit := false
 
 	fail := func(e error) error {
-		_ = s.store.FailSync(syncID, e.Error())
+		_ = s.store.FailSyncContext(context.WithoutCancel(ctx), syncID, e.Error())
 		return e
 	}
+	defer func() {
+		if syncerr.Recovered(recover(), &retErr) {
+			_ = fail(retErr)
+		}
+	}()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -322,7 +328,7 @@ func (s *Syncer) syncCalendarFull(
 		if resumeEligible {
 			checkpoint := cp
 			checkpoint.PageToken = encodeCalendarFullCheckpoint(pageToken)
-			if err := s.store.UpdateSyncCheckpoint(syncID, &checkpoint); err != nil {
+			if err := s.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &checkpoint); err != nil {
 				return fail(fmt.Errorf("checkpoint: %w", err))
 			}
 		}
@@ -553,7 +559,7 @@ func (s *Syncer) getOrCreateCalendarSource(
 		source = migrate
 	}
 	if source == nil {
-		source, err = s.store.GetOrCreateSource(gcal.SourceType, identifier)
+		source, err = s.store.GetOrCreateSourceContext(context.WithoutCancel(ctx), gcal.SourceType, identifier)
 		if err != nil {
 			return nil, err
 		}

@@ -230,35 +230,17 @@ func TestAddCalendarPromptsScopeEscalationBeforeDaemonRunner(t *testing.T) {
 
 func saveCalendarCommandGlobals() func() {
 	saved := struct {
-		addOAuthApp   string
-		addHeadless   bool
-		addAll        bool
-		addMinRole    string
-		addCalendars  []string
-		syncOAuthApp  string
-		syncFull      bool
-		syncLimit     int
-		syncAfter     string
-		syncBefore    string
-		syncNoResume  bool
-		syncAll       bool
-		syncMinRole   string
-		syncCalendars []string
+		addOAuthApp  string
+		addHeadless  bool
+		addAll       bool
+		addMinRole   string
+		addCalendars []string
 	}{
-		addOAuthApp:   calAddOAuthApp,
-		addHeadless:   calAddHeadless,
-		addAll:        calAddAll,
-		addMinRole:    calAddMinRole,
-		addCalendars:  append([]string(nil), calAddCalendars...),
-		syncOAuthApp:  calSyncOAuthApp,
-		syncFull:      calSyncFull,
-		syncLimit:     calSyncLimit,
-		syncAfter:     calSyncAfter,
-		syncBefore:    calSyncBefore,
-		syncNoResume:  calSyncNoResume,
-		syncAll:       calSyncAll,
-		syncMinRole:   calSyncMinRole,
-		syncCalendars: append([]string(nil), calSyncCalendars...),
+		addOAuthApp:  calAddOAuthApp,
+		addHeadless:  calAddHeadless,
+		addAll:       calAddAll,
+		addMinRole:   calAddMinRole,
+		addCalendars: append([]string(nil), calAddCalendars...),
 	}
 	return func() {
 		calAddOAuthApp = saved.addOAuthApp
@@ -266,14 +248,5 @@ func saveCalendarCommandGlobals() func() {
 		calAddAll = saved.addAll
 		calAddMinRole = saved.addMinRole
 		calAddCalendars = saved.addCalendars
-		calSyncOAuthApp = saved.syncOAuthApp
-		calSyncFull = saved.syncFull
-		calSyncLimit = saved.syncLimit
-		calSyncAfter = saved.syncAfter
-		calSyncBefore = saved.syncBefore
-		calSyncNoResume = saved.syncNoResume
-		calSyncAll = saved.syncAll
-		calSyncMinRole = saved.syncMinRole
-		calSyncCalendars = saved.syncCalendars
 	}
 }

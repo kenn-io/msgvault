@@ -5,12 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 // ImportDriveFolder imports a Drive folder's stable, not yet imported backup
@@ -18,7 +19,7 @@ import (
 // not hold back later ones, but the run still fails. On failure the summary
 // still counts what was saved.
 func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, sourceID int64, folderID, stableAfter, stagingDir string) (summary ImportSummary, retErr error) {
-	syncID, err := i.store.StartSync(sourceID, AdapterName)
+	syncID, err := i.store.StartSyncContext(context.WithoutCancel(ctx), sourceID, AdapterName)
 	if err != nil {
 		return summary, fmt.Errorf("start sync: %w", err)
 	}
@@ -28,7 +29,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		if !completed && retErr != nil {
 			total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
 			if failErr := st.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.RecordsProcessed), MessagesAdded: total}); failErr != nil {
-				slog.Error("failed to mark synctech-sms Drive sync failed",
+				sqltrace.FromContext(ctx).Logger.Error("failed to mark synctech-sms Drive sync failed",
 					"source_id", sourceID,
 					"sync_id", syncID,
 					"error", failErr,
@@ -36,6 +37,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 			}
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &retErr) }()
 	files, err := client.ListBackupFiles(ctx, folderID)
 	if err != nil {
 		return summary, fmt.Errorf("list Drive backup files: %w", err)
@@ -87,7 +89,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 		return summary, importErr
 	}
 	totalRecords := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
-	if err := st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+	if err := st.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &store.Checkpoint{
 		MessagesProcessed: int64(summary.RecordsProcessed),
 		MessagesAdded:     totalRecords,
 	}); err != nil {
@@ -96,7 +98,7 @@ func (i *Importer) ImportDriveFolder(ctx context.Context, client DriveClient, so
 	if err := st.TouchSourceLastSyncAt(ctx, sourceID); err != nil {
 		return summary, fmt.Errorf("touch source last sync: %w", err)
 	}
-	if err := st.CompleteSync(syncID, ""); err != nil {
+	if err := st.CompleteSyncContext(context.WithoutCancel(ctx), syncID, ""); err != nil {
 		return summary, fmt.Errorf("complete sync: %w", err)
 	}
 	completed = true

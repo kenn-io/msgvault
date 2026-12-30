@@ -25,32 +25,24 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/synccmd"
 )
 
 const calScopeEscalationConfirmedFlag = "scope-escalation-confirmed"
 
 var (
-	calAddOAuthApp   string
-	calAddHeadless   bool
-	calAddWrite      bool
-	calAddAll        bool
-	calAddMinRole    string
-	calAddCalendars  []string
-	calAddMicrosoft  bool
-	calSyncOAuthApp  string
-	calSyncFull      bool
-	calSyncLimit     int
-	calSyncAfter     string
-	calSyncBefore    string
-	calSyncNoResume  bool
-	calSyncAll       bool
-	calSyncMinRole   string
-	calSyncCalendars []string
+	calAddOAuthApp  string
+	calAddHeadless  bool
+	calAddWrite     bool
+	calAddAll       bool
+	calAddMinRole   string
+	calAddCalendars []string
+	calAddMicrosoft bool
 )
 
 func init() {
 	rootCmd.AddCommand(newAddCalendarCmd())
-	rootCmd.AddCommand(addManualSyncCacheFlags(newSyncCalendarCmd()))
+	rootCmd.AddCommand(newSyncCalendarCmd())
 }
 
 func interactiveStdin() bool {
@@ -436,27 +428,17 @@ func promptAddCalendarScopeEscalation(
 	return promptScopeEscalationConfirmation(in, out, plan.Headline, plan.BodyLines, plan.CancelHint)
 }
 
-func newSyncCalendarCmd() *cobra.Command {
-	cmd := newSyncCalendarLocalCmd()
-	runLocal := cmd.RunE
-	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		return runLocal(cmd, args)
-	}
-	return cmd
-}
-
 type calendarSyncClientBuilder func(
 	context.Context, string, string, bool, ...bool,
 ) (gcal.API, error)
 
-func newSyncCalendarLocalCmd() *cobra.Command {
-	return newSyncCalendarLocalCmdWithClientBuilder(buildCalendarClient)
-}
+// newCalendarSyncClient is a variable so tests can supply a provider.
+var newCalendarSyncClient calendarSyncClientBuilder = buildCalendarClient
 
-func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuilder) *cobra.Command {
+func newSyncCalendarCmd() *cobra.Command {
+	var opts calsync.Options
+	var full bool
+	var after, before string
 	cmd := &cobra.Command{
 		Use:     "sync-calendar <name|email>",
 		PreRunE: refuseBlankFlags("calendar", "after", "before", "min-access-role"),
@@ -470,142 +452,112 @@ func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuil
 			"and --full also registers calendars that the mailbox owns.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (retErr error) {
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
+			request := sourceRequestFrom(cmd)
+			if request == nil {
+				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			cfg := state.cfg
-			logger := state.logger
-			ctx := cmd.Context()
-
-			email := normalizeCalendarAccountEmail(args[0])
-			oauthAppExplicit := cmd.Flags().Changed("oauth-app")
-			oauthAppProvided := oauthAppExplicit
-			oauthApp := ""
-			if oauthAppProvided {
-				oauthApp = calSyncOAuthApp
-			}
-			calendars := calSyncCalendars
-			if src := cfg.GetGCalSource(args[0]); src != nil {
-				email = normalizeCalendarAccountEmail(src.Email)
-				if !oauthAppProvided && src.OAuthApp != "" {
-					oauthApp = src.OAuthApp
-					oauthAppProvided = true
+			ctx, out := cmd.Context(), cmd.OutOrStdout()
+			opts.AccountEmail = normalizeCalendarAccountEmail(args[0])
+			opts.OAuthAppSet = cmd.Flags().Changed("oauth-app")
+			if src := request.cfg.GetGCalSource(args[0]); src != nil {
+				opts.AccountEmail = normalizeCalendarAccountEmail(src.Email)
+				if !opts.OAuthAppSet && src.OAuthApp != "" {
+					opts.OAuthApp, opts.OAuthAppSet = src.OAuthApp, true
 				}
-				if len(calendars) == 0 {
-					calendars = src.Calendars
+				if len(opts.Calendars) == 0 {
+					opts.Calendars = src.Calendars
 				}
 			}
+			email := opts.AccountEmail
 			if email == "" {
 				return usageErr(cmd, errors.New("could not resolve an account email (pass an email or a configured [[gcal]] name)"))
 			}
-
-			timeMin, timeMax, err := calendarDateBounds(cmd, calSyncAfter, calSyncBefore)
+			var err error
+			opts.TimeMin, opts.TimeMax, err = calendarDateBounds(cmd, after, before)
 			if err != nil {
 				return err
 			}
-			if calSyncLimit < 0 {
+			if opts.Limit < 0 {
 				return usageErr(cmd, errors.New("--limit must be a non-negative number"))
 			}
-			hasFullOnlyOptions := calendarSyncHasFullOnlyOptions(timeMin, timeMax, calSyncLimit)
-			if err := calsync.ValidateMinAccessRole(calSyncMinRole); err != nil {
+			if err := calsync.ValidateMinAccessRole(opts.MinAccessRole); err != nil {
 				return usageErr(cmd, err)
 			}
 
-			st, cleanup, err := openWritableStoreAndInitForInvocation(ctx, state)
-			if err != nil {
-				return err
+			env := request.env
+			if err := env.Migrate(ctx); err != nil {
+				return fmt.Errorf("startup migrations: %w", err)
 			}
-			defer cleanup()
-
-			existing, err := st.GetSourcesByTypeAndAccount(sourceTypeCalendar, email)
+			existing, err := env.Store.GetSourcesByTypeAndAccountContext(ctx, sourceTypeCalendar, email)
 			if err != nil {
 				return fmt.Errorf("load registered calendar sources for %s: %w", email, err)
 			}
-			hasMS, err := hasMSCalendarSources(st, email)
+			active := activeSyncSources(existing)
+			hasMS, err := hasMSCalendarSources(ctx, env.Store, email)
 			if err != nil {
 				return err
 			}
 			if hasMS {
 				// With active Google calendars on the same account, the
 				// options select among those.
-				activeGoogle := len(activeSyncSources(existing)) > 0
-				if !activeGoogle {
+				if len(active) == 0 {
 					if err := rejectMSCalendarSyncFlags(cmd); err != nil {
 						return usageErr(cmd, err)
 					}
 				}
-				msErr := runMSCalendarSyncAndReport(ctx, cmd.OutOrStdout(), st, email, calSyncFull, state)
-				if !activeGoogle {
+				msErr := runMSCalendarSyncAndReport(ctx, out, env.Store, email, full, invocationFromContext(ctx))
+				if len(active) == 0 {
 					return msErr
 				}
 				// A Microsoft failure does not stop the Google calendars.
 				defer func() { retErr = errors.Join(msErr, retErr) }()
 			}
-			if err := retiredCalendarSelectionError(existing, calendars); err != nil {
+			if err := retiredCalendarSelectionError(existing, opts.Calendars); err != nil {
 				return err
 			}
-			activeExisting := activeSyncSources(existing)
-			explicitDiscovery := calSyncFull || calSyncAll || calSyncMinRole != "" || hasFullOnlyOptions
-			// Scheduled syncs stay quiet when every registered calendar is
-			// retired. Explicit full/discovery options still enumerate the account;
-			// the syncer skips retired calendars individually while finding new ones.
-			if len(existing) > 0 && len(activeExisting) == 0 && len(calendars) == 0 && !explicitDiscovery {
+			// An account whose calendars are all retired stays quiet. Explicit
+			// full or discovery options still list it; the syncer skips retired
+			// calendars while finding new ones.
+			explicitDiscovery := full || opts.AllCalendars || opts.MinAccessRole != "" ||
+				opts.TimeMin != "" || opts.TimeMax != "" || opts.Limit > 0
+			if len(existing) > 0 && len(active) == 0 && len(opts.Calendars) == 0 && !explicitDiscovery {
 				return nil
 			}
-			existing = activeExisting
-			appDecision, err := calendarSyncOAuthAppDecision(ctx, st, email, existing, oauthApp, oauthAppProvided)
+			res, err := env.GoogleCalendars(ctx, googleCalendarRun(env.Store, active, opts, full, newCalendarSyncClient))
 			if err != nil {
 				return err
 			}
-			oauthApp = appDecision.OAuthApp
-
-			client, err := buildClient(ctx, email, oauthApp, interactiveStdin())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-
-			syncer := calsync.New(client, st, calsync.Options{
-				AccountEmail:  email,
-				OAuthApp:      oauthApp,
-				OAuthAppSet:   appDecision.OAuthAppSet,
-				Calendars:     calendars,
-				AllCalendars:  calSyncAll,
-				MinAccessRole: calSyncMinRole,
-				TimeMin:       timeMin,
-				TimeMax:       timeMax,
-				Limit:         calSyncLimit,
-				NoResume:      calSyncNoResume,
-			})
-			if logger != nil {
-				syncer = syncer.WithLogger(logger)
-			}
-
-			var res calsync.Result
-			if calendarSyncShouldRunFullForSources(existing, calSyncFull, calSyncAll, calSyncMinRole, calendars, hasFullOnlyOptions) {
-				res, err = syncer.Full(ctx)
-			} else {
-				res, err = syncer.Incremental(ctx)
-			}
-			if err != nil {
-				return err
-			}
-			fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d updated, %d cancelled\n",
+			_, _ = fmt.Fprintf(out, "Calendar sync complete: %d calendar(s), %d event(s) added, %d updated, %d cancelled\n",
 				res.CalendarsSynced, res.EventsAdded, res.EventsUpdated, res.EventsCancelled)
-			return rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
+			return nil
 		},
 	}
-	cmd.Flags().StringVar(&calSyncOAuthApp, "oauth-app", "", "named OAuth app to use")
-	cmd.Flags().BoolVar(&calSyncFull, "full", false, "force a full sync (ignore stored sync tokens)")
-	cmd.Flags().IntVar(&calSyncLimit, "limit", 0, "max events per calendar (0 = unlimited)")
-	cmd.Flags().StringVar(&calSyncAfter, "after", "", "full-sync only: earliest event date (YYYY-MM-DD)")
-	cmd.Flags().StringVar(&calSyncBefore, "before", "", "full-sync only: latest event date (YYYY-MM-DD)")
-	cmd.Flags().BoolVar(&calSyncNoResume, "noresume", false, "do not resume an interrupted full sync")
-	cmd.Flags().BoolVar(&calSyncAll, "all-calendars", false, "include reader/freeBusyReader calendars")
-	cmd.Flags().StringVar(&calSyncMinRole, "min-access-role", "", "minimum access role: owner|writer|reader")
-	cmd.Flags().StringSliceVar(&calSyncCalendars, "calendar", nil, "restrict to specific calendar IDs")
-	return cmd
+	cmd.Flags().StringVar(&opts.OAuthApp, "oauth-app", "", "named OAuth app to use")
+	cmd.Flags().BoolVar(&full, "full", false, "force a full sync (ignore stored sync tokens)")
+	cmd.Flags().IntVar(&opts.Limit, "limit", 0, "max events per calendar (0 = unlimited)")
+	cmd.Flags().StringVar(&after, "after", "", "full-sync only: earliest event date (YYYY-MM-DD)")
+	cmd.Flags().StringVar(&before, "before", "", "full-sync only: latest event date (YYYY-MM-DD)")
+	cmd.Flags().BoolVar(&opts.NoResume, "noresume", false, "do not resume an interrupted full sync")
+	cmd.Flags().BoolVar(&opts.AllCalendars, "all-calendars", false, "include reader/freeBusyReader calendars")
+	cmd.Flags().StringVar(&opts.MinAccessRole, "min-access-role", "", "minimum access role: owner|writer|reader")
+	cmd.Flags().StringSliceVar(&opts.Calendars, "calendar", nil, "restrict to specific calendar IDs")
+	return addManualSyncCacheFlags(cmd)
+}
+
+// googleCalendarRun prepares a Google sync that signs in with the account's
+// OAuth app binding. A sync never opens a browser.
+func googleCalendarRun(st *store.Store, registered []*store.Source, opts calsync.Options, full bool, open calendarSyncClientBuilder) synccmd.GoogleCalendars {
+	return synccmd.GoogleCalendars{
+		Registered: registered, Options: opts, Full: full,
+		Open: func(ctx context.Context, opts *calsync.Options) (gcal.API, error) {
+			app, err := calendarSyncOAuthAppDecision(ctx, st, opts.AccountEmail, registered, opts.OAuthApp, opts.OAuthAppSet)
+			if err != nil {
+				return nil, err
+			}
+			opts.OAuthApp, opts.OAuthAppSet = app.OAuthApp, app.OAuthAppSet
+			return open(ctx, opts.AccountEmail, app.OAuthApp, false)
+		},
+	}
 }
 
 func calendarAddOAuthScopes(preserveGmail bool, write ...bool) []string {
@@ -637,52 +589,6 @@ func newCalendarOAuthManager(ctx context.Context, clientSecretsPath config.OAuth
 	}
 	scopes := calendarOAuthScopesForAccount(info.Exists, len(info.Scopes) > 0, info.Scopes, write...)
 	return probe.WithScopes(scopes).WithTokenInfo(account, info), nil
-}
-
-func calendarSyncHasFullOnlyOptions(timeMin, timeMax string, limit int) bool {
-	return timeMin != "" || timeMax != "" || limit > 0
-}
-
-func calendarSyncShouldRunFullForSources(existing []*store.Source, forceFull bool, allCalendars bool, minRole string, calendars []string, hasFullOnlyOptions bool) bool {
-	if forceFull || hasFullOnlyOptions || len(existing) == 0 || allCalendars || minRole != "" {
-		return true
-	}
-	return calendarSelectionMissingRegisteredSource(existing, calendars)
-}
-
-func calendarSelectionMissingRegisteredSource(existing []*store.Source, calendars []string) bool {
-	registered := calendarRegisteredIDs(existing)
-	if len(registered) == 0 {
-		return true
-	}
-	if len(calendars) == 0 {
-		return false
-	}
-	for _, calendarID := range calendars {
-		if _, ok := registered[calendarID]; !ok {
-			return true
-		}
-	}
-	return false
-}
-
-func calendarRegisteredIDs(sources []*store.Source) map[string]struct{} {
-	ids := make(map[string]struct{}, len(sources))
-	for _, src := range sources {
-		if src == nil || !src.SyncConfig.Valid || src.SyncConfig.String == "" {
-			continue
-		}
-		var cfg struct {
-			CalendarID string `json:"calendar_id"`
-		}
-		if err := json.Unmarshal([]byte(src.SyncConfig.String), &cfg); err != nil {
-			continue
-		}
-		if cfg.CalendarID != "" {
-			ids[cfg.CalendarID] = struct{}{}
-		}
-	}
-	return ids
 }
 
 func retiredCalendarSelectionError(sources []*store.Source, calendarIDs []string) error {
@@ -1093,10 +999,8 @@ func calendarTokenActionError(accountEmail string) error {
 	)
 }
 
-// runConfiguredGCalSync runs one configured [[gcal]] source. It is shared by the
-// sync-calendar CLI and the daemon scheduler (serve), which passes its single
-// Store. The first run full-syncs (and registers calendars); later runs are
-// incremental. Embedding is picked up later by scan-and-fill via embed_gen=NULL.
+// runConfiguredGCalSync is the scheduler job of one [[gcal]] entry. The first
+// run full-syncs (and registers calendars); later runs are incremental. Embedding is picked up later by scan-and-fill via embed_gen=NULL.
 func runConfiguredGCalSync(ctx context.Context, st *store.Store, src config.GCalSource) error {
 	return runConfiguredGCalSyncWithClientBuilder(ctx, st, src, buildCalendarClient)
 }
@@ -1106,13 +1010,12 @@ func runConfiguredGCalSyncWithClientBuilder(ctx context.Context, st *store.Store
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return errors.New("configuration is unavailable")
 	}
-	logger := state.logger
 	email := normalizeCalendarAccountEmail(src.Email)
 	if email == "" {
 		return fmt.Errorf("gcal source %q email is required", src.Name)
 	}
 	// A [[gcal]] entry also schedules a Microsoft calendar account.
-	hasMS, lookupErr := hasMSCalendarSources(st, email)
+	hasMS, lookupErr := hasMSCalendarSources(ctx, st, email)
 	if lookupErr != nil {
 		return lookupErr
 	}
@@ -1135,21 +1038,21 @@ func runConfiguredGCalSyncWithClientBuilder(ctx context.Context, st *store.Store
 			return msErr
 		}
 		// A Microsoft failure does not stop the Google calendars.
-		return errors.Join(msErr, runConfiguredGoogleCalendarSync(ctx, st, src, email, buildClient, logger, &refreshed))
+		return errors.Join(msErr, runConfiguredGoogleCalendarSync(ctx, st, src, email, buildClient, &refreshed))
 	}
-	return runConfiguredGoogleCalendarSync(ctx, st, src, email, buildClient, logger, nil)
+	return runConfiguredGoogleCalendarSync(ctx, st, src, email, buildClient, nil)
 }
 
 // runConfiguredGoogleCalendarSync syncs the Google calendars of a [[gcal]]
 // entry. It sets *refreshed when it refreshes the cache itself.
-func runConfiguredGoogleCalendarSync(ctx context.Context, st *store.Store, src config.GCalSource, email string, buildClient calendarSyncClientBuilder, logger *slog.Logger, refreshed *bool) error {
+func runConfiguredGoogleCalendarSync(ctx context.Context, st *store.Store, src config.GCalSource, email string, buildClient calendarSyncClientBuilder, refreshed *bool) error {
 	existing, err := st.GetSourcesByTypeAndAccountContext(ctx, sourceTypeCalendar, email)
 	if err != nil {
 		return fmt.Errorf("load registered calendar sources for %s: %w", email, err)
 	}
 	activeExisting := activeSyncSources(existing)
 	if len(src.Calendars) > 0 {
-		retiredIDs := calendarRegisteredIDs(slices.DeleteFunc(slices.Clone(existing), func(source *store.Source) bool {
+		retiredIDs := synccmd.RegisteredCalendarIDs(slices.DeleteFunc(slices.Clone(existing), func(source *store.Source) bool {
 			return source.MergedIntoSourceID == 0
 		}))
 		src.Calendars = slices.DeleteFunc(slices.Clone(src.Calendars), func(id string) bool {
@@ -1162,35 +1065,13 @@ func runConfiguredGoogleCalendarSync(ctx context.Context, st *store.Store, src c
 	} else if len(existing) > 0 && len(activeExisting) == 0 {
 		return nil
 	}
-	existing = activeExisting
-	appDecision, err := calendarSyncOAuthAppDecision(ctx, st, email, existing, src.OAuthApp, src.OAuthApp != "")
+	env, err := sourceEnv(ctx, st)
 	if err != nil {
-		return recordSyncAttempt(ctx, sourceTypeCalendar, email, err)
+		return err
 	}
-
-	client, err := buildClient(ctx, email, appDecision.OAuthApp, false)
-	if err != nil {
-		return recordSyncAttempt(ctx, sourceTypeCalendar, email, err)
-	}
-	defer func() { _ = client.Close() }()
-
-	syncer := calsync.New(client, st, calsync.Options{
-		AccountEmail: email,
-		OAuthApp:     appDecision.OAuthApp,
-		OAuthAppSet:  appDecision.OAuthAppSet,
-		Calendars:    src.Calendars,
-	})
-	if logger != nil {
-		syncer = syncer.WithLogger(logger)
-	}
-
-	if calendarSyncShouldRunFullForSources(existing, false, false, "", src.Calendars, false) {
-		_, err = syncer.Full(ctx)
-	} else {
-		_, err = syncer.Incremental(ctx)
-	}
-	_ = recordSyncAttempt(ctx, sourceTypeCalendar, email, err)
-	if err != nil {
+	if _, err := env.GoogleCalendars(ctx, googleCalendarRun(st, activeExisting, calsync.Options{
+		AccountEmail: email, OAuthApp: src.OAuthApp, OAuthAppSet: src.OAuthApp != "", Calendars: src.Calendars,
+	}, false, buildClient)); err != nil {
 		return err
 	}
 	if refreshed != nil {

@@ -2527,6 +2527,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runCLIDraftLifecycle(ctx, req, emit)
 	}
 	runSubprocess := func(ctx context.Context) error {
+		if command := newDaemonSourceCommand(req.Args); command != nil {
+			return a.runSourceCommand(ctx, command, req, emitSubprocess)
+		}
 		args := req.Args
 		if req.GrantDecided {
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)

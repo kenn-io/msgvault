@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -28,6 +27,8 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
+	"go.kenn.io/msgvault/internal/syncerr"
 	"go.kenn.io/msgvault/internal/textimport"
 )
 
@@ -57,14 +58,14 @@ func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, 
 	if strings.TrimSpace(i.opts.OwnerPhone) == "" {
 		return ImportSummary{}, errors.New("owner phone is required for synctech-sms imports")
 	}
-	src, err := i.store.GetOrCreateSource(SourceType, i.opts.OwnerPhone)
+	src, err := i.store.GetOrCreateSourceContext(context.WithoutCancel(ctx), SourceType, i.opts.OwnerPhone)
 	if err != nil {
 		return ImportSummary{}, fmt.Errorf("get source: %w", err)
 	}
 	if phone, err := textimport.NormalizePhone(i.opts.OwnerPhone); err == nil && !i.opts.NoDefaultIdentity {
-		identityops.ConfirmDefaultIdentity(ctx, io.Discard, i.store, src.ID, phone, phone, "phone-e164", slog.Default())
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, i.store, src.ID, phone, phone, "phone-e164", sqltrace.FromContext(ctx).Logger)
 	}
-	syncID, err := i.store.StartSync(src.ID, AdapterName)
+	syncID, err := i.store.StartSyncContext(context.WithoutCancel(ctx), src.ID, AdapterName)
 	if err != nil {
 		return ImportSummary{}, fmt.Errorf("start sync: %w", err)
 	}
@@ -88,18 +89,18 @@ func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, 
 		}
 		return summary, importErr
 	}
-	if err := i.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+	if err := i.store.UpdateSyncCheckpointContext(refreshCtx, syncID, &store.Checkpoint{
 		MessagesProcessed: int64(summary.RecordsProcessed),
 		MessagesAdded:     total,
 	}); err != nil {
-		_ = i.store.FailSync(syncID, err.Error())
+		_ = i.store.FailSyncContext(refreshCtx, syncID, err.Error())
 		return summary, fmt.Errorf("update sync checkpoint: %w", err)
 	}
 	if err := i.store.RecomputeConversationStatsContext(refreshCtx, src.ID); err != nil {
-		_ = i.store.FailSync(syncID, err.Error())
+		_ = i.store.FailSyncContext(refreshCtx, syncID, err.Error())
 		return summary, fmt.Errorf("recompute conversation stats: %w", err)
 	}
-	if err := i.store.CompleteSync(syncID, ""); err != nil {
+	if err := i.store.CompleteSyncContext(refreshCtx, syncID, ""); err != nil {
 		return summary, fmt.Errorf("complete sync: %w", err)
 	}
 	return summary, nil
@@ -124,6 +125,7 @@ func (i *Importer) ImportPathIntoSource(ctx context.Context, sourceID int64, pat
 // existing source without owning sync lifecycle. It reports a file it cannot
 // read after importing the others.
 func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, files []BackupFile) (summary ImportSummary, err error) {
+	defer func() { syncerr.Recovered(recover(), &err) }()
 	summary.FilesSeen = len(files)
 	if i.opts.IncludeAttachments && i.opts.IncludeMMS && i.countedLarge == nil {
 		i.countedLarge = make(map[string]bool)
@@ -315,7 +317,7 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS, bat
 	if smsOutgoingStage(input.Type) > 0 {
 		expected.IsSent.Bool = expected.IsSent.Bool || (preloaded != nil && preloaded.IsSent.Valid && preloaded.IsSent.Bool)
 	}
-	data, err := textSnapshot(expected, recipients, sms)
+	data, err := textSnapshot(ctx, expected, recipients, sms)
 	if err != nil {
 		return nil, false, err
 	}
@@ -378,7 +380,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
 	expected := textMessage(sourceID, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
-	data, err := textSnapshot(expected, recipients, mms)
+	data, err := textSnapshot(ctx, expected, recipients, mms)
 	if err != nil {
 		return nil, false, err
 	}
@@ -498,7 +500,7 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call, ba
 		connected = call.DurationSeconds
 	}
 	expected := textMessage(sourceID, msgID, store.MessageTypeSynctechCall, senderID, fromMe, true, call.Timestamp, body, body, 0)
-	data, err := textSnapshot(expected, recipients, call)
+	data, err := textSnapshot(ctx, expected, recipients, call)
 	if err != nil {
 		return nil, false, err
 	}
@@ -552,7 +554,7 @@ func (i *Importer) recordNativeContactName(ctx context.Context, sourceID, conver
 	return nil
 }
 
-func textSnapshot(msg *store.Message, recipients []store.RecipientSet, raw any) (*store.MessagePersistData, error) {
+func textSnapshot(ctx context.Context, msg *store.Message, recipients []store.RecipientSet, raw any) (*store.MessagePersistData, error) {
 	rawJSON, err := json.Marshal(raw, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("marshal raw record: %w", err)
@@ -562,7 +564,7 @@ func textSnapshot(msg *store.Message, recipients []store.RecipientSet, raw any) 
 		Recipients: recipients, PreserveLabels: true,
 		IndexStoredFTS: true,
 		OnFTSError: func(err error) error {
-			slog.Warn("failed to update Synctech message FTS index", "source_message_id", msg.SourceMessageID, "message_type", msg.MessageType, "error", err)
+			sqltrace.FromContext(ctx).Logger.Warn("failed to update Synctech message FTS index", "source_message_id", msg.SourceMessageID, "message_type", msg.MessageType, "error", err)
 			return nil
 		},
 	}, nil

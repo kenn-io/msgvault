@@ -1,0 +1,404 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonanalytics"
+	"go.kenn.io/msgvault/internal/feeds"
+	"go.kenn.io/msgvault/internal/fileutil"
+	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/synctechsms"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
+	"go.kenn.io/msgvault/internal/testutil/packfixture"
+	"go.kenn.io/msgvault/internal/twenty"
+)
+
+func sourceTestConfig(t *testing.T) *config.Config {
+	t.Helper()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Analytics.AutoBuildCache = false
+	return cfg
+}
+
+// runDaemonSource saves the adapter's configuration, which every request
+// reads again, and runs one command as the CLI's request would.
+func runDaemonSource(t *testing.T, ctx context.Context, a *storeAPIAdapter, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	require.NoError(t, a.config.Save())
+	var out, errOut strings.Builder
+	err = a.RunCLICommand(ctx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+		switch event.Type {
+		case cliStreamStdout:
+			out.WriteString(event.Data)
+		case cliStreamStderr:
+			errOut.WriteString(event.Data)
+		default:
+			assert.Fail(t, "unexpected event", event.Type)
+		}
+		return nil
+	})
+	return out.String(), errOut.String(), err
+}
+
+func followedFeed(t *testing.T, handler http.HandlerFunc) (*storeAPIAdapter, string) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	st := testutil.NewTestStore(t)
+	url := server.URL + "/feed.atom"
+	_, _, err := feeds.NewRegistry(st).Add(t.Context(), url, "")
+	require.NoError(t, err)
+	return &storeAPIAdapter{store: st, config: sourceTestConfig(t)}, url
+}
+
+// A manual request and a scheduled job of one source share the daemon's
+// store. Neither may start while the other runs, and a stopped one must leave
+// the source free.
+func TestSourceSyncCancellationAndScheduledYield(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	manual, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	var adapter *storeAPIAdapter
+	scheduledBase, yield := context.WithCancelCause(t.Context())
+	defer yield(nil)
+	var scheduled context.Context
+	serve := false
+	adapter, _ = followedFeed(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case serve:
+			_, _ = w.Write([]byte(feedCommandsAtom))
+			return
+		case manual.Err() == nil:
+			assert.ErrorIs(runConfiguredFeedSync(scheduled, adapter.store), store.ErrSyncAlreadyActive)
+			// Another request on the same daemon keeps its own flags and output.
+			var other strings.Builder
+			assert.NoError(adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", "feeds", "list", "--json"}}, func(event api.CLIRunEvent) error {
+				other.WriteString(event.Data)
+				return nil
+			}))
+			assert.Contains(other.String(), `"followed":true`)
+			assert.NotContains(other.String(), "sql")
+			interrupt()
+		default:
+			yield(jobctx.ErrYieldedToWaiter)
+		}
+		<-r.Context().Done()
+	})
+	scheduled = testInvocationContext(scheduledBase, adapter.config, invocationOptions{})
+
+	out, stderr, err := runDaemonSource(t, manual, adapter, "source", "feeds", "sync", "--log-sql")
+	require.EqualError(err, cliSubprocessExitSentinel)
+	assert.Contains(stderr, "Interrupted. Saving feed progress...")
+	assert.Contains(stderr, "Error: Interrupted")
+	assert.NotContains(out, `"followed"`)
+
+	err = runConfiguredFeedSync(scheduled, adapter.store)
+	require.ErrorIs(err, context.Canceled)
+	require.NoError(jobctx.ErrorAfterYield(scheduled, err))
+
+	serve = true
+	out, stderr, err = runDaemonSource(t, t.Context(), adapter, "source", "feeds", "sync")
+	require.NoError(err, stderr)
+	assert.Contains(out, "1 new of 1 items")
+}
+
+func TestSourceSyncUsesSavedSettingsAndRunningArchive(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	previous := newTwentyClient
+	t.Cleanup(func() { newTwentyClient = previous })
+	var keys []string
+	newTwentyClient = func(_, key string) (twenty.Source, error) {
+		keys = append(keys, key)
+		return &twentyCommandSource{page: &twenty.Page{}}, nil
+	}
+	cfg := sourceTestConfig(t)
+	cfg.Twenty = []config.TwentySource{twentySourceConfig("work")}
+	st := testutil.NewTestStore(t)
+	_, err := st.GetOrCreateSource(twenty.SourceType, "work")
+	require.NoError(err)
+	saved := *cfg
+	saved.Twenty = []config.TwentySource{twentySourceConfig("work")}
+	saved.Twenty[0].APIKey = "rotated-key"
+	saved.Data.DataDir = filepath.Join(t.TempDir(), "next")
+	require.NoError(saved.Save())
+
+	adapter := &storeAPIAdapter{store: st, config: cfg}
+	require.NoError(adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-twenty"}}, nil))
+	assert.Equal([]string{"rotated-key"}, keys)
+	assert.NoDirExists(saved.Data.DataDir)
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), twenty.SourceType, "work")
+	require.NoError(err)
+	run, err := st.GetLatestSync(source.ID)
+	require.NoError(err)
+	assert.Equal(store.SyncStatusCompleted, run.Status)
+}
+
+func TestSourceSyncStreamsDiagnosticsToItsCaller(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	adapter, _ := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(feedCommandsAtom)) })
+	// The daemon has not migrated these addresses, so the first command that
+	// can report it must tell its own caller.
+	adapter.config.Identity.Addresses = []string{"legacy@example.com"}
+	_, err := adapter.store.GetOrCreateSource("gmail", "mailbox@example.com")
+	require.NoError(err)
+
+	_, stderr, err := runDaemonSource(t, t.Context(), adapter, "source", "feeds", "sync")
+	require.NoError(err)
+	assert.Empty(stderr)
+	_, stderr, err = runDaemonSource(t, t.Context(), adapter, "source", "feeds", "sync", "--full", "--log-sql")
+	require.NoError(err)
+	assert.Contains(stderr, "FROM sources")
+	assert.Contains(stderr, "UPDATE sync_runs")
+	_, stderr, err = runDaemonSource(t, t.Context(), adapter, "source", "feeds", "add", "--log-level=nope", "https://example.com/a.xml")
+	require.EqualError(err, cliSubprocessExitSentinel)
+	assert.Contains(stderr, "hint: choose one of: debug, info, warn, error")
+	_, stderr, err = runDaemonSource(t, t.Context(), adapter, "source", "feeds", "sync", "--bogus")
+	require.EqualError(err, cliSubprocessExitSentinel)
+	assert.Contains(stderr, "hint: run 'msgvault source feeds sync --help'")
+	_, stderr, err = runDaemonSource(t, t.Context(), adapter, "sync-calendar", "--full", "nobody@example.com")
+	require.EqualError(err, cliSubprocessExitSentinel)
+	assert.Contains(stderr, "legacy")
+}
+
+func TestSourceSyncStopsWhenOutputFails(t *testing.T) {
+	adapter, _ := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(feedCommandsAtom)) })
+	require.NoError(t, adapter.config.Save())
+	closed := errors.New("closed output")
+	for _, args := range [][]string{
+		{"source", "feeds", "sync"}, {"source", "feeds", "list"}, {"source", "github", "sync"},
+		{"source", "feeds", "sync", "--log-sql"}, {"sync-calendar"},
+	} {
+		err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, func(api.CLIRunEvent) error { return closed })
+		require.ErrorIs(t, err, closed, strings.Join(args, " "))
+	}
+	_, _, err := runDaemonSource(t, t.Context(), adapter, "source", "feeds", "sync")
+	require.NoError(t, err, "a failed stream must not hold the source")
+}
+
+func TestSourceSyncQueuesCacheAfterFailure(t *testing.T) {
+	adapter, _ := followedFeed(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "unavailable", http.StatusBadGateway) })
+	// The analytics cache exists only for SQLite archives.
+	adapter.config.Data.DatabaseURL = ""
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"source", "feeds", "sync", "--build-cache"}, true},
+		{[]string{"source", "feeds", "sync", "--no-build-cache"}, false},
+		{[]string{"source", "feeds", "list"}, false},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			started := make(chan struct{}, 1)
+			jobs := daemonanalytics.NewJobs(ctx, nil, nil, func(ctx context.Context, _ daemonanalytics.RefreshMode) error {
+				started <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			t.Cleanup(func() {
+				cancel()
+				stop, done := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+				defer done()
+				assert.True(t, jobs.WaitContext(stop))
+			})
+			adapter.cacheJobs = jobs
+			_, _, _ = runDaemonSource(t, t.Context(), adapter, tc.args...)
+			assert.Equal(t, tc.want, jobs.Active())
+			if tc.want {
+				<-started
+			}
+		})
+	}
+}
+
+type panickingCalendar struct{ *gcal.MockAPI }
+
+func (panickingCalendar) ListEvents(context.Context, string, gcal.EventsListParams) (*gcal.EventsPage, error) {
+	panic("sensitive payload")
+}
+
+type panickingDrive struct{}
+
+func (panickingDrive) ListBackupFiles(context.Context, string) ([]synctechsms.DriveFile, error) {
+	panic("sensitive payload")
+}
+func (panickingDrive) DownloadToFile(context.Context, string, string) error { return nil }
+
+type panickingTwenty struct{ twentyCommandSource }
+
+func (*panickingTwenty) ListRecordings(context.Context, string, string, int) (*twenty.Page, error) {
+	panic("sensitive payload")
+}
+
+// A child process released its source by exiting. In the daemon, a provider
+// panic must end the sync run so that the next sync can start.
+func TestSourceSyncPanicReleasesSource(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	cfg.Twenty = []config.TwentySource{twentySourceConfig("work")}
+	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{synctechDriveTestSource()}
+	cfg.GitHub.TokenFile = filepath.Join(cfg.HomeDir, "github-token")
+	require.NoError(t, fileutil.SecureWriteFile(cfg.GitHub.TokenFile, []byte("synthetic\n"), 0o600))
+	st := testutil.NewTestStore(t)
+	_, err := st.GetOrCreateSource(twenty.SourceType, "work")
+	require.NoError(t, err)
+	registered, err := st.GetOrCreateSource(sourceTypeCalendar, "user@example.com/primary")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), registered.ID, `{"account_email":"user@example.com","calendar_id":"primary","access_role":"owner"}`))
+	require.NoError(t, st.UpdateSourceSyncCursor(registered.ID, "token"))
+	adapter := &storeAPIAdapter{store: st, config: cfg}
+
+	oldTwenty, oldCalendar, oldTransport := newTwentyClient, newCalendarSyncClient, http.DefaultTransport
+	t.Cleanup(func() {
+		newTwentyClient, newCalendarSyncClient, http.DefaultTransport = oldTwenty, oldCalendar, oldTransport
+	})
+	calendar := gcal.NewMockAPI()
+	calendar.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	setup := func(broken bool) {
+		newTwentyClient = func(string, string) (twenty.Source, error) {
+			if broken {
+				return &panickingTwenty{}, nil
+			}
+			return &twentyCommandSource{page: &twenty.Page{}}, nil
+		}
+		newCalendarSyncClient = func(context.Context, string, string, bool, ...bool) (gcal.API, error) {
+			if broken {
+				return panickingCalendar{calendar}, nil
+			}
+			return calendar, nil
+		}
+		if broken {
+			stubSynctechDrive(t, panickingDrive{})
+		} else {
+			stubSynctechDrive(t, fakeSynctechDriveClient{})
+		}
+		http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
+			recorder := httptest.NewRecorder()
+			switch {
+			case r.URL.Path == "/user":
+				_, _ = recorder.WriteString(`{"id":123,"login":"Author"}`)
+			case broken:
+				panic("sensitive payload")
+			case r.URL.Path == "/graphql":
+				_, _ = recorder.WriteString(`{"data":{"viewer":{}}}`)
+			default:
+				_, _ = recorder.WriteString(`[]`)
+			}
+			response := recorder.Result()
+			response.Request = r
+			return response, nil
+		})
+	}
+	for _, args := range [][]string{
+		{"sync-twenty"}, {"sync-calendar", "user@example.com"}, {"sync-calendar", "--full", "user@example.com"},
+		{"sync-synctech-sms", "pixel"}, {"source", "github", "sync"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			setup(true)
+			out, stderr, err := runDaemonSource(t, t.Context(), adapter, args...)
+			require.EqualError(t, err, cliSubprocessExitSentinel)
+			assert.Contains(t, stderr, "unexpected internal failure")
+			assert.NotContains(t, out+stderr, "sensitive payload")
+			setup(false)
+			_, stderr, err = runDaemonSource(t, t.Context(), adapter, args...)
+			require.NoError(t, err, stderr)
+		})
+	}
+}
+
+func TestChatwootCommandsRunOnOpenArchive(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	fixture := packfixture.New(t, attachmentjobs.New, true)
+	messages := chatwootapi.New(20, []map[string]any{chatwootapi.Message(101, 1700000000, nil)}, time.Now)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/accounts/3/inboxes" {
+			_, _ = w.Write([]byte(`{"payload":[{"id":7}]}`))
+			return
+		}
+		messages.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("EXAMPLE_CHATWOOT_TOKEN", "synthetic-token")
+	cfg := sourceTestConfig(t)
+	cfg.Chatwoot = []config.ChatwootSource{{Identifier: "support", URL: server.URL, AccountID: 3, APIKeyEnv: "EXAMPLE_CHATWOOT_TOKEN"}}
+	adapter := &storeAPIAdapter{store: fixture.Store, config: cfg, attachmentMaintenance: fixture.Maintenance}
+
+	out, stderr, err := runDaemonSource(t, t.Context(), adapter, "add-chatwoot")
+	require.NoError(err, stderr)
+	assert.Contains(out, "Registered 1 Chatwoot inbox(es) for support")
+	assert.False(fixture.Maintenance.PackPending())
+
+	_, stderr, err = runDaemonSource(t, t.Context(), adapter, "sync-chatwoot", "--limit=-1")
+	require.EqualError(err, cliSubprocessExitSentinel)
+	assert.Contains(stderr, "--limit must be nonnegative")
+	out, stderr, err = runDaemonSource(t, t.Context(), adapter, "sync-chatwoot", "support", "--inbox=7")
+	require.NoError(err, stderr)
+	assert.Contains(out, "Chatwoot support: 1 inbox(es), 1 messages processed (1 added)")
+	assert.True(fixture.Maintenance.PackPending(), "new media is packed after the sync")
+
+	// The next request starts from default flags.
+	out, stderr, err = runDaemonSource(t, t.Context(), adapter, "sync-chatwoot")
+	require.NoError(err, stderr)
+	assert.Contains(out, "(0 added)")
+}
+
+func TestParcelSyncRunsOnOpenArchive(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal("synthetic-key", r.Header.Get("Api-Key"))
+		_, _ = w.Write([]byte(`{"success":true,"deliveries":[{"carrier_code":"example","tracking_number":"TRACK1","description":"Example parcel","status_code":2,"events":[{"event":"Departed","date":"2026-11-07 10:00"}]}]}`))
+	}))
+	t.Cleanup(server.Close)
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = &http.Transport{DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}}
+	t.Setenv(config.DefaultParcelAPIKeyEnv, "synthetic-key")
+	cfg := sourceTestConfig(t)
+	cfg.Parcel.AccountEmail = "user@example.com"
+	st := testutil.NewTestStore(t)
+
+	out, stderr, err := runDaemonSource(t, t.Context(), &storeAPIAdapter{store: st, config: cfg}, "source", "parcel", "sync")
+	require.NoError(err, stderr)
+	assert.Contains(out, "Updated: 0. Skipped: 0. Failed: 0.")
+	assert.NotContains(out, "Archived 0 new")
+	_, total, err := st.ListMessages(0, 10)
+	require.NoError(err)
+	assert.Positive(total)
+}
+
+func TestCalDAVSyncReportsEachAccountFailure(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	cfg := sourceTestConfig(t)
+	for _, name := range []string{"home", "work"} {
+		cfg.CalDAV = append(cfg.CalDAV, config.CalDAVSource{
+			Name: name, URL: "https://caldav.example.com/", Username: "me@example.com", PasswordFile: filepath.Join(cfg.HomeDir, name+".password"),
+		})
+	}
+	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	_, stderr, err := runDaemonSource(t, t.Context(), adapter, "source", "caldav", "sync")
+	require.EqualError(err, cliSubprocessExitSentinel)
+	assert.Contains(stderr, "caldav home password")
+	assert.Contains(stderr, "caldav work password", "one account's failure must not stop the next")
+	_, stderr, err = runDaemonSource(t, t.Context(), adapter, "source", "caldav", "add", "other")
+	require.EqualError(err, cliSubprocessExitSentinel)
+	assert.Contains(stderr, `no [[caldav]] entry is named "other"`)
+}
