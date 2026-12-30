@@ -2,25 +2,15 @@ package cmd
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
-	"net"
-	"runtime/debug"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/chatsync"
-	"go.kenn.io/msgvault/internal/clirun"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
-	"go.kenn.io/msgvault/internal/logging"
-	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 func newChatRunner(state *invocation, s *store.Store, out io.Writer) chatsync.Runner {
@@ -48,18 +38,12 @@ func (a *storeAPIAdapter) newDaemonChatSyncCmd(args []string, cwd string) *cobra
 	if command == nil {
 		return nil
 	}
-	clirun.AddLoggingFlags(command.Flags())
 	// Hints name the command by its full path, so rebuild its parents.
-	root := &cobra.Command{Use: rootCmd.Name(), SilenceErrors: true, SilenceUsage: true}
-	root.CompletionOptions.DisableDefaultCmd = true
-	parent := root
-	for _, name := range path[:len(path)-1] {
-		child := &cobra.Command{Use: name}
-		parent.AddCommand(child)
-		parent = child
+	for i := len(path) - 2; i >= 0; i-- {
+		parent := &cobra.Command{Use: path[i]}
+		parent.AddCommand(command)
+		command = parent
 	}
-	parent.AddCommand(command)
-	root.SetArgs(args)
 	return command
 }
 
@@ -209,154 +193,29 @@ func (a *storeAPIAdapter) accountSyncCommand(args []string, cwd string) *cobra.C
 	}
 }
 
-// runDaemonChatSync runs command and streams its output. The caller holds the
-// operation gate, which keeps manual and scheduled syncs apart.
-func (a *storeAPIAdapter) runDaemonChatSync(ctx context.Context, command *cobra.Command, args []string, emit func(stream, data string) error) error {
-	defer a.store.ReloadSQLitePlannerStatistics(ctx)
-	out := &commandOutput{emit: emit}
-	root := command.Root()
-	root.SetOut(out.stream(cliStreamStdout))
-	root.SetErr(out.stream(cliStreamStderr))
-	run := func(ctx context.Context) (err error) {
-		// A panic must not leave the attachment lease or the operation gate held.
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				repairLogger(a.logger).Error("chat sync panic", "command", command.CommandPath(),
-					"panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
-				err = errors.New("unexpected internal failure")
-			}
-		}()
-		return root.ExecuteContext(ctx)
-	}
-	var runErr error
-	if attachmentProducingCommand(args) {
-		runErr = attachmentjobs.Ingest(ctx, a.attachmentMaintenance, run)
-	} else {
-		runErr = run(ctx)
-	}
-	if errors.Is(runErr, ErrSyncPaused) {
-		out.write("outcome", "paused")
-		runErr = nil
-	} else if runErr == nil && ctx.Err() != nil {
-		runErr = fmt.Errorf("interrupted: %w", ctx.Err())
-	}
-	if runErr != nil {
-		diagnostic := classifyCLIError(command, runErr)
-		if _, ok := errors.AsType[net.Error](runErr); ok {
-			// The daemon is running, so only the provider's own hint applies.
-			diagnostic.Hint = recoveryHint(runErr)
-		}
-		renderCLIError(command.ErrOrStderr(), diagnostic, cliJSONRequested(command, args))
-		// The client prints nothing more for this sentinel.
-		runErr = fmt.Errorf("%s: %w", cliSubprocessExitSentinel, runErr)
-	}
-	if err := out.close(); err != nil {
-		return err
-	}
-	return runErr
-}
-
-// runChatRequest prepares one request's settings and logger, then runs sync.
-// note, when set, is shown when the request is canceled.
+// runChatRequest runs sync for one request. note, when set, is shown when the
+// request is canceled.
 func (a *storeAPIAdapter) runChatRequest(cmd *cobra.Command, note string, sync func(context.Context, chatsync.Runner) error) error {
-	if a.config == nil {
-		return errors.New("configuration is unavailable")
+	ctx := cmd.Context()
+	if note != "" {
+		defer noteInterrupt(cmd, note)()
 	}
-	// A manual sync uses saved edits without a daemon restart.
-	cfg, err := savedRequestConfig(a.config)
-	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
-	ctx, state, err := a.requestInvocation(cmd, cfg)
-	if err != nil {
+	if err := sync(ctx, newChatRunner(invocationFromContext(ctx), a.store, cmd.OutOrStdout())); err != nil {
 		return err
 	}
-	if note != "" {
-		noted := make(chan struct{})
-		stop := context.AfterFunc(ctx, func() {
-			defer close(noted)
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), note)
-		})
-		defer func() {
-			if !stop() {
-				<-noted
-			}
-		}()
-	}
-	return sync(ctx, newChatRunner(state, a.store, cmd.OutOrStdout()))
+	// Some importers save their progress and stop without an error.
+	return ctx.Err()
 }
 
 // runChatCommand is runChatRequest for a command that can write messages. It
 // applies the saved conversation policy first.
 func (a *storeAPIAdapter) runChatCommand(cmd *cobra.Command, note string, sync func(context.Context, chatsync.Runner) error) error {
 	return a.runChatRequest(cmd, note, func(ctx context.Context, r chatsync.Runner) error {
-		if err := initializeConversationPolicy(ctx, a.store, r.Config, time.Now()); err != nil {
+		finish, err := preparePolicyWrite(ctx, a.store)
+		if err != nil {
 			return err
 		}
-		defer func() {
-			// Finish derived cleanup even after an interrupted sync.
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-			defer cancel()
-			if err := cleanupConversationPolicyRuntime(cleanupCtx, a.store); err != nil {
-				r.Logger.Warn("conversation policy derived cleanup pending", "error", err)
-			}
-		}()
+		defer finish()
 		return sync(ctx, r)
 	})
-}
-
-// requestInvocation sends a request's log records and SQL traces to its stderr
-// stream at the level its flags or the configuration ask for, and only
-// warnings otherwise. Nothing changes for the daemon or other requests.
-func (a *storeAPIAdapter) requestInvocation(cmd *cobra.Command, cfg *config.Config) (context.Context, *invocation, error) {
-	flags := cmd.Flags()
-	request := &invocation{cfg: cfg, options: invocationOptions{
-		logLevel:   invocationStringFlag(flags, "log-level"),
-		logSQL:     invocationBoolFlag(flags, "log-sql"),
-		logSQLSlow: invocationInt64Flag(flags, "log-sql-slow-ms"),
-		verbose:    invocationBoolFlag(flags, "verbose"),
-	}}
-	// This logger only writes to the request, so it has no file to close.
-	logger, trace, _, err := requestLogger(request, cmd.ErrOrStderr())
-	if err != nil {
-		return nil, nil, err
-	}
-	state := newInvocationWithLogger(logger)
-	state.cfg, state.options = cfg, a.options
-	ctx := logging.WithLogger(withInvocation(cmd.Context(), state), logger)
-	return sqltrace.WithLogger(ctx, logger, trace), state, nil
-}
-
-// commandOutput streams a command's stdout and stderr to its caller. The first
-// failed write ends the stream but not the command, which keeps syncing until
-// its context is canceled; close reports that failure.
-type commandOutput struct {
-	mu     sync.Mutex
-	emit   func(stream, data string) error
-	err    error
-	closed bool
-}
-
-func (o *commandOutput) stream(name string) io.Writer {
-	return archiveOutput(func(data string) error {
-		o.write(name, data)
-		return nil
-	})
-}
-
-func (o *commandOutput) write(stream, data string) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.closed || o.err != nil || o.emit == nil {
-		return
-	}
-	o.err = o.emit(stream, data)
-}
-
-// close stops later writes, because the HTTP response ends with the command.
-func (o *commandOutput) close() error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.closed = true
-	return o.err
 }

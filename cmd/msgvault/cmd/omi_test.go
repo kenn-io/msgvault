@@ -533,7 +533,7 @@ func TestManualOmiKeepsFinalizationErrors(t *testing.T) {
 			}
 			output := &bytes.Buffer{}
 			adapter := &storeAPIAdapter{config: cfg, store: st}
-			command := adapter.meetingCommand("sync-omi", nil)
+			command := adapter.meetingCommand(api.CLIRunRequest{Args: []string{"sync-omi"}})
 			command.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
 			command.SetOut(output)
 			err = command.RunE(command, nil)

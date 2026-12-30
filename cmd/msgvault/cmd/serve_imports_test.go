@@ -69,15 +69,15 @@ func newDaemonImportFixture(t *testing.T) *daemonImportFixture {
 		}
 		refreshed = ""
 	}
-	previous := buildCacheAfterDaemonImport
-	buildCacheAfterDaemonImport = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
+	previous := streamCacheBuild
+	streamCacheBuild = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
 		f.modes = append(f.modes, mode)
 		require.NoError(t, ctx.Err(), "a canceled import must still refresh analytics")
 		f.builds = append(f.builds, f.count(t, "messages"))
 		refreshed = f.analyticsInputs(t)
 		return emit(api.CLICacheBuildEvent{Type: cliStreamStdout, Data: "Building analytics cache...\n"})
 	}
-	t.Cleanup(func() { buildCacheAfterDaemonImport = previous })
+	t.Cleanup(func() { streamCacheBuild = previous })
 	return f
 }
 
@@ -121,7 +121,7 @@ func (f *daemonImportFixture) assertBuilds(t *testing.T, want ...int) {
 func (f *daemonImportFixture) runCacheChildren(t *testing.T) {
 	t.Helper()
 	f.adapter.options = invocationOptions{homeDir: f.cfg.HomeDir}
-	buildCacheAfterDaemonImport = func(ctx context.Context, mode buildCacheMode, _ func(api.CLICacheBuildEvent) error) error {
+	streamCacheBuild = func(ctx context.Context, mode buildCacheMode, _ func(api.CLICacheBuildEvent) error) error {
 		child, err := newBuildCacheSubprocessCommand(ctx, mode)
 		require.NoError(t, err)
 		stdout, stderr, err := runChildCommandForTest(ctx, child)
@@ -443,80 +443,6 @@ func TestDaemonImportOutputFailureKeepsCommittedMessages(t *testing.T) {
 	assert.Contains(stdout, "Messages:         0 added")
 }
 
-// Two callers must not see each other's flags, output, or log level.
-func TestDaemonImportsKeepConcurrentRequestsApart(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f := newDaemonImportFixture(t)
-	type result struct {
-		stdout, stderr string
-		err            error
-	}
-	const chatLog = "2024-07-15 12:00:01\t@alex\thello\n"
-	ircDir, chatDir := t.TempDir(), t.TempDir()
-	testutil.WriteFile(t, ircDir, "irc.example.#chat.weechatlog", []byte(chatLog))
-	testutil.WriteFile(t, chatDir, "irc.other.#chat.weechatlog", []byte(chatLog))
-
-	started, release := make(chan struct{}), make(chan struct{})
-	first := make(chan result, 1)
-	go func() {
-		var out, errOut bytes.Buffer
-		blocked := false
-		err := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{
-			Args: []string{"import", "weechat", "--log-level=debug", "--me=alex", "--settled", "--timezone=UTC", ircDir},
-		}, func(event api.CLIRunEvent) error {
-			if !blocked {
-				blocked = true
-				close(started)
-				<-release
-			}
-			if event.Type == cliStreamStderr {
-				errOut.WriteString(event.Data)
-			} else {
-				out.WriteString(event.Data)
-			}
-			return nil
-		})
-		first <- result{out.String(), errOut.String(), err}
-	}()
-	select {
-	case <-started:
-	case <-time.After(30 * time.Second):
-		require.FailNow("the first import reported nothing")
-	}
-	stdout, stderr, err := f.run(t.Context(), "import", "weechat", "--me=blake", "--timezone=UTC", "--settled", chatDir)
-	close(release)
-	got := <-first
-	require.NoError(err)
-	require.NoError(got.err)
-	assert.Contains(stdout, "on 1 networks")
-	assert.Empty(stderr, "the other caller's debug log stays with that caller")
-	assert.Contains(got.stderr, "sql tx commit")
-	assert.Contains(got.stdout, "on 1 networks")
-	assert.Equal(1, f.count(t, "messages WHERE is_from_me"), "only the first caller's nick sent a message")
-}
-
-// A panic used to end only the child process. The daemon must report it and
-// release the attachment lease, or no later import could start.
-func TestDaemonImportPanicReleasesAttachmentLease(t *testing.T) {
-	require := require.New(t)
-	f := newDaemonImportFixture(t)
-	pack := packfixture.New(t, attachmentjobs.New, true)
-	f.adapter.attachmentMaintenance = pack.Maintenance
-	dir := t.TempDir()
-	writeTelegramExport(t, dir, telegramFirstChat)
-	err := f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"import-telegram", dir}}, func(api.CLIRunEvent) error {
-		panic("synthetic failure")
-	})
-	require.ErrorContains(err, "import stopped by an internal error: synthetic failure")
-
-	// Packing excludes every ingest, so it waits for a lease that was not released.
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	t.Cleanup(cancel)
-	_, err = pack.Maintenance.Pack(ctx, 0)
-	require.NoError(err)
-}
-
 // The daemon must open the file the caller's shell would have named.
 func TestDaemonImportResolvesPathsLikeCallerShell(t *testing.T) {
 	require := require.New(t)
@@ -546,30 +472,6 @@ func TestDaemonImportResolvesPathsLikeCallerShell(t *testing.T) {
 	// An empty path is a mistake, not the caller's directory.
 	_, _, err = f.runIn(t.Context(), target, "import-telegram", "")
 	require.ErrorContains(err, "source directory not found")
-}
-
-// Settings saved after the daemon started apply to the next import, except the
-// storage locations of the archive it has open.
-func TestDaemonImportUsesSavedSettingsAndTracesSQL(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f := newDaemonImportFixture(t)
-	dir := t.TempDir()
-	writeTelegramExport(t, dir, telegramFirstChat)
-	require.NoError(os.WriteFile(f.cfg.ConfigFilePath(), []byte("[log]\nsql_trace = true\n[data]\ndata_dir = \"/nonexistent\"\n"), 0o600))
-	_, stderr, err := f.run(t.Context(), "import-telegram", dir)
-	require.NoError(err, stderr)
-	assert.Contains(stderr, "FROM sync_runs", "the caller sees the SQL it asked for")
-	assert.Contains(stderr, "FROM sources WHERE source_type = ", "creating the source is part of the import")
-	assert.Equal(1, f.count(t, "messages"))
-
-	require.NoError(os.Remove(f.cfg.ConfigFilePath()))
-	_, stderr, err = f.run(t.Context(), "import-telegram", dir)
-	require.NoError(err, stderr)
-	assert.NotContains(stderr, "FROM sync_runs")
-	_, stderr, err = f.run(t.Context(), "import-telegram", "--log-sql", dir)
-	require.NoError(err, stderr)
-	assert.Contains(stderr, "FROM sync_runs")
 }
 
 // The daemon keeps its open archive after the saved storage settings change. The

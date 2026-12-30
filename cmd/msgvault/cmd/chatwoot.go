@@ -163,7 +163,7 @@ func newSyncChatwootCmd() *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			defer request.noteInterrupt(cmd, "\nInterrupted. Saving Chatwoot checkpoints...")()
+			defer noteInterrupt(cmd, "\nInterrupted. Saving Chatwoot checkpoints...")()
 			ctx := cmd.Context()
 			var errs []error
 			for _, src := range profiles {

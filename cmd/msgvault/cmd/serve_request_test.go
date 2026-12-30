@@ -1,0 +1,313 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+// These tests cover what every command gets from runRequest. They use a small
+// command of their own, so provider tests only need to cover their provider.
+
+// requestFixture is a daemon with an open archive and a readable log.
+type requestFixture struct {
+	*storeAPIAdapter
+
+	log *strings.Builder
+}
+
+func newRequestFixture(t *testing.T) requestFixture {
+	t.Helper()
+	log := &strings.Builder{}
+	return requestFixture{&storeAPIAdapter{
+		store: testutil.NewTestStore(t), config: sourceTestConfig(t), logger: slog.New(slog.NewTextHandler(log, nil)),
+	}, log}
+}
+
+type requestResult struct {
+	stdout, stderr, outcome string
+	err                     error
+}
+
+// request runs "msgvault example" with args for one caller.
+func (f requestFixture) request(ctx context.Context, run func(*cobra.Command) error, args ...string) requestResult {
+	var out, errOut, outcome strings.Builder
+	streams := map[string]*strings.Builder{cliStreamStdout: &out, cliStreamStderr: &errOut, "outcome": &outcome}
+	err := f.requestTo(ctx, func(stream, data string) error {
+		streams[stream].WriteString(data)
+		return nil
+	}, run, args...)
+	return requestResult{out.String(), errOut.String(), outcome.String(), err}
+}
+
+func (f requestFixture) requestTo(ctx context.Context, emit func(stream, data string) error, run func(*cobra.Command) error, args ...string) error {
+	command := &cobra.Command{Use: "example", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return run(cmd) }}
+	command.Flags().Bool(flagJSON, false, "")
+	command.Flags().String("name", "", "")
+	return f.runRequest(ctx, commandRequest{args: append([]string{"example"}, args...), emit: emit}, command)
+}
+
+func decodeRequestError(t *testing.T, stderr string) cliErrorRecord {
+	t.Helper()
+	var result struct {
+		Error cliErrorRecord `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &result), stderr)
+	return result.Error
+}
+
+func TestRequestReadsSavedConfig(t *testing.T) {
+	assert := assert.New(t)
+	f := newRequestFixture(t)
+	f.config.Vector.DBPath = filepath.Join(f.config.HomeDir, "running-vectors.db")
+	var got *config.Config
+	read := func(cmd *cobra.Command) error {
+		got = invocationFromCommand(cmd).cfg
+		return nil
+	}
+
+	require.NoError(t, f.request(t.Context(), read).err, "the file is optional")
+	assert.Equal(f.config.Data, got.Data)
+	assert.NoFileExists(f.config.ConfigFilePath())
+
+	saved := *f.config
+	saved.Identity.Addresses = []string{"new@example.com"}
+	saved.Data.DataDir = t.TempDir()
+	saved.Vector.DBPath = filepath.Join(saved.Data.DataDir, "vectors.db")
+	require.NoError(t, saved.Save())
+	require.NoError(t, f.request(t.Context(), read).err)
+	assert.Equal([]string{"new@example.com"}, got.Identity.Addresses)
+	assert.Equal(f.config.Data, got.Data, "the archive stays the one the daemon has open")
+	assert.Equal(f.config.Vector.DBPath, got.Vector.DBPath, "so does its vector index")
+	assert.Empty(f.config.Identity.Addresses, "the daemon keeps its own settings")
+
+	require.NoError(t, os.WriteFile(f.config.ConfigFilePath(), []byte("[log]\nlevel = ]"), 0o600))
+	got = nil
+	result := f.request(t.Context(), read)
+	require.EqualError(t, result.err, cliSubprocessExitSentinel)
+	assert.Contains(result.stderr, "Error: load config: decode config:")
+	assert.Nil(got, "the command must not run")
+}
+
+func TestRequestCancellation(t *testing.T) {
+	failure := errors.New("disk full")
+	for _, tc := range []struct {
+		name   string
+		result func(ctx context.Context) error
+		stderr string
+		is     error
+	}{
+		{"stopped", func(ctx context.Context) error { return fmt.Errorf("list: %w", ctx.Err()) }, "Error: Interrupted\n", context.Canceled},
+		{"finished anyway", func(context.Context) error { return nil }, "", nil},
+		{"failed too", func(ctx context.Context) error { return errors.Join(ctx.Err(), failure) }, "disk full", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRequestFixture(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result := f.request(ctx, func(cmd *cobra.Command) error {
+				defer noteInterrupt(cmd, "Saving...")()
+				cancel()
+				<-cmd.Context().Done()
+				return tc.result(cmd.Context())
+			})
+			assert.Contains(t, result.stderr, "Saving...\n")
+			assert.Contains(t, result.stderr, tc.stderr)
+			if tc.stderr == "" {
+				require.NoError(t, result.err)
+				return
+			}
+			require.ErrorContains(t, result.err, cliSubprocessExitSentinel)
+			assert.Equal(t, tc.is != nil, errors.Is(result.err, context.Canceled), "a real failure is not an interruption")
+		})
+	}
+	t.Run("before the start", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		result := newRequestFixture(t).request(ctx, func(*cobra.Command) error { panic("must not run") })
+		require.ErrorIs(t, result.err, context.Canceled)
+		assert.Empty(t, result.stderr)
+	})
+}
+
+// A command stops at the first output its caller cannot receive.
+func TestRequestStopsWhenOutputFails(t *testing.T) {
+	closed := errors.New("closed output")
+	for _, tc := range []struct {
+		name string
+		emit func() error
+		want string
+	}{
+		{"error", func() error { return closed }, "closed output"},
+		{"panic", func() error { panic("sensitive payload") }, "unexpected internal failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRequestFixture(t)
+			writes := 0
+			err := f.requestTo(t.Context(), func(string, string) error {
+				writes++
+				return tc.emit()
+			}, func(cmd *cobra.Command) error {
+				_, err := io.WriteString(cmd.OutOrStdout(), "first")
+				require.Error(t, err)
+				require.ErrorIs(t, cmd.Context().Err(), context.Canceled, "work that prints nothing must stop too")
+				_, err = io.WriteString(cmd.ErrOrStderr(), "second")
+				require.Error(t, err)
+				return nil
+			})
+			require.EqualError(t, err, tc.want)
+			assert.Equal(t, 1, writes)
+		})
+	}
+	t.Run("after the end", func(t *testing.T) {
+		f := newRequestFixture(t)
+		var late io.Writer
+		writes := 0
+		require.NoError(t, f.requestTo(t.Context(), func(string, string) error {
+			writes++
+			return nil
+		}, func(cmd *cobra.Command) error {
+			late = cmd.OutOrStdout()
+			return nil
+		}))
+		_, _ = io.WriteString(late, "from a worker that is still running")
+		assert.Zero(t, writes)
+	})
+}
+
+func TestRequestPanicFailsOnlyItself(t *testing.T) {
+	f := newRequestFixture(t)
+	fail := func(*cobra.Command) error { panic("sensitive payload") }
+	result := f.request(t.Context(), fail)
+	require.EqualError(t, result.err, cliSubprocessExitSentinel)
+	assert.Equal(t, "Error: unexpected internal failure\n", result.stderr)
+	result = f.request(t.Context(), fail, "--json")
+	assert.Equal(t, "unexpected internal failure", decodeRequestError(t, result.stderr).Message)
+	require.NoError(t, f.request(t.Context(), func(*cobra.Command) error { return nil }).err)
+}
+
+func TestOverlappingRequestsStayApart(t *testing.T) {
+	assert := assert.New(t)
+	f := newRequestFixture(t)
+	query := func(cmd *cobra.Command) error {
+		name, err := cmd.Flags().GetString("name")
+		if err != nil {
+			return err
+		}
+		if _, err := f.store.ListSourcesContext(cmd.Context(), name); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "name=%q", name)
+		return err
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	first := make(chan requestResult, 1)
+	go func() {
+		first <- f.request(t.Context(), func(cmd *cobra.Command) error {
+			close(started)
+			<-release
+			return query(cmd)
+		}, "--name=first", "--log-sql")
+	}()
+	var early requestResult
+	select {
+	case <-started:
+	case early = <-first:
+		require.FailNow(t, "the first request ended early", "%+v", early)
+	}
+	second := f.request(t.Context(), query)
+	close(release)
+	got := <-first
+	require.NoError(t, second.err)
+	require.NoError(t, got.err)
+	assert.Equal(`name=""`, second.stdout)
+	assert.NotContains(second.stderr, "FROM sources", "the other caller asked for the SQL trace")
+	assert.Equal(`name="first"`, got.stdout)
+	assert.Contains(got.stderr, "FROM sources")
+}
+
+func TestRequestRendersErrors(t *testing.T) {
+	assert := assert.New(t)
+	f := newRequestFixture(t)
+	fail := func(cmd *cobra.Command) error { return withHint(errors.New("no such account"), "add it first") }
+	result := f.request(t.Context(), fail)
+	require.EqualError(t, result.err, cliSubprocessExitSentinel)
+	assert.Contains(result.stderr, "Error: no such account\n")
+	assert.Contains(result.stderr, "hint: add it first")
+	assert.Contains(f.log.String(), "no such account", "the daemon log keeps the cause")
+
+	result = f.request(t.Context(), fail, "--json")
+	require.EqualError(t, result.err, cliSubprocessExitSentinel)
+	record := decodeRequestError(t, result.stderr)
+	assert.Equal("no such account", record.Message)
+	assert.Equal("add it first", record.Hint)
+	assert.Empty(result.stdout)
+
+	record = decodeRequestError(t, f.request(t.Context(), fail, "--bogus", "--json").stderr)
+	assert.Contains(record.Message, "unknown flag: --bogus")
+	assert.Contains(record.Hint, "msgvault example --help")
+	result = f.request(t.Context(), fail, "--log-level=nope")
+	assert.Contains(result.stderr, "hint: choose one of: debug, info, warn, error")
+
+	result = f.request(t.Context(), func(*cobra.Command) error { return ErrSyncPaused })
+	require.NoError(t, result.err)
+	assert.Equal("paused", result.outcome)
+	assert.Empty(result.stderr)
+}
+
+func TestRequestDiagnosticsReachCallerAndDaemonLog(t *testing.T) {
+	assert := assert.New(t)
+	f := newRequestFixture(t)
+	report := func(cmd *cobra.Command) error {
+		log := loggerFromContext(cmd.Context())
+		log.Warn("skipped a file")
+		log.Info("read a file")
+		log.Debug("opened a file")
+		return nil
+	}
+	result := f.request(t.Context(), report)
+	require.NoError(t, result.err)
+	assert.Contains(result.stderr, "skipped a file")
+	assert.NotContains(result.stderr, "read a file")
+	assert.Equal(1, strings.Count(f.log.String(), "skipped a file"))
+
+	result = f.request(t.Context(), report, "--verbose")
+	require.NoError(t, result.err)
+	for _, message := range []string{"skipped a file", "read a file", "opened a file"} {
+		assert.Contains(result.stderr, message)
+	}
+	assert.NotContains(f.log.String(), "read a file", "only warnings go to the daemon log")
+}
+
+// A canceled command holds the archive while it publishes its last changes, so
+// that work gets a time limit. An uncanceled one has none.
+func TestCacheRefreshStopsAfterCancelGrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent, cancelParent := context.WithCancel(t.Context())
+		ctx, stop := withCancelGrace(parent, canceledRefreshGrace)
+		defer stop()
+		time.Sleep(time.Hour)
+		require.NoError(t, ctx.Err(), "a running command has no limit")
+
+		cancelParent()
+		time.Sleep(canceledRefreshGrace - time.Second)
+		require.NoError(t, ctx.Err(), "a canceled command can still publish")
+		time.Sleep(2 * time.Second)
+		assert.ErrorIs(t, ctx.Err(), context.Canceled)
+	})
+}

@@ -2442,8 +2442,14 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	emit func(api.CLIRunEvent) error,
 	run cliCommandSubprocessRunner,
 ) (runErr error) {
+	emitSubprocess := func(stream, data string) error {
+		if emit == nil {
+			return nil
+		}
+		return emit(api.CLIRunEvent{Type: stream, Data: data})
+	}
 	if api.IsCLIRunEmbeddingsBuild(req.Args) {
-		return a.runCLIEmbeddingsBuild(ctx, req, emit)
+		return a.runCLIEmbeddingsBuild(ctx, req, emitSubprocess)
 	}
 	req.Args = cligrammar.Legacy(req.Args)
 	defer a.queueProjectionAfterCLI(req.Args)
@@ -2455,7 +2461,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return nil
 	}
 	if api.IsCLIRunEmbeddingsOptimize(req.Args) {
-		return a.runCLIEmbeddingsOptimize(ctx, req, emit)
+		return a.runCLIEmbeddingsOptimize(ctx, req, emitSubprocess)
 	}
 	if len(req.Args) >= 2 && req.Args[0] == "policy" && (req.Args[1] == "set" || req.Args[1] == "reset") {
 		defer func() { runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(false, false)) }()
@@ -2470,34 +2476,22 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(force, skip))
 		}()
 	}
-	emitSubprocess := func(stream, data string) error {
-		if emit == nil {
-			return nil
-		}
-		return emit(api.CLIRunEvent{Type: stream, Data: data})
-	}
 	if api.IsCLIRunMessageSend(req.Args) {
 		return a.runCLIMessageSend(ctx, req, emit)
 	}
-	if command, args := a.maintenanceCommand(req); command != nil {
-		return a.runMaintenance(ctx, command, args, emitSubprocess)
-	}
-	if command := a.newDaemonChatSyncCmd(req.Args, req.Cwd); command != nil {
-		return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
+	request := commandRequest{args: req.Args, cwd: req.Cwd, emit: emitSubprocess}
+	// Maintenance commands take the leases they need after reading their flags.
+	if command := a.maintenanceCommand(req, emitSubprocess); command != nil {
+		return a.runRequest(ctx, request, command)
 	}
 	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
-			return a.runCLIImport(ctx, req, emit)
+			return a.runCLIImport(ctx, request)
 		}
-		if command := newSourceCommand(req.Args); command != nil {
-			return a.runSourceCommand(ctx, command, req, emit)
+		if command := cmp.Or(a.newDaemonChatSyncCmd(req.Args, req.Cwd), newSourceCommand(req.Args), a.meetingCommand(req)); command != nil {
+			return a.runRequest(ctx, request, command)
 		}
 		args := req.Args
-		if len(args) > 0 {
-			if command := a.meetingCommand(args[0], req.Env); command != nil {
-				return a.runMeetingCommand(ctx, command, args[1:], emitSubprocess)
-			}
-		}
 		if req.GrantDecided {
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
 		}

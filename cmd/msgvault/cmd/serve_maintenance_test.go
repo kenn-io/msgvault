@@ -29,12 +29,12 @@ import (
 
 func stubMaintenanceCache(t *testing.T, build func(context.Context, func(api.CLICacheBuildEvent) error) error) {
 	t.Helper()
-	old := streamMaintenanceCache
-	streamMaintenanceCache = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
+	old := streamCacheBuild
+	streamCacheBuild = func(ctx context.Context, mode buildCacheMode, emit func(api.CLICacheBuildEvent) error) error {
 		assert.Equal(t, buildCacheModeAuto, mode)
 		return build(ctx, emit)
 	}
-	t.Cleanup(func() { streamMaintenanceCache = old })
+	t.Cleanup(func() { streamCacheBuild = old })
 }
 
 func maintenanceOutput(ctx context.Context, a *storeAPIAdapter, args ...string) (string, error) {
@@ -157,18 +157,6 @@ func TestMaintenanceManifestDiagnostics(t *testing.T) {
 	assert.Contains(t, stderr, "Error: create manager:")
 	assert.Equal(t, 1, strings.Count(stderr, "\n"), stderr)
 
-	out, stderr, err = run("deletion", "list", "--json")
-	require.ErrorIs(t, err, errCLISubprocessProxied)
-	assert.Empty(t, out)
-	var result struct {
-		Error cliErrorRecord `json:"error"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(stderr), &result), stderr)
-	assert.Equal(t, "unavailable", result.Error.Code)
-	assert.Equal(t, 7, result.Error.ExitCode)
-	assert.Contains(t, result.Error.Message, "create manager:")
-	assert.Empty(t, result.Error.Hint)
-
 	require.NoError(t, os.Remove(dir))
 	mgr, err := deletion.NewManager(dir)
 	require.NoError(t, err)
@@ -191,16 +179,6 @@ func TestMaintenanceManifestDiagnostics(t *testing.T) {
 	_, stderr, err = run("deletion", "list")
 	require.NoError(t, err, stderr)
 	assert.Empty(t, stderr)
-
-	// The client keeps its own valid config while the daemon reloads a bad edit.
-	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte("[log]\nlevel = ]"), 0o600))
-	out, stderr, err = run("deletion", "list", "--json")
-	require.ErrorIs(t, err, errCLISubprocessProxied)
-	assert.Empty(t, out)
-	require.NoError(t, json.Unmarshal([]byte(stderr), &result), stderr)
-	assert.Equal(t, "internal", result.Error.Code)
-	assert.Equal(t, 1, result.Error.ExitCode)
-	assert.Contains(t, result.Error.Message, "prepare command: load config: decode config:")
 }
 
 func TestMaintenanceMarkMissingRelativePathError(t *testing.T) {
@@ -263,39 +241,6 @@ func TestMaintenanceReservesSQLiteWriter(t *testing.T) {
 	run("SELECT DISTINCT conversation_id FROM messages", "gc", "--yes", "--no-backup")
 	assert.False(t, clitest.GCMessageExists(t, cfg.DatabaseDSN(), deletedID))
 	assert.True(t, clitest.GCMessageExists(t, cfg.DatabaseDSN(), id))
-}
-
-func TestMaintenanceConcurrentRequests(t *testing.T) {
-	f := storetest.New(t)
-	id := f.CreateMessage("mark")
-	a := &storeAPIAdapter{store: f.Store, config: lifecycleTestConfig(t.TempDir())}
-	args := []string{"deletion", "mark", "--ids", strconv.FormatInt(id, 10)}
-	started, release := make(chan struct{}), make(chan struct{})
-	done := make(chan error, 1)
-	var trace strings.Builder
-	go func() {
-		done <- a.RunCLICommand(t.Context(), api.CLIRunRequest{Args: append(args, "--log-sql")}, func(ev api.CLIRunEvent) error {
-			trace.WriteString(ev.Data)
-			if ev.Type == "stdout" {
-				close(started)
-				<-release
-			}
-			return nil
-		})
-	}()
-	select {
-	case err := <-done:
-		require.FailNow(t, "mark returned before reporting success", "%v: %s", err, trace.String())
-	case <-started:
-	}
-	f.AssertMessageDeleted(id)
-	out, err := maintenanceOutput(t.Context(), a, append(args, "--undo")...)
-	close(release)
-	require.NoError(t, <-done)
-	require.NoError(t, err, out)
-	assert.Contains(t, trace.String(), "msg=sql")
-	assert.Equal(t, "Cleared the deleted mark on 1 message(s).\n", out)
-	f.AssertMessageNotDeleted(id)
 }
 
 func TestMaintenanceGCStopsBeforeDelete(t *testing.T) {

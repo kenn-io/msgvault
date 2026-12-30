@@ -116,12 +116,12 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 			`"sent_at":"2026-03-01T10:00:00Z","title":"North",`+
 			`"body_text":"north marigold"}}`+"\n"), 0o600))
 
-	previous := buildCacheAfterDaemonImport
-	buildCacheAfterDaemonImport = func(ctx context.Context, _ buildCacheMode, _ func(api.CLICacheBuildEvent) error) error {
+	previous := streamCacheBuild
+	streamCacheBuild = func(ctx context.Context, _ buildCacheMode, _ func(api.CLICacheBuildEvent) error) error {
 		_, err := cachebuild.BuildAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
 		return err
 	}
-	t.Cleanup(func() { buildCacheAfterDaemonImport = previous })
+	t.Cleanup(func() { streamCacheBuild = previous })
 	cmd := newImportMessagesCmd(forwardImport)
 	var out bytes.Buffer
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))

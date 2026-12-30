@@ -2,25 +2,22 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/clirun"
-	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/meetingsync"
-	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // Each request gets the same flags as the CLI and its own command and writers.
 // Remote recorder uploads and the two interactive OAuth registrations use their own paths.
-func (a *storeAPIAdapter) meetingCommand(name string, env map[string]string) *cobra.Command {
+func (a *storeAPIAdapter) meetingCommand(req api.CLIRunRequest) *cobra.Command {
+	if len(req.Args) == 0 {
+		return nil
+	}
 	var cmd *cobra.Command
-	switch name {
+	switch name := req.Args[0]; name {
 	case "add-bland":
 		cmd = newAddBlandCmd()
 		cmd.RunE = a.addBland
@@ -44,7 +41,7 @@ func (a *storeAPIAdapter) meetingCommand(name string, env map[string]string) *co
 		cmd.RunE = a.addNotionMeetings
 	case "add-pocket":
 		cmd = newAddPocketCmd()
-		cmd.RunE = func(cmd *cobra.Command, args []string) error { return a.addPocket(cmd, args, env) }
+		cmd.RunE = func(cmd *cobra.Command, args []string) error { return a.addPocket(cmd, args, req.Env) }
 	case "sync-granola":
 		cmd = newSyncGranolaCmd()
 		cmd.RunE = a.syncGranola
@@ -68,7 +65,7 @@ func (a *storeAPIAdapter) meetingCommand(name string, env map[string]string) *co
 		cmd.RunE = a.syncPlaud
 	case "sync-pocket":
 		cmd = newSyncPocketCmd()
-		cmd.RunE = func(cmd *cobra.Command, args []string) error { return a.syncPocket(cmd, args, env) }
+		cmd.RunE = func(cmd *cobra.Command, args []string) error { return a.syncPocket(cmd, args, req.Env) }
 	case "sync-bland", "sync-twilio":
 		var flags callSyncFlags
 		if name == "sync-bland" {
@@ -81,120 +78,6 @@ func (a *storeAPIAdapter) meetingCommand(name string, env map[string]string) *co
 		return nil
 	}
 	return cmd
-}
-
-func (a *storeAPIAdapter) runMeetingCommand(ctx context.Context, cmd *cobra.Command, args []string, emit func(string, string) error) (err error) {
-	defer func() {
-		if recover() != nil {
-			err = errors.New("unexpected internal failure")
-		}
-	}()
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	clirun.AddLoggingFlags(cmd.Flags())
-	// A diagnostic can be emitted while the store holds a source lock or
-	// transaction. Turn callback panics into write failures at that boundary
-	// so the store can finish its normal cancellation and cleanup.
-	send := func(stream, data string) (err error) {
-		defer func() {
-			if recover() != nil {
-				err = errors.New("unexpected internal failure")
-			}
-		}()
-		return emit(stream, data)
-	}
-	var writeErr error
-	writer := func(stream string) archiveOutput {
-		return func(data string) error {
-			if writeErr == nil {
-				writeErr = send(stream, data)
-				if writeErr != nil {
-					cancel()
-				}
-			}
-			return writeErr
-		}
-	}
-	out := writer(cliStreamStdout)
-	cmd.SetArgs(args)
-	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	cmd.SetOut(out)
-	cmd.SetErr(writer(cliStreamStderr))
-
-	run := cmd.RunE
-	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if a.config == nil {
-			return errors.New("configuration is unavailable")
-		}
-		// Pick up saved credentials as the CLI did. Storage paths still belong to
-		// the running daemon, even if the next startup will use another archive.
-		cfg := a.config
-		snapshot, err := config.ReadConfigFile(cfg.ConfigFilePath())
-		if err != nil {
-			return fmt.Errorf("load config: %w", err)
-		}
-		if snapshot.Exists {
-			cfg, err = a.config.ReloadClientConfigFile(snapshot)
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
-			cfg.Data = a.config.Data
-		}
-
-		level, _ := cmd.Flags().GetString("log-level")
-		if level == "" {
-			level = cfg.Log.Level
-		}
-		if err := logging.ValidateLevel(level); err != nil {
-			return err
-		}
-		trace, _ := cmd.Flags().GetBool("log-sql")
-		trace = trace || cfg.Log.SQLTrace
-		slow, _ := cmd.Flags().GetInt64("log-sql-slow-ms")
-		if slow == 0 {
-			slow = cfg.Log.SQLSlowMs
-		}
-		if verbose, _ := cmd.Flags().GetBool("verbose"); verbose {
-			level = "debug"
-		} else if level == "" && !trace {
-			level = "warn"
-		}
-		logs, err := logging.BuildHandler(logging.Options{FileDisabled: true, Stderr: cmd.ErrOrStderr(), LevelString: level})
-		if err != nil {
-			return err
-		}
-		defer logs.Close()
-		state := newInvocationWithLogger(slog.New(logs.Handler))
-		state.cfg = cfg
-		ctx := sqltrace.WithLogger(cmd.Context(), state.logger, sqltrace.Options{FullTrace: trace, SlowMs: slow})
-
-		cmd.SetContext(withInvocation(ctx, state))
-		if probe, _ := cmd.Flags().GetBool("probe"); !probe {
-			defer a.store.ReloadSQLitePlannerStatistics(ctx)
-		}
-		return run(cmd, args)
-	}
-	err = cmd.ExecuteContext(ctx)
-	if writeErr != nil {
-		return writeErr
-	}
-	if errors.Is(err, ErrSyncPaused) {
-		return send("outcome", "paused")
-	}
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, context.Canceled) {
-		return fmt.Errorf("%s: %w", cmd.Name(), err)
-	}
-	// The proxy suppresses its own error line after a streamed diagnostic.
-	var message strings.Builder
-	renderCLIError(&message, classifyCommandError(cmd, err, true), false)
-	if err := send(cliStreamStderr, message.String()); err != nil {
-		return err
-	}
-	return errors.New(cliSubprocessExitSentinel)
 }
 
 func manualMeetingOptions(cmd *cobra.Command) (meetingsync.Options, error) {

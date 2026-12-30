@@ -39,7 +39,7 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 		END`)
 	require.NoError(err)
 	cacheSentinel := errors.New("EML cache refresh sentinel")
-	buildCacheAfterDaemonImport = func(context.Context, buildCacheMode, func(api.CLICacheBuildEvent) error) error { return cacheSentinel }
+	streamCacheBuild = func(context.Context, buildCacheMode, func(api.CLICacheBuildEvent) error) error { return cacheSentinel }
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "Inbox.mailbox/message.eml", []byte(syntheticEML))
 	_, _, err = f.run(t.Context(), "import-eml", "--identifier=archive@example.com", dir)

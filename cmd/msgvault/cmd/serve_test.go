@@ -1081,10 +1081,11 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 			// A sync runs in the daemon. It fails here without an account, and a
 			// failed sync still refreshes the cache for what it stored.
 			child := test.args[0] == "archive-remote-images"
-			reported, childRan := false, false
+			reported, childRan, output := false, false, ""
 			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: test.args},
-				func(api.CLIRunEvent) error {
+				func(event api.CLIRunEvent) error {
 					reported = true
+					output += event.Data
 					assert.False(jobs.Active(), "cache work starts after the sync returns")
 					if test.shutdown {
 						cancel()
@@ -1098,7 +1099,8 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 			if child {
 				require.NoError(err)
 			} else {
-				require.ErrorContains(err, "no Inline accounts configured")
+				require.EqualError(err, cliSubprocessExitSentinel)
+				assert.Contains(output, "no Inline accounts configured")
 			}
 			assert.Equal(!child, reported)
 			assert.Equal(child, childRan)
