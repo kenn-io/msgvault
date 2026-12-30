@@ -145,6 +145,11 @@ func Import[L any](ctx context.Context, st *store.Store, spec Spec, now time.Tim
 		return &store.Checkpoint{MessagesProcessed: sum.MeetingsProcessed, MessagesAdded: sum.MeetingsAdded, MessagesUpdated: sum.MeetingsUpdated, ErrorsCount: sum.Errors}
 	}
 	defer func() {
+		// A provider panic must release the daemon's source lock just like
+		// an ordinary failure. Never expose provider data from the panic.
+		if recover() != nil {
+			retErr = errors.New("unexpected internal failure")
+		}
 		slices.Sort(sum.Diagnostics)
 		sum.Diagnostics = slices.Compact(sum.Diagnostics)
 		if retErr != nil {
