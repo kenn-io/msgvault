@@ -74,18 +74,23 @@ func (s *Store) endOwnedSyncRuns(ctx context.Context, owner *syncRunOwner, panic
 		}
 	}
 	state.mu.Unlock()
+	var err error
+	for _, runID := range unfinished {
+		// A canceled request must still end its runs.
+		runErr := base.recordExitedSyncRun(context.WithoutCancel(ctx), runID, panicked)
+		err = errors.Join(err, base.finalizeSyncExecution(runID, runErr))
+	}
+	return err
+}
+
+func (s *Store) recordExitedSyncRun(ctx context.Context, runID int64, panicked bool) error {
 	statuses := `'running'`
 	if panicked {
 		statuses = `'running', 'completed'`
 	}
-	var err error
-	for _, runID := range unfinished {
-		// A canceled request must still end its runs.
-		_, runErr := base.db.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`
-			UPDATE sync_runs SET status = 'failed', completed_at = %s, error_message = ?
-			WHERE id = ? AND status IN (%s)`, base.dialect.Now(), statuses), syncWorkerExitedMessage, runID)
-		err = errors.Join(err, base.finalizeSyncExecution(runID, runErr))
-	}
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+		UPDATE sync_runs SET status = 'failed', completed_at = %s, error_message = ?
+		WHERE id = ? AND status IN (%s)`, s.dialect.Now(), statuses), syncWorkerExitedMessage, runID)
 	return err
 }
 
