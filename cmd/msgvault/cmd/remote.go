@@ -29,59 +29,75 @@ Supply version 1, url, and optionally certificate (PEM), allow_insecure,
 and one of api_key, api_key_file, or credential_provider (command and arguments).
 Only accept commands from trusted input. The helper runs as your user.`,
 		Example: `  echo '{"version":1,"url":"https://mail.example.test","api_key_file":"remote.key"}' | msgvault remote configure`,
-		RunE:    runRemote,
 	}
-	show := &cobra.Command{Use: "show", Short: "Show saved [remote] settings with the API key hidden", Args: cobra.NoArgs, RunE: runRemote}
-	remove := &cobra.Command{Use: "remove", Short: "Remove [remote] from config.toml", Args: cobra.NoArgs, RunE: runRemote}
+	show := &cobra.Command{Use: "show", Short: "Show saved [remote] settings with the API key hidden", Args: cobra.NoArgs}
+	remove := &cobra.Command{Use: "remove", Short: "Remove [remote] from config.toml", Args: cobra.NoArgs, RunE: runRemoteRemove}
+	clioutput.BindView(configure, runRemoteConfigure)
+	clioutput.BindView(show, runRemoteShow)
 	for _, command := range []*cobra.Command{configure, show} {
-		command.Flags().Bool("json", false, "Write settings as JSON")
+		command.Flags().Lookup(flagJSON).Usage = "Write settings as JSON"
 	}
 	remoteCmd.AddCommand(configure, show, remove)
 	rootCmd.AddCommand(remoteCmd)
 }
 
-// These commands address the saved default even if runtime overrides are set.
-// Use a snapshot so showing settings never resolves a key or starts a helper.
-func runRemote(cmd *cobra.Command, _ []string) error {
+// readSavedRemoteConfig reads the config file these commands manage. They
+// address the saved default even if runtime overrides are set, and use a
+// snapshot so showing settings never resolves a key or starts a helper.
+func readSavedRemoteConfig(cmd *cobra.Command) (config.ConfigFile, error) {
 	opts := invocationFromCommand(cmd).options
 	if opts.remoteName != "" {
-		return usageErr(cmd, errors.New("remote commands manage [remote] only, omit --remote"))
+		return config.ConfigFile{}, usageErr(cmd, errors.New("remote commands manage [remote] only, omit --remote"))
 	}
-	snapshot, err := config.ReadConfigFile(config.ConfigPath(opts.cfgFile, opts.homeDir))
+	return config.ReadConfigFile(config.ConfigPath(opts.cfgFile, opts.homeDir))
+}
+
+func runRemoteConfigure(cmd *cobra.Command, _ []string) (clioutput.View, error) {
+	snapshot, err := readSavedRemoteConfig(cmd)
 	if err != nil {
-		return err
+		return clioutput.View{}, err
+	}
+	remote, err := readRemote(cmd.InOrStdin())
+	if err != nil {
+		return clioutput.View{}, usageErr(cmd, err)
+	}
+	if err := config.EditRemote(snapshot, remote); err != nil {
+		return clioutput.View{}, err
+	}
+	return remoteView(remote), nil
+}
+
+func runRemoteShow(cmd *cobra.Command, _ []string) (clioutput.View, error) {
+	snapshot, err := readSavedRemoteConfig(cmd)
+	if err != nil {
+		return clioutput.View{}, err
 	}
 	var saved struct {
 		Remote *config.RemoteConfig `toml:"remote"`
 	}
-	switch cmd.Name() {
-	case "configure":
-		saved.Remote, err = readRemote(cmd.InOrStdin())
-		if err != nil {
-			return usageErr(cmd, err)
-		}
-		if err := config.EditRemote(snapshot, saved.Remote); err != nil {
-			return err
-		}
-	case "remove":
-		if err := config.EditRemote(snapshot, nil); err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Default remote removed."); err != nil {
-			return fmt.Errorf("write remote removal result: %w", err)
-		}
-		return nil
-	case "show":
-		if err := toml.Unmarshal(snapshot.Content, &saved); err != nil {
-			return errors.New("cannot decode saved remote settings")
-		}
-		if saved.Remote != nil && saved.Remote.URL != "" {
-			if _, err := cliauth.RemoteHTTPClient(&config.Config{Remote: *saved.Remote}, http.DefaultClient); err != nil {
-				return err
-			}
+	if err := toml.Unmarshal(snapshot.Content, &saved); err != nil {
+		return clioutput.View{}, errors.New("cannot decode saved remote settings")
+	}
+	if saved.Remote != nil && saved.Remote.URL != "" {
+		if _, err := cliauth.RemoteHTTPClient(&config.Config{Remote: *saved.Remote}, http.DefaultClient); err != nil {
+			return clioutput.View{}, err
 		}
 	}
-	return printRemote(cmd, saved.Remote)
+	return remoteView(saved.Remote), nil
+}
+
+func runRemoteRemove(cmd *cobra.Command, _ []string) error {
+	snapshot, err := readSavedRemoteConfig(cmd)
+	if err != nil {
+		return err
+	}
+	if err := config.EditRemote(snapshot, nil); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Default remote removed."); err != nil {
+		return fmt.Errorf("write remote removal result: %w", err)
+	}
+	return nil
 }
 
 func readRemote(in io.Reader) (*config.RemoteConfig, error) {
@@ -131,16 +147,17 @@ func readRemote(in io.Reader) (*config.RemoteConfig, error) {
 	return r, nil
 }
 
-func printRemote(cmd *cobra.Command, r *config.RemoteConfig) error {
-	asJSON, _ := cmd.Flags().GetBool("json")
+func remoteView(r *config.RemoteConfig) clioutput.View {
 	if r == nil || r.URL == "" {
-		if asJSON {
-			return clioutput.WriteCompactJSON(cmd.OutOrStdout(), map[string]any{"version": 1, "configured": false})
+		return clioutput.View{
+			JSON: map[string]any{"version": 1, "configured": false},
+			Text: func(w io.Writer) error {
+				if _, err := fmt.Fprintln(w, "No default remote configured."); err != nil {
+					return fmt.Errorf("write remote status: %w", err)
+				}
+				return nil
+			},
 		}
-		if _, err := fmt.Fprintln(cmd.OutOrStdout(), "No default remote configured."); err != nil {
-			return fmt.Errorf("write remote status: %w", err)
-		}
-		return nil
 	}
 	// Use the same explicit set of public fields for both encoders.
 	status := struct {
@@ -159,11 +176,10 @@ func printRemote(cmd *cobra.Command, r *config.RemoteConfig) error {
 		APIKeyFile: r.APIKeyFile, APIKeyEnv: r.APIKeyEnv, Certificate: r.Certificate,
 		CredentialProvider: r.CredentialProvider, AllowInsecure: r.AllowInsecure, Delegation: r.Delegation,
 	}
-	if asJSON {
-		return clioutput.WriteCompactJSON(cmd.OutOrStdout(), status)
-	}
-	if err := toml.NewEncoder(cmd.OutOrStdout()).Encode(status); err != nil {
-		return fmt.Errorf("write remote settings: %w", err)
-	}
-	return nil
+	return clioutput.View{JSON: status, Text: func(w io.Writer) error {
+		if err := toml.NewEncoder(w).Encode(status); err != nil {
+			return fmt.Errorf("write remote settings: %w", err)
+		}
+		return nil
+	}}
 }

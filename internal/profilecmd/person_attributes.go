@@ -5,11 +5,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
@@ -21,19 +23,18 @@ import (
 type personAttributesCommands struct {
 	Runtime
 
-	personAttributesJSONOutput bool
-	personAttributesHistory    bool
-	personAttributesSlug       string
-	personAttributeList        string
-	personAttributeValue       string
-	personAttributeValueJSON   string
-	personAttributeOrdinal     int64
-	personAttributeSource      string
-	personAttributeSourceRef   string
-	personAttributeConfidence  float64
-	personAttributeActor       string
-	personAttributeExpectedID  int64
-	personAttributeDryRun      bool
+	personAttributesHistory   bool
+	personAttributesSlug      string
+	personAttributeList       string
+	personAttributeValue      string
+	personAttributeValueJSON  string
+	personAttributeOrdinal    int64
+	personAttributeSource     string
+	personAttributeSourceRef  string
+	personAttributeConfidence float64
+	personAttributeActor      string
+	personAttributeExpectedID int64
+	personAttributeDryRun     bool
 }
 
 func (r Runtime) Attributes() *cobra.Command {
@@ -50,13 +51,11 @@ func (r Runtime) Attributes() *cobra.Command {
 		Use:   "list <person-id>",
 		Short: "List a person's attribute definitions and values",
 		Args:  cobra.ExactArgs(1),
-		RunE:  c.runList,
 	}
 	personAttributesSetCmd := &cobra.Command{
 		Use:   "set <person-id> <slug>",
 		Short: "Set a person's attribute value",
 		Args:  cobra.ExactArgs(2),
-		RunE:  c.runSet,
 	}
 	personAttributesClearCmd := &cobra.Command{
 		Use:   "clear <person-id> <slug>",
@@ -64,16 +63,13 @@ func (r Runtime) Attributes() *cobra.Command {
 		Long: "Supersede a person's current attribute value. The historical row is\n" +
 			"retained; this is not a delete.",
 		Args: cobra.ExactArgs(2),
-		RunE: c.runClear,
 	}
 
 	personAttributesCmd.AddCommand(personAttributesListCmd,
 		personAttributesSetCmd, personAttributesClearCmd)
-	for _, command := range []*cobra.Command{
-		personAttributesListCmd, personAttributesSetCmd, personAttributesClearCmd,
-	} {
-		command.Flags().BoolVar(&c.personAttributesJSONOutput, flagJSON, false, "Output as JSON")
-	}
+	clioutput.BindResult(personAttributesListCmd, c.runList, clioutput.WriteCompactJSON, c.writeCLIPersonAttributes)
+	clioutput.BindResult(personAttributesSetCmd, c.runSet, clioutput.WriteCompactJSON, writeCLIPersonAttributeWrite)
+	clioutput.BindResult(personAttributesClearCmd, c.runClear, clioutput.WriteCompactJSON, writeCLIPersonAttributeWrite)
 	personAttributesListCmd.Flags().BoolVar(&c.personAttributesHistory,
 		"history", false, "Include superseded values")
 	personAttributesListCmd.Flags().StringVar(&c.personAttributesSlug,
@@ -105,33 +101,31 @@ func (r Runtime) Attributes() *cobra.Command {
 	return personAttributesCmd
 }
 
-func (c *personAttributesCommands) runList(cmd *cobra.Command, args []string) error {
+func (c *personAttributesCommands) runList(cmd *cobra.Command, args []string) (*generated.PersonAttributesResponse, error) {
 	personID, err := c.PositiveID(cmd, args[0], personValue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	resp, err := listCLIPersonAttributes(cmd, client, personID,
 		c.personAttributesHistory, c.personAttributesSlug)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if resp.JSON200 == nil {
-		return errors.New("person attributes response was empty")
-	}
-	if c.personAttributesJSONOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200, json.Deterministic(true))
-	}
-	w := textutil.NewTableWriter(cmd.OutOrStdout())
-	_, _ = fmt.Fprintln(w, "SLUG\tORDINAL\tVALUE\tSOURCE\tACTIVE FROM\tACTIVE UNTIL\tMODE")
-	for _, group := range resp.JSON200.Attributes {
+	return clioutput.NonEmpty(resp.JSON200, "person attributes response was empty")
+}
+
+func (c *personAttributesCommands) writeCLIPersonAttributes(w io.Writer, response *generated.PersonAttributesResponse) error {
+	table := textutil.NewTableWriter(w)
+	_, _ = fmt.Fprintln(table, "SLUG\tORDINAL\tVALUE\tSOURCE\tACTIVE FROM\tACTIVE UNTIL\tMODE")
+	for _, group := range response.Attributes {
 		mode := attributeDefinitionMode(group.Definition)
 		if len(group.Current) == 0 && len(group.History) == 0 {
-			_, _ = fmt.Fprintf(w, "%s\t-\t-\t-\t-\t-\t%s\n", group.Definition.Slug, mode)
+			_, _ = fmt.Fprintf(table, "%s\t-\t-\t-\t-\t-\t%s\n", group.Definition.Slug, mode)
 			continue
 		}
 		rows := group.Current
@@ -139,26 +133,26 @@ func (c *personAttributesCommands) runList(cmd *cobra.Command, args []string) er
 			rows = group.History
 		}
 		for _, value := range rows {
-			_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
+			_, _ = fmt.Fprintf(table, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
 				value.DefinitionSlug, value.Ordinal,
 				strings.ReplaceAll(textutil.SanitizeTerminal(FormatAttributeValue(value.Value)), "\t", " "), value.Source,
 				value.ActiveFrom.Format(time.RFC3339),
 				FormatOptionalTime(value.ActiveUntil), mode)
 		}
 	}
-	return w.Flush()
+	return table.Flush()
 }
 
-func (c *personAttributesCommands) runSet(cmd *cobra.Command, args []string) error {
+func (c *personAttributesCommands) runSet(cmd *cobra.Command, args []string) (*generated.PersonAttributeWrite, error) {
 	personAttributeOrdinalSet := cmd.Flags().Changed("ordinal")
 	personAttributeConfidenceSet := cmd.Flags().Changed("confidence")
 	personID, err := c.PositiveID(cmd, args[0], personValue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	slug := strings.TrimSpace(args[1])
 	if slug == "" {
-		return c.UsageError(cmd, errors.New("attribute slug must not be empty"))
+		return nil, c.UsageError(cmd, errors.New("attribute slug must not be empty"))
 	}
 	hasScalar := cmd.Flags().Changed("value")
 	hasJSON := cmd.Flags().Changed("value-json")
@@ -168,23 +162,23 @@ func (c *personAttributesCommands) runSet(cmd *cobra.Command, args []string) err
 		var valid bool
 		listDays, valid = contactcadence.DaysForList(c.personAttributeList)
 		if !valid || hasScalar || hasJSON {
-			return c.UsageError(cmd, errors.New("--list requires A/B/C/D and no --value or --value-json"))
+			return nil, c.UsageError(cmd, errors.New("--list requires A/B/C/D and no --value or --value-json"))
 		}
 	}
 	expectedValueIDSet := cmd.Flags().Changed("expected-value-id")
 	switch {
 	case hasScalar && hasJSON:
-		return c.UsageError(cmd, errors.New("--value and --value-json are mutually exclusive"))
+		return nil, c.UsageError(cmd, errors.New("--value and --value-json are mutually exclusive"))
 	case !hasScalar && !hasJSON && !hasList:
-		return c.UsageError(cmd, errors.New("--value or --value-json is required"))
+		return nil, c.UsageError(cmd, errors.New("--value or --value-json is required"))
 	}
 	if expectedValueIDSet && c.personAttributeExpectedID < 1 {
-		return c.UsageError(cmd, errors.New("--expected-value-id must be a positive integer"))
+		return nil, c.UsageError(cmd, errors.New("--expected-value-id must be a positive integer"))
 	}
 
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 
@@ -194,29 +188,29 @@ func (c *personAttributesCommands) runSet(cmd *cobra.Command, args []string) err
 		// --list follows that identity rather than the archive-local slug.
 		definition, defErr := cliPersonAttributeDefinition(cmd, client, personID, slug)
 		if defErr != nil {
-			return defErr
+			return nil, defErr
 		}
 		if definition.UniversalID != store.AttributeUniversalIDContactFrequency {
-			return c.UsageError(cmd, fmt.Errorf("--list sets the contact interval attribute; %q is a different attribute", slug))
+			return nil, c.UsageError(cmd, fmt.Errorf("--list sets the contact interval attribute; %q is a different attribute", slug))
 		}
 		body.Value = generated.AttributeValue{Type: "integer", Integer: &listDays}
 	} else if hasJSON {
 		document, readErr := c.readCLIDocument(cmd, c.personAttributeValueJSON)
 		if readErr != nil {
-			return readErr
+			return nil, readErr
 		}
 		decoder := jsontext.NewDecoder(strings.NewReader(string(document)), json.RejectUnknownMembers(true))
 		if err := json.UnmarshalDecode(decoder, &body.Value); err != nil {
-			return c.UsageError(cmd, fmt.Errorf("invalid --value-json document: %w", err))
+			return nil, c.UsageError(cmd, fmt.Errorf("invalid --value-json document: %w", err))
 		}
 	} else {
 		definition, defErr := cliPersonAttributeDefinition(cmd, client, personID, slug)
 		if defErr != nil {
-			return defErr
+			return nil, defErr
 		}
 		if err := c.applyCLIScalarAttributeValue(
 			cmd, &body.Value, definition.ValueType, c.personAttributeValue); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	source := strings.TrimSpace(c.personAttributeSource)
@@ -241,7 +235,7 @@ func (c *personAttributesCommands) runSet(cmd *cobra.Command, args []string) err
 		body.ExpectedValueID = &c.personAttributeExpectedID
 	}
 	if err := body.Validate(); err != nil {
-		return c.UsageError(cmd, fmt.Errorf("invalid person attribute value: %w", err))
+		return nil, c.UsageError(cmd, fmt.Errorf("invalid person attribute value: %w", err))
 	}
 
 	query := &generated.SetPersonAttributeQuery{}
@@ -259,28 +253,28 @@ func (c *personAttributesCommands) runSet(cmd *cobra.Command, args []string) err
 				})
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIPersonAttributeWrite(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, "person attribute response was empty")
 }
 
-func (c *personAttributesCommands) runClear(cmd *cobra.Command, args []string) error {
+func (c *personAttributesCommands) runClear(cmd *cobra.Command, args []string) (*generated.PersonAttributeWrite, error) {
 	personAttributeOrdinalSet := cmd.Flags().Changed("ordinal")
 	expectedValueIDSet := cmd.Flags().Changed("expected-value-id")
 	personID, err := c.PositiveID(cmd, args[0], personValue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	slug := strings.TrimSpace(args[1])
 	if slug == "" {
-		return c.UsageError(cmd, errors.New("attribute slug must not be empty"))
+		return nil, c.UsageError(cmd, errors.New("attribute slug must not be empty"))
 	}
 	if expectedValueIDSet && c.personAttributeExpectedID < 1 {
-		return c.UsageError(cmd, errors.New("--expected-value-id must be a positive integer"))
+		return nil, c.UsageError(cmd, errors.New("--expected-value-id must be a positive integer"))
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 
@@ -304,9 +298,9 @@ func (c *personAttributesCommands) runClear(cmd *cobra.Command, args []string) e
 				})
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIPersonAttributeWrite(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, "person attribute response was empty")
 }
 
 func listCLIPersonAttributes(
@@ -425,28 +419,20 @@ func FormatOptionalTime(value *time.Time) string {
 	return value.Format(time.RFC3339)
 }
 
-func (c *personAttributesCommands) writeCLIPersonAttributeWrite(
-	cmd *cobra.Command, write *generated.PersonAttributeWrite,
-) error {
-	if write == nil {
-		return errors.New("person attribute response was empty")
-	}
-	if c.personAttributesJSONOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), write, json.Deterministic(true))
-	}
+func writeCLIPersonAttributeWrite(w io.Writer, write *generated.PersonAttributeWrite) error {
 	prefix := ""
 	if write.DryRun {
 		prefix = "Dry run: "
 	}
 	if write.Superseded != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+		_, _ = fmt.Fprintf(w,
 			"%sSuperseded %s ordinal %d: %s (active until %s)\n",
 			prefix, write.Superseded.DefinitionSlug, write.Superseded.Ordinal,
 			FormatAttributeValue(write.Superseded.Value),
 			FormatOptionalTime(write.Superseded.ActiveUntil))
 	}
 	if write.Value != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+		_, _ = fmt.Fprintf(w,
 			"%sSet %s ordinal %d: %s (source %s, active from %s)\n",
 			prefix, write.Value.DefinitionSlug, write.Value.Ordinal,
 			FormatAttributeValue(write.Value.Value), write.Value.Source,
