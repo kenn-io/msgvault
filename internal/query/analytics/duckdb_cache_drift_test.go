@@ -60,7 +60,7 @@ func TestNewMailSurvivesPublicationDuringList(t *testing.T) {
 	engine.live.SetFTSSearchReady(func() bool {
 		return assert.NoError(t, os.Rename(dir, retired)) && assert.NoError(t, os.Rename(next, dir))
 	})
-	_, err = engine.AddNewMail(ctx, page, 2)
+	_, err = engine.AddNewMail(ctx, page, 2, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Rows, 2)
 	assert.Equal(t, "New", page.Rows[0].Title)

@@ -1459,7 +1459,7 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, engine.Close()) })
 		srv := NewServerWithOptions(ServerOptions{
 			Config: &config.Config{}, Engine: engine, Logger: testLogger(),
-			Store: &mockStore{messages: []APIMessage{{ID: 1, Subject: "Older"}, {ID: 4, Subject: "Older"}}, total: 2, stats: &StoreStats{}},
+			Store: &mockStore{messages: []APIMessage{{ID: 1}, {ID: 3}, {ID: 4}}, total: 3, stats: &StoreStats{}},
 		})
 		now := state.LastSyncAt
 		room, err := st.EnsureConversationWithType(source.ID, "thread", "email", "Thread")
@@ -1548,7 +1548,7 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	require.NoError(t, err)
 	direct, err := f.st.EnsureConversationWithType(chat.ID, "direct", "direct_chat", "Direct")
 	require.NoError(t, err)
-	_, err = f.st.UpsertMessage(&store.Message{
+	chatID, err := f.st.UpsertMessage(&store.Message{
 		SourceID: chat.ID, SourceMessageID: "chat", MessageType: "whatsapp", ConversationID: direct,
 		SentAt: sql.NullTime{Time: now.Add(time.Hour), Valid: true},
 	})
@@ -1563,14 +1563,46 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 	}{
 		{`{"sort":[{"field":"occurred_at","direction":"asc"}]}`, 3, []int64{3, 1, 2}},
 		{`{"filters":[{"dimension":"source","values":["1"]}]}`, 2, []int64{2, 1}},
-		{`{"query":"Older","search_mode":"full_text"}`, 1, []int64{1}},
+		{`{"query":"Older","search_mode":"full_text"}`, 2, []int64{4, 1, 3}},
 	} {
 		check(page(tc.body), tc.total, tc.ids...)
 	}
 
+	searchPage := func(limit int, cursor string) ExploreHTTPResponse {
+		t.Helper()
+		return page(fmt.Sprintf(`{"query":"Older","search_mode":"full_text","limit":%d,"cursor":%q}`, limit, cursor))
+	}
+	result := searchPage(1, "")
+	check(result, 2, 4)
+	for _, id := range []int64{1, 3} {
+		require.NotEmpty(t, result.NextCursor)
+		result = searchPage(1, result.NextCursor)
+		check(result, 2, id)
+	}
+	assert.Empty(t, result.NextCursor)
+
+	mock := f.srv.store.(*mockStore)
+	matches := mock.messages
+	mock.messages = append(matches, APIMessage{ID: chatID}, APIMessage{ID: backdated})
+	mock.total = 5
+	check(searchPage(4, ""), 2, 4, 1, 3, backdated)
+	check(searchPage(2, ""), 2, 4, 1) // The chat doesn't count toward the limit.
+	check(searchPage(1, ""), 2, 1)
+
+	mock.messages = []APIMessage{{ID: 1}, {ID: 3}, {ID: backdated}}
+	mock.total = 3
+	result = searchPage(1, "")
+	check(result, 2, 1)
+	require.NotEmpty(t, result.NextCursor)
+	result = searchPage(1, result.NextCursor)
+	check(result, 2, 3)
+	assert.Empty(t, result.NextCursor)
+
+	mock.messages = matches
 	for i := range 101 {
 		add(fmt.Sprintf("batch-%d", i), now.Add(time.Minute))
 	}
+	check(searchPage(2, ""), 2, 4, 1)
 	check(page(`{"limit":2}`), 3, 2, 1)
 	batch := page(`{"limit":500}`)
 	require.Len(t, batch.Rows, 106)
