@@ -1,0 +1,38 @@
+package store_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+func TestArchiveVersion(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	version := func() string {
+		t.Helper()
+		v, err := st.ArchiveVersionContext(ctx)
+		require.NoError(t, err)
+		require.NotEmpty(t, v)
+		return v
+	}
+	before := version()
+	_, err := st.LoopMarksContext(ctx)
+	require.NoError(t, err)
+	if !st.IsPostgreSQL() {
+		assert.Equal(t, before, version())
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		_, err := st.ArchiveVersionContext(canceled)
+		require.ErrorIs(t, err, context.Canceled)
+		reopened := version()
+		assert.NotEqual(t, before, reopened)
+		before = reopened
+	}
+	_, err = st.GetOrCreateSource("gmail", "owner@example.test")
+	require.NoError(t, err)
+	assert.NotEqual(t, before, version())
+}

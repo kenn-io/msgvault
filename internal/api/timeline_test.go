@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -578,7 +579,8 @@ func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 	require.NoError(t, err)
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+	gate := NewSerialOperationGate()
+	srv := NewServerWithOptions(ServerOptions{OperationGate: gate, Config: cfg, Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
 	srv.clock = func() time.Time { return sentAt.Add(48 * time.Hour) }
 	t.Cleanup(func() { shutdownLoopServer(t, srv) })
 	requestTimeline := func() {
@@ -591,14 +593,27 @@ func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 		require.Len(t, tl.OpenLoops, 1)
 		assert.False(t, tl.LoopsIncomplete)
 	}
-	srv.importsClosed = true
+	release, ok := gate.BeginWorkContext(t.Context())
+	require.True(t, ok)
+	t.Cleanup(release)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/loops", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	requestTimeline()
+	srv.importMu.Lock()
+	running := srv.loopEvidenceRunning
+	srv.importMu.Unlock()
+	require.True(t, running)
+	requestTimeline()
+	srv.importMu.Lock()
+	pending := slices.Contains(srv.loopEvidencePending, int64(0))
+	srv.importMu.Unlock()
+	assert.True(t, pending)
 	var saved int
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&saved))
 	assert.Zero(t, saved)
 
-	srv.importsClosed = false
-	requestTimeline()
+	release()
 	srv.importWG.Wait()
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence WHERE facts IS NOT NULL`).Scan(&saved))
 	assert.Equal(t, 1, saved)

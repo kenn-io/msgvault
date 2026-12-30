@@ -143,7 +143,7 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	opts := loops.Options{}
+	opts := loops.Options{Cache: &s.loopCache}
 	// r.URL.Query drops a parameter it cannot decode, which would silently
 	// widen the result instead of refusing the filter.
 	query, err := url.ParseQuery(r.URL.RawQuery)

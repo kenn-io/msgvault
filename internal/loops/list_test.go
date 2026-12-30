@@ -669,12 +669,26 @@ func TestListCountsUnreadableOriginals(t *testing.T) {
 	assert.Equal(1, result.SkippedUnparseable, "the list says one original could not be read")
 }
 
-// countingStore counts the originals List parses.
+// countingStore counts the conversations and message content List reads.
 type countingStore struct {
+	scans int
 	loops.Store
 
 	originals int
 	bodies    int
+}
+
+func (c *countingStore) LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error] {
+	c.scans++
+	return c.Store.LoopConversationsContext(ctx, q)
+}
+
+func (c *countingStore) requireReuse(t *testing.T, st *store.Store) {
+	t.Helper()
+	// Other databases on a shared PostgreSQL server can invalidate the snapshot.
+	if !st.IsPostgreSQL() {
+		require.Equal(t, 1, c.scans)
+	}
 }
 
 func (c *countingStore) GetMessageBodyText(ctx context.Context, messageID int64) (string, error) {
@@ -956,4 +970,62 @@ func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
 	result = list(t, f, loops.Options{})
 	require.Len(result.Commitments, 1, "forwarded words are not the sender's promise")
 	assert.Equal(t, direct, result.Commitments[0].MessageID)
+}
+
+func TestListCacheReusesDetectionUntilReply(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{Thread: "lunch", From: me, To: []string{alex}, Body: "Are you free for lunch?", SentAt: ago(5 * day)})
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
+	st := &countingStore{Store: f.Store}
+	opts := loops.Options{Cache: &loops.Cache{}}
+	first, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	require.Len(t, first.Loops, 1)
+	again, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	assert.Equal(t, first, again)
+	st.requireReuse(t, f.Store)
+	f.PersistEmail(storetest.EmailSpec{Thread: "lunch", From: alex, To: []string{me}, Body: "Friday works for me.", SentAt: ago(day)})
+	after, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	assert.Empty(t, after.Loops)
+}
+
+func TestListCacheRechecksSnoozesAndGrace(t *testing.T) {
+	f := storetest.New(t)
+	old := f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "Can you approve the contract?", SentAt: ago(5 * day)})
+	fresh := f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "Can you send the report?", SentAt: ago(time.Hour)})
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
+	_, err := loops.Snooze(t.Context(), f.Store, old, nil, now.Add(2*day), now)
+	require.NoError(t, err)
+	st := &countingStore{Store: f.Store}
+	opts := loops.Options{Cache: &loops.Cache{}}
+	before, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	assert.Empty(t, before.Loops)
+	after, err := loops.List(t.Context(), st, opts, now.Add(day))
+	require.NoError(t, err)
+	require.Len(t, after.Loops, 1)
+	assert.Equal(t, fresh, after.Loops[0].Anchor.ID)
+	after, err = loops.List(t.Context(), st, opts, now.Add(3*day))
+	require.NoError(t, err)
+	require.Len(t, after.Loops, 1)
+	assert.Equal(t, old, after.Loops[0].Anchor.ID)
+	st.requireReuse(t, f.Store)
+}
+
+func TestListCacheSkipsIncompleteScan(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistChatQuestion("whatsapp", ago(5*day), "")
+	st := &countingStore{Store: f.Store}
+	opts := loops.Options{Cache: &loops.Cache{}}
+	restore := loops.OverrideListEvidenceBudgetForTest(0)
+	first, err := loops.List(t.Context(), st, opts, now)
+	restore()
+	require.NoError(t, err)
+	require.True(t, first.CoverageIncomplete)
+	again, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	require.Len(t, again.Loops, 1)
+	assert.Equal(t, 2, st.scans)
 }

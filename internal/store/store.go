@@ -51,6 +51,7 @@ const HNSWEfSearch = 1000
 // methods, existing store code that does s.db.Query(...) compiles
 // unchanged and automatically routes through the logger.
 type Store struct {
+	version              archiveVersion
 	db                   *loggedDB
 	dbPath               string
 	sqliteFilesystemPath string
@@ -642,6 +643,7 @@ func OpenPostgresDB(dbURL string) (*sql.DB, func(), error) {
 
 // Close checkpoints the WAL (unless read-only) and closes the database.
 func (s *Store) Close() error {
+	s.version.close()
 	if !s.readOnly {
 		if !s.IsPostgreSQL() {
 			// Persist statistics for short-lived commands without draining a pool
