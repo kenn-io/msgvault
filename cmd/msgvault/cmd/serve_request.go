@@ -63,8 +63,11 @@ func (a *storeAPIAdapter) runRequest(ctx context.Context, req commandRequest, co
 			silenceUsageInRunE(root)
 		})
 	}()
-	if err == nil || out.failure() != nil {
-		return cmp.Or(out.failure(), err)
+	if failure := out.failure(); failure != nil {
+		return failure
+	}
+	if err == nil {
+		return nil
 	}
 	if errors.Is(err, ErrSyncPaused) {
 		return out.write("outcome", "paused")
@@ -83,7 +86,10 @@ func (a *storeAPIAdapter) runRequest(ctx context.Context, req commandRequest, co
 		repairLogger(a.logger).Warn("command failed", "command", executed.CommandPath(), "error", err)
 	}
 	renderCLIError(executed.ErrOrStderr(), diagnostic, cliJSONRequested(executed, req.args))
-	return cmp.Or(out.failure(), reported)
+	if failure := out.failure(); failure != nil {
+		return failure
+	}
+	return reported
 }
 
 // runManagedCLI runs one request's command tree inside the daemon. A command that

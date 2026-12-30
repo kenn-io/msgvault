@@ -49,7 +49,7 @@ func (f requestFixture) request(ctx context.Context, run func(*cobra.Command) er
 	var out, errOut, outcome strings.Builder
 	streams := map[string]*strings.Builder{cliStreamStdout: &out, cliStreamStderr: &errOut, "outcome": &outcome}
 	err := f.requestTo(ctx, func(stream, data string) error {
-		streams[stream].WriteString(data)
+		_, _ = streams[stream].WriteString(data)
 		return nil
 	}, run, args...)
 	return requestResult{out.String(), errOut.String(), outcome.String(), err}
@@ -205,15 +205,12 @@ func TestOverlappingRequestsStayApart(t *testing.T) {
 	assert := assert.New(t)
 	f := newRequestFixture(t)
 	query := func(cmd *cobra.Command) error {
-		name, err := cmd.Flags().GetString("name")
-		if err != nil {
-			return err
-		}
+		name := invocationStringFlag(cmd.Flags(), "name")
 		if _, err := f.store.ListSourcesContext(cmd.Context(), name); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "name=%q", name)
-		return err
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "name=%q", name)
+		return nil
 	}
 	started, release := make(chan struct{}), make(chan struct{})
 	first := make(chan requestResult, 1)

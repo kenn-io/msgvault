@@ -47,28 +47,6 @@ func runMeetingCLI(t *testing.T, a *storeAPIAdapter, args ...string) (string, st
 	return out.String(), stderr.String(), err
 }
 
-func blandSyncFixture(t *testing.T) *storeAPIAdapter {
-	t.Helper()
-	cfg := callSyncConfig(t)
-	cfg.Bland = []config.BlandSource{{Identifier: "work", APIKey: "synthetic-key", AccountEmail: "owner@example.com"}}
-	require.NoError(t, cfg.Save())
-	running, err := config.Load("", cfg.HomeDir)
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	_, err = st.GetOrCreateSource("bland", "work")
-	require.NoError(t, err)
-	a := &storeAPIAdapter{store: st, config: running}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "synthetic-key", r.Header.Get("Authorization"))
-		_, _ = w.Write([]byte(`{"count":0,"calls":[]}`))
-	}))
-	t.Cleanup(srv.Close)
-	previous := newBlandClient
-	t.Cleanup(func() { newBlandClient = previous })
-	newBlandClient = func(_, key string) *bland.Client { return bland.NewClient(srv.URL+"/v1", key) }
-	return a
-}
-
 func TestCallSyncCancellationAndScheduledYield(t *testing.T) {
 	cfg := callSyncConfig(t)
 	src := config.BlandSource{Identifier: "work", APIKey: "scheduled-key", AccountEmail: "owner@example.com"}

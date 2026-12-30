@@ -558,8 +558,8 @@ func TestExportMessagesCommandConcurrentParticipantMerge(t *testing.T) {
 			merged = true
 			require.NoError(st.MergeParticipants(oldID, newID))
 		}
-		_, err := output.WriteString(data)
-		return err
+		_, _ = output.WriteString(data)
+		return nil
 	}))
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"--start", start.Format(time.RFC3339), "--end", start.Add(time.Hour).Format(time.RFC3339), "--source", "text:archive", "--person-id", strconv.FormatInt(person.ID, 10)})
