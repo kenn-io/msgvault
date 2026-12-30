@@ -44,9 +44,12 @@ type lentArchive struct {
 	admin         *sql.Conn
 	dataVersion   int64
 	schemaVersion int64
-	usedTables    string   // names the tables that hold rows but start empty
-	seeded        []string // restores the tables that do not start empty
+	usedTables    string // names the tables that hold rows but start empty
+	seeded        []seededTable
 }
+
+// seededTable is a table that does not start empty.
+type seededTable struct{ changed, restore string }
 
 // idleArchives holds the lent archives that no test is using.
 var idleArchives []*lentArchive
@@ -122,8 +125,11 @@ func openLentArchive(t *testing.T) *lentArchive {
 		list := `"` + strings.Join(columns, `", "`) + `"`
 		_, err = archive.admin.ExecContext(ctx, fmt.Sprintf(`CREATE TEMP TABLE "first_%[1]s" AS SELECT %[2]s FROM main."%[1]s"`, table, list))
 		require.NoError(err)
-		archive.seeded = append(archive.seeded, fmt.Sprintf(
-			`DELETE FROM main."%[1]s"; INSERT INTO main."%[1]s" (%[2]s) SELECT %[2]s FROM temp."first_%[1]s"`, table, list))
+		archive.seeded = append(archive.seeded, seededTable{
+			changed: fmt.Sprintf(`SELECT (SELECT COUNT(*) FROM main."%[1]s") <> (SELECT COUNT(*) FROM temp."first_%[1]s")
+				OR EXISTS (SELECT %[2]s FROM main."%[1]s" EXCEPT SELECT %[2]s FROM temp."first_%[1]s")`, table, list),
+			restore: fmt.Sprintf(`DELETE FROM main."%[1]s"; INSERT INTO main."%[1]s" (%[2]s) SELECT %[2]s FROM temp."first_%[1]s"`, table, list),
+		})
 	}
 	archive.usedTables = strings.Join(empty, " UNION ALL ")
 	require.NoError(archive.readVersions(ctx, &archive.dataVersion, &archive.schemaVersion))
@@ -205,15 +211,10 @@ func (a *lentArchive) checkSyncLocks(ctx context.Context) error {
 }
 
 func (a *lentArchive) restoreRows(ctx context.Context) error {
-	for _, statement := range a.seeded {
-		if _, err := a.admin.ExecContext(ctx, statement); err != nil {
-			return err
-		}
-	}
-	// Triggers record deletes in other tables, so clear until nothing is left.
-	for range 4 {
+	// Triggers record a delete in other tables, so go on until nothing changes.
+	for range 5 {
 		used, err := a.names(ctx, a.usedTables)
-		if err != nil || len(used) == 0 {
+		if err != nil {
 			return err
 		}
 		for _, table := range used {
@@ -221,8 +222,24 @@ func (a *lentArchive) restoreRows(ctx context.Context) error {
 				return err
 			}
 		}
+		settled := len(used) == 0
+		for _, table := range a.seeded {
+			var changed bool
+			if err := a.admin.QueryRowContext(ctx, table.changed).Scan(&changed); err != nil {
+				return err
+			}
+			if changed {
+				settled = false
+				if _, err := a.admin.ExecContext(ctx, table.restore); err != nil {
+					return err
+				}
+			}
+		}
+		if settled {
+			return nil
+		}
 	}
-	return errors.New("tables fill up again while they are cleared")
+	return errors.New("tables keep changing while they are cleared")
 }
 
 // archiveRows returns every row of every table except planner statistics.
@@ -275,6 +292,13 @@ func TestLentArchiveStartsEmpty(t *testing.T) {
 		require.NoError(t, err)
 		_, _, err = lent.CreatePersonFromParticipant(participant)
 		require.NoError(t, err)
+		alias, err := lent.EnsureParticipant("alias@example.test", "Alias", "example.test")
+		require.NoError(t, err)
+		_, err = lent.LinkParticipants(participant, alias)
+		require.NoError(t, err)
+		source, err := lent.GetOrCreateSource("gmail", "archive@example.test")
+		require.NoError(t, err)
+		require.NoError(t, lent.AddAccountIdentity(source.ID, "archive@example.test", "manual"))
 		_, err = lent.DB().ExecContext(t.Context(), `DELETE FROM attribute_definitions`)
 		require.NoError(t, err)
 	})
