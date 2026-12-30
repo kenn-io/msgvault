@@ -28,7 +28,6 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/pgvector"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -74,7 +73,7 @@ func newSetupProvidersFixture(t *testing.T, content string) *setupProvidersFixtu
 	return &setupProvidersFixture{
 		dir:   dir,
 		path:  path,
-		store: testutil.NewSQLiteTestStore(t),
+		store: lendEmptyArchive(t),
 		env:   map[string]string{},
 		files: map[string]bool{},
 		checker: &fixedPersonProviderChecker{response: peoplesweep.StructuredResponse{

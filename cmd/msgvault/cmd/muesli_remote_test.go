@@ -118,7 +118,7 @@ func TestMuesliLocalReaderToRemoteArchive(t *testing.T) {
 func TestMuesliDuplicateContactsRemoteReview(t *testing.T) {
 	check := assert.New(t)
 	must := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir

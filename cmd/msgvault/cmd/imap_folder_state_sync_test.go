@@ -25,7 +25,7 @@ import (
 func TestIMAPSyncFolderFilter(t *testing.T) {
 	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1, "Archive": 1, "Junk": 1})
 	const identifier = "imap://user@example.com"
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	_, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
 	cfg := &config.Config{Sync: config.SyncConfig{IMAPSkipFolders: map[string][]string{identifier: {" trash "}}}}
@@ -208,7 +208,7 @@ func TestRunScheduledIMAPSync_FilteredSentRefreshesRetainedDraft(t *testing.T) {
 
 func scheduledIMAPSyncFixture(t *testing.T, addr string) (*store.Store, *store.Source, *config.Config, context.Context) {
 	t.Helper()
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	home := t.TempDir()
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
 	src := addTestIMAPSource(t, st, cfg, addr)

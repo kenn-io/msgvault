@@ -31,7 +31,7 @@ type scheduledCardDAVFixture struct {
 func TestRecoverCardDAVSyncRunsAtStartupTerminalizesOrphansAndLogsOnlyCount(t *testing.T) {
 	require := require.New(t)
 	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	_, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{
 		AccountID: carddavrecord.DefaultAccountID,
 		Trigger:   carddavrepo.SyncTriggerScheduled,

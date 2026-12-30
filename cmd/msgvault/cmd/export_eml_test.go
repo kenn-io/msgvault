@@ -26,7 +26,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestExportEMLUsesLocalDaemonHTTPAndPreservesFileOutput(t *testing.T) {
@@ -112,7 +111,7 @@ func TestExportEMLHTTPErrors(t *testing.T) {
 }
 
 func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, err := st.GetOrCreateSource("message_import", "north@example.test")
 	require.NoError(t, err)
 	convID, err := st.EnsureConversation(t.Context(), src.ID, "room", "Room")
@@ -253,7 +252,7 @@ func emlHTTPErrorDaemon(t *testing.T, status int, body string) *httptest.Server 
 func TestExportEMLThreadWritesEveryOriginalInOrder(t *testing.T) {
 	must := require.New(t)
 	checks := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 
 	src, err := st.GetOrCreateSource("imap", "owner@example.com")
 	must.NoError(err)
@@ -333,7 +332,7 @@ func emlArchiveCommand(t *testing.T, st *store.Store, beforeRequest func(*http.R
 func TestExportEMLThreadResolvesNumericReferencesAndAccount(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), src.ID, "wanted-thread", "Wanted")
@@ -386,7 +385,7 @@ func TestExportEMLThreadHandlesOriginalReadFailures(t *testing.T) {
 		t.Run(missing, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 			require.NoError(err)
 			conv, err := st.EnsureConversation(t.Context(), src.ID, "partial-thread", "Partial")
@@ -443,7 +442,7 @@ func TestExportEMLThreadHandlesOriginalReadFailures(t *testing.T) {
 func TestExportEMLThreadKeepsInitialMembershipDuringInsert(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), src.ID, "large-thread", "Large")
@@ -489,7 +488,7 @@ func TestExportEMLThreadKeepsInitialMembershipDuringInsert(t *testing.T) {
 // Some providers number their messages, so a hidden archive ID can equal
 // another message's provider ID.
 func TestHiddenNumericIDNeverOpensProviderMatch(t *testing.T) {
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(t, err)
 	persist := func(thread, provider, body string) int64 {
