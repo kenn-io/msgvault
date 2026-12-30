@@ -66,7 +66,7 @@ func (h *handlers) listRelationships(ctx context.Context, req contract.Request) 
 		if result := directoryDaemonError(err); result != nil {
 			return result, nil
 		}
-		return nil, contract.NewInternalError("list relationships", err)
+		return personDiscoveryToolError("list relationships", err)
 	}
 	if page == nil {
 		return nil, contract.NewInternalError("list relationships", errors.New("empty response"))

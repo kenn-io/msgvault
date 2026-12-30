@@ -185,7 +185,7 @@ func (h *handlers) searchPeople(ctx context.Context, req contract.Request) (*con
 			Query: queryText, Limit: limit,
 		})
 		if pageErr != nil {
-			return nil, contract.NewInternalError("search observed people", pageErr)
+			return personDiscoveryToolError("search observed people", pageErr)
 		}
 		if page == nil {
 			return nil, contract.NewInternalError("search observed people", errors.New("empty response"))
@@ -216,7 +216,7 @@ func (h *handlers) searchPeople(ctx context.Context, req contract.Request) (*con
 
 	page, rows, err := h.searchObservedPeoplePage(ctx, queryText, limit, cursor.ObservedCursor, prepared)
 	if err != nil {
-		return nil, contract.NewInternalError("search observed people", err)
+		return personDiscoveryToolError("search observed people", err)
 	}
 	nextCursor := ""
 	if page.NextCursor != "" {
