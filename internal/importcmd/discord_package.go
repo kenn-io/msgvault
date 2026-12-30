@@ -17,7 +17,9 @@ type DiscordPackageOptions struct {
 
 // DiscordPackage imports the sent messages of a Discord data package.
 func (a Archive) DiscordPackage(ctx context.Context, opts DiscordPackageOptions) error {
-	summary, importErr := discord.ImportPackage(ctx, a.Store, a.path(opts.Dir))
+	summary, importErr := runImport(ctx, a, func(ctx context.Context) (*discord.PackageSummary, error) {
+		return discord.ImportPackage(ctx, a.Store, a.path(opts.Dir))
+	})
 	a.noteInterrupt(ctx, "Re-run to finish the import.")
 	a.printf("Coverage: exporting account's sent messages only\n")
 	a.printf("Channels: %d imported, %d skipped\nMessages: %d processed, %d added, %d updated, %d skipped\nAttachments: %d links without local media, %d unsupported links\n", summary.Channels, summary.ChannelsSkipped, summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped, summary.AttachmentLinks, summary.UnsupportedAttachmentLinks)
