@@ -17,6 +17,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -724,28 +725,39 @@ func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *i
 	// private to this listener, including when it intentionally has no API key.
 	key := sha256.Sum256([]byte(httpOpts.APIKey))
 	confirmationKey := base64.RawURLEncoding.EncodeToString(key[:])
+	// Registering a tool re-encodes its whole schema, so build each server once.
+	// The tool list depends only on opts and on whether the client's protocol
+	// can confirm writes. Archive families are read again for every tools/list.
+	newServer := func(serverOpts ServeOptions) *sdkmcp.Server {
+		server := newMCPServerWithPolicy(serverOpts, httpOpts.AllowWrites, policy, contract.ConfirmationConfig{
+			Manager: confirmations, SessionKey: confirmationKey, RequireSessionKey: true,
+		})
+		server.AddReceivingMiddleware(
+			httpRequestCancellationMiddleware,
+			familyDiscoveryMiddleware(serverOpts.DiscoverFamilies),
+		)
+		return server
+	}
+	modernServer := sync.OnceValue(func() *sdkmcp.Server { return newServer(opts) })
+	legacyServer := sync.OnceValue(func() *sdkmcp.Server {
+		// Stateless HTTP cannot initiate form elicitation on older protocols.
+		legacyOpts := opts
+		legacyOpts.legacyHTTP = true
+		legacyOpts.OperationWriteFamilies = nil
+		legacyOpts.AllowIdentityDecisions = false
+		legacyOpts.AllowIdentityScoring = false
+		legacyOpts.AllowPersonMerges = false
+		legacyOpts.AllowDeliveryPolicyWrites = false
+		legacyOpts.AllowCardDAVWrites = false
+		legacyOpts.AllowCalendarWrites = false
+		return newServer(legacyOpts)
+	})
 	httpServer := sdkmcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *sdkmcp.Server {
-			requestOpts := opts
 			if r.Header.Get("Mcp-Protocol-Version") < "2026-07-28" {
-				// Stateless HTTP cannot initiate form elicitation on older protocols.
-				requestOpts.legacyHTTP = true
-				requestOpts.OperationWriteFamilies = nil
-				requestOpts.AllowIdentityDecisions = false
-				requestOpts.AllowIdentityScoring = false
-				requestOpts.AllowPersonMerges = false
-				requestOpts.AllowDeliveryPolicyWrites = false
-				requestOpts.AllowCardDAVWrites = false
-				requestOpts.AllowCalendarWrites = false
+				return legacyServer()
 			}
-			server := newMCPServerWithPolicy(requestOpts, httpOpts.AllowWrites, policy, contract.ConfirmationConfig{
-				Manager: confirmations, SessionKey: confirmationKey, RequireSessionKey: true,
-			})
-			server.AddReceivingMiddleware(
-				requestCancellationMiddleware(r.Context()),
-				familyDiscoveryMiddleware(server, requestOpts, httpOpts.AllowWrites),
-			)
-			return server
+			return modernServer()
 		},
 		&sdkmcp.StreamableHTTPOptions{
 			DisableLocalhostProtection:   daemonAuthenticated,
@@ -757,7 +769,7 @@ func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *i
 			MaxRequestBodyBytes: (visual.MaxQueryImageBytes*4)/3 + 2<<20,
 		},
 	)
-	protected := http.NewCrossOriginProtection().Handler(bearerAuthHandler(httpOpts.APIKey, eventsNameHeaderHandler(httpServer)))
+	protected := http.NewCrossOriginProtection().Handler(bearerAuthHandler(httpOpts.APIKey, eventsNameHeaderHandler(httpRequestContextHandler(httpServer))))
 	return noStoreHandler(protected), closeHandler
 }
 

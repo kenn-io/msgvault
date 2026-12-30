@@ -1837,11 +1837,7 @@ func activityProjectionFixture(
 func emptiedFixture(t *testing.T, st *store.Store) *storetest.Fixture {
 	t.Helper()
 	store.EmptyArchiveForTest(t, st)
-	source, err := st.GetOrCreateSource("gmail", storetest.OwnerAddress)
-	require.NoError(t, err)
-	convID, err := st.EnsureConversation(t.Context(), source.ID, "default-thread", "Default Thread")
-	require.NoError(t, err)
-	return &storetest.Fixture{T: t, Store: st, Source: source, ConvID: convID}
+	return storetest.NewOn(t, st)
 }
 
 func activityProjectionFixtureOn(t *testing.T, f *storetest.Fixture) (*storetest.Fixture, int64) {

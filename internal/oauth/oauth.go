@@ -273,6 +273,7 @@ func (e *TokenMismatchError) Error() string {
 // Manager handles OAuth2 token acquisition and storage.
 type Manager struct {
 	authURLHandler        func(context.Context, string) error
+	authOutput            io.Writer
 	beforeTokenSave       func() error
 	authorizationExpected *tokenExpectation
 	tokenStore            *TokenStore
@@ -294,6 +295,13 @@ type Manager struct {
 	// a real HTTP server and browser. When nil, the real browserFlow
 	// is used.
 	browserFlowFn func(ctx context.Context, email string, launchBrowser bool) (*oauth2.Token, error)
+}
+
+// WithAuthorizationOutput directs browser sign-in instructions to this request.
+func (m *Manager) WithAuthorizationOutput(out io.Writer) *Manager {
+	selected := *m
+	selected.authOutput = out
+	return &selected
 }
 
 // WithAuthURLHandler presents authorization URLs to the caller instead of opening a browser.
@@ -804,21 +812,25 @@ func (m *Manager) browserFlow(
 	}
 	authURL := m.config.AuthCodeURL(state, authOpts...)
 
+	out := m.authOutput
+	if out == nil {
+		out = os.Stdout
+	}
 	if m.authURLHandler != nil {
 		if err := m.authURLHandler(ctx, authURL); err != nil {
 			return nil, err
 		}
 	} else if launchBrowser {
-		fmt.Printf("Opening browser for authorization...\n")
-		fmt.Printf("If browser doesn't open, visit:\n%s\n\n", authURL)
+		_, _ = fmt.Fprintf(out, "Opening browser for authorization...\n")
+		_, _ = fmt.Fprintf(out, "If browser doesn't open, visit:\n%s\n\n", authURL)
 		if err := openBrowser(ctx, authURL); err != nil {
 			m.logger.Warn("failed to open browser", "error", err)
 		}
 	} else {
-		fmt.Printf("\n=== Re-authorization required for %s ===\n\n", email)
-		fmt.Printf("Open this URL in your browser and select the account %s:\n\n", email)
-		fmt.Printf("  %s\n\n", authURL)
-		fmt.Printf("Waiting for authorization...\n")
+		_, _ = fmt.Fprintf(out, "\n=== Re-authorization required for %s ===\n\n", email)
+		_, _ = fmt.Fprintf(out, "Open this URL in your browser and select the account %s:\n\n", email)
+		_, _ = fmt.Fprintf(out, "  %s\n\n", authURL)
+		_, _ = fmt.Fprintf(out, "Waiting for authorization...\n")
 	}
 
 	// Wait for callback

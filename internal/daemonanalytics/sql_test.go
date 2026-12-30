@@ -22,10 +22,8 @@ import (
 func TestRunDaemonSQLQueryWithJobsServesStaleAndCoalescesFresh(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := cachetest.SingleMessageStore(t)
+	c, s := publishedStore(t)
 	c.Analytics.MinRebuildInterval = 0
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
 	engine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
 	require.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
@@ -112,11 +110,9 @@ func TestRunDaemonSQLQueryWithJobsServesStaleAndCoalescesFresh(t *testing.T) {
 func TestQueryWithAutomaticCacheBuildsDisabledServesStaleWithoutStartingJob(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := cachetest.SingleMessageStore(t)
+	c, s := publishedStore(t)
 	c.Analytics.AutoBuildCache = false
 	c.Analytics.MinRebuildInterval = 0
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
 	engine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
 	require.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
@@ -150,10 +146,8 @@ func TestQueryWithAutomaticCacheBuildsDisabledServesStaleWithoutStartingJob(t *t
 func TestFreshQueryVerifiesCleanPublicationInBackground(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	c, s := cachetest.SingleMessageStore(t)
+	c, s := publishedStore(t)
 	c.Analytics.MinRebuildInterval = 6 * time.Hour
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(err)
 	engine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
 	require.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
@@ -201,9 +195,7 @@ func TestSQLAnalyticsModeQueryQueuesMissingCache(t *testing.T) {
 }
 
 func TestQueryUsesPublishedParquetWhenDaemonEngineIsSQLite(t *testing.T) {
-	c, s := cachetest.SingleMessageStore(t)
-	_, buildErr := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(t, buildErr)
+	c, s := publishedStore(t)
 	sqliteEngine := query.NewEngine(s.DB(), false)
 	t.Cleanup(func() { _ = sqliteEngine.Close() })
 	// Model a SQL-capable fallback without changing the real SQLite engine.
@@ -238,9 +230,7 @@ func TestQueryQueuesRepairWhenPublishedShardDisappears(t *testing.T) {
 		t.Run(fmt.Sprintf("fresh-%t", fresh), func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			c, s := cachetest.SingleMessageStore(t)
-			_, buildErr := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-			require.NoError(t, buildErr)
+			c, s := publishedStore(t)
 			c.Analytics.AutoBuildCache = true
 			engine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
 			requirements.NoError(err)

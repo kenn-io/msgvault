@@ -204,7 +204,7 @@ func TestHardDeletePathsEraseEvidenceExcerpts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
 			f := newEvidenceEraseFixtureOn(t, st, tc.messageType)
 			if tc.sqliteOnly && f.store.IsPostgreSQL() {
 				t.Skip("SQLite-only delete path")

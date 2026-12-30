@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -29,6 +30,7 @@ const (
 const RemoteDeleteEnvVar = "MSGVAULT_ENABLE_REMOTE_DELETE"
 
 type PlanOptions struct {
+	Logger                   *slog.Logger
 	BatchID                  string
 	PlannedBatchIDs          []string
 	Permanent                bool
@@ -64,7 +66,7 @@ func BuildPlan(dataDir string, opts PlanOptions) (Plan, error) {
 	if opts.SourceIDSet && strings.TrimSpace(opts.Account) != "" {
 		return Plan{}, newDeleteStagedUsageError(errors.New("cannot use --account with --source-id"))
 	}
-	manager, err := openManager(dataDir)
+	manager, err := openManager(dataDir, opts.Logger)
 	if err != nil {
 		return Plan{}, err
 	}

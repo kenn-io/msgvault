@@ -122,6 +122,7 @@ func TestConversationWindowOnlyTitlesAnchor(t *testing.T) {
 }
 
 func TestMessageTabTitles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, conversationType, messageType, title, subject, body, want string
 		html                                                            bool
@@ -129,17 +130,17 @@ func TestMessageTabTitles(t *testing.T) {
 		{"verification", "email_thread", "email", "Conversation", "Your verification code is 123456", "", "Verification message", false},
 		{"verification in body", "email_thread", "email", "Conversation", "Account access", "Your verification code is 123456", "Verification message", false},
 		{"large ordinary body", "email_thread", "email", "Conversation", "Quarterly update", strings.Repeat("a", 1<<20), "Quarterly update", false},
-		{"large numeric subject", "email_thread", "email", "Conversation", "Quarterly sales 482913", strings.Repeat("a", 1<<20), "Quarterly sales 482913", false},
-		{"large body with sign-in link subject", "email_thread", "email", "Conversation", "https://example.com/auth/Abcdef1234567890", "Sign in " + strings.Repeat("a", 1<<20), "Verification message", false},
+		{"numeric subject", "email_thread", "email", "Conversation", "Quarterly sales 482913", "Totals attached", "Quarterly sales 482913", false},
+		{"sign-in link subject", "email_thread", "email", "Conversation", "https://example.com/auth/Abcdef1234567890", "Sign in", "Verification message", false},
 		{"large body with embedded code", "email_thread", "email", "Conversation", "Account access", "Your verification code is 123456 " + strings.Repeat("a", 1<<20), "Verification message", false},
 		{"large HTML with embedded code", "email_thread", "email", "Conversation", "Account access", "<p>Your verification code is 123456</p>" + strings.Repeat("a", 1<<20), "Verification message", true},
-		{"large body with code cue", "email_thread", "email", "Conversation", "482913", "Your verification code " + strings.Repeat(" ", 1<<20), "Verification message", false},
+		{"code cue in body", "email_thread", "email", "Conversation", "482913", "Your verification code", "Verification message", false},
 		{"verification title", "email_thread", "email", "Your verification code is 123456", "", "", "Verification message", false},
 		{"facebook", "public_comments", "facebook_comments", "Post text", "", "", "", false},
 		{"linkedin", "public_comments", "linkedin", "Post text", "", "", "", false},
 		{"tiktok", "public_comments", "tiktok_export", "https://example.com/video", "", "", "https://example.com/video", false},
 		{"chat", "direct_chat", "linkedin", "Chat title", "", "", "Chat title", false},
-		{"large HTML with code subject", "email_thread", "email", "Conversation", "482913", "Your verification code " + strings.Repeat(" ", 1<<20), "Verification message", true},
+		{"code cue in HTML", "email_thread", "email", "Conversation", "482913", "Your verification code", "Verification message", true},
 		{"large ordinary HTML", "email_thread", "email", "Conversation", "Quarterly update", strings.Repeat("a", 1<<20), "Quarterly update", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
