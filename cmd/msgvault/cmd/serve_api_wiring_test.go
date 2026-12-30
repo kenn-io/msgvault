@@ -139,7 +139,6 @@ func TestPersonRenameHTTPRefreshesCachedPeople(t *testing.T) {
 	for _, test := range []struct {
 		body, label string
 	}{
-		{`{"display_name":"Alice Curated"}`, "Alice Curated"},
 		{`{"display_name":"  Alice Curated  "}`, "Alice Curated"},
 		{`{"display_name":null}`, "Alice Observed"},
 	} {

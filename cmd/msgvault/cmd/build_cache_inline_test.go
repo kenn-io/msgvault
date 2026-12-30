@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
-	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 type inlineCacheBackfillClient struct {
@@ -36,9 +36,12 @@ func TestBuildCache_RefreshesInlineBackfillSize(t *testing.T) {
 	checks := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "msgvault.db")
 	analyticsDir := filepath.Join(t.TempDir(), "analytics")
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	st, err := store.Open(dbPath)
+	must.NoError(err)
+	t.Cleanup(func() { _ = st.Close() })
+	must.NoError(st.InitSchema())
 	account := inline.Account{UserID: 42, Origin: inline.ProductionOrigin}
-	_, err := st.GetOrCreateSource(inline.SourceType, account.Identifier())
+	_, err = st.GetOrCreateSource(inline.SourceType, account.Identifier())
 	must.NoError(err)
 	media := inline.Media{ID: "document:1", ChatID: 7, MessageID: 1, Role: "document", Size: 3, URL: "https://api.inline.chat/file"}
 	const body = "deferred document"

@@ -34,20 +34,35 @@ type cachedArchiveFile struct {
 // open returns a private copy of the archive and its cache.
 func (a *cachedArchive) open(t *testing.T) (*config.Config, *store.Store) {
 	t.Helper()
+	cfg, st, publish := a.openUncached(t)
+	publish()
+	return cfg, st
+}
+
+// openUncached returns a private copy of the archive alone. Calling publish adds
+// its cache.
+func (a *cachedArchive) openUncached(t *testing.T) (cfg *config.Config, st *store.Store, publish func()) {
+	t.Helper()
 	a.once.Do(func() { a.build(t) })
 	require.NotEmpty(t, a.files, "the test that built this archive failed")
-	cfg := cachetest.Config(t.TempDir())
-	for _, file := range a.files {
-		path := filepath.Join(cfg.Data.DataDir, file.path)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-		require.NoError(t, os.WriteFile(path, file.content, 0o600))
-		// The cache marker records the modification time of each dataset file.
-		require.NoError(t, os.Chtimes(path, file.modified, file.modified))
+	cfg = cachetest.Config(t.TempDir())
+	copyFiles := func(cache bool) {
+		for _, file := range a.files {
+			if inCache := filepath.Dir(file.path) != "."; inCache != cache {
+				continue
+			}
+			path := filepath.Join(cfg.Data.DataDir, file.path)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, file.content, 0o600))
+			// The cache marker records the modification time of each dataset file.
+			require.NoError(t, os.Chtimes(path, file.modified, file.modified))
+		}
 	}
+	copyFiles(false)
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
-	return cfg, st
+	return cfg, st, func() { copyFiles(true) }
 }
 
 func (a *cachedArchive) build(t *testing.T) {

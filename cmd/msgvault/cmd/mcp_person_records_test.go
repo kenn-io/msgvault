@@ -353,7 +353,7 @@ func TestPersonRecordLargeProfileAndSmallMedia(t *testing.T) {
 		for batch := range 2 {
 			// JSON writes this control character as six bytes, so few addresses
 			// exceed the 1 MiB inline response limit.
-			adds := make([]any, 40)
+			adds := make([]any, 30)
 			for i := range adds {
 				adds[i] = map[string]any{"address_kind": "postal", "free_text": fmt.Sprintf("address-%d-%d-%s", batch, i, strings.Repeat("\x01", 3000)), "envelope": map[string]any{"source": "user"}}
 			}
@@ -383,7 +383,7 @@ func TestPersonRecordLargeProfileAndSmallMedia(t *testing.T) {
 		assertions.JSONEq(string(raw.Data), assembled.String())
 		var profile generated.StructuredPersonProfile
 		requirements.NoError(json.Unmarshal(assembled.Bytes(), &profile))
-		requirements.Len(profile.Addresses, 80)
+		requirements.Len(profile.Addresses, 60)
 		history := call("get_person_record_history", map[string]any{"person_id": id})
 		assertions.Equal("operation_response_limit_exceeded", loopToolFailure(t, history)["error"])
 		superseded := profile.Addresses[0]

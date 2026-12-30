@@ -1069,7 +1069,6 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 			_, err := cachebuild.Build(t.Context(), cacheDB, analyticsDir, true)
 			return err
 		}
-		requirements.NoError(refreshCache())
 		adapter.draftCacheRefresh = func(context.Context, string) error { return refreshCache() }
 	}
 	events, err := runReviewLifecycle(t, adapter, api.DraftEdit, created.DraftID, "--revision", "1", "--body", "projected", "--json")

@@ -103,7 +103,7 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 		{name: "cancel during startup", startupAttempts: 1, outcome: "startup canceled"},
 		{name: "missing engine", startupAttempts: 1, outcome: "unavailable", wantErr: api.ErrSQLQueryEngineUnavailable.Error()},
 		{name: "plain query", startupAttempts: 1, outcome: "published", pending: []string{"queued"}},
-		{name: "fresh query", fresh: true, outcome: "published"},
+		{name: "fresh query", fresh: true, startupAttempts: 1, outcome: "published"},
 		{name: "failed build", fresh: true, outcome: "failed", wantErr: "synthetic build failure"},
 		{name: "missing job", outcome: "missing", wantErr: "Analytics cache build not found"},
 		{name: "canceled request", fresh: true, outcome: "canceled"},
