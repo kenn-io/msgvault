@@ -158,6 +158,7 @@ var topLevelCommandGroups = map[string]string{
 	"quickstart":               helpGroupOperations,
 	"rebuild-fts":              helpGroupIndex,
 	"relationship-type":        helpGroupPeople,
+	"remote":                   helpGroupOperations,
 	"remove-account":           helpGroupSources,
 	"repack-attachments":       helpGroupMaintenance,
 	"repair-attachment-roles":  helpGroupMaintenance,

@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 )
@@ -58,7 +59,7 @@ func TestRunServeFailedRestartKeepsRunningDaemonKey(t *testing.T) { //nolint:par
 
 	replacement, err := config.LoadWithOverrides(path, home, config.RuntimeOverrides{BindAddr: new("0.0.0.0")})
 	require.NoError(err)
-	lockPath := daemonOwnerLockPath(home)
+	lockPath := cliarchive.DaemonOwnerLockPath(home)
 	require.NoError(os.Chmod(lockPath, 0o400))
 	t.Cleanup(func() { require.NoError(os.Chmod(lockPath, 0o600)) })
 	restartCommand, _, _ := lifecycleTestCommand(t)
@@ -113,7 +114,7 @@ func TestRunServeRejectedContenderKeepsRunningDaemonKey(t *testing.T) { //nolint
 		contenderCommand := &cobra.Command{Use: "serve"}
 		contenderCommand.SetContext(testInvocationContext(t.Context(), contender, invocationOptions{}))
 		err = runServe(contenderCommand, nil)
-		require.ErrorAs(err, &daemonOwnerLockHeldError{})
+		require.ErrorAs(err, &cliarchive.DaemonOwnerLockHeldError{})
 		assert.Contains(t, err.Error(), url)
 		_, err = os.Stat(contender.ServerKeyFilePath())
 		require.ErrorIs(err, os.ErrNotExist, "a rejected contender must not create a new daemon credential")
@@ -154,10 +155,10 @@ func TestRunServeCredentialFailureReleasesStartupResources(t *testing.T) {
 	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	require.ErrorIs(runServe(command, nil), os.ErrNotExist)
 
-	daemonLock, err := tryAcquireDaemonOwnerLock(cfg.Data.DataDir)
+	daemonLock, err := cliarchive.TryAcquireDaemonOwnerLock(cfg.Data.DataDir)
 	require.NoError(err, "credential failure must release daemon ownership")
 	t.Cleanup(func() { require.NoError(daemonLock.Close()) })
-	writeLock, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
+	writeLock, err := cliarchive.TryAcquireWriteOwnerLock(cfg.Data.DataDir)
 	require.NoError(err, "credential failure must release archive ownership")
 	t.Cleanup(func() { require.NoError(writeLock.Close()) })
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(cfg.Server.BindAddr, strconv.Itoa(cfg.Server.APIPort)))

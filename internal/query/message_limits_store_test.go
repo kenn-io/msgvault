@@ -23,13 +23,15 @@ func TestBoundedMessageDetails(t *testing.T) {
 		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte(raw)))
 		return id
 	}
+	const fallbackMIME = "From: sender@example.com\r\nTo: recipient@example.com\r\nSubject: Fixture\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nFallback body.\r\n"
 	for _, tc := range []struct {
-		name     string
-		setup    func(t *testing.T) int64
-		raw      bool
-		limit    int64
-		wantErr  error
-		wantBody string
+		name        string
+		setup       func(t *testing.T) int64
+		raw         bool
+		limit       int64
+		wantErr     error
+		wantBody    string
+		wantMissing bool
 	}{
 		{
 			name: "stored body counts UTF-8 bytes",
@@ -71,16 +73,28 @@ func TestBoundedMessageDetails(t *testing.T) {
 			wantErr: query.ErrOriginalMessageTooLarge,
 		},
 		{
-			name: "MIME body fallback still serves dedup losers",
+			name: "MIME body fallback still serves provider-deleted messages",
 			setup: func(t *testing.T) int64 {
 				t.Helper()
-				id := withRaw(t, "From: sender@example.com\r\nTo: recipient@example.com\r\nSubject: Fixture\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nFallback body.\r\n")
-				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`), id)
+				id := withRaw(t, fallbackMIME)
+				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`), id)
 				require.NoError(t, err)
 				return id
 			},
 			limit:    1024,
 			wantBody: "Fallback body.",
+		},
+		{
+			name: "MIME body fallback excludes dedup-hidden messages",
+			setup: func(t *testing.T) int64 {
+				t.Helper()
+				id := withRaw(t, fallbackMIME)
+				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`), id)
+				require.NoError(t, err)
+				return id
+			},
+			limit:       1024,
+			wantMissing: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,6 +112,11 @@ func TestBoundedMessageDetails(t *testing.T) {
 				return
 			}
 			require.NoError(err)
+			if tc.wantMissing {
+				assert.Nil(t, detail)
+				return
+			}
+			require.NotNil(detail)
 			assert.Equal(t, tc.wantBody, strings.TrimSpace(detail.BodyText))
 		})
 	}

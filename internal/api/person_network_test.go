@@ -12,7 +12,7 @@ func TestPersonNetworkOpenAPIDocumentsDepthBounds(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
+	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), OpenAPIClientDocument()} {
 		operation := document.Paths["/api/v1/people/{id}/network"].Get
 		require.NotNil(operation)
 		depth := personNetworkDepthParameter(t, operation.Parameters)

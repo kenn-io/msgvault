@@ -336,6 +336,33 @@ func TestImportSlackdumpUsesCatalogMemberCountWithoutRoster(t *testing.T) {
 	assert.JSONEq(t, `{"member_count":7}`, metadata)
 }
 
+func TestImportSlackdumpRetriesFailedAttachmentCount(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := SlackdumpImportOptions{Me: "UALICE", AttachmentsDir: t.TempDir()}
+	release := testutil.FailAttachmentCountUpdates(t, st)
+	_, err := ImportSlackdump(t.Context(), st, slackdumpFixture, opts)
+	require.ErrorContains(err, "forced attachment count failure")
+	release()
+
+	check := func(want int) {
+		t.Helper()
+		var has bool
+		var count, rows int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `
+			SELECT has_attachments, attachment_count, (SELECT COUNT(*) FROM attachments WHERE message_id = messages.id)
+			FROM messages WHERE source_message_id = 'C001:1704067200.000001'`).Scan(&has, &count, &rows))
+		assert.Equal(t, want > 0, has)
+		assert.Equal(t, want, count)
+		assert.Equal(t, want, rows)
+	}
+	check(0)
+	_, err = ImportSlackdump(t.Context(), st, slackdumpFixture, opts)
+	require.NoError(err)
+	check(1)
+}
+
 func TestImportSlackdumpStoresDirectoryAndZIPAttachments(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

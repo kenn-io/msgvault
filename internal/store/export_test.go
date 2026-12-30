@@ -147,6 +147,11 @@ func (s *Store) SetActivityContactLockChunkForTest(size int) {
 	s.activityContactLockChunkOverride = size
 }
 
+// SetLoopChunkConversationsForTest changes how many conversations load together.
+func (s *Store) SetLoopChunkConversationsForTest(size int) {
+	s.loopChunkConversationsOverride = max(0, size)
+}
+
 // SetDocbankAttachmentPageSizeForTest overrides the page size for
 // SendingDocbankAttachments in tests.
 func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {
@@ -166,13 +171,6 @@ func (s *Store) SetPersonTierPageSizeForTest(size int) {
 // SetEmploymentPageSizeForTest changes the default size of paged employment queries.
 func (s *Store) SetEmploymentPageSizeForTest(size int) {
 	s.employmentPageSizeOverride = size
-}
-
-// SetPersonNetworkBoundsForTest overrides the node and edge limits for
-// GetPersonNetworkContext in tests.
-func (s *Store) SetPersonNetworkBoundsForTest(maxNodes, maxEdges int) {
-	s.personNetworkMaxNodesOverride = maxNodes
-	s.personNetworkMaxEdgesOverride = maxEdges
 }
 
 // SetMaxSenderRelationshipMessagesForTest overrides the outbound candidate
@@ -454,13 +452,6 @@ func RollbackPersonEnrichmentAttemptCompletionForTest(
 		return nil
 	}
 	return err
-}
-
-// SetPersonNetworkSourceReadHookForTest records the finite layer budget and
-// raw adjacency rows consumed before edge deduplication or hydration.
-func (s *Store) SetPersonNetworkSourceReadHookForTest(fn func(limit, count int)) func() {
-	s.personNetworkSourceReadHook = fn
-	return func() { s.personNetworkSourceReadHook = nil }
 }
 
 func (s *Store) SetCardDAVPublicationReviewBeforePersonLockHookForTest(fn func()) {

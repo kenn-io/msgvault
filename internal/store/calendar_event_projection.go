@@ -11,16 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 const calendarEventProjectionVersion = 4
-
-// Decode failures have no provider status. Keep a marker while retaining the
-// single kind so unknown bounds remain candidates for the occurrence reader.
-const calendarEventDecodeFailureStatus = "decode_error"
 
 func (s *Store) refreshCalendarEventProjectionWith(ctx context.Context, tx *loggedTx, messageID int64) error {
 	q := boundQuerier{ctx: ctx, q: tx}
@@ -121,23 +119,23 @@ func (s *Store) refreshCalendarEventProjectionWith(ctx context.Context, tx *logg
 }
 
 func decodeCalendarProjection(format string, stored []byte, compression sql.NullString, metadata []byte, zone string) (calevent.Event, bool) {
-	raw, _, err := decodeMessageRawBounded(stored, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
+	raw, _, err := rawmessage.DecodeBounded(stored, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
 	var event calevent.Event
 	var ok bool
 	if err == nil {
 		event, ok, err = calevent.Decode(format, raw, metadata, zone)
 	}
 	if err != nil {
-		return calevent.Event{Kind: calendarSingleKind, Status: calendarEventDecodeFailureStatus}, true
+		return calevent.Event{Kind: calendarwindow.SingleKind, Status: calendarwindow.DecodeFailureStatus}, true
 	}
 	return event, ok
 }
 
 func calendarRecurrenceEnd(ctx context.Context, event calevent.Event) *time.Time {
-	if event.Kind != calendarSeriesKind {
+	if event.Kind != calendarwindow.SeriesKind {
 		return nil
 	}
-	set, duration, days, err := prepareCalendarRecurrence(event)
+	set, duration, days, err := calendarwindow.PrepareRecurrence(event)
 	if err != nil {
 		return nil
 	}

@@ -25,20 +25,6 @@ func doGet(ctx context.Context, srv *Server, target string) *httptest.ResponseRe
 	return w
 }
 
-func TestFilterBooleans(t *testing.T) {
-	t.Parallel()
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?attachments_only=True&hide_deleted=1", nil)
-	filter, err := parseMessageFilter(r)
-	require.NoError(t, err)
-	assert.True(t, filter.WithAttachmentsOnly)
-	assert.True(t, filter.HideDeletedFromSource)
-
-	opts, err := parseAggregateOptions(r)
-	require.NoError(t, err)
-	assert.True(t, opts.WithAttachmentsOnly)
-	assert.True(t, opts.HideDeletedFromSource)
-}
-
 func TestInvalidQueryParamsReturn400(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/api/apitest"
+	"go.kenn.io/msgvault/internal/personnetwork"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -31,7 +32,7 @@ func TestPersonNetworkRouteReturnsProjection(t *testing.T) {
 	got := organizationRequest(t, srv, http.MethodGet,
 		fmt.Sprintf("/api/v1/people/%d/network?depth=1", root.ID), nil, "")
 	require.Equal(http.StatusOK, got.Code)
-	var body store.PersonNetwork
+	var body personnetwork.PersonNetwork
 	require.NoError(json.NewDecoder(got.Body).Decode(&body))
 	assert.Equal(t, root.ID, body.RootPersonID)
 }

@@ -19,11 +19,16 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/scheduler"
 
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
+	"go.kenn.io/msgvault/internal/testutil/clitest"
+	"go.kenn.io/msgvault/internal/testutil/docbanktest"
+	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 )
 
 func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing.T) {
@@ -39,7 +44,7 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			wav := make([]byte, 2<<20)
-			copy(wav, testWAV())
+			copy(wav, mediafixture.VoiceNoteWAV())
 			binary.LittleEndian.PutUint32(wav[4:8], uint32(len(wav)-8))
 			binary.LittleEndian.PutUint32(wav[40:44], uint32(len(wav)-44))
 			file := bytes.Repeat([]byte("x"), len(wav))
@@ -97,9 +102,8 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 			// Tighten the ordinary cap below the 2 MiB attachments. Both call
 			// copies remain permitted by the separate recording cap.
 			cfg.Chatwoot[0].MaxMediaMB = 1
-			fixture := purgeMediaFixture{store: st, config: cfg}
 			run := func(arg string) {
-				command := newPurgeExcludedMediaLocalCmd(fixture.deps())
+				command := mediapurge.Runtime{Open: clitest.OpenArchive(st, cfg)}.Command()
 				command.SetOut(io.Discard)
 				command.SetErr(io.Discard)
 				command.SetArgs([]string{arg})
@@ -107,7 +111,7 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 			}
 			run("--dry-run")
 			for _, candidate := range candidates {
-				assert.Equal(attachmentpolicy.StateStored, fixture.state(t, candidate.AttachmentID))
+				assert.Equal(attachmentpolicy.StateStored, clitest.AttachmentState(t, st, candidate.AttachmentID))
 			}
 			run("--yes")
 			for _, candidate := range candidates {
@@ -119,13 +123,13 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 						assert.Equal(wav, payload, "purge must retain the actual recording bytes")
 					}
 				}
-				assert.Equal(want, fixture.state(t, candidate.AttachmentID), "attachment %d", candidate.AttachmentID)
+				assert.Equal(want, clitest.AttachmentState(t, st, candidate.AttachmentID), "attachment %d", candidate.AttachmentID)
 			}
 
 			cfg.Chatwoot[0].RecordingMaxBytes = 1 << 20
 			run("--yes")
 			for _, candidate := range candidates {
-				assert.Equal(attachmentpolicy.StateSkipped, fixture.state(t, candidate.AttachmentID))
+				assert.Equal(attachmentpolicy.StateSkipped, clitest.AttachmentState(t, st, candidate.AttachmentID))
 				assert.NoFileExists(filepath.Join(cfg.AttachmentsDir(), candidate.StoragePath))
 			}
 		})
@@ -137,7 +141,7 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	wav := testWAV()
+	wav := mediafixture.VoiceNoteWAV()
 	message := chatwootapi.Message(901, time.Now().Unix(), nil)
 	message["content_type"] = "voice_call"
 	call := map[string]any{"id": 1001, "provider": "twilio", "direction": "incoming", "status": "completed"}
@@ -224,18 +228,18 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(destination.Close)
-	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
+	t.Setenv(docbanktest.MediaKeyEnv, "synthetic-key")
 	sched := scheduler.New(nil)
 	t.Cleanup(func() { <-sched.Stop().Done() })
-	docbank := config.DocbankIntegrationConfig{Enabled: true, URL: destination.URL, APIKeyEnv: beeperMediaTestKeyEnv}
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), cfg.AttachmentsDir(), docbank, nil))
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+	docbank := config.DocbankIntegrationConfig{Enabled: true, URL: destination.URL, APIKeyEnv: docbanktest.MediaKeyEnv}
+	require.NoError(daemonjobs.ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), cfg.AttachmentsDir(), docbank, nil))
+	require.NoError(sched.TriggerJob(daemonjobs.MediaSubmitJob))
 	assert.Zero(requests.Load(), "local discovery sends nothing without all-source audio consent")
 	docbank.AllSourcesUploadConsent = true
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), cfg.AttachmentsDir(), docbank, nil))
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+	require.NoError(daemonjobs.ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), cfg.AttachmentsDir(), docbank, nil))
+	require.NoError(sched.TriggerJob(daemonjobs.MediaSubmitJob))
 	assert.Equal(int64(1), requests.Load())
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+	require.NoError(sched.TriggerJob(daemonjobs.MediaSubmitJob))
 	assert.Equal(int64(1), requests.Load(), "replaying a retained occurrence does not upload again")
 
 	// Queue another recording so consent revocation is exercised with remote work pending.
@@ -257,11 +261,11 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	assert.Equal("call:902", candidates[1].SourceMessageID)
 
 	docbank.AllSourcesUploadConsent = false
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), cfg.AttachmentsDir(), docbank, nil))
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+	require.NoError(daemonjobs.ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), cfg.AttachmentsDir(), docbank, nil))
+	require.NoError(sched.TriggerJob(daemonjobs.MediaSubmitJob))
 	assert.Equal(int64(1), requests.Load(), "revoking consent leaves the new recording unsubmitted")
 	docbank.AllSourcesUploadConsent = true
-	require.NoError(configureBeeperMediaJob(t.Context(), sched, nil, st, blobs, t.TempDir(), cfg.AttachmentsDir(), docbank, nil))
-	require.NoError(sched.TriggerJob(beeperMediaSubmitJob))
+	require.NoError(daemonjobs.ConfigureStoredMedia(t.Context(), sched, nil, st, blobs, t.TempDir(), cfg.AttachmentsDir(), docbank, nil))
+	require.NoError(sched.TriggerJob(daemonjobs.MediaSubmitJob))
 	assert.Equal(int64(2), requests.Load(), "re-enabling consent submits the queued recording")
 }

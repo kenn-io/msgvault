@@ -1,0 +1,1 @@
+Answers message_hidden for the ID of a message that deduplication hid, so a client does not try that number as a provider ID.

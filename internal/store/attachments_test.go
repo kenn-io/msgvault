@@ -177,6 +177,30 @@ func TestListDiscordAttachmentMessagesIncludesCompletedAndPendingInOneQuery(t *t
 	assert.Equal(1, strings.Count(logs.String(), `"kind":"query"`), "all-attachment scan must use one query")
 }
 
+func TestProviderAttachmentReplacementChecksSyncSource(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	f := storetest.New(t)
+	id := f.CreateMessage("other-source")
+	other, err := f.Store.GetOrCreateSource("slack", "other")
+	require.NoError(err)
+	run, err := f.Store.StartSync(other.ID, "full")
+	require.NoError(err)
+	scoped := f.Store.ScopedToSync(other.ID, run)
+	for prefix, replace := range map[string]func(int64, []store.AttachmentRef) error{
+		"beeper:":  scoped.ReplaceMessageBeeperAttachments,
+		"discord:": scoped.ReplaceMessageDiscordAttachments,
+		"slack:":   scoped.ReplaceMessageSlackAttachments,
+	} {
+		err := replace(id, []store.AttachmentRef{{SourceAttachmentID: prefix + "1", StoragePath: "pending"}})
+		require.ErrorContains(err, "is scoped to source")
+	}
+	msg, err := f.Store.GetMessageContext(t.Context(), id)
+	require.NoError(err)
+	require.Empty(msg.Attachments)
+	require.False(msg.HasAttachments)
+}
+
 func TestReplaceMessageDiscordAttachmentsPreservesDuplicateContentSourceIDs(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -207,6 +231,10 @@ func TestReplaceMessageDiscordAttachmentsPreservesDuplicateContentSourceIDs(t *t
 	got, err := st.MessageDiscordAttachments(messageID)
 	require.NoError(err)
 	require.Len(got, 2)
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT attachment_count FROM messages WHERE id = ?`), messageID).Scan(&count))
+	assert.Equal(2, count, "count occurrences even when their bytes match")
 	assert.Equal("first.bin", got["discord:attachment-1"].Filename)
 	assert.Equal("second.bin", got["discord:attachment-2"].Filename)
 	assert.Equal(storagePath, got["discord:attachment-1"].StoragePath)

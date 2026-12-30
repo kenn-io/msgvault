@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -82,7 +83,7 @@ func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 		}
 		return anchorRef{kind: strings.ToLower(prefix), id: id, raw: strings.ToLower(prefix) + ":" + strconv.FormatInt(id, 10)}, nil
 	case "evt":
-		parsed, err := store.ParseMeetingLinkRef(trimmed)
+		parsed, err := meetinglink.Parse(trimmed)
 		if err != nil || parsed.Kind != "evt" {
 			return anchorRef{}, errAnchorFormat
 		}

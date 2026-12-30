@@ -53,9 +53,10 @@ func newSharedSettingsServer(t *testing.T, content string) (*api.Server, *store.
 	require.NoError(t, err)
 	st := testutil.NewTestStore(t)
 	srv := api.NewServerWithOptions(api.ServerOptions{
-		Config: cfg,
-		Store:  st,
-		Logger: slog.New(slog.DiscardHandler),
+		Config:               cfg,
+		Store:                st,
+		PeopleInferenceStore: st,
+		Logger:               slog.New(slog.DiscardHandler),
 	})
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	return srv, st, path

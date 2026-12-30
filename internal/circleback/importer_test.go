@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -803,9 +804,9 @@ func TestPendingTranscript_FailedRunRecoversPersistedRetryBeforeCreationCutoff(t
 	var sqlLogs bytes.Buffer
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&sqlLogs, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+	sqltrace.Configure(sqltrace.Options{FullTrace: true})
 	t.Cleanup(func() {
-		store.ConfigureSQLLogging(store.SQLLogOptions{})
+		sqltrace.Configure(sqltrace.Options{})
 		slog.SetDefault(previousLogger)
 	})
 

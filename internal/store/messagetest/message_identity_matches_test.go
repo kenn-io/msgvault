@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -748,8 +749,8 @@ func TestGenericAPIMessagePathsDoNotHydrateIdentityMatches(t *testing.T) {
 		fx.Source.ID, "Stored-Sender@Example.test", "manual"))
 	require.NoError(fx.Store.AddAccountIdentity(
 		fx.Source.ID, "stored-recipient@example.test", "manual"))
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true, MaxStmtChars: 10_000})
-	t.Cleanup(func() { store.ConfigureSQLLogging(store.SQLLogOptions{}) })
+	sqltrace.Configure(sqltrace.Options{FullTrace: true, MaxStmtChars: 10_000})
+	t.Cleanup(func() { sqltrace.Configure(sqltrace.Options{}) })
 	var logBuffer bytes.Buffer
 	previousLogger := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuffer, &slog.HandlerOptions{Level: slog.LevelDebug})))

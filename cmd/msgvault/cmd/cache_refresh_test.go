@@ -1083,7 +1083,9 @@ func TestRebuildAfterSyncRunsThrottleCheckOffOperationGate(t *testing.T) {
 	oldRefresher := daemonCacheRefresher
 	daemonCacheRefresher = refresher
 	t.Cleanup(func() {
-		require.NoError(shutdownBackgroundCacheRefresher(refresher))
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), serveOperationDrainTimeout)
+		defer cancel()
+		require.NoError(refresher.Shutdown(ctx))
 		daemonCacheRefresher = oldRefresher
 	})
 

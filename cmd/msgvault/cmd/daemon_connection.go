@@ -85,6 +85,9 @@ func predatesDaemonIdentityProof(rec daemon.RuntimeRecord) bool {
 
 // httpClient returns the client for further requests to the selected endpoint.
 func (info HTTPStoreInfo) httpClient(cfg *config.Config) *http.Client {
+	if info.remoteHTTP != nil {
+		return info.remoteHTTP
+	}
 	if info.Kind != HTTPStoreLocalDaemon || cfg == nil {
 		return localDaemonHTTPClient
 	}

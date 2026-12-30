@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/calendarwindow"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/timeline"
@@ -235,7 +236,7 @@ func (s *Server) writeTimelineError(w http.ResponseWriter, err error) {
 		apiwire.WriteHTTPError(w, agentReadDenied(agentgrant.PermissionCalendarEventRead))
 	case errors.Is(err, store.ErrMeetingOccurrenceRequired):
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", store.ErrMeetingOccurrenceRequired.Error())
-	case errors.Is(err, store.ErrQueryTooBroad):
+	case errors.Is(err, calendarwindow.ErrQueryTooBroad):
 		apiwire.WriteError(w, http.StatusBadRequest, "query_too_broad", err.Error())
 	case errors.Is(err, timeline.ErrInvalidRequest),
 		errors.Is(err, timeline.ErrWindowTooLarge),

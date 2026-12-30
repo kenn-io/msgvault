@@ -1943,6 +1943,36 @@ func TestScheduler_EmbedPassRuntime(t *testing.T) {
 	}
 }
 
+func TestScheduler_SetEmbedJob_CancelOnClear(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(nil)
+		defer func() { <-s.Stop().Done() }()
+		started := make(chan context.Context, 1)
+		job := &EmbedJob{Worker: &fakeRunner{}, Backend: &fakeBackend{active: vector.Generation{ID: 1}},
+			ResolveBuildScope: func(ctx context.Context) (vector.BuildScope, error) {
+				started <- ctx
+				<-ctx.Done()
+				return vector.BuildScope{}, ctx.Err()
+			},
+		}
+		require.NoError(t, s.SetEmbedJob(job, "", true))
+		_, err := s.StartJob(embedJobName, false)
+		require.NoError(t, err)
+		ctx := <-started
+		require.NoError(t, s.SetEmbedJob(job, "", false))
+		synctest.Wait()
+		assert.NoError(t, ctx.Err())
+		require.NoError(t, s.SetEmbedJob(nil, "", false))
+		synctest.Wait()
+		require.ErrorIs(t, context.Cause(ctx), errEmbeddingOff)
+		assert.NoError(t, s.genericLastErr[embedJobName])
+		require.NoError(t, s.SetEmbedJob(job, "", true))
+		fresh, finish := s.EmbeddingContext(t.Context())
+		defer finish()
+		assert.NoError(t, fresh.Err())
+	})
+}
+
 func TestScheduler_SetEmbedJob_AddsCronEntry(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const (
@@ -979,7 +980,7 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 			idStr := strconv.FormatInt(id, 10)
 			keys = append(keys, conversationPolicyActivityDirtyPrefix+idStr, conversationPolicyFutureActivityPrefix+idStr)
 		}
-		if err := queryInChunksContext(ctx, q, keys, nil, `SELECT key, value FROM archive_metadata WHERE key IN (%s)`, func(rows *loggedRows) error {
+		if err := queryInChunksContext(ctx, q, keys, nil, `SELECT key, value FROM archive_metadata WHERE key IN (%s)`, func(rows *sqltrace.Rows) error {
 			var key, value string
 			if scanErr := rows.Scan(&key, &value); scanErr != nil {
 				return scanErr
@@ -1541,7 +1542,7 @@ func (s *Store) populateInheritedPolicyOverridesWith(
 			 FROM conversations c
 			 JOIN conversation_policy p ON p.conversation_id = c.id
 			 WHERE c.source_id = ? AND c.source_conversation_id IN (%s) AND COALESCE(p.override_tier, '') <> ''`,
-			func(rows *loggedRows) error {
+			func(rows *sqltrace.Rows) error {
 				var providerID, override string
 				if err := rows.Scan(&providerID, &override); err != nil {
 					return err

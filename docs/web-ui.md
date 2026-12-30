@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-26"
+last_edited: "2026-12-28"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -182,9 +182,15 @@ Search mode is always explicit:
 
 A coverage notice below the toolbar reports semantic coverage across six
 distinct states: disabled, building, stale, incomplete, unavailable, and ready.
-msgvault never silently switches the mode you asked for. Semantic-only results
-cannot include unembedded content, while Hybrid keeps full-text coverage and
-labels the semantic contribution.
+Semantic-only results cannot include unembedded content, while Hybrid keeps
+full-text coverage and labels the semantic contribution.
+
+msgvault switches the mode you asked for only when search by meaning is off or
+was never set up. A Semantic or Hybrid search then shows word matches, and the
+mode control reads **Full text**. In **Everything**, a hint below the results
+also says search by meaning is off; **Files** shows no hint. The tab stays on
+**Full text** until you pick another mode, and your saved default search mode
+doesn't change.
 
 If a search fails, the UI explains what happened and preserves your query.
 **Timed out** means the selected search backend did not finish within the
@@ -193,9 +199,9 @@ result, and your query and filters remain available to retry. **Incompatible
 mode** means the daemon, browser contract, or current index cannot safely honor
 the mode you selected. Update or rebuild the named component, or switch to a
 supported mode. msgvault does not quietly fall back to full-text search for
-either state. When search by meaning is disabled or its index needs a restart
-or rebuild, the error offers **Open Settings** to jump straight to
-**Settings → Overview**.
+either state. When search by meaning is starting, couldn't start, or its index
+needs a restart or rebuild, the error offers **Open Settings** to jump straight
+to **Settings → Overview**.
 
 ### Recording matches
 
@@ -264,7 +270,7 @@ size. On windows 640 pixels wide or narrower, the reader fills the results
 area, and **Back to results** or Escape returns you to the list. Above 640
 pixels, the preview drops below the results whenever the results area is
 narrower than 960 pixels, then restores your right-side layout once there is
-room again. Escape closes the reader. Next/previous result shortcuts move
+room again. Escape clears any selected rows first, then closes the reader. Next/previous result shortcuts move
 between ordinary message previews and are inactive while a recording match is
 open.
 
@@ -873,7 +879,7 @@ Tab keeps its normal browser meaning. Outside inputs and content viewers:
 | `Home` / `End` | Move to the first or last row |
 | `PgUp` / `PgDn` | Move up or down one page |
 | `Enter` | Open or drill into the focused row |
-| `Esc` | Close the current layer or restore the prior context |
+| `Esc` | Clear the selection, then close the current layer or restore the prior context. A reader or person page that covers the list closes first |
 | `/` | Focus search |
 | `Space` | Toggle selection of the focused row |
 | `⇧ Space` | Extend the selection to the focused row |
@@ -911,7 +917,7 @@ it and asks for confirmation before building.
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
 and **Advanced**. **Appearance** holds theme, density, and default search mode.
-**Search by meaning** has **Turn on** like **Overview**, configures text and visual embeddings, and displays any
+**Search by meaning** has **Turn on** and **Turn off** like **Overview**, configures text and visual embeddings, and displays any
 shared local embedding server recorded for msgvault when no dedicated provider
 is configured. **People** holds **People lookups**, named enrichment providers,
 People sweep profiles, **Fields kept updated** (the fields **Keep this profile

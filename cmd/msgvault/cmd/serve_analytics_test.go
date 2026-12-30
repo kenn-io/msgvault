@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -172,7 +173,7 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 				})
 				ctx, cancel := context.WithCancel(t.Context())
 				ready := make(chan struct{})
-				h := analyticsStartup(ctx).Start(ctx, c, st, daemonanalytics.IntentFull, srv, nil, afterArchiveUpgrade{ready: ready, work: noopWorkTracker{}}, true)
+				h := analyticsStartup(ctx).Start(ctx, c, st, daemonanalytics.IntentFull, srv, nil, afterArchiveUpgrade{ready: ready, work: daemonjobs.Combine()}, true)
 				requirements.True(h.WaitStarted(t.Context()))
 				synctest.Wait()
 				select {

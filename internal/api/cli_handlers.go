@@ -44,6 +44,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
 // CLIStore exposes archive operations needed by CLI-compatible HTTP routes.
@@ -778,6 +779,7 @@ type cliRebuildFTSEvent struct {
 
 const (
 	cliErrorMessageNotFound    = "message_not_found"
+	cliErrorMessageHidden      = "message_hidden"
 	cliErrorRawMessageNotFound = "raw_message_not_found"
 )
 
@@ -1454,6 +1456,11 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Grant = auth.Grant
 	}
+	if flag := forwardedCLIPathFlag(r, req.Args); flag != "" {
+		apiwire.WriteError(w, http.StatusForbidden, "forwarded_path_forbidden",
+			flag+" cannot select a path on the daemon host through a proxy. Run the command directly on the daemon host.")
+		return
+	}
 	if flag := clirun.DaemonFlagIn(req.Args); flag != "" {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_args", flag+" is set by the daemon and is not accepted through the daemon CLI runner")
 		return
@@ -1606,6 +1613,30 @@ func (s *Server) cliRunPersonEnrichmentRunEnvAllowed(args []string, name string)
 		}
 	}
 	return false
+}
+
+// forwardedCLIPathFlag checks normalized CLI commands before they take the
+// operation gate and again at dispatch. Headers can only restrict access,
+// so their presence matters even when the peer is outside trusted_proxies.
+func forwardedCLIPathFlag(r *http.Request, args []string) string {
+	var flag string
+	switch {
+	case args[0] == "create-subset":
+		// Every subset export requires a directory. Checking the command
+		// covers all spellings of --output, including combined short flags.
+		flag = "--output"
+	case clirun.NeedsOwnerProof(args):
+		flag = "--" + clirun.InlineCLIPathFlag
+	default:
+		return ""
+	}
+	for name := range r.Header {
+		name = strings.ToLower(name)
+		if name == "forwarded" || strings.HasPrefix(name, "x-forwarded-") || name == "via" || name == "x-real-ip" {
+			return flag
+		}
+	}
+	return ""
 }
 
 func cliRunArgsContainFlag(args []string, name string) bool {
@@ -1854,7 +1885,7 @@ func cliRunCommandAllowed(args []string) bool {
 			return cliRunPersonProviderArgsAllowed(args[2], args[3:])
 		case "sweep":
 			switch args[2] {
-			case "run", "status", "history":
+			case "run", "status", "history", "show":
 				return true
 			}
 		case "tiers":
@@ -3703,6 +3734,10 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 			apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
 			return
 		}
+		if errors.Is(err, visibility.ErrMessageHidden) {
+			s.writeOriginalExportError(w, "resolve message", err)
+			return
+		}
 		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
 		return
 	}
@@ -3744,12 +3779,8 @@ func (s *Server) handleCLIMessageRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	// Resolve only the ID so the byte limit applies to the raw bytes returned, never the decoded body.
 	id, sourceMessageID, err := resolver.ResolveMessageID(r.Context(), idStr)
-	if errors.Is(err, query.ErrAmbiguousReference) {
+	if errors.Is(err, query.ErrAmbiguousReference) || errors.Is(err, store.ErrMessageNotFound) {
 		s.writeOriginalExportError(w, "resolve raw message", err)
-		return
-	}
-	if errors.Is(err, store.ErrMessageNotFound) {
-		apiwire.WriteError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 		return
 	}
 	if err != nil {
@@ -3798,11 +3829,24 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var attachments []query.AttachmentInfo
-	if s.requestAuthentication(r).Grant != nil {
+	// Scoped reads require a visible candidate. Only the archive catalog can
+	// distinguish a hidden hash from an unlinked blob the owner can recover.
+	if s.sourceScopedRead(r) {
 		var apiErr *apiwire.HTTPError
 		attachments, apiErr = s.attachmentCandidatesForRequest(r, contentHash)
 		if apiErr != nil {
 			apiwire.WriteHTTPError(w, apiErr)
+			return
+		}
+	} else {
+		hidden, err := visibility.AttachmentBlobHidden(r.Context(), s.store, contentHash)
+		if err != nil {
+			s.logger.Error("failed to check attachment visibility", "error", err)
+			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to look up attachment")
+			return
+		}
+		if hidden {
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Attachment not found")
 			return
 		}
 	}
@@ -3910,6 +3954,12 @@ func (s *Server) resolveCLIMessage(r *http.Request, idStr string) (*query.Messag
 		// An internal ID outside the grant may still name a granted message's source ID.
 		if msg != nil && !s.agentObjectSourceAllowed(r, msg.SourceID) {
 			msg = nil
+		}
+		// A hidden internal ID must not open the message whose provider ID is the same number.
+		if resolver, ok := s.queryEngineForContext(r.Context()).(query.MessageIDResolver); ok && msg == nil {
+			if _, _, err := resolver.ResolveMessageID(r.Context(), idStr); errors.Is(err, visibility.ErrMessageHidden) {
+				return nil, err
+			}
 		}
 	}
 	if msg == nil {

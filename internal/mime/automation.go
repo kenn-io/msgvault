@@ -9,7 +9,7 @@ import (
 
 // AutomationEvidenceVersion changes when parsing or classifying automation
 // signals changes, so persisted loop evidence is recomputed with the new rules.
-const AutomationEvidenceVersion = 6
+const AutomationEvidenceVersion = 7
 
 // AutomationSignals records MIME evidence rather than deciding whether a
 // conversation deserves a reply. The parser owns this value type so archive
@@ -124,7 +124,9 @@ func hasIndependentBody(part *enmime.Part) bool {
 		return false
 	}
 	for sibling := part.Parent.FirstChild; sibling != nil; sibling = sibling.NextSibling {
-		if sibling != part && sibling.DepthMatchFirst(isInlineBody) != nil {
+		// DepthMatchFirst would leave the sibling's subtree: from a part with a next
+		// sibling, it walks on past the root and dereferences a nil parent.
+		if sibling != part && sibling.BreadthMatchFirst(isInlineBody) != nil {
 			return true
 		}
 	}

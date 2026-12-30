@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 func (s *Store) personSweepEligibleSQL(ctx context.Context) (string, []any) {
@@ -70,7 +71,7 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 	}
 	excluded, args := s.personSweepExcludedSQL(ctx)
 	blocked, hidden := map[int64]bool{}, map[int64]bool{}
-	err = queryInChunksContext(ctx, s.db, ids, args, `SELECT m.id, (`+strings.ReplaceAll(excluded, "%", "%%")+`), COALESCE(m.hidden_text_present,FALSE) FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+	err = queryInChunksContext(ctx, s.db, ids, args, `SELECT m.id, (`+strings.ReplaceAll(excluded, "%", "%%")+`), COALESCE(m.hidden_text_present,FALSE) FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id IN (%s)`, func(rows *sqltrace.Rows) error {
 		var id int64
 		var skip, flagged bool
 		if err := rows.Scan(&id, &skip, &flagged); err != nil {

@@ -26,7 +26,7 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 		return errors.New("invocation state is unavailable")
 	}
 	logger := state.logger
-	if isRemoteModeFor(state) && len(state.cfg.Remote.CredentialProvider) > 0 {
+	if isRemoteModeFor(state) && state.cfg.Remote.CredentialProvider != nil && state.cfg.Remote.Delegation != nil {
 		// The helper's bearer covers credentialprovider.ReadOperations, and a
 		// source-scoped archive serves keyword search only.
 		return fmt.Errorf("--mode=%s is not available through a remote with credential_provider; use --mode=fts", mode)

@@ -224,13 +224,15 @@ func TestSQLiteExploreOmitsColdRooms(t *testing.T) {
 	source, err := st.GetOrCreateSource("slack", "policy-explore")
 	requirements.NoError(err)
 	sentAt := sql.NullTime{Time: time.Date(2026, 7, 2, 9, 0, 0, 0, time.UTC), Valid: true}
+	var ids []int64
 	for _, tier := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold} {
 		room, err := st.EnsureConversationWithType(source.ID, string(tier), "group_chat", string(tier)+" room")
 		requirements.NoError(err)
 		requirements.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, string(tier), tier))
-		_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room,
+		id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room,
 			SourceMessageID: string(tier), MessageType: "slack", SentAt: sentAt})
 		requirements.NoError(err)
+		ids = append(ids, id)
 	}
 
 	page, err := fixture.live.Explore(t.Context(), query.ExploreRequest{Context: query.Context{SourceIDs: []int64{source.ID}}})
@@ -238,6 +240,13 @@ func TestSQLiteExploreOmitsColdRooms(t *testing.T) {
 	assertions.Equal(int64(1), page.TotalCount)
 	requirements.Len(page.Rows, 1)
 	assertions.Equal("full room", page.Rows[0].Title)
+
+	candidates, err := fixture.live.Explore(t.Context(), query.ExploreRequest{
+		Search: query.SearchSpec{Mode: query.SearchFullText, CandidateMessageIDs: ids, LexicalIndexRevision: "fts5:fixture"},
+	})
+	requirements.NoError(err)
+	assertions.Equal(page.Rows, candidates.Rows)
+	assertions.Equal(page.TotalCount, candidates.TotalCount)
 }
 
 func TestSQLiteExploreReaderLifecycle(t *testing.T) {

@@ -1,7 +1,6 @@
 package directory
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/personnetwork"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -21,7 +21,7 @@ const (
 // PersonNetworkStore is the narrow curated-network capability consumed by the
 // HTTP route.
 type PersonNetworkStore interface {
-	GetPersonNetworkContext(ctx context.Context, personID int64, opts store.PersonNetworkOptions) (store.PersonNetwork, error)
+	PersonNetwork() *personnetwork.Reader
 }
 
 func (resolve Routes) RegisterPersonNetworkRoutes(api huma.API) {
@@ -39,7 +39,7 @@ func (resolve Routes) RegisterPersonNetworkRoutes(api huma.API) {
 		depth,
 		apiwire.QueryBooleanParam("include_ended", "Include ended relationships and employment records"),
 	)
-	get.Responses = apiwire.JSONResponsesFor[store.PersonNetwork](api)
+	get.Responses = apiwire.JSONResponsesFor[personnetwork.PersonNetwork](api)
 	apiwire.AddErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
 	apiwire.RegisterRawRoute(api, get, resolve.bind((*Handler).handleGetPersonNetwork))
 }
@@ -61,8 +61,8 @@ func (s *Handler) handleGetPersonNetwork(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	graph, err := networks.GetPersonNetworkContext(r.Context(), personID,
-		store.PersonNetworkOptions{Depth: depth, IncludeEnded: includeEnded})
+	graph, err := networks.PersonNetwork().Read(r.Context(), personID,
+		personnetwork.Options{Depth: depth, IncludeEnded: includeEnded})
 	if err != nil {
 		s.writePersonNetworkError(w, err)
 		return
@@ -97,7 +97,7 @@ func (s *Handler) writePersonNetworkError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
-	case errors.Is(err, store.ErrPersonNetworkInvalid):
+	case errors.Is(err, personnetwork.ErrInvalid):
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_depth", err.Error())
 	case errors.Is(err, store.ErrPersonNotFound):
 		apiwire.WriteError(w, http.StatusNotFound, "person_profile_not_found", "Person profile not found")

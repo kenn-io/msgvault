@@ -9,13 +9,14 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/backup"
+	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 )
 
 func TestBackupRestorePermissionsOnlyValidatesInputsBeforeLiveDaemon(t *testing.T) {
 	require := require.New(t)
 	dataDir := t.TempDir()
-	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	owner, err := cliarchive.TryAcquireDaemonOwnerLock(dataDir)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(owner.Close()) })
 	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))

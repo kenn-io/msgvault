@@ -41,7 +41,7 @@ func BenchmarkGetRandomMessageIDs(b *testing.B) {
 				b.Run(fmt.Sprintf("sample=%d", limit), func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						ids, err := st.GetRandomMessageIDs(source.ID, limit)
+						ids, err := st.GetRandomMessageIDs(b.Context(), source.ID, limit)
 						require.NoError(b, err)
 						require.Len(b, ids, limit)
 					}

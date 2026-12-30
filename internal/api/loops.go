@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/api/apiwire"
+	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/loops/freshness"
 	"go.kenn.io/msgvault/internal/store"
@@ -65,7 +66,7 @@ func registerLoopRoutes(api huma.API) {
 	list := rawAPIV1Operation("listLoops", http.MethodGet, "/loops", "List conversations waiting on a reply")
 	list.Errors = []int{400, 401, 403, 500, 503}
 	list.Responses = apiwire.JSONResponsesFor[LoopListResponse](api)
-	addActivityErrorResponses(api, list.Responses, list.Errors...)
+	apiwire.AddErrorResponses(api, list.Responses, list.Errors...)
 	list.Parameters = loopListParameters()
 	apiwire.RegisterRawRoute(api, list, withServer((*Server).handleListLoops))
 
@@ -84,7 +85,7 @@ func registerLoopRoutes(api huma.API) {
 			op.RequestBody = apiwire.JSONRequestBodyFor[SnoozeLoopRequest](api)
 		}
 		op.Responses = apiwire.JSONResponsesFor[LoopDecisionResponse](api)
-		addActivityErrorResponses(api, op.Responses, op.Errors...)
+		apiwire.AddErrorResponses(api, op.Responses, op.Errors...)
 		op.Responses["503"].Description = "Open loops unavailable, or loop_scan_incomplete: retry to continue checking retained evidence"
 		op.Responses["503"].Headers = map[string]*huma.Param{"Retry-After": {Description: "Seconds before retrying an incomplete evidence scan", Schema: &huma.Schema{Type: huma.TypeString}}}
 		id := apiwire.PathNamedIntegerParam("message_id", "ID of the message that anchors the loop")
@@ -138,7 +139,7 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	// widen the result instead of refusing the filter.
 	_, err := url.ParseQuery(r.URL.RawQuery)
 	if err == nil {
-		opts.Limit, err = boundedActivityQuery(r, "limit", loops.DefaultLimit, 1, loops.MaxLimit)
+		opts.Limit, err = directory.BoundedActivityQuery(r, "limit", loops.DefaultLimit, 1, loops.MaxLimit)
 	}
 	if err == nil {
 		if values, supplied := r.URL.Query()["person_id"]; supplied {

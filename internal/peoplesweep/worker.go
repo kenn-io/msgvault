@@ -544,7 +544,7 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 		result.PeopleSucceeded++
 		result.People = append(result.People, person)
 		result.ProjectedWrites += person.ProjectedWrites
-		result.Usage, err = addUsage(result.Usage, person.Usage)
+		result.Usage, err = result.Usage.Add(person.Usage)
 		if err != nil {
 			firstErr = err
 			break
@@ -1578,22 +1578,6 @@ func personSweepRetryDelay(attemptID string, attempt int, retryAfter, base, maxi
 	return delay
 }
 
-func addUsage(left, right Usage) (Usage, error) {
-	if right.Requests < 0 || right.InputTokens < 0 || right.OutputTokens < 0 ||
-		right.EstimatedCostMicroUSD < 0 {
-		return Usage{}, ErrBudgetOverflow
-	}
-	result := Usage{Requests: left.Requests + right.Requests,
-		InputTokens:           left.InputTokens + right.InputTokens,
-		OutputTokens:          left.OutputTokens + right.OutputTokens,
-		EstimatedCostMicroUSD: left.EstimatedCostMicroUSD + right.EstimatedCostMicroUSD}
-	if result.Requests < left.Requests || result.InputTokens < left.InputTokens ||
-		result.OutputTokens < left.OutputTokens || result.EstimatedCostMicroUSD < left.EstimatedCostMicroUSD {
-		return Usage{}, ErrBudgetOverflow
-	}
-	return result, nil
-}
-
 // sweepProviderCall is one admitted provider call: the batch it summarizes, the
 // exact prepared request, the reservation it holds, and its call coordinate.
 type sweepProviderCall struct {
@@ -1645,7 +1629,7 @@ func (a *sweepCallAccounting) record(
 	if err != nil {
 		return err
 	}
-	accountedTotal, err := addUsage(a.totalUsage, accounted)
+	accountedTotal, err := a.totalUsage.Add(accounted)
 	if err != nil {
 		return err
 	}

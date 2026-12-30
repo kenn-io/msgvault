@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
 // BeeperMergedCopy identifies a candidate and explains its disposition.
@@ -340,7 +341,7 @@ func readMergedEvidence(ctx context.Context, q *loggedTx, r *mergedRow) error {
 		r.reason = "raw_unsupported"
 		return nil
 	}
-	raw, err = decodeMessageRaw(raw, compression)
+	raw, err = rawmessage.Decode(raw, compression)
 	if err != nil {
 		r.reason = "raw_invalid"
 		return nil

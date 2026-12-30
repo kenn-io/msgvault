@@ -412,8 +412,8 @@ func mapMessage(m *Message, channelID string, conversationID, storeSourceID int6
 		IsFromMe:        isFromMe,
 		Snippet:         sql.NullString{String: textcut.PrefixRunes(text, 100), Valid: text != ""},
 		SizeEstimate:    messageSizeEstimate(m, text),
-		HasAttachments:  len(m.Files) > 0,
-		AttachmentCount: len(m.Files),
+		// Attachment replacement counts the rows that survive the import.
+		PreserveAttachmentStats: true,
 	}
 	return msg, text
 }

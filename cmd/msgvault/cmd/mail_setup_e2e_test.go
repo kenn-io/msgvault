@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -60,7 +61,7 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	logger := slog.New(slog.DiscardHandler)
 	gate := api.NewSerialOperationGate()
-	sched, media := newServeSchedulers(nil, logger, noopWorkTracker{}, gate, nil)
+	sched, media := daemonjobs.New(nil, logger, daemonjobs.Combine(), gate, nil)
 	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
 	adapter := &storeAPIAdapter{store: st, operationGate: gate, embeddingsScheduler: sched, config: cfg, options: invocationOptions{cfgFile: path}, logger: logger}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Logger: logger, OperationGate: gate})

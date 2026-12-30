@@ -132,8 +132,8 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
       if (path.endsWith('/runs')) return Response.json({ runs: [] });
       return Response.json({ conflicts: [] });
     }
-    // A working custom provider, which adds no built-in search row or error.
-    if (path === '/api/v1/embeddings/local') return Response.json({ provider: 'configured', phase: 'idle', running: false });
+    // A working custom provider.
+    if (path === '/api/v1/embeddings/local') return Response.json({ enabled: true, provider: 'configured', phase: 'idle', running: false });
     if (path.includes('/embeddings/status')) return Response.json({}, { status: 503 });
     if (path.includes('/multimodal/status')) return Response.json({}, { status: 503 });
     if (path.includes('/settings/people-inference')) {
@@ -1034,7 +1034,7 @@ it.each([
 it('keeps credential and provider saves immediate while workspace drafts remain pending', async () => {
   const provider = primaryProvider;
   const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }));
-  const writes = () => seen.filter(request => request.method !== 'GET').map(({ method, path, ifMatch }) => [method, path, ifMatch]);
+  const writes = () => seen.filter(request => request.method !== 'GET' && request.path !== '/api/v1/search/coverage').map(({ method, path, ifMatch }) => [method, path, ifMatch]);
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
   await fireEvent.input(await screen.findByLabelText('Endpoint'), { target: { value: 'https://new.example.test' } });
   expect((screen.getByRole('button', { name: 'Add API key' }) as HTMLButtonElement).disabled).toBe(true);
@@ -1159,11 +1159,11 @@ it('keeps feature rows during refresh and recovers from a later status failure',
     finish(Response.json({ lanes: lanes(lane('visual_embedding')) }));
     finishCoverage(Response.json(coverage));
   }
-  await screen.findByText('On');
+  await within(document.querySelector<HTMLElement>('[data-feature="visual_embedding"]')!).findByText('On');
   await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
   await screen.findByText("Can't load status");
   await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await screen.findByText('On');
+  await waitFor(() => expect(within(document.querySelector<HTMLElement>('[data-feature="visual_embedding"]')!).getByText('On')).toBeDefined());
 });
 
 it.each(['full_text', 'semantic'])('offers approved search defaults and preserves stored %s until a new choice', async stored => {
@@ -1579,7 +1579,7 @@ it('builds the index after a failed local status read without turning on local s
 });
 
 it.each([
-  { provider: 'configured', local: { provider: 'configured' } },
+  { provider: 'configured', local: { enabled: true, provider: 'configured' } },
   { provider: 'built-in', local: { enabled: true, provider: 'builtin' } },
 ] as const)('offers Retry on the $provider row when a failed build leaves no Build index', async ({ local }) => {
   let runs = 0;
@@ -1655,7 +1655,7 @@ const unavailableCoverage = { eligible_count: 10, embedded_count: 0, percentage:
 const searchRow = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
 const savedCustom = { provider: 'configured', download_bytes: 0, host: '' };
 
-it('retries a saved custom provider that failed to start, and drops its row once it works', async () => {
+it('offers Retry and Turn off for a saved custom provider that failed to start', async () => {
   let fixed = false;
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
@@ -1666,10 +1666,12 @@ it('retries a saved custom provider that failed to start, and drops its row once
   });
   render(SettingsWorkspace, { client, operationsController });
   expect((await within(await screen.findByRole('list', { name: 'Features' })).findByText("Search by meaning couldn't start: key saved for a different provider.")).tagName).toBe('P');
+  expect(within(searchRow()).getByRole('button', { name: 'Turn off, Search by meaning' })).toBeDefined();
   await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry' }));
   expect(localPosts(seen)).toHaveLength(1);
   await waitFor(() => expect(within(searchRow()).queryByRole('alert')).toBeNull(), { timeout: 3000 });
   await waitFor(() => expect(within(searchRow()).queryByRole('button', { name: 'Retry' })).toBeNull(), { timeout: 3000 });
+  await within(searchRow()).findByRole('button', { name: 'Turn off, Search by meaning' });
   expect(localPosts(seen)).toHaveLength(1);
 });
 
@@ -1702,18 +1704,71 @@ it('shows a saved custom provider only while startup runs or after it failed', a
   expect(localReads()).toBe(settled);
 });
 
-it('shows no search row for a healthy or explicitly disabled custom provider', async () => {
+it.each([
+  { state: 'on with Ollama', local: { enabled: true, provider: 'ollama', download_bytes: 0 }, chip: 'On · Ollama' },
+  { state: 'indexing', local: { enabled: true, provider: 'builtin', phase: 'indexing', running: true }, chip: 'Turning on' },
+])('turns off search by meaning while it is $state', async ({ local, chip }) => {
+  let off = false;
+  let finish!: () => void;
+  const stopped = new Promise<void>(resolve => { finish = resolve; });
+  const { client, operationsController, seen } = fixture(settingsDoc(), async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json(readyCoverage);
+    if (path !== '/api/v1/embeddings/local') return;
+    if (request.method === 'DELETE') { await stopped; off = true; return new Response(null, { status: 204 }); }
+    return Response.json(localStatus(off ? { provider: local.provider, download_bytes: 0 } : local));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  const turnOff = await screen.findByRole('button', { name: 'Turn off, Search by meaning' });
+  expect(within(searchRow()).getByText(chip, { selector: '.kit-chip__label' })).toBeDefined();
+  await fireEvent.click(turnOff);
+  expect(turnOff).toHaveProperty('disabled', true);
+  finish();
+  await within(searchRow()).findByRole('button', { name: 'Turn on' });
+  expect(within(searchRow()).queryByRole('button', { name: 'Turn off, Search by meaning' })).toBeNull();
+  expect(seen.filter(request => request.method === 'GET' && request.path === '/api/v1/settings').length).toBeGreaterThan(1);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(seen.filter(request => request.path === '/api/v1/embeddings/local' && request.method === 'DELETE')).toHaveLength(1);
+  expect(localPosts(seen)).toEqual([]);
+});
+
+it('offers no Turn off during the first download', async () => {
+  const { client, operationsController } = fixture(settingsDoc(), request => {
+    if (new URL(request.url).pathname === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (new URL(request.url).pathname === '/api/v1/embeddings/local') return Response.json(localStatus({ enabled: true, provider: 'builtin', phase: 'downloading', running: true }));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await within(await screen.findByRole('list', { name: 'Features' })).findByText('Turning on');
+  expect(within(searchRow()).queryByRole('button', { name: /Turn o/ })).toBeNull();
+});
+
+it('keeps search on and reports a failed Turn off without turning it on', async () => {
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-    if (path === '/api/v1/embeddings/local') return Response.json(localStatus(savedCustom));
+    if (path === '/api/v1/search/coverage') return Response.json(readyCoverage);
+    if (path !== '/api/v1/embeddings/local') return;
+    if (request.method === 'DELETE') return Response.json({ error: 'unavailable', message: 'config.toml is read-only' }, { status: 503 });
+    return Response.json(localStatus({ enabled: true, provider: 'builtin' }));
   });
   render(SettingsWorkspace, { client, operationsController });
-  await screen.findByRole('list', { name: 'Features' });
-  await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/embeddings/local')).toHaveLength(1));
-  await act(async () => {});
-  expect(within(searchRow()).queryByRole('button', { name: 'Turn on' })).toBeNull();
-  expect(within(searchRow()).queryByText('Turning on')).toBeNull();
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn off, Search by meaning' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('config.toml is read-only');
+  expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Turn off, Search by meaning' })).toHaveProperty('disabled', false);
+  expect(localPosts(seen)).toEqual([]);
+});
+
+it('offers a disabled custom provider Turn on', async () => {
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus(savedCustom), { status: request.method === 'POST' ? 202 : 200 });
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }));
+  await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
 });
 
 const readyCoverage = { eligible_count: 10, embedded_count: 10, percentage: 100, cache_revision: 'cache-1', status: 'ready', actions: [] };
@@ -1796,19 +1851,19 @@ describe('Search by meaning tab', () => {
     expect(seen.filter(request => request.path === '/api/v1/multimodal/status')).toEqual([]);
   });
 
-  it('drops the Turn on row after saving a custom provider', async () => {
+  it('offers Turn off after saving a custom provider', async () => {
     let custom = false;
     const { client, operationsController } = fixture(settingsDoc(), request => {
       const path = new URL(request.url).pathname;
       if (path === '/api/v1/settings' && request.method === 'PATCH') { custom = true; return; }
-      if (path === '/api/v1/embeddings/local') return Response.json(localStatus(custom ? savedCustom : {}));
+      if (path === '/api/v1/embeddings/local') return Response.json(localStatus(custom ? { ...savedCustom, enabled: true } : {}));
     });
     render(SettingsWorkspace, { client, operationsController, category: 'search' });
     await screen.findByRole('button', { name: 'Turn on' });
     await fireEvent.input(screen.getByLabelText('Endpoint'), { target: { value: 'https://embed.example.test/v1' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull());
-    expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
+    await screen.findByRole('button', { name: 'Turn off, Search by meaning' });
+    expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull();
   });
 
   it('clears a failed save error when Turn on is clicked', async () => {

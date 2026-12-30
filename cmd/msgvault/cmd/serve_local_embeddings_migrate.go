@@ -226,7 +226,7 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 	// Keep reporting the staged generation even when paused after a failure.
 	// Search and scheduled work retain the active generation until cutover.
 	if server != "" {
-		publishEmbeddingStatus(ctx, c.store, c.server, vf)
+		publishEmbeddingStatus(c.store, c.server, vf)
 	}
 	report(api.LocalEmbeddingsStatus{Phase: "indexing"})
 	stderr := &childStderr{w: slog.NewLogLogger(state.logger.Handler(), slog.LevelInfo).Writer()}

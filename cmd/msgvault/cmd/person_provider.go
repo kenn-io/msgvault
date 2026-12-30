@@ -1019,12 +1019,7 @@ func runPersonProviderRemove(
 		return rollback(openErr)
 	}
 	defer cleanup()
-	if _, err := st.RevokePersonInferenceConsent(
-		command.Context(), profile.Fingerprint, personProviderConsentActor,
-	); err != nil {
-		return rollback(err)
-	}
-	if _, err := st.InvalidatePersonInferenceCheck(command.Context(), profile.Fingerprint); err != nil {
+	if err := peoplesweep.RevokeProviderAuthority(command.Context(), st, personProviderConsentActor, profile.Fingerprint); err != nil {
 		return rollback(err)
 	}
 	if provider.Credential == peoplesweep.CredentialStored {
@@ -1560,16 +1555,13 @@ func runPersonProviderRevoke(
 	if running := runningPeopleProviderFingerprint(deps.config().Provider.Name); running != "" && running != profile.Fingerprint {
 		fingerprints = append(fingerprints, running)
 	}
-	for _, fingerprint := range fingerprints {
-		if _, err := st.RevokePersonInferenceConsent(
-			command.Context(), fingerprint, personProviderConsentActor,
-		); err != nil {
+	if invalidateCheck {
+		if err := peoplesweep.RevokeProviderAuthority(command.Context(), st, personProviderConsentActor, fingerprints...); err != nil {
 			return err
 		}
-		// Fingerprint-guarded revocation precedes profile replacement.
-		// Its capability proof must not survive publication of a new credential.
-		if invalidateCheck {
-			if _, err := st.InvalidatePersonInferenceCheck(command.Context(), fingerprint); err != nil {
+	} else {
+		for _, fingerprint := range fingerprints {
+			if _, err := st.RevokePersonInferenceConsent(command.Context(), fingerprint, personProviderConsentActor); err != nil {
 				return err
 			}
 		}

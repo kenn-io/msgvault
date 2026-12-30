@@ -20,6 +20,30 @@ import (
 // offsets up to a few hours never land in the future.
 var tsBase = time.Now().Add(-25 * time.Hour).UTC().Truncate(time.Second)
 
+func TestSplitSlackIdentifier(t *testing.T) {
+	tests := []struct {
+		in         string
+		team, user string
+		ok         bool
+	}{
+		{"T01:UME", "T01", "UME", true},
+		{"T01:", "T01", "", false},
+		{":UME", "", "UME", false},
+		{"T01", "T01", "", false},
+		{"", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			team, user, ok := SplitIdentifier(tt.in)
+			assert.Equal(t, tt.ok, ok)
+			if tt.ok {
+				assert.Equal(t, tt.team, team)
+				assert.Equal(t, tt.user, user)
+			}
+		})
+	}
+}
+
 func TestImporterScopesParticipantResolver(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)

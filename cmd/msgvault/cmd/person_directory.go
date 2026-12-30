@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/profilecmd"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
@@ -153,7 +154,7 @@ func writePersonDirectoryPage(cmd *cobra.Command, page *generated.DirectoryPeopl
 				status = textutil.SanitizeTerminal(cadence.Status)
 			}
 		}
-		_, _ = fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%s\t%s\n", person.ID, personDisplayName(person.DisplayName), list, personDirectoryLastContact(person.LastContactAt), due, status)
+		_, _ = fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%s\t%s\n", person.ID, profilecmd.DisplayName(person.DisplayName), list, personDirectoryLastContact(person.LastContactAt), due, status)
 	}
 	if err := writer.Flush(); err != nil {
 		return fmt.Errorf("write person directory: %w", err)

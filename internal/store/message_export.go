@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/personscope"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 const messageExportPageSize = 256
@@ -426,7 +427,7 @@ func (s *Store) exportMessageRows(
 	return nil
 }
 
-func scanMessageExportRow(rows *loggedRows, text *sql.NullString) (messageExportMessageRow, error) {
+func scanMessageExportRow(rows *sqltrace.Rows, text *sql.NullString) (messageExportMessageRow, error) {
 	var (
 		row                                   messageExportMessageRow
 		sourceMessageID, sourceConversationID sql.NullString

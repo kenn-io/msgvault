@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -631,7 +632,7 @@ func (s *Store) cardDAVRebaseDisplacesOwnerTx(ctx context.Context, tx *loggedTx,
 		if cardDAVScalarFullNameMapping(mapping, fmt.Sprintf("carddav:%d", bookID), personID) {
 			continue
 		}
-		if mapping.Table != personNamesTableName && mapping.Table != personContactPointsTableName {
+		if mapping.Table != personNamesTableName && mapping.Table != personmerge.PersonContactPointsTableName {
 			return true, nil
 		}
 		var replaceable bool
@@ -652,7 +653,7 @@ func (s *Store) cardDAVRebaseDisplacesOwnerTx(ctx context.Context, tx *loggedTx,
 		}
 	}
 	for _, mapping := range incoming.NativeMappings {
-		if mapping.Table != personContactPointsTableName && (mapping.Table != personNamesTableName || mapping.Field != "formatted") {
+		if mapping.Table != personmerge.PersonContactPointsTableName && (mapping.Table != personNamesTableName || mapping.Field != "formatted") {
 			continue
 		}
 		var protectedInactive bool
@@ -1634,7 +1635,7 @@ func (s *Store) addCardDAVImportedProjectionTx(
 		identity := occurrence.Identity
 		incoming.NativeMappings = slices.DeleteFunc(incoming.NativeMappings, func(mapping vcard.NativeMapping) bool { return mapping.Identity.Equal(identity) })
 		incoming.NativeMappings = append(incoming.NativeMappings, vcard.NativeMapping{
-			Identity: identity, SourceRef: incoming.SourceRef, Table: personContactPointsTableName,
+			Identity: identity, SourceRef: incoming.SourceRef, Table: personmerge.PersonContactPointsTableName,
 			RowID: added.Envelope.ID, Field: "original_value", Kind: vcard.HandlingNative,
 		})
 	}
@@ -1791,7 +1792,7 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 	if err := s.releaseStaleCardDAVNamesTx(ctx, tx, personID, input.Href, incoming); err != nil {
 		return false, err
 	}
-	for _, table := range []string{personNamesTableName, personContactPointsTableName} {
+	for _, table := range []string{personNamesTableName, personmerge.PersonContactPointsTableName} {
 		var query strings.Builder
 		query.WriteString(`UPDATE ` + table + ` SET superseded_at = ` + s.dialect.Now() + `, updated_at = ` + s.dialect.Now() + `
 			WHERE ` + cardDAVImportedRowFilter)
@@ -1817,7 +1818,7 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 			skipped[mapping.Identity.Key()] = true
 			continue
 		}
-		if mapping.Table != personNamesTableName && mapping.Table != personContactPointsTableName {
+		if mapping.Table != personNamesTableName && mapping.Table != personmerge.PersonContactPointsTableName {
 			continue
 		}
 		var active bool
@@ -2012,7 +2013,7 @@ func (s *Store) retireCardDAVImportedProjectionTx(
 		return err
 	}
 
-	for _, table := range []string{personNamesTableName, personContactPointsTableName} {
+	for _, table := range []string{personNamesTableName, personmerge.PersonContactPointsTableName} {
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET
 			superseded_at = `+s.dialect.Now()+`, updated_at = `+s.dialect.Now()+`
 			WHERE person_id = ? AND source = ? AND source_ref = ? AND source_resource_uid = ?

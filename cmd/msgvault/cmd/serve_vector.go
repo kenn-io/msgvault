@@ -786,7 +786,7 @@ func newVisualRuntime(
 		AuthorizedCapabilities() []string
 		PolicyFingerprint() string
 	}
-	if vecCfg.Multimodal.Provider == "builtin" {
+	if vecCfg.Multimodal.Provider == builtinProvider {
 		connect := func(ctx context.Context, download bool) (string, error) {
 			dir, err := localEmbeddingsDirFor(ctx, "nomic-embed-text")
 			if err != nil {
@@ -876,7 +876,7 @@ func newVisualRuntime(
 	policyFingerprint := vecCfg.MultimodalPolicyFingerprint(providerPolicy)
 	// Keep the old scan scope until Build records consent for body photos.
 	scanPolicy := policyFingerprint
-	if vecCfg.Multimodal.Provider != "builtin" && generation.ConsentPolicyFingerprint == providerPolicy {
+	if vecCfg.Multimodal.Provider != builtinProvider && generation.ConsentPolicyFingerprint == providerPolicy {
 		scanPolicy = providerPolicy
 	}
 	if scanPolicy != "" {
@@ -888,7 +888,7 @@ func newVisualRuntime(
 	buildScope := vecCfg.Multimodal.Scope.BuildScope()
 	scopeCheck := visualScopeCheck(mainStore, vecCfg.Multimodal.Scope.Accounts, buildScope.SourceIDs)
 	leaseDuration, providerTimeout := 2*time.Minute, 45*time.Second
-	if vecCfg.Multimodal.Provider == "builtin" {
+	if vecCfg.Multimodal.Provider == builtinProvider {
 		leaseDuration, providerTimeout = 6*time.Minute, 5*time.Minute
 	}
 	reconciler, err := visual.NewReconciler(mainStore, opener, visual.ReconcileConfig{

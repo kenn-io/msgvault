@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
 type VisualGenerationState string
@@ -142,7 +144,7 @@ func (s *Store) ResolveVisualSearchOccurrence(ctx context.Context, generationID 
 		JOIN attachments a ON a.id = vp.representative_attachment_id
 		WHERE vp.generation_id = ? AND vp.current_vector_token = ?
 		  AND vp.state = 'current' AND `+(LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m"))+`
-		  AND a.message_id = vp.message_id AND `+VisualRoleWhere("a")+`
+		  AND a.message_id = vp.message_id AND `+dbschema.VisualRoleWhere("a")+`
 	`), generationID, token).Scan(&occurrence.VectorToken, &occurrence.GenerationID,
 		&occurrence.AttachmentID, &occurrence.MessageID, &occurrence.ConversationID,
 		&occurrence.SourceID, &occurrence.SourceMessageID, &occurrence.BlobHash,
@@ -1003,7 +1005,7 @@ func verifyVisualOwner(q querier, owner VisualOwner) error {
 		JOIN messages m ON m.id = a.message_id
 		WHERE a.message_id = ?
 		  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL AND `+FullMessageWhere("m")+`
-		  AND `+VisualRoleWhere("a")+`
+		  AND `+dbschema.VisualRoleWhere("a")+`
 		  AND (LOWER(COALESCE(a.content_hash, '')) = ?
 		       OR ((a.content_hash IS NULL OR a.content_hash = '') AND LOWER(a.storage_path) = ?))
 	)`, owner.MessageID, strings.ToLower(owner.BlobHash), canonicalPath).Scan(&exists); err != nil {
@@ -1059,12 +1061,6 @@ func EligibleVisualRole(role AttachmentRole, source AttachmentRoleSource) bool {
 		return source == AttachmentRoleSourceMIMEDisposition || source == AttachmentRoleSourceRawMIMERepair
 	}
 	return role == AttachmentRoleStandalone && AuthoritativeVisualRoleSource(source)
-}
-
-// VisualRoleWhere is the SQL counterpart of EligibleVisualRole.
-func VisualRoleWhere(alias string) string {
-	return fmt.Sprintf(`((%[1]s.attachment_role = 'standalone' AND %[1]s.role_source IN ('mime_disposition', 'provider_explicit', 'importer_semantics', 'raw_mime_repair'))
-		OR (%[1]s.attachment_role = 'inline' AND %[1]s.role_source IN ('mime_disposition', 'raw_mime_repair')))`, alias)
 }
 
 // AuthoritativeVisualRoleSource distinguishes known but excluded roles from untrusted evidence.

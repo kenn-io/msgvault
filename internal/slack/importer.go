@@ -23,6 +23,12 @@ import (
 
 const sourceTypeSlack = "slack"
 
+// SplitIdentifier parses a slack source identifier ("<team>:<user>").
+func SplitIdentifier(identifier string) (teamID, userID string, ok bool) {
+	teamID, userID, ok = strings.Cut(identifier, ":")
+	return teamID, userID, ok && teamID != "" && userID != ""
+}
+
 // defaultCheckpointMinInterval throttles checkpoint flushes: the state blob is
 // O(conversations + tracked threads) JSON.
 const defaultCheckpointMinInterval = 15 * time.Second
