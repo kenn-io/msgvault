@@ -120,6 +120,12 @@ func TestChangedSQLiteStoreIsNotReused(t *testing.T) {
 			_, err := st.DB().Conn(t.Context())
 			require.NoError(t, err)
 		}},
+		{"only connection left in use", func(t *testing.T, st *store.Store) {
+			t.Helper()
+			st.DB().SetMaxOpenConns(1)
+			_, err := st.DB().Conn(t.Context())
+			require.NoError(t, err)
+		}},
 		{"closed store", func(t *testing.T, st *store.Store) {
 			t.Helper()
 			require.NoError(t, st.Close())

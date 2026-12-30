@@ -151,11 +151,14 @@ func takeSQLiteStore(t *testing.T) *reusableSQLiteStore {
 // changed the schema, a connection setting or the files next to the database.
 func (a *reusableSQLiteStore) unchanged(ctx context.Context) bool {
 	db := a.store.DB()
-	if db != a.db {
+	// A query would wait forever if the test left the only connection in use.
+	if db != a.db || db.Stats().InUse != 0 {
 		return false
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	schema, statistic, err := sqliteSchemaState(ctx, db)
-	if err != nil || schema != a.schema || statistic != a.statistic || db.Stats().InUse != 0 {
+	if err != nil || schema != a.schema || statistic != a.statistic {
 		return false
 	}
 	files, err := os.ReadDir(filepath.Dir(a.path))
