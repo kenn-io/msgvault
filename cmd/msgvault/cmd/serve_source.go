@@ -87,7 +87,7 @@ func sourceRequestFrom(cmd *cobra.Command) *sourceRequest {
 	return request
 }
 
-// path resolves a file named on the command line against the caller's directory.
+// path resolves a relative file name against the caller's directory.
 func (r *sourceRequest) path(name string) string {
 	if r.cwd == "" || filepath.IsAbs(name) {
 		return name
@@ -215,14 +215,16 @@ func (a *storeAPIAdapter) prepareSourceRequest(cmd *cobra.Command, cwd string) e
 	// Listener settings are the running daemon's, so a saved change to them
 	// cannot fail a sync.
 	bind := cmp.Or(a.config.Server.BindAddr, defaultDaemonBindAddr)
-	cfg, err := config.LoadClientWithOverrides(a.config.ConfigFilePath(), a.config.HomeDir, config.RuntimeOverrides{
+	cfg, err := config.LoadClientWithOverrides(a.options.cfgFile, a.config.HomeDir, config.RuntimeOverrides{
 		BindAddr: &bind, APIPort: &a.config.Server.APIPort,
 	})
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	// Tokens and attachments stay with the archive the daemon has open.
+	// Tokens, attachments and the vector index stay with the archive the
+	// daemon has open.
 	cfg.Data = a.config.Data
+	cfg.Vector = a.publishedConfig(cmd.Context()).Vector
 
 	state := newInvocationWithLogger(a.logger)
 	state.cfg, state.options, state.stderr = cfg, a.options, cmd.ErrOrStderr()

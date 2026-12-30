@@ -188,9 +188,9 @@ func newSyncChatwootCmd() *cobra.Command {
 	cmd.Flags().IntVar(&run.Limit, "limit", 0, "max history messages per conversation this run; artifact refreshes are additional (0 = no limit)")
 	cmd.Flags().BoolVar(&run.Full, "full", false, "reread all history and update existing rows in place")
 	cmd.Flags().BoolVar(&run.NoMedia, "no-media", false, "defer attachment downloads this run; recent files retry on later syncs")
-	return cmd
+	return addManualSyncCacheFlags(cmd)
 }
 
 func init() {
-	rootCmd.AddCommand(newAddChatwootCmd(), addManualSyncCacheFlags(newSyncChatwootCmd()))
+	rootCmd.AddCommand(newAddChatwootCmd(), newSyncChatwootCmd())
 }

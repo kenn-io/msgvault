@@ -104,7 +104,7 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 }
 
 func newSyncSynctechSMSCmd() *cobra.Command {
-	return &cobra.Command{
+	return addManualSyncCacheFlags(&cobra.Command{
 		Use:   "sync-synctech-sms <name>",
 		Short: "Run one configured synctech-sms source now",
 		Args:  cobra.ExactArgs(1),
@@ -117,6 +117,9 @@ func newSyncSynctechSMSCmd() *cobra.Command {
 			if src == nil {
 				return fmt.Errorf("synctech-sms source %q not found", args[0])
 			}
+			if src.Path != "" {
+				src.Path = request.path(src.Path)
+			}
 			env, cleanup, err := request.open(cmd.Context())
 			if err != nil {
 				return err
@@ -125,7 +128,7 @@ func newSyncSynctechSMSCmd() *cobra.Command {
 			_, err = env.Synctech(cmd.Context(), *src, openSynctechDrive)
 			return err
 		},
-	}
+	})
 }
 
 func runScheduledSynctechSMSSource(ctx context.Context, st *store.Store, src config.SynctechSMSSource) error {
@@ -210,5 +213,5 @@ func newSynctechSMSDriveOAuthManager(ctx context.Context, cfg *config.Config, lo
 
 func init() {
 	rootCmd.AddCommand(newAddSynctechSMSDriveCmd())
-	rootCmd.AddCommand(addManualSyncCacheFlags(newSyncSynctechSMSCmd()))
+	rootCmd.AddCommand(newSyncSynctechSMSCmd())
 }

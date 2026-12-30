@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,6 +150,50 @@ func TestSourceSyncUsesSavedSettingsAndRunningArchive(t *testing.T) {
 	run, err := st.GetLatestSync(source.ID)
 	require.NoError(err)
 	assert.Equal(store.SyncStatusCompleted, run.Status)
+}
+
+func TestSourceRequestKeepsRunningVectorIndex(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	saved := *cfg
+	saved.Vector.DBPath = filepath.Join(t.TempDir(), "vectors.db")
+	require.NoError(t, saved.Save())
+	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	cmd := newDaemonSourceCommand([]string{"source", "feeds", "list"})
+	cmd.SetContext(t.Context())
+	require.NoError(t, adapter.prepareSourceRequest(cmd, ""))
+	assert.Equal(t, cfg.Vector.DBPath, sourceRequestFrom(cmd).cfg.Vector.DBPath)
+}
+
+func TestSourceCommandsNeedNoConfigFile(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	var out strings.Builder
+	err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"source", "feeds", "list"}}, func(event api.CLIRunEvent) error {
+		out.WriteString(event.Data)
+		return nil
+	})
+	require.NoError(t, err, out.String())
+	assert.Contains(t, out.String(), "No feeds followed")
+	assert.NoFileExists(t, cfg.ConfigFilePath())
+}
+
+func TestSynctechSyncResolvesPathForItsCaller(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	dir := t.TempDir()
+	require.NoError(os.WriteFile(filepath.Join(dir, "sms.xml"), []byte(`<smses count="1"><sms address="+15551234567" date="1717214400000" type="1" body="hello" read="1" status="-1" /></smses>`), 0o600))
+	cfg := sourceTestConfig(t)
+	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{{Name: "phone", Backend: localValue, Path: "sms.xml", OwnerPhone: "+15550000001", IncludeSMS: true}}
+	require.NoError(cfg.Save())
+	adapter := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	var out strings.Builder
+	err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-synctech-sms", "--no-build-cache", "phone"}, Cwd: dir}, func(event api.CLIRunEvent) error {
+		out.WriteString(event.Data)
+		return nil
+	})
+	require.NoError(err, out.String())
+	_, total, err := adapter.store.ListMessages(0, 10)
+	require.NoError(err)
+	assert.EqualValues(1, total)
 }
 
 func TestSourceSyncStreamsDiagnosticsToItsCaller(t *testing.T) {
@@ -348,7 +393,7 @@ func TestChatwootCommandsRunOnOpenArchive(t *testing.T) {
 	_, stderr, err = runDaemonSource(t, t.Context(), adapter, "sync-chatwoot", "--limit=-1")
 	require.EqualError(err, cliSubprocessExitSentinel)
 	assert.Contains(stderr, "--limit must be nonnegative")
-	out, stderr, err = runDaemonSource(t, t.Context(), adapter, "sync-chatwoot", "support", "--inbox=7")
+	out, stderr, err = runDaemonSource(t, t.Context(), adapter, "sync-chatwoot", "--no-build-cache", "support", "--inbox=7")
 	require.NoError(err, stderr)
 	assert.Contains(out, "Chatwoot support: 1 inbox(es), 1 messages processed (1 added)")
 	assert.True(fixture.Maintenance.PackPending(), "new media is packed after the sync")
