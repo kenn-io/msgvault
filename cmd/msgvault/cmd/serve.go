@@ -2487,26 +2487,27 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
 		})
 	}
-	runOwned := func(ctx context.Context) error {
+	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
 		}
 		if command := newSourceCommand(req.Args); command != nil {
-			return a.runSourceCommand(ctx, command, req, emit)
+			return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+				return a.runSourceCommand(ctx, command, req, emit)
+			})
 		}
 		args := req.Args
 		if len(args) > 0 {
 			if command := a.meetingCommand(args[0], req.Env); command != nil {
-				return a.runMeetingCommand(ctx, command, args[1:], emitSubprocess)
+				return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+					return a.runMeetingCommand(ctx, command, args[1:], emitSubprocess)
+				})
 			}
 		}
 		if req.GrantDecided {
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
 		}
 		return run(ctx, args, a.cliChildEnv(req), req.Cwd, emitSubprocess)
-	}
-	runCommand := func(ctx context.Context) error {
-		return a.store.OwnSyncRuns(ctx, runOwned)
 	}
 	if len(req.Args) > 0 && req.Args[0] == "repack-attachments" {
 		if !repackAttachmentsParentArgsAllowed(req.Args[1:]) {
