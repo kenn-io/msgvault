@@ -985,6 +985,30 @@ func TestGmailDraftDeleteOutcomeRecordFailureIsRetryableAfterReinspection(t *tes
 	assert.Nil(finished.Pending)
 }
 
+func TestGmailDraftExternalAdoptionKeepsListID(t *testing.T) {
+	require := require.New(t)
+	fixture := newGmailDraftTestFixture(t)
+	draft := fixture.seedDraft(t)
+	fixture.client.getDraft = &gmail.Draft{
+		ID: "gmail-draft-managed",
+		Message: gmail.RawMessage{
+			ID: "gmail-message-external-list", ThreadID: "gmail-thread-1",
+			Raw: append([]byte("List-Id: Example List <list.example.test>\r\n"),
+				gmailDraftTestRaw("external", "gmail-external-list@example.test")...),
+		},
+	}
+
+	_, err := fixture.lifecycle(t, api.DraftEdit, draft, "candidate")
+	require.EqualError(err, "changed_externally")
+
+	adopted, err := fixture.store.GetGmailDraftContext(t.Context(), draft.DraftID)
+	require.NoError(err)
+	var listID sql.NullString
+	require.NoError(fixture.store.DB().QueryRowContext(t.Context(),
+		fixture.store.Rebind(`SELECT list_id FROM messages WHERE id = ?`), adopted.CurrentMessageID).Scan(&listID))
+	assert.Equal(t, "<list.example.test>", listID.String)
+}
+
 func TestGmailDraftExternalAdoptionReturnsFailure(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
