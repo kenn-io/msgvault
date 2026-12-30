@@ -135,23 +135,17 @@ func Validate(
 			`SELECT count(*)
 			 FROM ` + people + ` p
 			 WHERE len(p.source_rollups) = 0
-			    OR (SELECT sum(item.activity_count)::BIGINT
-			        FROM unnest(p.source_rollups) AS source(item))
+			    OR list_sum(list_transform(p.source_rollups, lambda item: item.activity_count))::BIGINT
 			       IS DISTINCT FROM p.activity_count
-			    OR (SELECT sum(item.file_count)::BIGINT
-			        FROM unnest(p.source_rollups) AS source(item))
+			    OR list_sum(list_transform(p.source_rollups, lambda item: item.file_count))::BIGINT
 			       IS DISTINCT FROM p.file_count
-			    OR (SELECT count(DISTINCT group_id)::BIGINT
-			        FROM unnest(p.source_rollups) AS source(item), unnest(item.meeting_groups) AS groups(group_id))
+			    OR len(list_distinct(flatten(list_transform(p.source_rollups, lambda item: item.meeting_groups))))
 			       IS DISTINCT FROM p.meeting_count
-			    OR (SELECT min(item.first_at)::TIMESTAMP
-			        FROM unnest(p.source_rollups) AS source(item))
+			    OR list_min(list_transform(p.source_rollups, lambda item: item.first_at))::TIMESTAMP
 			       IS DISTINCT FROM p.first_at
-			    OR (SELECT max(item.last_at)::TIMESTAMP
-			        FROM unnest(p.source_rollups) AS source(item))
+			    OR list_max(list_transform(p.source_rollups, lambda item: item.last_at))::TIMESTAMP
 			       IS DISTINCT FROM p.last_at
-			    OR (SELECT sum(item.count)::BIGINT
-			        FROM unnest(p.source_counts) AS source(item))
+			    OR list_sum(list_transform(p.source_counts, lambda item: item.count))::BIGINT
 			       IS DISTINCT FROM p.activity_count`,
 		},
 		{
@@ -178,18 +172,17 @@ func Validate(
 			    OR p.temperature_score_version != ` + strconv.Itoa(RelationshipScoreVersion) + `
 			    OR p.peak_temperature NOT BETWEEN 0 AND 100
 			    OR p.peak_year < 0
-			    OR EXISTS (
-			        SELECT 1 FROM unnest(p.annual_temperatures) AS annual(item)
-			        WHERE annual.item.year < ` + strconv.Itoa(relationshipTemperatureFirstYear) + `
-			           OR annual.item.temperature NOT BETWEEN 0 AND 100
-			           OR annual.item.rank < 1
-			           OR annual.item.population < annual.item.rank
-			           OR NOT isfinite(annual.item.raw_score) OR annual.item.raw_score < 0
-			           OR NOT isfinite(annual.item.sent_signal) OR annual.item.sent_signal < 0
-			           OR NOT isfinite(annual.item.received_volume) OR annual.item.received_volume < 0
-			           OR NOT isfinite(annual.item.meeting_signal) OR annual.item.meeting_signal < 0
-			           OR annual.item.modalities NOT BETWEEN 1 AND 3
-			    )`,
+			    OR len(list_filter(p.annual_temperatures, lambda item:
+			              item.year < ` + strconv.Itoa(relationshipTemperatureFirstYear) + `
+			           OR item.temperature NOT BETWEEN 0 AND 100
+			           OR item.rank < 1
+			           OR item.population < item.rank
+			           OR NOT isfinite(item.raw_score) OR item.raw_score < 0
+			           OR NOT isfinite(item.sent_signal) OR item.sent_signal < 0
+			           OR NOT isfinite(item.received_volume) OR item.received_volume < 0
+			           OR NOT isfinite(item.meeting_signal) OR item.meeting_signal < 0
+			           OR item.modalities NOT BETWEEN 1 AND 3
+			    )) > 0`,
 		},
 		{
 			DatasetDomains,

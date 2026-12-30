@@ -78,7 +78,7 @@ func TestBuildCache_IncludesMeetingTranscripts(t *testing.T) {
 	require.NoError(err, "buildCache")
 	require.False(result.Skipped, "buildCache unexpectedly skipped")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 
