@@ -91,7 +91,7 @@
     if (warnings > 0) {
       lines.push(`${warnings === 1 ? '1 recurring calendar event' : `${warnings} recurring calendar events`} couldn't be expanded, so meetings may be missing.`);
     }
-    if (result.activity_uninitialized) lines.push('Conversations will appear when activity has been indexed.');
+    if (result.activity_uninitialized) lines.push('Activity, history, and contact details may be incomplete until indexing finishes.');
     if (result.omitted_sections?.length) {
       lines.push(`This access doesn't include ${result.omitted_sections.map((key) => OMITTED_SECTIONS[key] ?? key.replaceAll('_', ' ')).join(', ')}.`);
     }

@@ -140,7 +140,7 @@ func MarkdownWithEntries(tl *Timeline) (string, []RenderedEntry) {
 		fmt.Fprintf(&b, "\nNot shown: %s\n", strings.Join(tl.OmittedSections, ", "))
 	}
 	if tl.ActivityUninitialized {
-		b.WriteString("\nConversations will appear when activity has been indexed.\n")
+		b.WriteString("\nActivity, history, and contact details may be incomplete until indexing finishes.\n")
 	}
 	switch {
 	case tl.LoopsSkippedUnparseable == 1:
