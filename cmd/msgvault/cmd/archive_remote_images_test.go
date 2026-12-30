@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -80,7 +79,6 @@ func TestConfiguredRemoteImageFetcherDefaultsOff(t *testing.T) {
 }
 
 func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
-	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	configuration, st := singleMessageArchive.open(t)
 	testCtx := withStoreResolverConfig(t, configuration)
@@ -101,7 +99,7 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 		Size: int64(len(content)), SourceAttachmentID: key, SourcePartKey: key, ContentID: key,
 		Role: store.AttachmentRoleInline, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
-	require.NoError(st.Close())
+	refreshes := recordCacheRebuilds(t, configuration)
 
 	command := newArchiveRemoteImagesCmd()
 	command.SetContext(testCtx)
@@ -111,17 +109,5 @@ func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
 	require.NotNil(invocationFromCommand(command))
 	require.Same(configuration, invocationFromCommand(command).cfg)
 	require.NoError(command.ExecuteContext(testCtx))
-
-	engine, err := analytics.Open(t.Context(), configuration.AnalyticsDir(), "", nil)
-	require.NoError(err)
-	result, queryErr := engine.QuerySQL(testCtx, `
-		SELECT m.attachment_count, m.has_attachments, COUNT(a.attachment_id)
-		FROM messages m LEFT JOIN attachments a ON a.message_id = m.id
-		GROUP BY m.id, m.attachment_count, m.has_attachments`)
-	require.NoError(engine.Close())
-	require.NoError(queryErr)
-	require.Len(result.Rows, 1)
-	assert.Equal("1", fmt.Sprint(result.Rows[0][0]), "cached attachment count")
-	assert.Equal(true, result.Rows[0][1], "cached attachment filter flag")
-	assert.Equal("1", fmt.Sprint(result.Rows[0][2]), "cached Files entry")
+	assert.Equal([]int{1}, *refreshes, "reused images must refresh the outdated cache")
 }

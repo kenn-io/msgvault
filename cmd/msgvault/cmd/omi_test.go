@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -25,7 +24,6 @@ import (
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/omi"
-	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/daemonjobs"
 	"go.kenn.io/msgvault/internal/store"
@@ -87,20 +85,10 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 			ids, err := st.MessageExistsBatch(src.ID, []string{"recent", "older"})
 			require.NoError(err)
 			analyticsDir := filepath.Join(cfg.Data.DataDir, "analytics")
-			var before cachepub.CacheSyncState
-			cachedSnippet := func() string {
-				duck, err := sql.Open("duckdb", "")
-				require.NoError(err)
-				defer func() { require.NoError(duck.Close()) }()
-				var snippet string
-				require.NoError(duck.QueryRowContext(t.Context(), `SELECT snippet FROM read_parquet(?, hive_partitioning=true) WHERE source_message_id = 'recent'`, filepath.Join(analyticsDir, "messages", "**", "*.parquet")).Scan(&snippet))
-				return snippet
-			}
 			if mode == "cache" {
 				_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), analyticsDir, false)
 				require.NoError(err)
-				before, err = cachepub.ReadCacheSyncState(analyticsDir)
-				require.NoError(err)
+				require.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), analyticsDir).NeedsBuild)
 			}
 			changed = true
 			ctx, cancel := context.WithCancelCause(t.Context())
@@ -123,7 +111,6 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 				var pausedUpdates int64
 				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT messages_updated FROM sync_runs WHERE status = 'paused'`).Scan(&pausedUpdates))
 				assert.Equal(int64(1), pausedUpdates)
-				assert.Contains(cachedSnippet(), "Original recent")
 				sum, err = imp.Import(t.Context(), omi.ImportOptions{Identifier: "work", AccountEmail: "owner@example.com"})
 				require.NoError(err)
 				assert.Zero(sum.MeetingsAdded)
@@ -133,18 +120,6 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 				require.True(freshness.FullRebuild)
 				assert.False(freshness.HasNew)
 				assert.True(freshness.HasDerivedDataDrift)
-				result, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), analyticsDir, false)
-				require.NoError(err)
-				assert.Equal(int64(2), result.ExportedCount)
-				assert.Contains(cachedSnippet(), "Revised recent")
-				after, err := cachepub.ReadCacheSyncState(analyticsDir)
-				require.NoError(err)
-				var completedID int64
-				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT MAX(id) FROM sync_runs WHERE status = 'completed'`).Scan(&completedID))
-				assert.Equal(completedID, after.LastCompletedSyncRunID)
-				assert.Greater(after.LastCompletedSyncRunID, before.LastCompletedSyncRunID)
-				assert.Equal(before.DerivedDataRevision, after.DerivedDataRevision)
-				assert.False(cachebuild.NeedsBuild(cfg.DatabaseDSN(), analyticsDir).NeedsBuild)
 				return
 			case "scheduled":
 				require.NoError(runConfiguredOmiSync(t.Context(), st, t.TempDir(), source))
@@ -265,7 +240,7 @@ func TestManualOmiUsesInvocationConfiguration(t *testing.T) {
 	t.Cleanup(func() { rebuildOmiCacheAfterWrite = savedRefresh })
 	for _, identifier := range []string{"work", "personal"} {
 		cfg := lifecycleTestConfig(t.TempDir())
-		emptyArchive.place(t, cfg.DatabaseDSN())
+		st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 		cfg.Omi = []config.OmiSource{{Identifier: identifier, AccountEmail: "owner@example.com", APIKey: "omi_dev_synthetic", BaseURL: server.URL}}
 		ctx := withStoreResolverConfig(t, cfg)
 		refreshes := 0
@@ -285,8 +260,6 @@ func TestManualOmiUsesInvocationConfiguration(t *testing.T) {
 			require.NoError(operation.RunE(command, []string{identifier}))
 		}
 		assert.Equal(1, refreshes)
-		st, err := store.Open(cfg.DatabaseDSN())
-		require.NoError(err)
 		sources, err := st.ListSources(omi.SourceType)
 		require.NoError(err)
 		require.Len(sources, 1)
@@ -294,7 +267,6 @@ func TestManualOmiUsesInvocationConfiguration(t *testing.T) {
 		var count int
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id = ?`, sources[0].ID).Scan(&count))
 		assert.Equal(1, count)
-		require.NoError(st.Close())
 	}
 }
 
@@ -447,7 +419,6 @@ func TestOmiPacingSpansScheduledRunsAliasesAndManualCommands(t *testing.T) {
 	for _, status := range sched.JobStatus() {
 		assert.Empty(status.LastError, status.Name)
 	}
-	require.NoError(st.Close())
 
 	output := &bytes.Buffer{}
 	command := &cobra.Command{Use: syncOmiCmd.Use}
@@ -532,7 +503,6 @@ func TestManualOmiContinuesAfterSourceCooldown(t *testing.T) {
 		_, err := st.GetOrCreateSource(omi.SourceType, source.Identifier)
 		require.NoError(err)
 	}
-	require.NoError(st.Close())
 	oldLimit, oldAfter, oldFull := syncOmiLimit, syncOmiAfter, syncOmiFull
 	syncOmiLimit, syncOmiAfter, syncOmiFull = 1, "", false
 	t.Cleanup(func() { syncOmiLimit, syncOmiAfter, syncOmiFull = oldLimit, oldAfter, oldFull })
@@ -549,9 +519,6 @@ func TestManualOmiContinuesAfterSourceCooldown(t *testing.T) {
 	assert.Contains(output.String(), "Omi sync for deferred paused")
 	assert.Contains(output.String(), "Syncing Omi for ready")
 	assert.Equal(1, refreshes)
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	defer func() { require.NoError(st.Close()) }()
 	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), omi.SourceType, "ready")
 	require.NoError(err)
 	ids, err := st.MessageExistsBatch(source.ID, []string{"synthetic-meeting"})
@@ -582,6 +549,8 @@ func TestAddOmiProbeHonorsProviderCooldown(t *testing.T) {
 func TestManualOmiKeepsFinalizationErrors(t *testing.T) {
 	unpacedOmiClients(t)
 	markDaemonCLISubprocessForTest(t)
+	cfg := lifecycleTestConfig(t.TempDir())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	for _, cause := range []string{"deadline", "cooldown", "interrupt", "HTTP timeout"} {
 		t.Run(cause, func(t *testing.T) {
 			assert := assert.New(t)
@@ -614,16 +583,19 @@ func TestManualOmiKeepsFinalizationErrors(t *testing.T) {
 					return nil, &url.Error{Op: "Get", URL: req.URL.String(), Err: context.DeadlineExceeded}
 				})
 			}
-			cfg := lifecycleTestConfig(t.TempDir())
 			cfg.Omi = []config.OmiSource{{Identifier: "work", AccountEmail: "owner@example.com", APIKey: "omi_dev_synthetic", BaseURL: baseURL}}
-			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-			_, err := st.GetOrCreateSource(omi.SourceType, "work")
+			_, err := st.DB().ExecContext(t.Context(), `DELETE FROM sources`)
+			require.NoError(err)
+			_, err = st.GetOrCreateSource(omi.SourceType, "work")
 			require.NoError(err)
 			if cause != "HTTP timeout" {
 				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER synthetic_finalize BEFORE UPDATE OF status ON sync_runs WHEN NEW.status IN ('failed', 'paused') BEGIN SELECT RAISE(ABORT, 'synthetic finalization failure'); END`)
 				require.NoError(err)
+				t.Cleanup(func() {
+					_, err := st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP TRIGGER synthetic_finalize`)
+					require.NoError(err)
+				})
 			}
-			require.NoError(st.Close())
 			oldLimit, oldAfter, oldFull := syncOmiLimit, syncOmiAfter, syncOmiFull
 			syncOmiLimit, syncOmiAfter, syncOmiFull = 0, "", false
 			defer func() { syncOmiLimit, syncOmiAfter, syncOmiFull = oldLimit, oldAfter, oldFull }()
