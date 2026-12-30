@@ -304,8 +304,8 @@ jobs:
       - name: Install SQLite development headers
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
 
-      - name: Check PostgreSQL build coverage
-        run: make pg-shipped-only-check
+      - name: Check store imports
+        run: make store-imports-check
 
       - name: Fetch Go checkers
         run: GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make huma-check lint-workflow-retries
@@ -1588,7 +1588,9 @@ jobs:
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
       - name: Test packages beside the store (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
-        run: make test-pg-packages PKGS="./internal/mediadelivery ./internal/store/chatdedup ./internal/store/rawmessage ./internal/store/savedcontact ./internal/store/storerecords ./internal/store/conversationtest ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavrepo ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest ./internal/store/sweep ./internal/store/sweep/ledger ./internal/personnetwork" TEST_TIMEOUT=24m
+        run: |
+          packages=$(scripts/pg-test-packages.sh "fts5 sqlite_vec" internal/store/)
+          make test-pg-packages PKGS="./internal/mediadelivery ./internal/personnetwork $(echo $packages)" TEST_TIMEOUT=24m
 
       - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store-1'
@@ -1647,9 +1649,11 @@ jobs:
       # Five repetitions catch intermittent lost updates and uniqueness races.
       - name: Concurrency tests (-count=5)
         if: ${{ !cancelled() && matrix.name == 'library' && steps.postgres.outcome == 'success' }}
-        run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt
-          --packages "./internal/store ./internal/store/chatdedup ./internal/store/messagetest ./internal/store/sourcetest ./internal/store/directorytest ./internal/store/carddavrepo ./internal/store/carddavtest ./internal/store/indextest ./internal/store/identitytest ./internal/store/sweep" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
+        shell: bash
+        run: |
+          packages=$(git grep -lE '^func Test\w*Concurrent' -- 'internal/store/*_test.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt \
+            --packages "$(echo $packages)" -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
 
       - name: Check for test reruns
         if: always()
