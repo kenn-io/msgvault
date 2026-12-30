@@ -154,7 +154,7 @@ func exportRecordShard(t *testing.T, path, previous, dest string, refresh mailRe
 	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, db.Close()) }()
-	snapshot, err := openCacheSourceSnapshot(ctx, db, path)
+	snapshot, err := openCacheSourceSnapshot(ctx, db, path, t.TempDir())
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, snapshot.Close()) }()
 	var through int64
