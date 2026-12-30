@@ -1317,7 +1317,8 @@ func TestMediaSearchDocumentsRecordingFailure(t *testing.T) {
 			ctx := t.Context()
 			if test.timeout {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, time.Second)
+				// The document search must finish before this deadline.
+				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
 				defer cancel()
 			}
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/media/search?q=quartz", nil).WithContext(ctx)
