@@ -2,8 +2,6 @@ package profilecmd
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"strconv"
@@ -63,7 +61,7 @@ IDs you choose to "person track", which accepts several.`,
 		}
 		writePersonTiersWarning(command.ErrOrStderr(), preview.Readiness)
 		return preview, nil
-	}, writeTierJSON, writePersonTiersPreview)
+	}, clioutput.WriteIndentedJSON, writePersonTiersPreview)
 	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
 	clioutput.RunFirst(command, r.forwardToDaemon)
 	return command
@@ -91,7 +89,7 @@ func (r TierRuntime) tiersExplain() *cobra.Command {
 		}
 		writePersonTiersWarning(command.ErrOrStderr(), explanation.Readiness)
 		return explanation, nil
-	}, writeTierJSON, writePersonTierExplanation)
+	}, clioutput.WriteIndentedJSON, writePersonTierExplanation)
 	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
 	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
 		// Reject a bad ID before contacting the daemon.
@@ -174,9 +172,4 @@ func writePersonTierExplanation(w io.Writer, e *store.PersonTierExplanation) err
 		return fmt.Errorf("write person tier thresholds: %w", err)
 	}
 	return nil
-}
-
-func writeTierJSON[T any](w io.Writer, value T) error {
-	enc := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-	return json.MarshalEncode(enc, value, json.Deterministic(true))
 }

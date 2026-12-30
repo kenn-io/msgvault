@@ -2,22 +2,19 @@ package cmd
 
 import (
 	"cmp"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
-	"os"
+	"io"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const flagIncludeRetired = "include-retired"
-
-var listAccountsJSON bool
 
 var listAccountsCmd = &cobra.Command{
 	Use:   "list-accounts",
@@ -34,45 +31,48 @@ Pass email to --account or id to --source-id on other commands;
 export-messages takes --source <type>:<email>.`,
 	Example: `  msgvault list-accounts --json`,
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return listHTTPAccounts(cmd)
-	},
 }
 
-func listHTTPAccounts(cmd *cobra.Command) error {
+// accountListing is what list-accounts prints. allRetired reports that accounts
+// exist and every one was left out as retired.
+type accountListing struct {
+	stats      []accountStats
+	allRetired bool
+}
+
+func runListAccounts(cmd *cobra.Command, _ []string) (accountListing, error) {
 	s, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return accountListing{}, fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = s.Close() }()
 
 	accounts, err := s.GetCLIAccounts(cmd.Context())
 	if err != nil {
-		return fmt.Errorf("list accounts: %w", err)
+		return accountListing{}, fmt.Errorf("list accounts: %w", err)
 	}
-	if len(accounts) > 0 && !invocationBoolFlag(cmd.Flags(), flagIncludeRetired) {
+	found := len(accounts)
+	if !invocationBoolFlag(cmd.Flags(), flagIncludeRetired) {
 		accounts = slices.DeleteFunc(accounts, func(a daemonclient.CLIAccount) bool {
 			return a.Retired
 		})
-		if len(accounts) == 0 && !listAccountsJSON {
-			fmt.Println("All accounts are retired. Use --include-retired to show them.")
-			return nil
-		}
 	}
-	return outputAccountStats(daemonAccountsToStats(accounts))
+	return accountListing{stats: daemonAccountsToStats(accounts), allRetired: found > 0 && len(accounts) == 0}, nil
 }
 
-func outputAccountStats(stats []accountStats) error {
-	// JSON mode must stay machine-parseable even with zero results:
-	// emit an empty array, never prose.
-	if listAccountsJSON {
-		return outputAccountsJSON(stats)
+func writeAccounts(w io.Writer, listing accountListing) error {
+	var err error
+	switch {
+	case listing.allRetired:
+		_, err = fmt.Fprintln(w, "All accounts are retired. Use --include-retired to show them.")
+	case len(listing.stats) == 0:
+		_, err = fmt.Fprintln(w, "No accounts found. Use 'msgvault add-account <email>' to add one.")
+	default:
+		outputAccountsTable(w, listing.stats)
 	}
-	if len(stats) == 0 {
-		fmt.Println("No accounts found. Use 'msgvault add-account <email>' to add one.")
-		return nil
+	if err != nil {
+		return fmt.Errorf("write accounts: %w", err)
 	}
-	outputAccountsTable(stats)
 	return nil
 }
 
@@ -98,8 +98,8 @@ func daemonAccountsToStats(accounts []daemonclient.CLIAccount) []accountStats {
 	return stats
 }
 
-func outputAccountsTable(stats []accountStats) {
-	w := newTableWriter(os.Stdout)
+func outputAccountsTable(out io.Writer, stats []accountStats) {
+	w := newTableWriter(out)
 	_, _ = fmt.Fprintln(w, "ID\tACCOUNT\tTYPE\tDISPLAY NAME\tMESSAGES\tLAST SYNC\tALIAS\tSTATE")
 
 	names := make(map[int64]string, len(stats))
@@ -134,9 +134,10 @@ func formatMessagesCell(s accountStats) string {
 	return count
 }
 
-func outputAccountsJSON(stats []accountStats) error {
-	output := make([]map[string]any, len(stats))
-	for i, s := range stats {
+// writeAccountsJSON prints an empty array, never prose, when there are no rows.
+func writeAccountsJSON(w io.Writer, listing accountListing) error {
+	output := make([]map[string]any, len(listing.stats))
+	for i, s := range listing.stats {
 		entry := map[string]any{
 			"id":                    s.ID,
 			"identifier":            s.Identifier,
@@ -159,9 +160,7 @@ func outputAccountsJSON(stats []accountStats) error {
 		output[i] = entry
 	}
 
-	enc := jsontext.NewEncoder(os.Stdout, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-
-	return json.MarshalEncode(enc, output, json.Deterministic(true))
+	return clioutput.WriteIndentedJSON(w, output)
 }
 
 type accountStats struct {
@@ -182,7 +181,7 @@ type accountStats struct {
 
 func init() {
 	rootCmd.AddCommand(listAccountsCmd)
-	listAccountsCmd.Flags().BoolVar(&listAccountsJSON, flagJSON, false, "Output as JSON")
+	clioutput.BindResult(listAccountsCmd, runListAccounts, writeAccountsJSON, writeAccounts)
 	listAccountsCmd.Flags().Bool(flagIncludeRetired, false, "Include accounts retired by a merge")
 }
 

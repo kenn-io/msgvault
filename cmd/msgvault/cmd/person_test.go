@@ -35,10 +35,12 @@ func addJSONFlag(t *testing.T, copied, registered *cobra.Command) {
 	t.Helper()
 	flag := registered.Flags().Lookup(flagJSON)
 	copied.Flags().AddFlag(flag)
-	t.Cleanup(func() {
+	reset := func() {
 		_ = flag.Value.Set(flag.DefValue)
 		flag.Changed = false
-	})
+	}
+	reset()
+	t.Cleanup(reset)
 }
 
 func TestWriteCLIPersonSanitizesTerminalControls(t *testing.T) {

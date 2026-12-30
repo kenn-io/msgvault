@@ -17,12 +17,9 @@ JSON rows have key, count, total_size, and attachment_size.`,
 	Example: `  msgvault list-domains --limit 20 --json
   msgvault list-domains --after 2024-01-01`,
 	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return runAggregateListCommand(cmd, query.ViewDomains, "No domains found.", "Domain", "domain")
-	},
 }
 
 func init() {
 	rootCmd.AddCommand(listDomainsCmd)
-	addCommonAggregateFlags(listDomainsCmd)
+	bindAggregateList(listDomainsCmd, query.ViewDomains, "No domains found.", "Domain", "domain")
 }
