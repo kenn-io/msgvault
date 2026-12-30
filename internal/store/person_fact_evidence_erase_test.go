@@ -66,9 +66,13 @@ type evidenceEraseFixture struct {
 	keptEvidence    int64
 }
 
-func newEvidenceEraseFixture(t *testing.T, removedType string) evidenceEraseFixture {
+func newEvidenceEraseFixture(t *testing.T) evidenceEraseFixture {
 	t.Helper()
-	st := testutil.NewTestStore(t)
+	return newEvidenceEraseFixtureOn(t, testutil.NewTestStore(t), "chat")
+}
+
+func newEvidenceEraseFixtureOn(t *testing.T, st *store.Store, removedType string) evidenceEraseFixture {
+	t.Helper()
 	removed, err := st.GetOrCreateSource("slack", "removed@example.test")
 	require.NoError(t, err)
 	kept, err := st.GetOrCreateSource("slack", "kept@example.test")
@@ -144,6 +148,7 @@ func (f evidenceEraseFixture) evidenceText(t *testing.T, id int64) (string, stri
 }
 
 func TestHardDeletePathsEraseEvidenceExcerpts(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	cases := []struct {
 		name        string
 		messageType string
@@ -199,7 +204,8 @@ func TestHardDeletePathsEraseEvidenceExcerpts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newEvidenceEraseFixture(t, tc.messageType)
+			store.EmptyArchiveForTest(t, st)
+			f := newEvidenceEraseFixtureOn(t, st, tc.messageType)
 			if tc.sqliteOnly && f.store.IsPostgreSQL() {
 				t.Skip("SQLite-only delete path")
 			}
@@ -221,7 +227,7 @@ func TestHardDeletePathsEraseEvidenceExcerpts(t *testing.T) {
 }
 
 func TestInitSchemaErasesEvidenceOfAlreadyDeletedMessages(t *testing.T) {
-	f := newEvidenceEraseFixture(t, "chat")
+	f := newEvidenceEraseFixture(t)
 	ctx := t.Context()
 	// Simulate an archive whose account was removed before deletes erased
 	// evidence text: the message is gone but its excerpt is still stored.
@@ -245,7 +251,7 @@ func TestInitSchemaErasesEvidenceOfAlreadyDeletedMessages(t *testing.T) {
 }
 
 func TestPrepareSchemaForDaemonDefersEvidenceErasure(t *testing.T) {
-	f := newEvidenceEraseFixture(t, "chat")
+	f := newEvidenceEraseFixture(t)
 	ctx := t.Context()
 	now := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
 	fp := strings.Repeat("a", 64)
@@ -373,7 +379,7 @@ func TestEvidenceErasureFollowsSourceMerge(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newEvidenceEraseFixture(t, "chat")
+			f := newEvidenceEraseFixture(t)
 			if tc.sqliteOnly && f.store.IsPostgreSQL() {
 				t.Skip("SQLite-only delete path")
 			}
@@ -408,7 +414,7 @@ func TestEvidenceErasureFollowsSourceMerge(t *testing.T) {
 }
 
 func TestInitSchemaErasesEvidenceWhenMessageIDIsReused(t *testing.T) {
-	f := newEvidenceEraseFixture(t, "chat")
+	f := newEvidenceEraseFixture(t)
 	if f.store.IsPostgreSQL() {
 		t.Skip("PostgreSQL sequences never reuse a message ID")
 	}

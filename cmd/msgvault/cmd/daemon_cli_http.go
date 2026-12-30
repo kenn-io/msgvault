@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.uber.org/fx"
 )
 
@@ -88,13 +89,9 @@ func streamDaemonCLICommand(ctx context.Context, cmd *cobra.Command, args []stri
 	if err != nil {
 		return err
 	}
-	if api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args) {
-		cwd = ""
-	}
-
-	var draftFailureReported, paused, interrupted bool
+	var sendFailureReported, paused, interrupted bool
 	var wroteStdout bool
-	isDraft := api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args) || api.IsCLIRunMessageSend(args)
+	isSend := api.IsCLIRunMessageSend(args)
 	stderr := &childStderr{w: cmd.ErrOrStderr()}
 	runErr := st.RunCLICommand(ctx, daemonclient.CLIRunRequest{
 		Args: args, Env: env, Cwd: cwd, GrantDecided: grantDecided,
@@ -113,15 +110,15 @@ func streamDaemonCLICommand(ctx context.Context, cmd *cobra.Command, args []stri
 			if _, err := fmt.Fprint(stderr, data); err != nil {
 				return fmt.Errorf("write CLI stderr: %w", err)
 			}
-			draftFailureReported = isDraft && data != ""
+			sendFailureReported = isSend && data != ""
 		}
 		return nil
 	})
 	if mailImport && (interrupted || errors.Is(runErr, context.Canceled)) {
 		return reportMailImportInterrupt(cmd, interrupted && wroteStdout)
 	}
-	if runErr != nil && draftFailureReported {
-		// Draft stderr already contains the structured failure result or fixed code.
+	if runErr != nil && sendFailureReported {
+		// Message send stderr already contains the structured failure result or fixed code.
 		cmd.SilenceErrors = true
 	}
 	if runErr == nil && !paused && manualSyncCLICommand(args) {
@@ -143,7 +140,7 @@ func daemonCLIResult(cmd *cobra.Command, stderr *childStderr, runErr error) erro
 
 func reportMailImportInterrupt(cmd *cobra.Command, reported bool) error {
 	if !reported {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), mailImportInterruptedMessage)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), importcmd.MailInterrupted)
 	}
 	return &mailImportInterruptedError{}
 }

@@ -11,13 +11,11 @@ import (
 
 func TestPersonMergeShowUnavailableValue(t *testing.T) {
 	var output bytes.Buffer
-	cmd := testRuntime("").MergeShow()
-	cmd.SetOut(&output)
 	empty := ""
 	detail := &generated.PersonMergeDetail{ReviewCandidates: []generated.PersonMergeReviewCandidate{
 		{ID: 1, State: "pending", AbsorbedValue: &empty},
 	}}
-	require.NoError(t, writePersonMergeCandidates(cmd, detail))
+	require.NoError(t, writePersonMergeCandidates(&output, detail))
 	assert.Regexp(t, `(?m)survivor +\(unavailable\)$`, output.String())
 	assert.Regexp(t, `(?m)absorbed +""$`, output.String())
 }

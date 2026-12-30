@@ -11,6 +11,8 @@ import (
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func TestICloudPublicBootstrapCannotImplicitlyReusePartitionPassword(t *testing.T) {
@@ -37,7 +39,7 @@ func TestLegacyPartitionSetupDoesNotEnablePreflight(t *testing.T) {
 	assert.Equal(1, f.syncCalls)
 }
 
-func seedICloudOwnedPublication(t *testing.T, st *store.Store, book store.CardDAVAddressBook) int64 {
+func seedICloudOwnedPublication(t *testing.T, st *store.Store, book carddavrecord.AddressBook) int64 {
 	t.Helper()
 	var id int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?) RETURNING id`), "icloud-synthetic-publication", "Synthetic Contact").Scan(&id))
@@ -54,7 +56,7 @@ func TestICloudSamePartitionReconnectPreservesOwnedPublication(t *testing.T) {
 	id := seedICloudOwnedPublication(t, f.controller.store, books[0])
 	_, err = f.controller.Save(t.Context(), iCloudAccountRequest())
 	require.NoError(err)
-	publication, err := f.controller.store.GetCardDAVPublicationContext(t.Context(), id)
+	publication, err := carddavrepo.New(f.controller.store.Core()).GetPublication(t.Context(), id)
 	require.NoError(err)
 	require.NotNil(publication)
 	assert.Equal(t, books[0].ID, publication.AddressBookID)
@@ -63,7 +65,7 @@ func TestICloudSamePartitionReconnectPreservesOwnedPublication(t *testing.T) {
 func TestICloudRetryGateSurvivesRuntimeReload(t *testing.T) {
 	require := require.New(t)
 	f := savedICloudAccountFixture(t)
-	require.NoError(f.controller.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(time.Hour), store.DefaultCardDAVAccountID))
+	require.NoError(carddavrepo.New(f.controller.store.Core()).SetRetryAfter(t.Context(), time.Now().Add(time.Hour), carddavrecord.DefaultAccountID))
 	controller, err := NewCardDAVController(f.controller.cfg, f.controller.store, slog.New(slog.DiscardHandler))
 	require.NoError(err)
 	var factories int
@@ -72,6 +74,6 @@ func TestICloudRetryGateSurvivesRuntimeReload(t *testing.T) {
 		return nil, errors.New("unexpected synthetic runtime rebuild")
 	}
 	_, err = controller.Current().Sync(t.Context(), carddav.SyncOptions{})
-	require.ErrorIs(err, store.ErrCardDAVRetryAfter)
+	require.ErrorIs(err, carddavrecord.ErrRetryAfter)
 	assert.Zero(t, factories)
 }

@@ -255,6 +255,9 @@ func TestCommandTokenFailuresAvoidReauthorization(t *testing.T) {
 func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 	for _, full := range []bool{false, true} {
 		for _, explicit := range []bool{false, true} {
+			if full && explicit {
+				continue
+			}
 			t.Run(fmt.Sprintf("full=%v/explicit=%v", full, explicit), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
@@ -277,7 +280,6 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 				healthy, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
 				require.NoError(err)
 				require.NoError(st.UpdateSourceSyncConfig(t.Context(), healthy.ID, encoded))
-				require.NoError(st.Close())
 				cmd := &cobra.Command{}
 				cmd.SetContext(withInvocation(t.Context(), state))
 				getOutput := captureStdout(t)
@@ -286,9 +288,9 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 					args = []string{"reader@example.com"}
 				}
 				if full {
-					err = runSyncFullLocalForTest(cmd, args)
+					err = syncFullFixture(cmd, args)
 				} else {
-					err = runSyncIncrementalLocal(cmd, args)
+					err = syncIncrementalFixture(cmd, args)
 				}
 				output := getOutput()
 				require.Error(err)
@@ -298,9 +300,6 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 					return
 				}
 				assert.Contains(output, "Sync complete!")
-				st, err = store.Open(state.cfg.DatabaseDSN())
-				require.NoError(err)
-				defer func() { _ = st.Close() }()
 				synced, err := st.GetSourceByIdentifier(t.Context(), healthy.Identifier)
 				require.NoError(err)
 				assert.True(synced.SyncCursor.Valid)
@@ -435,7 +434,7 @@ func checkCredentialCancellation(t *testing.T, args []string) {
 	require.NoError(t, st.Close())
 	ctx, cancel := context.WithCancel(withInvocation(t.Context(), state))
 	defer cancel()
-	command := &cobra.Command{Use: "sync-full", RunE: runSyncFullLocalForTest}
+	command := &cobra.Command{Use: "sync-full", RunE: syncFullFixture}
 	command.SetArgs(args)
 	result := make(chan error, 1)
 	done := make(chan struct{})

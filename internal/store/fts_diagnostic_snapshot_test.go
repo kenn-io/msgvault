@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
@@ -19,9 +20,6 @@ import (
 // actual SQLite and PostgreSQL queries and transaction behavior.
 type ftsDiagnosticGateConnector struct {
 	driver.Connector
-
-	gate   *gmailAuditSnapshotGate
-	marker string
 }
 
 func (c *ftsDiagnosticGateConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -29,18 +27,31 @@ func (c *ftsDiagnosticGateConnector) Connect(ctx context.Context) (driver.Conn, 
 	if err != nil {
 		return nil, err
 	}
-	return &ftsDiagnosticGateConn{gmailAuditSnapshotConn: &gmailAuditSnapshotConn{Conn: conn}, gate: c.gate, marker: c.marker}, nil
+	return &ftsDiagnosticGateConn{gmailAuditSnapshotConn: &gmailAuditSnapshotConn{Conn: conn}}, nil
 }
 
 type ftsDiagnosticGateConn struct {
 	*gmailAuditSnapshotConn
+}
 
-	gate   *gmailAuditSnapshotGate
+type ftsDiagnosticGateKey struct{}
+
+// ftsDiagnosticGate pauses the first statement containing marker that a
+// context carrying the gate issues. Other contexts pass through, so one
+// archive can serve several gates.
+type ftsDiagnosticGate struct {
+	*gmailAuditSnapshotGate
+
 	marker string
 }
 
+func gateFTSDiagnostic(ctx context.Context, marker string, targetID int64) (context.Context, *ftsDiagnosticGate) {
+	gate := &ftsDiagnosticGate{gmailAuditSnapshotGate: newGmailAuditSnapshotGate(targetID), marker: marker}
+	return context.WithValue(ctx, ftsDiagnosticGateKey{}, gate), gate
+}
+
 func (c *ftsDiagnosticGateConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if gate, ok := ctx.Value(gmailAuditSnapshotGateKey{}).(*gmailAuditSnapshotGate); ok && gate == c.gate && strings.Contains(query, c.marker) && (gate.targetID == 0 || gate.gatesTargetQuery(args)) {
+	if gate, ok := ctx.Value(ftsDiagnosticGateKey{}).(*ftsDiagnosticGate); ok && strings.Contains(query, gate.marker) && (gate.targetID == 0 || gate.gatesTargetQuery(args)) {
 		if err := gate.hold(ctx); err != nil {
 			return nil, err
 		}
@@ -52,9 +63,8 @@ func (c *ftsDiagnosticGateConn) QueryContext(ctx context.Context, query string, 
 	return queryer.QueryContext(ctx, query, args)
 }
 
-func newFTSDiagnosticGateStore(t *testing.T, marker string) (*Store, *gmailAuditSnapshotGate) {
+func newFTSDiagnosticGateStore(t *testing.T) *Store {
 	t.Helper()
-	gate := newGmailAuditSnapshotGate(0)
 	var st *Store
 	var connector driver.Connector
 	if IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
@@ -63,13 +73,13 @@ func newFTSDiagnosticGateStore(t *testing.T, marker string) (*Store, *gmailAudit
 		require.NoError(t, err)
 		connector = stdlib.GetConnector(*cfg)
 	} else {
-		st = newGmailAuditSnapshotSQLiteStore(t, newGmailAuditSnapshotGate(0))
-		connector = &gmailAuditSnapshotSQLiteConnector{driver: st.db.Driver(), dsn: st.dbPath}
+		st = sqliteTestStore(t)
+		connector = &gmailAuditSnapshotSQLiteConnector{driver: st.db.Driver(), dsn: st.dbPath + testSQLiteParams}
 	}
-	db := sql.OpenDB(&ftsDiagnosticGateConnector{Connector: connector, gate: gate, marker: marker})
+	db := sql.OpenDB(&ftsDiagnosticGateConnector{Connector: connector})
 	db.SetMaxOpenConns(4)
 	replaceTestStoreDB(t, st, db)
-	return st, gate
+	return st
 }
 
 func seedFTSDiagnosticGateMessage(t *testing.T, st *Store) int64 {
@@ -87,9 +97,10 @@ func TestFTSDiagnosticConcurrentWriteUsesOneSnapshot(t *testing.T) {
 	if IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
 		marker = "search_fts_fields IS NOT DISTINCT"
 	}
-	st, gate := newFTSDiagnosticGateStore(t, marker)
+	st := newFTSDiagnosticGateStore(t)
 	id := seedFTSDiagnosticGateMessage(t, st)
-	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), gmailAuditSnapshotGateKey{}, gate), 15*time.Second)
+	gated, gate := gateFTSDiagnostic(t.Context(), marker, 0)
+	ctx, cancel := context.WithTimeout(gated, 15*time.Second)
 	defer cancel()
 	type result struct {
 		report FTSDiagnosticReport
@@ -120,6 +131,8 @@ func TestFTSDiagnosticConcurrentWriteUsesOneSnapshot(t *testing.T) {
 }
 
 func TestFTSDiagnosticCancellationBoundaries(t *testing.T) {
+	st := newFTSDiagnosticGateStore(t)
+	id := seedFTSDiagnosticGateMessage(t, st)
 	for _, boundary := range []string{"ORDER BY id LIMIT", "indexing_version FROM messages", "FROM message_recipients mr LEFT", "FROM message_bodies WHERE", "COALESCE(m.subject", "FROM messages_fts WHERE rowid = ?"} {
 		t.Run(boundary, func(t *testing.T) {
 			a, r := assert.New(t), require.New(t)
@@ -131,9 +144,8 @@ func TestFTSDiagnosticCancellationBoundaries(t *testing.T) {
 			if boundary == "FROM messages_fts WHERE rowid = ?" && pg {
 				marker = "search_fts_fields IS NOT DISTINCT"
 			}
-			st, gate := newFTSDiagnosticGateStore(t, marker)
-			id := seedFTSDiagnosticGateMessage(t, st)
-			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), gmailAuditSnapshotGateKey{}, gate))
+			gated, gate := gateFTSDiagnostic(t.Context(), marker, 0)
+			ctx, cancel := context.WithCancel(gated)
 			defer cancel()
 			type result struct {
 				report FTSDiagnosticReport
@@ -166,29 +178,33 @@ func TestFTSDiagnosticCancellationBoundaries(t *testing.T) {
 }
 
 func TestFTSDiagnosticTimeout(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st, gate := newFTSDiagnosticGateStore(t, "FROM message_bodies WHERE")
-	seedFTSDiagnosticGateMessage(t, st)
-	ctx := context.WithValue(t.Context(), gmailAuditSnapshotGateKey{}, gate)
-	got, err := st.DiagnoseFTSContext(ctx, FTSDiagnosticOptions{Timeout: time.Second})
-	require.ErrorIs(err, context.DeadlineExceeded)
-	assert.Equal("timeout", got.Reason)
-	assert.False(got.Complete)
-	assert.NotEmpty(got.NextCursor)
+	// The held read waits on a channel, so the bubble's clock jumps straight to
+	// the diagnostic's deadline.
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		st := newFTSDiagnosticGateStore(t)
+		seedFTSDiagnosticGateMessage(t, st)
+		ctx, _ := gateFTSDiagnostic(t.Context(), "FROM message_bodies WHERE", 0)
+		got, err := st.DiagnoseFTSContext(ctx, FTSDiagnosticOptions{Timeout: time.Second})
+		require.ErrorIs(err, context.DeadlineExceeded)
+		assert.Equal("timeout", got.Reason)
+		assert.False(got.Complete)
+		assert.NotEmpty(got.NextCursor)
+	})
 }
 
 func TestFTSDiagnosticCancellationPreservesCompletedPrefix(t *testing.T) {
 	a, r := assert.New(t), require.New(t)
-	st, gate := newFTSDiagnosticGateStore(t, "FROM message_bodies WHERE")
+	st := newFTSDiagnosticGateStore(t)
 	first := seedFTSDiagnosticGateMessage(t, st)
 	var sourceID, conversationID int64
 	r.NoError(st.db.QueryRowContext(t.Context(), `SELECT source_id, conversation_id FROM messages WHERE id = ?`, first).Scan(&sourceID, &conversationID))
 	second, err := st.UpsertMessageContext(t.Context(), &Message{SourceID: sourceID, ConversationID: conversationID, SourceMessageID: "second", MessageType: "email"})
 	r.NoError(err)
 	r.NoError(st.IndexStoredMessageContext(t.Context(), second))
-	gate.targetID = second
-	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), gmailAuditSnapshotGateKey{}, gate))
+	gated, gate := gateFTSDiagnostic(t.Context(), "FROM message_bodies WHERE", second)
+	ctx, cancel := context.WithCancel(gated)
 	defer cancel()
 	type result struct {
 		report FTSDiagnosticReport
@@ -218,7 +234,7 @@ func TestFTSDiagnosticCancellationPreservesCompletedPrefix(t *testing.T) {
 
 func TestFTSDiagnosticSQLFailureAndUnavailable(t *testing.T) {
 	a, r := assert.New(t), require.New(t)
-	st, _ := newFTSDiagnosticGateStore(t, "unused")
+	st := newFTSDiagnosticGateStore(t)
 	id := seedFTSDiagnosticGateMessage(t, st)
 	// Remove search data after the Store has detected that search is available.
 	// Its next read must fail and preserve a retry position, rather than claim
@@ -249,9 +265,10 @@ func TestFTSDiagnosticDeletionAfterSelection(t *testing.T) {
 	if IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
 		marker = "indexing_version FROM messages"
 	}
-	st, gate := newFTSDiagnosticGateStore(t, marker)
+	st := newFTSDiagnosticGateStore(t)
 	id := seedFTSDiagnosticGateMessage(t, st)
-	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), gmailAuditSnapshotGateKey{}, gate), 15*time.Second)
+	gated, gate := gateFTSDiagnostic(t.Context(), marker, 0)
+	ctx, cancel := context.WithTimeout(gated, 15*time.Second)
 	defer cancel()
 	type result struct {
 		report FTSDiagnosticReport

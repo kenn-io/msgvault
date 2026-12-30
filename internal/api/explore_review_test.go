@@ -1598,7 +1598,6 @@ func TestExploreCanonicalizesParsedFullTextQueryForRevisionAndCountCache(t *test
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: store, Engine: engine, Logger: testLogger(),
 	})
 	pairs := [][2]string{
-		{"alpha beta", "alpha   beta"},
 		{"from:alice@example.com subject:invoice", "subject:invoice from:alice@example.com"},
 		{"from:alice@example.com from:bob@example.com", "from:bob@example.com from:alice@example.com"},
 	}
@@ -1617,7 +1616,7 @@ func TestExploreCanonicalizesParsedFullTextQueryForRevisionAndCountCache(t *test
 		assertions.Equal(firstBody.SearchProvenance.LexicalIndexRevision, secondBody.SearchProvenance.LexicalIndexRevision, pair)
 	}
 
-	bareQueries := []string{"alpha beta", "beta alpha", "alpha alpha beta", "alpha beta beta"}
+	bareQueries := []string{"alpha beta", "alpha   beta", "beta alpha", "alpha alpha beta"}
 	var bareRevision string
 	for _, queryText := range bareQueries {
 		response := postExploreJSON(t, srv, "/api/v1/explore", fmt.Sprintf(
@@ -1745,62 +1744,59 @@ func updateExploreCacheState(t *testing.T, analyticsDir string, update func(*cac
 
 func newExploreSemanticChatDuckDBFixture(t *testing.T) *analytics.Engine {
 	t.Helper()
-	analyticsDir := t.TempDir()
-	db, err := sql.Open("duckdb", "")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	tables := []struct {
-		dir, file, columns, values string
-		empty                      bool
-	}{
-		{
-			dir: "messages/year=2026", file: "messages.parquet",
-			columns: "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, is_from_me, year, month",
-			values: `(1::BIGINT, 1::BIGINT, 'chat-1', 700::BIGINT, '', 'strongest conversation excerpt', TIMESTAMP '2026-07-18 10:00:00', 100::BIGINT, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'imessage', false, 2026, 7),
-				(2::BIGINT, 1::BIGINT, 'chat-2', 700::BIGINT, '', 'newest conversation excerpt', TIMESTAMP '2026-07-18 12:00:00', 100::BIGINT, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'imessage', false, 2026, 7),
-				(3::BIGINT, 2::BIGINT, 'mail-1', 701::BIGINT, 'middle-ranked email', 'email excerpt', TIMESTAMP '2026-07-18 11:00:00', 100::BIGINT, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', false, 2026, 7)`,
-		},
-		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: `(1::BIGINT, '+15550000000', 'imessage'), (2::BIGINT, 'archive@example.com', 'gmail')`},
-		{dir: "participants", file: "participants.parquet", columns: "id, email_address, domain, display_name, phone_number", values: `(1::BIGINT, 'alice@example.com', 'example.com', 'Alice', '')`, empty: true},
-		{dir: "participant_identifiers", file: "participant_identifiers.parquet", columns: "participant_id, identifier_type, identifier_value, display_value, is_primary", values: `(1::BIGINT, 'email', 'alice@example.com', 'alice@example.com', true)`, empty: true},
-		{dir: "message_recipients", file: "message_recipients.parquet", columns: "message_id, participant_id, recipient_type, display_name", values: `(1::BIGINT, 1::BIGINT, 'from', 'Alice')`, empty: true},
-		{dir: "labels", file: "labels.parquet", columns: "id, name", values: `(0::BIGINT, '')`, empty: true},
-		{dir: "message_labels", file: "message_labels.parquet", columns: "message_id, label_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
-		{dir: "attachments", file: "attachments.parquet", columns: "attachment_id, message_id, size, filename", values: `(0::BIGINT, 1::BIGINT, 0::BIGINT, '')`, empty: true},
-		{dir: "conversations", file: "conversations.parquet", columns: "id, source_conversation_id, title, conversation_type", values: `(700::BIGINT, 'chat', 'Conversation', 'direct_chat'), (701::BIGINT, 'mail', '', 'email')`},
-		{dir: "conversation_participants", file: "conversation_participants.parquet", columns: "conversation_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
-		{dir: "owner_participants", file: "owner_participants.parquet", columns: "source_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
-		{dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
-	}
-	for _, table := range tables {
-		dir := filepath.Join(analyticsDir, table.dir)
-		require.NoError(t, os.MkdirAll(dir, 0o755))
-		where := ""
-		if table.empty {
-			where = " WHERE false"
+	return sharedAnalyticsEngine(t, "semantic chat", func(analyticsDir string) {
+		db, err := sql.Open("duckdb", "?threads=1")
+		require.NoError(t, err)
+		defer func() { require.NoError(t, db.Close()) }()
+		tables := []struct {
+			dir, file, columns, values string
+			empty                      bool
+		}{
+			{
+				dir: "messages/year=2026", file: "messages.parquet",
+				columns: "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, is_from_me, year, month",
+				values: `(1::BIGINT, 1::BIGINT, 'chat-1', 700::BIGINT, '', 'strongest conversation excerpt', TIMESTAMP '2026-07-18 10:00:00', 100::BIGINT, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'imessage', false, 2026, 7),
+					(2::BIGINT, 1::BIGINT, 'chat-2', 700::BIGINT, '', 'newest conversation excerpt', TIMESTAMP '2026-07-18 12:00:00', 100::BIGINT, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'imessage', false, 2026, 7),
+					(3::BIGINT, 2::BIGINT, 'mail-1', 701::BIGINT, 'middle-ranked email', 'email excerpt', TIMESTAMP '2026-07-18 11:00:00', 100::BIGINT, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', false, 2026, 7)`,
+			},
+			{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: `(1::BIGINT, '+15550000000', 'imessage'), (2::BIGINT, 'archive@example.com', 'gmail')`},
+			{dir: "participants", file: "participants.parquet", columns: "id, email_address, domain, display_name, phone_number", values: `(1::BIGINT, 'alice@example.com', 'example.com', 'Alice', '')`, empty: true},
+			{dir: "participant_identifiers", file: "participant_identifiers.parquet", columns: "participant_id, identifier_type, identifier_value, display_value, is_primary", values: `(1::BIGINT, 'email', 'alice@example.com', 'alice@example.com', true)`, empty: true},
+			{dir: "message_recipients", file: "message_recipients.parquet", columns: "message_id, participant_id, recipient_type, display_name", values: `(1::BIGINT, 1::BIGINT, 'from', 'Alice')`, empty: true},
+			{dir: "labels", file: "labels.parquet", columns: "id, name", values: `(0::BIGINT, '')`, empty: true},
+			{dir: "message_labels", file: "message_labels.parquet", columns: "message_id, label_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
+			{dir: "attachments", file: "attachments.parquet", columns: "attachment_id, message_id, size, filename", values: `(0::BIGINT, 1::BIGINT, 0::BIGINT, '')`, empty: true},
+			{dir: "conversations", file: "conversations.parquet", columns: "id, source_conversation_id, title, conversation_type", values: `(700::BIGINT, 'chat', 'Conversation', 'direct_chat'), (701::BIGINT, 'mail', '', 'email')`},
+			{dir: "conversation_participants", file: "conversation_participants.parquet", columns: "conversation_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
+			{dir: "owner_participants", file: "owner_participants.parquet", columns: "source_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
+			{dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
 		}
-		path := filepath.ToSlash(filepath.Join(dir, table.file))
-		projection := identityFixtureProjection(table.dir)
-		if strings.HasPrefix(table.dir, "messages/") {
-			projection += ", false AS archive_only"
+		for _, table := range tables {
+			dir := filepath.Join(analyticsDir, table.dir)
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			where := ""
+			if table.empty {
+				where = " WHERE false"
+			}
+			path := filepath.ToSlash(filepath.Join(dir, table.file))
+			projection := identityFixtureProjection(table.dir)
+			if strings.HasPrefix(table.dir, "messages/") {
+				projection += ", false AS archive_only"
+			}
+			_, err := db.ExecContext(t.Context(), fmt.Sprintf("COPY (SELECT %s FROM (VALUES %s) AS t(%s)%s) TO '%s' (FORMAT PARQUET)", projection, table.values, table.columns, where, path))
+			require.NoError(t, err, "write %s", table.dir)
 		}
-		_, err := db.ExecContext(t.Context(), fmt.Sprintf("COPY (SELECT %s FROM (VALUES %s) AS t(%s)%s) TO '%s' (FORMAT PARQUET)", projection, table.values, table.columns, where, path))
-		require.NoError(t, err, "write %s", table.dir)
-	}
-	ensureIdentityCacheFixtureDatasets(t, db, analyticsDir, identityCacheFixtureOptions{})
-	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
-	require.NoError(t, err)
-	state, err := json.Marshal(cachepub.CacheSyncState{
-		LastMessageID: 3, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
-		SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
-		DatasetFingerprint: fingerprint,
+		ensureIdentityCacheFixtureDatasets(t, db, analyticsDir, identityCacheFixtureOptions{})
+		fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
+		require.NoError(t, err)
+		state, err := json.Marshal(cachepub.CacheSyncState{
+			LastMessageID: 3, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
+			SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
+			DatasetFingerprint: fingerprint,
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 	})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
-	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	return engine
 }
 
 func newReviewSemanticServer(t *testing.T) *Server {

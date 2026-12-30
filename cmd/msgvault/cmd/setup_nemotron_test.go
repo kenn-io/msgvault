@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kennembed/embedserver"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
@@ -633,7 +633,7 @@ func TestNemotronArchiveBinding(t *testing.T) {
 	f.start(t)
 	requestNemotron(t, f, f.endpoint.URL)
 	// A replacement archive can have the same path and account settings.
-	f.controller.store = testutil.NewSQLiteTestStore(t)
+	f.controller.store = lendEmptyArchive(t)
 	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "different archive or scope")
 	assert.Zero(t, f.kitInputs.Load())
 }
@@ -694,7 +694,7 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)
 				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{{
-					Path: []string{"web"}, Values: map[string]any{"theme": "dark"},
+					Path: []string{"web"}, Values: map[string]any{"default_search_mode": "hybrid"},
 				}})
 				require.NoError(t, err)
 				return before(ctx)
@@ -706,12 +706,17 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 		saved, err := f.cfg.ReloadConfigFile(file)
 		require.NoError(t, err)
 		assert.Equal(t, embedlocal.Nemotron35Embed8BModel, saved.Vector.Embeddings.Model)
-		assert.Equal(t, "dark", saved.Web.Theme)
+		assert.Equal(t, "hybrid", saved.Web.DefaultSearchMode)
 		_, marker, err := config.GraniteMigrationDigest(file)
 		require.NoError(t, err)
 		assert.Empty(t, marker)
 	})
 
+	f := newLocalActivationFixture(t, "previous")
+	f.start(t)
+	requestNemotron(t, f, f.endpoint.URL)
+	requested, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name string
 		edit config.TableEdit
@@ -721,9 +726,7 @@ func TestNemotronActivationConfigEditScope(t *testing.T) {
 		{name: "vector db_path edit conflicts", edit: config.TableEdit{Path: []string{"vector"}, Values: map[string]any{"db_path": filepath.Join(t.TempDir(), "other-vectors.db")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newLocalActivationFixture(t, "previous")
-			f.start(t)
-			requestNemotron(t, f, f.endpoint.URL)
+			require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), requested, 0o600))
 			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
 				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)

@@ -31,10 +31,7 @@ func TestDaemonCLIPolicyMutationFencesVectorPublication(t *testing.T) {
 		childStore, err := store.OpenForTest(t.Context(), path)
 		requirements.NoError(err)
 		defer func() { require.NoError(t, childStore.Close()) }()
-		command := newPolicyLocalCmd(conversationPolicyDeps{
-			open:   func(context.Context) (*store.Store, func(), error) { return childStore, func() {}, nil },
-			config: func(context.Context) *config.Config { return cfg },
-		})
+		command := newPolicyCmd(childStore)
 		command.SetArgs([]string{"set", "1", "room", "full"})
 		command.SetOut(io.Discard)
 		command.SetErr(io.Discard)
@@ -44,7 +41,7 @@ func TestDaemonCLIPolicyMutationFencesVectorPublication(t *testing.T) {
 			ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the parent holds the real archive policy read fence
 			defer cancel()
 		}
-		err = command.ExecuteContext(ctx)
+		err = command.ExecuteContext(testInvocationContext(ctx, cfg, invocationOptions{}))
 		if os.Getenv("MSGVAULT_TEST_POLICY_BLOCKED") == "1" {
 			requirements.ErrorIs(err, context.DeadlineExceeded)
 		} else {

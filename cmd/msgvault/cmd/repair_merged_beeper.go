@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-func newSyncBeeperRepairMergedCmd() *cobra.Command {
+func newSyncBeeperRepairMergedCmd(st *store.Store) *cobra.Command {
 	var apply bool
 	var undo string
 	cmd := &cobra.Command{
@@ -23,23 +23,10 @@ including these copies, and ends undo availability. Purging with --all-hidden
 requires separate interactive confirmation even with --yes.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			if st == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			ctx := cmd.Context()
-			state := invocationFromCommand(cmd)
-			var st *store.Store
-			var cleanup func()
-			var err error
-			if apply || cmd.Flags().Changed("undo") {
-				st, cleanup, err = openWritableStoreAndInitForInvocation(ctx, state)
-			} else {
-				st, cleanup, err = openReadOnlyStoreForInvocation(ctx, state)
-			}
-			if err != nil {
-				return err
-			}
-			defer cleanup()
 			out := cmd.OutOrStdout()
 			if cmd.Flags().Changed("undo") {
 				count, err := st.UndoBeeperMergedCopies(ctx, undo)

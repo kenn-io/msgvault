@@ -1831,6 +1831,8 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 		ID: legacyID,
 	}})
 	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO commitment_decisions(message_id, state) VALUES (?, 'done')`), legacyID)
+	require.NoError(err)
 
 	var baseline int64
 	if !st.IsPostgreSQL() {
@@ -1843,10 +1845,11 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE seq > ? AND dataset = 'message_facts' AND message_id = ?`, baseline, legacyID).Scan(&count))
 		assert.Equal(1, count)
 	}
-	var state string
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT state
-		FROM loop_decisions WHERE message_id = ?`), scopedID).Scan(&state))
-	assert.Equal(store.LoopStateDone, state)
+	for _, table := range []string{"loop_decisions", "commitment_decisions"} {
+		var state string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT state FROM `+table+` WHERE message_id = ?`), scopedID).Scan(&state), table)
+		assert.Equal(store.LoopStateDone, state, table)
+	}
 }
 
 func TestListUnresolvedMessageRepliesReturnsOnlyUnlinkedProviderMetadata(t *testing.T) {

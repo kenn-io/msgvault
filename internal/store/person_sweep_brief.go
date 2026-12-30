@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
 // The store is the sweep's brief archive and its durable brief state. Both
@@ -303,7 +304,7 @@ func (s *Store) ApplyPersonSweepBriefWithdrawal(
 		return errors.New("retire person brief requires a version and timestamp")
 	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		current, err := s.lockPersonSweepWorkRowTx(ctx, tx, lease)
+		current, err := ledger.LockWork(ctx, s.coreTx(tx), lease)
 		if err != nil {
 			return err
 		}

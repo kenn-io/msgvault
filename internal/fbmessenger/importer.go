@@ -179,7 +179,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	prefixes := threadPrefixes(threads)
 
 	// Create source and start sync run.
-	source, err := st.GetOrCreateSource("facebook_messenger", opts.Me)
+	source, err := st.GetOrCreateSourceContext(ctx, "facebook_messenger", opts.Me)
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: source: %w", err)
 	}
@@ -234,17 +234,19 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}
 	}
 
-	syncID, err := st.StartSync(source.ID, "import-messenger")
+	syncID, err := st.StartSyncContext(ctx, source.ID, "import-messenger")
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: start sync: %w", err)
 	}
 	st = st.ScopedToSync(source.ID, syncID)
 	var syncErr error
+	// The run record stays complete after cancellation.
+	recordCtx := context.WithoutCancel(ctx)
 	defer func() {
 		if syncErr != nil {
-			_ = st.FailSync(syncID, syncErr.Error())
+			_ = st.FailSyncContext(recordCtx, syncID, syncErr.Error())
 		} else {
-			_ = st.CompleteSync(syncID, "")
+			_ = st.CompleteSyncContext(recordCtx, syncID, "")
 		}
 	}()
 
@@ -343,7 +345,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 			summary.resumeFrom = checkpointAt(threadIdx+1, prefixes, summary)
 		}
 		if !opts.NoResume {
-			_ = saveFbmessengerCheckpoint(st, syncID, absRoot, &cp, summary)
+			_ = saveFbmessengerCheckpoint(context.WithoutCancel(ctx), st, syncID, absRoot, &cp, summary)
 		}
 	}
 
@@ -815,7 +817,7 @@ func writeThreadToStore(
 		// still starts this thread again.
 		every := int64(opts.CheckpointEvery)
 		if !opts.NoResume && summary.MessagesAdded/every > before/every {
-			_ = saveFbmessengerCheckpoint(st, syncID, absRoot, cp, summary)
+			_ = saveFbmessengerCheckpoint(context.WithoutCancel(ctx), st, syncID, absRoot, cp, summary)
 		}
 		return nil
 	}
@@ -883,7 +885,7 @@ func checkpointAt(threadIdx int, prefixes []string, summary *ImportSummary) fbme
 // into sync_runs.cursor_before along with the counter fields. Errors
 // are returned to the caller but ImportDYI logs rather than aborts.
 func saveFbmessengerCheckpoint(
-	st *store.Store, syncID int64,
+	ctx context.Context, st *store.Store, syncID int64,
 	absRoot string,
 	cp *store.Checkpoint, summary *ImportSummary,
 ) error {
@@ -897,7 +899,7 @@ func saveFbmessengerCheckpoint(
 	cp.MessagesProcessed = summary.MessagesProcessed
 	cp.MessagesAdded = summary.MessagesAdded
 	cp.ErrorsCount = int64(summary.Errors)
-	return st.UpdateSyncCheckpoint(syncID, cp)
+	return st.UpdateSyncCheckpointContext(ctx, syncID, cp)
 }
 
 func buildSnippet(body string) string {

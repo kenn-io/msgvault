@@ -410,6 +410,31 @@ max_rendered_runes = 560
 | `max_output_tokens` | `2048` | Output cap for the brief call. Must be positive and must not exceed `[people.sweep.budgets] max_output_tokens_per_person`, because a brief is one more call against the same per-person ceiling. |
 | `max_rendered_runes` | `560` | Target length of the rendered paragraph, in Unicode runes. After the model answers, msgvault drops structured items from the tail: uncertainties first, then follow-ups, then ordinary highlights. It keeps event highlights and the last-interaction sentence, and never trims mid-sentence, so the paragraph can exceed this target. Every dropped item is counted in the version's `dropped_item_count`, and the stored structure and evidence pointers are the trimmed ones. Must be at least 240, which is the interaction summary's own maximum length. |
 
+### `[people.sweep.commitments]`
+
+Reads [promises](usage/open-loops.md#promises) from messages at the end of each
+people sweep. It needs `msgvault person provider consent --commitments --yes`,
+and a provider profile that allows sensitive content and `conversation_text`.
+Calls count toward the limits in `[people.sweep.budgets]`; messages over a limit
+wait for the next sweep.
+
+```toml
+[people.sweep.commitments]
+enabled = false
+window = "2160h"
+max_items = 60
+max_bytes = 65536
+max_output_tokens = 2048
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Read promises when consent is active. |
+| `window` | `2160h` | How far back to read, and how long a promise lists after it was made or due (90 days). |
+| `max_items` | `60` | Most messages per call (1 through 2000). |
+| `max_bytes` | `65536` | Most message text per call (1024 through 122880 bytes). A longer message is read from its start up to this limit. |
+| `max_output_tokens` | `2048` | Most output tokens per call, within the per-person budget. |
+
 If you set an invalid value, configuration validation fails and names the
 offending key instead of clamping it.
 
@@ -1141,9 +1166,11 @@ The command runs without a shell and receives the details in its environment:
 | `MSGVAULT_SYNC_ALERT_FAILING_SINCE` | RFC 3339 time of the first failure in the run |
 | `MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT` | RFC 3339 time of the last successful sync before the failures began; empty if none |
 
-For a webhook, call `curl` from the command. The daemon stops the command and
-the programs it started after 30 seconds and logs a failure, which never affects
-syncing. It checks the sync history after each daemon sync and every 5 minutes, so an alert for a sync run
+For a webhook, call `curl` from the command. The container image has no shell or
+`curl`, so mount a statically linked program there, or build an image that adds
+what the command needs. The daemon stops the command and the programs it started
+after 30 seconds and logs a failure, which never affects syncing. It checks the
+sync history after each daemon sync and every 5 minutes, so an alert for a sync run
 from the CLI can take up to 5 minutes. Restart the daemon
 after changing `alert_command`.
 
@@ -1311,13 +1338,13 @@ remote daemon.
 ### `[web]`
 
 Set defaults for the daemon-served browser application. You can also change
-these values in **Settings**, while `config.toml` stays authoritative.
+these values in **Settings**, while `config.toml` stays authoritative. Pick
+the theme and table density in the web app instead; each browser remembers its
+own.
 
 | Key | Default | Description |
 |---|---|---|
 | `default_search_mode` | `full_text` | Initial mode: `full_text`, `semantic`, or `hybrid` |
-| `theme` | `system` | Color theme: `system`, `light`, or `dark` |
-| `density` | `compact` | Table density: `compact` or `comfortable` |
 
 Settings edited in the browser are validated and written with optimistic
 concurrency. Click **Save changes** for general settings; provider API keys,

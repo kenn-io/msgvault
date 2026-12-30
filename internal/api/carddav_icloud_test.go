@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -105,7 +106,7 @@ func TestICloudAccountSaveBindsResolvedPartition(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(result.BaseURL, credential.BaseURL)
 	assert.True(credential.ICloud)
-	account, err := f.controller.store.GetCardDAVAccountByNameContext(t.Context(), config.DefaultCardDAVConnection)
+	account, err := carddavrepo.New(f.controller.store.Core()).GetAccountByName(t.Context(), config.DefaultCardDAVConnection)
 	require.NoError(err)
 	require.NotNil(account)
 	assert.Equal(result.BaseURL, account.BaseURL)
@@ -123,7 +124,7 @@ func TestICloudAccountTestDoesNotPersist(t *testing.T) {
 	assert.Empty(f.controller.cfg.CardDAV.BaseURL)
 	_, err = carddav.LoadCredential(f.controller.cfg.TokensDir())
 	require.Error(err)
-	account, err := f.controller.store.GetCardDAVAccountByNameContext(t.Context(), config.DefaultCardDAVConnection)
+	account, err := carddavrepo.New(f.controller.store.Core()).GetAccountByName(t.Context(), config.DefaultCardDAVConnection)
 	require.NoError(err)
 	assert.Nil(account)
 }

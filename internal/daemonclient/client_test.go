@@ -608,7 +608,7 @@ func TestRunCLICommandTypesDaemonReportedFailures(t *testing.T) {
 			client, err := New(Config{URL: server.URL, AllowInsecure: true})
 			require.NoError(err)
 			t.Cleanup(func() { _ = client.Close() })
-			err = client.RunCLICommand(t.Context(), CLIRunRequest{Args: []string{"draft-get", "d1"}}, nil)
+			err = client.RunDraft(t.Context(), apiprotocol.DraftRequest{Operation: "draft-get", DraftID: "d1"}, nil)
 			require.Error(err)
 			_, typed := errors.AsType[*CLIRunError](err)
 			assert.Equal(tc.typed, typed)

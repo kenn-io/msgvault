@@ -64,7 +64,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	}
 
 	// Create or get the WhatsApp source.
-	source, err := imp.store.GetOrCreateSource("whatsapp", opts.Phone)
+	source, err := imp.store.GetOrCreateSourceContext(ctx, "whatsapp", opts.Phone)
 	if err != nil {
 		return nil, fmt.Errorf("get or create source: %w", err)
 	}
@@ -75,7 +75,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	summary.SourceID = source.ID
 
 	// Start a sync run for tracking.
-	syncID, err := imp.store.StartSync(source.ID, "whatsapp_import")
+	syncID, err := imp.store.StartSyncContext(ctx, source.ID, "whatsapp_import")
 	if err != nil {
 		return nil, fmt.Errorf("start sync: %w", err)
 	}
@@ -84,8 +84,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	imp = &scoped
 	var unknownReactions int
 	unknownChats := make(map[int64]struct{})
+	// The run record stays complete after cancellation.
+	recordCtx := context.WithoutCancel(ctx)
 	checkpoint := func() error {
-		return imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+		return imp.store.UpdateSyncCheckpointContext(recordCtx, syncID, &store.Checkpoint{
 			MessagesProcessed: summary.MessagesProcessed,
 			MessagesAdded:     summary.MessagesAdded,
 			ErrorsCount:       summary.Errors,
@@ -104,9 +106,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		}
 		retErr = errors.Join(retErr, checkpoint())
 		if retErr != nil {
-			_ = imp.store.FailSync(syncID, retErr.Error())
+			_ = imp.store.FailSyncContext(recordCtx, syncID, retErr.Error())
 		} else {
-			_ = imp.store.CompleteSync(syncID, "")
+			_ = imp.store.CompleteSyncContext(recordCtx, syncID, "")
 		}
 	}()
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
 )
 
@@ -38,9 +39,32 @@ func SetPGTestStoreForTest(f func(*testing.T) *Store) {
 // several times more; keep that for tests of InitSchema and migrations.
 var sqliteTestStoreAt func(t *testing.T, dbPath string) *Store
 
+// sqliteTestStore returns testutil's reused SQLite archive. Prefer it to
+// sqliteTestStoreAt unless the test needs the path or changes the schema.
+var sqliteTestStore func(t *testing.T) *Store
+
 // SetSQLiteTestStoreForTest is SetPGTestStoreForTest for SQLite fixtures.
-func SetSQLiteTestStoreForTest(f func(t *testing.T, dbPath string) *Store) {
-	sqliteTestStoreAt = f
+func SetSQLiteTestStoreForTest(at func(t *testing.T, dbPath string) *Store, reused func(t *testing.T) *Store) {
+	sqliteTestStoreAt, sqliteTestStore = at, reused
+}
+
+// EmptyArchiveForTest removes every account, message, person and participant,
+// so table tests whose cases each need an empty archive can share one store.
+// Opening another store costs far more than these deletes. Settings, seeded
+// catalogs and spent row IDs stay, so use a new store for tests of those.
+func EmptyArchiveForTest(t *testing.T, s *Store) {
+	t.Helper()
+	for _, table := range []string{
+		// Merge records name a person or source without a cascade. PostgreSQL
+		// checks that as it deletes each of those, so they must go first.
+		"person_merge_rows", "person_merge_participants", "person_splits", "person_merges",
+		"source_merges", "source_merge_messages", "source_merge_conversations",
+		"source_merge_attachments", "source_settings",
+		"sources", "identity_match_candidates", "persons", "participants",
+	} {
+		_, err := s.db.ExecContext(t.Context(), `DELETE FROM `+table)
+		require.NoErrorf(t, err, "empty %s", table)
+	}
 }
 
 // MessagesTableColumns returns the live column names of the messages table on
@@ -104,13 +128,6 @@ func (s *Store) SetSenderRepairMessageLockHookForTest(fn func()) {
 // unlocked routing snapshot and before the ordered resolution transaction.
 func (s *Store) SetCardDAVConflictResolutionSnapshotHookForTest(fn func()) {
 	s.cardDAVConflictResolveSnapshotHook = fn
-}
-
-// SetCardDAVConflictTombstonePreparationSnapshotHookForTest pauses keep-local
-// tombstone preparation after its unlocked routing snapshot and before the
-// ordered mutation transaction.
-func (s *Store) SetCardDAVConflictTombstonePreparationSnapshotHookForTest(fn func()) {
-	s.cardDAVTombstonePrepareSnapshotHook = fn
 }
 
 // SetBackfillFTSBatchErrHookForTest installs (or, with nil, clears) the

@@ -1,18 +1,24 @@
 package api
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 type identityCacheFixtureOptions struct {
@@ -78,6 +84,13 @@ var analyticsFixtures sync.Map
 // The key must cover every input that build uses.
 func cachedAnalyticsFixture(tb testing.TB, key string, build func(dir string)) string {
 	tb.Helper()
+	dir := tb.TempDir()
+	copyAnalyticsFixture(tb, dir, key, build)
+	return dir
+}
+
+func copyAnalyticsFixture(tb testing.TB, target, key string, build func(dir string)) {
+	tb.Helper()
 	value, _ := analyticsFixtures.LoadOrStore(key, &analyticsFixture{})
 	fixture, ok := value.(*analyticsFixture)
 	require.True(tb, ok, "analytics fixture cache entry type")
@@ -101,7 +114,90 @@ func cachedAnalyticsFixture(tb testing.TB, key string, build func(dir string)) s
 		}))
 		fixture.files = files
 	}()
-	dir := tb.TempDir()
-	require.NoError(tb, os.CopyFS(dir, fixture.files), "copy analytics fixture")
-	return dir
+	require.NoError(tb, os.CopyFS(target, fixture.files), "copy analytics fixture")
+	// The dataset fingerprint covers file times, so each copy needs its own.
+	fingerprint, err := cachepub.CacheDatasetFingerprint(target)
+	require.NoError(tb, err)
+	editCacheState(tb, target, func(state *cachepub.CacheSyncState) { state.DatasetFingerprint = fingerprint })
+}
+
+// editCacheState changes the committed state, as publishing a new cache does.
+func editCacheState(tb testing.TB, analyticsDir string, edit func(*cachepub.CacheSyncState)) {
+	tb.Helper()
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
+	require.NoError(tb, err)
+	edit(&state)
+	data, err := json.Marshal(state)
+	require.NoError(tb, err)
+	require.NoError(tb, os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
+}
+
+// cacheRevision returns the revision that Explore reports for srv's cache. It
+// costs far less than an Explore request.
+func cacheRevision(tb testing.TB, srv *Server) string {
+	tb.Helper()
+	engine, ok := srv.QueryEngine().(interface{ AnalyticsDir() string })
+	require.True(tb, ok, "engine reads a committed cache")
+	state, err := cachepub.ReadCacheSyncState(engine.AnalyticsDir())
+	require.NoError(tb, err)
+	return state.Revision()
+}
+
+// fixtureEngineOptions suits fixtures of a few rows, where more DuckDB threads
+// only spend CPU on waking up.
+var fixtureEngineOptions = query.DuckDBOptions{Threads: 1}
+
+type sharedEngine struct {
+	mu     sync.Mutex
+	dir    string
+	engine *analytics.Engine
+}
+
+// An engine runs one query at a time, so parallel tests take turns between two.
+const sharedEnginesPerKey = 2
+
+var (
+	sharedEngines    sync.Map
+	sharedEngineTurn atomic.Uint32
+)
+
+// sharedAnalyticsEngine returns an engine that other tests with this key also
+// use, because opening one costs more than most tests that read it. A test that
+// changes the cache files, closes its engine, or runs in a synctest bubble needs
+// its own over cachedAnalyticsFixture instead.
+func sharedAnalyticsEngine(tb testing.TB, key string, build func(dir string)) *analytics.Engine {
+	tb.Helper()
+	value, _ := sharedEngines.LoadOrStore(fmt.Sprintf("%s #%d", key, sharedEngineTurn.Add(1)%sharedEnginesPerKey), &sharedEngine{})
+	shared, ok := value.(*sharedEngine)
+	require.True(tb, ok, "shared engine entry type")
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	if shared.engine != nil {
+		return shared.engine
+	}
+	if shared.dir == "" {
+		dir, err := os.MkdirTemp("", "msgvault-api-analytics-") //nolint:usetesting // The engine outlives the test that opens it.
+		require.NoError(tb, err)
+		copyAnalyticsFixture(tb, dir, key, build)
+		shared.dir = dir
+	}
+	engine, err := analytics.Open(context.WithoutCancel(tb.Context()), shared.dir, "", nil, fixtureEngineOptions)
+	require.NoError(tb, err)
+	shared.engine = engine
+	return engine
+}
+
+func TestMain(m *testing.M) {
+	duckdbutil.SkipExtensionSignaturesForTest()
+	code := m.Run()
+	sharedEngines.Range(func(_, value any) bool {
+		if shared, ok := value.(*sharedEngine); ok {
+			if shared.engine != nil {
+				_ = shared.engine.Close()
+			}
+			_ = os.RemoveAll(shared.dir)
+		}
+		return true
+	})
+	os.Exit(code)
 }

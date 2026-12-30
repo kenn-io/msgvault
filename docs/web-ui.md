@@ -40,11 +40,12 @@ restores its saved state when you leave. On
 windows narrower than 900 pixels, **Open navigation** opens a drawer instead.
 
 Across the top bar, you have global search and **Display**. **Display** sets
-the theme and density for the current tab, and on the ungrouped Messages table
-it also offers **Columns**. **Reader position** appears when the results area
-is at least 960 pixels wide. To clear temporary theme and density overrides and
-return to the saved defaults in [Settings](#settings-and-restart-behavior),
-select **Use Settings defaults**.
+the theme and density, and on the ungrouped Messages table it also offers
+**Columns**. **Reader position** appears when the results area is at least 960
+pixels wide. You can also change the theme and density under **Appearance** in
+[Settings](#settings-and-restart-behavior). Your browser remembers them for each
+web address. By default, the port changes if the daemon's saved port is missing or
+unavailable when it starts. To keep the same port, set a fixed `server.api_port`.
 
 Global search works from every workspace. Press `/` outside a text field to
 focus the search box. In Messages and Files, results update as you type, and
@@ -743,9 +744,11 @@ bounded backoff to show the run and live progress without opening a streaming
 connection; polling pauses when the tab is hidden and resumes when you return.
 Status and **Sync now** requests time out after 20 seconds. If a sync fails to
 start, **Sync now** becomes **Retry**; select **Refresh** to check source
-status without starting another sync. If **Sync now** times out, refresh before
-trying again; the daemon may have accepted the request. A failed first load keeps its error on screen until you
-select **Retry**.
+status without starting another sync. While an archive upgrade is running, the
+page asks you to try again in a few minutes, and the button stays **Sync now**.
+The notice goes away once the upgrade is done. If **Sync now** times out, refresh
+before trying again; the daemon may have accepted the request. A failed first
+load keeps its error on screen until you select **Retry**.
 
 When the scheduler holds the sync lock without an active run, the UI makes up
 to eight automatic refresh attempts, including failed or timed-out requests.
@@ -980,12 +983,10 @@ Saving makes targeted edits to `config.toml` while preserving your comments. If
 another browser or a hand edit changes the configuration first, msgvault
 rejects the stale edit; reload before saving again.
 
-A theme or density saved under **Appearance** applies to the open tab at once
-unless a **Display** menu override is active in that tab, in which case the
-override still wins. To return to the saved values, choose **Use Settings
-defaults** in **Display**. A saved default search mode does not change the
-search you already have open, and tabs you open later in this browser without a
-mode in their link use it.
+Changes to the theme and density under **Appearance** apply at once, without
+**Save changes**. They affect only the browser you're using. A saved
+default search mode does not change the search you already have open, and tabs
+you open later in this browser without a mode in their link use it.
 
 Host-managed values, such as the listener address and the server API key
 (`server.api_key`), show their current value under **Set in config.toml**.

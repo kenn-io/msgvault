@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func labelRefreshTestCommand(ctx context.Context) *cobra.Command {
@@ -139,33 +139,24 @@ func TestSyncFullLabelRefreshDaemonJourney(t *testing.T) {
 	}
 }
 
-func TestCLISyncSubprocessCarriesLabelRefresh(t *testing.T) {
-	t.Parallel()
-	args := cliSyncSubprocessArgs(api.CLISyncRequest{Full: true, SourceID: 42, SourceIDSet: true, RefreshLabels: true})
-	assert.Equal(t, []string{"sync-full", "--source-id", "42", "--refresh-labels"}, args)
-}
-
 func TestSyncFullLabelRefreshLocalRejectsOtherProviders(t *testing.T) {
+	cfg := lifecycleTestConfig(t.TempDir())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	for _, provider := range []string{"imap", "msmail"} {
 		for _, byID := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/source-id=%t", provider, byID), func(t *testing.T) {
 				resetSyncFullFlagsForTest(t)
-				cfg := lifecycleTestConfig(t.TempDir())
-				st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
+				source, err := st.GetOrCreateSourceContext(t.Context(), provider, "reader-"+provider+"@example.test")
 				require.NoError(t, err)
-				require.NoError(t, st.InitSchemaContext(t.Context()))
-				source, err := st.GetOrCreateSourceContext(t.Context(), provider, "reader@example.test")
-				require.NoError(t, err)
-				require.NoError(t, st.Close())
 				cmd := labelRefreshTestCommand(testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true}))
-				args := []string{"reader@example.test"}
+				args := []string{source.Identifier}
 				flags := []string{"--refresh-labels"}
 				if byID {
 					args = nil
 					flags = append(flags, fmt.Sprintf("--source-id=%d", source.ID))
 				}
 				require.NoError(t, cmd.ParseFlags(flags))
-				require.ErrorContains(t, runSyncFullLocal(cmd, args), "exactly one configured Gmail source")
+				require.ErrorContains(t, syncFullFixture(cmd, args), "exactly one configured Gmail source")
 			})
 		}
 	}

@@ -20,7 +20,7 @@ import (
 // cannot run under synctest, so the waits use real time.
 func TestMetaWebhookReceiverHoldsOffIdleShutdown(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	const timeout = 100 * time.Millisecond
+	const timeout = 20 * time.Millisecond
 	t.Setenv("MSGVAULT_TEST_META_APP_SECRET", "synthetic-app-secret")
 	t.Setenv("MSGVAULT_TEST_META_VERIFY_TOKEN", "synthetic-verify-token")
 	cfg := config.NewDefaultConfig()

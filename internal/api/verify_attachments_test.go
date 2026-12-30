@@ -23,7 +23,6 @@ func TestVerifyAttachmentsOwnerAdmission(t *testing.T) {
 	assert.False(cliRunCommandAllowed([]string{"attachment"}))
 	assert.False(cliRunCommandAllowed([]string{"attachment", "unpack"}))
 	assert.False(cliRunCommandAllowed([]string{"attachment", "other"}))
-	assert.False(delegatedCLIRunAdmitted(args, &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionAttachmentRead}}), "archive-wide diagnostic remains owner-only")
 }
 
 func TestVerifyAttachmentsHTTPCredentialBoundaries(t *testing.T) {

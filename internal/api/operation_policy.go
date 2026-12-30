@@ -45,6 +45,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"mergeCLIAccounts":           {},
 	"previewPersonTiers":         {},
 	"reopenLoop":                 {},
+	"setCommitmentDecision":      {},
 	"searchChats":                {},
 	"snoozeLoop":                 {},
 	"suggestFiles":               {},
@@ -250,6 +251,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"createPerson":           {},
 	"createStandalonePerson": {},
 	"deletePerson":           {},
+	"findPeopleWhoKnow":      {},
 	"getPersonByUID":         {},
 	"getPersonProfile":       {},
 	"listDirectoryPeople":    {},
@@ -355,6 +357,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"revokeAgentToken":                   {},
 	"runArchiveQuery":                    {},
 	"runCLI":                             {Delegated: true},
+	"runDraft":                           {Delegated: true},
 	"runQuery":                           {},
 	"searchCLI":                          {AgentReadPermission: agentgrant.PermissionSearchRead, RemoteRead: true},
 

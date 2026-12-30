@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestRecipientSupportQueryLooksUpMessagesByID(t *testing.T) {
-	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "recipients.db"))
+	s := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
 	// The same lookups must survive SQLite collecting statistics on an empty archive.

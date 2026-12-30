@@ -254,7 +254,7 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	if err := ctx.Err(); err != nil {
 		return summary, err
 	}
-	if err := st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added), ErrorsCount: int64(len(summary.failures))}); err != nil {
+	if err := st.UpdateSyncCheckpointContext(ctx, syncID, &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added), ErrorsCount: int64(len(summary.failures))}); err != nil {
 		return summary, err
 	}
 	return summary, nil

@@ -64,6 +64,7 @@ type HybridSearchRequest struct {
 	Offset         int
 	IncludeMatches bool
 	MinScore       float64
+	Rerank         *bool
 }
 
 type HybridSearchMatch struct {
@@ -79,6 +80,7 @@ type HybridSearchHit struct {
 	RRFScore         *float64
 	BM25Score        *float64
 	VectorScore      *float64
+	RerankScore      *float64
 	SubjectBoosted   bool
 	Matches          []HybridSearchMatch
 	MatchesTruncated bool
@@ -92,13 +94,23 @@ type HybridSearchResult struct {
 	HasMore       bool
 	TookMS        int64
 	Timings       HybridSearchTimings
+	Rerank        *HybridRerank
 }
 
 type HybridSearchTimings struct {
 	QueryEmbeddingMS   int64 `json:"query_embedding_ms"`
 	RetrievalMS        int64 `json:"retrieval_ms"`
 	HydrationMS        int64 `json:"hydration_ms"`
+	RerankMS           int64 `json:"rerank_ms,omitzero"`
 	DaemonForwardingMS int64 `json:"daemon_forwarding_ms,omitzero"`
+}
+
+// HybridRerank reports the rerank stage of one search.
+type HybridRerank struct {
+	Applied    bool   `json:"applied"`
+	Model      string `json:"model"`
+	Candidates int    `json:"candidates"`
+	Fallback   string `json:"fallback,omitempty"`
 }
 
 type SimilarSearchTimings struct {

@@ -26,7 +26,7 @@ func TestRunRepairAttachmentRolesLocalClassifiesAndResumes(t *testing.T) {
 	ids := newAttachmentRoleRepairArchive(t, cfg)
 
 	var firstOut bytes.Buffer
-	firstCmd := localCommands(cfg).AttachmentRoles()
+	firstCmd := localCommands(t, cfg).AttachmentRoles()
 	firstCmd.SetArgs([]string{})
 	firstCmd.SetOut(&firstOut)
 	require.NoError(firstCmd.ExecuteContext(t.Context()))
@@ -37,7 +37,7 @@ func TestRunRepairAttachmentRolesLocalClassifiesAndResumes(t *testing.T) {
 	assert.Equal("standalone", attachmentRoleRepairArchiveRole(t, cfg, ids.standalone))
 
 	var secondOut bytes.Buffer
-	secondCmd := localCommands(cfg).AttachmentRoles()
+	secondCmd := localCommands(t, cfg).AttachmentRoles()
 	secondCmd.SetArgs([]string{})
 	secondCmd.SetOut(&secondOut)
 	require.NoError(secondCmd.ExecuteContext(t.Context()))

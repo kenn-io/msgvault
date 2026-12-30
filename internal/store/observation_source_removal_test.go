@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/subsetcopy"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -19,10 +20,7 @@ func TestConversationPolicyObservationMergeSubsetRoundTrip(t *testing.T) {
 
 	// Subset is a SQLite export API; exercise its real file-backed path.
 	path := filepath.Join(t.TempDir(), "source.db")
-	s, err := store.Open(path)
-	requirements.NoError(err)
-	defer func() { require.NoError(t, s.Close()) }()
-	requirements.NoError(s.InitSchema())
+	s := testutil.NewSQLiteTestStoreAt(t, path)
 	source, err := s.GetOrCreateSource("beeper", "merge-account")
 	requirements.NoError(err)
 	full, err := s.EnsureConversation(t.Context(), source.ID, "full", "Full")

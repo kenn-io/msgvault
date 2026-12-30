@@ -158,7 +158,7 @@ func TestResolveAllMatchesPreservesIntentionalFanout(t *testing.T) {
 	imap, err := f.Store.GetOrCreateSource("imap", "fanout@example.com")
 	require.NoError(err)
 
-	selection, err := sourceops.ResolveAllMatches(f.Store, sourceops.Selector{Account: "fanout@example.com"})
+	selection, err := sourceops.ResolveAllMatches(t.Context(), f.Store, sourceops.Selector{Account: "fanout@example.com"})
 	require.NoError(err)
 	assert.ElementsMatch([]int64{gmail.ID, imap.ID}, sourceIDs(selection.Sources))
 }
@@ -180,7 +180,7 @@ func TestExplicitSourceIDIsExactForEveryCardinality(t *testing.T) {
 	require.NoError(err)
 	assert.Equal([]int64{primary.ID}, sourceIDs(family.Sources))
 
-	all, err := sourceops.ResolveAllMatches(f.Store, sourceops.Selector{SourceID: primary.ID})
+	all, err := sourceops.ResolveAllMatches(t.Context(), f.Store, sourceops.Selector{SourceID: primary.ID})
 	require.NoError(err)
 	assert.Equal([]int64{primary.ID}, sourceIDs(all.Sources))
 }

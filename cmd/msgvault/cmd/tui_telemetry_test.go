@@ -87,10 +87,35 @@ func prepareTUITelemetryTest(t *testing.T, testName, subprocessEnv string) bool 
 	return true
 }
 
-func TestTUIScreenAndActionReportersUseSelectedDaemon(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUIScreenAndActionReportersUseSelectedDaemon", "MSGVAULT_TUI_SCREEN_REPORT_TEST") {
+// TestTUITelemetry runs its checks in one child process, since each start of the
+// test binary costs more than the checks do.
+func TestTUITelemetry(t *testing.T) {
+	if !prepareTUITelemetryTest(t, "TestTUITelemetry", "MSGVAULT_TUI_TELEMETRY_TEST") {
 		return
 	}
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"tui screen and action reporters use selected daemon", testTUIScreenAndActionReportersUseSelectedDaemon},
+		{"tui telemetry gate keeps receipts across restarts", testTUITelemetryGateKeepsReceiptsAcrossRestarts},
+		{"tui telemetry gate shares failure backoff", testTUITelemetryGateSharesFailureBackoff},
+		{"tui telemetry gate sends shown errors each time", testTUITelemetryGateSendsShownErrorsEachTime},
+		{"tui telemetry gate accepted report clears failures", testTUITelemetryGateAcceptedReportClearsFailures},
+		{"tui telemetry gate stays stopped across midnight", testTUITelemetryGateStaysStoppedAcrossMidnight},
+		{"tui telemetry gate rolls over at utcmidnight", testTUITelemetryGateRollsOverAtUTCMidnight},
+		{"tui telemetry gate late completion leaves next day file alone", testTUITelemetryGateLateCompletionLeavesNextDayFileAlone},
+		{"tui telemetry gate scopes receipts to endpoint", testTUITelemetryGateScopesReceiptsToEndpoint},
+		{"tui telemetry gate retries unconfirmed receipts", testTUITelemetryGateRetriesUnconfirmedReceipts},
+		{"tui telemetry gate recovers malformed state", testTUITelemetryGateRecoversMalformedState},
+		{"tui telemetry gate serializes reports", testTUITelemetryGateSerializesReports},
+	} {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func testTUIScreenAndActionReportersUseSelectedDaemon(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		name   string
 		envOff bool
@@ -140,10 +165,8 @@ func reportAll(t *testing.T, gate *tuiTelemetryGate, client *daemonclient.Client
 	_ = tuiActionReporter(gate, client)(t.Context(), "search_run", "search_type", "text")
 }
 
-func TestTUITelemetryGateKeepsReceiptsAcrossRestarts(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateKeepsReceiptsAcrossRestarts", "MSGVAULT_TUI_GATE_RESTART_TEST") {
-		return
-	}
+func testTUITelemetryGateKeepsReceiptsAcrossRestarts(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		receipt string
 		want    []string
@@ -170,10 +193,8 @@ func TestTUITelemetryGateKeepsReceiptsAcrossRestarts(t *testing.T) {
 	}
 }
 
-func TestTUITelemetryGateSharesFailureBackoff(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateSharesFailureBackoff", "MSGVAULT_TUI_GATE_BACKOFF_TEST") {
-		return
-	}
+func testTUITelemetryGateSharesFailureBackoff(t *testing.T) {
+	t.Helper()
 	assert, require := assert.New(t), require.New(t)
 	dataDir := t.TempDir()
 	daemon := newTUITelemetryDaemon(t, "")
@@ -202,10 +223,8 @@ func TestTUITelemetryGateSharesFailureBackoff(t *testing.T) {
 	assert.Equal([]string{"screen_viewed:settings", "message_opened:", "search_run:text"}, daemon.sent()[tuiTelemetryFailures:], "failed keys stay unclaimed for a new process")
 }
 
-func TestTUITelemetryGateSendsShownErrorsEachTime(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateSendsShownErrorsEachTime", "MSGVAULT_TUI_GATE_ERRORS_TEST") {
-		return
-	}
+func testTUITelemetryGateSendsShownErrorsEachTime(t *testing.T) {
+	t.Helper()
 	daemon := newTUITelemetryDaemon(t, "queued")
 	client := daemon.client(t)
 	report := tuiActionReporter(newTUITelemetryGate(t.TempDir(), client.BaseURL()), client)
@@ -216,10 +235,8 @@ func TestTUITelemetryGateSendsShownErrorsEachTime(t *testing.T) {
 	assert.Equal(t, []string{"error_shown:", "search_empty:text", "error_shown:"}, daemon.sent())
 }
 
-func TestTUITelemetryGateAcceptedReportClearsFailures(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateAcceptedReportClearsFailures", "MSGVAULT_TUI_GATE_RECOVERY_TEST") {
-		return
-	}
+func testTUITelemetryGateAcceptedReportClearsFailures(t *testing.T) {
+	t.Helper()
 	assert, require := assert.New(t), require.New(t)
 	daemon := newTUITelemetryDaemon(t, "")
 	client := daemon.client(t)
@@ -243,10 +260,8 @@ func TestTUITelemetryGateAcceptedReportClearsFailures(t *testing.T) {
 	assert.Len(daemon.sent(), 2*tuiTelemetryFailures, "only failures in a row stop the process")
 }
 
-func TestTUITelemetryGateStaysStoppedAcrossMidnight(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateStaysStoppedAcrossMidnight", "MSGVAULT_TUI_GATE_MIDNIGHT_STOP_TEST") {
-		return
-	}
+func testTUITelemetryGateStaysStoppedAcrossMidnight(t *testing.T) {
+	t.Helper()
 	for _, code := range []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -281,10 +296,8 @@ func TestTUITelemetryGateStaysStoppedAcrossMidnight(t *testing.T) {
 	}
 }
 
-func TestTUITelemetryGateRollsOverAtUTCMidnight(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateRollsOverAtUTCMidnight", "MSGVAULT_TUI_GATE_MIDNIGHT_TEST") {
-		return
-	}
+func testTUITelemetryGateRollsOverAtUTCMidnight(t *testing.T) {
+	t.Helper()
 	daemon := newTUITelemetryDaemon(t, "disabled")
 	client := daemon.client(t)
 	dataDir := t.TempDir()
@@ -301,10 +314,8 @@ func TestTUITelemetryGateRollsOverAtUTCMidnight(t *testing.T) {
 	assert.Equal(t, []string{"screen_viewed:settings", "screen_viewed:settings", "message_opened:", "search_run:text"}, daemon.sent())
 }
 
-func TestTUITelemetryGateLateCompletionLeavesNextDayFileAlone(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateLateCompletionLeavesNextDayFileAlone", "MSGVAULT_TUI_GATE_LATE_TEST") {
-		return
-	}
+func testTUITelemetryGateLateCompletionLeavesNextDayFileAlone(t *testing.T) {
+	t.Helper()
 	for _, saved := range []string{"", `{"day":"2026-10-21","disabled":true}`} {
 		t.Run(saved, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -345,10 +356,8 @@ func TestTUITelemetryGateLateCompletionLeavesNextDayFileAlone(t *testing.T) {
 	}
 }
 
-func TestTUITelemetryGateScopesReceiptsToEndpoint(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateScopesReceiptsToEndpoint", "MSGVAULT_TUI_GATE_ENDPOINT_TEST") {
-		return
-	}
+func testTUITelemetryGateScopesReceiptsToEndpoint(t *testing.T) {
+	t.Helper()
 	dataDir := t.TempDir()
 	disabled, enabled := newTUITelemetryDaemon(t, "disabled"), newTUITelemetryDaemon(t, "queued")
 	first, second := disabled.client(t), enabled.client(t)
@@ -358,10 +367,8 @@ func TestTUITelemetryGateScopesReceiptsToEndpoint(t *testing.T) {
 	assert.Equal(t, []string{"screen_viewed:settings", "message_opened:", "search_run:text"}, enabled.sent())
 }
 
-func TestTUITelemetryGateRetriesUnconfirmedReceipts(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateRetriesUnconfirmedReceipts", "MSGVAULT_TUI_GATE_UNCONFIRMED_TEST") {
-		return
-	}
+func testTUITelemetryGateRetriesUnconfirmedReceipts(t *testing.T) {
+	t.Helper()
 	for _, receipt := range []string{"", "unknown"} {
 		t.Run(fmt.Sprintf("receipt=%q", receipt), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -384,10 +391,8 @@ func TestTUITelemetryGateRetriesUnconfirmedReceipts(t *testing.T) {
 	}
 }
 
-func TestTUITelemetryGateRecoversMalformedState(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateRecoversMalformedState", "MSGVAULT_TUI_GATE_MALFORMED_TEST") {
-		return
-	}
+func testTUITelemetryGateRecoversMalformedState(t *testing.T) {
+	t.Helper()
 	require := require.New(t)
 	dataDir := t.TempDir()
 	daemon := newTUITelemetryDaemon(t, "queued")
@@ -402,10 +407,8 @@ func TestTUITelemetryGateRecoversMalformedState(t *testing.T) {
 	assert.Equal(t, []string{"screen_viewed:settings"}, daemon.sent())
 }
 
-func TestTUITelemetryGateSerializesReports(t *testing.T) {
-	if !prepareTUITelemetryTest(t, "TestTUITelemetryGateSerializesReports", "MSGVAULT_TUI_GATE_SERIAL_TEST") {
-		return
-	}
+func testTUITelemetryGateSerializesReports(t *testing.T) {
+	t.Helper()
 	for _, receipt := range []string{"disabled", "queued"} {
 		t.Run(receipt, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

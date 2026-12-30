@@ -1444,17 +1444,10 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Args = cligrammar.Legacy(req.Args)
-	if !cliRunCommandAllowed(req.Args) {
+	auth := s.requestAuthentication(r)
+	if auth.Mode == AuthModeDelegated || !cliRunCommandAllowed(req.Args) {
 		apiwire.WriteError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
 		return
-	}
-	auth := s.requestAuthentication(r)
-	if auth.Mode == AuthModeDelegated {
-		if !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
-			apiwire.WriteError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
-			return
-		}
-		req.Grant = auth.Grant
 	}
 	if flag := forwardedCLIPathFlag(r, req.Args); flag != "" {
 		apiwire.WriteError(w, http.StatusForbidden, "forwarded_path_forbidden",
@@ -1544,7 +1537,7 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 	if name == clirun.EnvTelegramLogin {
 		return len(args) > 0 && args[0] == "add-telegram"
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
+	if IsCLIRunMessageSend(args) {
 		return false
 	}
 	if len(args) >= 3 && args[0] == cliRunPersonCommand {
@@ -1850,13 +1843,7 @@ func cliRunCommandAllowed(args []string) bool {
 	if args[0] == "embeddings" && slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "__") }) {
 		return false
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
-		return len(args) >= 2
-	}
-	if IsCLIRunDraftSendAs(args) {
-		return len(args) >= 2
-	}
-	if IsCLIRunDraftLifecycle(args) {
+	if IsCLIRunMessageSend(args) {
 		return len(args) >= 2
 	}
 	if args[0] == "attachment" {
@@ -2041,10 +2028,12 @@ func cliRunPersonProviderFlags(operation string, args []string) (*pflag.FlagSet,
 		flags.Bool("yes", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 	case "revoke":
 		flags.Bool("all", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 		flags.String("if-fingerprint", "", "")
 		flags.String("fingerprint", "", "")
 	case "history":
@@ -2246,21 +2235,28 @@ func (s *Server) configuredPeopleProviderKeyEnv() string {
 }
 
 func (s *Server) currentPeopleSweepConfig() (peoplesweep.Config, bool) {
-	if s.cfg == nil {
+	cfg, ok := s.currentConfig()
+	if !ok {
 		return peoplesweep.Config{}, false
+	}
+	return cfg.People.Sweep, true
+}
+
+// currentConfig reads the config file as it is now, so an edit applies before
+// the daemon restarts.
+func (s *Server) currentConfig() (*config.Config, bool) {
+	if s.cfg == nil {
+		return nil, false
 	}
 	snapshot, err := config.ReadConfigFile(s.cfg.ConfigFilePath())
 	if err != nil {
-		return peoplesweep.Config{}, false
+		return nil, false
 	}
 	if !snapshot.Exists {
-		return s.cfg.People.Sweep, true
+		return s.cfg, true
 	}
 	loaded, err := config.LoadClientConfigFile(snapshot, s.cfg.HomeDir)
-	if err != nil {
-		return peoplesweep.Config{}, false
-	}
-	return loaded.People.Sweep, true
+	return loaded, err == nil
 }
 
 func (s *Server) cliDedupDeleteStore() (CLIDedupDeleteStore, *apiwire.HTTPError) {
@@ -3412,7 +3408,7 @@ func (s *Server) addCLIIdentity(ctx context.Context, req identityops.AddRequest)
 	// everything. Non-mutating outcomes leave the revision untouched, so
 	// the cheap synchronous derived refresh succeeds and is sufficient.
 	if result.Outcome == identityops.AddOutcomeAdded {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3435,7 +3431,7 @@ func (s *Server) importCLIIdentities(
 
 	result, err := identityops.Import(ctx, discoveryStore, req)
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		return result, s.operationError(
@@ -3518,7 +3514,7 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 		return writeEvent(identityops.DiscoverEvent{Type: "progress", Progress: &progress})
 	})
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(r.Context())
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		if !streamStarted {
@@ -3652,7 +3648,7 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 	// skip-synchronous-refresh path as addCLIIdentity: one scheduled
 	// background full rebuild and a stale cache report until it lands.
 	if result.Removed > 0 {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3675,19 +3671,22 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 // kick nothing schedules a build at all — the daemon only re-evaluates
 // staleness at startup and after syncs — so direction and relationship
 // analytics would silently serve stale is_from_me values until then.
-func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
+func (s *Server) scheduleAccountIdentityCacheRebuild() {
 	builder, ok := s.store.(CLICacheBuilder)
 	if !ok {
 		s.logger.Warn("account identity changed but no cache builder is available; " +
 			"is_from_me analytics stay stale until the next cache build")
 		return
 	}
-	// WithoutCancel: the build must outlive the HTTP request that queued it.
-	buildCtx := context.WithoutCancel(ctx)
+	// The build outlives the request, but shutdown cancels it. The next
+	// build detects the outstanding identity revision and repairs the cache.
+	finishIdle, _ := s.idleTracker.BeginMaintenanceWorkContext(s.importContext)
 	go func() {
+		defer finishIdle()
+
 		// Background gate work, not request work: nothing waits on this
 		// build, and it must not preempt a scheduled sync holding the gate.
-		done, ok := s.beginBackgroundOperationGateWork(buildCtx, "an analytics cache rebuild")
+		done, ok := s.beginBackgroundOperationGateWork(s.importContext, "an analytics cache rebuild")
 		if !ok {
 			s.logger.Warn("analytics cache rebuild after account identity change did not start; " +
 				"is_from_me analytics stay stale until the next cache build")
@@ -3695,7 +3694,7 @@ func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
 		}
 		defer done()
 		discard := func(CLICacheBuildEvent) error { return nil }
-		if err := builder.BuildCLICache(buildCtx, false, discard); err != nil {
+		if err := builder.BuildCLICache(s.importContext, false, discard); err != nil && s.importContext.Err() == nil {
 			s.logger.Error("analytics cache rebuild after account identity change failed", "error", err)
 		}
 	}()

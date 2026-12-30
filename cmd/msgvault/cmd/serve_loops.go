@@ -58,6 +58,14 @@ func (a *storeAPIAdapter) CachedLoopMessageEvidenceContext(ctx context.Context, 
 	return a.store.CachedLoopMessageEvidenceContext(ctx, id, version)
 }
 
+func (a *storeAPIAdapter) CommitmentMessagesContext(ctx context.Context, q store.CommitmentQuery) iter.Seq2[store.CommitmentMessage, error] {
+	return a.store.CommitmentMessagesContext(ctx, q)
+}
+
+func (a *storeAPIAdapter) SetCommitmentDecisionContext(ctx context.Context, messageID int64, state string, until *time.Time) (bool, error) {
+	return a.store.SetCommitmentDecisionContext(ctx, messageID, state, until)
+}
+
 func (a *storeAPIAdapter) LastSourceSyncsContext(ctx context.Context) (map[int64]time.Time, error) {
 	return a.store.LastSourceSyncsContext(ctx)
 }

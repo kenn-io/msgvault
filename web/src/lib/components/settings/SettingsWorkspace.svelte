@@ -26,7 +26,7 @@
   } from '../../api/generated/models';
   import { createExploreAPI } from '../../explore/api';
   import { settingsNavigationTarget, type CardDAVSettingsRequest, type SettingsNavigationTarget } from '../../carddav/navigation';
-  import type { SavedAppearance } from '../../theme/preferences.svelte';
+  import { appearance, type DensityPreference, type ThemePreference } from '../../theme/preferences.svelte';
   import { PeopleInferenceController } from '../../settings/people-inference-controller.svelte';
   import { runOperationAction } from '../../operations/actions';
   import type { OperationsController } from '../../operations/controller.svelte';
@@ -69,6 +69,12 @@
   import SettingsOverview from './SettingsOverview.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
 
+  // Theme and density live in this browser, so they apply at once and stay
+  // out of Save changes.
+  const browserField = { group: 'browser', kind: 'string', description: '', restart_required: false } as const;
+  const THEME_FIELD: SettingState = { ...browserField, key: 'theme', label: 'Theme', options: ['system', 'light', 'dark'] };
+  const DENSITY_FIELD: SettingState = { ...browserField, key: 'density', label: 'Density', options: ['compact', 'comfortable'] };
+
   type SecretUpdate = { action: 'set'; value: string } | { action: 'clear' };
   type SettingUpdate = GeneratedSettingUpdate;
   type ProviderSetting = GeneratedPersonEnrichmentProviderSetting;
@@ -86,7 +92,7 @@
     onSources = () => undefined,
     onOpenStatus = () => undefined,
     onCardDAVRequestConsumed = () => undefined,
-    onAppearanceSaved = () => undefined,
+    onSearchModeSaved = () => undefined,
     onStatusChange = () => undefined,
     onDirectoryChange,
     onOpenPerson,
@@ -101,7 +107,7 @@
     onOpenStatus?: (authority: OperationStatusAuthority) => void;
     onCategoryChange?: (categoryID: string) => void;
     onCardDAVRequestConsumed?: (key: number) => void;
-    onAppearanceSaved?: (saved: SavedAppearance) => void;
+    onSearchModeSaved?: (mode: string) => void;
     onStatusChange?: () => void;
     onDirectoryChange?: () => void | Promise<void>;
     onOpenPerson?: (personID: number) => void;
@@ -532,21 +538,6 @@
     return isDirty(key) || Object.entries(EDITED_WITH).some(([other, owner]) => owner === key && isDirty(other));
   }
 
-  const APPEARANCE_FIELDS: Readonly<Record<string, keyof SavedAppearance>> = {
-    'web.theme': 'theme',
-    'web.density': 'density',
-    'web.default_search_mode': 'defaultSearchMode',
-  };
-  function savedAppearance(saved: readonly SettingState[], keys: ReadonlySet<string>): SavedAppearance | undefined {
-    const result: SavedAppearance = {};
-    for (const setting of saved) {
-      const field = Object.hasOwn(APPEARANCE_FIELDS, setting.key) ? APPEARANCE_FIELDS[setting.key] : undefined;
-      const value = setting.value && 'string' in setting.value ? setting.value.string : undefined;
-      if (field && keys.has(setting.key) && typeof value === 'string') result[field] = value;
-    }
-    return Object.keys(result).length > 0 ? result : undefined;
-  }
-
   async function saveSettings() {
     if (configSaving || dirtyCount === 0) return;
     const updates: SettingUpdate[] = [
@@ -580,8 +571,11 @@
       credentialETag = response.headers.get('Credential-ETag') ?? result.credential_etag ?? credentialETag;
       discardChanges();
       void Promise.all([focusCategoryHeading(), inference.load()]);
-      const appearance = savedAppearance(result.settings, new Set(updates.map(({ key }) => key)));
-      if (appearance) onAppearanceSaved(appearance);
+      const saved = find('web.default_search_mode');
+      const mode = saved && persistedValue(saved);
+      if (typeof mode === 'string' && updates.some(({ key }) => key === 'web.default_search_mode')) {
+        onSearchModeSaved(mode);
+      }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "Can't save settings.";
     } finally {
@@ -670,8 +664,14 @@
   {/if}
 {/snippet}
 
-<!-- One setting: a switch, a key, or a labelled field. -->
-{#snippet control(setting: SettingState)}
+<!-- One setting: a switch, a key, or a labelled field. A setting kept outside
+     config.toml passes its own value and onchange. -->
+{#snippet control(
+  setting: SettingState,
+  value: unknown = currentValue(setting),
+  onchange: (value: unknown) => void = (next) => setDraft(setting.key, next),
+  describedBy?: string,
+)}
   {@const text = rowLabel(setting)}
   {@const on = Boolean(currentValue(setting))}
   {@const locked = sharedLocked(setting)}
@@ -684,7 +684,7 @@
     tabindex="-1"
   >
     {#if isSwitch(setting)}
-      <Toggle ariaLabel={text} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
+      <Toggle ariaLabel={text} ariaDescribedby={describedBy} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
       <span class="setting__label">{text}</span>
       {#if setting.key === 'vector.enabled' && locked}
         <div class="setting__notice"><InlineNotice tone="info" message="Using the shared search server" /></div>
@@ -739,9 +739,9 @@
           <SettingField
             {setting}
             label={text}
-            value={currentValue(setting)}
+            {value}
             optionLabels={OPTION_LABELS[setting.key]}
-            onchange={(value) => setDraft(setting.key, value)}
+            {onchange}
           />
         {/if}
       </div>
@@ -781,13 +781,14 @@
       <div class="rows">
       {#each block.rows as row, rowIndex (rowIndex)}
         {@const fields = rowFields(row)}
+        {@const hintId = rowIndex === 0 && !block.title && block.description ? `setting-block-hint-${block.section ?? index}` : undefined}
         {#if fields.length > 0}
           <div class="row">
             <div class="fields">
-              {#each fields as setting (setting.key)}{@render control(setting)}{/each}
+              {#each fields as setting (setting.key)}{@render control(setting, undefined, undefined, fields.length === 1 ? hintId : undefined)}{/each}
             </div>
             <!-- An untitled block's description belongs to the switch that leads it. -->
-            {#if rowIndex === 0 && !block.title && block.description}<p class="setting__hint">{block.description}</p>{/if}
+            {#if hintId}<p id={hintId} class="setting__hint">{block.description}</p>{/if}
           </div>
         {/if}
       {/each}
@@ -851,7 +852,17 @@
               {@render featureStatus(features.filter(row => row.id === 'message_embedding').map(row => row.action?.kind === 'settings' ? { ...row, action: undefined } : row))}
             {/if}
 
-            {@render blocks(layout.blocks)}
+            {#if activeId === 'browser'}
+              <div class="rows">
+                <div class="fields">
+                  {@render control(THEME_FIELD, appearance.theme, (value) => appearance.setTheme(value as ThemePreference))}
+                  {@render control(DENSITY_FIELD, appearance.density, (value) => appearance.setDensity(value as DensityPreference))}
+                </div>
+                {@render blocks(layout.blocks)}
+              </div>
+            {:else}
+              {@render blocks(layout.blocks)}
+            {/if}
 
             {#if activeId === 'people_catalog'}
               <section class="block" aria-label="Providers">

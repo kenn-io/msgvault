@@ -93,7 +93,6 @@ func (s *Store) ScopedToSync(sourceID, syncRunID int64) *Store {
 		backfillFTSBatchErrHook:               base.backfillFTSBatchErrHook,
 		attachmentRoleRepairPreparedHook:      base.attachmentRoleRepairPreparedHook,
 		cardDAVConflictResolveSnapshotHook:    base.cardDAVConflictResolveSnapshotHook,
-		cardDAVTombstonePrepareSnapshotHook:   base.cardDAVTombstonePrepareSnapshotHook,
 		identityMatchAcceptBeforeDecisionHook: base.identityMatchAcceptBeforeDecisionHook,
 		identityMatchReviewAfterDecisionHook:  base.identityMatchReviewAfterDecisionHook,
 		personOperationBeforeIdentityLockHook: base.personOperationBeforeIdentityLockHook,
@@ -1354,17 +1353,42 @@ const latestMessageAttachmentRepairQuery = `SELECT MAX(i.id) FROM sync_run_items
 		(SELECT sm.original_message_id FROM source_merge_messages sm WHERE sm.message_id = m.id), m.source_message_id))
 	AND ` + attachmentRepairIdentityMatch
 
+// deferredAttachmentRepairsQuery binds (sourceID, sourceID, status). It selects
+// by the same identities and latest outcome as latestMessageAttachmentRepairQuery.
+//
+// Every Gmail sync runs this, so its cost follows the few recorded repairs, not
+// the source's messages. CROSS JOIN keeps SQLite from starting at messages.
+// PostgreSQL treats CROSS JOIN plus WHERE as an ordinary inner join.
+const deferredAttachmentRepairsQuery = `
+	WITH item AS (
+		SELECT i.id, i.source_message_id, r.source_id
+		FROM sync_run_items i CROSS JOIN sync_runs r
+		WHERE i.phase = 'attachment_repair' AND r.id = i.sync_run_id
+	), outcome AS (
+		SELECT m.id AS message_id, item.id AS item_id
+		FROM item CROSS JOIN messages m
+		WHERE item.source_id = ? AND m.source_id = item.source_id
+		  AND m.source_message_id = item.source_message_id
+		UNION ALL
+		SELECT sm.message_id, item.id
+		FROM item CROSS JOIN source_merge_messages sm
+		WHERE sm.original_source_id = item.source_id
+		  AND sm.original_message_id = item.source_message_id
+	), latest AS (
+		SELECT message_id, MAX(item_id) AS item_id FROM outcome GROUP BY message_id
+	)
+	SELECT m.id, m.source_message_id, i.error_message
+	FROM latest CROSS JOIN sync_run_items i CROSS JOIN messages m
+	WHERE i.id = latest.item_id AND m.id = latest.message_id
+	  AND m.source_id = ? AND m.deleted_at IS NULL AND i.status = ?
+	ORDER BY i.id, m.id`
+
 // ListDeferredAttachmentRepairsContext reads the latest attachment repair
 // outcome per archived identity. These outcomes outlive the acquisition replay
 // boundary and are independent of fetch, ingest and remote image outcomes.
 func (s *Store) ListDeferredAttachmentRepairsContext(ctx context.Context, sourceID int64) ([]DeferredAttachmentRepair, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.source_message_id, i.error_message
-		FROM messages m
-		JOIN sync_run_items i ON i.id = (`+latestMessageAttachmentRepairQuery+`)
-		WHERE m.source_id = ? AND m.deleted_at IS NULL AND i.status = ?
-		ORDER BY i.id
-	`, sourceID, SyncRunItemStatusSkipped)
+	rows, err := s.db.QueryContext(ctx, deferredAttachmentRepairsQuery,
+		sourceID, sourceID, SyncRunItemStatusSkipped)
 	if err != nil {
 		return nil, fmt.Errorf("list deferred attachment repairs: %w", err)
 	}

@@ -3,6 +3,7 @@ package microsoft
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -206,8 +207,14 @@ func (m *GraphManager) TokenPath(email string) string {
 // persists the token. Unlike Manager.Authorize there is no IMAP scope
 // correction step — Graph scopes are identical across account types.
 func (m *GraphManager) Authorize(ctx context.Context, email string) error {
+	return m.AuthorizeWithOutput(ctx, email, os.Stdout, os.Stderr)
+}
+
+// AuthorizeWithOutput streams sign-in instructions to the invoking client.
+func (m *GraphManager) AuthorizeWithOutput(ctx context.Context, email string, out, stderr io.Writer) error {
 	scopes := m.scopes
 	d := m.delegate()
+	d.authOutput, d.authError = out, stderr
 	token, nonce, err := d.doBrowserFlow(ctx, email, scopes)
 	if err != nil {
 		return err

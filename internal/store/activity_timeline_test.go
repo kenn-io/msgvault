@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -688,6 +689,7 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 }
 
 func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	const phone, email = "+15550100", "alex@example.test"
 	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -711,7 +713,8 @@ func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
 		{"the owner reads the profile with an email address", "whatsapp", false, true, "", phone, email},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := storetest.New(t)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			contact, err := f.Store.EnsureParticipantByPhone(t.Context(), phone, phone, tc.identifier)
 			require.NoError(t, err)
 			if tc.merged {

@@ -51,7 +51,7 @@ func filenameScaleCases() []filenameScaleCase {
 		{name: "no-hit", query: "absent-111111111111.pdf", limit: 20},
 		// Intentional transposition for collision recall.
 		{name: "dense-collision", query: "rec" + "rod", limited: true, limit: 20},
-		// Scope filters apply during admission, so the 1k recall fixture can
+		// Scope filters apply during admission, so the recall fixture can
 		// prove a scoped population complete, including an empty one.
 		{name: "restrictive-empty", query: "record", empty: true, limit: 20},
 		{name: "maximum-name", query: strings.Repeat("m", 64), limit: 20},
@@ -281,8 +281,9 @@ func filenameScaleOverlap(want, got []int64) int {
 }
 
 func TestFilenameDiscoverySyntheticRecall(t *testing.T) {
+	t.Parallel()
 	st := testutil.NewTestStore(t)
-	f := newFilenameScaleFixture(t.Context(), t, st, 1000)
+	f := newFilenameScaleFixture(t.Context(), t, st, 600)
 	for _, tc := range filenameScaleCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)

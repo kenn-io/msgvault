@@ -171,8 +171,10 @@ initialization, a DuckDB query, and the embedded Web UI and its JavaScript
 asset. The runtime smoke also starts from environment variables without a
 config file and verifies that its minted daemon key survives a restart.
 `scripts/smoke-container.sh` repeats these checks in the loaded image
-with networking disabled. These commands build and check local artifacts; they
-do not publish them.
+with networking disabled, and waits for the image's health check to pass. The
+runtime image is distroless, so both mount Busybox for the shell and tools that
+`scripts/smoke-image.sh` needs. These commands build and check local artifacts;
+they do not publish them.
 
 Repository-owned release-publishing workflows and the old release/tagging
 scripts have been removed. Pushing a tag no longer invokes those publishers. The
@@ -842,6 +844,10 @@ upgrade procedure.
   from the shared UI toolkit
 - **TUI**: Bubble Tea for model/update, lipgloss for styling
 - **Database**: All DB operations through the `Store` struct (`internal/store`)
+  or a repository package built on `Store.Core()`. `internal/store/carddavrepo`
+  owns transactions that touch only CardDAV tables. Keep Store from importing it,
+  or every CardDAV edit rebuilds Store and its callers again. Statements that both
+  run belong in `internal/store/carddavrecord` and take the caller's transaction.
 - **Error handling**: Return `error`, wrap with context via `fmt.Errorf`
 - **Tests**: Table-driven tests
 - **Cancellation**: Context-based cancellation for long operations

@@ -140,6 +140,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/chatresume \
 	./internal/chatwoot \
 	./internal/circleback \
+	./internal/cliarchive \
 	./internal/cliauth \
 	./internal/cliscope \
 	./internal/collectionops \
@@ -176,6 +177,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/imapsync \
 	./internal/imazingcsv \
 	./internal/imessage \
+	./internal/importcmd \
 	./internal/importer \
 	./internal/importer/mboxzip \
 	./internal/inline \
@@ -247,6 +249,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/carddavrepo \
 	./internal/store/carddavtest \
 	./internal/store/chatdedup \
 	./internal/store/conversationtest \
@@ -262,6 +265,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/searchoperators \
 	./internal/store/storerecords \
 	./internal/store/subsetcopy \
+	./internal/store/sweep \
 	./internal/store/syncstatus \
 	./internal/store/valuetest \
 	./internal/store/visibility \

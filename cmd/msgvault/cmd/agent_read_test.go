@@ -29,7 +29,7 @@ func TestShowThreadDelegatedThroughRoot(t *testing.T) {
 	previousCheck := remoteAPISchemaCheckEnabled
 	remoteAPISchemaCheckEnabled = true
 	t.Cleanup(func() { remoteAPISchemaCheckEnabled = previousCheck })
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.org", "message-1", "Plan", "Synthetic reply")
 	requirements.NoError(err)
 	other, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "other@example.org", "message-2", "Other", "Outside the grant")
@@ -92,7 +92,7 @@ func TestRemoteAgentReadCommands(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	src, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "message-1", "glacier", "synthetic body")
 	requirements.NoError(err)
 	requirements.NoError(testutil.CheckMessageCodes(t.Context(), st))

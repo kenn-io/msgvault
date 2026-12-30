@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -86,6 +87,11 @@ func TestMuesliWatchFailureReasonsDoNotEchoValues(t *testing.T) {
 }
 
 func TestMuesliWatchBusyMessageDoesNotEchoDaemonValues(t *testing.T) {
+	synctest.Test(t, testMuesliWatchBusyMessage)
+}
+
+func testMuesliWatchBusyMessage(t *testing.T) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 	oldWatch, oldID := syncMuesliWatch, syncMuesliMeetingID
@@ -102,7 +108,7 @@ func TestMuesliWatchBusyMessageDoesNotEchoDaemonValues(t *testing.T) {
 	var requests atomic.Int32
 	// Exercise the daemon's existing operation_in_progress HTTP contract.
 	// A scheduled-sync gate label can contain account identity values.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/api/v1/import/muesli", r.URL.Path)
 		assert.Equal("synthetic-owner-key", r.Header.Get("X-Api-Key"))
 		w.Header().Set("Content-Type", "application/json")
@@ -114,9 +120,11 @@ func TestMuesliWatchBusyMessageDoesNotEchoDaemonValues(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"unchanged","source_id":1}`))
 		cancel()
 	}))
-	defer server.Close()
+	previousTransport := http.DefaultTransport
+	http.DefaultTransport = server.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = previousTransport })
 	cfg := config.NewDefaultConfig()
-	cfg.Remote = config.RemoteConfig{URL: server.URL, APIKey: "synthetic-owner-key", AllowInsecure: true}
+	cfg.Remote = config.RemoteConfig{URL: "http://127.0.0.1", APIKey: "synthetic-owner-key", AllowInsecure: true}
 	off := false
 	cfg.Muesli = []config.MuesliSource{{Identifier: "recorder", AccountEmail: "user@example.com", DBPath: path, Contacts: &off, Enabled: true, Schedule: "* * * * *"}}
 	command := &cobra.Command{Use: "sync-muesli"}

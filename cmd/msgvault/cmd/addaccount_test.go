@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/oauth"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -75,7 +74,6 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 				source, err := s.GetOrCreateSource("gmail", "user@acme.com")
 				require.NoError(err, "create source")
 				require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{String: "acme", Valid: true}), "set oauth_app")
-				_ = s.Close()
 
 				tokensDir := filepath.Join(tmpDir, "tokens")
 				require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir")
@@ -203,6 +201,7 @@ func TestAddAccount_CalendarOnlyTokenRequiresGmailReauth(t *testing.T) {
 
 	require := require.New(t)
 	tmpDir := t.TempDir()
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 	tokensDir := filepath.Join(tmpDir, "tokens")
 	require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -248,10 +247,6 @@ func TestAddAccount_CalendarOnlyTokenRequiresGmailReauth(t *testing.T) {
 	err = root.ExecuteContext(ctx)
 	require.Error(err, "calendar-only token must trigger Gmail reauthorization")
 
-	s, err := store.Open(filepath.Join(tmpDir, "msgvault.db"))
-	require.NoError(err, "open store")
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema(), "init schema")
 	src, err := findGmailSource(s, "user@example.com")
 	require.ErrorIs(err, errGmailSourceNotFound)
 	require.Nil(src)
@@ -263,7 +258,7 @@ func TestAddAccount_FullGmailScopeTokenCanBeReused(t *testing.T) {
 
 	require := require.New(t)
 	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "msgvault.db")
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 	tokensDir := filepath.Join(tmpDir, "tokens")
 	require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -318,10 +313,6 @@ func TestAddAccount_FullGmailScopeTokenCanBeReused(t *testing.T) {
 
 	require.NoError(root.ExecuteContext(ctx))
 
-	s, err := store.Open(dbPath)
-	require.NoError(err, "open store")
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema(), "init schema")
 	src, err := findGmailSource(s, "user@example.com")
 	require.NoError(err, "find gmail source")
 	require.NotNil(src, "expected Gmail source to be registered")
@@ -356,7 +347,6 @@ func TestAddAccount_RebindWithExistingToken(t *testing.T) {
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "old-app", Valid: true,
 	}), "set oauth_app")
-	_ = s.Close()
 
 	// Write a fake token file
 	tokensDir := filepath.Join(tmpDir, "tokens")
@@ -425,11 +415,8 @@ func TestAddAccount_RebindWithExistingToken(t *testing.T) {
 	assert.False(os.IsNotExist(statErr), "token file was deleted during rebind")
 
 	// Binding should be updated to "new-app"
-	s2, err := store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	defer func() { _ = s2.Close() }()
 
-	src, err := findGmailSource(s2, "user-a@example.com")
+	src, err := findGmailSource(s, "user-a@example.com")
 	require.NoError(err, "find source")
 	require.NotNil(src, "source not found after rebind")
 	assert.True(src.OAuthApp.Valid && src.OAuthApp.String == "new-app",
@@ -452,7 +439,6 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "old-app", Valid: true,
 	}), "set oauth_app")
-	_ = s.Close()
 
 	secretsPath := filepath.Join(tmpDir, "secret.json")
 	require.NoError(os.WriteFile(
@@ -507,11 +493,8 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 	require.Error(err, "expected error from cancelled auth")
 
 	// Binding should still be "old-app"
-	s2, err := store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	defer func() { _ = s2.Close() }()
 
-	src, err := findGmailSource(s2, "user@acme.com")
+	src, err := findGmailSource(s, "user@acme.com")
 	require.NoError(err, "find source")
 	require.NotNil(src, "source not found")
 	assert.True(t, src.OAuthApp.Valid && src.OAuthApp.String == "old-app",
@@ -535,7 +518,6 @@ func TestAddAccount_HeadlessExplicitEmptyOAuthApp(t *testing.T) {
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "acme", Valid: true,
 	}), "set oauth_app")
-	_ = s.Close()
 
 	// Save/restore globals
 	savedCfg := cfg
@@ -599,7 +581,7 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 
 		assert, require := assert.New(t), require.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -649,10 +631,6 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 
 		require.NoError(root.ExecuteContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{})))
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
 		src, err := findGmailSource(s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
@@ -690,7 +668,7 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -743,10 +721,6 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 		root.SetContext(execCtx)
 		require.NoError(root.ExecuteContext(execCtx))
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
 		src, err := findGmailSource(s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
@@ -774,7 +748,7 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -840,10 +814,6 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 			"deferred notice fired in same invocation that applied the migration; logs:\n%s", logs)
 		assert.Contains(logs, "legacy identity migrated", "expected applied notice in logs")
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
 		src, err := findGmailSource(s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
@@ -870,7 +840,7 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 
 		require := require.New(t)
 		tmpDir := t.TempDir()
-		dbPath := filepath.Join(tmpDir, "msgvault.db")
+		s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		tokensDir := filepath.Join(tmpDir, "tokens")
 		require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
@@ -928,10 +898,6 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 
 		require.NoError(root.ExecuteContext(testInvocationContext(gmailProfileContext(t, "user@example.com"), cfg, invocationOptions{})))
 
-		s, err := store.Open(dbPath)
-		require.NoError(err, "reopen store")
-		defer func() { _ = s.Close() }()
-
 		src, err := findGmailSource(s, "user@example.com")
 		require.NoError(err, "find source")
 		require.NotNil(src, "source not found")
@@ -956,6 +922,7 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 		logger := testLoggerValue()
 
 		tmpDir := t.TempDir()
+		testutil.WriteSQLiteTestArchive(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		savedCfg := cfg
 		savedLogger := logger
@@ -1012,6 +979,7 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 		logger := testLoggerValue()
 
 		tmpDir := t.TempDir()
+		testutil.WriteSQLiteTestArchive(t, filepath.Join(tmpDir, "msgvault.db"))
 
 		savedCfg := cfg
 		savedLogger := logger

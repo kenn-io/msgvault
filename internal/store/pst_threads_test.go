@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -75,12 +76,13 @@ func TestPstThreadReconciliation(t *testing.T) {
 }
 
 func TestPstThreadAliasEligibility(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	for _, state := range []string{"unique", "duplicate", "hidden", "cross source", "cycle"} {
 		t.Run(state, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			f := storetest.New(t)
-			st := f.Store
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			parent, parentConv := pstThreadMessage(t, st, f.Source.ID, "old-parent", "parent@example.test")
 			child, childConv := pstThreadMessage(t, st, f.Source.ID, "parent@example.test", "child@example.test")
 			switch state {

@@ -28,7 +28,6 @@ import (
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
-	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/discord"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -1058,7 +1057,7 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		{name: "inline explicit probe", args: []string{"sync-inline", "--probe=true"}},
 		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "forced inside interval", args: []string{"sync-teams", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
-		{name: "default when due", args: []string{"sync-calendar"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "default when due", args: []string{"sync-granola"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "skip when due", args: []string{"sync-slack", "--no-build-cache"}},
 		{name: "shutdown skips forced refresh", args: []string{"sync-teams", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
 	} {
@@ -1188,199 +1187,6 @@ func TestStoreAPIAdapterServesSourceStatus(t *testing.T) {
 	assert.Equal(store.SyncStatusCompleted, got.LastSuccessfulSync.Status, "LastSuccessfulSync.Status")
 }
 
-func TestStoreAPIAdapterRunCLISyncDefersPacking(t *testing.T) {
-	tests := []struct {
-		name           string
-		predecessorErr error
-	}{
-		{name: "success"},
-		{name: "failure", predecessorErr: errors.New("sync subprocess failed")},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			f := packfixture.New(t, attachmentjobs.New, true)
-			hash := f.AddLoose([]byte("CLI sync attachment payload"))
-			adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
-			var events []api.CLISyncEvent
-			runnerCalls := 0
-
-			err := adapter.runCLISyncWithRunner(
-				t.Context(),
-				api.CLISyncRequest{Email: "alice@example.com"},
-				func(event api.CLISyncEvent) error {
-					events = append(events, event)
-					return nil
-				},
-				func(_ context.Context, args []string, _ func(string, string) error) error {
-					runnerCalls++
-					assert.Equal([]string{"sync", "--", "alice@example.com"}, args)
-					assert.Nil(f.PackedEntry(hash), "packing must follow subprocess success")
-					return tt.predecessorErr
-				},
-			)
-
-			if tt.predecessorErr != nil {
-				require.ErrorIs(err, tt.predecessorErr)
-			} else {
-				require.NoError(err)
-			}
-			assert.Equal(1, runnerCalls)
-			assert.Nil(f.PackedEntry(hash))
-			assert.NotContains(f.Logs.String(), "automatic attachment maintenance complete")
-			assert.Empty(events)
-			assert.True(f.Maintenance.PackPending())
-		})
-	}
-}
-
-func TestCLISyncSubprocessArgs(t *testing.T) {
-	assert.Equal(t, []string{"sync", "--recover-expired-history", "--source-id", "42"}, cliSyncSubprocessArgs(api.CLISyncRequest{RecoverExpiredHistory: true, SourceID: 42, SourceIDSet: true}))
-	assert := assert.New(t)
-	assert.Equal(
-		[]string{"sync", "--folder", "INBOX", "--folder", "Archive", "--skip-folder", "Trash", "--", "alice@example.com"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Email:       "alice@example.com",
-			Folders:     []string{"INBOX", "Archive"},
-			SkipFolders: []string{"Trash"},
-		}),
-	)
-	assert.Equal(
-		[]string{"sync", "--folder", "Folder,With,Comma", "--", "alice@example.com"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Email:   "alice@example.com",
-			Folders: []string{"Folder,With,Comma"},
-		}),
-	)
-	assert.Equal(
-		[]string{"sync", "--folder", "Path\\To\\File", "--skip-folder", "Fold,er", "--", "alice@example.com"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Email:       "alice@example.com",
-			Folders:     []string{"Path\\To\\File"},
-			SkipFolders: []string{"Fold,er"},
-		}),
-	)
-	assert.Equal([]string{"sync-full", "--", "-reader@example.org"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{Full: true, Email: "-reader@example.org"}))
-	assert.Equal(
-		[]string{"sync-full", "--query", "label:example", "--noresume", "--before", "2024-03-01", "--after", "2024-01-01", "--limit", "2"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Full: true, Query: "label:example", NoResume: true, Before: "2024-03-01", After: "2024-01-01", Limit: 2,
-		}),
-	)
-}
-
-func TestCLISyncSubprocessArgsIncludesExactSourceID(t *testing.T) {
-	assert.Equal(t,
-		[]string{"sync", "--source-id", "42"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{SourceID: 42, SourceIDSet: true}),
-	)
-	assert.Equal(t,
-		[]string{"sync-full", "--source-id", "42", "--sync-operation-id", "operation-1"},
-		cliSyncSubprocessArgs(api.CLISyncRequest{
-			Full: true, SourceID: 42, SourceIDSet: true, OperationID: "operation-1",
-		}),
-	)
-}
-
-func TestStoreAPIAdapterCanceledSyncOperationIsFailed(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	_, err := f.Store.CreateSyncOperation(f.Source.ID, "operation-1")
-	require.NoError(err)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	adapter := &storeAPIAdapter{store: f.Store}
-
-	err = adapter.runCLISyncOperationWithRunner(
-		ctx,
-		api.CLISyncRequest{Full: true, OperationID: "operation-1"},
-		nil,
-		func(context.Context, []string, func(string, string) error) error { return nil },
-	)
-
-	require.ErrorIs(err, context.Canceled)
-	op, err := f.Store.GetSyncOperation("operation-1")
-	require.NoError(err)
-	assert.Equal("failed", op.Status)
-	assert.False(op.StartedAt.Valid)
-	assert.True(op.FinishedAt.Valid)
-	assert.Empty(op.Runs)
-}
-
-func TestStoreAPIAdapterInterruptedSyncOperationIsFailed(t *testing.T) {
-	f := storetest.New(t)
-	_, err := f.Store.CreateSyncOperation(f.Source.ID, "operation-1")
-	require.NoError(t, err)
-	adapter := &storeAPIAdapter{store: f.Store}
-	var events []api.CLISyncEvent
-	err = adapter.runCLISyncOperationWithRunner(t.Context(), api.CLISyncRequest{Full: true, OperationID: "operation-1"}, func(event api.CLISyncEvent) error {
-		events = append(events, event)
-		return nil
-	}, func(_ context.Context, _ []string, emit func(string, string) error) error {
-		require.NoError(t, emit("outcome", "interrupted"))
-		return errors.New(cliSubprocessExitSentinel)
-	})
-	require.EqualError(t, err, cliSubprocessExitSentinel)
-	assert.Equal(t, []api.CLISyncEvent{{Type: "outcome", Data: "interrupted"}}, events)
-	op, err := f.Store.GetSyncOperation("operation-1")
-	require.NoError(t, err)
-	assert.Equal(t, "failed", op.Status)
-}
-
-type interruptedSyncAdapter struct{ *storeAPIAdapter }
-
-func (a interruptedSyncAdapter) RunCLISync(ctx context.Context, req api.CLISyncRequest, emit func(api.CLISyncEvent) error) error {
-	return a.runCLISyncOperationWithRunner(ctx, req, emit, func(ctx context.Context, args []string, emit func(string, string) error) error {
-		return classifyDaemonCLIWaitErr(helperProcessCommand(ctx, "interrupted").Run(), args, emit)
-	})
-}
-
-func TestInterruptedSyncStreamFailsWithoutOutcomeHandling(t *testing.T) {
-	f := storetest.New(t)
-	adapter := interruptedSyncAdapter{&storeAPIAdapter{store: f.Store}}
-	srv := api.NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, adapter, nil, slog.New(slog.DiscardHandler))
-	httpServer := httptest.NewServer(srv.Router())
-	t.Cleanup(httpServer.Close)
-	client, err := daemonclient.New(daemonclient.Config{URL: httpServer.URL, AllowInsecure: true, RequestMode: daemonclient.RequestModeCLI})
-	require.NoError(t, err)
-	defer func() { _ = client.Close() }()
-	err = client.RunCLISync(t.Context(), daemonclient.CLISyncRequest{Full: true}, func(string, string) error { return nil })
-	require.ErrorContains(t, err, cliSubprocessExitSentinel)
-}
-
-func TestStoreAPIAdapterFinalizesSyncOperationAfterRunnerReturns(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	_, err := f.Store.CreateSyncOperation(f.Source.ID, "operation-1")
-	require.NoError(err)
-	adapter := &storeAPIAdapter{store: f.Store}
-
-	err = adapter.runCLISyncOperationWithRunner(
-		t.Context(),
-		api.CLISyncRequest{Full: true, OperationID: "operation-1"},
-		nil,
-		func(context.Context, []string, func(string, string) error) error {
-			runID, err := f.Store.StartSyncOperation(t.Context(), f.Source.ID, "operation-1")
-			require.NoError(err)
-			require.NoError(f.Store.CompleteSyncContext(t.Context(), runID, "cursor"))
-			op, err := f.Store.GetSyncOperation("operation-1")
-			require.NoError(err)
-			assert.Equal("running", op.Status)
-			return nil
-		},
-	)
-
-	require.NoError(err)
-	op, err := f.Store.GetSyncOperation("operation-1")
-	require.NoError(err)
-	assert.Equal("done", op.Status)
-}
-
 func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -1390,7 +1196,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 	}{
 		{
 			name:        "allowlisted success",
-			args:        []string{importMboxCommand, "archive.mbox"},
+			args:        []string{"backfill-slack-media"},
 			wantPending: true,
 		},
 		{
@@ -1582,11 +1388,6 @@ func TestStoreAPIAdapterRepackAfterSuccessfulRemovalOnly(t *testing.T) {
 	}{
 		{name: "successful account removal", args: []string{"remove-account", "alice@example.com", "--yes"}, wantRemoved: true},
 		{name: "failed account removal", args: []string{"remove-account", "alice@example.com", "--yes"}, predecessorErr: errors.New("remove failed")},
-		{name: "successful excluded media purge", args: []string{"purge-excluded-media", "--yes"}, wantRemoved: true},
-		{name: "successful garbage collection", args: []string{"gc", "--yes"}, wantRemoved: true},
-		{name: "dry run is not a removal", args: []string{"purge-excluded-media", "--dry-run"}},
-		{name: "unconfirmed purge is not a removal", args: []string{"purge-excluded-media"}},
-		{name: "failed excluded media purge", args: []string{"purge-excluded-media", "--yes"}, predecessorErr: errors.New("purge failed")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2635,11 +2436,10 @@ func TestDeletionMarkQueuesCacheRefresh(t *testing.T) {
 				modes = append(modes, mode)
 				return nil
 			})
-			adapter := &storeAPIAdapter{config: cfg, cacheJobs: jobs}
-			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: args}, nil,
-				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-					return nil
-				})
+			f := storetest.New(t)
+			args[3] = strconv.FormatInt(f.CreateMessage("mark"), 10)
+			adapter := &storeAPIAdapter{config: cfg, store: f.Store, cacheJobs: jobs}
+			err := adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, nil)
 			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
 			require.True(t, jobs.WaitContext(ctx))

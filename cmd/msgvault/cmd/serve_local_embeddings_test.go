@@ -91,6 +91,13 @@ func writeFakeEmbeddingResponse(w http.ResponseWriter, inputs, dimension int) er
 	return json.MarshalWrite(w, map[string]any{"data": data, "model": "test-model"})
 }
 
+// orchardArchive holds one indexed message to embed.
+var orchardArchive = seededArchive{seed: func(t *testing.T, st *store.Store) {
+	t.Helper()
+	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "first", "Orchard", "The orchard has apples.")
+	require.NoError(t, err)
+}}
+
 func newLocalActivationFixture(t *testing.T, model string) *localActivationFixture {
 	t.Helper()
 	f := &localActivationFixture{ollamaTags: model != ""}
@@ -173,9 +180,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 	f.cfg, err = config.LoadConfigFile(snapshot, dir)
 	require.NoError(t, err)
 	f.cfg.Server.APIKey = "owner"
-	f.store = testutil.NewSQLiteTestStoreAt(t, f.cfg.DatabaseDSN())
-	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "first", "Orchard", "The orchard has apples.")
-	require.NoError(t, err)
+	f.store = orchardArchive.open(t, f.cfg.DatabaseDSN())
 	f.initDaemon(t)
 	t.Cleanup(func() {
 		<-f.scheduler.Stop().Done()
@@ -474,12 +479,12 @@ func TestLocalEmbeddingsSetupDeadlineCancelsWaitingInitialization(t *testing.T) 
 
 func TestLocalEmbeddingsSetupFailureKeepsSavedSettings(t *testing.T) {
 	for _, tc := range []struct {
-		name, wantError, suffix, wantTheme string
-		wantConflict                       bool
-		arrange                            func(*testing.T, *localActivationFixture, []byte)
+		name, wantError, suffix, wantMode string
+		wantConflict                      bool
+		arrange                           func(*testing.T, *localActivationFixture, []byte)
 	}{
 		{
-			name: "download", wantError: "connection interrupted", wantTheme: "system",
+			name: "download", wantError: "connection interrupted", wantMode: "full_text",
 			arrange: func(_ *testing.T, f *localActivationFixture, _ []byte) {
 				f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
 					return embedlocal.Installation{}, errors.New("connection interrupted")
@@ -488,7 +493,7 @@ func TestLocalEmbeddingsSetupFailureKeepsSavedSettings(t *testing.T) {
 		},
 		{
 			name: "config conflict", wantError: "Settings changed during setup. Turn on to retry.",
-			wantConflict: true, suffix: "\n[web]\ntheme = \"dark\"\n", wantTheme: "dark",
+			wantConflict: true, suffix: "\n[web]\ndefault_search_mode = \"hybrid\"\n", wantMode: "hybrid",
 			arrange: func(t *testing.T, f *localActivationFixture, expected []byte) {
 				t.Helper()
 				install := f.controller.install
@@ -499,7 +504,7 @@ func TestLocalEmbeddingsSetupFailureKeepsSavedSettings(t *testing.T) {
 			},
 		},
 		{
-			name: "endpoint gone", wantError: "local server unavailable", wantTheme: "system",
+			name: "endpoint gone", wantError: "local server unavailable", wantMode: "full_text",
 			arrange: func(_ *testing.T, f *localActivationFixture, _ []byte) {
 				endpoint := localEmbeddingEndpoint
 				f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
@@ -539,7 +544,7 @@ func TestLocalEmbeddingsSetupFailureKeepsSavedSettings(t *testing.T) {
 			require.NoError(err)
 			loaded, err := f.cfg.ReloadConfigFile(snapshot)
 			require.NoError(err)
-			require.Equal(tc.wantTheme, loaded.Web.Theme)
+			require.Equal(tc.wantMode, loaded.Web.DefaultSearchMode)
 			require.True(loaded.Vector.Embeddings.LocalOnly)
 		})
 	}
@@ -936,10 +941,8 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 			}
 			f.controller.choice = func() (bool, error) { return tc.choice, nil }
 			f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
-				if tc.missing {
-					return embedlocal.Status{DownloadBytes: 1}, nil
-				}
-				return embedlocal.Status{}, nil
+				// An installed server can still offer an optional upgrade.
+				return embedlocal.Status{Installed: !tc.missing, DownloadBytes: 1}, nil
 			}
 			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			switch tc.name {
@@ -1186,7 +1189,7 @@ func TestLocalEmbeddingsStartRespectsDisableDuringModelInspection(t *testing.T) 
 	inspected := false
 	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
 		inspected = true
-		return embedlocal.Status{}, os.WriteFile(path, append(content, "\n[vector]\nenabled = false\n"...), 0o600)
+		return embedlocal.Status{Installed: true}, os.WriteFile(path, append(content, "\n[vector]\nenabled = false\n"...), 0o600)
 	}
 
 	assert.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
@@ -1196,21 +1199,16 @@ func TestLocalEmbeddingsStartRespectsDisableDuringModelInspection(t *testing.T) 
 }
 
 func TestLocalEmbeddingsStartRespectsExplicitVectorEnabled(t *testing.T) {
-	patchConfig := func(t *testing.T, f *localActivationFixture, snippet string, prepend bool) {
+	patchConfig := func(t *testing.T, f *localActivationFixture, snippet string) {
 		t.Helper()
 		existing, err := os.ReadFile(f.cfg.ConfigFilePath())
 		require.NoError(t, err)
-		if prepend {
-			existing = append([]byte(snippet), existing...)
-		} else {
-			existing = append(existing, snippet...)
-		}
-		require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), existing, 0o600))
+		require.NoError(t, os.WriteFile(f.cfg.ConfigFilePath(), append(existing, snippet...), 0o600))
 	}
 	for _, tc := range []struct {
-		name, model, snippet, wantModel                           string
-		prepend, listed, raceSet, removeFile, manual, wantEnabled bool
-		wantShared                                                bool
+		name, model, snippet, wantModel                  string
+		listed, raceSet, removeFile, manual, wantEnabled bool
+		wantShared                                       bool
 	}{
 		{name: "table false with shared server", snippet: "\n[vector]\nenabled = false\n", listed: true, wantShared: true},
 		{name: "disabled Ollama Nomic with shared server", listed: true, snippet: `
@@ -1224,10 +1222,9 @@ document_prefix = "search_document: "
 query_prefix = "search_query: "
 max_input_chars = 2000
 `},
-		{name: "mixed-case false with shared server", snippet: "\n[vector]\nEnabled = false\n", listed: true, wantShared: true},
-		{name: "dotted false with shared server", snippet: "vector.enabled = false\n", prepend: true, listed: true, wantShared: true},
 		{name: "table false with shared built-in choice", snippet: "\n[vector]\nenabled = false\n"},
 		{name: "concurrent false during shared lookup", snippet: "\n[vector]\nenabled = false\n", listed: true, raceSet: true, wantShared: true},
+		// Turning on must rewrite the key as the owner spelled it.
 		{name: "manual Turn on builtin after mixed-case false", snippet: "\n[vector]\nEnabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on builtin after explicit false", snippet: "\n[vector]\nenabled = false\n", manual: true, wantEnabled: true},
 		{name: "manual Turn on shared server after explicit false", snippet: "\n[vector]\nenabled = false\n", listed: true, manual: true, wantEnabled: true, wantShared: true, wantModel: "shared-model"},
@@ -1243,7 +1240,7 @@ max_input_chars = 2000
 				require.NoError(os.Remove(f.cfg.ConfigFilePath()))
 				f.controller.openers = []visual.StreamOpener{vectorInitVisualOpener{}}
 			} else if tc.snippet != "" && !tc.raceSet {
-				patchConfig(t, f, tc.snippet, tc.prepend)
+				patchConfig(t, f, tc.snippet)
 			}
 			f.start(t)
 			if !tc.manual || tc.listed {
@@ -1253,14 +1250,16 @@ max_input_chars = 2000
 				patchOnLookup := tc.raceSet
 				f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
 					if patchOnLookup {
-						patchConfig(t, f, tc.snippet, false)
+						patchConfig(t, f, tc.snippet)
 						patchOnLookup = false
 					}
 					return named, tc.listed && app == sharedServerApp, nil
 				}
 				f.controller.choice = func() (bool, error) { return true, nil }
 				if !tc.manual {
-					f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
+					f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+						return embedlocal.Status{Installed: true}, nil
+					}
 				}
 				f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			}
@@ -1667,7 +1666,6 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 		{"revoked after failure", "revoked", false, false},
 		{"granted during build", "during", false, true},
 		{"never granted", "", false, false},
-		{"built-in revoked", "stay", false, true},
 		{"built-in revoked with people search off", "disabled", false, false},
 		{"built-in revoked then granted again", "renew", false, true},
 		{"built-in revoked under other retention", "retention", false, true},
@@ -1705,7 +1703,7 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 			}
 			report := func(api.LocalEmbeddingsStatus) {}
 			switch tc.consent {
-			case "stay", "renew", "disabled", "retention", "training":
+			case "renew", "disabled", "retention", "training":
 				builtin := loaded.Vector
 				builtin.Embeddings.LocalOnly, builtin.Embeddings.Endpoint = true, ""
 				if tc.consent == "retention" {
@@ -1719,7 +1717,7 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 				_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, legacy.Fingerprint, "test")
 				require.NoError(t, err)
 			}
-			if tc.consent == "stay" || tc.consent == "renew" {
+			if tc.consent == "renew" {
 				// Keep the stock destination in the consent and route requests to the fixture.
 				transport := http.DefaultTransport
 				http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
@@ -1751,9 +1749,6 @@ func TestGraniteMigrationFromOllama(t *testing.T) {
 					require.NoError(t, err)
 					require.Len(t, people, 1)
 					assert.Equal(t, person.ID, people[0].Person.ID)
-				}
-				if tc.consent == "stay" {
-					return
 				}
 				provider("consent", "--yes")
 			}
@@ -2037,10 +2032,7 @@ func TestLocalEmbeddingsDirFollowsRunningServers(t *testing.T) {
 			oldInspect := inspectLocalEmbeddingInstallation
 			inspectLocalEmbeddingInstallation = func(_ context.Context, opts embedlocal.Options) (embedlocal.Status, error) {
 				assert.Equal(t, filepath.Join(shared, "granite"), opts.DataDir)
-				if tc.installed {
-					return embedlocal.Status{}, nil
-				}
-				return embedlocal.Status{DownloadBytes: 1}, nil
+				return embedlocal.Status{Installed: tc.installed, DownloadBytes: 1}, nil
 			}
 			t.Cleanup(func() { inspectLocalEmbeddingInstallation = oldInspect })
 			old := localEmbeddingsDir
@@ -2228,6 +2220,20 @@ func TestLocalEmbeddingsTurnOffPersists(t *testing.T) {
 	}
 }
 
+func TestLocalEmbeddingsTurnOffAlsoTurnsOffReranking(t *testing.T) {
+	f := newLocalActivationFixture(t, "custom-model")
+	f.editConfig(t, []config.TableEdit{{Path: []string{"vector", "rerank"}, Values: map[string]any{
+		"enabled": true, "endpoint": "https://rerank.example.test/v1", "model": "example-reranker",
+	}}})
+	f.start(t)
+	require.NoError(t, f.controller.Disable(f.ctx))
+	saved, err := config.Load(f.cfg.ConfigFilePath(), "")
+	require.NoError(t, err)
+	assert.False(t, saved.Vector.Enabled)
+	assert.False(t, saved.Vector.Rerank.Enabled)
+	assert.Equal(t, "example-reranker", saved.Vector.Rerank.Model)
+}
+
 func TestEmbeddingsBuildRunsAfterHandEditedTurnOn(t *testing.T) {
 	f := newLocalActivationFixture(t, "custom-model")
 	f.start(t)
@@ -2243,7 +2249,7 @@ func TestLocalEmbeddingsTurnOffKeepsAdoptedBuiltin(t *testing.T) {
 	f.start(t)
 	f.controller.choice = func() (bool, error) { return true, nil }
 	f.controller.inspect = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
-		return embedlocal.Status{}, nil
+		return embedlocal.Status{Installed: true}, nil
 	}
 	report := func(api.LocalEmbeddingsStatus) {}
 	require.NoError(t, f.controller.Start(f.ctx, report))

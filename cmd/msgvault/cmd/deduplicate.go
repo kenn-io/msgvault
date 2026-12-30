@@ -5,30 +5,30 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/dedupcmd"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 const deduplicateCommandName = "deduplicate"
 
-var deduplicateCmd = &cobra.Command{
-	Use:     deduplicateCommandName,
-	PreRunE: refuseBlankFlags("account", "collection", "prefer"),
-	Aliases: []string{"dedup", "dedupe"},
-	Short:   "Find and merge duplicate messages within an account",
-	Args: func(cmd *cobra.Command, args []string) error {
-		err := usageErr(cmd, cobra.NoArgs(cmd, args))
-		if err == nil {
-			return nil
-		}
-		if cmd.Flags().Changed("undo") {
-			return withHint(err, "to undo several runs, repeat --undo <batch-id>")
-		}
-		if cmd.Flags().Changed("account") || cmd.Flags().Changed("collection") {
-			return err
-		}
-		return withHint(err, "to deduplicate one account, use --account <name>")
-	},
-	Long: `Find and merge duplicate messages within a single account
+func newDeduplicateCmd(options *dedupcmd.Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     deduplicateCommandName,
+		PreRunE: refuseBlankFlags("account", "collection", "prefer"),
+		Aliases: []string{"dedup", "dedupe"},
+		Short:   "Find and merge duplicate messages within an account",
+		Args: func(cmd *cobra.Command, args []string) error {
+			err := usageErr(cmd, cobra.NoArgs(cmd, args))
+			if err == nil {
+				return nil
+			}
+			if cmd.Flags().Changed("undo") {
+				return withHint(err, "to undo several runs, repeat --undo <batch-id>")
+			}
+			if cmd.Flags().Changed("account") || cmd.Flags().Changed("collection") {
+				return err
+			}
+			return withHint(err, "to deduplicate one account, use --account <name>")
+		},
+		Long: `Find and merge duplicate messages within a single account
 (for example, the same mbox imported twice, or stored MIME that
 generates two copies of the same RFC822 Message-ID inside one ingest
 source). Cross-source comparison requires --collection.
@@ -74,10 +74,15 @@ Use --undo <batch-id> to reverse a previous dedup run. Pass --undo
 multiple times to reverse several batches in one invocation; failures
 on one batch do not skip later batches, and any errors are aggregated
 and reported at the end.`,
-	RunE: runDeduplicate,
+		RunE: runDeduplicate,
+	}
+
+	options.BindFlags(cmd)
+	return cmd
 }
 
 var dedupOptions dedupcmd.Options
+var deduplicateCmd = newDeduplicateCmd(&dedupOptions)
 
 func runDeduplicate(cmd *cobra.Command, _ []string) error {
 	if err := dedupOptions.ValidateChatFlags(); err != nil {
@@ -87,31 +92,10 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
-	logger := state.logger
-	if !isDaemonCLISubprocess() {
-		if dedupOptions.CanUseDaemonRunner() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, nil)
-		}
-		return runDeduplicateInteractiveHTTP(cmd)
+	if dedupOptions.CanUseDaemonRunner() {
+		return runDaemonCLICommandHTTPFromCobra(cmd, nil)
 	}
-
-	var st *store.Store
-	var cleanup func()
-	var err error
-	if dedupOptions.AcrossConversations && dedupOptions.DryRun {
-		st, cleanup, err = openReadOnlyStoreForInvocation(cmd.Context(), state)
-	} else if dedupOptions.AcrossConversations {
-		st, cleanup, err = openInitializedStoreForInvocation(cmd.Context(), state)
-	} else {
-		st, cleanup, err = openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	}
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	return dedupOptions.RunLocal(cmd, st, cfg, logger)
+	return runDeduplicateInteractiveHTTP(cmd)
 }
 
 func runDeduplicateInteractiveHTTP(cmd *cobra.Command) error {
@@ -130,5 +114,4 @@ func runDeduplicateInteractiveHTTP(cmd *cobra.Command) error {
 
 func init() {
 	rootCmd.AddCommand(deduplicateCmd)
-	dedupOptions.BindFlags(deduplicateCmd)
 }

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
@@ -18,9 +20,9 @@ import (
 
 func TestPublicationVersionUsesV4OnlyWhenItIsTheOnlyAdvertisedVersion(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, vcard.Version30, store.CardDAVAddressBook{}.PublicationVersion(""))
-	assert.Equal(t, vcard.Version30, store.CardDAVAddressBook{SupportedVCardVersions: []string{"3.0", "4.0"}}.PublicationVersion(""))
-	assert.Equal(t, vcard.Version40, store.CardDAVAddressBook{SupportedVCardVersions: []string{"4.0"}}.PublicationVersion(""))
+	assert.Equal(t, vcard.Version30, carddavrecord.AddressBook{}.PublicationVersion(""))
+	assert.Equal(t, vcard.Version30, carddavrecord.AddressBook{SupportedVCardVersions: []string{"3.0", "4.0"}}.PublicationVersion(""))
+	assert.Equal(t, vcard.Version40, carddavrecord.AddressBook{SupportedVCardVersions: []string{"4.0"}}.PublicationVersion(""))
 }
 
 func TestCardDAVPublicationStateSourceDoesNotCopyMutationEvidence(t *testing.T) {
@@ -67,7 +69,7 @@ func TestCardDAVPublicationPreparePersistsExactCreateIntent(t *testing.T) {
 		OutgoingSemanticHash: "semantic", LocalHash: snapshot.Fingerprint,
 	})
 	require.NoError(err)
-	assert.Equal(store.CardDAVMutationCreate, prepared.PendingOperation)
+	assert.Equal(carddavrecord.MutationCreate, prepared.PendingOperation)
 	assert.Equal(account.ConnectionGeneration, prepared.ConnectionGeneration)
 	assert.Equal(book.SyncRevision, prepared.BookSyncRevision)
 	assert.Equal(body, prepared.OutgoingBody)
@@ -82,12 +84,12 @@ func TestDeletePersonRejectsCardDAVPublicationState(t *testing.T) {
 			st, account, book := storetest.NewCardDAVStore(t)
 			remote := carddavfixture.RemoteResource(book.CanonicalURL+"published.vcf", "published", "Published",
 				"published@example.test", `"one"`)
-			_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-				SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{remote},
+				SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{remote},
 			})
 			require.NoError(err)
-			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+			resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, remote.Href)
 			require.NoError(err)
 			require.NotNil(resource.PersonID)
 			snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), *resource.PersonID)
@@ -110,7 +112,7 @@ func TestDeletePersonRejectsCardDAVPublicationState(t *testing.T) {
 			require.ErrorIs(err, store.ErrPersonCardDAVPublished)
 			_, err = st.GetPersonContext(t.Context(), person.ID)
 			require.NoError(err)
-			_, err = st.GetCardDAVPublicationContext(t.Context(), person.ID)
+			_, err = carddavrepo.New(st.Core()).GetPublication(t.Context(), person.ID)
 			require.NoError(err)
 		})
 	}
@@ -122,12 +124,12 @@ func TestCardDAVPublicationPrepareNoopsWhenMappedSemanticHashMatches(t *testing.
 
 	st, account, book := storetest.NewCardDAVStore(t)
 	input := carddavfixture.RemoteResource(book.CanonicalURL+"same.vcf", "same", "Same", "same@example.test", `"one"`)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{input},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{input},
 	})
 	require.NoError(err)
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, input.Href)
 	require.NoError(err)
 	require.NotNil(resource.PersonID)
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), *resource.PersonID)
@@ -141,10 +143,10 @@ func TestCardDAVPublicationPrepareNoopsWhenMappedSemanticHashMatches(t *testing.
 	require.NoError(err)
 	assert.True(prepared.Noop)
 	assert.Empty(prepared.PendingOperation)
-	after, err := st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
+	after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, input.Href)
 	require.NoError(err)
 	assert.Equal(resource.MappingRevision, after.MappingRevision)
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), *resource.PersonID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), *resource.PersonID)
 	require.NoError(err)
 	assert.True(publication.Desired)
 	assert.Empty(publication.PendingOperation)
@@ -157,12 +159,12 @@ func TestCardDAVPublicationCommitMarksExistingLocalResourceByOrderingEvidence(t 
 	st, account, book := storetest.NewCardDAVStore(t)
 	remote := carddavfixture.RemoteResource(book.CanonicalURL+"published.vcf", "published", "Published",
 		"published@example.test", `"one"`)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{remote},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{remote},
 	})
 	require.NoError(err)
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, remote.Href)
 	require.NoError(err)
 	require.False(resource.LocallyPublished)
 	require.NotNil(resource.PersonID)
@@ -176,7 +178,7 @@ func TestCardDAVPublicationCommitMarksExistingLocalResourceByOrderingEvidence(t 
 		OutgoingBody: updatedBody, OutgoingSemanticHash: updatedHash, LocalHash: snapshot.Fingerprint,
 	})
 	require.NoError(err)
-	require.Equal(store.CardDAVMutationUpdate, pending.PendingOperation)
+	require.Equal(carddavrecord.MutationUpdate, pending.PendingOperation)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_publications SET created_at = ? WHERE person_id = ?`),
 		"2020-01-01 00:00:00", *resource.PersonID)
 	require.NoError(err)
@@ -189,7 +191,7 @@ func TestCardDAVPublicationCommitMarksExistingLocalResourceByOrderingEvidence(t 
 		Publication: *pending, Remote: updated,
 	}))
 
-	resource, err = st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+	resource, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, remote.Href)
 	require.NoError(err)
 	assert.True(resource.LocallyPublished)
 }
@@ -201,28 +203,28 @@ func TestCardDAVPublicationRejectsAmbiguousMappedResource(t *testing.T) {
 	st, account, book := storetest.NewCardDAVStore(t)
 	first := carddavfixture.RemoteResource(book.CanonicalURL+"first.vcf", "10000000-0000-4000-8000-000000000001", "Duplicate",
 		"duplicate@example.test", `"one"`)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{first},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{first},
 	})
 	require.NoError(err)
-	firstResource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, first.Href)
+	firstResource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, first.Href)
 	require.NoError(err)
 	require.NotNil(firstResource.PersonID)
 	second := carddavfixture.RemoteResource(book.CanonicalURL+"second.vcf", first.RemoteUID, "Duplicate",
 		"duplicate@example.test", `"two"`)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision + 1, Upserts: []store.CardDAVRemoteResource{second},
+		SyncRevision: book.SyncRevision + 1, Upserts: []carddavrecord.RemoteResource{second},
 	})
 	require.NoError(err)
-	secondResource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, second.Href)
+	secondResource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, second.Href)
 	require.NoError(err)
 	require.NotNil(secondResource.PersonID)
 	assert.Equal(*firstResource.PersonID, *secondResource.PersonID)
 
-	_, err = st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, *firstResource.PersonID)
-	require.ErrorIs(err, store.ErrCardDAVResourceAmbiguous)
+	_, err = carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, *firstResource.PersonID)
+	require.ErrorIs(err, carddavrecord.ErrResourceAmbiguous)
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), *firstResource.PersonID)
 	require.NoError(err)
 	_, err = st.PrepareCardDAVPublicationContext(t.Context(), store.CardDAVPublicationPlan{
@@ -230,7 +232,7 @@ func TestCardDAVPublicationRejectsAmbiguousMappedResource(t *testing.T) {
 		Href: first.Href, OutgoingBody: first.RemoteBody,
 		OutgoingSemanticHash: "updated", LocalHash: snapshot.Fingerprint,
 	})
-	require.ErrorIs(err, store.ErrCardDAVResourceAmbiguous)
+	require.ErrorIs(err, carddavrecord.ErrResourceAmbiguous)
 }
 
 func TestCardDAVPublicationThrottleRollbackRestoresMappedRevisionAndPreservesLongestGate(t *testing.T) {
@@ -239,12 +241,12 @@ func TestCardDAVPublicationThrottleRollbackRestoresMappedRevisionAndPreservesLon
 
 	st, account, book := storetest.NewCardDAVStore(t)
 	input := carddavfixture.RemoteResource(book.CanonicalURL+"local-person.vcf", "local-person", "Local Person", "local@example.test", `"one"`)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{input},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{input},
 	})
 	require.NoError(err)
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, input.Href)
 	require.NoError(err)
 	require.NotNil(resource.PersonID)
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), *resource.PersonID)
@@ -258,15 +260,15 @@ func TestCardDAVPublicationThrottleRollbackRestoresMappedRevisionAndPreservesLon
 	assert.Equal(resource.MappingRevision+1, prepared.MappingRevision)
 
 	longGate := time.Now().Add(time.Hour).UTC()
-	require.NoError(st.SetCardDAVRetryAfterContext(t.Context(), longGate, store.DefaultCardDAVAccountID))
+	require.NoError(carddavrepo.New(st.Core()).SetRetryAfter(t.Context(), longGate, carddavrecord.DefaultAccountID))
 	require.NoError(st.RollbackCardDAVPublicationThrottleContext(t.Context(), prepared, time.Now().Add(time.Minute)))
-	after, err := st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
+	after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, input.Href)
 	require.NoError(err)
 	assert.Equal(resource.MappingRevision, after.MappingRevision)
-	publication, err := st.GetCardDAVPublicationContext(t.Context(), *resource.PersonID)
+	publication, err := carddavrepo.New(st.Core()).GetPublication(t.Context(), *resource.PersonID)
 	require.NoError(err)
 	assert.Empty(publication.PendingOperation)
-	gate, err := st.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, err := carddavrepo.New(st.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	require.NotNil(gate)
 	assert.WithinDuration(longGate, *gate, time.Second)

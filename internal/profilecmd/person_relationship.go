@@ -1,10 +1,9 @@
 package profilecmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,7 +19,6 @@ import (
 type relationshipCommands struct {
 	Runtime
 
-	personJSON                         *bool
 	relationshipStartDate              string
 	relationshipEndDate                string
 	relationshipNotes                  string
@@ -38,8 +36,8 @@ type relationshipCommands struct {
 }
 
 // Relationships builds the top-level relationship-type command and the relationship subcommand of person.
-func (r Runtime) Relationships(personJSON *bool) (types, relationships *cobra.Command) {
-	c := &relationshipCommands{Runtime: r, personJSON: personJSON}
+func (r Runtime) Relationships() (types, relationships *cobra.Command) {
+	c := &relationshipCommands{Runtime: r}
 	relationshipTypeCmd := &cobra.Command{
 		Use:   "relationship-type",
 		Short: "Manage person relationship types",
@@ -52,7 +50,6 @@ func (r Runtime) Relationships(personJSON *bool) (types, relationships *cobra.Co
 		Use:   "list",
 		Short: "List person relationship types",
 		Args:  cobra.NoArgs,
-		RunE:  c.runTypeList,
 	}
 	relationshipTypeCreateCmd := &cobra.Command{
 		Use:   "create <slug> <forward-label> <reverse-label>",
@@ -62,13 +59,11 @@ func (r Runtime) Relationships(personJSON *bool) (types, relationships *cobra.Co
 			"completes the same sentence for the other person. For --symmetric types both labels\n" +
 			"must be identical.",
 		Args: cobra.ExactArgs(3),
-		RunE: c.runTypeCreate,
 	}
 	relationshipTypeUpdateCmd := &cobra.Command{
 		Use:   "update <type-id>",
 		Short: "Update a relationship type's labels or presentation",
 		Args:  cobra.ExactArgs(1),
-		RunE:  c.runTypeUpdate,
 	}
 	relationshipTypeDeleteCmd := &cobra.Command{
 		Use:   "delete <type-id>",
@@ -84,7 +79,6 @@ func (r Runtime) Relationships(personJSON *bool) (types, relationships *cobra.Co
 		Use:   "list <person-id>",
 		Short: "List one person's relationships from that person's side",
 		Args:  cobra.ExactArgs(1),
-		RunE:  c.runList,
 	}
 	personRelationshipAddCmd := &cobra.Command{
 		Use:   "add <source-person-id> <type-slug> <target-person-id>",
@@ -93,13 +87,11 @@ func (r Runtime) Relationships(personJSON *bool) (types, relationships *cobra.Co
 			"Arguments read as a sentence: \"<source> is the <type> of <target>\". Exactly one row\n" +
 			"is stored; the type's reverse label presents the same row from the other person's side.",
 		Args: cobra.ExactArgs(3),
-		RunE: c.runAdd,
 	}
 	personRelationshipEndCmd := &cobra.Command{
 		Use:   "end <relationship-id> <until-date>",
 		Short: "Record that a relationship stopped being true",
 		Args:  cobra.ExactArgs(2),
-		RunE:  c.runEnd,
 	}
 	personRelationshipDeleteCmd := &cobra.Command{
 		Use:   "delete <relationship-id>",
@@ -111,7 +103,6 @@ func (r Runtime) Relationships(personJSON *bool) (types, relationships *cobra.Co
 		Use:   "reviews",
 		Short: "List imported vCard RELATED values awaiting review",
 		Args:  cobra.NoArgs,
-		RunE:  c.runReviews,
 	}
 
 	relationshipTypeCmd.AddCommand(relationshipTypeListCmd, relationshipTypeCreateCmd,
@@ -119,13 +110,13 @@ func (r Runtime) Relationships(personJSON *bool) (types, relationships *cobra.Co
 	personRelationshipCmd.AddCommand(personRelationshipListCmd, personRelationshipAddCmd,
 		personRelationshipEndCmd, personRelationshipDeleteCmd, personRelationshipReviewsCmd)
 
-	for _, command := range []*cobra.Command{
-		relationshipTypeListCmd, relationshipTypeCreateCmd, relationshipTypeUpdateCmd,
-		personRelationshipListCmd, personRelationshipAddCmd, personRelationshipEndCmd,
-		personRelationshipReviewsCmd,
-	} {
-		command.Flags().BoolVar(personJSON, flagJSON, false, "Output as JSON")
-	}
+	clioutput.BindResult(relationshipTypeListCmd, c.runTypeList, clioutput.WriteCompactJSON, writeCLIRelationshipTypes)
+	clioutput.BindResult(relationshipTypeCreateCmd, c.runTypeCreate, clioutput.WriteCompactJSON, writeCLIRelationshipType)
+	clioutput.BindResult(relationshipTypeUpdateCmd, c.runTypeUpdate, clioutput.WriteCompactJSON, writeCLIRelationshipType)
+	clioutput.BindResult(personRelationshipListCmd, c.runList, clioutput.WriteCompactJSON, writeCLIPersonRelationships)
+	clioutput.BindResult(personRelationshipAddCmd, c.runAdd, clioutput.WriteCompactJSON, writeCLIPersonRelationship)
+	clioutput.BindResult(personRelationshipEndCmd, c.runEnd, clioutput.WriteCompactJSON, writeCLIPersonRelationship)
+	clioutput.BindResult(personRelationshipReviewsCmd, c.runReviews, clioutput.WriteCompactJSON, writeCLIRelationshipReviews)
 	relationshipTypeCreateCmd.Flags().BoolVar(&c.relationshipTypeSymmetric, "symmetric", false,
 		"The relationship reads the same from both sides; both labels must be identical")
 	relationshipTypeCreateCmd.Flags().StringVar(&c.relationshipTypeColor, "color", "", "Presentation colour")
@@ -146,10 +137,10 @@ func (r Runtime) Relationships(personJSON *bool) (types, relationships *cobra.Co
 	return relationshipTypeCmd, personRelationshipCmd
 }
 
-func (c *relationshipCommands) runTypeList(cmd *cobra.Command, _ []string) error {
+func (c *relationshipCommands) runTypeList(cmd *cobra.Command, _ []string) ([]generated.RelationshipType, error) {
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	resp, err := daemonclient.APIResponse(client,
@@ -157,37 +148,38 @@ func (c *relationshipCommands) runTypeList(cmd *cobra.Command, _ []string) error
 			return api.ListRelationshipTypesWithResponse(cmd.Context())
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.JSON200 == nil {
-		return errors.New("relationship types response was empty")
+		return nil, errors.New("relationship types response was empty")
 	}
-	if *c.personJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.RelationshipTypes, json.Deterministic(true))
-	}
-	w := textutil.NewTableWriter(cmd.OutOrStdout())
-	_, _ = fmt.Fprintln(w, "ID\tSLUG\tFORWARD\tREVERSE\tSYMMETRIC\tVCARD TYPE\tOWNER\tREVISION")
-	for _, relationshipType := range resp.JSON200.RelationshipTypes {
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%t\t%s\t%s\t%d\n",
+	return resp.JSON200.RelationshipTypes, nil
+}
+
+func writeCLIRelationshipTypes(w io.Writer, relationshipTypes []generated.RelationshipType) error {
+	table := textutil.NewTableWriter(w)
+	_, _ = fmt.Fprintln(table, "ID\tSLUG\tFORWARD\tREVERSE\tSYMMETRIC\tVCARD TYPE\tOWNER\tREVISION")
+	for _, relationshipType := range relationshipTypes {
+		_, _ = fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%t\t%s\t%s\t%d\n",
 			relationshipType.ID, relationshipType.Slug, relationshipType.ForwardLabel,
 			relationshipType.ReverseLabel, relationshipType.IsSymmetric,
 			clioutput.StringOrDash(relationshipType.VcardRelatedType), relationshipType.Ownership,
 			relationshipType.Revision)
 	}
-	return w.Flush()
+	return table.Flush()
 }
 
-func (c *relationshipCommands) runTypeCreate(cmd *cobra.Command, args []string) error {
+func (c *relationshipCommands) runTypeCreate(cmd *cobra.Command, args []string) (*generated.RelationshipType, error) {
 	slug, forward, reverse := strings.TrimSpace(args[0]), strings.TrimSpace(args[1]), strings.TrimSpace(args[2])
 	if slug == "" || forward == "" || reverse == "" {
-		return c.UsageError(cmd, errors.New("slug, forward label, and reverse label are required"))
+		return nil, c.UsageError(cmd, errors.New("slug, forward label, and reverse label are required"))
 	}
 	if c.relationshipTypeSymmetric && forward != reverse {
-		return c.UsageError(cmd, errors.New("a symmetric type requires identical forward and reverse labels"))
+		return nil, c.UsageError(cmd, errors.New("a symmetric type requires identical forward and reverse labels"))
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	body := generated.CreateRelationshipTypeBody{
@@ -200,31 +192,31 @@ func (c *relationshipCommands) runTypeCreate(cmd *cobra.Command, args []string) 
 				&generated.CreateRelationshipTypeRequestOptions{Body: &body})
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIRelationshipType(cmd, resp.JSON201)
+	return clioutput.NonEmpty(resp.JSON201, "relationship type response was empty")
 }
 
-func (c *relationshipCommands) runTypeUpdate(cmd *cobra.Command, args []string) error {
+func (c *relationshipCommands) runTypeUpdate(cmd *cobra.Command, args []string) (*generated.RelationshipType, error) {
 	id, err := c.PositiveID(cmd, args[0], "relationship type")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	body, err := c.relationshipTypeUpdateBody(cmd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	current, err := getCLIRelationshipType(cmd, client, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current.JSON200 == nil {
-		return errors.New("relationship type response was empty")
+		return nil, errors.New("relationship type response was empty")
 	}
 	etag := fmt.Sprintf(`"relationship-type-%d-r%d"`, id, current.JSON200.Revision)
 	resp, err := daemonclient.APIResponse(client,
@@ -237,9 +229,9 @@ func (c *relationshipCommands) runTypeUpdate(cmd *cobra.Command, args []string) 
 				})
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIRelationshipType(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, "relationship type response was empty")
 }
 
 func (c *relationshipCommands) relationshipTypeUpdateBody(cmd *cobra.Command) (*generated.PatchRelationshipTypeBody, error) {
@@ -314,14 +306,14 @@ func (c *relationshipCommands) runTypeDelete(cmd *cobra.Command, args []string) 
 	return nil
 }
 
-func (c *relationshipCommands) runList(cmd *cobra.Command, args []string) error {
+func (c *relationshipCommands) runList(cmd *cobra.Command, args []string) ([]generated.PersonRelationshipView, error) {
 	personID, err := c.PositiveID(cmd, args[0], personValue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	query := &generated.ListPersonRelationshipsQuery{}
@@ -336,45 +328,46 @@ func (c *relationshipCommands) runList(cmd *cobra.Command, args []string) error 
 				})
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.JSON200 == nil {
-		return errors.New("person relationships response was empty")
+		return nil, errors.New("person relationships response was empty")
 	}
-	if *c.personJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Relationships, json.Deterministic(true))
-	}
-	w := textutil.NewTableWriter(cmd.OutOrStdout())
-	_, _ = fmt.Fprintln(w, "ID\tCOUNTERPART\tIS\tDIRECTION\tFROM\tUNTIL\tSTATUS")
-	for _, view := range resp.JSON200.Relationships {
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
+	return resp.JSON200.Relationships, nil
+}
+
+func writeCLIPersonRelationships(w io.Writer, views []generated.PersonRelationshipView) error {
+	table := textutil.NewTableWriter(w)
+	_, _ = fmt.Fprintln(table, "ID\tCOUNTERPART\tIS\tDIRECTION\tFROM\tUNTIL\tSTATUS")
+	for _, view := range views {
+		_, _ = fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			view.Relationship.ID, formatCLIRelationshipCounterpart(view.CounterpartPersonID,
 				view.CounterpartDisplayName, view.CounterpartVcardUID), view.CounterpartLabel,
 			view.Direction, formatCLIPartialDate(view.Relationship.StartDate),
 			formatCLIPartialDate(view.Relationship.EndDate), view.Relationship.Status)
 	}
-	return w.Flush()
+	return table.Flush()
 }
 
-func (c *relationshipCommands) runAdd(cmd *cobra.Command, args []string) error {
+func (c *relationshipCommands) runAdd(cmd *cobra.Command, args []string) (*generated.PersonRelationship, error) {
 	sourceID, err := c.PositiveID(cmd, args[0], "source person")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	typeSlug := strings.TrimSpace(args[1])
 	if typeSlug == "" {
-		return c.UsageError(cmd, errors.New("relationship type slug is required"))
+		return nil, c.UsageError(cmd, errors.New("relationship type slug is required"))
 	}
 	targetID, err := c.PositiveID(cmd, args[2], "target person")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if sourceID == targetID {
-		return c.UsageError(cmd, errors.New("a person cannot have a relationship with itself"))
+		return nil, c.UsageError(cmd, errors.New("a person cannot have a relationship with itself"))
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	body := generated.CreatePersonRelationshipBody{
@@ -388,31 +381,31 @@ func (c *relationshipCommands) runAdd(cmd *cobra.Command, args []string) error {
 				&generated.CreatePersonRelationshipRequestOptions{Body: &body})
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIPersonRelationship(cmd, resp.JSON201)
+	return clioutput.NonEmpty(resp.JSON201, "relationship response was empty")
 }
 
-func (c *relationshipCommands) runEnd(cmd *cobra.Command, args []string) error {
+func (c *relationshipCommands) runEnd(cmd *cobra.Command, args []string) (*generated.PersonRelationship, error) {
 	id, err := c.PositiveID(cmd, args[0], "relationship")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	until := strings.TrimSpace(args[1])
 	if until == "" {
-		return c.UsageError(cmd, errors.New("an end date is required"))
+		return nil, c.UsageError(cmd, errors.New("an end date is required"))
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	current, err := getCLIPersonRelationship(cmd, client, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current.JSON200 == nil {
-		return errors.New("relationship response was empty")
+		return nil, errors.New("relationship response was empty")
 	}
 	etag := fmt.Sprintf(`"person-relationship-%d-r%d"`, id, current.JSON200.Revision)
 	body := generated.PatchPersonRelationshipBody{EndDate: &until}
@@ -425,9 +418,9 @@ func (c *relationshipCommands) runEnd(cmd *cobra.Command, args []string) error {
 				})
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIPersonRelationship(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, "relationship response was empty")
 }
 
 func (c *relationshipCommands) runDelete(cmd *cobra.Command, args []string) error {
@@ -462,7 +455,7 @@ func (c *relationshipCommands) runDelete(cmd *cobra.Command, args []string) erro
 	return nil
 }
 
-func (c *relationshipCommands) runReviews(cmd *cobra.Command, _ []string) error {
+func (c *relationshipCommands) runReviews(cmd *cobra.Command, _ []string) ([]generated.RelationshipReview, error) {
 	status := strings.TrimSpace(c.relationshipReviewStatus)
 	query := &generated.ListPersonRelationshipReviewsQuery{}
 	if status != "" {
@@ -471,12 +464,12 @@ func (c *relationshipCommands) runReviews(cmd *cobra.Command, _ []string) error 
 			value := generated.ListPersonRelationshipReviewsQueryStatus(status)
 			query.Status = &value
 		default:
-			return c.UsageError(cmd, errors.New("status must be pending, accepted, or rejected"))
+			return nil, c.UsageError(cmd, errors.New("status must be pending, accepted, or rejected"))
 		}
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	resp, err := daemonclient.APIResponse(client,
@@ -485,25 +478,26 @@ func (c *relationshipCommands) runReviews(cmd *cobra.Command, _ []string) error 
 				&generated.ListPersonRelationshipReviewsRequestOptions{Query: query})
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.JSON200 == nil {
-		return errors.New("person relationship reviews response was empty")
+		return nil, errors.New("person relationship reviews response was empty")
 	}
-	if *c.personJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.Reviews, json.Deterministic(true))
-	}
-	w := textutil.NewTableWriter(cmd.OutOrStdout())
-	_, _ = fmt.Fprintln(w, "ID\tPERSON\tRELATED VALUE\tTYPE\tKIND\tMATCHED\tSTATUS")
-	for _, review := range resp.JSON200.Reviews {
+	return resp.JSON200.Reviews, nil
+}
+
+func writeCLIRelationshipReviews(w io.Writer, reviews []generated.RelationshipReview) error {
+	table := textutil.NewTableWriter(w)
+	_, _ = fmt.Fprintln(table, "ID\tPERSON\tRELATED VALUE\tTYPE\tKIND\tMATCHED\tSTATUS")
+	for _, review := range reviews {
 		matched := "-"
 		if review.MatchedPersonID != nil {
 			matched = strconv.FormatInt(*review.MatchedPersonID, 10)
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n", review.ID, review.PersonID,
+		_, _ = fmt.Fprintf(table, "%d\t%d\t%s\t%s\t%s\t%s\t%s\n", review.ID, review.PersonID,
 			review.RawRelatedValue, dashIfEmpty(review.RawRelatedType), review.ValueKind, matched, review.Status)
 	}
-	return w.Flush()
+	return table.Flush()
 }
 
 func getCLIRelationshipType(
@@ -526,28 +520,16 @@ func getCLIPersonRelationship(
 		})
 }
 
-func (c *relationshipCommands) writeCLIRelationshipType(cmd *cobra.Command, relationshipType *generated.RelationshipType) error {
-	if relationshipType == nil {
-		return errors.New("relationship type response was empty")
-	}
-	if *c.personJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), relationshipType, json.Deterministic(true))
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+func writeCLIRelationshipType(w io.Writer, relationshipType *generated.RelationshipType) error {
+	_, _ = fmt.Fprintf(w,
 		"Relationship type: %d\nSlug: %s\nForward: %s\nReverse: %s\nSymmetric: %t\nRevision: %d\n",
 		relationshipType.ID, relationshipType.Slug, relationshipType.ForwardLabel,
 		relationshipType.ReverseLabel, relationshipType.IsSymmetric, relationshipType.Revision)
 	return nil
 }
 
-func (c *relationshipCommands) writeCLIPersonRelationship(cmd *cobra.Command, edge *generated.PersonRelationship) error {
-	if edge == nil {
-		return errors.New("relationship response was empty")
-	}
-	if *c.personJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), edge, json.Deterministic(true))
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+func writeCLIPersonRelationship(w io.Writer, edge *generated.PersonRelationship) error {
+	_, _ = fmt.Fprintf(w,
 		"Relationship: %d\nPerson %d is the %s of person %d\nFrom: %s\nUntil: %s\nStatus: %s\nRevision: %d\n",
 		edge.ID, edge.SourcePersonID, edge.ForwardLabel, edge.TargetPersonID,
 		formatCLIPartialDate(edge.StartDate), formatCLIPartialDate(edge.EndDate), edge.Status, edge.Revision)

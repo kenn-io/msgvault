@@ -3521,6 +3521,55 @@ components:
         - default_reasoning_effort
         - supported_efforts
       type: object
+    CommitmentDecisionRequest:
+      additionalProperties: false
+      properties:
+        state:
+          description: open, done, or snoozed
+          type: string
+        until:
+          description: Required when state is snoozed, and must be in the future
+          format: date-time
+          type: string
+      required:
+        - state
+      type: object
+    CommitmentDecisionResponse:
+      properties:
+        id:
+          type: string
+        snoozed_until:
+          format: date-time
+          type: string
+        state:
+          description: open, done, or snoozed
+          type: string
+      required:
+        - id
+        - state
+      type: object
+    CommitmentPromise:
+      properties:
+        due_on:
+          description: Set only when the quote states the date
+          type: string
+        end:
+          format: int64
+          type: integer
+        quote:
+          type: string
+        start:
+          description: Rune offset of the quote in the message text
+          format: int64
+          type: integer
+        summary:
+          type: string
+      required:
+        - summary
+        - quote
+        - start
+        - end
+      type: object
     CommunicationService:
       properties:
         aliases:
@@ -4911,6 +4960,72 @@ components:
         - first_at
         - last_at
         - cache_revision
+      type: object
+    DraftRequest:
+      additionalProperties: false
+      properties:
+        account:
+          nullable: true
+          type: string
+        all:
+          type: boolean
+        bcc:
+          items:
+            type: string
+          type: array
+        body:
+          nullable: true
+          type: string
+        cc:
+          items:
+            type: string
+          type: array
+        conversation:
+          format: int64
+          type: integer
+        draft_id:
+          type: string
+        from:
+          nullable: true
+          type: string
+        json:
+          type: boolean
+        message_id:
+          format: int64
+          type: integer
+        operation:
+          enum:
+            - draft-compose
+            - draft-reply
+            - draft-forward
+            - draft-get
+            - draft-edit
+            - draft-delete
+            - draft-recover
+            - draft-send-as
+          type: string
+        reply_to:
+          format: int64
+          type: integer
+        revision:
+          format: int64
+          type: integer
+        source_id:
+          format: int64
+          type: integer
+        strict:
+          type: boolean
+        subject:
+          nullable: true
+          type: string
+        to:
+          items:
+            type: string
+          type: array
+        validate_only:
+          type: boolean
+      required:
+        - operation
       type: object
     DuplicateCostRisk:
       properties:
@@ -7404,6 +7519,22 @@ components:
         - fingerprint
         - state
       type: object
+    HybridRerankSummary:
+      properties:
+        applied:
+          type: boolean
+        candidates:
+          format: int64
+          type: integer
+        fallback:
+          type: string
+        model:
+          type: string
+      required:
+        - applied
+        - model
+        - candidates
+      type: object
     HybridSearchItem:
       properties:
         attachment_count:
@@ -7536,6 +7667,8 @@ components:
         ranking_limit_reached:
           format: int64
           type: integer
+        rerank:
+          $ref: "#/components/schemas/HybridRerankSummary"
         results:
           items:
             $ref: "#/components/schemas/HybridSearchItem"
@@ -7570,6 +7703,9 @@ components:
           format: int64
           type: integer
         query_embedding_ms:
+          format: int64
+          type: integer
+        rerank_ms:
           format: int64
           type: integer
         retrieval_ms:
@@ -8390,6 +8526,40 @@ components:
         - identifier
         - hint
       type: object
+    LoopCommitment:
+      properties:
+        counterparty:
+          $ref: "#/components/schemas/LoopCounterparty"
+        direction:
+          description: owed_by is a promise you made; owed_to is one made to you
+          enum:
+            - owed_by
+            - owed_to
+          type: string
+        id:
+          description: The ID to pass to the decision route, for example c12. A decision covers every promise in the message.
+          type: string
+        message_id:
+          format: int64
+          type: integer
+        overdue:
+          type: boolean
+        promised_at:
+          format: date-time
+          type: string
+        promises:
+          items:
+            $ref: "#/components/schemas/CommitmentPromise"
+          type: array
+      required:
+        - id
+        - message_id
+        - direction
+        - counterparty
+        - promised_at
+        - overdue
+        - promises
+      type: object
     LoopCounterparty:
       properties:
         address:
@@ -8487,6 +8657,13 @@ components:
         behind_sources_unknown:
           description: True when sync times or schedules could not be read. behind_sources is then empty, but accounts may still be behind.
           type: boolean
+        commitments:
+          items:
+            $ref: "#/components/schemas/LoopCommitment"
+          type: array
+        commitments_truncated:
+          description: True when more messages with open promises remain than the limit returned
+          type: boolean
         coverage_incomplete:
           description: True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
           type: boolean
@@ -8494,12 +8671,15 @@ components:
           items:
             $ref: "#/components/schemas/LoopItem"
           type: array
+        next_cursor:
+          description: Pass as cursor to continue after the last loop.
+          type: string
         skipped_unparseable:
           description: Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop
           format: int64
           type: integer
         truncated:
-          description: True when more loops are open than limit returned
+          description: True when more reply loops remain than the limit returned
           type: boolean
       required:
         - behind_sources
@@ -17130,6 +17310,9 @@ components:
         bm25:
           format: double
           type: number
+        rerank:
+          format: double
+          type: number
         rrf:
           format: double
           type: number
@@ -19880,6 +20063,94 @@ components:
       required:
         - text
       type: object
+    WhoKnowsCitation:
+      properties:
+        message_id:
+          format: int64
+          type: integer
+        message_type:
+          type: string
+        sender_authenticated:
+          type: boolean
+        sent_at:
+          format: date-time
+          type: string
+        subject:
+          type: string
+      required:
+        - message_id
+        - message_type
+        - sender_authenticated
+      type: object
+    WhoKnowsEntry:
+      properties:
+        ask_me_about:
+          items:
+            type: string
+          type: array
+        authored_messages:
+          format: int64
+          type: integer
+        citations:
+          items:
+            $ref: "#/components/schemas/WhoKnowsCitation"
+          type: array
+        declared_boost:
+          format: double
+          type: number
+        display_name:
+          type: string
+        email_address:
+          type: string
+        message_score:
+          format: double
+          type: number
+        participant_id:
+          format: int64
+          type: integer
+        person_id:
+          format: int64
+          type: integer
+        rank:
+          format: int64
+          type: integer
+        score:
+          format: double
+          type: number
+      required:
+        - rank
+        - score
+        - message_score
+        - declared_boost
+        - authored_messages
+        - citations
+      type: object
+    WhoKnowsResponse:
+      properties:
+        limits:
+          items:
+            enum:
+              - pool_full
+              - partial_index
+              - declared_truncated
+            type: string
+          type: array
+        people:
+          items:
+            $ref: "#/components/schemas/WhoKnowsEntry"
+          type: array
+        topic:
+          type: string
+        unsaved_contacts:
+          items:
+            $ref: "#/components/schemas/WhoKnowsEntry"
+          type: array
+      required:
+        - topic
+        - limits
+        - people
+        - unsaved_contacts
+      type: object
   securitySchemes:
     apiKey:
       in: header
@@ -19887,7 +20158,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 7.1.0
+  version: 9.0.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -23255,6 +23526,33 @@ paths:
       summary: Plan a local archive message purge for CLI use
       tags:
         - CLI
+  /api/v1/cli/draft:
+    post:
+      operationId: runDraft
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DraftRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/CLIRunEvent"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Run a managed draft operation
+      tags:
+        - API
   /api/v1/cli/embeddings/plan:
     post:
       operationId: planCLIEmbeddings
@@ -27759,7 +28057,12 @@ paths:
           schema:
             format: int64
             type: integer
-        - description: Maximum loops to return
+        - description: Continue from the next_cursor on the previous page
+          in: query
+          name: cursor
+          schema:
+            type: string
+        - description: Maximum loops and commitments to return per collection
           in: query
           name: limit
           schema:
@@ -27814,6 +28117,88 @@ paths:
       security:
         - apiKey: []
       summary: List conversations waiting on a reply
+      tags:
+        - API
+  /api/v1/loops/commitments/{commitment_id}/decision:
+    post:
+      operationId: setCommitmentDecision
+      parameters:
+        - description: The commitment ID, for example c12
+          in: path
+          name: commitment_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommitmentDecisionRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitmentDecisionResponse"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "413":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "415":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Mark a message's promises done, snoozed, or open
       tags:
         - API
   /api/v1/loops/{message_id}/done:
@@ -32031,6 +32416,69 @@ paths:
       security:
         - apiKey: []
       summary: List saved people in tier 1 or 2
+      tags:
+        - API
+  /api/v1/people/who-knows:
+    get:
+      description: "Ranks saved people, then unsaved contacts, by how many recent full-text matching messages they wrote plus matching declared ask_me_about topics. Each entry cites its messages. limits lists each way the search came up short: pool_full when more messages matched beyond the search pool, partial_index when full-text search was unavailable and fell back to subjects and snippets, and declared_truncated when declared topics were searched only in part. A message's From address is not a verified identity unless its citation has sender_authenticated."
+      operationId: findPeopleWhoKnow
+      parameters:
+        - description: Plain words; search operators are refused
+          in: query
+          name: topic
+          required: true
+          schema:
+            type: string
+        - description: Saved people to return, 1-50; default 10
+          in: query
+          name: limit
+          schema:
+            format: int64
+            type: integer
+        - description: Citations per person, 1-10; default 3
+          in: query
+          name: evidence
+          schema:
+            format: int64
+            type: integer
+        - description: Messages at or after this time (RFC3339 or YYYY-MM-DD)
+          in: query
+          name: after
+          schema:
+            type: string
+        - description: Messages before this time (RFC3339 or YYYY-MM-DD)
+          in: query
+          name: before
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WhoKnowsResponse"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Find people who wrote about a topic
       tags:
         - API
   /api/v1/people/{id}:
@@ -36377,6 +36825,11 @@ paths:
           name: min_score
           schema:
             type: number
+        - description: Rescore top vector or hybrid hits with [vector.rerank]. Omitted follows [vector.rerank].default; true returns 503 rerank_unavailable when reranking is not configured
+          in: query
+          name: rerank
+          schema:
+            type: boolean
         - description: Message type filter; repeat or comma-separate for multiple values
           in: query
           name: message_type

@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
@@ -24,7 +25,7 @@ func TestPersonSweepWorkerForcedBriefWithoutArchiveHistory(t *testing.T) {
 	require.NoError(err)
 	_, err = st.SetPersonBriefEnrollmentContext(t.Context(), personID, true, "test-owner", true)
 	require.NoError(err)
-	f.Worker.Store, f.Worker.Source, f.Worker.Sink = st, st, st
+	f.Worker.Store, f.Worker.Source, f.Worker.Sink = sweep.New(st), st, st
 	f.Worker.Catalog, f.Worker.Brief, f.Worker.Archive = st, st, st
 	f.Worker.Context = peoplesweep.NewContextRetriever(st)
 

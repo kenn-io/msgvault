@@ -376,11 +376,13 @@ func Remove(
 	return nil
 }
 
+// WithMutation runs an operation that writes attachments. The daemon recovers a
+// panicking request and keeps running, so a panic must release the lease too.
 func WithMutation(
 	ctx context.Context,
 	maintenance *Maintenance,
 	run func(context.Context) error,
-) error {
+) (err error) {
 	if maintenance == nil || maintenance.Coordinator == nil {
 		return run(ctx)
 	}
@@ -388,12 +390,13 @@ func WithMutation(
 	if err != nil {
 		return fmt.Errorf("acquire attachment mutation lease: %w", err)
 	}
-	runErr := run(ctx)
-	if releaseErr := lease.Release(); releaseErr != nil {
-		return errors.Join(runErr, releaseErr)
-	}
-	// Keep a bare deferral unchanged when release succeeds; the scheduler compares it directly.
-	return runErr
+	defer func() {
+		// Keep a bare deferral unchanged when release succeeds; the scheduler compares it directly.
+		if releaseErr := lease.Release(); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+	return run(ctx)
 }
 
 // RunScheduledSource distinguishes attachment-producing provider/SyncTech

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
@@ -32,14 +33,14 @@ func TestCardDAVReviewSourceUnpublishedTarget(t *testing.T) {
 	assert.Nil(source.Conflict)
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil))
 	_, err = st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
-	assert.ErrorIs(err, store.ErrCardDAVNoWriteTarget)
+	assert.ErrorIs(err, carddavrecord.ErrNoWriteTarget)
 }
 
 func TestCardDAVReviewSourceMissingAccount(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	id := carddavfixture.InferenceReviewPerson(t, st)
 	_, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
-	require.ErrorIs(t, err, store.ErrCardDAVNoWriteTarget)
+	require.ErrorIs(t, err, carddavrecord.ErrNoWriteTarget)
 	_, err = st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id+1)
 	require.ErrorIs(t, err, store.ErrPersonNotFound)
 }
@@ -177,7 +178,7 @@ func TestCardDAVReviewSourceSettledPublicationRequiresUsableTarget(t *testing.T)
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE carddav_address_books SET is_write_target=FALSE`)
 	require.NoError(err)
 	_, err = st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
-	assert.ErrorIs(err, store.ErrCardDAVNoWriteTarget)
+	assert.ErrorIs(err, carddavrecord.ErrNoWriteTarget)
 }
 
 func TestCardDAVReviewSourceRejectsPublicationMissingCapturedBook(t *testing.T) {
@@ -288,5 +289,5 @@ func TestCardDAVInitialContactsCheckRoomSupportAtPrepare(t *testing.T) {
 		Href: href, OutgoingBody: body, OutgoingSemanticHash: "semantic",
 		LocalHash: before.Snapshot.Fingerprint, SourceFence: &fence,
 	})
-	assert.ErrorIs(t, err, store.ErrCardDAVStalePlan)
+	assert.ErrorIs(t, err, carddavrecord.ErrStalePlan)
 }

@@ -237,12 +237,41 @@ limits, notification behavior, and reconciliation instructions.
 `POST /api/v1/cli/add-calendar/plan` also accepts `write=true` to plan opt-in
 `calendar.events` consent while keeping existing Google scopes.
 
+## Find who knows about a topic
+
+On unreleased `main`, `GET /api/v1/people/who-knows` ranks the people who wrote
+about a topic. The route is owner-only and returns `Cache-Control: no-store`.
+Restricted agent tokens cannot use it.
+
+Query parameters are `topic` (required plain words; search operators return
+`400 invalid_parameter`, blank text returns `400 missing_free_text`) and
+optional `limit` (1–50, default 10), `evidence` (1–10, default 3), and `after`
+/ `before` (RFC3339 or YYYY-MM-DD).
+
+The response holds `topic`, `people`, `unsaved_contacts`, and `limits`
+(`pool_full` when more matching messages exist beyond the 200 best ones that
+contacts wrote, or beyond the 2,000 examined to find them, `partial_index` when full-text search was unavailable and fell back to
+subjects and snippets, and `declared_truncated` when more than 5,000 declared
+`ask_me_about` values exist). Each entry splits `score` into `message_score`
+and `declared_boost`, reports `authored_messages` and `citations`, and sets
+`person_id` for a saved person or `participant_id` for an unsaved contact. A
+citation's `sender_authenticated` is true only when the source sets the sender.
+
 ## API compatibility
 
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **7.1.0**.
+it is separate from the binary release version. The current schema is **9.0.0**.
+
+Schema 9.0.0 moves managed drafts from `POST /api/v1/cli/run` to
+`POST /api/v1/cli/draft`. Send a `DraftRequest` with an operation and its
+fields, for example `{"operation":"draft-get","draft_id":"d1","json":true}`.
+The response still streams CLI events as newline-delimited JSON.
+
+Schema 8.0.0 removes `web.theme` and `web.density` from the settings API.
+The browser stores both preferences. Sending either key to
+`PATCH /api/v1/settings` returns HTTP 400.
 
 Schema 7.1.0 answers `message_hidden` for the ID of a message that deduplication hid, so clients do not try that number as a provider ID.
 
@@ -2512,12 +2541,17 @@ People Details, and the MCP loop tools. See [Open loops](usage/open-loops.md)
 for what counts as a loop.
 
 `GET /api/v1/loops` lists loops, oldest first. Optional query parameters are
-`person_id` and `limit` (1 to 200, default 50). The response has these fields:
+`person_id`, `limit` (1 to 200 for each list, default 50), and `cursor`. For the
+next page, pass `next_cursor` as `cursor` with the same person filter. The
+response has these fields:
 
 | Field | Meaning |
 |---|---|
 | `items` | The loops. Each has `kind` (`reply_owed` or `awaiting_reply`), `anchor_message_id` (the message that started the wait), `question_message_ids` (the questions it covers, oldest first), `conversation_id`, `source_id`, `channel` (`email` or `chat`), `counterparty` (`participant_id`, optional `person_id`, `display_name`, `address`), `summary`, `owed_since_at`, and `last_activity_at`. |
-| `truncated` | More loops are open than `limit` returned. |
+| `truncated` | More loops follow this page. |
+| `next_cursor` | Where to continue when `truncated` is true. |
+| `commitments` | Messages with open [promises](usage/open-loops.md#promises), overdue first and then oldest first. Only the first page has them. Each has `id` (such as `c4530`), `message_id`, `direction` (`owed_by` you or `owed_to` you), `counterparty`, `promised_at`, `overdue`, and `promises` (`summary`, `quote`, `start` and `end` rune offsets, and `due_on` when the quote states a date). |
+| `commitments_truncated` | More messages have open promises than `limit` returned. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
 | `behind_sources` | [Accounts that are behind](usage/open-loops.md#accounts-that-are-behind), or `[]`. `person_id` doesn't narrow it. Each has `source_type`, `identifier`, `hint` (what to run or where to look, or why the first sync failed), and, when known, `source_id`, `display_name`, and `last_synced_at`. `source_id` is omitted for a scheduled account that isn't in the archive yet; `identifier` is then the account or the name of its sync job. `last_synced_at` is when a message sync last completed, even a partial one or a manual `import-synctech-sms` of calls only, and is omitted if none has. |
@@ -2538,6 +2572,12 @@ conversation first and return `anchor_message_id`, `state` (`done` or
 
 `POST /api/v1/loops/{message_id}/reopen` clears the decision on that one
 question and returns `state: "open"`.
+
+`POST /api/v1/loops/commitments/{commitment_id}/decision` marks every promise in
+one message. Pass an `id` from `commitments`, and send `{"state": "done"}`,
+`{"state": "open"}`, or `{"state": "snoozed", "until": "<RFC3339 time>"}` with a
+future time. It returns 404 (`commitment_not_found`) when no promise was read
+from that message. Agent tokens cannot use it.
 
 | Status | Error | When |
 |---|---|---|

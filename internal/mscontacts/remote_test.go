@@ -22,6 +22,8 @@ import (
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vcard"
 	"go.kenn.io/msgvault/internal/vcard/registry"
@@ -447,7 +449,7 @@ type fixture struct {
 	fake    *fakeGraph
 	service *carddav.Service
 	store   *store.Store
-	book    store.CardDAVAddressBook
+	book    carddavrecord.AddressBook
 	// tokenErr, when set, is returned in place of an access token.
 	tokenErr error
 	remote   *budgetRemote
@@ -483,9 +485,9 @@ func newFixture(t *testing.T) *fixture {
 	require.NoError(t, err)
 	require.Len(t, discovery.Books, 2)
 	require.NoError(t, service.PersistDiscovery(t.Context(), server.URL+"/v1.0", "mike@example.test", discovery, false))
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.DefaultCardDAVAccountID)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(t, err)
-	var book store.CardDAVAddressBook
+	var book carddavrecord.AddressBook
 	for _, candidate := range books {
 		require.NoError(t, service.SetBookRoles(t.Context(), candidate.ID, carddav.BookRoles{}))
 		if candidate.DisplayName == "test" {
@@ -522,7 +524,7 @@ func TestSyncFollowsOutlookAddEditAndDelete(t *testing.T) {
 	f.fake.put("root", contact{DisplayName: "Not synced"})
 
 	assert.Equal(1, f.sync(t).Created)
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
 	require.NoError(err)
 	assert.Equal(bob, resource.RemoteUID)
 	assert.Contains(string(resource.RemoteBody), "FN:Bob Outlook")
@@ -535,15 +537,15 @@ func TestSyncFollowsOutlookAddEditAndDelete(t *testing.T) {
 
 	f.fake.edit(bob, func(c *contact) { c.DisplayName = "Bob Edited" })
 	assert.Equal(1, f.sync(t).Updated)
-	resource, err = f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
+	resource, err = carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "FN:Bob Edited")
 
 	f.fake.remove(bob)
 	assert.Equal(1, f.sync(t).Removed)
 	f.sync(t)
-	_, err = f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
-	assert.ErrorIs(err, store.ErrCardDAVResourceNotFound, "deleting the folder's last contact removes it")
+	_, err = carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
+	assert.ErrorIs(err, carddavrecord.ErrResourceNotFound, "deleting the folder's last contact removes it")
 }
 
 func TestExpiredDeltaTokenFallsBackToSnapshot(t *testing.T) {
@@ -581,7 +583,7 @@ func TestPublishCreatesContactWithUIDAndSettles(t *testing.T) {
 	assert.Equal("Alice Local", created[0].DisplayName)
 	assert.Equal("test", created[0].ParentFolderID)
 	assert.Equal([]emailAddress{{Name: "alice@example.test", Address: "alice@example.test"}}, created[0].EmailAddresses)
-	publication, err := f.store.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Equal(f.book.CanonicalURL+"/uid/alice", publication.Href)
 	assert.Empty(publication.PendingOperation)
@@ -591,7 +593,7 @@ func TestPublishCreatesContactWithUIDAndSettles(t *testing.T) {
 	require.NoError(f.service.PublishPerson(t.Context(), personID))
 	assert.Equal(1, f.fake.posts)
 	assert.Equal(0, f.fake.patches, "a settled publication, with the URL that Graph drops, sends nothing")
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 
@@ -646,7 +648,7 @@ func TestLostCreateResponseIsRecoveredWithoutDuplicate(t *testing.T) {
 	f.sync(t)
 	assert.Equal(1, f.fake.posts, "the create is not sent again")
 	assert.Len(f.fake.published(), 1)
-	publication, err := f.store.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(publication.PendingOperation)
 }
@@ -799,7 +801,7 @@ func TestOutlookEditKeepsPropertiesThatGraphCannotHold(t *testing.T) {
 	f.fake.edit(f.fake.published()[0].ID, func(c *contact) { c.JobTitle = "Edited in Outlook" })
 	f.sync(t)
 
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "TITLE:Edited in Outlook")
 	assert.Contains(string(resource.RemoteBody), "https://alice.example.test")
@@ -827,7 +829,7 @@ func TestGraphFailuresReachTheRetryGateAndRunHistory(t *testing.T) {
 	_, err = f.service.Sync(t.Context(), carddav.SyncOptions{})
 	code, _ = carddav.SyncFailure(err)
 	assert.Equal("retry_after", code)
-	gate, err := f.store.GetCardDAVRetryAfterContext(t.Context(), store.DefaultCardDAVAccountID)
+	gate, err := carddavrepo.New(f.store.Core()).GetRetryAfter(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.NotNil(gate, "a 429 that outlasts Graph's retries pauses the connection")
 }
@@ -860,7 +862,7 @@ func TestUpdatedOutlookContactReadsBackWithoutConflict(t *testing.T) {
 	assert.Equal("+1 555 0100", updated.MobilePhone, "the mobile number keeps its formatting")
 	assert.Empty(updated.BusinessPhones)
 	assert.Contains(updated.EmailAddresses, emailAddress{Name: "Bob at home", Address: "bob@home.test"}, "the Outlook email name is kept")
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 }
@@ -908,10 +910,10 @@ func TestFailedUpdateIsAppliedOnce(t *testing.T) {
 
 			assert.Equal(1, f.fake.patches)
 			assert.Contains(f.fake.published()[0].EmailAddresses, emailAddress{Name: "alice@example.test", Address: "alice@example.test"})
-			conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+			conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			assert.Empty(conflicts)
-			publication, err := f.store.GetCardDAVPublicationContext(t.Context(), personID)
+			publication, err := carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
 			require.NoError(err)
 			assert.Empty(publication.PendingOperation)
 		})
@@ -965,15 +967,15 @@ func TestWriteFailingBeforeSendIsSentLater(t *testing.T) {
 				t.Helper()
 				f.fake.onLookup = func() {
 					f.fake.onLookup = nil
-					assert.NoError(t, f.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(time.Hour), store.DefaultCardDAVAccountID))
+					assert.NoError(t, carddavrepo.New(f.store.Core()).SetRetryAfter(t.Context(), time.Now().Add(time.Hour), carddavrecord.DefaultAccountID))
 				}
 				return t.Context()
 			},
-			wantErr: store.ErrCardDAVRetryAfter,
+			wantErr: carddavrecord.ErrRetryAfter,
 			heal: func(t *testing.T, f *fixture) {
 				t.Helper()
 				require.Equal(t, 0, f.fake.patches, "the write after the lookup waits for the gate")
-				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM carddav_retry_gate WHERE account_id = ?`), store.DefaultCardDAVAccountID)
+				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM carddav_retry_gate WHERE account_id = ?`), carddavrecord.DefaultAccountID)
 				require.NoError(t, err)
 			},
 		},
@@ -1018,7 +1020,7 @@ func TestWriteFailingBeforeSendIsSentLater(t *testing.T) {
 				require.NoError(f.service.UnpublishPerson(t.Context(), personID))
 				require.Empty(f.fake.published())
 			}
-			conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+			conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			require.Empty(conflicts)
 		})
@@ -1470,7 +1472,7 @@ func TestPublishBeyondGraphLimitsKeepsTheRest(t *testing.T) {
 	published := f.fake.published()
 	require.Len(published, 1)
 	assert.Len(published[0].EmailAddresses, 3)
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 }
@@ -1501,13 +1503,13 @@ func TestRejectedUpdateClearsPendingIntent(t *testing.T) {
 	status, ok := errors.AsType[*carddav.StatusError](err)
 	require.True(ok, "%v", err)
 	assert.Equal(http.StatusBadRequest, status.StatusCode)
-	publication, err := f.store.GetCardDAVPublicationContext(t.Context(), personID)
+	publication, err := carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.Empty(publication.PendingOperation)
 
 	f.fake.patchStatus = 0
 	f.sync(t)
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 }
@@ -1552,14 +1554,14 @@ func TestOutlookCopyOfPublishedContactSyncs(t *testing.T) {
 
 	f.sync(t)
 
-	resources, err := f.store.ListCardDAVResourcesContext(t.Context(), f.book.ID)
+	resources, err := carddavrepo.New(f.store.Core()).ListResources(t.Context(), f.book.ID)
 	require.NoError(err)
 	require.Len(resources, 3)
-	copied, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+copyID)
+	copied, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+copyID)
 	require.NoError(err)
 	require.Contains(string(copied.RemoteBody), "UID:"+copyID+"\r\n")
 	require.Contains(string(copied.RemoteBody), "https://alice.example.test")
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 	require.NoError(err)
 	require.Equal(f.fake.contacts[original.ID].ETag, resource.RemoteETag, "the original keeps the publication")
 	require.NoError(f.service.UnpublishPerson(t.Context(), personID))
@@ -1579,7 +1581,7 @@ func TestOutlookDeleteOfOriginalLeavesTheCopy(t *testing.T) {
 	copyID := f.fake.put("test", original)
 	f.sync(t)
 	copyHref := f.book.CanonicalURL + "/id/" + copyID
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, copyHref)
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, copyHref)
 	require.NoError(err)
 	_, err = f.store.AddPersonContactPointContext(t.Context(), *resource.PersonID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressURL, OriginalValue: "https://copy.example.test",
@@ -1591,12 +1593,12 @@ func TestOutlookDeleteOfOriginalLeavesTheCopy(t *testing.T) {
 
 	f.sync(t)
 
-	after, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, copyHref)
+	after, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, copyHref)
 	require.NoError(err, "the copy keeps its ID href")
 	require.Equal(resource.PersonID, after.PersonID, "the copy keeps its own person")
 	require.Equal(1, f.fake.posts, "sync does not recreate the original")
-	_, err = f.store.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
+	require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 }
 
 // An Outlook contact that msgvault updated carries a saved vCard without a
@@ -1618,7 +1620,7 @@ func TestOutlookCopyOfUpdatedContactSyncs(t *testing.T) {
 
 	f.sync(t)
 
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+copyID)
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+copyID)
 	require.NoError(err)
 	require.Contains(string(resource.RemoteBody), "UID:"+copyID+"\r\n")
 }
@@ -1643,9 +1645,9 @@ func TestOutlookFieldWithNULSyncs(t *testing.T) {
 
 	assert.Equal(2, f.sync(t).Created)
 
-	resources, err := f.store.ListCardDAVResourcesContext(t.Context(), f.book.ID)
+	resources, err := carddavrepo.New(f.store.Core()).ListResources(t.Context(), f.book.ID)
 	require.NoError(err)
-	erin := slices.IndexFunc(resources, func(resource store.CardDAVResource) bool {
+	erin := slices.IndexFunc(resources, func(resource carddavrecord.Resource) bool {
 		return strings.Contains(string(resource.RemoteBody), "FN:Erin Outlook")
 	})
 	require.GreaterOrEqual(erin, 0)
@@ -1695,11 +1697,11 @@ func TestPublishWithThinListingsIsNoConflict(t *testing.T) {
 	require.NoError(f.service.PublishPerson(t.Context(), personID))
 	f.sync(t)
 
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
 	assert.Equal(1, f.fake.patches)
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "https://alice.example.test")
 	assert.Contains(string(resource.RemoteBody), "alice@example.test")
@@ -1742,21 +1744,21 @@ func TestThinListingIsReread(t *testing.T) {
 			} else {
 				require.NoError(err)
 			}
-			conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+			conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 			require.NoError(err)
 			assert.Empty(conflicts)
 			assert.Equal(0, f.fake.patches)
 			if tc.deleted {
 				assert.False(f.fake.deleteOnRead, "the sync reread the thin contact")
 				assert.Empty(f.fake.published())
-				_, err = f.store.GetCardDAVPublicationContext(t.Context(), personID)
-				require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+				_, err = carddavrepo.New(f.store.Core()).GetPublication(t.Context(), personID)
+				require.ErrorIs(err, carddavrecord.ErrPublicationNotFound)
 				after, err := f.store.ListPersonContactPointsContext(t.Context(), personID, true)
 				require.NoError(err)
 				assert.Equal(before, after)
 				return
 			}
-			resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+			resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 			require.NoError(err)
 			assert.Contains(string(resource.RemoteBody), "https://alice.example.test")
 		})
@@ -1793,10 +1795,10 @@ func TestOversizedPublishNamesTheLimit(t *testing.T) {
 	_, err = f.service.Sync(t.Context(), carddav.SyncOptions{Full: true})
 	code, _ = carddav.SyncFailure(err)
 	assert.Equal("microsoft_contact_too_large", code)
-	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
+	conflicts, err := carddavrepo.New(f.store.Core()).ListConflicts(t.Context(), true, carddavrecord.DefaultAccountID)
 	require.NoError(err)
 	assert.Empty(conflicts)
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "https://alice.example.test")
 }
@@ -1831,7 +1833,7 @@ func TestListingThatRepeatsAContactSyncsItOnce(t *testing.T) {
 
 	require.NoError(err)
 	assert.Equal(1, result.Updated)
-	resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+ann)
+	resource, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+ann)
 	require.NoError(err)
 	assert.Contains(string(resource.RemoteBody), "TITLE:Edited")
 }
@@ -1854,7 +1856,7 @@ func TestListingThatShiftsDoesNotDropAContact(t *testing.T) {
 
 	f.sync(t)
 
-	_, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
+	_, err := carddavrepo.New(f.store.Core()).GetResource(t.Context(), f.book.ID, f.book.CanonicalURL+"/id/"+bob)
 	require.NoError(err, "Bob is still in Outlook")
 
 	f.fake.mu.Lock()
@@ -1878,7 +1880,7 @@ func TestOversizedListingPageIsReadInSmallerPages(t *testing.T) {
 
 	f.sync(t)
 
-	resources, err := f.store.ListCardDAVResourcesContext(t.Context(), f.book.ID)
+	resources, err := carddavrepo.New(f.store.Core()).ListResources(t.Context(), f.book.ID)
 	require.NoError(t, err)
 	require.Len(t, resources, 3)
 	var bodies []string

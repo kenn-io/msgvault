@@ -70,19 +70,19 @@ func (opts *Options) runChat(cmd *cobra.Command, st *store.Store, dbPath string,
 			return fmt.Errorf("scan chat duplicates: %w", err)
 		}
 		if len(plan.Pairs) == 0 {
-			fmt.Println("No candidate conversation pairs.")
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No candidate conversation pairs.")
 		}
 		matched := 0
 		for _, p := range plan.Pairs {
 			matched += p.Matched
-			fmt.Printf("Archive %d %q → live %d %q: possible overlap %d (needs review %d), unmatched archive %d, live %d; uncertain archive %d, live %d", p.ArchiveConversationID, p.ArchiveTitle, p.LiveConversationID, p.LiveTitle, p.Matched, p.Ambiguous, p.ArchiveUnmatched, p.LiveUnmatched, p.ArchiveAmbiguous, p.LiveAmbiguous)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Archive %d %q → live %d %q: possible overlap %d (needs review %d), unmatched archive %d, live %d; uncertain archive %d, live %d", p.ArchiveConversationID, p.ArchiveTitle, p.LiveConversationID, p.LiveTitle, p.Matched, p.Ambiguous, p.ArchiveUnmatched, p.LiveUnmatched, p.ArchiveAmbiguous, p.LiveAmbiguous)
 			if p.Matched > p.Ambiguous {
-				fmt.Printf("; --pair %d:%d:%s", p.ArchiveConversationID, p.LiveConversationID, p.Fingerprint)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "; --pair %d:%d:%s", p.ArchiveConversationID, p.LiveConversationID, p.Fingerprint)
 			}
-			fmt.Println()
+			_, _ = fmt.Fprintln(cmd.OutOrStdout())
 		}
-		fmt.Printf("Possible overlaps: %d; messages needing review: %d; skipped deleted at source: %d\n", matched, plan.NeedsReview, plan.SkippedDeleted)
-		fmt.Println("Dry run complete. No changes made.")
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Possible overlaps: %d; messages needing review: %d; skipped deleted at source: %d\n", matched, plan.NeedsReview, plan.SkippedDeleted)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Dry run complete. No changes made.")
 		return nil
 	}
 	selections := make([]chatdedup.ChatPairSelection, 0, len(opts.chatPairs))
@@ -95,8 +95,8 @@ func (opts *Options) runChat(cmd *cobra.Command, st *store.Store, dbPath string,
 	}
 	if !opts.noBackup {
 		backupPath := fmt.Sprintf("%s.dedup-backup-%s", dbPath, time.Now().Format("20060102-150405"))
-		fmt.Printf("Backing up database to %s...\n", filepath.Base(backupPath))
-		if err := backupDatabase(st, backupPath); err != nil {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Backing up database to %s...\n", filepath.Base(backupPath))
+		if err := st.BackupDatabaseContext(cmd.Context(), backupPath); err != nil {
 			return fmt.Errorf("backup database: %w", err)
 		}
 	}
@@ -105,6 +105,6 @@ func (opts *Options) runChat(cmd *cobra.Command, st *store.Store, dbPath string,
 	if err != nil {
 		return fmt.Errorf("hide chat duplicates: %w", err)
 	}
-	fmt.Printf("Hidden %d messages in batch %s.\nTo undo: msgvault deduplicate --undo %s\n", count, batch, batch)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Hidden %d messages in batch %s.\nTo undo: msgvault deduplicate --undo %s\n", count, batch, batch)
 	return nil
 }

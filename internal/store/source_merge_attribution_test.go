@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestMergeSourcesRebuildsAccountAttribution(t *testing.T) {
@@ -278,6 +279,7 @@ func TestMergeSourcesPreservesLabelSystemRoles(t *testing.T) {
 }
 
 func TestMergeSourcesPreservesGmailLabelRoles(t *testing.T) {
+	shared := testutil.NewTestStore(t)
 	for _, test := range []struct {
 		name, sourceType, providerID, incomingName string
 		incomingRole, destinationRole, wantRole    string
@@ -305,7 +307,8 @@ func TestMergeSourcesPreservesGmailLabelRoles(t *testing.T) {
 				liveIdentifier = "imaps://live%40example.test@mail.example.test:993"
 				historyIdentifier = "imaps://history%40example.test@mail.example.test:993"
 			}
-			live := newAttrFixture(t, sourceType, liveIdentifier)
+			store.EmptyArchiveForTest(t, shared)
+			live := newAttrFixtureOn(t, shared, sourceType, liveIdentifier)
 			history := newAttrFixtureOn(t, live.st, sourceType, historyIdentifier)
 			live.confirm("live@example.test")
 			history.confirm("history@example.test")

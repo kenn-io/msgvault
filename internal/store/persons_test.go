@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -374,7 +375,7 @@ func TestPersonMergeInvalidatesSweep(t *testing.T) {
 		_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 		requirements.NoError(err)
 		deletePersonSweepWork(t, f.Store, person.ID)
-		before := latestPersonSweepSequence(t, f.Store)
+		before := brieftest.LatestSweepSequence(t, f.Store)
 
 		requirements.NoError(f.Store.MergeParticipants(absorbed, survivor))
 		changes := personSweepChangesAfter(t, f.Store, person.ID, before)
@@ -404,7 +405,7 @@ func TestPersonMergeInvalidatesSweep(t *testing.T) {
 		_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
 		requirements.NoError(err)
 		deletePersonSweepWork(t, f.Store, person.ID)
-		before := latestPersonSweepSequence(t, f.Store)
+		before := brieftest.LatestSweepSequence(t, f.Store)
 
 		_, err = f.Store.UnlinkParticipants(alice, alias)
 		requirements.NoError(err)
@@ -434,10 +435,10 @@ func TestUntrackedPersonIdentityMutationDoesNotPublishSweep(t *testing.T) {
 		requirements.NoError(err)
 		person, _, err := f.Store.CreatePersonFromParticipant(absorbed)
 		requirements.NoError(err)
-		before := latestPersonSweepSequence(t, f.Store)
+		before := brieftest.LatestSweepSequence(t, f.Store)
 
 		requirements.NoError(f.Store.MergeParticipants(absorbed, survivor))
-		checks.Equal(before, latestPersonSweepSequence(t, f.Store))
+		checks.Equal(before, brieftest.LatestSweepSequence(t, f.Store))
 		checks.Empty(personSweepChangesAfter(t, f.Store, person.ID, 0))
 	})
 
@@ -455,11 +456,11 @@ func TestUntrackedPersonIdentityMutationDoesNotPublishSweep(t *testing.T) {
 		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 			`UPDATE messages SET sender_id = ? WHERE id = ?`), alias, messageID)
 		requirements.NoError(err)
-		before := latestPersonSweepSequence(t, f.Store)
+		before := brieftest.LatestSweepSequence(t, f.Store)
 
 		_, err = f.Store.LinkParticipants(alice, alias)
 		requirements.NoError(err)
-		checks.Equal(before, latestPersonSweepSequence(t, f.Store))
+		checks.Equal(before, brieftest.LatestSweepSequence(t, f.Store))
 		checks.Empty(personSweepChangesAfter(t, f.Store, person.ID, 0))
 	})
 }

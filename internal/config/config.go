@@ -82,19 +82,12 @@ const (
 	WebSearchModeFullText = "full_text"
 	WebSearchModeSemantic = "semantic"
 	WebSearchModeHybrid   = "hybrid"
-	WebThemeSystem        = "system"
-	WebThemeLight         = "light"
-	WebThemeDark          = "dark"
-	WebDensityCompact     = "compact"
-	WebDensityComfortable = "comfortable"
 	windowsOS             = "windows"
 )
 
 // WebConfig stores browser-owned defaults that do not affect the CLI or TUI.
 type WebConfig struct {
 	DefaultSearchMode string `toml:"default_search_mode"`
-	Theme             string `toml:"theme"`
-	Density           string `toml:"density"`
 }
 
 func (w *WebConfig) ApplyDefaults() {
@@ -102,25 +95,11 @@ func (w *WebConfig) ApplyDefaults() {
 	if w.DefaultSearchMode == "" {
 		w.DefaultSearchMode = WebSearchModeFullText
 	}
-	w.Theme = strings.ToLower(strings.TrimSpace(w.Theme))
-	if w.Theme == "" {
-		w.Theme = WebThemeSystem
-	}
-	w.Density = strings.ToLower(strings.TrimSpace(w.Density))
-	if w.Density == "" {
-		w.Density = WebDensityCompact
-	}
 }
 
 func (w *WebConfig) Validate() error {
 	if !slices.Contains([]string{WebSearchModeFullText, WebSearchModeSemantic, WebSearchModeHybrid}, w.DefaultSearchMode) {
 		return fmt.Errorf("invalid [web] default_search_mode %q", w.DefaultSearchMode)
-	}
-	if !slices.Contains([]string{WebThemeSystem, WebThemeLight, WebThemeDark}, w.Theme) {
-		return fmt.Errorf("invalid [web] theme %q", w.Theme)
-	}
-	if !slices.Contains([]string{WebDensityCompact, WebDensityComfortable}, w.Density) {
-		return fmt.Errorf("invalid [web] density %q", w.Density)
 	}
 	return nil
 }
@@ -1126,8 +1105,6 @@ func NewDefaultConfig() *Config {
 		},
 		Web: WebConfig{
 			DefaultSearchMode: WebSearchModeFullText,
-			Theme:             WebThemeSystem,
-			Density:           WebDensityCompact,
 		},
 		Search: SearchConfig{DefaultDeletionScope: string(search.DeletionScopeActive)},
 		Integrations: IntegrationsConfig{
@@ -1245,6 +1222,12 @@ func (c *Config) ReloadConfigFile(snapshot ConfigFile) (*Config, error) {
 	return LoadConfigFileWithOverrides(snapshot, c.HomeDir, c.runtimeConfigState.flags)
 }
 
+// ReloadClientConfigFile preserves startup flags while deferring daemon-only
+// validation errors, just as LoadClientWithOverrides does.
+func (c *Config) ReloadClientConfigFile(snapshot ConfigFile) (*Config, error) {
+	return loadConfigFileLenient(snapshot, c.HomeDir, &c.runtimeConfigState.flags)
+}
+
 func loadConfigFile(snapshot ConfigFile, homeDir string, overrides *RuntimeOverrides) (*Config, error) {
 	cfg, err := loadConfigFileLenient(snapshot, homeDir, overrides)
 	if err != nil {
@@ -1316,10 +1299,11 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		cfg.Data.DataDir = cfg.HomeDir
 	}
 
-	// Multimodal defaults depend on the decoded credential destination. Reset
-	// the pre-filled section so changing endpoint cannot silently carry the
-	// default Voyage key environment name to another origin.
+	// Multimodal and reranker credential defaults depend on the decoded endpoint.
+	// Reset these sections so custom endpoints do not inherit a hosted
+	// provider's default key environment variable.
 	cfg.Vector.Multimodal = vector.MultimodalConfig{}
+	cfg.Vector.Rerank = vector.RerankConfig{}
 	// Embedding transport defaults depend on the decoded endpoint selection.
 	cfg.Vector.Embeddings.BatchSize = 0
 	cfg.Vector.Embeddings.Timeout = 0
@@ -1505,10 +1489,8 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, err
 	}
 	cfg.Vector.ApplyDefaults()
-	if cfg.Vector.AnyLaneEnabled() {
-		if err := cfg.Vector.Validate(); err != nil {
-			return nil, fmt.Errorf("vector config: %w", err)
-		}
+	if err := cfg.Vector.Validate(); err != nil {
+		return nil, fmt.Errorf("vector config: %w", err)
 	}
 	cfg.resolveCredentialPaths()
 	if overrides != nil {

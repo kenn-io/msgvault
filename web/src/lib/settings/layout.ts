@@ -24,7 +24,7 @@ export interface Block {
 
 /** The settings each category shows up front. Everything else it owns lands in Advanced. */
 export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
-  browser: [{ rows: [['web.theme', 'web.density'], 'web.default_search_mode'] }],
+  browser: [{ rows: ['web.default_search_mode'] }],
   search: [
     { rows: ['vector.enabled'] },
     {
@@ -46,6 +46,15 @@ export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
       rows: [
         'vector.multimodal.enabled',
         'vector.multimodal.api_key',
+      ],
+    },
+    {
+      section: 'rerank',
+      rows: [
+        'vector.rerank.enabled',
+        ['vector.rerank.endpoint', 'vector.rerank.model'],
+        'vector.rerank.api_key',
+        'vector.rerank.default',
       ],
     },
   ],

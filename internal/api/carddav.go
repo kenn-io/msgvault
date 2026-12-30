@@ -25,6 +25,8 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 var (
@@ -36,7 +38,7 @@ var (
 
 type CardDAVOperations interface {
 	Sync(ctx context.Context, options carddav.SyncOptions) (carddav.SyncResult, error)
-	ListBooks(ctx context.Context) ([]store.CardDAVAddressBook, error)
+	ListBooks(ctx context.Context) ([]carddavrecord.AddressBook, error)
 	SetBookRoles(ctx context.Context, bookID int64, roles carddav.BookRoles) error
 	PublicationView(ctx context.Context, personID int64) (*carddav.PublicationView, error)
 	PublishPerson(ctx context.Context, personID int64) error
@@ -86,6 +88,10 @@ type CardDAVController struct {
 	removeCredential            func(string) error
 	reconcileSchedule           func(config.CardDAVConfig, CardDAVOperations) error
 	reconcileConnectionSchedule func(string, config.CardDAVConfig, CardDAVOperations) error
+}
+
+func (c *CardDAVController) repo() *carddavrepo.Repository {
+	return carddavrepo.New(c.store.Core())
 }
 
 // SetScheduleReconciler wires the daemon's live scheduler into account saves
@@ -193,7 +199,7 @@ func (c *CardDAVController) loadStartupService(logger *slog.Logger) error {
 	if c.cfg == nil || c.store == nil || strings.TrimSpace(configured.BaseURL) == "" {
 		return nil
 	}
-	account, err := c.store.GetCardDAVAccountByNameContext(context.Background(), c.connection())
+	account, err := c.repo().GetAccountByName(context.Background(), c.connection())
 	if err != nil {
 		return err
 	}
@@ -507,7 +513,7 @@ func (c *CardDAVController) save(ctx context.Context, req CardDAVAccountRequest)
 	if prepared != nil {
 		credential.ICloud = true
 	}
-	account, err := c.store.GetCardDAVAccountByNameContext(ctx, c.connection())
+	account, err := c.repo().GetAccountByName(ctx, c.connection())
 	if err != nil {
 		return CardDAVAccountResponse{}, errors.Join(errCardDAVStorage, err)
 	}
@@ -530,7 +536,7 @@ func (c *CardDAVController) save(ctx context.Context, req CardDAVAccountRequest)
 	}
 	credentialsChanged := !hadPreviousCredential || previousCredential.Password != credential.Password || previousCredential.Google != credential.Google || previousCredential.Microsoft != credential.Microsoft || previousCredential.ICloud != credential.ICloud || previousCredential.OAuthApp != credential.OAuthApp ||
 		previousCredential.BaseURL != req.BaseURL || previousCredential.Username != req.Username
-	if err := c.store.ValidateCardDAVConnectionChangeContext(
+	if err := c.repo().ValidateConnectionChange(
 		ctx, req.BaseURL, req.Username, credentialsChanged, c.connection(),
 	); err != nil {
 		return CardDAVAccountResponse{}, errors.Join(errCardDAVStorage, err)
@@ -682,7 +688,7 @@ func (c *CardDAVController) reusableCredential(
 	if err != nil {
 		return carddav.Credential{}, err
 	}
-	account, err := c.store.GetCardDAVAccountByNameContext(ctx, c.connection())
+	account, err := c.repo().GetAccountByName(ctx, c.connection())
 	if err != nil {
 		return carddav.Credential{}, err
 	}
@@ -784,7 +790,7 @@ type CardDAVPublicationResponse struct {
 	PersonID         int64                               `json:"person_id" minimum:"1"`
 	State            carddav.PublicationState            `json:"state" enum:"unpublished,published,pending,conflict"`
 	Desired          bool                                `json:"desired"`
-	PendingOperation store.CardDAVMutationOperation      `json:"pending_operation,omitempty" enum:"create,update,delete"`
+	PendingOperation carddavrecord.MutationOperation     `json:"pending_operation,omitempty" enum:"create,update,delete"`
 	AddressBook      *CardDAVAddressBookIdentityResponse `json:"address_book,omitzero" nullable:"false"`
 	ConflictID       *int64                              `json:"conflict_id,omitzero" nullable:"false" minimum:"1"`
 	// InferenceReviewRequired reports that inferred profile facts changed since
@@ -817,7 +823,7 @@ type CardDAVContactSummaryResponse struct {
 type CardDAVConflictResponse struct {
 	ID                 int64                              `json:"id" minimum:"1"`
 	AddressBook        CardDAVAddressBookIdentityResponse `json:"address_book"`
-	Status             store.CardDAVConflictStatus        `json:"status" enum:"unresolved,resolved"`
+	Status             carddavrecord.ConflictStatus       `json:"status" enum:"unresolved,resolved"`
 	LocalState         carddav.ConflictSideState          `json:"local_state" enum:"present,deleted,unavailable"`
 	RemoteState        carddav.ConflictSideState          `json:"remote_state" enum:"present,deleted,unavailable"`
 	AllowedResolutions []carddav.ResolutionChoice         `json:"allowed_resolutions" enum:"keep_local,keep_remote"`
@@ -827,8 +833,8 @@ type CardDAVConflictDetailResponse struct {
 	ID                 int64                              `json:"id" minimum:"1"`
 	AddressBook        CardDAVAddressBookIdentityResponse `json:"address_book"`
 	ReviewRevision     int64                              `json:"review_revision" minimum:"0" doc:"Advances when a sync replaces this conflict's contents; send it as expected_review_revision when resolving"`
-	Status             store.CardDAVConflictStatus        `json:"status" enum:"unresolved,resolved"`
-	Resolution         store.CardDAVConflictResolution    `json:"resolution,omitempty" enum:"keep_local,keep_remote"`
+	Status             carddavrecord.ConflictStatus       `json:"status" enum:"unresolved,resolved"`
+	Resolution         carddavrecord.ConflictResolution   `json:"resolution,omitempty" enum:"keep_local,keep_remote"`
 	Base               CardDAVContactSummaryResponse      `json:"base"`
 	Local              CardDAVContactSummaryResponse      `json:"local"`
 	Remote             CardDAVContactSummaryResponse      `json:"remote"`
@@ -838,9 +844,9 @@ type CardDAVConflictDetailResponse struct {
 	ResolvedAt         *time.Time                         `json:"resolved_at,omitempty"`
 }
 type CardDAVConflictResolutionResponse struct {
-	ID         int64                       `json:"id" minimum:"1"`
-	Status     store.CardDAVConflictStatus `json:"status" enum:"resolved"`
-	Resolution carddav.ResolutionChoice    `json:"resolution" enum:"keep_local,keep_remote"`
+	ID         int64                        `json:"id" minimum:"1"`
+	Status     carddavrecord.ConflictStatus `json:"status" enum:"resolved"`
+	Resolution carddav.ResolutionChoice     `json:"resolution" enum:"keep_local,keep_remote"`
 }
 type CardDAVConflictsResponse struct {
 	Conflicts []CardDAVConflictResponse `json:"conflicts"`
@@ -901,7 +907,7 @@ type CardDAVRunsResponse struct {
 	NextBeforeID *int64               `json:"next_before_id,omitzero" nullable:"false"`
 }
 
-func cardDAVRunResponse(run *store.CardDAVSyncRun) *CardDAVRunResponse {
+func cardDAVRunResponse(run *carddavrepo.SyncRun) *CardDAVRunResponse {
 	if run == nil {
 		return nil
 	}
@@ -966,9 +972,9 @@ func (c *CardDAVController) scopedStatus(ctx context.Context) (CardDAVStatusResp
 	if err != nil {
 		return CardDAVStatusResponse{}, errors.Join(errCardDAVStorage, err)
 	}
-	var runs store.CardDAVSyncStatus
+	var runs carddavrepo.SyncStatus
 	if accountID > 0 {
-		runs, err = c.store.CardDAVSyncStatusContext(ctx, accountID)
+		runs, err = c.repo().SyncStatus(ctx, accountID)
 	}
 	if err != nil {
 		return CardDAVStatusResponse{}, errors.Join(errCardDAVStorage, err)
@@ -982,7 +988,7 @@ func (c *CardDAVController) scopedStatus(ctx context.Context) (CardDAVStatusResp
 	if !status.Configured {
 		return status, nil
 	}
-	account, err := c.store.GetCardDAVAccountByNameContext(ctx, c.connection())
+	account, err := c.repo().GetAccountByName(ctx, c.connection())
 	if err != nil {
 		return CardDAVStatusResponse{}, errors.Join(errCardDAVStorage, err)
 	}
@@ -1053,17 +1059,17 @@ func (c *CardDAVController) Runs(ctx context.Context, limit int, beforeID *int64
 	if c == nil || c.store == nil {
 		return CardDAVRunsResponse{}, errCardDAVUnavailable
 	}
-	accountID := store.AllCardDAVAccounts
+	accountID := carddavrecord.AllAccounts
 	if name != "" {
 		if err := config.ValidateCardDAVConnectionName(name); err != nil {
 			return CardDAVRunsResponse{}, errCardDAVValidation
 		}
 		if name == config.DefaultCardDAVConnection {
-			accountID = store.DefaultCardDAVAccountID
+			accountID = carddavrecord.DefaultAccountID
 		} else {
 			// Accept configured connections before discovery and saved accounts
 			// after configuration removal; reject unknown connection names.
-			account, err := c.store.GetCardDAVAccountByNameContext(ctx, name)
+			account, err := c.repo().GetAccountByName(ctx, name)
 			if err != nil {
 				return CardDAVRunsResponse{}, errors.Join(errCardDAVStorage, err)
 			}
@@ -1076,7 +1082,7 @@ func (c *CardDAVController) Runs(ctx context.Context, limit int, beforeID *int64
 			accountID = account.ID
 		}
 	}
-	runs, err := c.store.ListCardDAVSyncRunsContext(ctx, limit, beforeID, accountID)
+	runs, err := c.repo().ListSyncRuns(ctx, limit, beforeID, accountID)
 	if err != nil {
 		return CardDAVRunsResponse{}, errors.Join(errCardDAVStorage, err)
 	}
@@ -1380,8 +1386,8 @@ func (s *Server) writeCardDAVAccountError(
 		apiwire.WriteError(w, http.StatusBadGateway, "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.")
 	case errors.Is(err, errCardDAVValidation):
 		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", message)
-	case errors.Is(err, store.ErrCardDAVCredentialChangePending),
-		errors.Is(err, store.ErrCardDAVIdentityChangeOwned),
+	case errors.Is(err, carddavrecord.ErrCredentialChangePending),
+		errors.Is(err, carddavrecord.ErrIdentityChangeOwned),
 		errors.Is(err, config.ErrConfigConflict):
 		apiwire.WriteError(w, http.StatusConflict, "conflict", message)
 	case errors.As(err, &statusErr) &&
@@ -1425,25 +1431,25 @@ func (s *Server) writeCardDAVOperationError(
 		}
 		apiwire.WriteError(w, http.StatusRequestEntityTooLarge, "microsoft_contact_too_large", message)
 	case errors.Is(err, store.ErrCardDAVAddressBookNotFound),
-		errors.Is(err, store.ErrCardDAVPublicationNotFound),
-		errors.Is(err, store.ErrCardDAVConflictNotFound),
+		errors.Is(err, carddavrecord.ErrPublicationNotFound),
+		errors.Is(err, carddavrecord.ErrConflictNotFound),
 		errors.Is(err, store.ErrPersonNotFound):
 		apiwire.WriteError(w, http.StatusNotFound, "not_found", message)
-	case errors.Is(err, store.ErrCardDAVRemoteProtected):
+	case errors.Is(err, carddavrecord.ErrRemoteProtected):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_remote_protected", "The remote card would overwrite a value added in msgvault or another address book. Keep local, or restore that value in the address book and sync again.")
-	case errors.Is(err, store.ErrCardDAVRemoteInvalid):
+	case errors.Is(err, carddavrecord.ErrRemoteInvalid):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_remote_invalid", "The remote card has values that cannot be published, such as an invalid preference or location. Fix them in the address book and sync again, or keep local.")
-	case errors.Is(err, store.ErrCardDAVConflictStale):
+	case errors.Is(err, carddavrecord.ErrConflictStale):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_conflict_stale", "CardDAV conflict changed; refresh before trying again")
 	case errors.Is(err, carddav.ErrCardDAVConflictPending):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_conflict_pending", "Resolve the existing CardDAV conflict before trying again")
-	case errors.Is(err, store.ErrCardDAVResourceAmbiguous):
+	case errors.Is(err, carddavrecord.ErrResourceAmbiguous):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_resource_ambiguous", "This person has more than one card in this address book. Split the merge that added the extra one (History, or msgvault person split). If there isn't one, delete the extra card and sync.")
-	case errors.Is(err, store.ErrCardDAVPublicationPending):
+	case errors.Is(err, carddavrecord.ErrPublicationPending):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_publication_pending", "CardDAV publication is pending; refresh before trying again")
 	case errors.Is(err, store.ErrCardDAVInferenceReviewRequired):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_inference_review_required", "Inferred profile changes need review; preview the publication and approve it with the returned token")
-	case errors.Is(err, store.ErrCardDAVPublicationChanged):
+	case errors.Is(err, carddavrecord.ErrPublicationChanged):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_publication_changed", "CardDAV publication changed; read it again before retrying")
 	case errors.Is(err, store.ErrCardDAVPublishPolicyNeedsWriteTarget), errors.Is(err, store.ErrCardDAVInvalidPublishPolicy):
 		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -1453,20 +1459,20 @@ func (s *Server) writeCardDAVOperationError(
 		apiwire.WriteError(w, http.StatusConflict, "carddav_review_stale", "CardDAV publication review is stale; preview again before approving")
 	case errors.Is(err, store.ErrCardDAVChatHandlesTarget):
 		apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "chat_handles requires write_target and subscribed")
-	case errors.Is(err, store.ErrCardDAVStalePlan),
-		errors.Is(err, store.ErrCardDAVSyncActive),
+	case errors.Is(err, carddavrecord.ErrStalePlan),
+		errors.Is(err, carddavrepo.ErrSyncActive),
 		errors.Is(err, store.ErrCardDAVWriteTargetSubscribed),
 		errors.Is(err, store.ErrCardDAVReadOnlyAddressBook),
 		errors.Is(err, store.ErrCardDAVRoleChangePending),
-		errors.Is(err, store.ErrCardDAVPublicationMismatch),
-		errors.Is(err, store.ErrCardDAVNoWriteTarget):
+		errors.Is(err, carddavrecord.ErrPublicationMismatch),
+		errors.Is(err, carddavrecord.ErrNoWriteTarget):
 		apiwire.WriteError(w, http.StatusConflict, "conflict", message)
-	case errors.Is(err, store.ErrCardDAVRetryAfter):
+	case errors.Is(err, carddavrecord.ErrRetryAfter):
 		var delay time.Duration
 		if errors.As(err, &statusErr) {
 			delay = statusErr.RetryAfter
 		} else {
-			if gate, ok := errors.AsType[*store.CardDAVRetryAfterError](err); ok {
+			if gate, ok := errors.AsType[*carddavrecord.RetryAfterError](err); ok {
 				delay = max(time.Nanosecond, time.Until(gate.Until))
 			}
 		}
@@ -1488,7 +1494,7 @@ func setCardDAVRetryAfterHeader(w http.ResponseWriter, delay time.Duration) {
 	w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 }
 
-func bookResponse(b store.CardDAVAddressBook) CardDAVBookResponse {
+func bookResponse(b carddavrecord.AddressBook) CardDAVBookResponse {
 	return CardDAVBookResponse{ID: b.ID, AccountID: b.AccountID, Name: b.DisplayName, URL: b.CanonicalURL, WriteTarget: b.IsWriteTarget, Subscribed: b.IsSubscribed, LookupSource: b.IsLookupSource, NeedsFullReconcile: b.NeedsFullReconcile, ChatHandles: b.IsChatHandles, PublishPolicy: b.PublishPolicy}
 }
 func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
@@ -1501,28 +1507,28 @@ func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 		apiwire.WriteError(w, 400, "bad_request", "Invalid connection selector")
 		return
 	}
-	var books []store.CardDAVAddressBook
+	var books []carddavrecord.AddressBook
 	if s.cardDAV.store != nil {
 		if present {
 			// Accept configured connections before discovery and saved accounts
 			// after configuration removal; reject unknown connection names.
-			account, lookupErr := s.cardDAV.store.GetCardDAVAccountByNameContext(r.Context(), name)
+			account, lookupErr := s.cardDAV.repo().GetAccountByName(r.Context(), name)
 			if lookupErr != nil {
 				err = lookupErr
 			} else if account == nil {
 				if name == config.DefaultCardDAVConnection {
-					books, err = s.cardDAV.store.ListCardDAVAddressBooksContext(r.Context(), store.DefaultCardDAVAccountID)
+					books, err = s.cardDAV.repo().ListAddressBooks(r.Context(), carddavrecord.DefaultAccountID)
 				} else if s.cardDAV.hasConfiguredConnection(name) {
-					books = []store.CardDAVAddressBook{}
+					books = []carddavrecord.AddressBook{}
 				} else {
 					apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "Invalid connection selector")
 					return
 				}
 			} else {
-				books, err = s.cardDAV.store.ListCardDAVAddressBooksContext(r.Context(), account.ID)
+				books, err = s.cardDAV.repo().ListAddressBooks(r.Context(), account.ID)
 			}
 		} else {
-			books, err = s.cardDAV.store.ListCardDAVAddressBooksContext(r.Context(), store.AllCardDAVAccounts)
+			books, err = s.cardDAV.repo().ListAddressBooks(r.Context(), carddavrecord.AllAccounts)
 		}
 	} else {
 		service := s.cardDAVService(w)
@@ -1850,7 +1856,7 @@ func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
 		s.writeCardDAVOperationError(w, err, "CardDAV conflict resolution failed")
 		return
 	}
-	apiwire.WriteJSON(w, 200, CardDAVConflictResolutionResponse{ID: id, Status: store.CardDAVConflictResolved, Resolution: req.Choice})
+	apiwire.WriteJSON(w, 200, CardDAVConflictResolutionResponse{ID: id, Status: carddavrecord.ConflictResolved, Resolution: req.Choice})
 }
 func (s *Server) handleCardDAVSync(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
@@ -1869,7 +1875,7 @@ func (s *Server) handleCardDAVSync(w http.ResponseWriter, r *http.Request) {
 		if service == nil {
 			return
 		}
-		result, err = service.Sync(r.Context(), carddav.SyncOptions{Full: req.Full, Trigger: store.CardDAVSyncTriggerManual})
+		result, err = service.Sync(r.Context(), carddav.SyncOptions{Full: req.Full, Trigger: carddavrepo.SyncTriggerManual})
 	} else {
 		result, err = s.cardDAV.Sync(r.Context(), req)
 	}

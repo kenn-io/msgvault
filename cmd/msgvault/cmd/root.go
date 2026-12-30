@@ -287,13 +287,6 @@ func sanitizeArgs(args []string) []string {
 // Installs a panic recovery and closes the log file handler on
 // return so every run ends cleanly in the log.
 func ExecuteContext(ctx context.Context) error {
-	stopPipe := isDaemonCLISubprocess() && os.Getenv(daemonCLIImportCancelEnv) == "1"
-	if stopPipe {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		defer cancel()
-		go waitForDaemonImportCancellation(os.Stdin, cancel)
-	}
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
 	inv := invocationFromContext(ctx)
@@ -302,11 +295,7 @@ func ExecuteContext(ctx context.Context) error {
 		ctx = withInvocation(ctx, inv)
 	}
 	inv.rawArgs = os.Args[1:]
-	err := executeAndRestart(ctx, rootCmd)
-	if stopPipe && ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
-		return errors.Join(err, ErrSyncInterrupted)
-	}
-	return err
+	return executeAndRestart(ctx, rootCmd)
 }
 
 // A requested restart must finish starting its replacement after shutdown cancels ctx.

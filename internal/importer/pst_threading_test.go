@@ -123,6 +123,7 @@ func TestPstThreadingPipeline(t *testing.T) {
 }
 
 func TestImportPst_RerunRepairsMissingIdentifiers(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)

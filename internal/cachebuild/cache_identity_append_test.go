@@ -16,11 +16,7 @@ import (
 
 func TestCacheIdentityDriftWithAppendPreservesMessageShards(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	tmp := cachetest.SetupSQLite(t)
-	dbPath := filepath.Join(tmp, "test.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := Build(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err)
+	tmp, dbPath, analyticsDir := setupPublishedSQLite(t)
 	before := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 	st, err := store.Open(dbPath)
 	require.NoError(err)
@@ -47,7 +43,7 @@ func TestCacheIdentityDriftWithAppendPreservesMessageShards(t *testing.T) {
 	fullDir := filepath.Join(tmp, "full")
 	_, err = Build(t.Context(), dbPath, fullDir, true)
 	require.NoError(err)
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { require.NoError(duckDB.Close()) }()
 	for _, dataset := range []string{identityindex.DatasetActivity, identityindex.DatasetLogicalContributions,

@@ -35,11 +35,12 @@ func inferenceNote(t *testing.T, st *Store, id int64, source Provenance, text st
 }
 
 func TestInferenceExportEmploymentMutations(t *testing.T) {
+	st, _, _ := newPersonFactProjectionStore(t)
 	for _, scenario := range []string{"revise", "move", "end inferred", "nonrendering", "declared replace", "manual end", "manual delete", "primary", "primary no-op", "primary hides", "rollback"} {
 		t.Run(scenario, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st, id, _ := newPersonFactProjectionStore(t)
+			id := replacePersonFactPeople(t, st)
 			org, err := st.CreateOrganizationContext(t.Context(), OrganizationInput{Name: "Example Org", Kind: OrganizationKindCompany})
 			require.NoError(err)
 			input := EmploymentInput{PersonID: id, OrganizationID: org.ID, Title: new("Engineer"), Source: ProvenanceExtraction}
@@ -196,10 +197,11 @@ func TestInferenceExportSeedMappingExposure(t *testing.T) {
 }
 
 func TestInferenceExportOrganizationMutations(t *testing.T) {
+	st, _, _ := newPersonFactProjectionStore(t)
 	for _, scenario := range []string{"rename", "metadata", "merge", "same-name merge", "nonprimary", "declared"} {
 		t.Run(scenario, func(t *testing.T) {
 			require := require.New(t)
-			st, id, _ := newPersonFactProjectionStore(t)
+			id := replacePersonFactPeople(t, st)
 			org, err := st.CreateOrganizationContext(t.Context(), OrganizationInput{Name: "Example Org", Kind: OrganizationKindCompany})
 			require.NoError(err)
 			input := EmploymentInput{PersonID: id, OrganizationID: org.ID, Source: ProvenanceExtraction}
@@ -329,11 +331,12 @@ func TestInferenceExportUnrelatedPinPreservesDerivedFullNameReview(t *testing.T)
 }
 
 func TestInferenceExportMergeAndSplit(t *testing.T) {
+	st, _, _ := newPersonFactProjectionStore(t)
 	for _, kind := range []string{"attribute", "employment", "contact", "address", "declared"} {
 		t.Run(kind, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st, id, _ := newPersonFactProjectionStore(t)
+			id := replacePersonFactPeople(t, st)
 			absorbed := inferencePerson(t, st, "absorbed@example.com")
 			source := ProvenanceExtraction
 			if kind == "declared" {

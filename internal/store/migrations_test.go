@@ -155,19 +155,16 @@ func TestArchiveIdentityExistsInConfiguredDialect(t *testing.T) {
 func TestInitSchemaMigratesListIDColumn(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st, err := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "legacy-list-id.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema(), "initialize current schema")
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "legacy-list-id.db"))
 	for _, trigger := range []string{
 		"trg_messages_content_changed_at",
 		"trg_person_sweep_messages_update",
 		"trg_cache_message_facts_update",
 	} {
-		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS `+trigger)
+		_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS `+trigger)
 		require.NoErrorf(err, "remove trigger that references the legacy column: %s", trigger)
 	}
-	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE messages DROP COLUMN list_id`)
+	_, err := st.DB().ExecContext(t.Context(), `ALTER TABLE messages DROP COLUMN list_id`)
 	require.NoError(err,
 		"remove column to simulate a legacy archive")
 

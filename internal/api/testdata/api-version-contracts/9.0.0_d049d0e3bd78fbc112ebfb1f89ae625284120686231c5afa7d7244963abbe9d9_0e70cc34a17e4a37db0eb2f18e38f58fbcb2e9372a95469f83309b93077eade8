@@ -1,0 +1,1 @@
+Move managed drafts from CLI arguments on /cli/run to typed requests on /cli/draft.
