@@ -61,16 +61,13 @@ func signInUsers(
 	var names []string
 	result := signInUnused
 	for _, user := range candidates {
-		if slices.Contains(names, user.name) {
-			continue
-		}
 		use, err := uses(user)
 		if err != nil {
 			return nil, signInTokenUsed, fmt.Errorf("%s: %w", user.name, err)
 		}
-		if use != signInUnused {
+		result = max(result, use)
+		if use != signInUnused && !slices.Contains(names, user.name) {
 			names = append(names, user.name)
-			result = max(result, use)
 		}
 	}
 	return names, result, nil

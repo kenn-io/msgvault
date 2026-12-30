@@ -365,6 +365,23 @@ func TestGoogleSignInOfEquivalentAddresses(t *testing.T) {
 	})
 }
 
+// Two entries can share a name. The first needs only the access, the second
+// needs the token file itself.
+func TestGoogleSignInUsedByEntriesOfOneName(t *testing.T) {
+	f := newSignInFixture(t)
+	f.saveToken(f.tokens(), signInTestEmail, signInTestClient)
+	f.saveToken(f.tokens(), signInTestAlias, signInTestClient)
+	source := f.source(sourceTypeGmail, signInTestEmail)
+	f.cfg.GCal = []config.GCalSource{
+		{Name: "work", Email: signInTestAlias},
+		{Name: "work", Email: signInTestEmail},
+	}
+	out := f.remove(source)
+	assert.FileExists(t, f.tokens().TokenPath(signInTestEmail))
+	assert.Zero(t, f.revoked)
+	assert.Equal(t, 1, strings.Count(out, "[[gcal]] entry work"), out)
+}
+
 func TestKeptGmailSignInWarnsAboutLeftoverSchedule(t *testing.T) {
 	for name, tc := range map[string]struct {
 		accounts []config.AccountSchedule
