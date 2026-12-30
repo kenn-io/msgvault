@@ -196,9 +196,9 @@ func (c *attributeDefinitionCommands) runCreate(cmd *cobra.Command, _ []string) 
 		if marshalErr != nil {
 			return marshalErr
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+		_, err = fmt.Fprintf(cmd.OutOrStdout(),
 			"Would create attribute definition:\n%s\n", encoded)
-		return nil
+		return err
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
@@ -428,7 +428,7 @@ func getCLIAttributeDefinition(
 }
 
 func writeCLIAttributeDefinition(w io.Writer, definition *generated.AttributeDefinition) error {
-	_, _ = fmt.Fprintf(w,
+	_, err := fmt.Fprintf(w,
 		"Definition: %d\nSlug: %s\nLabel: %s\nObject: %s\nValue type: %s\n"+
 			"Widget: %s\nCardinality: %s\nOwner: %s\nSensitive: %t\nMode: %s\nUniversal ID: %s\n"+
 			"Revision: %d\n",
@@ -436,5 +436,5 @@ func writeCLIAttributeDefinition(w io.Writer, definition *generated.AttributeDef
 		definition.ValueType, definition.FieldType, definition.Cardinality,
 		definition.Ownership, definition.IsSensitive, attributeDefinitionMode(*definition),
 		definition.UniversalID, definition.Revision)
-	return nil
+	return err
 }

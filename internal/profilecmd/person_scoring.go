@@ -89,15 +89,19 @@ func (r Runtime) newPersonScoringRunCommand() *cobra.Command {
 					return err
 				}
 			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Processed: %d\n", response.Processed)
+				var text strings.Builder
+				_, _ = fmt.Fprintf(&text, "Processed: %d\n", response.Processed)
 				for _, row := range response.Results {
 					score := "n/a"
 					if row.Probability != nil {
 						score = fmt.Sprintf("%.3f", *row.Probability)
 					}
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Candidate %d: score=%s action=%s status=%s blockers=%s\n",
+					_, _ = fmt.Fprintf(&text, "Candidate %d: score=%s action=%s status=%s blockers=%s\n",
 						row.CandidateID, score, row.ProposedAction, row.Status, strings.Join(row.Blockers, ","))
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Review token: %s\n", row.ReviewToken)
+					_, _ = fmt.Fprintf(&text, "  Review token: %s\n", row.ReviewToken)
+				}
+				if _, err := io.WriteString(cmd.OutOrStdout(), text.String()); err != nil {
+					return err
 				}
 			}
 			if response.ErrorData != nil {

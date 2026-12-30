@@ -65,6 +65,8 @@ const (
 	resultSourcePolicy = `{"before":{"source_id":42,"revision":2,"effective_policy":"send_allowed","inheritance_source":"source","reason":"explicit_source_default"},"after":{"source_id":42,"revision":3,"effective_policy":"draft_only","inheritance_source":"system_default","reason":"draft_required"}}`
 )
 
+const resultNewDefinition = `{"object_type":"person","slug":"favorite_tea","label":"Favorite tea","value_type":"text","field_type":"text","cardinality":"single"}`
+
 type resultReply struct {
 	status int
 	body   string
@@ -85,6 +87,7 @@ func resultReplies() map[string]resultReply {
 		"POST /organizations/4/attributes":                  created(`{"dry_run":false,"superseded":` + resultOrgOldValue + `,"value":` + resultOrgValue + `}`),
 		"DELETE /organizations/4/attributes/industry_focus": ok(`{"dry_run":true,"superseded":` + resultOrgOldValue + `}`),
 		"GET /attribute-definitions":                        ok(`{"definitions":[` + resultDefinition + `]}`),
+		"POST /attribute-definitions":                       created(resultDefinition),
 		"GET /attribute-definitions/3":                      ok(resultDefinition),
 		"PATCH /attribute-definitions/3":                    ok(resultDefinition),
 		"GET /people/7/attributes":                          ok(`{"person_id":7,"attributes":[{"definition":` + resultDefinition + `,"current":[` + resultNewValue + `],"history":[` + resultOldValue + `,` + resultNewValue + `]},` + resultNotes + `]}`),
@@ -134,6 +137,7 @@ func resultReplies() map[string]resultReply {
 		"GET /people/7/fact-pins":                           ok(`{"pins":[{"target":` + resultFactTarget + `,"pinned":true,"actor":"cli","event_id":4}]}`),
 		"PUT /people/7/fact-pins/attribute/favorite_tea":    ok(`{ "state": {"target":` + resultFactTarget + `,"pinned":true}, "projections": [{"kind":"person_attribute_value","row_id":72}], "resolutions": [] }`),
 		"GET /identity/scoring/status":                      ok(`{"enabled":true,"model_id":"example","minimum_probability":0.8,"batch_size":10,"disclosure":{"endpoint":"https://example.com/score","model_id":"example","packet_schema":"v1","retention_declaration":"none","policy_version":"v1"},"disclosure_fingerprint":"fixture-fingerprint","credential_available":true,"consent_active":false,"ready":false,"blocker":"consent_required","data_fields":"names"}`),
+		"POST /identity/scoring/run":                        ok(`{"processed":1,"results":[{"candidate_id":17,"review_token":"token-17","model_id":"example","packet_schema":"v1","policy_version":"v1","evidence_classes":["email"],"probability":0.81,"proposed_action":"needs_review","blockers":["example"],"status":"scored"}]}`),
 		"POST /identity/scoring/consent":                    ok(resultConsent),
 		"POST /identity/scoring/revoke":                     ok(resultConsent),
 		"GET /identity/scoring/history":                     ok(`{"candidate_id":17,"limit":100,"next_before_id":3,"judgments":[{"id":3,"candidate_id":17,"blockers":[],"fingerprint":"aa","model_id":"example","outcome":"match","policy_version":"v1","question_version":"v1","probability":0.81,"status":"scored","created_at":"2026-07-30T12:00:00Z"}]}`),
@@ -156,6 +160,7 @@ var resultCommandLines = [][]string{
 	{"organization", "attribute", "clear", "4", "industry_focus", "--dry-run"},
 	{"attribute-definition", "list"},
 	{"attribute-definition", "get", "3"},
+	{"attribute-definition", "create", "--definition", resultNewDefinition},
 	{"attribute-definition", "rename", "3", "--label", "Favorite tea"},
 	{"employment", "add", "--person", "7", "--organization", "4"},
 	{"employment", "show", "9"},
@@ -209,6 +214,7 @@ var resultCommandLines = [][]string{
 	{"person", "scoring", "status"},
 	{"person", "scoring", "consent", "fixture-fingerprint"},
 	{"person", "scoring", "revoke", "fixture-fingerprint"},
+	{"person", "scoring", "run"},
 	{"person", "scoring", "history"},
 }
 
@@ -255,6 +261,7 @@ func TestResultCommandsRenderTextAndJSON(t *testing.T) {
 	home := resultCommandHome(t, serveResultReplies(resultReplies()))
 	var transcript bytes.Buffer
 	eachResultCommand(t, func(t *testing.T, args []string, asJSON bool) {
+		t.Helper()
 		var stdout, stderr bytes.Buffer
 		require.NoError(t, executeRootForTest(t.Context(), nil, &stdout, &stderr, append([]string{"--home", home}, args...)...), "%s", stderr.String())
 		if asJSON {
@@ -281,6 +288,7 @@ func TestResultCommandsReportOperationErrors(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":"synthetic_conflict","message":"Synthetic conflict"}`)
 	})
 	eachResultCommand(t, func(t *testing.T, args []string, asJSON bool) {
+		t.Helper()
 		var stdout, stderr bytes.Buffer
 		err := executeRootForTest(t.Context(), nil, &stdout, &stderr, append([]string{"--home", home}, args...)...)
 		require.ErrorContains(t, err, "Synthetic conflict")
@@ -298,7 +306,11 @@ func (failingResultWriter) Write([]byte) (int, error) { return 0, errResultWrite
 func TestResultCommandsReportWriteFailures(t *testing.T) {
 	home := resultCommandHome(t, serveResultReplies(resultReplies()))
 	eachResultCommand(t, func(t *testing.T, args []string, _ bool) {
+		t.Helper()
 		err := executeRootForTest(t.Context(), nil, failingResultWriter{}, io.Discard, append([]string{"--home", home}, args...)...)
 		require.ErrorIs(t, err, errResultWrite)
 	})
+	err := executeRootForTest(t.Context(), nil, failingResultWriter{}, io.Discard,
+		"--home", home, "attribute-definition", "create", "--definition", resultNewDefinition, "--dry-run")
+	require.ErrorIs(t, err, errResultWrite)
 }

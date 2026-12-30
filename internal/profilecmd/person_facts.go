@@ -244,8 +244,8 @@ func (r Runtime) FactCommands() []*cobra.Command {
 		return response.JSON200.Pins, nil
 	}, clioutput.WriteCompactJSON, writePersonFactPins)
 
-	pin := r.newPersonFactPinCommand(options, true)
-	unpin := r.newPersonFactPinCommand(options, false)
+	pin := r.newPersonFactPinCommand(true)
+	unpin := r.newPersonFactPinCommand(false)
 
 	for _, command := range []*cobra.Command{evidence, claims, decisions} {
 		command.Flags().StringVar(&options.target, "target", "",
@@ -256,7 +256,7 @@ func (r Runtime) FactCommands() []*cobra.Command {
 	return []*cobra.Command{catalog, evidence, status, claims, decisions, pins, pin, unpin}
 }
 
-func (r Runtime) newPersonFactPinCommand(options *personFactsCLIOptions, pinned bool) *cobra.Command {
+func (r Runtime) newPersonFactPinCommand(pinned bool) *cobra.Command {
 	action := "pin"
 	if !pinned {
 		action = "unpin"

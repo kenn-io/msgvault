@@ -126,6 +126,21 @@ Universal ID: example-definition
 Revision: 2
 $ msgvault attribute-definition get 3 --json
 {"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"text","history_exempt":false,"id":3,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Favorite tea","object_type":"person","ownership":"user","revision":2,"slug":"favorite_tea","ui_creatable":false,"ui_editable":false,"universal_id":"example-definition","updated_at":"2026-07-30T12:00:00Z","value_type":"text"}
+$ msgvault attribute-definition create --definition {"object_type":"person","slug":"favorite_tea","label":"Favorite tea","value_type":"text","field_type":"text","cardinality":"single"}
+Definition: 3
+Slug: favorite_tea
+Label: Favorite tea
+Object: person
+Value type: text
+Widget: text
+Cardinality: single
+Owner: user
+Sensitive: false
+Mode: writable
+Universal ID: example-definition
+Revision: 2
+$ msgvault attribute-definition create --definition {"object_type":"person","slug":"favorite_tea","label":"Favorite tea","value_type":"text","field_type":"text","cardinality":"single"} --json
+{"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"text","history_exempt":false,"id":3,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Favorite tea","object_type":"person","ownership":"user","revision":2,"slug":"favorite_tea","ui_creatable":false,"ui_editable":false,"universal_id":"example-definition","updated_at":"2026-07-30T12:00:00Z","value_type":"text"}
 $ msgvault attribute-definition rename 3 --label Favorite tea
 Definition: 3
 Slug: favorite_tea
@@ -535,6 +550,12 @@ Changed: true
 Disclosure fingerprint: fixture-fingerprint
 $ msgvault person scoring revoke fixture-fingerprint --json
 {"changed":true,"consent_active":true,"disclosure_fingerprint":"fixture-fingerprint"}
+$ msgvault person scoring run
+Processed: 1
+Candidate 17: score=0.810 action=needs_review status=scored blockers=example
+  Review token: token-17
+$ msgvault person scoring run --json
+{"processed":1,"results":[{"blockers":["example"],"candidate_id":17,"evidence_classes":["email"],"model_id":"example","packet_schema":"v1","policy_version":"v1","probability":0.81,"proposed_action":"needs_review","review_token":"token-17","status":"scored"}]}
 $ msgvault person scoring history
 3 candidate=17 score=0.810 outcome=match status=scored
 Next before ID: 3
