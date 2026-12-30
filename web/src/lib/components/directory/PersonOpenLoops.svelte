@@ -33,7 +33,6 @@
     const selectedClient = client;
     void refreshKey;
     const controller = new AbortController();
-    nextCursor = undefined;
     loading = true;
     items = [];
     showAll = false;

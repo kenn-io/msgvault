@@ -2513,8 +2513,8 @@ for what counts as a loop.
 
 `GET /api/v1/loops` lists loops, oldest first. Optional query parameters are
 `person_id`, `limit` (1 to 200, default 50), and `cursor`. For the next page, pass
-`next_cursor` as `cursor` with the same person filter. Ties in wait time sort by
-anchor message ID. The response has these fields:
+`next_cursor` as `cursor` with the same person filter. The response has these
+fields:
 
 | Field | Meaning |
 |---|---|

@@ -1347,8 +1347,7 @@ Check the list's warnings before acting:
 - **`coverage_incomplete`.** The daemon stopped before checking all history.
   Call `list_open_loops` again to continue.
 - **`truncated`.** More loops are open than `limit`. Narrow the call with
-  `person_id`. The tool returns `next_cursor`, but only the
-  [HTTP API](../api-server.md#open-loops) accepts it as `cursor`.
+  `person_id`; this tool doesn't accept `next_cursor`.
 - **`skipped_unparseable`.** Some stored emails could not be read, and a reply
   in one of them may have answered a listed loop.
 - **`behind_sources`.** These
