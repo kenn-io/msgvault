@@ -484,7 +484,7 @@ func TestIdentityAdd_RejectsEmptyIdentifier(t *testing.T) {
 func TestIdentityAdd_RejectsCollectionAsAccount(t *testing.T) {
 	s, root, _, _ := newIdentityCLITest(t)
 	a, _ := s.GetOrCreateSource("gmail", "alice@example.com")
-	_, _ = s.CreateCollection("team", "", []int64{a.ID})
+	_, _ = s.CreateCollectionContext(t.Context(), "team", "", []int64{a.ID})
 
 	root.SetArgs([]string{"identity", "add", "team", "extra@example.com"})
 	err := root.Execute()
@@ -580,7 +580,7 @@ func TestIdentityList_CollectionFilter(t *testing.T) {
 	_ = s.AddAccountIdentity(b.ID, "bob@example.com", "account-identifier")
 	_ = s.AddAccountIdentity(c.ID, "carol@example.com", "account-identifier")
 
-	_, err := s.CreateCollection("team", "", []int64{a.ID, b.ID})
+	_, err := s.CreateCollectionContext(t.Context(), "team", "", []int64{a.ID, b.ID})
 	require.NoError(err)
 
 	root.SetArgs([]string{"identity", "list", "--collection", "team"})

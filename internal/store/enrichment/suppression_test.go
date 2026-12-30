@@ -1,4 +1,4 @@
-package store_test
+package enrichment_test
 
 import (
 	"bytes"
@@ -11,23 +11,26 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-func enrichmentSuppressionInput() store.PersonEnrichmentSuppressionInput {
-	return store.PersonEnrichmentSuppressionInput{
+func enrichmentSuppressionInput() ledger.SuppressionInput {
+	return ledger.SuppressionInput{
 		ProviderNamespace:    "exa:" + string(bytes.Repeat([]byte{'a'}, sha256.Size*2)),
 		IdentifierClass:      personenrichment.SuppressionEmail,
 		NormalizationVersion: personenrichment.EmailNormalizationV1,
 		KeyID:                string(bytes.Repeat([]byte{'b'}, sha256.Size*2)),
 		Digest:               bytes.Repeat([]byte{0x42}, sha256.Size),
-		Reason:               store.PersonEnrichmentSuppressionDeletion,
+		Reason:               ledger.SuppressionDeletion,
 		Actor:                "privacy-admin",
 	}
 }
 
-func suppressionLookup(input store.PersonEnrichmentSuppressionInput) store.PersonEnrichmentSuppressionLookup {
-	return store.PersonEnrichmentSuppressionLookup{
+func suppressionLookup(input ledger.SuppressionInput) personenrichment.SuppressionLookup {
+	return personenrichment.SuppressionLookup{
 		ProviderNamespace:    input.ProviderNamespace,
 		IdentifierClass:      input.IdentifierClass,
 		NormalizationVersion: input.NormalizationVersion,
@@ -49,10 +52,11 @@ func TestPersonEnrichmentSuppressionSurvivesProductionPersonDeletion(t *testing.
 	assert.True(created)
 
 	input := enrichmentSuppressionInput()
-	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}))
+	repo := enrichment.New(st)
+	require.NoError(repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []ledger.SuppressionInput{input}))
 	require.NoError(st.DeletePersonContext(t.Context(), person.ID, person.Revision))
 
-	found, err := st.HasPersonEnrichmentSuppressionContext(t.Context(), suppressionLookup(input))
+	found, err := repo.HasPersonEnrichmentSuppressionContext(t.Context(), suppressionLookup(input))
 	require.NoError(err)
 	assert.True(found)
 
@@ -68,7 +72,7 @@ func TestPersonEnrichmentSuppressionSurvivesProductionPersonDeletion(t *testing.
 func TestPersonEnrichmentSuppressionRejectsStalePersonSnapshot(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, person := trackedTestPerson(t)
+	st, person := storetest.TrackingPerson(t)
 	input := enrichmentSuppressionInput()
 
 	name := "Changed Person"
@@ -77,12 +81,13 @@ func TestPersonEnrichmentSuppressionRejectsStalePersonSnapshot(t *testing.T) {
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(err)
-	err = st.InsertPersonEnrichmentSuppressionsForPersonRevisionContext(
+	repo := enrichment.New(st)
+	err = repo.InsertPersonEnrichmentSuppressionsForPersonRevisionContext(
 		t.Context(), person.ID, person.Revision, input.KeyID,
-		[]store.PersonEnrichmentSuppressionInput{input})
+		[]ledger.SuppressionInput{input})
 	require.ErrorIs(err, store.ErrPersonRevisionConflict)
 
-	found, err := st.HasPersonEnrichmentSuppressionContext(t.Context(), suppressionLookup(input))
+	found, err := repo.HasPersonEnrichmentSuppressionContext(t.Context(), suppressionLookup(input))
 	require.NoError(err)
 	assert.False(found)
 }
@@ -93,8 +98,9 @@ func TestPersonEnrichmentSuppressionIsProviderScopedAndMetadataImmutable(t *test
 	st := testutil.NewTestStore(t)
 	input := enrichmentSuppressionInput()
 
-	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}))
-	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}))
+	repo := enrichment.New(st)
+	require.NoError(repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []ledger.SuppressionInput{input}))
+	require.NoError(repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []ledger.SuppressionInput{input}))
 
 	var count int
 	require.NoError(st.DB().QueryRowContext(t.Context(),
@@ -103,25 +109,25 @@ func TestPersonEnrichmentSuppressionIsProviderScopedAndMetadataImmutable(t *test
 
 	differentProvider := suppressionLookup(input)
 	differentProvider.ProviderNamespace = "sixtyfour:" + string(bytes.Repeat([]byte{'a'}, sha256.Size*2))
-	found, err := st.HasPersonEnrichmentSuppressionContext(t.Context(), differentProvider)
+	found, err := repo.HasPersonEnrichmentSuppressionContext(t.Context(), differentProvider)
 	require.NoError(err)
 	assert.False(found)
 
 	otherNamespace := input
 	otherNamespace.ProviderNamespace = differentProvider.ProviderNamespace
-	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
-		t.Context(), otherNamespace.KeyID, []store.PersonEnrichmentSuppressionInput{otherNamespace}))
-	found, err = st.HasPersonEnrichmentSuppressionContext(t.Context(), differentProvider)
+	require.NoError(repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+		t.Context(), otherNamespace.KeyID, []ledger.SuppressionInput{otherNamespace}))
+	found, err = repo.HasPersonEnrichmentSuppressionContext(t.Context(), differentProvider)
 	require.NoError(err)
 	assert.True(found)
 
 	// A later request for the same tuple keeps the first request's audit data.
 	repeated := input
-	repeated.Reason, repeated.Actor = store.PersonEnrichmentSuppressionOptOut, "other-admin"
-	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
-		t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{repeated}))
-	rows, err := st.ListPersonEnrichmentSuppressionsContext(t.Context(),
-		store.PersonEnrichmentSuppressionFilter{ProviderNamespace: input.ProviderNamespace, Limit: 10})
+	repeated.Reason, repeated.Actor = ledger.SuppressionOptOut, "other-admin"
+	require.NoError(repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+		t.Context(), input.KeyID, []ledger.SuppressionInput{repeated}))
+	rows, err := repo.ListPersonEnrichmentSuppressionsContext(t.Context(),
+		enrichment.PersonEnrichmentSuppressionFilter{ProviderNamespace: input.ProviderNamespace, Limit: 10})
 	require.NoError(err)
 	require.Len(rows, 1)
 	assert.Equal(input.Reason, rows[0].Reason)
@@ -133,9 +139,10 @@ func TestPersonEnrichmentSuppressionListRedactsAndBoundsPages(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	input := enrichmentSuppressionInput()
-	require.NoError(st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input}))
+	repo := enrichment.New(st)
+	require.NoError(repo.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(t.Context(), input.KeyID, []ledger.SuppressionInput{input}))
 
-	rows, err := st.ListPersonEnrichmentSuppressionsContext(t.Context(), store.PersonEnrichmentSuppressionFilter{
+	rows, err := repo.ListPersonEnrichmentSuppressionsContext(t.Context(), enrichment.PersonEnrichmentSuppressionFilter{
 		ProviderNamespace: input.ProviderNamespace,
 		IdentifierClass:   input.IdentifierClass,
 		KeyID:             input.KeyID,
@@ -158,13 +165,13 @@ func TestPersonEnrichmentSuppressionListRedactsAndBoundsPages(t *testing.T) {
 	assert.NotContains(string(encoded), "person@example.com")
 
 	for _, limit := range []int{0, 201, -1} {
-		_, err = st.ListPersonEnrichmentSuppressionsContext(
-			t.Context(), store.PersonEnrichmentSuppressionFilter{Limit: limit})
+		_, err = repo.ListPersonEnrichmentSuppressionsContext(
+			t.Context(), enrichment.PersonEnrichmentSuppressionFilter{Limit: limit})
 		require.ErrorContains(err, "limit")
 	}
 	for _, limit := range []int{1, 200} {
-		_, err = st.ListPersonEnrichmentSuppressionsContext(
-			t.Context(), store.PersonEnrichmentSuppressionFilter{Limit: limit})
+		_, err = repo.ListPersonEnrichmentSuppressionsContext(
+			t.Context(), enrichment.PersonEnrichmentSuppressionFilter{Limit: limit})
 		require.NoError(err)
 	}
 }
@@ -174,28 +181,28 @@ func TestPersonEnrichmentSuppressionRejectsUnsafeInputs(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	valid := enrichmentSuppressionInput()
 
-	for name, mutate := range map[string]func(*store.PersonEnrichmentSuppressionInput){
-		"namespace": func(input *store.PersonEnrichmentSuppressionInput) { input.ProviderNamespace = "" },
-		"class": func(input *store.PersonEnrichmentSuppressionInput) {
+	for name, mutate := range map[string]func(*ledger.SuppressionInput){
+		"namespace": func(input *ledger.SuppressionInput) { input.ProviderNamespace = "" },
+		"class": func(input *ledger.SuppressionInput) {
 			input.IdentifierClass = personenrichment.SuppressionIdentifierClass("name")
 		},
-		"normalization": func(input *store.PersonEnrichmentSuppressionInput) { input.NormalizationVersion = "" },
-		"key ID":        func(input *store.PersonEnrichmentSuppressionInput) { input.KeyID = "secret-key" },
-		"digest":        func(input *store.PersonEnrichmentSuppressionInput) { input.Digest = []byte{0x42} },
-		"reason":        func(input *store.PersonEnrichmentSuppressionInput) { input.Reason = "unknown" },
-		"actor":         func(input *store.PersonEnrichmentSuppressionInput) { input.Actor = " " },
+		"normalization": func(input *ledger.SuppressionInput) { input.NormalizationVersion = "" },
+		"key ID":        func(input *ledger.SuppressionInput) { input.KeyID = "secret-key" },
+		"digest":        func(input *ledger.SuppressionInput) { input.Digest = []byte{0x42} },
+		"reason":        func(input *ledger.SuppressionInput) { input.Reason = "unknown" },
+		"actor":         func(input *ledger.SuppressionInput) { input.Actor = " " },
 	} {
 		t.Run(name, func(t *testing.T) {
 			input := valid
 			mutate(&input)
-			err := st.InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
-				t.Context(), input.KeyID, []store.PersonEnrichmentSuppressionInput{input})
+			err := enrichment.New(st).InsertPersonEnrichmentSuppressionsForConfiguredKeyContext(
+				t.Context(), input.KeyID, []ledger.SuppressionInput{input})
 			require.Error(err)
 		})
 	}
 }
 
-var _ personenrichment.SuppressionChecker = (*store.Store)(nil)
+var _ personenrichment.SuppressionChecker = (*enrichment.Store)(nil)
 
 func TestPersonEnrichmentSuppressionKeyIDsIncludeAttemptIdentifierKeys(t *testing.T) {
 	requirements := require.New(t)
@@ -209,13 +216,13 @@ func TestPersonEnrichmentSuppressionKeyIDsIncludeAttemptIdentifierKeys(t *testin
 		personenrichment.EmailNormalizationV1, "gate-union@example.test")
 	start := testAttemptStart(&f, run.ID, "e")
 	start.CheckedIdentifiers = []personenrichment.SuppressionDigest{digest}
-	_, _, err = f.store.BeginAttempt(t.Context(), lease.Token, start)
+	_, _, err = f.repo.BeginAttempt(t.Context(), lease.Token, start)
 	requirements.NoError(err)
 
 	// No suppression rows exist; the durable attempt identifiers under the
 	// disclosed key are the whole durable key state and must be visible to
 	// the pre-egress fail-closed check.
-	keyIDs, err := f.store.ListPersonEnrichmentSuppressionKeyIDsContext(t.Context())
+	keyIDs, err := f.repo.ListPersonEnrichmentSuppressionKeyIDsContext(t.Context())
 	requirements.NoError(err)
 	keyID, err := hasher.KeyID()
 	requirements.NoError(err)

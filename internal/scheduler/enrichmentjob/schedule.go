@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 )
 
 const Name = "person-enrichment"
@@ -23,7 +24,7 @@ type Worker interface {
 // schedule owns only wake-up ordering. Runs, attempts, retry
 // times, provider jobs, and spend remain database-owned.
 type schedule struct {
-	Store                     *store.Store
+	Store                     *enrichment.Store
 	Worker                    Worker
 	CatchUpLimit              int
 	ActiveProfileFingerprints []string
@@ -127,7 +128,7 @@ func (r *schedule) drainRun(ctx context.Context, runID int64) error {
 	err := r.Store.CompleteRun(ctx, runID, personenrichment.RunCompletion{
 		State: "", CompletedAt: time.Now().UTC(),
 	})
-	if errors.Is(err, store.ErrRunNotTerminal) {
+	if errors.Is(err, enrichment.ErrRunNotTerminal) {
 		return nil
 	}
 	if err != nil {
@@ -152,7 +153,8 @@ func Prepare(ctx context.Context, st *store.Store, cfg personenrichment.Config, 
 	if !cfg.Enabled {
 		return nil, nil, nil
 	}
-	hasher, err := LoadSuppressionHasher(ctx, st, cfg, lookup)
+	repo := enrichment.New(st)
+	hasher, err := LoadSuppressionHasher(ctx, repo, cfg, lookup)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -160,7 +162,7 @@ func Prepare(ctx context.Context, st *store.Store, cfg personenrichment.Config, 
 	if err != nil {
 		return nil, nil, err
 	}
-	profiles, err := st.ResolveEnabledEnrichmentProfiles(ctx, cfg.Providers, catalog, nil)
+	profiles, err := repo.ResolveEnabledEnrichmentProfiles(ctx, cfg.Providers, catalog, nil)
 	return hasher, profiles, err
 }
 
@@ -185,11 +187,12 @@ func Register(
 		if st == nil {
 			return nil
 		}
-		if err := st.CancelPersonEnrichmentWorkOutsideProfilesContext(ctx, nil); err != nil {
+		if err := enrichment.New(st).CancelPersonEnrichmentWorkOutsideProfilesContext(ctx, nil); err != nil {
 			return fmt.Errorf("cancel disabled person enrichment work: %w", err)
 		}
 		return nil
 	}
+	repo := enrichment.New(st)
 	factories := make(map[string]personenrichment.ProviderFactory)
 	providerConfigs := make(map[string]personenrichment.ProviderConfig)
 	providerFingerprints := make(map[string]string)
@@ -200,7 +203,7 @@ func Register(
 		if !ok {
 			continue
 		}
-		if _, err := st.EnsurePersonEnrichmentProfile(ctx, profile); err != nil {
+		if _, err := repo.EnsurePersonEnrichmentProfile(ctx, profile); err != nil {
 			return fmt.Errorf("ensure person enrichment profile %q: %w", provider.Name, err)
 		}
 		activeFingerprints = append(activeFingerprints, profile.Fingerprint)
@@ -222,14 +225,14 @@ func Register(
 	if len(factories) == 0 {
 		return errors.New("person enrichment has no structurally valid enabled provider")
 	}
-	if err := st.CancelPersonEnrichmentWorkOutsideProfilesContext(ctx, activeFingerprints); err != nil {
+	if err := repo.CancelPersonEnrichmentWorkOutsideProfilesContext(ctx, activeFingerprints); err != nil {
 		return fmt.Errorf("cancel unavailable person enrichment work: %w", err)
 	}
-	gate, err := personenrichment.NewProviderBoundEgressGate(st, st, hasher, credentials.Provider)
+	gate, err := personenrichment.NewProviderBoundEgressGate(repo, repo, hasher, credentials.Provider)
 	if err != nil {
 		return fmt.Errorf("configure person enrichment egress: %w", err)
 	}
-	worker, err := personenrichment.NewWorker(st, st, *gate, factories, personenrichment.WorkerOptions{
+	worker, err := personenrichment.NewWorker(repo, st, *gate, factories, personenrichment.WorkerOptions{
 		Owner: "daemon-person-enrichment", LeaseDuration: enrichmentConfig.LeaseDuration,
 		RenewEvery: enrichmentConfig.LeaseDuration / 4, Clock: time.Now,
 		Jitter:               func(delay time.Duration) time.Duration { return delay },
@@ -240,7 +243,7 @@ func Register(
 		return fmt.Errorf("configure person enrichment worker: %w", err)
 	}
 	runner := &schedule{
-		Store: st, Worker: worker, CatchUpLimit: min(enrichmentConfig.BatchSize, 200),
+		Store: repo, Worker: worker, CatchUpLimit: min(enrichmentConfig.BatchSize, 200),
 		ActiveProfileFingerprints: activeFingerprints,
 	}
 	return sched.AddJob(scheduler.Job{

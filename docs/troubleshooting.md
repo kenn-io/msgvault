@@ -81,7 +81,7 @@ The same refusal applies to an account holding the broad `https://mail.google.co
 
 The refusal also fires when the token is stored under a Gmail alias spelling of the address you typed (dots, `+suffix`, or `googlemail.com`). Google treats those as the same account, so setting up a second spelling read-only would leave the stored spelling's access in place. The error message names the stored spelling to use, or the full revoke-and-re-add procedure when both spellings hold tokens.
 
-`msgvault remove-account` revokes the account's Google grant (best-effort) before deleting its token file, so removing an account and re-adding it with `--readonly` gives you a genuinely fresh, read-only grant.
+`msgvault remove-account` revokes the account's Google grant (best-effort) before deleting its token file, so removing an account and re-adding it with `--readonly` gives you a genuinely fresh, read-only grant. If something else still uses the same Google sign-in, such as Google Calendar, `remove-account` keeps the grant and tells you. In that case, follow the steps above instead.
 
 #### "currently has read-only Gmail access"
 

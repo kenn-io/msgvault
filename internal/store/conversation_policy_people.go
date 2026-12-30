@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 // Eligibility is an independent, live dimension. A source reimport status may
@@ -394,7 +395,7 @@ func (s *Store) personFactProfilePolicyTx(ctx context.Context, tx *loggedTx, fin
 	if err != nil {
 		return policy, err
 	}
-	var stored storedPersonEnrichmentPolicy
+	var stored ledger.StoredPolicy
 	if err := json.Unmarshal([]byte(policyJSON), &stored); err != nil {
 		return policy, fmt.Errorf("decode person enrichment profile policy: %w", err)
 	}

@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -146,9 +147,7 @@ type Store struct {
 	personMergeAfterSnapshotHook          func()
 	personMatchBlockingBeforeLockHook     func()
 	personEnrichmentClock                 func() time.Time
-	personEnrichmentBudgetBarrier         func()
-	personEnrichmentRunBarrier            func(phase string)
-	personEnrichmentTxBarrier             func(phase string)
+	enrichmentHooks                       ledger.Hooks
 	ensureConversationFastPathHook        func()
 	policyCommitBeforeClaimHook           func()
 	personEnrichmentOwnershipBarrier      func(phase string, tx *loggedTx)
@@ -909,11 +908,7 @@ func (s *Store) WithExclusiveLock(ctx context.Context, fn func() error) error {
 	}
 
 	committed := false
-	defer func() {
-		if !committed {
-			_, _ = conn.ExecContext(ctx, "ROLLBACK")
-		}
-	}()
+	defer rollbackManualUnlessDone(ctx, conn, &committed)
 
 	if err := fn(); err != nil {
 		return err
@@ -1033,27 +1028,19 @@ func (s *Store) withTxLockedContext(
 		} else {
 			tx, err = s.beginTx(ctx, opts)
 		}
-		if err == nil {
-			if tx.ownsManualConn {
-				// A panic must release the connection even if the daemon recovers.
-				defer func() { _ = tx.Rollback() }()
+		if err != nil {
+			level := slog.LevelWarn
+			if errors.Is(err, context.Canceled) {
+				level = slog.LevelDebug
 			}
-			tx.evidenceErasePending = evidenceErasePending
+			trace.Logger.Log(ctx, level, "sql tx begin failed", "error", err.Error())
+			return fmt.Errorf("begin tx: %w", err)
 		}
-	}
-	if err != nil {
-		level := slog.LevelWarn
-		if errors.Is(err, context.Canceled) {
-			level = slog.LevelDebug
-		}
-		trace.Logger.Log(ctx, level, "sql tx begin failed", "error", err.Error())
-		return fmt.Errorf("begin tx: %w", err)
+		defer dbcore.RollbackUnlessDone(tx)
+		tx.evidenceErasePending = evidenceErasePending
 	}
 	if preFence != nil {
 		if err := preFence(tx); err != nil {
-			if !joined {
-				_ = tx.Rollback()
-			}
 			return err
 		}
 	}
@@ -1061,9 +1048,6 @@ func (s *Store) withTxLockedContext(
 	// locked until it commits, so the run cannot have stopped since.
 	if s.syncGeneration != nil && (opts == nil || !opts.ReadOnly) && (!joined || !tx.syncGenerationFenced) {
 		if err := s.fenceSyncGenerationTx(ctx, tx); err != nil {
-			if !joined {
-				_ = tx.Rollback()
-			}
 			return err
 		}
 	}
@@ -1084,9 +1068,6 @@ func (s *Store) withTxLockedContext(
 		return err
 	}
 	if err := ctx.Err(); err != nil {
-		if !joined {
-			_ = tx.Rollback()
-		}
 		return err
 	}
 	if joined {
@@ -1094,11 +1075,9 @@ func (s *Store) withTxLockedContext(
 	}
 	if s.directoryProjectionReady && !s.readOnly && (opts == nil || !opts.ReadOnly) {
 		if err := s.refreshDirectoryProjectionsBeforeCommitTx(ctx, tx); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 		if err := ctx.Err(); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 	}
@@ -1143,16 +1122,11 @@ func (s *Store) runMaintenance(ctx context.Context, fn func(ctx context.Context,
 	var err error
 	if !joined {
 		tx, err = s.beginTx(ctx, nil)
-	}
-	if err != nil {
-		return fmt.Errorf("begin maintenance tx: %w", err)
-	}
-	committed := false
-	defer func() {
-		if !committed && !joined {
-			_ = tx.Rollback()
+		if err != nil {
+			return fmt.Errorf("begin maintenance tx: %w", err)
 		}
-	}()
+		defer dbcore.RollbackUnlessDone(tx)
+	}
 
 	if reset := s.dialect.MaintenanceTimeoutResetSQL(); reset != "" {
 		if _, err := tx.ExecContext(ctx, reset); err != nil {
@@ -1178,7 +1152,6 @@ func (s *Store) runMaintenance(ctx context.Context, fn func(ctx context.Context,
 		}
 		return fmt.Errorf("commit maintenance tx: %w", err)
 	}
-	committed = true
 	return nil
 }
 

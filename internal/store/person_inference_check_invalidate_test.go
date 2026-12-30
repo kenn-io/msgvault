@@ -8,13 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestInvalidatePersonInferenceCheckRemovesExactCheck(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
-	profile := inferenceTestProfile(t)
+	profile := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), profile)
 	require.NoError(err)
 	require.NoError(st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{

@@ -77,10 +77,17 @@ func (d *loggedDB) QueryRow(
 // QueryRowContext logs and delegates.
 func (d *loggedDB) QueryRowContext(
 	ctx context.Context, query string, args ...any,
-) *sql.Row {
+) (result *sql.Row) {
 	query, args = dbcore.Bind(query, args, d.rebind, d.postgres)
 	start := time.Now()
 	row := ReadDBContext(ctx, d.DB).QueryRowContext(ctx, query, args...)
+	// Scan is the only way to close a Row. If logging panics before
+	// handoff, the caller cannot release the connection.
+	defer func() {
+		if result == nil {
+			_ = row.Scan()
+		}
+	}()
 	sqltrace.FromContext(ctx).Statement("queryrow", query, args, nil, time.Since(start))
 	return row
 }

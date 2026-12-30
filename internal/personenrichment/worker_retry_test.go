@@ -11,25 +11,26 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 )
 
 // dispatch claims the person's queued work and authorizes an attempt for it.
 func (f *workerFixture) dispatch(t *testing.T, person *store.Person, now time.Time) personenrichment.DurableAttempt {
 	t.Helper()
-	lease, err := f.store.ClaimWork(t.Context(), personenrichment.ClaimOptions{
+	lease, err := f.repo.ClaimWork(t.Context(), personenrichment.ClaimOptions{
 		RunID: f.run.ID, Owner: "dispatch", ProviderName: f.profile.Name, ProfileFingerprint: f.profile.Fingerprint,
 		Now: now, LeaseDuration: time.Hour,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, lease)
 	require.Equal(t, person.ID, lease.PersonID)
-	attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
+	attempt, _, err := f.repo.BeginAttempt(t.Context(), lease.Token, personenrichment.AttemptStart{
 		RunID: f.run.ID, PersonID: person.ID, ProfileFingerprint: f.profile.Fingerprint,
 		PersonRevision: person.Revision, Trigger: lease.Trigger,
 		PayloadHash: strings.Repeat("a", 64), RequestHash: strings.Repeat("a", 64),
 	})
 	require.NoError(t, err)
-	require.NoError(t, f.store.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
+	require.NoError(t, f.repo.AuthorizeAttemptDispatch(t.Context(), attempt.Token))
 	return *attempt
 }
 
@@ -43,20 +44,20 @@ func TestPersonEnrichmentRetriesLatestFailure(t *testing.T) {
 			var err error
 			if class == personenrichment.FailureUncertainStart {
 				failure.HTTPStatus = 503
-				err = f.store.MarkUncertainStart(t.Context(), attempt.Token, failure)
+				err = f.repo.MarkUncertainStart(t.Context(), attempt.Token, failure)
 			} else {
-				err = f.store.MarkTerminal(t.Context(), attempt.Token, failure)
+				err = f.repo.MarkTerminal(t.Context(), attempt.Token, failure)
 			}
 			require.NoError(t, err)
 			// The attempt completed just after the fixture's run started.
 			due := time.Now().UTC().Add(f.profile.RefreshInterval)
-			count, err := f.store.EnqueueDuePersonEnrichmentContext(t.Context(), f.now.Add(f.profile.RefreshInterval-time.Second), 10, []string{f.profile.Fingerprint})
+			count, err := f.repo.EnqueueDuePersonEnrichmentContext(t.Context(), f.now.Add(f.profile.RefreshInterval-time.Second), 10, []string{f.profile.Fingerprint})
 			require.NoError(t, err)
 			require.Zero(t, count)
-			count, err = f.store.EnqueueDuePersonEnrichmentContext(t.Context(), due, 10, []string{f.profile.Fingerprint})
+			count, err = f.repo.EnqueueDuePersonEnrichmentContext(t.Context(), due, 10, []string{f.profile.Fingerprint})
 			require.NoError(t, err)
 			require.Equal(t, 1, count)
-			work, err := f.store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{
+			work, err := f.repo.ListPersonEnrichmentWorkContext(t.Context(), enrichment.PersonEnrichmentWorkFilter{
 				PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
 			})
 			require.NoError(t, err)
@@ -81,7 +82,7 @@ func TestOlderEnrichmentJobFinishingDoesNotClearPaymentPause(t *testing.T) {
 		strings.Repeat("c", 64), strings.Repeat("d", 64), f.now.Add(-2*time.Minute), f.now.Add(-time.Minute))
 	require.NoError(t, err)
 
-	class, err := f.store.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, f.now.Add(-time.Hour))
+	class, err := f.repo.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, f.now.Add(-time.Hour))
 	require.NoError(t, err)
 	assert.Equal(t, personenrichment.FailurePaymentRequired, class)
 
@@ -89,7 +90,7 @@ func TestOlderEnrichmentJobFinishingDoesNotClearPaymentPause(t *testing.T) {
 		UPDATE person_enrichment_attempts SET state = CASE WHEN trigger_generation = 'older' THEN 'terminal' ELSE 'succeeded' END,
 		failure_class = CASE WHEN trigger_generation = 'older' THEN 'credential_rejected' ELSE NULL END WHERE run_id = ?`), f.run.ID)
 	require.NoError(t, err)
-	class, err = f.store.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, f.now.Add(-time.Hour))
+	class, err = f.repo.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, f.now.Add(-time.Hour))
 	require.NoError(t, err)
 	assert.Equal(t, personenrichment.FailureCredentialRejected, class)
 }
@@ -115,7 +116,7 @@ func TestEnrichmentPauseAfterSuccessfulPoll(t *testing.T) {
 			var rejected personenrichment.DurableAttempt
 			reject := func() {
 				now = now.Add(time.Second)
-				require.NoError(f.store.MarkTerminal(t.Context(), rejected.Token, personenrichment.SafeFailure{Class: tc.failure}))
+				require.NoError(f.repo.MarkTerminal(t.Context(), rejected.Token, personenrichment.SafeFailure{Class: tc.failure}))
 				now = now.Add(time.Second)
 			}
 			var request personenrichment.Request
@@ -137,7 +138,7 @@ func TestEnrichmentPauseAfterSuccessfulPoll(t *testing.T) {
 			}
 			opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
 			opts.Clock = clock
-			worker, err := personenrichment.NewWorker(f.store, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+			worker, err := personenrichment.NewWorker(f.repo, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
 				map[string]personenrichment.ProviderFactory{f.config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) { return provider, nil }}, opts)
 			require.NoError(err)
 			run := func() {
@@ -156,7 +157,7 @@ func TestEnrichmentPauseAfterSuccessfulPoll(t *testing.T) {
 			}
 			run()
 
-			class, err := f.store.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, now.Add(-time.Hour))
+			class, err := f.repo.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, now.Add(-time.Hour))
 			require.NoError(err)
 			assert.Equal(t, tc.want, class)
 		})
