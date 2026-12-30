@@ -56,7 +56,7 @@ func TestImportSignalExportNewerFormat(t *testing.T) {
 	require.NoError(err)
 	require.NoError(f.store.UpdateSourceSyncState(t.Context(), source.ID, `{"signal_export_format":1000000}`))
 	stdout, _, err := f.run(t.Context(), "import", "signal-export", "--phone=+12025550123", "../../../internal/signalexport/testdata/native-v1")
-	require.ErrorIs(err, signalexport.ErrNewerFormat)
+	require.ErrorContains(err, signalexport.ErrNewerFormat.Error())
 	assert.NotContains(t, stdout, "Re-run")
 }
 

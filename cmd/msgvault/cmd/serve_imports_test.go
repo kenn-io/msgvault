@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -11,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -100,7 +103,19 @@ func (f *daemonImportFixture) runIn(ctx context.Context, dir string, args ...str
 		}
 		return nil
 	})
-	return out.String(), errOut.String(), err
+	return out.String(), errOut.String(), printedImportError(err, errOut.String())
+}
+
+// printedImportError returns the error that a failed import printed for its
+// caller. The request itself only reports that it did so.
+func printedImportError(err error, stderr string) error {
+	if err == nil || !strings.HasPrefix(err.Error(), cliSubprocessExitSentinel) {
+		return err
+	}
+	if _, printed, ok := strings.Cut("\n"+stderr, "\nError: "); ok {
+		return errors.New(strings.TrimSuffix(printed, "\n"))
+	}
+	return err
 }
 
 func (f *daemonImportFixture) run(ctx context.Context, args ...string) (stdout, stderr string, err error) {
@@ -129,6 +144,59 @@ func (d *recordingImportDaemon) RunCLICommand(ctx context.Context, req api.CLIRu
 	return d.storeAPIAdapter.RunCLICommand(ctx, req, emit)
 }
 
+// serve starts daemon's HTTP API and returns a context for commands that use it.
+func (f *daemonImportFixture) serve(t *testing.T, daemon api.MessageStore) context.Context {
+	t.Helper()
+	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{
+		Config: f.cfg, Store: daemon, Logger: slog.New(slog.DiscardHandler),
+	}).Router())
+	t.Cleanup(server.Close)
+	writeStatsHTTPDaemonRuntime(t, f.cfg.Data.DataDir, server)
+	return withStoreResolverConfig(t, f.cfg)
+}
+
+// A script reads the error code and exit code from the JSON error object.
+func TestFailedJSONImportReportsErrorCode(t *testing.T) {
+	f := newDaemonImportFixture(t)
+	ctx := f.serve(t, f.adapter)
+	missing := filepath.Join(t.TempDir(), "missing.zip")
+	for _, tc := range []struct {
+		name    string
+		command *cobra.Command
+		args    []string
+	}{
+		{"tiktok", newImportTikTokCmd(forwardImport), []string{"example", missing}},
+		{"linkedin", newImportLinkedInCmd(forwardImport), []string{"example", missing, "--me=https://www.linkedin.com/in/alex-example/"}},
+	} {
+		for _, asJSON := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s json=%t", tc.name, asJSON), func(t *testing.T) {
+				require := require.New(t)
+				var stdout, stderr bytes.Buffer
+				tc.command.SilenceErrors, tc.command.SilenceUsage = true, true
+				tc.command.SetContext(ctx)
+				tc.command.SetOut(&stdout)
+				tc.command.SetErr(&stderr)
+				tc.command.SetArgs(append(slices.Clone(tc.args), fmt.Sprintf("--json=%t", asJSON)))
+				err := tc.command.Execute()
+				_, printed := errors.AsType[proxiedChildError](err)
+				require.True(printed, "the client must not print the error again: %v", err)
+				require.Empty(stdout.String())
+				if !asJSON {
+					require.Contains(stderr.String(), "Error: open ")
+					return
+				}
+				var result struct {
+					Error cliErrorRecord `json:"error"`
+				}
+				require.NoError(json.Unmarshal(stderr.Bytes(), &result), stderr.String())
+				require.Equal("unavailable", result.Error.Code)
+				require.Equal(7, result.Error.ExitCode)
+				require.Contains(result.Error.Message, "missing.zip")
+			})
+		}
+	}
+}
+
 // The command, the HTTP API, and the open archive all run here. The relative
 // path only resolves in the directory the command was started in.
 func TestImportCommandRunsOnDaemonArchiveFromCallerDirectory(t *testing.T) {
@@ -136,12 +204,7 @@ func TestImportCommandRunsOnDaemonArchiveFromCallerDirectory(t *testing.T) {
 	require := require.New(t)
 	f := newDaemonImportFixture(t)
 	daemon := &recordingImportDaemon{storeAPIAdapter: f.adapter}
-	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{
-		Config: f.cfg, Store: daemon, Logger: slog.New(slog.DiscardHandler),
-	}).Router())
-	t.Cleanup(server.Close)
-	writeStatsHTTPDaemonRuntime(t, f.cfg.Data.DataDir, server)
-	ctx := withStoreResolverConfig(t, f.cfg)
+	ctx := f.serve(t, daemon)
 
 	caller := t.TempDir()
 	writeTelegramExport(t, filepath.Join(caller, "export"), telegramFirstChat)
@@ -165,11 +228,11 @@ func TestImportCommandRunsOnDaemonArchiveFromCallerDirectory(t *testing.T) {
 	command = newImportTelegramCmd(forwardImport)
 	command.SetContext(ctx)
 	command.SetOut(io.Discard)
-	command.SetErr(io.Discard)
+	var stderr bytes.Buffer
+	command.SetErr(&stderr)
 	command.SetArgs([]string{"absent"})
-	err = command.Execute()
-	require.ErrorContains(err, "source directory not found")
-	assert.Equal(1, ExitCode(err))
+	assert.Equal(1, ExitCode(command.Execute()))
+	assert.Contains(stderr.String(), "Error: source directory not found")
 }
 
 // Every converted format parses its own arguments and writes to the daemon's
