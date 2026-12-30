@@ -257,7 +257,7 @@ func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferre
 // PrepareSchemaForDaemonContext installs the schema needed for runtime reads
 // and writes, returning the remaining upgrade work for an existing archive.
 // The returned function can be retried after an incomplete pass.
-func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context.Context) error, error) {
+func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (finish func(context.Context) error, err error) {
 	version, err := s.SchemaVersionContext(ctx)
 	if err != nil {
 		return nil, err
@@ -267,7 +267,6 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 		if err := s.initCurrentSchemaContext(ctx, &deferred); err != nil {
 			return nil, err
 		}
-		var finish func(context.Context) error
 		if len(deferred) > 0 {
 			finish = func(ctx context.Context) error {
 				for _, work := range deferred {
@@ -292,30 +291,27 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 			return nil, s.InitSchemaContext(ctx)
 		}
 	}
-	var journalMode string
+	// At daemon startup all connections still share the archive's settings.
 	if !s.IsPostgreSQL() {
-		if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil {
-			return nil, err
+		var relax bool
+		if err := s.db.QueryRowContext(ctx, `SELECT journal_mode = 'wal' AND synchronous = 2
+			FROM pragma_journal_mode, pragma_synchronous`).Scan(&relax); err != nil {
+			return nil, fmt.Errorf("read SQLite flush settings: %w", err)
+		}
+		if relax {
+			// WAL keeps NORMAL commits in order. After power loss the next
+			// start repeats any lost steps. The first FULL commit flushes them all.
+			// Restore before serving mail, even if the upgrade was canceled.
+			defer func() {
+				err = errors.Join(err, s.setSQLiteSynchronous(context.WithoutCancel(ctx), "FULL"))
+			}()
+			if err := s.setSQLiteSynchronous(ctx, "NORMAL"); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var deferred []func(context.Context) error
-	// NORMAL keeps WAL commits in order without flushing every step. After
-	// power loss the next start repeats any lost steps. The daemon doesn't
-	// save mail until FULL is restored, so its first commit flushes them too.
-	const normal, full = 1, 2
-	if journalMode == "wal" {
-		err = s.setSQLiteSynchronous(ctx, full, normal)
-	}
-	if err == nil {
-		err = s.initSchemaPhasesContext(ctx, &deferred)
-	}
-	if journalMode == "wal" {
-		// Restore even if cancellation interrupted the first pool sweep.
-		if restoreErr := s.setSQLiteSynchronous(context.WithoutCancel(ctx), normal, full); restoreErr != nil {
-			err = errors.Join(err, fmt.Errorf("restore SQLite synchronous=FULL: %w", restoreErr))
-		}
-	}
-	if err != nil {
+	if err := s.initSchemaPhasesContext(ctx, &deferred); err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context) error {
@@ -331,23 +327,17 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 	}, nil
 }
 
-// Hold each connection until we've visited the whole pool. Connections
-// opened later start at FULL, and test connections at OFF stay there.
-func (s *Store) setSQLiteSynchronous(ctx context.Context, from, to int) error {
+// setSQLiteSynchronous holds each open connection until it has set them all.
+// Connections opened later use the archive's configured level.
+func (s *Store) setSQLiteSynchronous(ctx context.Context, level string) error {
 	for held := 0; held < s.db.Stats().OpenConnections; held++ {
 		conn, err := s.db.Conn(ctx)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = conn.Close() }()
-		var level int
-		if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&level); err != nil {
-			return err
-		}
-		if level == from {
-			if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = "+strconv.Itoa(to)); err != nil {
-				return err
-			}
+		if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = "+level); err != nil {
+			return fmt.Errorf("set SQLite synchronous=%s: %w", level, err)
 		}
 	}
 	return nil
