@@ -162,8 +162,8 @@ func manualSyncCacheFlagValues(args []string) (force, skip bool) {
 	return force, skip
 }
 
-// queueCacheRefreshAfterManualSync runs in the daemon, after its CLI child
-// returns. The background builder validates files before applying the rebuild
+// queueCacheRefreshAfterManualSync runs after a manual write.
+// The background builder validates files before applying the rebuild
 // interval, so a recent marker cannot postpone repair of a damaged publication.
 func (a *storeAPIAdapter) queueCacheRefreshAfterManualSync(force, skip bool) error {
 	return a.queueCacheRefreshAfterWrite(force, skip, force)

@@ -1220,6 +1220,12 @@ func (c *Config) ReloadConfigFile(snapshot ConfigFile) (*Config, error) {
 	return LoadConfigFileWithOverrides(snapshot, c.HomeDir, c.runtimeConfigState.flags)
 }
 
+// ReloadClientConfigFile preserves startup flags while deferring daemon-only
+// validation errors, just as LoadClientWithOverrides does.
+func (c *Config) ReloadClientConfigFile(snapshot ConfigFile) (*Config, error) {
+	return loadConfigFileLenient(snapshot, c.HomeDir, &c.runtimeConfigState.flags)
+}
+
 func loadConfigFile(snapshot ConfigFile, homeDir string, overrides *RuntimeOverrides) (*Config, error) {
 	cfg, err := loadConfigFileLenient(snapshot, homeDir, overrides)
 	if err != nil {

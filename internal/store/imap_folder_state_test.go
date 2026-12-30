@@ -21,7 +21,7 @@ func TestIMAPFolderStates_RoundTrip(t *testing.T) {
 	}
 	require.NoError(st.UpsertIMAPFolderStates(source.ID, saved))
 
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	assert.ElementsMatch(t, saved, states)
 }
@@ -41,7 +41,7 @@ func TestIMAPFolderStates_UpsertOverwrites(t *testing.T) {
 		{Mailbox: "INBOX", UIDValidity: 1, UIDNext: 15, HighestModSeq: 150},
 	}))
 
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	assert.ElementsMatch(t, []store.IMAPFolderState{
 		{Mailbox: "INBOX", UIDValidity: 1, UIDNext: 15, HighestModSeq: 150},
@@ -61,7 +61,7 @@ func TestIMAPFolderStates_IsolatedPerSource(t *testing.T) {
 		{Mailbox: "INBOX", UIDValidity: 7, UIDNext: 70},
 	}))
 
-	states, err := st.GetIMAPFolderStates(b.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), b.ID)
 	require.NoError(err)
 	assert.Empty(t, states)
 }
@@ -77,7 +77,7 @@ func TestIMAPFolderStates_MaxUint32Values(t *testing.T) {
 	}
 	require.NoError(st.UpsertIMAPFolderStates(source.ID, saved))
 
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	assert.Equal(t, saved, states)
 }

@@ -325,6 +325,7 @@ func newServeReporter(lc fx.Lifecycle, state *invocation) *posthog.Reporter {
 type serveArchive struct {
 	store                         *store.Store
 	finishUpgrade                 func(context.Context) error
+	writesReady                   bool
 	upgradePending, upgradeFailed atomic.Bool
 	upgradeReady, policyReady     chan struct{}
 
@@ -332,6 +333,45 @@ type serveArchive struct {
 	retain        bool
 	analyticsInit *daemonanalytics.Handle
 	vectorInit    *vectorInitHandle
+}
+
+// Scheduled sync confirms the mailbox address before migrating aliases.
+// Once an alias exists, ConfirmDefaultIdentity respects it as a user choice
+// and would skip the primary address. Only seed defaults for a pending migration.
+func runServeMigrations(ctx context.Context, s *store.Store, state *invocation) error {
+	sources, err := s.PendingLegacyIdentitySourcesContext(ctx, state.cfg.Identity.Addresses)
+	if err != nil {
+		return err
+	}
+	for _, src := range sources {
+		if src.MergedIntoSourceID != 0 {
+			continue
+		}
+		address := src.Identifier
+		switch src.SourceType {
+		case sourceTypeGmail, sourceTypeMSMail:
+		case sourceTypeIMAP:
+			address = src.DisplayName.String
+		default:
+			continue
+		}
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, src.ID, address, address, "account-identifier", state.logger)
+	}
+	return runStartupMigrationsContext(ctx, s, state)
+}
+
+// Older archives install identity keys and attribution provenance during
+// background upgrade. Run the migration before releasing the writer gate,
+// even when a later, optional index build fails.
+func (a *serveArchive) prepareWrites(ctx context.Context, state *invocation) error {
+	if a.writesReady || !a.store.SchemaWriteReady() {
+		return nil
+	}
+	if err := runServeMigrations(ctx, a.store, state); err != nil {
+		return fmt.Errorf("startup migrations: %w", err)
+	}
+	a.writesReady = true
+	return nil
 }
 
 func openServeArchive(ctx context.Context, lc fx.Lifecycle, state *invocation, endpoint *serveEndpoint) (*serveArchive, error) {
@@ -359,6 +399,9 @@ func openServeArchive(ctx context.Context, lc fx.Lifecycle, state *invocation, e
 	if err != nil {
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := a.prepareWrites(ctx, state); err != nil {
+		return nil, err
+	}
 	if err := carryStartupPersonConsent(ctx, s, cfg.Vector); err != nil {
 		return nil, fmt.Errorf("carry people search consent: %w", err)
 	}
@@ -378,7 +421,12 @@ func openServeArchive(ctx context.Context, lc fx.Lifecycle, state *invocation, e
 		return nil, fmt.Errorf("configure conversation policy: %w", err)
 	}
 
-	a.finishUpgrade = finishUpgrade
+	if finishUpgrade != nil {
+		a.finishUpgrade = func(ctx context.Context) error {
+			err := finishUpgrade(ctx)
+			return errors.Join(err, a.prepareWrites(ctx, state))
+		}
+	}
 	a.upgradePending.Store(finishUpgrade != nil)
 	if finishUpgrade == nil {
 		close(a.upgradeReady)
@@ -2266,27 +2314,15 @@ func (a *storeAPIAdapter) RunCLISync(
 	req api.CLISyncRequest,
 	emit func(api.CLISyncEvent) error,
 ) error {
-	ctx = a.invocationContext(ctx)
-	return a.runCLISyncOperationWithRunner(ctx, req, emit, func(ctx context.Context, args []string, emit func(string, string) error) error {
-		return a.runChild(ctx, args, nil, "", emit)
-	})
-}
-
-func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
-	ctx context.Context,
-	req api.CLISyncRequest,
-	emit func(api.CLISyncEvent) error,
-	run cliSyncSubprocessRunner,
-) error {
 	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
 	var err error
 	for {
 		if req.YieldGate == nil || a.embeddingsScheduler == nil {
-			err = a.runCLISyncWithRunner(ctx, req, emit, run)
+			err = a.syncAttempt(ctx, req, emit)
 			break
 		}
 		attempt, stop := a.embeddingsScheduler.YieldingJobContext(ctx, "msgvault historical import")
-		err = a.runCLISyncWithRunner(attempt, req, emit, run)
+		err = a.syncAttempt(attempt, req, emit)
 		stop()
 		if !errors.Is(err, errCLIInterrupted) || !jobctx.YieldedToWaiter(attempt) || ctx.Err() != nil {
 			break
@@ -2316,100 +2352,6 @@ func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
 		err = errors.Join(err, queueErr)
 	}
 	return err
-}
-
-type cliSyncSubprocessRunner func(
-	context.Context,
-	[]string,
-	func(stream, data string) error,
-) error
-
-func (a *storeAPIAdapter) runCLISyncWithRunner(
-	ctx context.Context,
-	req api.CLISyncRequest,
-	emit func(api.CLISyncEvent) error,
-	run cliSyncSubprocessRunner,
-) error {
-	emitSubprocess := func(stream, data string) error {
-		if emit == nil {
-			return nil
-		}
-		return emit(api.CLISyncEvent{Type: stream, Data: data})
-	}
-	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
-		return run(ctx, cliSyncSubprocessArgs(req), emitSubprocess)
-	})
-}
-
-// emitFolderArgs appends a --folder/--skip-folder flag for each
-// element in values, e.g. "--folder Inbox --folder Archive".
-
-func emitFolderArgs(args []string, flag string, values []string) []string {
-	for _, v := range values {
-		args = append(args, flag, v)
-	}
-	return args
-}
-
-func cliSyncSubprocessArgs(req api.CLISyncRequest) []string {
-	if req.Full {
-		args := []string{"sync-full"}
-		if req.BuildCache {
-			args = append(args, "--build-cache")
-		}
-		if req.NoBuildCache {
-			args = append(args, "--no-build-cache")
-		}
-		if req.SourceIDSet {
-			args = append(args, "--source-id", strconv.FormatInt(req.SourceID, 10))
-		}
-		if req.OperationID != "" {
-			args = append(args, "--sync-operation-id", req.OperationID)
-		}
-		if req.Query != "" {
-			args = append(args, "--query", req.Query)
-		}
-		if req.NoResume {
-			args = append(args, "--noresume")
-		}
-		if req.RefreshLabels {
-			args = append(args, "--refresh-labels")
-		}
-		if req.Before != "" {
-			args = append(args, "--before", req.Before)
-		}
-		if req.After != "" {
-			args = append(args, "--after", req.After)
-		}
-		if req.Limit > 0 {
-			args = append(args, "--limit", strconv.Itoa(req.Limit))
-		}
-		args = emitFolderArgs(args, "--folder", req.Folders)
-		args = emitFolderArgs(args, "--skip-folder", req.SkipFolders)
-		if req.Email != "" {
-			args = append(args, "--", req.Email)
-		}
-		return args
-	}
-	args := []string{syncIncrementalCmd.Name()}
-	if req.RecoverExpiredHistory {
-		args = append(args, "--recover-expired-history")
-	}
-	if req.BuildCache {
-		args = append(args, "--build-cache")
-	}
-	if req.NoBuildCache {
-		args = append(args, "--no-build-cache")
-	}
-	if req.SourceIDSet {
-		args = append(args, "--source-id", strconv.FormatInt(req.SourceID, 10))
-	}
-	args = emitFolderArgs(args, "--folder", req.Folders)
-	args = emitFolderArgs(args, "--skip-folder", req.SkipFolders)
-	if req.Email != "" {
-		args = append(args, "--", req.Email)
-	}
-	return args
 }
 
 func (a *storeAPIAdapter) RunCLIRepairEncoding(
@@ -4116,16 +4058,10 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 		}
 	}
 
-	opts := sync.DefaultOptions()
-	opts.GmailSkipSpamTrash, err = gmailSkipsSpamTrash(ctx, cfg, s, source)
+	opts, err := gmailHistoryOptions(ctx, s, source, cfg, false)
 	if err != nil {
 		return nil, err
 	}
-	opts.GmailStopOnExpiredHistory, err = gmailStopsOnExpiredHistory(ctx, cfg, s, source)
-	if err != nil {
-		return nil, err
-	}
-	opts.AttachmentsDir = cfg.AttachmentsDir()
 
 	syncer := newMessageSyncer(client, s, opts, state).WithLogger(logger)
 
@@ -4191,7 +4127,7 @@ func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store
 	ctx = withInvocation(ctx, state)
 	cfg := state.cfg
 	logger := state.logger
-	imapOpts := imapsync.FolderStateOptions(s, src, false, cfg, logger)
+	imapOpts := imapsync.FolderStateOptions(ctx, s, src, false, cfg, logger)
 	imapOpts = append(imapOpts, imapSyncFolderFilter(ctx, s, src.Identifier, state, nil, nil))
 	apiClient, err := buildAPIClient(ctx, src, nil, nil, imapOpts...)
 	if err != nil {
@@ -4224,16 +4160,7 @@ func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
 
-	summary, err := syncer.FullWithFinalizer(
-		ctx,
-		src,
-		func(summary *gmail.SyncSummary) error {
-			if err := imapsync.SaveFolderStates(ctx, s, src, apiClient, summary, 0); err != nil {
-				return fmt.Errorf("save IMAP incremental state: %w", err)
-			}
-			return nil
-		},
-	)
+	summary, err := syncMailbox(ctx, s, src, apiClient, syncer, opts.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("IMAP sync failed: %w", err)
 	}
