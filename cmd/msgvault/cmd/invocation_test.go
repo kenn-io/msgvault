@@ -93,6 +93,25 @@ func TestInvocationIsolation(t *testing.T) {
 	assert.Equal(defaultHome, homes[1])
 }
 
+func TestInvocationReleasesCommandContextAndLogger(t *testing.T) {
+	previous := slog.Default()
+	root := newRootCommand()
+	root.SetErr(io.Discard)
+	var request context.Context
+	root.AddCommand(&cobra.Command{Use: "probe", RunE: func(cmd *cobra.Command, _ []string) error {
+		request = cmd.Context()
+		require.NoError(t, request.Err())
+		assert.Same(t, invocationFromCommand(cmd).logger, slog.Default())
+		return errors.New("probe failed")
+	}})
+	root.SetArgs([]string{"--home", t.TempDir(), "--no-log-file", "probe"})
+	require.ErrorContains(t, executeRootContext(t.Context(), root), "probe failed")
+	require.NotNil(t, request)
+	assert.ErrorIs(t, request.Err(), context.Canceled)
+	assert.NoError(t, t.Context().Err())
+	assert.Same(t, previous, slog.Default())
+}
+
 func TestInvocationRepeatedExecution(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

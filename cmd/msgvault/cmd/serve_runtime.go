@@ -24,16 +24,17 @@ import (
 // serveRuntime owns the work started after the graph has been built.
 // Kit also calls stop on partial startup, including a failed readiness check.
 type serveRuntime struct {
-	in          serveInputs
-	server      *api.Server
-	adapter     *storeAPIAdapter
-	events      *mcpevents.Service
-	workers     *lifecycle.Workers
-	cardDAVDone chan struct{}
-	beeper      *beeperEventsRuntime
-	email       *pushsync.Runtime
-	webhooks    *metaWebhookRuntime
-	mcpDone     <-chan struct{}
+	in             serveInputs
+	server         *api.Server
+	adapter        *storeAPIAdapter
+	events         *mcpevents.Service
+	workers        *lifecycle.Workers
+	cardDAVDone    chan struct{}
+	beeper         *beeperEventsRuntime
+	startEmailPush func() *pushsync.Runtime
+	email          *pushsync.Runtime
+	webhooks       *metaWebhookRuntime
+	mcpDone        <-chan struct{}
 }
 
 func (r *serveRuntime) listen(ctx context.Context) error {
@@ -95,7 +96,7 @@ func (r *serveRuntime) startServices(ctx context.Context) error {
 	r.workers.Go("sync alerts", func() { state.syncAttempts.Monitor.Run(ctx, syncattempt.RefreshInterval) })
 	startSyncScheduler(jobs.primary, logger)
 	jobs.media.Start()
-	r.email = jobs.startEmailPush()
+	r.email = r.startEmailPush()
 	r.server.StartAccountAttributionRecovery()
 	r.beeper = startBeeperEvents(ctx, cfg, jobs.primary, jobs.beeperRegistered, beeperWakeupWindow, logger)
 	startSQLiteMaintenanceJob(jobs.primary, s, logger)
@@ -106,7 +107,7 @@ func (r *serveRuntime) startServices(ctx context.Context) error {
 	r.cardDAVDone = make(chan struct{})
 	r.workers.Go("CardDAV schedules", func() {
 		defer close(r.cardDAVDone)
-		runCardDAVScheduleReconcile(ctx, jobs.cardDAV.ReconcileSchedule, logger)
+		runCardDAVScheduleReconcile(ctx, in.CardDAV.ReconcileSchedule, logger)
 	})
 	r.workers.Go("telemetry", func() { posthog.RunHeartbeat(ctx, in.Reporter, logger) })
 	r.startIndexes(ctx)
