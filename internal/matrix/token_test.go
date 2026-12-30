@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -22,7 +23,7 @@ func TestCredentialLifecycleLockSerializesCallers(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- WithCredentialLifecycleLock(dir, func() error {
+		firstDone <- WithCredentialLifecycleLock(t.Context(), dir, func() error {
 			close(firstEntered)
 			<-releaseFirst
 			return nil
@@ -37,17 +38,31 @@ func TestCredentialLifecycleLockSerializesCallers(t *testing.T) {
 	var secondEntered atomic.Bool
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- WithCredentialLifecycleLock(dir, func() error {
+		secondDone <- WithCredentialLifecycleLock(t.Context(), dir, func() error {
 			secondEntered.Store(true)
 			return nil
 		})
 	}()
+	waiterCtx, cancelWaiter := context.WithCancel(t.Context())
+	defer cancelWaiter()
+	canceledDone := make(chan error, 1)
+	go func() {
+		canceledDone <- WithCredentialLifecycleLock(waiterCtx, dir, func() error {
+			assert.Fail("a canceled caller must not run")
+			return nil
+		})
+	}()
 	select {
+	case err := <-canceledDone:
+		require.FailNow("the waiter did not wait for the lock", "error: %v", err)
 	case err := <-secondDone:
 		require.FailNow("second lifecycle operation bypassed lock", "error: %v", err)
 	case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the first operation holds the lifecycle lock
 		assert.False(secondEntered.Load())
 	}
+	// Canceling a caller that already waits ends its wait while the lock is held.
+	cancelWaiter()
+	require.ErrorIs(<-canceledDone, context.Canceled)
 	close(releaseFirst)
 	require.NoError(<-firstDone)
 	require.NoError(<-secondDone)

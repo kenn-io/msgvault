@@ -5,11 +5,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -138,8 +138,15 @@ func pollPages(ctx context.Context, st *store.Store, sourceType, identifier stri
 		return &store.Checkpoint{PageToken: after, MessagesAdded: int64(sum.MessagesAdded), MessagesUpdated: int64(sum.MessagesUpdated), MessagesProcessed: int64(sum.MessagesProcessed)}
 	}
 	defer func() {
+		recovered := recover()
+		if recovered != nil {
+			retErr = store.ErrSyncPanicked
+		}
 		sum.Partial = retErr != nil || !done
 		retErr = finishSync(ctx, st, source.ID, syncID, checkpoint(), sum.Partial, retErr)
+		if recovered != nil {
+			panic(recovered)
+		}
 	}()
 	maximum := opts.MaxRequests
 	if maximum == 0 {
@@ -217,13 +224,19 @@ func (imp *Importer) Import(ctx context.Context, app, page string, opts ImportOp
 	}
 	run := &importRun{imp: &scoped, app: app, page: page, source: source, state: state, sum: sum, maxRequests: maximum, syncID: syncID}
 	defer func() {
-		sum.Partial = retErr != nil || !state.complete()
-		checkpoint, err := run.checkpoint()
-		if err != nil {
-			retErr = errors.Join(retErr, err)
-			return
+		recovered := recover()
+		if recovered != nil {
+			retErr = store.ErrSyncPanicked
 		}
-		retErr = finishSync(ctx, imp.store, source.ID, syncID, checkpoint, sum.Partial, retErr)
+		sum.Partial = retErr != nil || !state.complete()
+		if checkpoint, err := run.checkpoint(); err != nil {
+			retErr = errors.Join(retErr, err)
+		} else {
+			retErr = finishSync(ctx, imp.store, source.ID, syncID, checkpoint, sum.Partial, retErr)
+		}
+		if recovered != nil {
+			panic(recovered)
+		}
 	}()
 	if err = run.dropDeletedFrames(ctx); err != nil {
 		return sum, err
@@ -418,7 +431,7 @@ func (r *importRun) comments(ctx context.Context, p *phaseState, edge PostEdge) 
 		// run. Asking again would fail on every run, so skip its replies; the
 		// next full scan still reads any object that Meta lists.
 		if apiErr, ok := errors.AsType[*APIError](err); ok && apiErr.objectMissing() {
-			slog.WarnContext(ctx, "skipping comments of an object missing from Meta", "object_id", f.Parent, "reason", apiErr.Error())
+			logging.FromContext(ctx).WarnContext(ctx, "skipping comments of an object missing from Meta", "object_id", f.Parent, "reason", apiErr.Error())
 			p.Stack = p.Stack[:index]
 			return nil
 		}

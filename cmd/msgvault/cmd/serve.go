@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/dedupcmd"
 	"go.kenn.io/msgvault/internal/mediapurge"
@@ -86,7 +87,6 @@ import (
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
 	"go.kenn.io/msgvault/internal/synctechsms"
-	"go.kenn.io/msgvault/internal/teams"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/twilio"
 	"go.uber.org/fx"
@@ -172,7 +172,7 @@ var (
 		return s.PrepareSchemaForDaemonContext(ctx)
 	}
 	startServeVectorInit                = startVectorInit
-	importDiscordSourceForScheduledRun  = importDiscordSource
+	importDiscordSourceForScheduledRun  = chatsync.Runner.ImportDiscord
 	rebuildCacheAfterScheduledSourceRun = rebuildCacheAfterScheduledSync
 	startServeAPIServer                 = func(server *api.Server, listener net.Listener) error {
 		return server.StartOnListener(listener)
@@ -879,8 +879,8 @@ func registerServeChat(in serveInputs) {
 			logger.Error("failed to schedule Instagram mentions", "profile", source.Identifier, "error", err)
 		}
 	}
-	for _, provider := range []inboxProvider{facebookInbox, instagramInbox} {
-		for _, err := range provider.scheduleJobs(sched, cfg, s, attachmentMaint, state) {
+	for _, provider := range []chatsync.InboxProvider{chatsync.FacebookInbox, chatsync.InstagramInbox} {
+		for _, err := range scheduleInboxJobs(provider, sched, cfg, s, attachmentMaint, state) {
 			logger.Error("failed to schedule Meta inbox sync", "error", err)
 		}
 	}
@@ -2482,7 +2482,10 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if command, args := a.maintenanceCommand(req); command != nil {
 		return a.runMaintenance(ctx, command, args, emitSubprocess)
 	}
-	runSubprocess := func(ctx context.Context) error {
+	if command := a.newDaemonChatSyncCmd(req.Args, req.Cwd); command != nil {
+		return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
+	}
+	runCommand := func(ctx context.Context) error {
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
 		}
@@ -2490,6 +2493,11 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			return a.runSourceCommand(ctx, command, req, emit)
 		}
 		args := req.Args
+		if len(args) > 0 {
+			if command := a.meetingCommand(args[0], req.Env); command != nil {
+				return a.runMeetingCommand(ctx, command, args[1:], emitSubprocess)
+			}
+		}
 		if req.GrantDecided {
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
 		}
@@ -2517,7 +2525,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	}
 	if !attachmentProducingCommand(req.Args) {
 		if len(req.Args) == 0 || req.Args[0] != removeAccountCommandName {
-			return runSubprocess(ctx)
+			return runCommand(ctx)
 		}
 		emitWarning := func(message string) error {
 			if emit == nil {
@@ -2526,10 +2534,10 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			return emit(api.CLIRunEvent{Type: cliStreamStderr, Data: message})
 		}
 		return attachmentjobs.Remove(
-			ctx, a.attachmentMaintenance, runSubprocess, emitWarning,
+			ctx, a.attachmentMaintenance, runCommand, emitWarning,
 		)
 	}
-	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, runSubprocess)
+	return attachmentjobs.Ingest(ctx, a.attachmentMaintenance, runCommand)
 }
 
 // Lease each media write so downloads can proceed while packing runs.
@@ -3803,7 +3811,7 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 		case sourceTypeDiscord:
 			var discordSummary *discord.ImportSummary
 			discordSummary, err = importDiscordSourceForScheduledRun(
-				ctx, s, src, defaultDiscordCommandDeps().bind(ctx), false, time.Time{}, nil,
+				newChatRunner(state, s, io.Discard), ctx, src, chatsync.DiscordOptions{},
 			)
 			logScheduledDiscordIssues(identifier, discordSummary, logger)
 		default:
@@ -4195,41 +4203,16 @@ func runScheduledTeamsSync(ctx context.Context, src *store.Source, s *store.Stor
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return errors.New("configuration is unavailable")
 	}
-	cfg := state.cfg
 	logger := state.logger
 	email := src.Identifier
 
-	// Seed the default identity and converge legacy migrations before
-	// syncing, for parity with the Gmail/IMAP daemon paths. add-teams
-	// already does both, so this is a no-op in the normal flow, but it
-	// ensures a Teams source created by another path still gets its
-	// "me" identity. Auto-default-identity must run BEFORE the legacy
-	// migration retry (see account_identity.go); serve is a daemon, so
-	// the confirmation message has no terminal and is discarded.
+	// add-teams already confirms the account's own identity. This covers a
+	// Teams source created another way, and changes nothing otherwise.
 	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, src.ID, email, email, "account-identifier", logger)
-	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
-
 	if err := refreshConversationPolicyForSync(ctx, s, currentConversationPolicySettingsSource(state), time.Now()); err != nil {
 		return err
 	}
-	client, err := newTeamsClient(ctx, cfg, logger, email)
-	if err != nil {
-		return err
-	}
-	opts := scheduledTeamsImportOptions(email, cfg)
-	_, err = teams.NewImporter(s, client).WithLocation(cfg.DayLocation()).Import(ctx, opts)
-	return err
-}
-
-func scheduledTeamsImportOptions(email string, cfg *config.Config) teams.ImportOptions {
-	return teams.ImportOptions{
-		Email:           email,
-		AttachmentsDir:  cfg.AttachmentsDir(),
-		MediaPolicy:     cfg.Teams.MediaPolicy(email),
-		IncludeChannels: true,
-	}
+	return newChatRunner(state, s, io.Discard).SyncScheduledTeams(ctx, email)
 }
 
 func (a *storeAPIAdapter) LoadMessageMarks(ctx context.Context, ids []int64) (map[int64]store.MessageMarks, error) {

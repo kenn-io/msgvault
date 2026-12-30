@@ -43,7 +43,7 @@ func manualSyncCLICommand(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	if args[0] == "source" {
+	if args[0] == sourceCommandName {
 		if len(args) < 3 {
 			return false
 		}
@@ -65,9 +65,9 @@ func manualSyncCLICommand(args []string) bool {
 		// The daemon refreshes the cache after the import, so --json output
 		// stays free of cache progress.
 		return true
-	case "sync-slack", "sync-teams", "sync-beeper", "sync-chatwoot", "sync-discord", "sync-matrix", "sync-telegram", "sync-inline", "backfill-inline-media", "sync-circleback", "sync-plaud",
+	case "sync-slack", "sync-teams", syncBeeperCommandName, "sync-chatwoot", "sync-discord", "sync-matrix", "sync-telegram", "sync-inline", "backfill-inline-media", "sync-circleback", "sync-plaud",
 		"sync-pocket", "sync-notion-meetings", "sync-twenty", "sync-muesli", "sync-hex", "sync-granola", "sync-omi", "sync-calendar", "sync-synctech-sms", "sync-twilio", "sync-bland":
-		if args[0] == "sync-beeper" && len(args) > 1 && args[1] == "repair-merged" {
+		if args[0] == syncBeeperCommandName && len(args) > 1 && args[1] == "repair-merged" {
 			yes, undo := false, false
 			for _, arg := range args[2:] {
 				if arg == "--yes" {
@@ -85,7 +85,7 @@ func manualSyncCLICommand(args []string) bool {
 			}
 			return yes || undo
 		}
-		if args[0] == "sync-beeper" && len(args) > 1 && args[1] == "reanchor" {
+		if args[0] == syncBeeperCommandName && len(args) > 1 && args[1] == "reanchor" {
 			return false
 		}
 		if args[0] == "sync-circleback" || args[0] == "sync-plaud" || args[0] == "sync-pocket" || args[0] == "sync-notion-meetings" || args[0] == "sync-twilio" || args[0] == "sync-bland" || args[0] == "sync-twenty" || args[0] == "sync-inline" {

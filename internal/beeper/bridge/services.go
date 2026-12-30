@@ -4,10 +4,10 @@ package bridge
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/beeper/wire"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -160,7 +160,7 @@ func (r *Resolver) register(
 	if slug == "" {
 		// Nothing usable to name a service after. Leave the observation
 		// unclassified rather than inventing a slug.
-		slog.Warn("beeper bridge could not be classified",
+		logging.FromContext(ctx).Warn("beeper bridge could not be classified",
 			"account_id", accountID, "network", network)
 		return nil, errBridgeUnclassified
 	}
@@ -188,14 +188,14 @@ func (r *Resolver) register(
 		// A malformed slug or an alias collision must not stop messages being
 		// archived; the observation degrades to unclassified.
 		if errors.Is(err, store.ErrInvalidServiceSlug) || errors.Is(err, store.ErrServiceAliasConflict) {
-			slog.Warn("beeper bridge service registration rejected",
+			logging.FromContext(ctx).Warn("beeper bridge service registration rejected",
 				"account_id", accountID, "network", network, "slug", slug, "error", err)
 			return nil, errBridgeUnclassified
 		}
 		return nil, err
 	}
 	if created {
-		slog.Info("registered unknown Beeper bridge as a communication service",
+		logging.FromContext(ctx).Info("registered unknown Beeper bridge as a communication service",
 			"slug", service.Slug, "display_label", service.DisplayLabel, "account_id", accountID)
 	}
 	return service, nil

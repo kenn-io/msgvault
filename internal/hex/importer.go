@@ -77,6 +77,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return &store.Checkpoint{MessagesProcessed: sum.MeetingsProcessed, MessagesAdded: sum.MeetingsAdded, MessagesUpdated: sum.MeetingsUpdated, ErrorsCount: sum.Errors}
 	}
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			retErr = errors.New("unexpected internal failure")
+		}
 		if retErr != nil {
 			// Keep the cancellation in the message so a stopped scan with no
 			// meeting errors is not counted as a failed sync.
@@ -154,7 +158,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			failures = append(failures, fmt.Errorf("hex meeting %s: %w", m.Manifest.ID, err))
 		}
 		if sum.MeetingsProcessed%50 == 0 {
-			if err := scoped.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
+			if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
 				return sum, errors.Join(errors.Join(failures...), err)
 			}
 		}
@@ -162,8 +166,8 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if len(failures) > 0 {
 		return sum, errors.Join(failures...)
 	}
-	if err := scoped.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
+	if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
 		return sum, err
 	}
-	return sum, scoped.CompleteSync(syncID, "")
+	return sum, scoped.CompleteSyncContext(ctx, syncID, "")
 }

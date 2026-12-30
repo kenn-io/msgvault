@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/identityops"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
@@ -30,11 +30,6 @@ var (
 	addMatrixSkipKeyBackup        bool
 	noDefaultIdentityAddMatrix    bool
 )
-
-type matrixSyncPreferences struct {
-	SkipKeyBackup bool                      `json:"skip_key_backup"`
-	Extra         map[string]jsontext.Value `json:",embed"`
-}
 
 func newAddMatrixCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -78,7 +73,7 @@ m.login.token from the homeserver login flow and pass --login-token-file.`,
 			}
 
 			loginSecret := os.Getenv(clirun.EnvMatrixLoginSecret)
-			return matrixsource.WithCredentialLifecycleLock(tokensDir, func() error {
+			return matrixsource.WithCredentialLifecycleLock(cmd.Context(), tokensDir, func() error {
 				return addMatrixAccount(cmd, state, tokensDir, loginSecret)
 			})
 		},
@@ -201,7 +196,7 @@ func addMatrixAccount(cmd *cobra.Command, state *invocation, tokensDir, loginSec
 		return fmt.Errorf("create Matrix source: %w", err)
 	}
 	if cmd.Flags().Changed("skip-key-backup") || recoverySecret != "" {
-		var preferences matrixSyncPreferences
+		var preferences chatsync.MatrixPreferences
 		if source.SyncConfig.Valid {
 			if err := json.Unmarshal([]byte(source.SyncConfig.String), &preferences); err != nil {
 				return fmt.Errorf("read Matrix key backup preference: %w", err)

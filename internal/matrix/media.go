@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -17,6 +16,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/logging"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -115,7 +115,7 @@ func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, st
 				if errors.Is(err, errUnsupportedMediaContentVersion) || errors.Is(err, errReadMediaMetadata) || errors.Is(err, errReadArchivedEvent) {
 					return false, err
 				}
-				slog.Warn("skip unreadable Matrix media event", "message_id", item.MessageID, "error", err)
+				logging.FromContext(ctx).Warn("skip unreadable Matrix media event", "message_id", item.MessageID, "error", err)
 				continue
 			}
 			if archived.Type != event.EventMessage && archived.Type != event.EventSticker {
@@ -135,7 +135,7 @@ func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, st
 					if errors.Is(err, mautrix.MUnknownToken) || (errors.As(err, &httpErr) && httpErr.IsStatus(http.StatusUnauthorized)) {
 						return false, fmt.Errorf("authenticate legacy Matrix edit lookup: %w", err)
 					}
-					slog.Warn("skip unavailable legacy Matrix edit", "message_id", item.MessageID, "error", err)
+					logging.FromContext(ctx).Warn("skip unavailable legacy Matrix edit", "message_id", item.MessageID, "error", err)
 					if temporaryMediaError(err) {
 						complete = false
 					}
@@ -240,7 +240,7 @@ func (imp *Importer) retryArchivedMedia(ctx context.Context, sourceID int64, opt
 				if errors.Is(err, errUnsupportedMediaContentVersion) || errors.Is(err, errReadMediaMetadata) || errors.Is(err, errReadArchivedEvent) {
 					return err
 				}
-				slog.Warn("skip unreadable Matrix media event", "message_id", item.MessageID, "error", err)
+				logging.FromContext(ctx).Warn("skip unreadable Matrix media event", "message_id", item.MessageID, "error", err)
 				continue
 			}
 			if err := imp.applyMedia(ctx, item.MessageID, content, archived.Type, conversation, opts, sum); err != nil {
@@ -526,7 +526,7 @@ func (imp *Importer) downloadMedia(ctx context.Context, messageID int64, content
 		var httpErr mautrix.HTTPError
 		if errors.As(err, &httpErr) && httpErr.IsStatus(http.StatusNotFound) && errors.Is(err, mautrix.MUnrecognized) {
 			*imp.mediaUnavailable = true
-			slog.Warn("Matrix homeserver lacks authenticated media downloads; media stays pending for this run")
+			logging.FromContext(ctx).Warn("Matrix homeserver lacks authenticated media downloads; media stays pending for this run")
 			return nil
 		}
 		// A redirect target never receives the token, so its 401 rejects only this file.
@@ -626,7 +626,7 @@ func (imp *Importer) persistMediaTransientFailure(ctx context.Context, messageID
 	*imp.mediaTransientFailures++
 	if *imp.mediaTransientFailures >= 3 {
 		*imp.mediaUnavailable = true
-		slog.Warn("Matrix media downloads stopped after three consecutive transient failures; media stays pending for this run")
+		logging.FromContext(ctx).Warn("Matrix media downloads stopped after three consecutive transient failures; media stays pending for this run")
 	}
 	metadata.Attempts++
 	backoff := min(time.Hour<<min(max(metadata.Attempts-1, 0), 5), 24*time.Hour)

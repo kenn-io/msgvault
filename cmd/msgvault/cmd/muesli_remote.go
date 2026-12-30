@@ -63,7 +63,9 @@ func runMuesliClientSync(cmd *cobra.Command, args []string, meetingID int64) err
 	if meetingID > 0 && len(sources) != 1 {
 		return errors.New("muesli completion hook requires exactly one configured source")
 	}
-	return runRecorderClientSync(cmd, sources, recorderSyncFlags{syncMuesliAfter, syncMuesliLimit, syncMuesliFull, syncMuesliWatch, meetingID},
+	flags := recorderFlags(cmd)
+	flags.meetingID = meetingID
+	return runRecorderClientSync(cmd, sources, flags,
 		func(s config.MuesliSource) bool { return s.Enabled }, func(s config.MuesliSource) string { return s.Schedule },
 		func(after time.Time, skip bool) *recorderRemoteRun[config.MuesliSource] {
 			return newMuesliRemoteRun(cmd, state.cfg, meetingID, after, skip)
@@ -81,7 +83,8 @@ func newMuesliRemoteRun(cmd *cobra.Command, cfg *config.Config, meetingID int64,
 			upload.NoBuildCache = skipCache
 			return r.client.ImportMuesliRecording(ctx, upload, recording)
 		}
-		opts.Full, opts.Limit, opts.StartedAfter = syncMuesliFull, syncMuesliLimit, after
+		flags := recorderFlags(cmd)
+		opts.Full, opts.Limit, opts.StartedAfter = flags.full, flags.limit, after
 		sender := func(ctx context.Context, req muesli.RemoteRequest) (muesli.RemoteResult, error) {
 			uploaded = true
 			req.NoBuildCache = skipCache

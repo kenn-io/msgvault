@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
@@ -477,13 +477,16 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 // whatsAppBridgeSource returns the login's whatsapp source with its phone number
 // confirmed as the account's own identity, as import-whatsapp does.
 func whatsAppBridgeSource(ctx context.Context, s *store.Store, phone string) (*store.Source, error) {
-	source, err := s.GetOrCreateSource(whatsAppSourceType, phone)
+	source, err := s.GetOrCreateSourceContext(ctx, whatsAppSourceType, phone)
 	if err != nil {
 		return nil, err
 	}
-	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, source.ID, phone, phone, "phone-e164", slog.Default())
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, source.ID, phone, phone, "phone-e164", logging.FromContext(ctx))
 	return source, nil
 }
+
+// failedRecountLimit matches the time a canceled child process gets to stop.
+var failedRecountLimit = 30 * time.Second
 
 func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Runtime, bridge *WhatsAppBridge, snap *bridgeSnapshot, login bridgeLogin, source *store.Source, messages []bridgeMessage, since time.Time, opts WhatsAppBridgeOptions, total *WhatsAppBridgeSummary) (err error) {
 	syncID, err := s.StartSyncContext(ctx, source.ID, WhatsAppBridgeSyncType)
@@ -506,13 +509,18 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 		total.MessagesDeleted += sum.MessagesDeleted
 		total.ErrorsCount += sum.ErrorsCount
 		if err != nil {
-			// Recount before failing the sync, including after cancellation.
-			if recountErr := scoped.RecomputeConversationStatsContext(context.WithoutCancel(ctx), source.ID); recountErr != nil {
+			// Recount before failing the sync, including after cancellation. The
+			// limit keeps a large account from holding the archive. The next
+			// complete run recounts anyway.
+			recountCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failedRecountLimit)
+			defer cancel()
+			if recountErr := scoped.RecomputeConversationStatsContext(recountCtx, source.ID); recountErr != nil {
 				err = errors.Join(err, fmt.Errorf("recompute WhatsApp conversation stats: %w", recountErr))
 			}
 			_ = scoped.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, err.Error(), checkpoint())
 		}
 	}()
+	defer scoped.FailSyncOnPanic(ctx, syncID) // runs before the defer above
 	selfID, err := scoped.EnsureParticipantByPhone(ctx, login.Phone, "", whatsAppSourceType)
 	if err != nil {
 		return fmt.Errorf("ensure self participant: %w", err)
