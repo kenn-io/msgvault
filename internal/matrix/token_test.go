@@ -43,20 +43,26 @@ func TestCredentialLifecycleLockSerializesCallers(t *testing.T) {
 			return nil
 		})
 	}()
+	waiterCtx, cancelWaiter := context.WithCancel(t.Context())
+	defer cancelWaiter()
+	canceledDone := make(chan error, 1)
+	go func() {
+		canceledDone <- WithCredentialLifecycleLock(waiterCtx, dir, func() error {
+			assert.Fail("a canceled caller must not run")
+			return nil
+		})
+	}()
 	select {
+	case err := <-canceledDone:
+		require.FailNow("the waiter did not wait for the lock", "error: %v", err)
 	case err := <-secondDone:
 		require.FailNow("second lifecycle operation bypassed lock", "error: %v", err)
 	case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the first operation holds the lifecycle lock
 		assert.False(secondEntered.Load())
 	}
-	// A canceled caller stops waiting even though the lock is still held.
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	err := WithCredentialLifecycleLock(canceled, dir, func() error {
-		assert.Fail("a canceled caller must not run")
-		return nil
-	})
-	require.ErrorIs(err, context.Canceled)
+	// Canceling a caller that already waits ends its wait while the lock is held.
+	cancelWaiter()
+	require.ErrorIs(<-canceledDone, context.Canceled)
 	close(releaseFirst)
 	require.NoError(<-firstDone)
 	require.NoError(<-secondDone)
