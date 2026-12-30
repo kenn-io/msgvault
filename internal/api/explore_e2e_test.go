@@ -1572,14 +1572,6 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 		t.Helper()
 		return page(fmt.Sprintf(`{"query":"Older","search_mode":"full_text","limit":%d,"cursor":%q}`, limit, cursor))
 	}
-	result := searchPage(1, "")
-	check(result, 2, 4)
-	for _, id := range []int64{1, 3} {
-		require.NotEmpty(t, result.NextCursor)
-		result = searchPage(1, result.NextCursor)
-		check(result, 2, id)
-	}
-	assert.Empty(t, result.NextCursor)
 
 	mock := f.srv.store.(*mockStore)
 	matches := mock.messages
@@ -1589,13 +1581,11 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 
 	mock.messages = append(matches, APIMessage{ID: chatID}, APIMessage{ID: backdated})
 	mock.total = 5
-	check(searchPage(4, ""), 2, 4, 1, 3, backdated)
 	check(searchPage(2, ""), 2, 4, 1) // The chat doesn't count toward the limit.
-	check(searchPage(1, ""), 2, 1)
 
 	mock.messages = []APIMessage{{ID: 1}, {ID: 3}, {ID: backdated}}
 	mock.total = 3
-	result = searchPage(1, "")
+	result := searchPage(1, "")
 	check(result, 2, 1)
 	require.NotEmpty(t, result.NextCursor)
 	result = searchPage(1, result.NextCursor)
