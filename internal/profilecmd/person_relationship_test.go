@@ -51,7 +51,7 @@ func TestPersonRelationshipAddPostsTheDeclaredEdge(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	_, command := testRuntime(server.URL).Relationships(new(bool))
+	_, command := testRuntime(server.URL).Relationships()
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetArgs([]string{"add", "3", "parent", "4", "--from", "1994"})
@@ -95,7 +95,7 @@ func TestPersonRelationshipListRendersBothDirections(t *testing.T) {
 		assert.NoError(err)
 	}))
 	t.Cleanup(server.Close)
-	_, command := testRuntime(server.URL).Relationships(new(bool))
+	_, command := testRuntime(server.URL).Relationships()
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetArgs([]string{"list", "3", "--include-ended"})
@@ -142,7 +142,7 @@ func TestPersonRelationshipEndSendsIfMatchFromTheCurrentRevision(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	_, command := testRuntime(server.URL).Relationships(new(bool))
+	_, command := testRuntime(server.URL).Relationships()
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetArgs([]string{"end", "11", "2023-05"})
@@ -186,7 +186,7 @@ func TestRelationshipTypeUpdateUsesCurrentRevisionETag(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	command, _ := testRuntime(server.URL).Relationships(new(bool))
+	command, _ := testRuntime(server.URL).Relationships()
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetArgs([]string{"update", "9", "--forward-label", "guide"})
@@ -206,7 +206,7 @@ func TestRelationshipTypeCreateRejectsAnEmptyReverseLabel(t *testing.T) {
 		called = true
 	}))
 	t.Cleanup(server.Close)
-	command, _ := testRuntime(server.URL).Relationships(new(bool))
+	command, _ := testRuntime(server.URL).Relationships()
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"create", "mentor", "mentor", "  "})

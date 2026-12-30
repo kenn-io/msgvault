@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -121,7 +122,7 @@ func (a *storeAPIAdapter) RunCLIVerify(ctx context.Context, req api.CLIVerifyReq
 		return err
 	}
 	if req.JSON {
-		if writeErr := printJSONTo(out, result); writeErr != nil {
+		if writeErr := clioutput.WriteIndentedJSON(out, result); writeErr != nil {
 			return writeErr
 		}
 	} else if result.ArchiveAccountFound {

@@ -11,12 +11,15 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-// Tracking builds both commands with the person command's shared JSON flag.
-func (r Runtime) Tracking(personJSON *bool) (track, untrack *cobra.Command) {
-	return r.newPersonTrackingCommand("track", true, personJSON), r.newPersonTrackingCommand("untrack", false, personJSON)
+// Tracking builds the commands that start and stop tracking people. They print
+// one JSON object per person as each request finishes, so they don't return a
+// single result.
+func (r Runtime) Tracking() (track, untrack *cobra.Command) {
+	return r.newPersonTrackingCommand("track", true), r.newPersonTrackingCommand("untrack", false)
 }
 
-func (r Runtime) newPersonTrackingCommand(action string, tracked bool, personJSON *bool) *cobra.Command {
+func (r Runtime) newPersonTrackingCommand(action string, tracked bool) *cobra.Command {
+	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   action + " <person-id>...",
 		Short: strings.ToUpper(action[:1]) + action[1:] + " durable people for future profile maintenance",
@@ -56,14 +59,14 @@ JSON object per line.`,
 				if response.JSON200 == nil {
 					return fmt.Errorf("%s person %d: person tracking response was empty", action, personID)
 				}
-				if err = writePersonTrackingState(cmd, personID, response, *personJSON); err != nil {
+				if err = writePersonTrackingState(cmd, personID, response, jsonOutput); err != nil {
 					return err
 				}
 			}
 			return nil
 		},
 	}
-	command.Flags().BoolVar(personJSON, flagJSON, false, "Output as JSON")
+	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
 	return command
 }
 

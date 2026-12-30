@@ -104,7 +104,7 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 
 	if opts.dryRun {
 		if opts.asJSON {
-			return printJSONTo(out, deletionPurgeJSONOutput{DryRun: true, Plan: plan})
+			return clioutput.WriteIndentedJSON(out, deletionPurgeJSONOutput{DryRun: true, Plan: plan})
 		}
 		if err := printDeletionPurgePlan(out, plan, opts.includeSynced); err != nil {
 			return err
@@ -117,7 +117,7 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 
 	if plan.Total == 0 {
 		if opts.asJSON {
-			return printJSONTo(out, deletionPurgeJSONOutput{
+			return clioutput.WriteIndentedJSON(out, deletionPurgeJSONOutput{
 				DryRun: false,
 				Plan:   plan,
 				Result: &daemonclient.CLIDeletionPurgeExecute{},
@@ -175,7 +175,7 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 	}
 
 	if opts.asJSON {
-		if err := printJSONTo(out, deletionPurgeJSONOutput{
+		if err := clioutput.WriteIndentedJSON(out, deletionPurgeJSONOutput{
 			DryRun: false,
 			Plan:   plan,
 			Result: executed,
