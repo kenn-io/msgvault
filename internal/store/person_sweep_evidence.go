@@ -21,6 +21,8 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
@@ -154,7 +156,7 @@ func (s *Store) personSweepFreshSourceUpperKey(ctx context.Context, lane peoples
 	var upper string
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
-		upper, err = s.personSweepSourceUpperKeyTx(ctx, tx, lane)
+		upper, err = ledger.SourceUpperKey(ctx, s.coreTx(tx), lane)
 		return err
 	})
 	if err != nil {
@@ -408,7 +410,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 	messageIDs := make([]int64, 0, len(queryIDs))
 	for rows.Next() {
 		var row messageRow
-		var event, recorded requiredTimestamp
+		var event, recorded dbcore.RequiredTimestamp
 		if err := rows.Scan(&row.id, &row.sourceID, &row.sourceType, &row.sourceMessageID, &row.subject, &row.snippet, &event, &recorded, &row.hiddenText, &row.senderID, &row.from); err != nil {
 			return nil, nil, fmt.Errorf("scan person sweep message: %w", err)
 		}

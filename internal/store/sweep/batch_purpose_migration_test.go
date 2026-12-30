@@ -1,4 +1,4 @@
-package store_test
+package sweep_test
 
 import (
 	"strings"
@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 // legacyPersonSweepBatchPurposeCheck is the coupling constraint archives
@@ -73,98 +74,98 @@ func installLegacyPersonSweepBatchPurpose(t *testing.T, st *store.Store) {
 func TestPersonSweepBatchPurposeMigrationPreservesExtractionRowsAndAdmitsBriefCalls(t *testing.T) {
 	requirements := require.New(t)
 	checks := assert.New(t)
-	f := newPersonSweepBudgetFixture(t, "batch-purpose-migration")
+	f := brieftest.NewSweepBudget(t, "batch-purpose-migration")
 	primaryRequest := sweepReservation(f, 0, 250, "provider-fingerprint", generousSweepBudget())
-	primary, err := f.store.ReservePersonSweepBudget(t.Context(), primaryRequest)
+	primary, err := f.Work.ReservePersonSweepBudget(t.Context(), primaryRequest)
 	requirements.NoError(err)
-	requirements.NoError(f.store.MarkPersonSweepBudgetStarted(t.Context(), primary, sweepAttemptLease(f)))
+	requirements.NoError(f.Work.MarkPersonSweepBudgetStarted(t.Context(), primary, brieftest.SweepAttemptLease(f)))
 	repairRequest := primaryRequest
 	repairRequest.CallOrdinal = 1
 	repairRequest.Purpose = peoplesweep.ProviderCallPurposeRepair
 	repairRequest.InputHash = strings.Repeat("d", 64)
-	_, err = f.store.ReservePersonSweepBudget(t.Context(), repairRequest)
+	_, err = f.Work.ReservePersonSweepBudget(t.Context(), repairRequest)
 	requirements.NoError(err)
 
-	installLegacyPersonSweepBatchPurpose(t, f.store)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	installLegacyPersonSweepBatchPurpose(t, f.Store)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`INSERT INTO person_sweep_batches
 			(attempt_id, batch_ordinal, call_ordinal, purpose, utc_day, reservation_id,
 			 budget_fingerprint, input_hash, item_count, status,
 			 reserved_requests, reserved_input_tokens, reserved_output_tokens,
 			 reserved_cost_micro_usd)
 		 VALUES (?, 1, 0, 'brief', ?, 'brief-before-migration', 'budget', ?, 0, 'reserved', 1, 1, 1, 2)`),
-		f.attemptID, testSweepUTCDate, strings.Repeat("a", 64))
+		f.AttemptID, testSweepUTCDate, strings.Repeat("a", 64))
 	requirements.Error(err, "the legacy constraint must reject a brief call")
 
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`DELETE FROM applied_migrations WHERE name = ?`), "person_sweep_batch_purpose_v2")
 	requirements.NoError(err)
-	requirements.NoError(f.store.InitSchema())
+	requirements.NoError(f.Store.InitSchema())
 
 	var rowCount, repairCount int
-	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT COUNT(*), SUM(CASE WHEN purpose = 'repair' THEN 1 ELSE 0 END)
-		FROM person_sweep_batches WHERE attempt_id = ?`), f.attemptID).Scan(&rowCount, &repairCount))
+		FROM person_sweep_batches WHERE attempt_id = ?`), f.AttemptID).Scan(&rowCount, &repairCount))
 	checks.Equal(2, rowCount, "the migration must preserve every extraction call")
 	checks.Equal(1, repairCount)
 
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`INSERT INTO person_sweep_batches
 			(attempt_id, batch_ordinal, call_ordinal, purpose, utc_day, reservation_id,
 			 budget_fingerprint, input_hash, item_count, status,
 			 reserved_requests, reserved_input_tokens, reserved_output_tokens,
 			 reserved_cost_micro_usd)
 		 VALUES (?, 1, 0, 'brief', ?, 'brief-after-migration', 'budget', ?, 0, 'reserved', 1, 1, 1, 2)`),
-		f.attemptID, testSweepUTCDate, strings.Repeat("a", 64))
+		f.AttemptID, testSweepUTCDate, strings.Repeat("a", 64))
 	requirements.NoError(err, "the migrated constraint must admit a brief call")
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`INSERT INTO person_sweep_batches
 			(attempt_id, batch_ordinal, call_ordinal, purpose, utc_day, reservation_id,
 			 budget_fingerprint, input_hash, item_count, status,
 			 reserved_requests, reserved_input_tokens, reserved_output_tokens,
 			 reserved_cost_micro_usd)
 		 VALUES (?, 2, 0, 'brief_repair', ?, 'misplaced', 'budget', ?, 0, 'reserved', 1, 1, 1, 2)`),
-		f.attemptID, testSweepUTCDate, strings.Repeat("b", 64))
+		f.AttemptID, testSweepUTCDate, strings.Repeat("b", 64))
 	requirements.Error(err, "a brief repair still belongs on call ordinal 1")
 
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`DELETE FROM applied_migrations WHERE name = ?`), "person_sweep_batch_purpose_v2")
 	requirements.NoError(err)
-	requirements.NoError(f.store.InitSchema(), "the migration must be idempotent")
+	requirements.NoError(f.Store.InitSchema(), "the migration must be idempotent")
 	var finalRows int
-	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT COUNT(*) FROM person_sweep_batches WHERE attempt_id = ?`),
-		f.attemptID).Scan(&finalRows))
+		f.AttemptID).Scan(&finalRows))
 	checks.Equal(3, finalRows)
 }
 
 func TestPersonSweepBudgetJournalsBriefCallsAfterExtraction(t *testing.T) {
 	requirements := require.New(t)
 	checks := assert.New(t)
-	f := newPersonSweepBudgetFixture(t, "brief-calls")
+	f := brieftest.NewSweepBudget(t, "brief-calls")
 	primaryRequest := sweepReservation(f, 0, 250, "provider-fingerprint", generousSweepBudget())
-	primary, err := f.store.ReservePersonSweepBudget(t.Context(), primaryRequest)
+	primary, err := f.Work.ReservePersonSweepBudget(t.Context(), primaryRequest)
 	requirements.NoError(err)
-	requirements.NoError(f.store.MarkPersonSweepBudgetStarted(t.Context(), primary, sweepAttemptLease(f)))
+	requirements.NoError(f.Work.MarkPersonSweepBudgetStarted(t.Context(), primary, brieftest.SweepAttemptLease(f)))
 
 	briefRequest := sweepReservation(f, 1, 250, "provider-fingerprint", generousSweepBudget())
 	briefRequest.Purpose = peoplesweep.ProviderCallPurposeBrief
 	briefRequest.InputHash = strings.Repeat("1", 64)
-	brief, err := f.store.ReservePersonSweepBudget(t.Context(), briefRequest)
+	brief, err := f.Work.ReservePersonSweepBudget(t.Context(), briefRequest)
 	requirements.NoError(err)
-	requirements.NoError(f.store.MarkPersonSweepBudgetStarted(t.Context(), brief, sweepAttemptLease(f)))
+	requirements.NoError(f.Work.MarkPersonSweepBudgetStarted(t.Context(), brief, brieftest.SweepAttemptLease(f)))
 
 	briefRepair := briefRequest
 	briefRepair.CallOrdinal = 1
 	briefRepair.Purpose = peoplesweep.ProviderCallPurposeBriefRepair
 	briefRepair.InputHash = strings.Repeat("2", 64)
-	_, err = f.store.ReservePersonSweepBudget(t.Context(), briefRepair)
+	_, err = f.Work.ReservePersonSweepBudget(t.Context(), briefRepair)
 	requirements.NoError(err)
 
-	rows, err := f.store.DB().QueryContext(t.Context(), f.store.Rebind(`
+	rows, err := f.Store.DB().QueryContext(t.Context(), f.Store.Rebind(`
 		SELECT batch_ordinal, call_ordinal, purpose
 		FROM person_sweep_batches WHERE attempt_id = ?
-		ORDER BY batch_ordinal, call_ordinal`), f.attemptID)
+		ORDER BY batch_ordinal, call_ordinal`), f.AttemptID)
 	requirements.NoError(err)
 	defer func() { requirements.NoError(rows.Close()) }()
 	var got []peoplesweep.ProviderCallCoordinate
@@ -184,40 +185,40 @@ func TestPersonSweepBudgetJournalsBriefCallsAfterExtraction(t *testing.T) {
 
 func TestPersonSweepBudgetRejectsMisplacedBriefCalls(t *testing.T) {
 	t.Run("brief repair paired with an extraction primary", func(t *testing.T) {
-		f := newPersonSweepBudgetFixture(t, "brief-repair-on-primary")
+		f := brieftest.NewSweepBudget(t, "brief-repair-on-primary")
 		primaryRequest := sweepReservation(f, 0, 250, "provider-fingerprint", generousSweepBudget())
-		primary, err := f.store.ReservePersonSweepBudget(t.Context(), primaryRequest)
+		primary, err := f.Work.ReservePersonSweepBudget(t.Context(), primaryRequest)
 		require.NoError(t, err)
-		require.NoError(t, f.store.MarkPersonSweepBudgetStarted(
-			t.Context(), primary, sweepAttemptLease(f)))
+		require.NoError(t, f.Work.MarkPersonSweepBudgetStarted(
+			t.Context(), primary, brieftest.SweepAttemptLease(f)))
 		mismatched := primaryRequest
 		mismatched.CallOrdinal = 1
 		mismatched.Purpose = peoplesweep.ProviderCallPurposeBriefRepair
 		mismatched.InputHash = strings.Repeat("3", 64)
-		_, err = f.store.ReservePersonSweepBudget(t.Context(), mismatched)
+		_, err = f.Work.ReservePersonSweepBudget(t.Context(), mismatched)
 		require.Error(t, err)
 	})
 	t.Run("extraction batch after a brief batch", func(t *testing.T) {
-		f := newPersonSweepBudgetFixture(t, "primary-after-brief")
+		f := brieftest.NewSweepBudget(t, "primary-after-brief")
 		primaryRequest := sweepReservation(f, 0, 250, "provider-fingerprint", generousSweepBudget())
-		_, err := f.store.ReservePersonSweepBudget(t.Context(), primaryRequest)
+		_, err := f.Work.ReservePersonSweepBudget(t.Context(), primaryRequest)
 		require.NoError(t, err)
 		briefRequest := sweepReservation(f, 1, 250, "provider-fingerprint", generousSweepBudget())
 		briefRequest.Purpose = peoplesweep.ProviderCallPurposeBrief
 		briefRequest.InputHash = strings.Repeat("4", 64)
-		_, err = f.store.ReservePersonSweepBudget(t.Context(), briefRequest)
+		_, err = f.Work.ReservePersonSweepBudget(t.Context(), briefRequest)
 		require.NoError(t, err)
 		late := sweepReservation(f, 2, 250, "provider-fingerprint", generousSweepBudget())
 		late.InputHash = strings.Repeat("5", 64)
-		_, err = f.store.ReservePersonSweepBudget(t.Context(), late)
+		_, err = f.Work.ReservePersonSweepBudget(t.Context(), late)
 		require.Error(t, err, "a brief batch closes the attempt's ordinal sequence")
 	})
 	t.Run("brief on the repair call ordinal", func(t *testing.T) {
-		f := newPersonSweepBudgetFixture(t, "brief-on-repair-ordinal")
+		f := brieftest.NewSweepBudget(t, "brief-on-repair-ordinal")
 		request := sweepReservation(f, 0, 250, "provider-fingerprint", generousSweepBudget())
 		request.CallOrdinal = 1
 		request.Purpose = peoplesweep.ProviderCallPurposeBrief
-		_, err := f.store.ReservePersonSweepBudget(t.Context(), request)
+		_, err := f.Work.ReservePersonSweepBudget(t.Context(), request)
 		require.Error(t, err)
 	})
 }

@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -68,7 +69,7 @@ func TestOperationMillisecondHistoryDateBounds(t *testing.T) {
 			for index, id := range []string{"first", "next"} {
 				instant := startedAt.Add(time.Duration(index) * time.Millisecond)
 				if kind == operations.KindPersonSweep {
-					_, err := st.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
+					_, err := sweep.New(st.Core()).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
 						ID: id, Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 						ProgramFingerprint: "test-program", CatalogFingerprint: "test-catalog",
 						ProviderFingerprint: "test-provider", StartedAt: instant,

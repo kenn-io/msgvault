@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
@@ -107,7 +108,7 @@ func TestPersonSweepWorkerStoresARealBriefThroughApplyPersonSweep(t *testing.T) 
 
 	var boundary peoplesweep.BriefBoundary
 	requirements.NoError(json.Unmarshal(stored.Boundary, &boundary))
-	highWater := latestPersonSweepSequence(t, st)
+	highWater := brieftest.LatestSweepSequence(t, st)
 	checks.Equal(highWater, boundary.ThroughSequence,
 		"the boundary records the archive high water the plan captured")
 	checks.Equal(2, boundary.ItemCount)
@@ -256,13 +257,13 @@ func sweepCursorsToHighWater(
 			ProgramFingerprint: peoplesweep.ProgramFingerprint(),
 			CatalogFingerprint: catalog.Fingerprint})
 	}
-	_, err = st.EnsurePersonSweepCursors(t.Context(), keys)
+	_, err = sweep.New(st.Core()).EnsurePersonSweepCursors(t.Context(), keys)
 	require.NoError(t, err)
 	result, err := st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE person_sweep_cursors
 		SET optimistic_sequence = ?, reconciliation_complete = TRUE,
 		    reconcile_after_key = reconcile_upper_key, last_backstop_at = ?
-		WHERE person_id = ?`), latestPersonSweepSequence(t, st), now, personID)
+		WHERE person_id = ?`), brieftest.LatestSweepSequence(t, st), now, personID)
 	require.NoError(t, err)
 	changed, err := result.RowsAffected()
 	require.NoError(t, err)
@@ -486,7 +487,7 @@ func TestPersonSweepWorkerReconsidersBriefDeferredByBudget(t *testing.T) {
 			var dirtyThrough int64
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 				`SELECT dirty_through_sequence FROM person_sweep_work WHERE person_id = ?`), personID).Scan(&dirtyThrough))
-			assert.Equal(latestPersonSweepSequence(t, st), dirtyThrough, "new activity remains queued")
+			assert.Equal(brieftest.LatestSweepSequence(t, st), dirtyThrough, "new activity remains queued")
 			if retry == "forced" {
 				request.Kind, request.PersonID, request.Brief = peoplesweep.RunManual, personID, peoplesweep.BriefModeForce
 			} else {
@@ -668,9 +669,9 @@ func TestCompleteIdlePersonSweepKeepsNewWorkAndRequiresCurrentLease(t *testing.T
 			sweepCursorsToHighWater(t, st, personID, profile, time.Now().UTC())
 			catalog, err := st.BuildPersonFactCatalogContext(t.Context(), profile.AllowSensitive)
 			require.NoError(err)
-			_, err = st.EnsurePersonSweepWork(t.Context(), personID, true)
+			_, err = sweep.New(st.Core()).EnsurePersonSweepWork(t.Context(), personID, true)
 			require.NoError(err)
-			lease := claimPersonSweepFixture(t, st, "idle-completion")
+			lease := brieftest.ClaimSweep(t, st, "idle-completion")
 			switch name {
 			case "new activity":
 				message := f.Journal.InsertMessage(t, "after-idle-assembly", "chat", f.Journal.AliceID, time.Now().UTC())
@@ -678,7 +679,7 @@ func TestCompleteIdlePersonSweepKeepsNewWorkAndRequiresCurrentLease(t *testing.T
 			case "stale fence":
 				lease.Fence--
 			}
-			err = st.CompleteIdlePersonSweep(t.Context(), *lease, peoplesweep.ProgramFingerprint(), catalog.Fingerprint)
+			err = sweep.New(st.Core()).CompleteIdlePersonSweep(t.Context(), *lease, peoplesweep.ProgramFingerprint(), catalog.Fingerprint)
 			if name == "stale fence" {
 				require.ErrorIs(err, peoplesweep.ErrLeaseLost)
 			} else {

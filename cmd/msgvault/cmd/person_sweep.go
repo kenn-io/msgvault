@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/profilecmd"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -43,10 +45,8 @@ type personSweepRunner interface {
 
 type personSweepCommandStore interface {
 	GetPersonTrackingContext(ctx context.Context, personID int64) (*store.PersonTracking, error)
-	ListPersonSweepRuns(ctx context.Context, filter peoplesweep.RunFilter) ([]peoplesweep.RunSummary, error)
-	ListPersonSweepAttempts(ctx context.Context, filter peoplesweep.AttemptFilter) ([]peoplesweep.AttemptSummary, error)
+	Core() dbcore.DB
 	GetPersonSweepAttemptChangesContext(ctx context.Context, attemptID string) (*peoplesweep.AttemptChanges, error)
-	PersonSweepOperationalStatus(ctx context.Context) (peoplesweep.OperationalStatus, error)
 	BuildPersonFactCatalogContext(ctx context.Context, includeSensitive bool) (personfacts.Catalog, error)
 }
 
@@ -222,7 +222,7 @@ func newPersonSweepStatusCommand(deps personSweepCommandDeps) *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			state, err := commandStore.PersonSweepOperationalStatus(command.Context())
+			state, err := sweep.New(commandStore.Core()).PersonSweepOperationalStatus(command.Context())
 			if err != nil {
 				return err
 			}
@@ -275,11 +275,12 @@ func newPersonSweepHistoryCommand(deps personSweepCommandDeps) *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			runs, err := commandStore.ListPersonSweepRuns(command.Context(), peoplesweep.RunFilter{PersonID: personID, Limit: limit})
+			work := sweep.New(commandStore.Core())
+			runs, err := work.ListPersonSweepRuns(command.Context(), peoplesweep.RunFilter{PersonID: personID, Limit: limit})
 			if err != nil {
 				return err
 			}
-			attempts, err := commandStore.ListPersonSweepAttempts(command.Context(), peoplesweep.AttemptFilter{PersonID: personID, Limit: limit})
+			attempts, err := work.ListPersonSweepAttempts(command.Context(), peoplesweep.AttemptFilter{PersonID: personID, Limit: limit})
 			if err != nil {
 				return err
 			}

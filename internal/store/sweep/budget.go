@@ -1,9 +1,8 @@
-package store
+package sweep
 
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
@@ -13,12 +12,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
-)
-
-const (
-	personSweepBatchStatusRunning   = "running"
-	personSweepBatchStatusFailed    = "failed"
-	personSweepBatchStatusCancelled = "cancelled"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
 func (s *Store) StartPersonSweepRun(
@@ -27,13 +22,13 @@ func (s *Store) StartPersonSweepRun(
 	if err := validatePersonSweepStartRun(input); err != nil {
 		return peoplesweep.Run{}, err
 	}
-	_, err := s.db.ExecContext(ctx, s.Rebind(`
+	_, err := s.db.ExecContext(ctx, s.db.Rebind(`
 		INSERT INTO person_sweep_runs
 			(id, kind, mode, status, program_fingerprint, catalog_fingerprint,
 			 provider_fingerprint, started_at)
 		VALUES (?, ?, ?, 'running', ?, ?, ?, ?)`), input.ID, input.Kind, input.Mode,
 		input.ProgramFingerprint, input.CatalogFingerprint, input.ProviderFingerprint,
-		s.dialect.TimestampParam(input.StartedAt))
+		s.db.TimestampParam(input.StartedAt))
 	if err != nil {
 		return peoplesweep.Run{}, fmt.Errorf("start person sweep run: %w", err)
 	}
@@ -63,8 +58,8 @@ func (s *Store) FinishPersonSweepRun(
 			status != peoplesweep.RunFailed) {
 		return errors.New("finish person sweep run: valid ID, terminal status, and time are required")
 	}
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := s.lockPersonSweepBudgetRun(ctx, tx, runID); err != nil {
+	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+		if err := ledger.LockRun(ctx, tx, runID); err != nil {
 			return err
 		}
 		var durableStatus peoplesweep.RunStatus
@@ -88,7 +83,7 @@ func (s *Store) FinishPersonSweepRun(
 			var exact int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM person_sweep_runs
 				WHERE id = ? AND completed_at = ?`, runID,
-				s.dialect.TimestampParam(completedAt)).Scan(&exact); err != nil {
+				s.db.TimestampParam(completedAt)).Scan(&exact); err != nil {
 				return fmt.Errorf("verify person sweep run completion replay: %w", err)
 			}
 			if exact != 1 {
@@ -116,7 +111,7 @@ func (s *Store) FinishPersonSweepRun(
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE person_sweep_runs
 			SET status = ?, completed_at = ? WHERE id = ? AND status = 'running'`, status,
-			s.dialect.TimestampParam(completedAt), runID)
+			s.db.TimestampParam(completedAt), runID)
 		return err
 	})
 	if err != nil {
@@ -141,13 +136,13 @@ func (s *Store) StartPersonSweepAttempt(
 	if input.EnvelopeHash != hex.EncodeToString(digest[:]) {
 		return errors.New("start person sweep attempt: cursor envelope hash mismatch")
 	}
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	err = s.db.WithTx(ctx, func(tx dbcore.Tx) error {
 		var program, catalog, provider string
 		var runMode peoplesweep.RunMode
 		var runStatus peoplesweep.RunStatus
 		query := `SELECT mode, status, program_fingerprint, catalog_fingerprint,
 		                 provider_fingerprint FROM person_sweep_runs WHERE id = ?`
-		if s.IsPostgreSQL() {
+		if s.db.Postgres {
 			query += " FOR UPDATE"
 		} else if _, lockErr := tx.ExecContext(ctx,
 			`UPDATE person_sweep_runs SET id = id WHERE id = ?`, input.RunID); lockErr != nil {
@@ -178,7 +173,7 @@ func (s *Store) StartPersonSweepAttempt(
 			VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)`, input.ID,
 			input.RunID, input.PersonID, input.LeaseFence, input.Mode, string(envelope),
 			input.EnvelopeHash, program, catalog, provider,
-			s.dialect.TimestampParam(input.StartedAt), input.Recheck.DecisionRowsInserted, input.Recheck.ProjectionRowsWritten)
+			s.db.TimestampParam(input.StartedAt), input.Recheck.DecisionRowsInserted, input.Recheck.ProjectionRowsWritten)
 		if insertErr != nil {
 			return fmt.Errorf("insert person sweep attempt: %w", insertErr)
 		}
@@ -218,21 +213,21 @@ func (s *Store) RebindPersonSweepAttempt(
 		}
 	}
 
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, attemptID)
+	return s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+		attempt, err := ledger.LockAttempt(ctx, tx, attemptID)
 		if err != nil {
 			return err
 		}
-		if attempt.personID != lease.PersonID || attempt.leaseFence != lease.Fence ||
-			attempt.status != peoplesweep.AttemptRunning {
+		if attempt.PersonID != lease.PersonID || attempt.LeaseFence != lease.Fence ||
+			attempt.Status != peoplesweep.AttemptRunning {
 			return peoplesweep.ErrLeaseLost
 		}
-		if err := s.requirePersonSweepBudgetRunRunning(ctx, tx, attempt.runID); err != nil {
+		if err := ledger.RequireRunningRun(ctx, tx, attempt.RunID); err != nil {
 			return err
 		}
 		var program, catalog string
 		if err := tx.QueryRowContext(ctx, `SELECT program_fingerprint, catalog_fingerprint
-			FROM person_sweep_runs WHERE id = ?`, attempt.runID).Scan(&program, &catalog); err != nil {
+			FROM person_sweep_runs WHERE id = ?`, attempt.RunID).Scan(&program, &catalog); err != nil {
 			return fmt.Errorf("load person sweep attempt fingerprints: %w", err)
 		}
 		for _, cursor := range cursors {
@@ -240,14 +235,14 @@ func (s *Store) RebindPersonSweepAttempt(
 				return errors.New("rebind person sweep attempt cursor has a different run fingerprint")
 			}
 		}
-		batches, err := listPersonSweepBatchCoordinatesTx(ctx, tx, attemptID)
+		batches, err := ledger.ListCoordinates(ctx, tx, attemptID)
 		if err != nil {
 			return err
 		}
 		if len(batches) != 0 {
 			return errors.New("rebind person sweep attempt requires no provider reservations")
 		}
-		current, err := s.lockPersonSweepUsageThenWorkTx(ctx, tx, attemptID, nil, lease)
+		current, err := ledger.LockUsageThenWork(ctx, tx, attemptID, nil, lease)
 		if err != nil {
 			return err
 		}
@@ -280,41 +275,41 @@ func (s *Store) ReservePersonSweepBudget(
 		return peoplesweep.BudgetReservation{}, err
 	}
 	reservation := peoplesweep.BudgetReservation{ID: input.ReservationID(), Request: input}
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, input.AttemptID)
+	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+		attempt, err := ledger.LockAttempt(ctx, tx, input.AttemptID)
 		if err != nil {
 			return err
 		}
-		if attempt.runID != input.RunID || attempt.personID != input.PersonID ||
-			attempt.providerFingerprint != input.ProviderFingerprint ||
-			attempt.status != peoplesweep.AttemptRunning {
+		if attempt.RunID != input.RunID || attempt.PersonID != input.PersonID ||
+			attempt.ProviderFingerprint != input.ProviderFingerprint ||
+			attempt.Status != peoplesweep.AttemptRunning {
 			return errors.New("reserve person sweep budget: attempt identity is not current")
 		}
-		if err := s.requirePersonSweepBudgetRunRunning(ctx, tx, input.RunID); err != nil {
+		if err := ledger.RequireRunningRun(ctx, tx, input.RunID); err != nil {
 			return err
 		}
 		dayToLock := input.UTCDate
-		if coordinate, found, err := loadPersonSweepBatchCoordinateTx(ctx, tx,
+		if coordinate, found, err := ledger.LoadCoordinate(ctx, tx,
 			input.AttemptID, input.BatchOrdinal, input.CallOrdinal); err != nil {
 			return err
 		} else if found {
-			dayToLock = coordinate.day
+			dayToLock = coordinate.Day
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
 			INSERT INTO person_sweep_daily_usage (utc_day, updated_at)
-			VALUES (?, %s) ON CONFLICT (utc_day) DO NOTHING`, s.dialect.Now()),
+			VALUES (?, %s) ON CONFLICT (utc_day) DO NOTHING`, s.db.Now()),
 			dayToLock); err != nil {
 			return fmt.Errorf("create person sweep daily usage: %w", err)
 		}
-		day, err := s.lockPersonSweepDailyUsage(ctx, tx, dayToLock)
+		day, err := ledger.LockDailyUsage(ctx, tx, dayToLock)
 		if err != nil {
 			return err
 		}
-		if existing, found, err := loadPersonSweepBatchTx(ctx, tx, input.AttemptID,
-			input.BatchOrdinal, input.CallOrdinal, s.IsPostgreSQL()); err != nil {
+		if existing, found, err := ledger.LoadBatch(ctx, tx, input.AttemptID,
+			input.BatchOrdinal, input.CallOrdinal, s.db.Postgres); err != nil {
 			return err
 		} else if found {
-			if existing.matches(input) && existing.status == "reserved" {
+			if existing.Matches(input) && existing.Status == "reserved" {
 				return nil
 			}
 			return errors.New("reserve person sweep budget: call coordinate already has different metadata")
@@ -355,7 +350,7 @@ func (s *Store) ReservePersonSweepBudget(
 				 input_hash, item_count, status,
 				 reserved_requests, reserved_input_tokens, reserved_output_tokens,
 				 reserved_cost_micro_usd, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, %s)`, s.dialect.Now()),
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, %s)`, s.db.Now()),
 			input.AttemptID, input.BatchOrdinal, input.CallOrdinal, input.Purpose,
 			input.UTCDate, reservation.ID,
 			input.Budget.Fingerprint(), input.InputHash,
@@ -370,7 +365,7 @@ func (s *Store) ReservePersonSweepBudget(
 			    reserved_input_tokens = reserved_input_tokens + ?,
 			    reserved_output_tokens = reserved_output_tokens + ?,
 			    reserved_cost_micro_usd = reserved_cost_micro_usd + ?,
-			    updated_at = %s WHERE utc_day = ?`, s.dialect.Now()),
+			    updated_at = %s WHERE utc_day = ?`, s.db.Now()),
 			input.EstimatedRequests, input.EstimatedInputTokens,
 			input.EstimatedOutputTokens, input.EstimatedCostMicroUSD, input.UTCDate)
 		return err
@@ -381,92 +376,8 @@ func (s *Store) ReservePersonSweepBudget(
 	return reservation, nil
 }
 
-type personSweepBudgetAttempt struct {
-	runID               string
-	personID            int64
-	leaseFence          int64
-	providerFingerprint string
-	status              peoplesweep.AttemptStatus
-	failureClass        peoplesweep.FailureClass
-}
-
-func (s *Store) lockPersonSweepBudgetAttempt(
-	ctx context.Context, tx *loggedTx, attemptID string,
-) (personSweepBudgetAttempt, error) {
-	if !s.IsPostgreSQL() {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE person_sweep_attempts SET id = id WHERE id = ?`, attemptID); err != nil {
-			return personSweepBudgetAttempt{}, fmt.Errorf("lock person sweep attempt: %w", err)
-		}
-	}
-	query := `SELECT run_id, person_id, lease_fence, provider_fingerprint, status, failure_class
-	          FROM person_sweep_attempts WHERE id = ?`
-	if s.IsPostgreSQL() {
-		query += " FOR UPDATE"
-	}
-	var attempt personSweepBudgetAttempt
-	if err := tx.QueryRowContext(ctx, query, attemptID).Scan(&attempt.runID,
-		&attempt.personID, &attempt.leaseFence, &attempt.providerFingerprint,
-		&attempt.status, &attempt.failureClass); err != nil {
-		return personSweepBudgetAttempt{}, fmt.Errorf("load person sweep attempt: %w", err)
-	}
-	return attempt, nil
-}
-
-func (s *Store) lockPersonSweepBudgetRun(ctx context.Context, tx *loggedTx, runID string) error {
-	if !s.IsPostgreSQL() {
-		_, err := tx.ExecContext(ctx, `UPDATE person_sweep_runs SET id = id WHERE id = ?`, runID)
-		return err
-	}
-	var locked string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM person_sweep_runs WHERE id = ? FOR UPDATE`, runID).Scan(&locked); err != nil {
-		return fmt.Errorf("lock person sweep run: %w", err)
-	}
-	return nil
-}
-
-func (s *Store) requirePersonSweepBudgetRunRunning(
-	ctx context.Context, tx *loggedTx, runID string,
-) error {
-	if err := s.lockPersonSweepBudgetRun(ctx, tx, runID); err != nil {
-		return err
-	}
-	var status peoplesweep.RunStatus
-	if err := tx.QueryRowContext(ctx,
-		`SELECT status FROM person_sweep_runs WHERE id = ?`, runID).Scan(&status); err != nil {
-		return fmt.Errorf("load person sweep run status: %w", err)
-	}
-	if status != peoplesweep.RunRunning {
-		return errors.New("person sweep run is terminal")
-	}
-	return nil
-}
-
-func (s *Store) lockPersonSweepDailyUsage(
-	ctx context.Context, tx *loggedTx, day string,
-) (peoplesweep.DailyUsage, error) {
-	query := `SELECT reserved_requests, reserved_input_tokens, reserved_output_tokens,
-	                 reserved_cost_micro_usd, actual_requests, actual_input_tokens,
-	                 actual_output_tokens, actual_cost_micro_usd
-	          FROM person_sweep_daily_usage WHERE utc_day = ?`
-	if s.IsPostgreSQL() {
-		query += " FOR UPDATE"
-	}
-	var usage peoplesweep.DailyUsage
-	err := tx.QueryRowContext(ctx, query, day).Scan(&usage.Reserved.Requests,
-		&usage.Reserved.InputTokens, &usage.Reserved.OutputTokens,
-		&usage.Reserved.EstimatedCostMicroUSD, &usage.Actual.Requests,
-		&usage.Actual.InputTokens, &usage.Actual.OutputTokens,
-		&usage.Actual.EstimatedCostMicroUSD)
-	if err != nil {
-		return peoplesweep.DailyUsage{}, fmt.Errorf("lock person sweep daily usage: %w", err)
-	}
-	return usage, nil
-}
-
 func personSweepBudgetUsageTx(
-	ctx context.Context, tx *loggedTx, query string, args ...any,
+	ctx context.Context, tx dbcore.Tx, query string, args ...any,
 ) (peoplesweep.Usage, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -482,7 +393,7 @@ func personSweepBudgetUsageTx(
 			&actual.InputTokens, &actual.OutputTokens, &actual.EstimatedCostMicroUSD); err != nil {
 			return peoplesweep.Usage{}, err
 		}
-		if status == "reserved" || status == personSweepBatchStatusRunning {
+		if status == "reserved" || status == ledger.BatchRunning {
 			actual = reserved
 		}
 		var addErr error
@@ -494,26 +405,13 @@ func personSweepBudgetUsageTx(
 	return total, rows.Err()
 }
 
-// personSweepRepairPurpose names the only repair purpose that may share a batch
-// ordinal with the given lead call. An unknown lead purpose has no partner.
-func personSweepRepairPurpose(leadPurpose string) (string, bool) {
-	switch leadPurpose {
-	case peoplesweep.ProviderCallPurposePrimary:
-		return peoplesweep.ProviderCallPurposeRepair, true
-	case peoplesweep.ProviderCallPurposeBrief:
-		return peoplesweep.ProviderCallPurposeBriefRepair, true
-	default:
-		return "", false
-	}
-}
-
 func validatePersonSweepCallPredecessorTx(
 	ctx context.Context,
-	tx *loggedTx,
+	tx dbcore.Tx,
 	input peoplesweep.BudgetReservationRequest,
 ) error {
 	if input.CallOrdinal == 1 {
-		lead, found, err := loadPersonSweepBatchTx(
+		lead, found, err := ledger.LoadBatch(
 			ctx, tx, input.AttemptID, input.BatchOrdinal, 0, false)
 		if err != nil {
 			return err
@@ -521,9 +419,9 @@ func validatePersonSweepCallPredecessorTx(
 		if !found {
 			return errors.New("reserve person sweep budget: repair call requires a started lead call")
 		}
-		repairPurpose, _ := personSweepRepairPurpose(lead.purpose)
+		repairPurpose, _ := ledger.RepairPurpose(lead.Purpose)
 		if repairPurpose != input.Purpose ||
-			(lead.status != personSweepBatchStatusRunning && lead.status != "succeeded") {
+			(lead.Status != ledger.BatchRunning && lead.Status != "succeeded") {
 			return errors.New("reserve person sweep budget: repair call requires a started lead call of the same kind")
 		}
 		return nil
@@ -534,74 +432,15 @@ func validatePersonSweepCallPredecessorTx(
 	// A brief batch closes the attempt, so every lead call — extraction or
 	// brief — must follow an extraction batch. That admits at most one brief
 	// and keeps its ordinal above every extraction ordinal in the attempt.
-	previous, found, err := loadPersonSweepBatchTx(
+	previous, found, err := ledger.LoadBatch(
 		ctx, tx, input.AttemptID, input.BatchOrdinal-1, 0, false)
 	if err != nil {
 		return err
 	}
-	if !found || previous.purpose != peoplesweep.ProviderCallPurposePrimary {
+	if !found || previous.Purpose != peoplesweep.ProviderCallPurposePrimary {
 		return errors.New("reserve person sweep budget: primary batch ordinal has a gap")
 	}
 	return nil
-}
-
-type personSweepBatch struct {
-	day               string
-	purpose           string
-	reservationID     string
-	budgetFingerprint string
-	inputHash         string
-	itemCount         int
-	status            string
-	reserved          peoplesweep.Usage
-	actual            peoplesweep.Usage
-	requestID         string
-	latencyMS         int64
-	completed         nullableTimestamp
-}
-
-func loadPersonSweepBatchTx(ctx context.Context, tx *loggedTx, attemptID string,
-	ordinal, callOrdinal int, postgres bool,
-) (personSweepBatch, bool, error) {
-	query := `SELECT utc_day, purpose, reservation_id, budget_fingerprint, input_hash,
-	                 item_count, status, reserved_requests,
-	                 reserved_input_tokens, reserved_output_tokens, reserved_cost_micro_usd,
-	                 actual_requests, actual_input_tokens, actual_output_tokens,
-	                 actual_cost_micro_usd, provider_request_id, latency_milliseconds,
-	                 completed_at
-	          FROM person_sweep_batches
-	          WHERE attempt_id = ? AND batch_ordinal = ? AND call_ordinal = ?`
-	if postgres {
-		query += " FOR UPDATE"
-	}
-	var batch personSweepBatch
-	err := tx.QueryRowContext(ctx, query, attemptID, ordinal, callOrdinal).Scan(&batch.day,
-		&batch.purpose, &batch.reservationID, &batch.budgetFingerprint, &batch.inputHash,
-		&batch.itemCount, &batch.status, &batch.reserved.Requests,
-		&batch.reserved.InputTokens, &batch.reserved.OutputTokens,
-		&batch.reserved.EstimatedCostMicroUSD, &batch.actual.Requests,
-		&batch.actual.InputTokens, &batch.actual.OutputTokens,
-		&batch.actual.EstimatedCostMicroUSD, &batch.requestID, &batch.latencyMS,
-		&batch.completed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return personSweepBatch{}, false, nil
-	}
-	if err != nil {
-		return personSweepBatch{}, false, fmt.Errorf("load person sweep batch: %w", err)
-	}
-	return batch, true, nil
-}
-
-func (batch personSweepBatch) matches(input peoplesweep.BudgetReservationRequest) bool {
-	return batch.day == input.UTCDate &&
-		batch.purpose == input.Purpose &&
-		batch.reservationID == input.ReservationID() &&
-		batch.budgetFingerprint == input.Budget.Fingerprint() &&
-		batch.inputHash == input.InputHash &&
-		batch.itemCount == input.ItemCount && batch.reserved == (peoplesweep.Usage{
-		Requests: input.EstimatedRequests, InputTokens: input.EstimatedInputTokens,
-		OutputTokens:          input.EstimatedOutputTokens,
-		EstimatedCostMicroUSD: input.EstimatedCostMicroUSD})
 }
 
 func (s *Store) ReleasePersonSweepBudget(
@@ -610,20 +449,20 @@ func (s *Store) ReleasePersonSweepBudget(
 	if reservation.ID != reservation.Request.ReservationID() {
 		return errors.New("release person sweep budget: reservation identity mismatch")
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, reservation.Request.AttemptID)
+	return s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+		attempt, err := ledger.LockAttempt(ctx, tx, reservation.Request.AttemptID)
 		if err != nil {
 			return err
 		}
-		if attempt.runID != reservation.Request.RunID ||
-			attempt.personID != reservation.Request.PersonID ||
-			attempt.providerFingerprint != reservation.Request.ProviderFingerprint {
+		if attempt.RunID != reservation.Request.RunID ||
+			attempt.PersonID != reservation.Request.PersonID ||
+			attempt.ProviderFingerprint != reservation.Request.ProviderFingerprint {
 			return errors.New("release person sweep budget: attempt identity mismatch")
 		}
-		if err := s.lockPersonSweepBudgetRun(ctx, tx, attempt.runID); err != nil {
+		if err := ledger.LockRun(ctx, tx, attempt.RunID); err != nil {
 			return err
 		}
-		coordinate, found, err := loadPersonSweepBatchCoordinateTx(ctx, tx,
+		coordinate, found, err := ledger.LoadCoordinate(ctx, tx,
 			reservation.Request.AttemptID, reservation.Request.BatchOrdinal,
 			reservation.Request.CallOrdinal)
 		if err != nil {
@@ -632,64 +471,37 @@ func (s *Store) ReleasePersonSweepBudget(
 		if !found {
 			return errors.New("release person sweep budget: reservation is missing")
 		}
-		if _, err := s.lockPersonSweepDailyUsage(ctx, tx, coordinate.day); err != nil {
+		if _, err := ledger.LockDailyUsage(ctx, tx, coordinate.Day); err != nil {
 			return err
 		}
-		batch, found, err := loadPersonSweepBatchTx(ctx, tx, reservation.Request.AttemptID,
-			reservation.Request.BatchOrdinal, reservation.Request.CallOrdinal, s.IsPostgreSQL())
+		batch, found, err := ledger.LoadBatch(ctx, tx, reservation.Request.AttemptID,
+			reservation.Request.BatchOrdinal, reservation.Request.CallOrdinal, s.db.Postgres)
 		if err != nil {
 			return err
 		}
-		if !found || !batch.matches(reservation.Request) {
+		if !found || !batch.Matches(reservation.Request) {
 			return errors.New("release person sweep budget: reservation is not authentic")
 		}
-		if batch.status == personSweepBatchStatusCancelled {
+		if batch.Status == ledger.BatchCancelled {
 			return nil
 		}
-		if batch.status != "reserved" {
+		if batch.Status != "reserved" {
 			return errors.New("release person sweep budget: provider work already started")
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE person_sweep_batches
 			SET status = 'cancelled', completed_at = ?
 			WHERE attempt_id = ? AND batch_ordinal = ? AND call_ordinal = ?`,
-			s.dialect.TimestampParam(time.Now().UTC()), reservation.Request.AttemptID,
+			s.db.TimestampParam(time.Now().UTC()), reservation.Request.AttemptID,
 			reservation.Request.BatchOrdinal, reservation.Request.CallOrdinal); err != nil {
 			return err
 		}
-		return s.adjustPersonSweepDailyUsage(ctx, tx, batch.day, batch.reserved.Negate(),
+		return ledger.AdjustDailyUsage(ctx, tx, batch.Day, batch.Reserved.Negate(),
 			peoplesweep.Usage{})
 	})
 }
 
-func (s *Store) adjustPersonSweepDailyUsage(ctx context.Context, tx *loggedTx, day string,
-	reservedDelta, actualDelta peoplesweep.Usage,
-) error {
-	result, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_sweep_daily_usage
-		SET reserved_requests = reserved_requests + ?,
-		    reserved_input_tokens = reserved_input_tokens + ?,
-		    reserved_output_tokens = reserved_output_tokens + ?,
-		    reserved_cost_micro_usd = reserved_cost_micro_usd + ?,
-		    actual_requests = actual_requests + ?,
-		    actual_input_tokens = actual_input_tokens + ?,
-		    actual_output_tokens = actual_output_tokens + ?,
-		    actual_cost_micro_usd = actual_cost_micro_usd + ?, updated_at = %s
-		WHERE utc_day = ?`, s.dialect.Now()), reservedDelta.Requests,
-		reservedDelta.InputTokens, reservedDelta.OutputTokens,
-		reservedDelta.EstimatedCostMicroUSD, actualDelta.Requests,
-		actualDelta.InputTokens, actualDelta.OutputTokens,
-		actualDelta.EstimatedCostMicroUSD, day)
-	if err != nil {
-		return fmt.Errorf("adjust person sweep daily usage: %w", err)
-	}
-	changed, err := result.RowsAffected()
-	if err != nil || changed != 1 {
-		return errors.New("adjust person sweep daily usage: daily row is missing")
-	}
-	return nil
-}
-
 // MarkPersonSweepBudgetStarted closes the only release-before-network window.
-// Task 8 calls it immediately before sending the immutable reserved bytes. The
+// The worker calls it immediately before sending the immutable reserved bytes. The
 // reserved-to-running transition is fenced: the caller must still own a live
 // lease on the person_sweep_work row, and the work row is locked in the same
 // transaction (usage -> batch -> work lock order) so a concurrent reclaim can
@@ -712,33 +524,33 @@ func (s *Store) MarkPersonSweepBudgetStarted(
 	if lease.PersonID != reservation.Request.PersonID {
 		return fmt.Errorf("mark person sweep budget started: %w", peoplesweep.ErrLeaseLost)
 	}
-	return retryBusyWriteErr(ctx, s, "mark person sweep budget started",
+	return s.db.RetryBusy(ctx, "mark person sweep budget started",
 		func() error { return s.markPersonSweepBudgetStartedOnce(ctx, reservation, lease) })
 }
 
 func (s *Store) markPersonSweepBudgetStartedOnce(
 	ctx context.Context, reservation peoplesweep.BudgetReservation, lease peoplesweep.Lease,
 ) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, reservation.Request.AttemptID)
+	return s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+		attempt, err := ledger.LockAttempt(ctx, tx, reservation.Request.AttemptID)
 		if err != nil {
 			return err
 		}
-		if attempt.runID != reservation.Request.RunID ||
-			attempt.personID != reservation.Request.PersonID ||
-			attempt.providerFingerprint != reservation.Request.ProviderFingerprint {
+		if attempt.RunID != reservation.Request.RunID ||
+			attempt.PersonID != reservation.Request.PersonID ||
+			attempt.ProviderFingerprint != reservation.Request.ProviderFingerprint {
 			return errors.New("mark person sweep budget started: attempt identity is not current")
 		}
-		if attempt.status != peoplesweep.AttemptRunning {
+		if attempt.Status != peoplesweep.AttemptRunning {
 			// A terminal attempt means the reclaim (or this worker's own
 			// finalize/apply) already ended the lease's work — most often what a
 			// deadlock-aborted mark observes on its retry once the reclaim commits.
 			return fmt.Errorf("mark person sweep budget started: %w", peoplesweep.ErrLeaseLost)
 		}
-		if err := s.requirePersonSweepBudgetRunRunning(ctx, tx, attempt.runID); err != nil {
+		if err := ledger.RequireRunningRun(ctx, tx, attempt.RunID); err != nil {
 			return err
 		}
-		coordinate, found, err := loadPersonSweepBatchCoordinateTx(ctx, tx,
+		coordinate, found, err := ledger.LoadCoordinate(ctx, tx,
 			reservation.Request.AttemptID, reservation.Request.BatchOrdinal,
 			reservation.Request.CallOrdinal)
 		if err != nil {
@@ -747,29 +559,29 @@ func (s *Store) markPersonSweepBudgetStartedOnce(
 		if !found {
 			return errors.New("mark person sweep budget started: reservation is missing")
 		}
-		if _, err := s.lockPersonSweepDailyUsage(ctx, tx, coordinate.day); err != nil {
+		if _, err := ledger.LockDailyUsage(ctx, tx, coordinate.Day); err != nil {
 			return err
 		}
-		batch, found, err := loadPersonSweepBatchTx(ctx, tx,
+		batch, found, err := ledger.LoadBatch(ctx, tx,
 			reservation.Request.AttemptID, reservation.Request.BatchOrdinal,
-			reservation.Request.CallOrdinal, s.IsPostgreSQL())
+			reservation.Request.CallOrdinal, s.db.Postgres)
 		if err != nil {
 			return err
 		}
-		if !found || !batch.matches(reservation.Request) {
+		if !found || !batch.Matches(reservation.Request) {
 			return errors.New("mark person sweep budget started: reservation is not authentic")
 		}
-		current, err := s.lockPersonSweepWorkRowTx(ctx, tx, lease)
+		current, err := ledger.LockWork(ctx, tx, lease)
 		if err != nil {
 			return err
 		}
 		if !current {
 			return fmt.Errorf("mark person sweep budget started: %w", peoplesweep.ErrLeaseLost)
 		}
-		if batch.status == personSweepBatchStatusRunning {
+		if batch.Status == ledger.BatchRunning {
 			return nil
 		}
-		if batch.status != "reserved" {
+		if batch.Status != "reserved" {
 			return errors.New("mark person sweep budget started: reservation is terminal")
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE person_sweep_batches SET status = 'running'
@@ -784,7 +596,7 @@ func (s *Store) FinalizePersonSweepFailure(
 	ctx context.Context, input peoplesweep.FailureFinalization,
 ) error {
 	if strings.TrimSpace(input.AttemptID) == "" || input.RetryAt.IsZero() ||
-		input.FinalizedAt.IsZero() || !validPersonSweepFailureClass(input.Class) {
+		input.FinalizedAt.IsZero() || !ledger.ValidFailureClass(input.Class) {
 		return errors.New("finalize person sweep failure: complete valid input is required")
 	}
 	reservations := append([]peoplesweep.BudgetReservation(nil), input.Reservations...)
@@ -828,52 +640,52 @@ func (s *Store) FinalizePersonSweepFailure(
 		}
 	}
 
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, input.AttemptID)
+	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+		attempt, err := ledger.LockAttempt(ctx, tx, input.AttemptID)
 		if err != nil {
 			return err
 		}
-		if attempt.status != peoplesweep.AttemptRunning && attempt.status != peoplesweep.AttemptFailed {
+		if attempt.Status != peoplesweep.AttemptRunning && attempt.Status != peoplesweep.AttemptFailed {
 			return errors.New("finalize person sweep failure: attempt is not failure-finalizable")
 		}
-		alreadyFinalized := attempt.status == peoplesweep.AttemptFailed
-		if input.Lease.PersonID != attempt.personID || input.Lease.Fence != attempt.leaseFence {
+		alreadyFinalized := attempt.Status == peoplesweep.AttemptFailed
+		if input.Lease.PersonID != attempt.PersonID || input.Lease.Fence != attempt.LeaseFence {
 			return errors.New("finalize person sweep failure: lease does not match durable attempt")
 		}
-		if alreadyFinalized && attempt.failureClass != input.Class {
+		if alreadyFinalized && attempt.FailureClass != input.Class {
 			// The successor's claim finalized this attempt when it took the
 			// lease over, so the worker lost the lease, whatever stopped it.
-			if attempt.failureClass == peoplesweep.FailureLeaseLost {
+			if attempt.FailureClass == peoplesweep.FailureLeaseLost {
 				return peoplesweep.ErrLeaseLost
 			}
 			return errors.New("finalize person sweep failure: terminal failure class mismatch")
 		}
-		if err := s.lockPersonSweepBudgetRun(ctx, tx, attempt.runID); err != nil {
+		if err := ledger.LockRun(ctx, tx, attempt.RunID); err != nil {
 			return err
 		}
 		for _, reservation := range reservations {
-			if reservation.Request.RunID != attempt.runID ||
-				reservation.Request.PersonID != attempt.personID ||
-				reservation.Request.ProviderFingerprint != attempt.providerFingerprint {
+			if reservation.Request.RunID != attempt.RunID ||
+				reservation.Request.PersonID != attempt.PersonID ||
+				reservation.Request.ProviderFingerprint != attempt.ProviderFingerprint {
 				return errors.New("finalize person sweep failure: reservation attempt identity mismatch")
 			}
 		}
-		durableBatches, err := listPersonSweepBatchCoordinatesTx(ctx, tx, input.AttemptID)
+		durableBatches, err := ledger.ListCoordinates(ctx, tx, input.AttemptID)
 		if err != nil {
 			return err
 		}
 		if len(durableBatches) != len(seen) {
 			return errors.New("finalize person sweep failure: reservations do not cover every durable call")
 		}
-		if err := validatePersonSweepCallCoordinateSet(durableBatches); err != nil {
+		if err := ledger.ValidateCoordinates(durableBatches); err != nil {
 			return fmt.Errorf("finalize person sweep failure: %w", err)
 		}
 		for _, call := range durableBatches {
-			if _, covered := seen[call.providerCoordinate()]; !covered {
+			if _, covered := seen[call.ProviderCoordinate()]; !covered {
 				return errors.New("finalize person sweep failure: reservations do not cover every durable call")
 			}
 		}
-		current, err := s.lockPersonSweepUsageThenWorkTx(
+		current, err := ledger.LockUsageThenWork(
 			ctx, tx, input.AttemptID, durableBatches, input.Lease)
 		if err != nil {
 			return err
@@ -888,49 +700,49 @@ func (s *Store) FinalizePersonSweepFailure(
 			return peoplesweep.ErrLeaseLost
 		}
 		for _, reservation := range reservations {
-			batch, found, err := loadPersonSweepBatchTx(ctx, tx, input.AttemptID,
-				reservation.Request.BatchOrdinal, reservation.Request.CallOrdinal, s.IsPostgreSQL())
+			batch, found, err := ledger.LoadBatch(ctx, tx, input.AttemptID,
+				reservation.Request.BatchOrdinal, reservation.Request.CallOrdinal, s.db.Postgres)
 			if err != nil {
 				return err
 			}
-			if !found || !batch.matches(reservation.Request) {
+			if !found || !batch.Matches(reservation.Request) {
 				return errors.New("finalize person sweep failure: reservation is not authentic")
 			}
 			usage, didComplete := completed[reservationCoordinate(reservation.Request)]
-			if batch.status == "succeeded" {
+			if batch.Status == "succeeded" {
 				if alreadyFinalized && !didComplete {
 					return errors.New("finalize person sweep failure: completed call replay is missing")
 				}
 				if didComplete {
-					actual, actualErr := usage.AccountedUsage(batch.reserved, reservation.Request.Budget)
+					actual, actualErr := usage.AccountedUsage(batch.Reserved, reservation.Request.Budget)
 					if actualErr != nil {
 						return actualErr
 					}
-					if batch.actual != actual || batch.requestID != usage.ProviderRequestID ||
-						batch.latencyMS != usage.Latency.Milliseconds() {
+					if batch.Actual != actual || batch.RequestID != usage.ProviderRequestID ||
+						batch.LatencyMS != usage.Latency.Milliseconds() {
 						return errors.New("finalize person sweep failure: completed batch replay mismatch")
 					}
 				}
 				continue
 			}
-			if batch.status == personSweepBatchStatusFailed {
+			if batch.Status == ledger.BatchFailed {
 				if didComplete {
 					return errors.New("finalize person sweep failure: failed batch cannot become completed")
 				}
 				continue
 			}
-			if batch.status == personSweepBatchStatusCancelled {
+			if batch.Status == ledger.BatchCancelled {
 				if didComplete {
 					return errors.New("finalize person sweep failure: cancelled batch cannot become completed")
 				}
 				continue
 			}
-			if didComplete || batch.status == personSweepBatchStatusRunning {
-				actual, err := usage.AccountedUsage(batch.reserved, reservation.Request.Budget)
+			if didComplete || batch.Status == ledger.BatchRunning {
+				actual, err := usage.AccountedUsage(batch.Reserved, reservation.Request.Budget)
 				if err != nil {
 					return err
 				}
-				status := personSweepBatchStatusFailed
+				status := ledger.BatchFailed
 				if didComplete {
 					status = "succeeded"
 				}
@@ -943,26 +755,26 @@ func (s *Store) FinalizePersonSweepFailure(
 					usage.ProviderRequestID, actual.Requests, actual.InputTokens,
 					actual.OutputTokens, actual.EstimatedCostMicroUSD,
 					usage.Latency.Milliseconds(), input.Class,
-					s.dialect.TimestampParam(input.FinalizedAt), input.AttemptID,
+					s.db.TimestampParam(input.FinalizedAt), input.AttemptID,
 					reservation.Request.BatchOrdinal, reservation.Request.CallOrdinal)
 				if err != nil {
 					return err
 				}
-				if err := s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-					batch.reserved.Negate(), actual); err != nil {
+				if err := ledger.AdjustDailyUsage(ctx, tx, batch.Day,
+					batch.Reserved.Negate(), actual); err != nil {
 					return err
 				}
 			} else {
 				_, err = tx.ExecContext(ctx, `UPDATE person_sweep_batches
 					SET status = 'cancelled', failure_class = ?, completed_at = ?
 					WHERE attempt_id = ? AND batch_ordinal = ? AND call_ordinal = ?`, input.Class,
-					s.dialect.TimestampParam(input.FinalizedAt), input.AttemptID,
+					s.db.TimestampParam(input.FinalizedAt), input.AttemptID,
 					reservation.Request.BatchOrdinal, reservation.Request.CallOrdinal)
 				if err != nil {
 					return err
 				}
-				if err := s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
-					batch.reserved.Negate(), peoplesweep.Usage{}); err != nil {
+				if err := ledger.AdjustDailyUsage(ctx, tx, batch.Day,
+					batch.Reserved.Negate(), peoplesweep.Usage{}); err != nil {
 					return err
 				}
 			}
@@ -973,11 +785,11 @@ func (s *Store) FinalizePersonSweepFailure(
 		if _, err := tx.ExecContext(ctx, `UPDATE person_sweep_attempts
 			SET status = 'failed', failure_class = ?, retry_at = ?, completed_at = ?
 			WHERE id = ? AND status = 'running'`, input.Class,
-			s.dialect.TimestampParam(input.RetryAt), s.dialect.TimestampParam(input.FinalizedAt),
+			s.db.TimestampParam(input.RetryAt), s.db.TimestampParam(input.FinalizedAt),
 			input.AttemptID); err != nil {
 			return err
 		}
-		if err := s.refreshPersonSweepAttemptAndRunUsage(ctx, tx, input.AttemptID, attempt.runID); err != nil {
+		if err := ledger.RefreshUsage(ctx, tx, input.AttemptID, attempt.RunID); err != nil {
 			return err
 		}
 		if input.Lease.PersonID > 0 {
@@ -986,8 +798,8 @@ func (s *Store) FinalizePersonSweepFailure(
 				    last_failure_class = ?, lease_owner = '', lease_until = NULL,
 				    updated_at = %s
 				WHERE person_id = ? AND lease_owner = ? AND lease_fence = ?
-				  AND lease_until > %s`, s.dialect.Now(), s.dialect.Now()),
-				s.dialect.TimestampParam(input.RetryAt), input.Class, input.Lease.PersonID,
+				  AND lease_until > %s`, s.db.Now(), s.db.Now()),
+				s.db.TimestampParam(input.RetryAt), input.Class, input.Lease.PersonID,
 				input.Lease.WorkerID, input.Lease.Fence)
 			if err != nil {
 				return err
@@ -1001,60 +813,6 @@ func (s *Store) FinalizePersonSweepFailure(
 	return nil
 }
 
-type personSweepBatchCoordinate struct {
-	ordinal     int
-	callOrdinal int
-	purpose     string
-	day         string
-}
-
-func (coordinate personSweepBatchCoordinate) providerCoordinate() peoplesweep.ProviderCallCoordinate {
-	return peoplesweep.ProviderCallCoordinate{BatchOrdinal: coordinate.ordinal,
-		CallOrdinal: coordinate.callOrdinal, Purpose: coordinate.purpose}
-}
-
-func loadPersonSweepBatchCoordinateTx(
-	ctx context.Context, tx *loggedTx, attemptID string, ordinal, callOrdinal int,
-) (personSweepBatchCoordinate, bool, error) {
-	coordinate := personSweepBatchCoordinate{ordinal: ordinal, callOrdinal: callOrdinal}
-	err := tx.QueryRowContext(ctx, `SELECT purpose, utc_day FROM person_sweep_batches
-		WHERE attempt_id = ? AND batch_ordinal = ? AND call_ordinal = ?`,
-		attemptID, ordinal, callOrdinal).Scan(&coordinate.purpose, &coordinate.day)
-	if errors.Is(err, sql.ErrNoRows) {
-		return personSweepBatchCoordinate{}, false, nil
-	}
-	if err != nil {
-		return personSweepBatchCoordinate{}, false,
-			fmt.Errorf("load person sweep batch coordinate: %w", err)
-	}
-	return coordinate, true, nil
-}
-
-func listPersonSweepBatchCoordinatesTx(
-	ctx context.Context, tx *loggedTx, attemptID string,
-) ([]personSweepBatchCoordinate, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT batch_ordinal, call_ordinal, purpose, utc_day
-		FROM person_sweep_batches WHERE attempt_id = ?
-		ORDER BY batch_ordinal, call_ordinal`, attemptID)
-	if err != nil {
-		return nil, fmt.Errorf("list person sweep batch coordinates: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	coordinates := make([]personSweepBatchCoordinate, 0)
-	for rows.Next() {
-		var coordinate personSweepBatchCoordinate
-		if err := rows.Scan(&coordinate.ordinal, &coordinate.callOrdinal,
-			&coordinate.purpose, &coordinate.day); err != nil {
-			return nil, fmt.Errorf("scan person sweep batch coordinate: %w", err)
-		}
-		coordinates = append(coordinates, coordinate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate person sweep batch coordinates: %w", err)
-	}
-	return coordinates, nil
-}
-
 func reservationCoordinate(input peoplesweep.BudgetReservationRequest) peoplesweep.ProviderCallCoordinate {
 	return peoplesweep.ProviderCallCoordinate{BatchOrdinal: input.BatchOrdinal,
 		CallOrdinal: input.CallOrdinal, Purpose: input.Purpose}
@@ -1065,78 +823,50 @@ func completedUsageCoordinate(input peoplesweep.CompletedUsage) peoplesweep.Prov
 		CallOrdinal: input.CallOrdinal, Purpose: input.Purpose}
 }
 
-// validatePersonSweepCallCoordinateSet accepts a contiguous run of extraction
-// batches, each a primary call with at most one repair on the same ordinal,
-// optionally closed by one brief batch with at most one brief_repair. The brief
-// ordinal is therefore greater than every extraction ordinal in the attempt.
-func validatePersonSweepCallCoordinateSet(coordinates []personSweepBatchCoordinate) error {
-	expectedBatch := 0
-	briefSeen := false
-	for index := 0; index < len(coordinates); {
-		lead := coordinates[index]
-		repairPurpose, known := personSweepRepairPurpose(lead.purpose)
-		if lead.ordinal != expectedBatch || lead.callOrdinal != 0 || !known ||
-			(briefSeen && lead.purpose != peoplesweep.ProviderCallPurposeBrief) {
-			return errors.New("provider calls contain a gap or missing primary")
-		}
-		if lead.purpose == peoplesweep.ProviderCallPurposeBrief {
-			if briefSeen {
-				return errors.New("provider calls contain more than one brief")
-			}
-			briefSeen = true
-		}
-		index++
-		if index < len(coordinates) && coordinates[index].ordinal == expectedBatch {
-			repair := coordinates[index]
-			if repair.callOrdinal != 1 || repair.purpose != repairPurpose {
-				return errors.New("provider calls contain a duplicate or mismatched repair")
-			}
-			index++
-			if index < len(coordinates) && coordinates[index].ordinal == expectedBatch {
-				return errors.New("provider calls contain more than one repair")
-			}
-		}
-		expectedBatch++
-	}
-	return nil
-}
-
-func validPersonSweepFailureClass(class peoplesweep.FailureClass) bool {
-	return class == peoplesweep.FailurePolicy || class == peoplesweep.FailureBudget ||
-		class == peoplesweep.FailureLeaseLost || class == peoplesweep.FailureRateLimited ||
-		class == peoplesweep.FailureTimeout || class == peoplesweep.FailureProviderHTTP ||
-		class == peoplesweep.FailureInvalidOutput || class == peoplesweep.FailureArchiveGap ||
-		class == peoplesweep.FailureInternal
-}
-
-func (s *Store) refreshPersonSweepAttemptAndRunUsage(
-	ctx context.Context, tx *loggedTx, attemptID, runID string,
+// DeferPersonSweepAttempt cancels pre-provider work and releases its fenced
+// lease immediately. Committed status counts survive; retry counters do not grow.
+func (s *Store) DeferPersonSweepAttempt(ctx context.Context, lease peoplesweep.Lease,
+	attemptID string, completedAt time.Time,
 ) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE person_sweep_attempts SET
-		request_count = COALESCE((SELECT SUM(actual_requests) FROM person_sweep_batches WHERE attempt_id = ?), 0),
-		input_tokens = COALESCE((SELECT SUM(actual_input_tokens) FROM person_sweep_batches WHERE attempt_id = ?), 0),
-		output_tokens = COALESCE((SELECT SUM(actual_output_tokens) FROM person_sweep_batches WHERE attempt_id = ?), 0),
-		estimated_cost_micro_usd = COALESCE((SELECT SUM(actual_cost_micro_usd) FROM person_sweep_batches WHERE attempt_id = ?), 0),
-		latency_milliseconds = COALESCE((SELECT SUM(latency_milliseconds) FROM person_sweep_batches WHERE attempt_id = ?), 0),
-		provider_request_id = COALESCE((SELECT provider_request_id FROM person_sweep_batches
-			WHERE attempt_id = ? AND provider_request_id <> ''
-			ORDER BY batch_ordinal DESC, call_ordinal DESC LIMIT 1), '')
-		WHERE id = ?`, attemptID, attemptID, attemptID, attemptID, attemptID,
-		attemptID, attemptID); err != nil {
-		return fmt.Errorf("refresh person sweep attempt usage: %w", err)
+	if strings.TrimSpace(attemptID) == "" || completedAt.IsZero() {
+		return errors.New("defer person sweep attempt requires an attempt and completion time")
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE person_sweep_runs SET
-		attempt_count = (SELECT COUNT(*) FROM person_sweep_attempts WHERE run_id = ?),
-		success_count = (SELECT COUNT(*) FROM person_sweep_attempts WHERE run_id = ? AND status = 'succeeded'),
-		failure_count = (SELECT COUNT(*) FROM person_sweep_attempts WHERE run_id = ? AND status = 'failed'),
-		projected_write_count = COALESCE((SELECT SUM(projected_write_count) FROM person_sweep_attempts WHERE run_id = ?), 0),
-		actual_requests = COALESCE((SELECT SUM(request_count) FROM person_sweep_attempts WHERE run_id = ?), 0),
-		actual_input_tokens = COALESCE((SELECT SUM(input_tokens) FROM person_sweep_attempts WHERE run_id = ?), 0),
-		actual_output_tokens = COALESCE((SELECT SUM(output_tokens) FROM person_sweep_attempts WHERE run_id = ?), 0),
-		actual_cost_micro_usd = COALESCE((SELECT SUM(estimated_cost_micro_usd) FROM person_sweep_attempts WHERE run_id = ?), 0)
-		WHERE id = ?`, runID, runID, runID, runID, runID, runID, runID, runID, runID)
-	if err != nil {
-		return fmt.Errorf("refresh person sweep run usage: %w", err)
-	}
-	return nil
+	return s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+		attempt, err := ledger.LockAttempt(ctx, tx, attemptID)
+		if err != nil {
+			return err
+		}
+		if attempt.PersonID != lease.PersonID || attempt.LeaseFence != lease.Fence ||
+			attempt.Status != peoplesweep.AttemptRunning {
+			return peoplesweep.ErrLeaseLost
+		}
+		if err := ledger.RequireRunningRun(ctx, tx, attempt.RunID); err != nil {
+			return err
+		}
+		batches, err := ledger.ListCoordinates(ctx, tx, attemptID)
+		if err != nil {
+			return err
+		}
+		if len(batches) != 0 {
+			return errors.New("defer person sweep attempt requires no provider reservations")
+		}
+		current, err := ledger.LockUsageThenWork(ctx, tx, attemptID, nil, lease)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return peoplesweep.ErrLeaseLost
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE person_sweep_attempts
+			SET status = 'cancelled', completed_at = ? WHERE id = ?`,
+			s.db.TimestampParam(completedAt), attemptID); err != nil {
+			return fmt.Errorf("cancel deferred person sweep attempt: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_sweep_work
+			SET available_at = %s, lease_owner = '', lease_until = NULL, updated_at = %s
+			WHERE person_id = ?`, s.db.Now(), s.db.Now()), lease.PersonID); err != nil {
+			return fmt.Errorf("requeue deferred person sweep attempt: %w", err)
+		}
+		return ledger.RefreshUsage(ctx, tx, attemptID, attempt.RunID)
+	})
 }

@@ -29,7 +29,6 @@ type briefFakeStore struct {
 	highWater           int64
 	changedAfter        int64
 	cadenceDueAt        *time.Time
-	ensuredWork         []int64
 	trackedWork         bool
 	eligibilityErr      error
 	highWaterErr        error
@@ -80,11 +79,6 @@ func (s *briefFakeStore) HasPersonSweepChangesAfter(
 
 func (s *briefFakeStore) LatestPersonSweepChangeSequence(context.Context) (int64, error) {
 	return s.highWater, s.highWaterErr
-}
-
-func (s *briefFakeStore) EnsurePersonSweepWork(_ context.Context, personID int64, _ bool) (bool, error) {
-	s.ensuredWork = append(s.ensuredWork, personID)
-	return s.trackedWork, nil
 }
 
 type briefRetireCall struct {
@@ -192,6 +186,7 @@ func runBriefWorkerCase(t *testing.T, testCase briefWorkerCase) briefWorkerOutco
 
 	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	store := &workerFailureStore{cursor: Cursor{ReconciliationComplete: true, LastBackstopAt: &now},
+		trackedWork:  testCase.brief != nil && testCase.brief.trackedWork,
 		reserveErrAt: testCase.denyReservation, gapResults: testCase.gapResults, renewExpiry: testCase.renewExpiry}
 	seed := packetTestEvidence(71, SourceConversationText, "changed seed")
 	source := &workerProductionSource{windows: map[GenerationCursorMode]PersonWindow{
@@ -848,7 +843,7 @@ func TestPersonSweepWorkerForcedBriefPublishesWorkForOnePerson(t *testing.T) {
 			Limit: 1, Brief: BriefModeForce},
 	})
 	require.NoError(outcome.err)
-	assert.Equal([]int64{7}, brief.ensuredWork,
+	assert.Equal([]int64{7}, outcome.store.ensuredWork,
 		"a forced brief publishes work so the person can be claimed")
 	require.Len(outcome.sink.requests, 1)
 	assert.NotNil(outcome.sink.requests[0].Brief)
@@ -873,7 +868,7 @@ func TestPersonSweepWorkerRefusesAForcedBriefWhileAnotherWorkerHoldsTheLease(t *
 	})
 	require.ErrorIs(outcome.err, ErrPersonBriefBusy)
 	assert.Contains(outcome.err.Error(), "person 7")
-	assert.Equal([]int64{7}, brief.ensuredWork, "the work was published before the claim")
+	assert.Equal([]int64{7}, outcome.store.ensuredWork, "the work was published before the claim")
 	assert.Equal(1, outcome.store.claimCalls, "one claim, no spin-wait on the lease")
 	assert.Empty(outcome.sink.requests, "nothing ran, so nothing was applied")
 	assert.Zero(outcome.driver.calls)
@@ -1191,7 +1186,7 @@ func TestPersonSweepWorkerRefusesAForcedBriefForAnUnenrolledPerson(t *testing.T)
 			Limit: 1, Brief: BriefModeForce},
 	})
 	require.ErrorIs(outcome.err, ErrPersonBriefNotEnrolled)
-	assert.Empty(brief.ensuredWork,
+	assert.Empty(outcome.store.ensuredWork,
 		"an unenrolled person must not have work published on their behalf")
 	assert.Empty(outcome.sink.requests, "and must not pay for an extraction attempt")
 	assert.Zero(outcome.driver.calls)
@@ -1245,7 +1240,7 @@ func TestPersonSweepWorkerRefusesAForcedBriefTheLaneOrPolicyRulesOut(t *testing.
 
 			require.ErrorIs(outcome.err, test.want)
 			assert.Contains(outcome.err.Error(), "person 7")
-			assert.Empty(brief.ensuredWork, "no work is published for a refused request")
+			assert.Empty(outcome.store.ensuredWork, "no work is published for a refused request")
 			assert.Empty(outcome.sink.requests, "and no extraction attempt is paid for")
 			assert.Zero(outcome.driver.calls)
 		})

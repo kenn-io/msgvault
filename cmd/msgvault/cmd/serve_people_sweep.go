@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 )
 
 const peopleSweepJobName = "people-sweep"
@@ -108,7 +109,7 @@ func newProductionPersonSweepWorker(
 	}
 	sweepConfig, tiers := cfg.People.Sweep, cfg.People.Tiers
 	return &peoplesweep.Worker{
-		Tiers: &tiers, Config: sweepConfig, Store: st, Source: st,
+		Tiers: &tiers, Config: sweepConfig, Store: sweep.New(st.Core()), Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st,
 		Runner: runner, Catalog: st, Brief: st, Archive: st,
 		SenderAuthPins: cfg.SenderAuth.Pins(),

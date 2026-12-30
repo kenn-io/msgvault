@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -740,6 +741,23 @@ func (s *Store) optimizeAfterSync(ctx context.Context) {
 		}
 		s.optimizeSQLiteBestEffort(ctx, "successful sync", true)
 	}
+}
+
+// Core binds repository operations to this Store, including its sync scope.
+func (s *Store) Core() dbcore.DB {
+	return dbcore.DB{
+		Executor: s.db, Dialect: s.dialect, Postgres: s.IsPostgreSQL(),
+		WithTx: func(ctx context.Context, fn func(dbcore.Tx) error) error {
+			return s.withTxContext(ctx, func(tx *loggedTx) error { return fn(s.coreTx(tx)) })
+		},
+		RetryBusy: func(ctx context.Context, operation string, fn func() error) error {
+			return retryBusyWriteErr(ctx, s, operation, fn)
+		},
+	}
+}
+
+func (s *Store) coreTx(tx *loggedTx) dbcore.Tx {
+	return dbcore.Tx{Executor: tx, Dialect: s.dialect, Postgres: s.IsPostgreSQL()}
 }
 
 // LoggedReader exposes the store's query methods with placeholder rebinding

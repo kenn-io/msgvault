@@ -1,4 +1,4 @@
-package store
+package sweep
 
 import (
 	"context"
@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
 const maxPersonSweepGapScan = 1_000
@@ -42,11 +45,11 @@ func (s *Store) ClaimPersonSweep(
 		}
 	}
 
-	now := s.dialect.Now()
+	now := s.db.Now()
 	leaseUntil, leaseDurationArg := personSweepLeaseExpiration(
-		s.IsPostgreSQL(), request.LeaseDuration)
+		s.db.Postgres, request.LeaseDuration)
 	candidateSuffix := ""
-	if s.IsPostgreSQL() {
+	if s.db.Postgres {
 		candidateSuffix = " FOR UPDATE OF w SKIP LOCKED"
 	}
 	excludeClause := ""
@@ -76,9 +79,9 @@ func (s *Store) ClaimPersonSweep(
 	}
 	var (
 		lease     peoplesweep.Lease
-		expiresAt requiredTimestamp
+		expiresAt dbcore.RequiredTimestamp
 	)
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
 		err := tx.QueryRowContext(ctx, query, args...).Scan(
 			&lease.PersonID, &lease.WorkerID, &lease.Fence, &expiresAt, &lease.AttemptCount)
 		if err != nil {
@@ -97,7 +100,7 @@ func (s *Store) ClaimPersonSweep(
 }
 
 func (s *Store) finalizeReclaimedPersonSweepAttempts(
-	ctx context.Context, tx *loggedTx, personID, currentFence int64,
+	ctx context.Context, tx dbcore.Tx, personID, currentFence int64,
 ) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id, run_id FROM person_sweep_attempts
 		WHERE person_id = ? AND status = 'running' AND lease_fence < ?
@@ -131,7 +134,7 @@ func (s *Store) finalizeReclaimedPersonSweepAttempts(
 }
 
 func (s *Store) finalizeReclaimedPersonSweepAttempt(
-	ctx context.Context, tx *loggedTx, attemptID, runID string,
+	ctx context.Context, tx dbcore.Tx, attemptID, runID string,
 ) error {
 	rows, err := tx.QueryContext(ctx, `SELECT batch_ordinal, call_ordinal, purpose, utc_day, status,
 		reserved_requests, reserved_input_tokens, reserved_output_tokens, reserved_cost_micro_usd
@@ -166,12 +169,12 @@ func (s *Store) finalizeReclaimedPersonSweepAttempt(
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("close abandoned person sweep batches: %w", err)
 	}
-	coordinates := make([]personSweepBatchCoordinate, 0, len(batches))
+	coordinates := make([]ledger.Coordinate, 0, len(batches))
 	for _, batch := range batches {
-		coordinates = append(coordinates, personSweepBatchCoordinate{ordinal: batch.ordinal,
-			callOrdinal: batch.callOrdinal, purpose: batch.purpose, day: batch.day})
+		coordinates = append(coordinates, ledger.Coordinate{Ordinal: batch.ordinal,
+			CallOrdinal: batch.callOrdinal, Purpose: batch.purpose, Day: batch.day})
 	}
-	if err := validatePersonSweepCallCoordinateSet(coordinates); err != nil {
+	if err := ledger.ValidateCoordinates(coordinates); err != nil {
 		return fmt.Errorf("finalize abandoned person sweep attempt: %w", err)
 	}
 	for _, batch := range batches {
@@ -179,34 +182,34 @@ func (s *Store) finalizeReclaimedPersonSweepAttempt(
 			continue
 		}
 		actual := peoplesweep.Usage{}
-		status := personSweepBatchStatusCancelled
-		if batch.status == personSweepBatchStatusRunning {
-			status = personSweepBatchStatusFailed
+		status := ledger.BatchCancelled
+		if batch.status == ledger.BatchRunning {
+			status = ledger.BatchFailed
 			actual = batch.reserved
 		}
 		_, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_sweep_batches SET
 			status = ?, actual_requests = ?, actual_input_tokens = ?, actual_output_tokens = ?,
 			actual_cost_micro_usd = ?, failure_class = ?, completed_at = %s
 			WHERE attempt_id = ? AND batch_ordinal = ? AND call_ordinal = ? AND status = ?`,
-			s.dialect.Now()),
+			s.db.Now()),
 			status, actual.Requests, actual.InputTokens, actual.OutputTokens,
 			actual.EstimatedCostMicroUSD, peoplesweep.FailureLeaseLost,
 			attemptID, batch.ordinal, batch.callOrdinal, batch.status)
 		if err != nil {
 			return fmt.Errorf("finalize abandoned person sweep batch: %w", err)
 		}
-		if err := s.adjustPersonSweepDailyUsage(ctx, tx, batch.day,
+		if err := ledger.AdjustDailyUsage(ctx, tx, batch.day,
 			batch.reserved.Negate(), actual); err != nil {
 			return err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_sweep_attempts SET
 		status = 'failed', failure_class = ?, completed_at = %s
-		WHERE id = ? AND status = 'running'`, s.dialect.Now()),
+		WHERE id = ? AND status = 'running'`, s.db.Now()),
 		peoplesweep.FailureLeaseLost, attemptID); err != nil {
 		return fmt.Errorf("finalize abandoned person sweep attempt: %w", err)
 	}
-	if err := s.refreshPersonSweepAttemptAndRunUsage(ctx, tx, attemptID, runID); err != nil {
+	if err := ledger.RefreshUsage(ctx, tx, attemptID, runID); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_sweep_runs SET
@@ -217,7 +220,7 @@ func (s *Store) finalizeReclaimedPersonSweepAttempt(
 		completed_at = %s
 		WHERE id = ? AND status = 'running'
 		  AND NOT EXISTS (SELECT 1 FROM person_sweep_attempts
-		                  WHERE run_id = ? AND status = 'running')`, s.dialect.Now()), runID, runID)
+		                  WHERE run_id = ? AND status = 'running')`, s.db.Now()), runID, runID)
 	if err != nil {
 		return fmt.Errorf("finalize abandoned person sweep run: %w", err)
 	}
@@ -239,19 +242,19 @@ func (s *Store) RenewPersonSweep(
 	if duration <= 0 {
 		return nil, errors.New("renew person sweep: lease duration must be positive")
 	}
-	leaseUntil, leaseDurationArg := personSweepLeaseExpiration(s.IsPostgreSQL(), duration)
+	leaseUntil, leaseDurationArg := personSweepLeaseExpiration(s.db.Postgres, duration)
 	query := fmt.Sprintf(`
 		UPDATE person_sweep_work
 		SET lease_until = %s, updated_at = %s
 		WHERE person_id = ? AND lease_owner = ? AND lease_fence = ?
 		  AND lease_until > %s
 		RETURNING person_id, lease_owner, lease_fence, lease_until, attempt_count`,
-		leaseUntil, s.dialect.Now(), s.dialect.Now())
+		leaseUntil, s.db.Now(), s.db.Now())
 	var (
 		renewed   peoplesweep.Lease
-		expiresAt requiredTimestamp
+		expiresAt dbcore.RequiredTimestamp
 	)
-	err := s.db.QueryRowContext(ctx, s.Rebind(query), leaseDurationArg,
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(query), leaseDurationArg,
 		lease.PersonID, lease.WorkerID, lease.Fence).Scan(
 		&renewed.PersonID, &renewed.WorkerID, &renewed.Fence, &expiresAt, &renewed.AttemptCount)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -273,15 +276,15 @@ func (s *Store) CompleteIdlePersonSweep(
 	if programFingerprint == "" || catalogFingerprint == "" {
 		return errors.New("complete idle person sweep: fingerprints are required")
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		current, err := s.lockPersonSweepWorkRowTx(ctx, tx, lease)
+	return s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+		current, err := ledger.LockWork(ctx, tx, lease)
 		if err != nil {
 			return err
 		}
 		if !current {
 			return peoplesweep.ErrLeaseLost
 		}
-		_, err = s.finishPersonSweepWorkTx(ctx, tx, personSweepWorkCompletion{
+		_, err = ledger.FinishWork(ctx, tx, ledger.WorkCompletion{
 			Lease: lease, ProgramFingerprint: programFingerprint, CatalogFingerprint: catalogFingerprint,
 		})
 		return err
@@ -296,14 +299,14 @@ func (s *Store) FailPersonSweepWork(
 	if failure.RetryAt.IsZero() {
 		return errors.New("fail person sweep work: retry time is required")
 	}
-	result, err := s.db.ExecContext(ctx, s.Rebind(fmt.Sprintf(`
+	result, err := s.db.ExecContext(ctx, s.db.Rebind(fmt.Sprintf(`
 		UPDATE person_sweep_work
 		SET available_at = ?, attempt_count = attempt_count + 1,
 		    last_failure_class = ?, lease_owner = '', lease_until = NULL,
 		    updated_at = %s
 		WHERE person_id = ? AND lease_owner = ? AND lease_fence = ?
-		  AND lease_until > %s`, s.dialect.Now(), s.dialect.Now())),
-		s.dialect.TimestampParam(failure.RetryAt), failure.Class,
+		  AND lease_until > %s`, s.db.Now(), s.db.Now())),
+		s.db.TimestampParam(failure.RetryAt), failure.Class,
 		failure.Lease.PersonID, failure.Lease.WorkerID, failure.Lease.Fence)
 	if err != nil {
 		return fmt.Errorf("fail person sweep work: %w", err)
@@ -328,7 +331,7 @@ func (s *Store) EnsurePersonSweepCursors(
 		return []peoplesweep.Cursor{}, nil
 	}
 	var cursors []peoplesweep.Cursor
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
 		var err error
 		cursors, _, err = s.ensurePersonSweepCursorsTx(ctx, tx, keys)
 		return err
@@ -340,7 +343,7 @@ func (s *Store) EnsurePersonSweepCursors(
 }
 
 func (s *Store) ensurePersonSweepCursorsTx(
-	ctx context.Context, tx *loggedTx, keys []peoplesweep.CursorKey,
+	ctx context.Context, tx dbcore.Tx, keys []peoplesweep.CursorKey,
 ) ([]peoplesweep.Cursor, map[peoplesweep.CursorKey]bool, error) {
 	for _, key := range keys {
 		if err := validatePersonSweepCursorKey(key); err != nil {
@@ -362,18 +365,18 @@ func (s *Store) ensurePersonSweepCursorsTx(
 	cursors := make([]peoplesweep.Cursor, 0, len(keys))
 	created := make(map[peoplesweep.CursorKey]bool, len(keys))
 	for _, key := range keys {
-		upper, err := s.personSweepSourceUpperKeyTx(ctx, tx, key.SourceLane)
+		upper, err := ledger.SourceUpperKey(ctx, tx, key.SourceLane)
 		if err != nil {
 			return nil, nil, err
 		}
-		result, err := tx.ExecContext(ctx, s.Rebind(fmt.Sprintf(`
+		result, err := tx.ExecContext(ctx, s.db.Rebind(fmt.Sprintf(`
 			INSERT INTO person_sweep_cursors
 				(person_id, source_lane, program_fingerprint, catalog_fingerprint,
 				 optimistic_sequence, reconcile_upper_key, reconcile_after_key,
 				 reconciliation_complete, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, '', ?, %s, %s)
 			ON CONFLICT (person_id, source_lane, program_fingerprint, catalog_fingerprint)
-			DO NOTHING`, s.dialect.Now(), s.dialect.Now())),
+			DO NOTHING`, s.db.Now(), s.db.Now())),
 			key.PersonID, key.SourceLane, key.ProgramFingerprint,
 			key.CatalogFingerprint, highWater, upper, upper == "")
 		if err != nil {
@@ -384,12 +387,12 @@ func (s *Store) ensurePersonSweepCursorsTx(
 			return nil, nil, fmt.Errorf("person sweep cursor rows affected: %w", err)
 		}
 		created[key] = inserted == 1
-		if _, err := tx.ExecContext(ctx, s.Rebind(fmt.Sprintf(`
+		if _, err := tx.ExecContext(ctx, s.db.Rebind(fmt.Sprintf(`
 			UPDATE person_sweep_cursors
 			SET reconciliation_complete = TRUE, updated_at = %s
 			WHERE person_id = ? AND source_lane = ? AND program_fingerprint = ?
 			  AND catalog_fingerprint = ? AND reconciliation_complete = FALSE
-			  AND reconcile_after_key = reconcile_upper_key`, s.dialect.Now())),
+			  AND reconcile_after_key = reconcile_upper_key`, s.db.Now())),
 			key.PersonID, key.SourceLane, key.ProgramFingerprint,
 			key.CatalogFingerprint); err != nil {
 			return nil, nil, fmt.Errorf("complete empty person sweep cursor: %w", err)
@@ -414,42 +417,12 @@ func validatePersonSweepCursorKey(key peoplesweep.CursorKey) error {
 	return nil
 }
 
-func (s *Store) personSweepSourceUpperKeyTx(
-	ctx context.Context, tx *loggedTx, lane peoplesweep.SourceClass,
-) (string, error) {
-	var query string
-	switch lane {
-	case peoplesweep.SourceConversationText:
-		query = `SELECT COALESCE(MAX(id), 0) FROM messages
-			WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL
-			  AND message_type <> 'meeting_transcript'`
-	case peoplesweep.SourceMeetingText:
-		query = `SELECT COALESCE(MAX(id), 0) FROM messages
-			WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL
-			  AND message_type = 'meeting_transcript'`
-	case peoplesweep.SourceAttachmentCaption, peoplesweep.SourceAttachmentOCR:
-		query = `SELECT COALESCE(MAX(a.id), 0) FROM attachments a
-			WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = a.message_id
-			  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL)`
-	default:
-		return "", fmt.Errorf("capture source upper key: unknown lane %q", lane)
-	}
-	var upper int64
-	if err := tx.QueryRowContext(ctx, query).Scan(&upper); err != nil {
-		return "", fmt.Errorf("capture %s upper key: %w", lane, err)
-	}
-	if upper == 0 {
-		return "", nil
-	}
-	return fmt.Sprintf("%020d", upper), nil
-}
-
 func (s *Store) loadPersonSweepCursorTx(
-	ctx context.Context, tx *loggedTx, key peoplesweep.CursorKey,
+	ctx context.Context, tx dbcore.Tx, key peoplesweep.CursorKey,
 ) (peoplesweep.Cursor, error) {
 	cursor := peoplesweep.Cursor{Key: key}
-	var lastBackstop nullableTimestamp
-	err := tx.QueryRowContext(ctx, s.Rebind(`
+	var lastBackstop sqliteutil.NullableTimestamp
+	err := tx.QueryRowContext(ctx, s.db.Rebind(`
 		SELECT optimistic_sequence,
 		       reconcile_upper_key, reconcile_after_key,
 		       reconciliation_complete, backstop_upper_key, backstop_after_key,
@@ -482,7 +455,7 @@ func (s *Store) AdvancePersonSweepReconciliation(
 	if lease.PersonID != cursor.Key.PersonID {
 		return peoplesweep.ErrLeaseLost
 	}
-	now := s.dialect.Now()
+	now := s.db.Now()
 	var (
 		setClause string
 		modeArgs  []any
@@ -523,7 +496,7 @@ func (s *Store) AdvancePersonSweepReconciliation(
 		args = append(args, cursor.ReconcileFromKey, cursor.ReconcileToKey)
 	}
 	args = append(args, lease.WorkerID, lease.Fence)
-	result, err := s.db.ExecContext(ctx, s.Rebind(query), args...)
+	result, err := s.db.ExecContext(ctx, s.db.Rebind(query), args...)
 	if err != nil {
 		return fmt.Errorf("advance person sweep cursor: %w", err)
 	}
@@ -555,12 +528,12 @@ func (s *Store) personSweepLeaseCurrent(
 	ctx context.Context, lease peoplesweep.Lease,
 ) (bool, error) {
 	var current bool
-	err := s.db.QueryRowContext(ctx, s.Rebind(fmt.Sprintf(`
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(fmt.Sprintf(`
 		SELECT EXISTS (
 			SELECT 1 FROM person_sweep_work
 			WHERE person_id = ? AND lease_owner = ? AND lease_fence = ?
 			  AND lease_until > %s
-		)`, s.dialect.Now())), lease.PersonID, lease.WorkerID, lease.Fence).Scan(&current)
+		)`, s.db.Now())), lease.PersonID, lease.WorkerID, lease.Fence).Scan(&current)
 	if err != nil {
 		return false, fmt.Errorf("validate person sweep lease: %w", err)
 	}
@@ -594,7 +567,7 @@ func (s *Store) ReconcilePersonSweepWorkContext(
 	}
 
 	var result peoplesweep.GapResult
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
 		people, err := scanTrackedPersonIDs(ctx, tx, s, request.AfterPersonID, request.PersonID, request.Limit)
 		if err != nil {
 			return err
@@ -646,7 +619,7 @@ func (s *Store) ReconcilePersonSweepWorkContext(
 			if !need {
 				continue
 			}
-			if err := s.upsertPersonSweepWorkTxMode(
+			if err := ledger.PublishWork(
 				ctx, tx, personID, dirtyThrough, request.ForceBackstop); err != nil {
 				return err
 			}
@@ -661,13 +634,13 @@ func (s *Store) ReconcilePersonSweepWorkContext(
 }
 
 func scanTrackedPersonIDs(
-	ctx context.Context, tx *loggedTx, s *Store, after, only int64, limit int,
+	ctx context.Context, tx dbcore.Tx, s *Store, after, only int64, limit int,
 ) ([]int64, error) {
 	upper := int64(math.MaxInt64)
 	if only > 0 {
 		after, upper = max(after, only-1), only
 	}
-	rows, err := tx.QueryContext(ctx, s.Rebind(`
+	rows, err := tx.QueryContext(ctx, s.db.Rebind(`
 		SELECT person_id FROM person_tracking
 		WHERE person_id > ? AND person_id <= ? ORDER BY person_id LIMIT ?`), after, upper, limit)
 	if err != nil {
@@ -689,13 +662,13 @@ func scanTrackedPersonIDs(
 }
 
 func (s *Store) personSweepJournalGapTx(
-	ctx context.Context, tx *loggedTx, personID int64, cursors []peoplesweep.Cursor,
+	ctx context.Context, tx dbcore.Tx, personID int64, cursors []peoplesweep.Cursor,
 ) (int64, bool, error) {
 	var dirtyThrough int64
 	gap := false
 	for _, cursor := range cursors {
 		var laneHighWater int64
-		err := tx.QueryRowContext(ctx, s.Rebind(`
+		err := tx.QueryRowContext(ctx, s.db.Rebind(`
 			SELECT COALESCE(MAX(sequence), 0) FROM person_sweep_changes
 			WHERE person_id = ? AND source_lane = ?`), personID, cursor.Key.SourceLane).Scan(&laneHighWater)
 		if err != nil {
@@ -712,15 +685,15 @@ func (s *Store) personSweepJournalGapTx(
 }
 
 func (s *Store) personSweepRetryDueTx(
-	ctx context.Context, tx *loggedTx, personID int64,
+	ctx context.Context, tx dbcore.Tx, personID int64,
 ) (bool, error) {
 	var due bool
-	err := tx.QueryRowContext(ctx, s.Rebind(fmt.Sprintf(`
+	err := tx.QueryRowContext(ctx, s.db.Rebind(fmt.Sprintf(`
 		SELECT EXISTS (
 			SELECT 1 FROM person_sweep_work
 			WHERE person_id = ? AND available_at <= %s
 			  AND (lease_until IS NULL OR lease_until <= %s)
-		)`, s.dialect.Now(), s.dialect.Now())), personID).Scan(&due)
+		)`, s.db.Now(), s.db.Now())), personID).Scan(&due)
 	if err != nil {
 		return false, fmt.Errorf("read person sweep retry availability: %w", err)
 	}
@@ -732,57 +705,6 @@ func personSweepBackstopDue(last *time.Time, now time.Time, interval time.Durati
 		return false
 	}
 	return last == nil || !last.Add(interval).After(now)
-}
-
-func (s *Store) upsertPersonSweepWorkTx(
-	ctx context.Context, tx *loggedTx, personID, dirtyThrough int64,
-) error {
-	return s.upsertPersonSweepWorkTxMode(ctx, tx, personID, dirtyThrough, false)
-}
-
-func (s *Store) upsertPersonSweepWorkTxMode(
-	ctx context.Context, tx *loggedTx, personID, dirtyThrough int64, forceAvailable bool,
-) error {
-	lockSuffix := ""
-	if s.IsPostgreSQL() {
-		lockSuffix = " FOR KEY SHARE"
-	}
-	var trackedPersonID int64
-	err := tx.QueryRowContext(ctx, s.Rebind(`
-		SELECT person_id FROM person_tracking WHERE person_id = ?`+lockSuffix),
-		personID).Scan(&trackedPersonID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("lock person %d tracking for sweep publication: %w", personID, err)
-	}
-	maxExpr := "MAX(person_sweep_work.dirty_through_sequence, excluded.dirty_through_sequence)"
-	if s.IsPostgreSQL() {
-		maxExpr = "GREATEST(person_sweep_work.dirty_through_sequence, excluded.dirty_through_sequence)"
-	}
-	// New activity advances the high water, but must not cancel an active
-	// failure delay. Only an explicit force bypasses retry backoff.
-	now := s.dialect.Now()
-	_, err = tx.ExecContext(ctx, s.Rebind(fmt.Sprintf(`
-		INSERT INTO person_sweep_work
-			(person_id, dirty_through_sequence, available_at, attempt_count,
-			 last_failure_class, lease_owner, lease_until, lease_fence,
-			 created_at, updated_at)
-		VALUES (?, ?, %s, 0, '', '', NULL, 0, %s, %s)
-		ON CONFLICT (person_id) DO UPDATE SET
-			dirty_through_sequence = %s,
-			available_at = CASE
-				WHEN ? THEN %s
-				WHEN person_sweep_work.last_failure_class <> '' AND person_sweep_work.available_at > %s
-				THEN person_sweep_work.available_at
-				WHEN excluded.dirty_through_sequence > person_sweep_work.dirty_through_sequence
-				THEN %s ELSE person_sweep_work.available_at END,
-			updated_at = %s`, now, now, now, maxExpr, now, now, now, now)), personID, dirtyThrough, forceAvailable)
-	if err != nil {
-		return fmt.Errorf("upsert person sweep work: %w", err)
-	}
-	return nil
 }
 
 // EnsurePersonSweepWork publishes a work row for one tracked person. When
@@ -799,19 +721,19 @@ func (s *Store) EnsurePersonSweepWork(ctx context.Context, personID int64, force
 		return false, errors.New("ensure person sweep work: person ID must be positive")
 	}
 	published := false
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
 		var dirtyThrough int64
-		if err := tx.QueryRowContext(ctx, s.Rebind(`
+		if err := tx.QueryRowContext(ctx, s.db.Rebind(`
 			SELECT COALESCE(MAX(sequence), 0) FROM person_sweep_changes WHERE person_id = ?`),
 			personID).Scan(&dirtyThrough); err != nil {
 			return fmt.Errorf("read person sweep high water: %w", err)
 		}
 		// Manual generation clears retry backoff; automatic brief scheduling
 		// preserves it just like extraction reconciliation does.
-		if err := s.upsertPersonSweepWorkTxMode(ctx, tx, personID, dirtyThrough, forceAvailable); err != nil {
+		if err := ledger.PublishWork(ctx, tx, personID, dirtyThrough, forceAvailable); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, s.Rebind(
+		return tx.QueryRowContext(ctx, s.db.Rebind(
 			`SELECT EXISTS (SELECT 1 FROM person_sweep_work WHERE person_id = ?)`),
 			personID).Scan(&published)
 	})

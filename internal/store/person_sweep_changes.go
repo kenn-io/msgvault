@@ -8,7 +8,9 @@ import (
 	"slices"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
 const maxPersonSweepChangeScan = 1_000
@@ -53,7 +55,7 @@ func (s *Store) ScanPersonSweepChanges(
 	for rows.Next() {
 		var (
 			change     peoplesweep.ArchiveChange
-			recordedAt requiredTimestamp
+			recordedAt dbcore.RequiredTimestamp
 		)
 		if err := rows.Scan(
 			&change.Sequence, &change.PersonID, &change.SourceLane,
@@ -159,8 +161,8 @@ func (s *Store) coalescePersonSweepChangesTx(
 		return fmt.Errorf("close dirty person sweep high water: %w", err)
 	}
 	for _, person := range dirty {
-		if err := s.upsertPersonSweepWorkTx(
-			ctx, tx, person.personID, person.sequence); err != nil {
+		if err := ledger.PublishWork(
+			ctx, s.coreTx(tx), person.personID, person.sequence, false); err != nil {
 			return err
 		}
 	}
@@ -194,7 +196,7 @@ func (s *Store) coalescePersonSweepPeopleTx(
 		if sequence == 0 {
 			continue
 		}
-		if err := s.upsertPersonSweepWorkTx(ctx, tx, personID, sequence); err != nil {
+		if err := ledger.PublishWork(ctx, s.coreTx(tx), personID, sequence, false); err != nil {
 			return err
 		}
 	}

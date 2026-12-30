@@ -125,6 +125,8 @@ func TestValidatePersonFactCursorBindingRejectsGenerationIdentityMismatch(t *tes
 }
 
 type workerFailureStore struct {
+	trackedWork  bool
+	ensuredWork  []int64
 	cursor       Cursor
 	lease        *Lease
 	claimCalls   int
@@ -148,6 +150,11 @@ type workerFailureStore struct {
 	renewFailure    error
 	failRenewals    atomic.Bool
 	failNextRenewal atomic.Bool
+}
+
+func (s *workerFailureStore) EnsurePersonSweepWork(_ context.Context, personID int64, _ bool) (bool, error) {
+	s.ensuredWork = append(s.ensuredWork, personID)
+	return s.trackedWork, nil
 }
 
 func (s *workerFailureStore) StartPersonSweepRun(context.Context, StartRun) (Run, error) {

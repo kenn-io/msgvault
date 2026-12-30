@@ -23,6 +23,8 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -45,8 +47,7 @@ type personProviderStore interface {
 	RecordPersonInferenceCheck(ctx context.Context, check store.PersonInferenceCheck) error
 	GetPersonInferenceCheck(ctx context.Context, fingerprint string) (*store.PersonInferenceCheck, error)
 	HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error)
-	ListPersonSweepRuns(ctx context.Context, filter peoplesweep.RunFilter) ([]peoplesweep.RunSummary, error)
-	ListPersonSweepAttempts(ctx context.Context, filter peoplesweep.AttemptFilter) ([]peoplesweep.AttemptSummary, error)
+	Core() dbcore.DB
 	EnsurePersonSemanticEmbeddingProfile(ctx context.Context, profile vector.SemanticPersonEmbeddingProfile) (bool, error)
 	ListPersonSemanticEmbeddingProfiles(ctx context.Context) ([]vector.SemanticPersonEmbeddingProfile, error)
 	GrantPersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
@@ -1294,13 +1295,14 @@ func newPersonProviderHistoryCommand(deps personProviderCommandDeps) *cobra.Comm
 				return err
 			}
 			defer cleanup()
-			runs, err := st.ListPersonSweepRuns(command.Context(), peoplesweep.RunFilter{
+			work := sweep.New(st.Core())
+			runs, err := work.ListPersonSweepRuns(command.Context(), peoplesweep.RunFilter{
 				PersonID: personID, ProviderFingerprint: fingerprint, Limit: limit,
 			})
 			if err != nil {
 				return err
 			}
-			attempts, err := st.ListPersonSweepAttempts(command.Context(), peoplesweep.AttemptFilter{
+			attempts, err := work.ListPersonSweepAttempts(command.Context(), peoplesweep.AttemptFilter{
 				PersonID: personID, ProviderFingerprint: fingerprint, Limit: limit,
 			})
 			if err != nil {

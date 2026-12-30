@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 type OperationTokenKeyState string
@@ -143,7 +145,7 @@ func (s *Store) readActiveOperationTokenKey(ctx context.Context, queryer context
 
 func scanOperationTokenKey(sc scanner) (OperationTokenKey, error) {
 	var key OperationTokenKey
-	var created requiredTimestamp
+	var created dbcore.RequiredTimestamp
 	var retired strictOperationNullableTimestamp
 	if err := sc.Scan(&key.KeyID, &key.KeyBytes, &key.State, &created, &retired); err != nil {
 		return OperationTokenKey{}, err

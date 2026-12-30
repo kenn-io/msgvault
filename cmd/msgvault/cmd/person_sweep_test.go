@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -161,7 +162,7 @@ func TestPersonSweepStatusReportsRedactedOperationalState(t *testing.T) {
 	checks, must := assert.New(t), require.New(t)
 	st, personID, config := newPersonSweepCommandStore(t, true)
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
-	_, err := st.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
+	_, err := sweep.New(st.Core()).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
 		ID: "status-run", Kind: peoplesweep.RunScheduled, Mode: peoplesweep.RunIncremental,
 		ProgramFingerprint: "program-safe", CatalogFingerprint: "catalog-safe",
 		ProviderFingerprint: "provider-safe", StartedAt: now,
@@ -206,7 +207,7 @@ func TestPersonSweepHistoryNeverPrintsEvidence(t *testing.T) {
 	checks, must := assert.New(t), require.New(t)
 	st, personID, config := newPersonSweepCommandStore(t, true)
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
-	_, err := st.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
+	_, err := sweep.New(st.Core()).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
 		ID: "history-run", Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 		ProgramFingerprint: "program-safe", CatalogFingerprint: "catalog-safe",
 		ProviderFingerprint: "provider-safe", StartedAt: now,
@@ -384,7 +385,7 @@ func TestPersonSweepShow(t *testing.T) {
 		}},
 	}, nil)
 	must.NoError(err)
-	_, err = st.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
+	_, err = sweep.New(st.Core()).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
 		ID: "run-1", Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 		ProgramFingerprint: "program", CatalogFingerprint: "catalog", ProviderFingerprint: "provider", StartedAt: now,
 	})

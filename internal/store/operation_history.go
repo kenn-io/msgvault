@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 var ErrOperationHistoryConsistencyConflict = errors.New("operation history consistency conflict")
@@ -364,7 +365,7 @@ func scanPersonEnrichmentOperationRun(sc scanner) (operations.Run, error) {
 	var (
 		runID                                      int64
 		durableTrigger, durableState, failureClass string
-		startedAt                                  requiredTimestamp
+		startedAt                                  dbcore.RequiredTimestamp
 		completedAt                                strictOperationNullableTimestamp
 		counters                                   operations.InvocationCounters
 	)

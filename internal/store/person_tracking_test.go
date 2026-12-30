@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -105,7 +107,7 @@ func TestPersonTrackingCreatesSweepWork(t *testing.T) {
 
 	rows, dirtyThrough := personSweepWorkState(t, st, person.ID)
 	checks.Equal(1, rows)
-	checks.Equal(latestPersonSweepSequence(t, st), dirtyThrough)
+	checks.Equal(brieftest.LatestSweepSequence(t, st), dirtyThrough)
 	var cursors int
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT COUNT(*) FROM person_sweep_cursors WHERE person_id = ?`),
@@ -137,8 +139,8 @@ func TestPersonTrackingReenrollmentForcesFreshBackstop(t *testing.T) {
 	st, person := trackedTestPerson(t)
 	_, err := st.SetPersonTrackingContext(t.Context(), person.ID, true)
 	must.NoError(err)
-	key := personSweepConversationCursorKey(person.ID)
-	_, err = st.EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
+	key := brieftest.ConversationCursorKey(person.ID)
+	_, err = sweep.New(st.Core()).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
 	must.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_sweep_cursors SET
 		reconcile_upper_key = 'upper', reconcile_after_key = 'upper',
@@ -150,7 +152,7 @@ func TestPersonTrackingReenrollmentForcesFreshBackstop(t *testing.T) {
 	_, err = st.SetPersonTrackingContext(t.Context(), person.ID, true)
 	must.NoError(err)
 
-	cursor := loadPersonSweepCursor(t, st, key)
+	cursor := brieftest.LoadSweepCursor(t, st, key)
 	checks.Empty(cursor.ReconcileUpperKey)
 	checks.Empty(cursor.ReconcileAfterKey)
 	checks.False(cursor.ReconciliationComplete)
@@ -168,10 +170,10 @@ func TestPersonUntrackingStopsSweep(t *testing.T) {
 	historyBefore := personSweepChangesAfter(t, f.store, f.alicePersonID, 0)
 	requirements.NotEmpty(historyBefore)
 
-	key := personSweepConversationCursorKey(f.alicePersonID)
+	key := brieftest.ConversationCursorKey(f.alicePersonID)
 	key.ProgramFingerprint = "untracking-program"
 	key.CatalogFingerprint = "untracking-catalog"
-	_, err := f.store.EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
+	_, err := sweep.New(f.store.Core()).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
 	requirements.NoError(err)
 
 	state, err := f.store.SetPersonTrackingContext(t.Context(), f.alicePersonID, false)
@@ -180,7 +182,7 @@ func TestPersonUntrackingStopsSweep(t *testing.T) {
 	rows, _ := personSweepWorkState(t, f.store, f.alicePersonID)
 	checks.Zero(rows)
 
-	lease, err := f.store.ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err := sweep.New(f.store.Core()).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: "untracking-worker", LeaseDuration: time.Minute,
 	})
 	requirements.NoError(err)

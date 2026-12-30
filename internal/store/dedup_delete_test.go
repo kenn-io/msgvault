@@ -215,7 +215,7 @@ func TestDeleteDedupedBatchesContext_PostgresCancellationRollsBackEveryBatch(t *
 	t.Cleanup(func() {
 		cancel()
 		_ = blocker.Rollback()
-		waitForPostgreSQLTestGoroutine(t, finished)
+		storetest.WaitForPostgreSQLTestGoroutine(t, finished)
 	})
 	go func() {
 		defer close(finished)

@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -1459,25 +1460,6 @@ func (s *Store) searchMessagesLike(query string, offset, limit int) ([]APIMessag
 
 type nullableTimestamp = sqliteutil.NullableTimestamp
 
-// requiredTimestamp rejects missing or malformed values. Feed watermarks are
-// cursor state, so silently treating corruption as a zero timestamp would make
-// consumers replay or skip data.
-type requiredTimestamp struct {
-	Time time.Time
-}
-
-func (r *requiredTimestamp) Scan(src any) error {
-	var timestamp nullableTimestamp
-	if err := timestamp.Scan(src); err != nil {
-		return fmt.Errorf("content_changed_at: %w", err)
-	}
-	if !timestamp.Valid {
-		return errors.New("content_changed_at is NULL or is not a valid timestamp")
-	}
-	r.Time = timestamp.Time
-	return nil
-}
-
 // scanMessageRows scans the standard message row set
 // (id, source_id, source_message_id, conversation_id, source_conversation_id, subject,
 // message_type, from_email, from_name, from_identifier, from_phone, sent_at,
@@ -2031,7 +2013,7 @@ func (s *Store) ListChangedMessages(
 		var sentAt, receivedAt, internalDate nullableTimestamp
 		var deletedAt, deletedFromSourceAt nullableTimestamp
 		var listID sql.NullString
-		var contentChangedAt requiredTimestamp
+		var contentChangedAt dbcore.RequiredTimestamp
 		if err := rows.Scan(
 			&m.ID,
 			&m.SourceID,

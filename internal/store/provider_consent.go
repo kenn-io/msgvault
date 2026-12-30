@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ConsentPurpose names one exact egress purpose. A grant authorizes only the
@@ -57,7 +59,7 @@ func activeConsentsSQL(purpose ConsentPurpose) string { //nolint:unparam // each
 }
 
 func validateConsentFingerprint(purpose ConsentPurpose, fingerprint string) error {
-	if !validLowerSHA256(fingerprint) {
+	if !dbcore.ValidLowerSHA256(fingerprint) {
 		return fmt.Errorf("%s consent requires a lowercase SHA-256 fingerprint", consentPurposes[purpose].label)
 	}
 	return nil

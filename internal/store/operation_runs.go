@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // ErrOperationRunNotFound reports that a valid operation run ID has no row in
@@ -71,7 +72,7 @@ func (n *strictOperationNullableTimestamp) Scan(src any) error {
 		n.Valid = false
 		return nil
 	}
-	var required requiredTimestamp
+	var required dbcore.RequiredTimestamp
 	if err := required.Scan(src); err != nil {
 		return fmt.Errorf("operation completion timestamp: %w", err)
 	}
@@ -294,7 +295,7 @@ func sourceOperationStatusRun(
 func scanSourceOperationRun(sc scanner) (operations.Run, error) {
 	var (
 		runID        int64
-		startedAt    requiredTimestamp
+		startedAt    dbcore.RequiredTimestamp
 		completedAt  strictOperationNullableTimestamp
 		durableState string
 		processed    int64
@@ -555,7 +556,7 @@ func scanPersonSweepOperationRun(sc scanner) (operations.Run, error) {
 		succeeded      int64
 		failed         int64
 		projected      int64
-		startedAt      requiredTimestamp
+		startedAt      dbcore.RequiredTimestamp
 		completedAt    strictOperationNullableTimestamp
 		failureClass   string
 	)
@@ -815,7 +816,7 @@ func scanCardDAVOperationRun(sc scanner) (operations.Run, error) {
 		connection     string
 		durableTrigger string
 		durableState   string
-		startedAt      requiredTimestamp
+		startedAt      dbcore.RequiredTimestamp
 		finishedAt     strictOperationNullableTimestamp
 		books          int64
 		created        int64
