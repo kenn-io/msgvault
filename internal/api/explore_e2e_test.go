@@ -1388,16 +1388,12 @@ func TestExploreFirstSyncWithEmptyCache(t *testing.T) {
 	engine, err := analytics.Open(t.Context(), dir, path, st.DB(), fixtureEngineOptions)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	checks := 0
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{}, Engine: engine, Logger: testLogger(),
 		Store: &liveExploreSearchStore{mockStore: &mockStore{stats: &StoreStats{}}, archive: st},
-		AnalyticsRefreshPending: func() bool {
-			checks++
-			return checks > 1
-		},
 	})
-	for i, subject := range []string{"Older", "Invoice", "Newest"} {
+	save := func(i int, subject string) {
+		t.Helper()
 		id, err := st.UpsertMessage(&store.Message{
 			SourceID: source.ID, SourceMessageID: fmt.Sprintf("m%d", i+1), MessageType: "email", ConversationID: room,
 			Subject: sql.NullString{String: subject, Valid: true},
@@ -1406,11 +1402,13 @@ func TestExploreFirstSyncWithEmptyCache(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, st.UpsertFTS(id, subject, "", "", "", ""))
 	}
+	save(0, "Older")
+	save(1, "Invoice")
+	save(2, "Newest")
 	page := func(body string, want ...int64) ExploreHTTPResponse {
 		t.Helper()
 		response := postExploreJSON(t, srv, "/api/v1/explore", body)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		assert.Equal(t, "pending", response.Header().Get(analyticsRefreshHeaderName))
 		var result ExploreHTTPResponse
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
 		assert.Empty(t, result.Warnings)
@@ -1420,13 +1418,15 @@ func TestExploreFirstSyncWithEmptyCache(t *testing.T) {
 		}
 		return result
 	}
+	page(fmt.Sprintf(`{"filters":[{"dimension":"account","values":[%q]}]}`, store.VirtualUnattributedKey(source.ID)), 3, 2, 1)
 	first := page(`{"limit":2}`, 3, 2)
 	require.NotNil(t, first.TotalCount)
 	assert.Equal(t, int64(3), *first.TotalCount)
 	assert.True(t, strings.HasPrefix(first.CacheRevision, "live-"))
 	require.NotEmpty(t, first.NextCursor)
 	next := fmt.Sprintf(`{"limit":2,"cursor":%q}`, first.NextCursor)
-	last := page(next, 1)
+	save(-1, "Oldest")
+	last := page(next, 1, 4)
 	assert.Equal(t, first.CacheRevision, last.CacheRevision)
 	assert.Empty(t, last.NextCursor)
 	page(`{"query":"Invoice","search_mode":"full_text"}`, 2)

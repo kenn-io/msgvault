@@ -339,7 +339,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	engine := s.queryEngineForContext(r.Context())
 	vectorSearch := request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid
 	emptyCache := false
-	if cache, ok := engine.(*analytics.Engine); ok && scope == nil && len(request.Filters) == 0 && !vectorSearch {
+	if cache, ok := engine.(*analytics.Engine); ok && scope == nil && !vectorSearch {
 		if archive := cache.ArchiveWhileCacheEmpty(); archive != nil {
 			engine = archive
 			emptyCache = true
@@ -422,6 +422,9 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	}
 	if live && searchSpec.Mode == query.SearchNone && upgradeRevision != "" && upgradeRevision == s.archiveUpgradeExploreRevision(r.Context()) {
 		result.CacheRevision = upgradeRevision
+	} else if emptyCache && searchSpec.Mode == query.SearchNone {
+		// Keep paging through sync writes until a published cache takes over.
+		result.CacheRevision = "live-first-sync"
 	}
 	if snapshotID != "" {
 		s.enrichExploreSemanticRows(result.Rows, prepared.request, snapshotID)
@@ -491,10 +494,6 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	}
 	if prepared.request.SearchMode == exploreSearchModeFullText {
 		response.Warnings = search.LiteralORWarnings(prepared.request.Query)
-	}
-	// A sync may have started after the middleware checked but before the snapshot.
-	if emptyCache && s.analyticsRefreshPending != nil && s.analyticsRefreshPending() {
-		w.Header().Set(analyticsRefreshHeaderName, "pending")
 	}
 	if live && !emptyCache && !archiveEmpty {
 		warning := ""

@@ -11,13 +11,17 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/oauth"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -81,6 +85,41 @@ func TestSyncHTTPUsesOpenArchive(t *testing.T) {
 	assert.Contains(t, stderr.String(), "Error: --refresh-labels requires exactly one configured Gmail source")
 	assert.NotContains(t, stderr.String(), "msg=sql ")
 	require.NoFileExists(t, cfg.DatabaseDSN())
+}
+
+func TestScheduledSyncRefreshPending(t *testing.T) {
+	cfg := sourceTestConfig(t)
+	state := invocationFromContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	analytics := &serveAnalytics{
+		refresher: &backgroundCacheRefresher{},
+		jobs:      daemonanalytics.NewJobs(t.Context(), nil, nil, nil),
+	}
+	dir := cfg.AnalyticsDir()
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := cachepub.CacheStatePath(dir)
+	observed := make(chan bool, 1)
+	getOAuth := func(context.Context, string) (*oauth.Manager, error) {
+		assert.False(t, analytics.refreshPending(dir))
+		assert.NoError(t, os.WriteFile(path, []byte(`{"last_message_id":1}`), 0o600))
+		assert.False(t, analytics.refreshPending(dir))
+		assert.NoError(t, os.WriteFile(path, []byte(`{"last_message_id":0}`), 0o600))
+		observed <- analytics.refreshPending(dir)
+		return nil, errors.New("no credentials")
+	}
+	schedule := newServeSchedule(t.Context(), state, &serveArchive{store: lendTestArchive(t)}, analytics, nil,
+		idletrack.New(0, nil), api.NewSerialOperationGate(), nil, getOAuth)
+	require.NoError(t, state.syncAttempts.Monitor.Refresh(t.Context()))
+	const account = "reader@example.org"
+	require.NoError(t, schedule.primary.AddAccount(account, "0 0 1 1 *"))
+	require.NoError(t, schedule.primary.TriggerSync(account, true))
+	select {
+	case pending := <-observed:
+		assert.True(t, pending)
+	case <-time.After(5 * time.Second):
+		assert.Fail(t, "scheduled sync did not request credentials")
+	}
+	<-schedule.primary.Stop().Done()
+	assert.False(t, analytics.refreshPending(dir))
 }
 
 func TestRunCLISyncRefreshPending(t *testing.T) {
