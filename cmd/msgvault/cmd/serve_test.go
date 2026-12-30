@@ -1057,6 +1057,7 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "forced inside interval", args: []string{"sync-inline", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "default when due", args: []string{"sync-inline"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "archiving remote images skips refresh", args: []string{"archive-remote-images"}},
 		{name: "shutdown skips forced refresh", args: []string{"sync-inline", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

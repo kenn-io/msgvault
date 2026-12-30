@@ -13,7 +13,10 @@ func updateSourceDisplayNameForRegistration(
 	displayName string,
 	logger *slog.Logger,
 ) error {
-	err := st.UpdateSourceDisplayName(sourceID, displayName)
+	return sourceDisplayNameResult(st.UpdateSourceDisplayName(sourceID, displayName), sourceID, logger)
+}
+
+func sourceDisplayNameResult(err error, sourceID int64, logger *slog.Logger) error {
 	if !errors.Is(err, store.ErrSourceSettingsInvalid) {
 		return err
 	}

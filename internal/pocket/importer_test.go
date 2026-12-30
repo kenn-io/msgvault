@@ -69,7 +69,7 @@ func testArchive(t *testing.T, records ...Recording) (*Importer, *store.Store, *
 	t.Helper()
 	st := testutil.NewTestStore(t)
 	source := &archiveSource{account: Account{Email: "owner@example.com", UserID: "user-a"}, records: records, fail: map[string]error{}}
-	_, err := RegisterSource(st, "personal", source.account)
+	_, err := RegisterSource(t.Context(), st, "personal", source.account)
 	require.NoError(t, err)
 	return NewImporter(st, source), st, source
 }
@@ -419,7 +419,7 @@ func TestPocketImportRejectsOtherAccountBeforeWrites(t *testing.T) {
 	rows, err := st.MessageExistsBatch(sources[0].ID, []string{"rec-a"})
 	requirements.NoError(err)
 	assertions.Empty(rows)
-	_, err = RegisterSource(st, "personal", src.account)
+	_, err = RegisterSource(t.Context(), st, "personal", src.account)
 	requirements.Error(err)
 }
 
