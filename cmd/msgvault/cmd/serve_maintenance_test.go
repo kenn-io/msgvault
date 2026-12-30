@@ -190,6 +190,16 @@ func TestMaintenanceManifestDiagnostics(t *testing.T) {
 	_, stderr, err = run("deletion", "list")
 	require.NoError(t, err, stderr)
 	assert.Empty(t, stderr)
+
+	// The client keeps its own valid config while the daemon reloads a bad edit.
+	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte("[log]\nlevel = ]"), 0o600))
+	out, stderr, err = run("deletion", "list", "--json")
+	require.ErrorIs(t, err, errCLISubprocessProxied)
+	assert.Empty(t, out)
+	require.NoError(t, json.Unmarshal([]byte(stderr), &result), stderr)
+	assert.Equal(t, "internal", result.Error.Code)
+	assert.Equal(t, 1, result.Error.ExitCode)
+	assert.Contains(t, result.Error.Message, "prepare command: load config: decode config:")
 }
 
 func TestMaintenanceMarkMissingRelativePathError(t *testing.T) {

@@ -146,7 +146,10 @@ func (a *storeAPIAdapter) runMaintenance(ctx context.Context, command *cobra.Com
 		}
 	}()
 	command.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		return prepareMaintenance(cmd)
+		if err := prepareMaintenance(cmd); err != nil {
+			return fmt.Errorf("prepare command: %w", err)
+		}
+		return nil
 	}
 	if command.Name() == "gc" || command.Name() == mediapurge.CommandName {
 		a.wrapRemoval(command, emit)
@@ -179,12 +182,12 @@ func prepareMaintenance(cmd *cobra.Command) error {
 	state := prepareInvocation(cmd)
 	snapshot, err := config.ReadConfigFile(state.cfg.ConfigFilePath())
 	if err != nil {
-		return err
+		return fmt.Errorf("load config: %w", err)
 	}
 	if snapshot.Exists {
 		cfg, err := state.cfg.ReloadClientConfigFile(snapshot)
 		if err != nil {
-			return err
+			return fmt.Errorf("load config: %w", err)
 		}
 		cfg.Data = state.cfg.Data
 		state.cfg = cfg
@@ -194,6 +197,9 @@ func prepareMaintenance(cmd *cobra.Command) error {
 		level = state.cfg.Log.Level
 	}
 	if err := logging.ValidateLevel(level); err != nil {
+		if state.options.logLevel != "" {
+			return withHint(validationErr(cmd, err), "choose one of: debug, info, warn, error")
+		}
 		return err
 	}
 	trace := state.options.logSQL || state.cfg.Log.SQLTrace
@@ -207,7 +213,7 @@ func prepareMaintenance(cmd *cobra.Command) error {
 	}
 	logs, err := logging.BuildHandler(logging.Options{FileDisabled: true, LevelString: level, LevelOverride: override, HumanConsole: human, Stderr: cmd.ErrOrStderr()})
 	if err != nil {
-		return err
+		return fmt.Errorf("build logger: %w", err)
 	}
 	state.logResult = logs
 	state.logger = slog.New(logs.Handler)
