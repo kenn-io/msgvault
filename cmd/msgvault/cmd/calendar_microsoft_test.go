@@ -17,8 +17,7 @@ import (
 
 func TestMicrosoftCalendarSyncRejectsGoogleOnlyFlags(t *testing.T) {
 	requirements := require.New(t)
-	t.Cleanup(saveCalendarCommandGlobals())
-	cmd := newSyncCalendarLocalCmd()
+	cmd := newSyncCalendarCmd()
 	requirements.NoError(rejectMSCalendarSyncFlags(cmd))
 	requirements.NoError(cmd.Flags().Set("full", "true"))
 	requirements.NoError(rejectMSCalendarSyncFlags(cmd), "a Microsoft sync is always full")
@@ -46,7 +45,7 @@ func TestMicrosoftAccountStaysMicrosoftWhenItsSourcesAreMerged(t *testing.T) {
 	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
 	requirements.NoError(err)
 
-	ok, err := hasMSCalendarSources(st, "me@example.com")
+	ok, err := hasMSCalendarSources(t.Context(), st, "me@example.com")
 	requirements.NoError(err)
 	assert.True(t, ok, "a merged-away account must not fall through to Google sign-in")
 }

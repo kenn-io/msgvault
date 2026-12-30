@@ -316,7 +316,6 @@ var daemonResultCommandLines = [][]string{
 	{"diagnose", "acquisition", "--source-id", "1"},
 	{"mcp", "status"},
 	{"remote", "show"},
-	{"source", "feeds", "list"},
 }
 
 // resultCommandHome points the CLI at a synthetic daemon.

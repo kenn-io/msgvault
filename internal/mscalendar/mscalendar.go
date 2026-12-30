@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 // SourceType is the sources.source_type value for a Graph calendar.
@@ -156,7 +157,7 @@ func register(ctx context.Context, st *store.Store, email string, cals []Calenda
 	sources := make([]*store.Source, 0, len(cals))
 	kept := make([]Calendar, 0, len(cals))
 	for _, cal := range cals {
-		src, err := st.GetOrCreateSource(SourceType, email+"/"+cal.ID)
+		src, err := st.GetOrCreateSourceContext(context.WithoutCancel(ctx), SourceType, email+"/"+cal.ID)
 		if errors.Is(err, store.ErrSourceRetired) {
 			continue
 		}
@@ -185,7 +186,7 @@ func configure(ctx context.Context, st *store.Store, src *store.Source, email st
 	}
 	// Name a new source only, so a name set with update-account survives.
 	if !src.DisplayName.Valid || src.DisplayName.String == "" {
-		if err := st.UpdateSourceDisplayName(src.ID, email+" / "+cal.Name); err != nil {
+		if err := st.UpdateSourceDisplayNameContext(context.WithoutCancel(ctx), src.ID, email+" / "+cal.Name); err != nil {
 			return err
 		}
 	}
@@ -228,7 +229,7 @@ func Sync(ctx context.Context, st *store.Store, c *Client, email string, discove
 	for _, cal := range cals {
 		owned[cal.ID] = cal
 	}
-	known, err := st.GetSourcesByTypeAndAccount(SourceType, email)
+	known, err := st.GetSourcesByTypeAndAccountContext(context.WithoutCancel(ctx), SourceType, email)
 	if err != nil {
 		return nil, err
 	}
@@ -266,31 +267,33 @@ func Sync(ctx context.Context, st *store.Store, c *Client, email string, discove
 }
 
 func retireCalendar(ctx context.Context, st *store.Store, src *store.Source) (err error) {
-	syncID, err := st.StartSync(src.ID, "full")
+	syncID, err := st.StartSyncContext(context.WithoutCancel(ctx), src.ID, "full")
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err != nil {
-			_ = st.FailSync(syncID, err.Error())
+			_ = st.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error())
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &err) }()
 	if _, err := st.ScopedToSync(src.ID, syncID).ReconcileSourceMessageSnapshot(ctx, src.ID, map[string]struct{}{}); err != nil {
 		return err
 	}
-	return st.CompleteSync(syncID, "")
+	return st.CompleteSyncContext(context.WithoutCancel(ctx), syncID, "")
 }
 
 func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.Source, cal Calendar, email string, log *slog.Logger, sum *Summary) (err error) {
-	syncID, err := st.StartSync(src.ID, "full")
+	syncID, err := st.StartSyncContext(context.WithoutCancel(ctx), src.ID, "full")
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err != nil {
-			_ = st.FailSync(syncID, err.Error())
+			_ = st.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error())
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &err) }()
 	scoped := st.ScopedToSync(src.ID, syncID)
 	ec := &eventContext{calendarID: cal.ID, email: email, mailbox: calevent.NormalizeEmail(cal.Owner.Address), zone: cal.Zone}
 	seen := map[string]struct{}{}
@@ -529,7 +532,7 @@ func persistEvent(ctx context.Context, st *store.Store, sourceID int64, ec *even
 	// write below takes the source's account attribution lock.
 	ids := make([]int64, 0, len(participants))
 	for _, p := range participants {
-		id, err := st.EnsureParticipant(p.EmailAddress, p.DisplayName, p.Domain)
+		id, err := st.EnsureParticipantContext(context.WithoutCancel(ctx), p.EmailAddress, p.DisplayName, p.Domain)
 		if err != nil {
 			return "", false, fmt.Errorf("participant: %w", err)
 		}

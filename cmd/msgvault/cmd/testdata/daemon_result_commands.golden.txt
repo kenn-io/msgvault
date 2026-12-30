@@ -79,7 +79,3 @@ $ msgvault remote show
 No default remote configured.
 $ msgvault remote show --json
 {"configured":false,"version":1}
-$ msgvault source feeds list
-No feeds followed. Add one with msgvault source feeds add <url>.
-$ msgvault source feeds list --json
-[]

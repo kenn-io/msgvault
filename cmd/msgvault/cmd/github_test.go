@@ -1,14 +1,11 @@
 package cmd
 
 import (
-	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,19 +16,12 @@ import (
 )
 
 func TestGitHubSyncEmptyTokenPrintsSummary(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	t.Setenv(config.DefaultGitHubTokenEnv, "")
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
-	cfg.Data.DataDir = cfg.HomeDir
-	cfg.Analytics.AutoBuildCache = false
-	cmd := newSyncGitHubCmd()
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	cmd.SetErr(&output)
-	require.Error(t, cmd.Execute())
-	assert.Contains(t, output.String(), "Archived 0 new GitHub messages. Failed: 0; Skipped: 0.")
+	st := testutil.NewTestStore(t)
+	out, stderr, err := runDaemonSource(t.Context(), t, &storeAPIAdapter{store: st, config: sourceTestConfig(t)}, "source", "github", "sync")
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr, "Error: ")
+	assert.Contains(t, out, "Archived 0 new GitHub messages. Failed: 0; Skipped: 0.")
 }
 
 func TestGitHubSyncEarlyFailureDoesNotConfirmNumericIdentity(t *testing.T) {
@@ -66,7 +56,6 @@ func TestGitHubSyncEarlyFailureDoesNotConfirmNumericIdentity(t *testing.T) {
 				return original.RoundTrip(request)
 			})
 			t.Setenv(config.DefaultGitHubTokenEnv, "")
-			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 			cfg := config.NewDefaultConfig()
 			cfg.HomeDir = t.TempDir()
 			cfg.Data.DataDir = cfg.HomeDir
@@ -79,10 +68,8 @@ func TestGitHubSyncEarlyFailureDoesNotConfirmNumericIdentity(t *testing.T) {
 				if mode == "scheduled" {
 					return runConfiguredGitHubSync(ctx, st)
 				}
-				cmd := newSyncGitHubCmd()
-				cmd.SetOut(io.Discard)
-				cmd.SetErr(io.Discard)
-				return cmd.ExecuteContext(ctx)
+				_, _, err := runDaemonSource(ctx, t, &storeAPIAdapter{store: st, config: cfg}, "source", "github", "sync")
+				return err
 			}
 			require.Error(t, run())
 			sources, err := st.ListSourcesContext(t.Context(), "github")

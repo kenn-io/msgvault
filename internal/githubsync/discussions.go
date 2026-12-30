@@ -5,13 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"time"
 
 	"github.com/google/go-github/v93/github"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 type gqlPage struct {
@@ -143,7 +143,7 @@ func (c *Client) discoverDiscussions(ctx context.Context) ([]threadState, error)
 				return result, err
 			}
 			if err != nil {
-				slog.Warn("GitHub left some discussions out of the list", "error", err)
+				sqltrace.FromContext(ctx).Logger.Warn("GitHub left some discussions out of the list", "error", err)
 			}
 			for _, item := range activity.Nodes {
 				found := cmp.Or(item.gqlActivity, item.Discussion)
@@ -179,7 +179,7 @@ func (c *Client) discussionUpdates(ctx context.Context, ids []string) ([]threadS
 		}
 		for i, node := range response.Data.Nodes {
 			if node == nil && response.forbidden(i) {
-				slog.Warn("GitHub refused access to a followed discussion", "discussion", batch[i])
+				sqltrace.FromContext(ctx).Logger.Warn("GitHub refused access to a followed discussion", "discussion", batch[i])
 				continue
 			}
 			if node == nil || node.ID != batch[i] {
