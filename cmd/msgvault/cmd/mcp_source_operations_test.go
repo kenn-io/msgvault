@@ -415,17 +415,22 @@ func TestMCPCacheBuildStatusKeepsUnknownJobRefusal(t *testing.T) {
 }
 
 func TestMCPParticipantIdentityPreservesCacheUnavailableCode(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Logger: slog.New(slog.DiscardHandler)}))
-	result, err := backend.ExecuteOperation(t.Context(), "get_participant_identity", map[string]any{"participant_id": int64(1)})
-	requirements.NoError(err)
-	requirements.NotNil(result)
-	assertions.True(result.IsError)
-	data, err := json.Marshal(result.Output)
-	requirements.NoError(err)
-	assertions.Contains(string(data), "analytical_cache_unavailable")
-	assertions.NotContains(string(data), "Run msgvault")
+	for _, tc := range []struct {
+		mode string
+		code string
+	}{
+		{"", "analytical_cache_unavailable"},
+		{api.AnalyticsModePostgres, "analytical_cache_unsupported"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, AnalyticsMode: tc.mode, Logger: slog.New(slog.DiscardHandler)}))
+			result, err := backend.ExecuteOperation(t.Context(), "get_participant_identity", map[string]any{"participant_id": int64(1)})
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.True(t, result.IsError)
+			assert.Equal(t, operationFailureOutput{Error: tc.code}, result.Output)
+		})
+	}
 }
 
 func TestMCPPromotionSDKPreservesNameDefaultsAndIdempotence(t *testing.T) {

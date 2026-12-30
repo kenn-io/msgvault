@@ -148,16 +148,15 @@ the default SQLite TUI path. The TUI's Senders/Domains/Labels/Time aggregate
 views run as live SQL, so very large archives should be validated with
 realistic data before PostgreSQL becomes your primary backend.
 
-`msgvault build-cache` is SQLite-only — it refuses to run against a
-PostgreSQL `database_url`. This means the Web UI's cache-backed analytical
-surfaces (Explore, including its base listing and its
-grouping/coverage/selection endpoints; Files; the People and domains
-workspaces; and Relationships' ranking, timeline, and identity link/unlink
-cache refresh) have no PostgreSQL equivalent: those endpoints detect the
-missing DuckDB/Parquet cache and return a named unavailable-cache state
-rather than falling back to live SQL. If you see that state on a PostgreSQL
-backend, it is expected — the [cache troubleshooting guidance](/docs/web-ui/#cache-states)
-applies to SQLite archives only.
+`msgvault build-cache` only runs on SQLite archives. On PostgreSQL, the
+Explore (Messages), Files, People, domains, and Relationships ranking and
+timeline endpoints return HTTP 503 with `analytical_cache_unsupported` and
+the message “This feature requires a SQLite archive; this archive uses PostgreSQL”.
+
+Linking or unlinking an identity saves the change and reports `cache_state: "stale"`.
+An explicit refresh at `/api/v1/identity/cache-refresh` returns
+`identity_cache_unsupported` with the message “People and relationship analytics
+are unavailable with PostgreSQL.”
 
 ## Current Scope
 
@@ -180,12 +179,10 @@ Not implemented:
 
 - SQLite to PostgreSQL archive migration.
 - PostgreSQL Parquet or materialized aggregate acceleration.
-- The Web UI's cache-backed analytical surfaces (Explore, including its
-  base listing and its grouping/coverage/selection endpoints; Files; the
-  People and domains workspaces; and Relationships' ranking, timeline, and
-  identity link/unlink cache refresh): these require the DuckDB/Parquet
-  cache, which `build-cache` refuses to build against PostgreSQL, so they
-  return an unavailable-cache state rather than running as live SQL.
+- Explore (listing, grouping, coverage, and selection), Files, People,
+  domains, and Relationships ranking and timeline require the SQLite
+  analytics cache. Their endpoints return `analytical_cache_unsupported`
+  as described in [Storage Differences](#storage-differences).
 - PostgreSQL corruption checks inside `msgvault verify`; use PostgreSQL
   operational tooling such as `pg_amcheck`.
 

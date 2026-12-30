@@ -139,6 +139,19 @@ func TestExploreHybridUnavailable(t *testing.T) {
 	assert.Equal(t, "vector_initializing", body.Error)
 }
 
+func TestExplorePostgreSQLReportsUnsupported(t *testing.T) {
+	t.Parallel()
+	opts := testServerOptions(t, nil)
+	opts.Engine = query.NewPostgreSQLEngine(nil)
+	opts.AnalyticsMode = AnalyticsModePostgres
+	response := postExploreJSON(t, NewServerWithOptions(opts), "/api/v1/explore", `{}`)
+	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+	assert.JSONEq(t, `{
+		"error": "analytical_cache_unsupported",
+		"message": "This feature requires a SQLite archive; this archive uses PostgreSQL"
+	}`, response.Body.String())
+}
+
 func TestExploreUnavailableReturnsNamedReadinessAndRecovery(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)

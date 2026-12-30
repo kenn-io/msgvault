@@ -2190,6 +2190,10 @@ func (s *Server) writeExploreUnavailable(
 	w http.ResponseWriter,
 	readiness cachepub.CacheReadiness,
 ) {
+	if s.analyticsModeForContext(ctx) == AnalyticsModePostgres {
+		apiwire.WriteError(w, http.StatusServiceUnavailable, "analytical_cache_unsupported", "This feature requires a SQLite archive; this archive uses PostgreSQL")
+		return
+	}
 	if s.analyticsCacheInitializingForContext(ctx) {
 		apiwire.WriteJSON(w, http.StatusServiceUnavailable, ExploreCacheUnavailableResponse{
 			Error: "analytical_cache_unavailable", Message: "The analytical cache is being prepared",
