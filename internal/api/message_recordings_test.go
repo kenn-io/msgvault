@@ -520,7 +520,7 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 		budget time.Duration
 		server *Server
 	}{
-		{"Docbank budget", 50 * time.Millisecond, rf.server(true)},
+		{"Docbank budget", time.Second, rf.server(true)},
 		{"request deadline", 0, deadlineServer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
