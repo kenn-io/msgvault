@@ -437,7 +437,6 @@ type ConversationPersistData struct {
 	ConversationType             string
 	Title                        string
 	Participants                 []ConversationParticipantRef
-	PreserveExistingTitle        bool // Keep the first subject of an email thread.
 	PreserveExistingType         bool
 	PreserveExistingParticipants bool
 }
@@ -3184,18 +3183,13 @@ func (s *Store) persistMessageWith(
 	q := boundQuerier{ctx: ctx, q: tx}
 	message := data.Message
 	if data.Conversation != nil {
-		thread := data.Conversation
-		key := s.indexableThreadKey(thread.SourceConversationID)
-		var conversationID int64
-		var err error
-		if thread.PreserveExistingTitle {
-			conversationID, err = ensureConversation(q, s.dialect, message.SourceID, key, thread.Title)
-			if err == nil {
-				err = s.checkEmailThreadPolicy(ctx, tx, message.SourceID, key, conversationID)
-			}
-		} else {
-			conversationID, err = ensureConversationWithTypePolicy(q, s.dialect, message.SourceID, key, thread.ConversationType, thread.Title, thread.PreserveExistingType)
-		}
+		conversationID, err := ensureConversationWithTypePolicy(
+			q, s.dialect, data.Message.SourceID,
+			s.indexableThreadKey(data.Conversation.SourceConversationID),
+			data.Conversation.ConversationType,
+			data.Conversation.Title,
+			data.Conversation.PreserveExistingType,
+		)
 		if err != nil {
 			return 0, fmt.Errorf("ensure conversation: %w", err)
 		}
@@ -5971,30 +5965,6 @@ func (s *Store) ensureConversationPolicyContext(ctx context.Context, sourceID in
 	return id, err
 }
 
-// ErrConversationNeedsClassification asks the caller to classify the thread
-// with EnsureConversation outside the message transaction before retrying.
-var ErrConversationNeedsClassification = errors.New("email thread needs policy classification")
-
-func (s *Store) checkEmailThreadPolicy(ctx context.Context, tx *loggedTx, sourceID int64, key string, conversationID int64) error {
-	// Read settings under the write's identity lock, so a concurrent reload
-	// cannot hide a thread between checking its override and saving its mail.
-	settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
-	if err != nil || len(settings.Overrides) == 0 {
-		return err
-	}
-	var sourceType, identifier string
-	var classified bool
-	if err := tx.QueryRowContext(ctx, `SELECT source_type, identifier,
-		EXISTS(SELECT 1 FROM conversation_policy WHERE conversation_id = ?)
-		FROM sources WHERE id = ?`, conversationID, sourceID).Scan(&sourceType, &identifier, &classified); err != nil {
-		return err
-	}
-	if !classified && configuredConversationTier(settings, sourceType, identifier, key) != "" {
-		return ErrConversationNeedsClassification
-	}
-	return nil
-}
-
 // ensureClassifiedConversationContext updates an existing conversation under
 // the shared policy fence when the update cannot change eligibility, so a
 // re-synced thread does not wait for long analytical reads. Eligibility reads
@@ -6050,8 +6020,10 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 			if err != nil {
 				return err
 			}
-			if configuredConversationTier(settings, sourceType, sourceIdentifier, providerID) != "" {
-				return nil
+			for _, override := range settings.Overrides {
+				if override.SourceType == sourceType && override.SourceIdentifier == sourceIdentifier && override.ConversationID == providerID {
+					return nil
+				}
 			}
 		}
 		if s.ensureConversationFastPathHook != nil {

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -306,6 +308,22 @@ func TestIMAPRetryFailedGroup(t *testing.T) {
 	assert.EqualValues(t, maxHeldMessages, stored)
 }
 
+func TestIMAPRetryReusesAttachmentWrites(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite trigger rejects one email")
+	st, client, opts := imapGroup(t, 2, true)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_invite BEFORE INSERT ON messages WHEN NEW.source_message_id = 'INBOX|2' BEGIN SELECT RAISE(ABORT, 'reject invite'); END`)
+	require.NoError(t, err)
+	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
+	require.NoError(t, os.WriteFile(opts.AttachmentsDir, nil, 0600))
+	logs := newSyncLogCapture(nil)
+	summary, err := New(client, st, opts).WithLogger(logs.logger()).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.MessagesAdded)
+	assert.Equal(t, 1, strings.Count(logs.String(), "attachment=report.bin"))
+	assert.Contains(t, logs.String(), "retrying messages individually")
+	assert.Contains(t, logs.String(), "reject invite")
+}
+
 func TestIMAPCancelDuringGroupPreparation(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
@@ -325,7 +343,12 @@ func TestIMAPCancelDuringGroupPreparation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	var threads int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversations").Scan(&threads))
-	assert.Zero(t, threads)
+	assert.Equal(t, 1, threads, "the first prepared email has a thread but no committed message")
+	summary, err := New(newSyncTestIMAPClient(t, addr), st, &Options{SourceType: sourceTypeIMAP}).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, summary.MessagesAdded)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversations").Scan(&threads))
+	assert.Equal(t, 3, threads, "resuming reuses the prepared thread")
 }
 
 func TestIMAPRemoteImagesBeforeNextCommit(t *testing.T) {
@@ -375,7 +398,7 @@ func TestIMAPGroupByteLimit(t *testing.T) {
 	assert.Equal(t, 2, saved, "commit at the limit before adding the next message")
 }
 
-func TestIMAPSaveWhilePublishingCache(t *testing.T) {
+func TestIMAPReplyWhilePublishingCache(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
 	client := newSyncTestIMAPClient(t, addr)
@@ -385,19 +408,16 @@ func TestIMAPSaveWhilePublishingCache(t *testing.T) {
 	require.NoError(t, err)
 
 	testutil.AppendIMAPRawMessage(t, user, "INBOX", testemail.NewMessage().Subject("Re: First subject").Header("Message-ID", "<reply@example.test>").Header("In-Reply-To", "<root@example.test>").Body("Reply").CRLF().Bytes())
-	testutil.AppendIMAPRawMessage(t, user, "INBOX", testemail.NewMessage().Subject("Unrelated").Header("Message-ID", "<other@example.test>").Body("New thread").CRLF().Bytes())
 	testutil.HoldConversationPolicyFence(t, st, store.ConversationPolicyShared)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second) //nolint:kennlint // deadlinetest: a policy lock upgrade would block until timeout
 	defer cancel()
 	summary, err := New(client, st, opts).Full(ctx, testEmail)
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, summary.MessagesAdded)
-	var messages, threads, original int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM messages), COUNT(*),
-		COUNT(CASE WHEN source_conversation_id = 'root@example.test' AND title = 'First subject' THEN 1 END) FROM conversations`).Scan(&messages, &threads, &original))
-	assert.Equal(t, 3, messages)
-	assert.Equal(t, 2, threads)
-	assert.Equal(t, 1, original)
+	assert.EqualValues(t, 1, summary.MessagesAdded)
+	var messages int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages m JOIN conversations c ON c.id = m.conversation_id
+		WHERE c.source_conversation_id = 'root@example.test' AND c.title = 'First subject'`).Scan(&messages))
+	assert.Equal(t, 2, messages)
 }
 
 func TestIMAPNewThreadPolicyOverride(t *testing.T) {
@@ -410,12 +430,7 @@ func TestIMAPNewThreadPolicyOverride(t *testing.T) {
 			}}
 			_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
 			require.NoError(t, err)
-			if account != testEmail {
-				testutil.HoldConversationPolicyFence(t, st, store.ConversationPolicyShared)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second) //nolint:kennlint // deadlinetest: another account's override must not wait for the fence
-			defer cancel()
-			summary, err := New(client, st, opts).Full(ctx, testEmail)
+			summary, err := New(client, st, opts).Full(t.Context(), testEmail)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, summary.MessagesAdded)
 			var cold bool
