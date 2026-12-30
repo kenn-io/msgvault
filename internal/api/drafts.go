@@ -24,7 +24,7 @@ const (
 )
 
 type DraftRunner interface {
-	RunDraft(context.Context, apiprotocol.DraftRequest, *agentgrant.Grant, func(CLIRunEvent) error) error
+	RunDraft(ctx context.Context, req apiprotocol.DraftRequest, grant *agentgrant.Grant, emit func(CLIRunEvent) error) error
 }
 
 func delegatedDraftAdmitted(operation string, grant *agentgrant.Grant) bool {

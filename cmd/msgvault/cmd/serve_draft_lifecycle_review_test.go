@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
@@ -798,8 +799,9 @@ func TestDraftLifecycleCleanupOutcomeEvidence(t *testing.T) {
 				}
 				eventsCh := make(chan []api.CLIRunEvent, 1)
 				errCh := make(chan error, 1)
+				req := testDraftRequest(t, args)
 				go func() {
-					events, err := runReviewLifecycle(t, fixture.adapter, args...)
+					events, err := runReviewDraft(t.Context(), fixture.adapter, req)
 					eventsCh <- events
 					errCh <- err
 				}()
@@ -890,8 +892,9 @@ func TestDraftLifecycleCleanup(t *testing.T) {
 			if operation == api.DraftEdit {
 				args = append(args, "--body", "FIRST_NAME\nline two")
 			}
+			req := testDraftRequest(t, args)
 			go func() {
-				events, err := runReviewLifecycle(t, fixture.adapter, args...)
+				events, err := runReviewDraft(t.Context(), fixture.adapter, req)
 				eventsCh <- events
 				errCh <- err
 			}()
@@ -1327,8 +1330,12 @@ func createReviewDraft(t *testing.T, fixture draftReplyFixture, adapter *storeAP
 
 func runReviewLifecycle(t *testing.T, adapter *storeAPIAdapter, args ...string) ([]api.CLIRunEvent, error) {
 	t.Helper()
+	return runReviewDraft(t.Context(), adapter, testDraftRequest(t, args))
+}
+
+func runReviewDraft(ctx context.Context, adapter *storeAPIAdapter, req apiprotocol.DraftRequest) ([]api.CLIRunEvent, error) {
 	var events []api.CLIRunEvent
-	err := adapter.RunDraft(t.Context(), testDraftRequest(t, args), nil, func(event api.CLIRunEvent) error {
+	err := adapter.RunDraft(ctx, req, nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})

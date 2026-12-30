@@ -845,17 +845,15 @@ func classifyCLIRunGate(r *http.Request, auth requestAuthentication) (requestGat
 		var req struct {
 			Operation string `json:"operation"`
 		}
-		if json.Unmarshal(body, &req) != nil || auth.Mode == AuthModeDelegated && !delegatedDraftAdmitted(req.Operation, auth.Grant) {
-			return requestGateNone, "", nil
+		if json.Unmarshal(body, &req) == nil && (auth.Mode != AuthModeDelegated || delegatedDraftAdmitted(req.Operation, auth.Grant)) {
+			switch req.Operation {
+			case DraftGet, DraftSendAs:
+				return requestGateAPIRead, "", nil
+			case DraftCompose, DraftReply, DraftForward, DraftEdit, DraftDelete, DraftRecover:
+				return requestGateMutation, "msgvault " + req.Operation, nil
+			}
 		}
-		switch req.Operation {
-		case DraftGet, DraftSendAs:
-			return requestGateAPIRead, "", nil
-		case DraftCompose, DraftReply, DraftForward, DraftEdit, DraftDelete, DraftRecover:
-			return requestGateMutation, "msgvault " + req.Operation, nil
-		default:
-			return requestGateNone, "", nil
-		}
+		return requestGateNone, "", nil
 	}
 	if auth.Mode == AuthModeDelegated {
 		return requestGateNone, "", nil

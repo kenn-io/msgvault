@@ -116,7 +116,8 @@ func TestDraftRouteAdmission(t *testing.T) {
 	t.Parallel()
 	gate := &recordingOperationGate{allow: true}
 	srv, token := newDelegatedTestServerWithGate(t, gate)
-	stub := srv.store.(*stubSourceStore)
+	stub, ok := srv.store.(*stubSourceStore)
+	require.True(t, ok)
 	reader := newRemoteClientFixture(t, false)
 	for _, tc := range []struct {
 		op              string
@@ -192,5 +193,7 @@ func TestDraftRejectsCLIArgumentsAndInjectedOptions(t *testing.T) {
 			assert.Equal(t, tc.code, resp.Error)
 		}
 	}
-	assert.Zero(t, srv.store.(*stubSourceStore).draftCalls)
+	stub, ok := srv.store.(*stubSourceStore)
+	require.True(t, ok)
+	assert.Zero(t, stub.draftCalls)
 }
