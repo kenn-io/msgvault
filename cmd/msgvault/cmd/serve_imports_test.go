@@ -412,8 +412,8 @@ func TestDaemonImportPanicReleasesAttachmentLease(t *testing.T) {
 func TestDaemonImportResolvesPathsLikeCallerShell(t *testing.T) {
 	require := require.New(t)
 	f := newDaemonImportFixture(t)
-	target, caller := t.TempDir(), t.TempDir()
-	for dir, summary := range map[string]string{target: "Followed link", caller: "Collapsed text"} {
+	target, caller, drive := t.TempDir(), t.TempDir(), t.TempDir()
+	for dir, summary := range map[string]string{target: "Followed link", caller: "Collapsed text", drive: "Same drive"} {
 		testutil.WriteFile(t, dir, "events.ics", []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:20270302T120000Z\r\nSUMMARY:"+summary+"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
 	}
 	require.NoError(os.Mkdir(filepath.Join(target, "inside"), 0o700))
@@ -427,6 +427,12 @@ func TestDaemonImportResolvesPathsLikeCallerShell(t *testing.T) {
 		want = "Collapsed text"
 	}
 	require.Equal(1, f.count(t, "messages WHERE subject = '"+want+"'"))
+
+	// Windows reads "C:events.ics" from the caller's directory on that drive.
+	// Elsewhere there is no drive and this is a plain relative path.
+	_, stderr, err = f.runIn(t.Context(), drive, "import-ics", "--identifier=drive", filepath.VolumeName(drive)+"events.ics")
+	require.NoError(err, stderr)
+	require.Equal(1, f.count(t, "messages WHERE subject = 'Same drive'"))
 
 	// An empty path is a mistake, not the caller's directory.
 	_, _, err = f.runIn(t.Context(), target, "import-telegram", "")

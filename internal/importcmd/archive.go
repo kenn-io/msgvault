@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
@@ -44,6 +45,14 @@ type Archive struct {
 func (a Archive) path(name string) string {
 	if name == "" || a.Dir == "" || filepath.IsAbs(name) {
 		return name
+	}
+	if drive := filepath.VolumeName(name); drive != "" {
+		// "C:file" is relative to the caller's directory on that drive, which is
+		// known only for the drive the caller is on.
+		if !strings.EqualFold(drive, filepath.VolumeName(a.Dir)) {
+			return name
+		}
+		return a.Dir + string(filepath.Separator) + name[len(drive):]
 	}
 	if os.IsPathSeparator(name[0]) {
 		return filepath.VolumeName(a.Dir) + name // A rooted Windows path without a drive.
