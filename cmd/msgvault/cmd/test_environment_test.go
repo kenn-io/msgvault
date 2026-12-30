@@ -97,33 +97,6 @@ func useRealCacheRebuild(t *testing.T) {
 	t.Cleanup(func() { buildCacheAfterWrite, buildCacheAfterRemoval = afterWrite, afterRemoval })
 }
 
-// recordCacheRebuilds replaces the analytics cache build for writes to cfg's
-// archive. The result holds one entry for each requested build: the number of
-// messages that the archive had committed by then. A parallel test must not
-// call it.
-func recordCacheRebuilds(t *testing.T, cfg *config.Config) *[]int {
-	t.Helper()
-	var committed []int
-	previous := buildCacheAfterWrite
-	buildCacheAfterWrite = func(ctx context.Context, dbPath, analyticsDir string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
-		assert.Equal(t, cfg.DatabaseDSN(), dbPath)
-		assert.Equal(t, cfg.AnalyticsDir(), analyticsDir)
-		st, err := store.OpenReadOnlyContext(ctx, dbPath)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = st.Close() }()
-		var messages int
-		if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages`).Scan(&messages); err != nil {
-			return nil, err
-		}
-		committed = append(committed, messages)
-		return &cachebuild.Result{ExportedCount: int64(messages)}, nil
-	}
-	t.Cleanup(func() { buildCacheAfterWrite = previous })
-	return &committed
-}
-
 func setupCLITestEnvironment(ctx context.Context, root, home string) error {
 	// Clear the token before launching go env.
 	if err := os.Unsetenv(clirun.EnvBeeperToken); err != nil {

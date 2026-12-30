@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
 	"go.kenn.io/msgvault/internal/mbox"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
@@ -64,11 +65,21 @@ func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 	mboxPath := filepath.Join(tmp, "export.mbox")
 	require.NoError(os.WriteFile(mboxPath, []byte(mbox.String()), 0600), "write mbox")
 
+	sched := scheduler.New(nil)
+	t.Cleanup(func() { <-sched.Stop().Done() })
+	projected := make(chan struct{}, 1)
+	require.NoError(sched.AddJob(scheduler.Job{Name: activityProjectionJob, Run: func(context.Context) error {
+		projected <- struct{}{}
+		return nil
+	}}))
+	f.adapter.embeddingsScheduler = sched
+
 	stdout, stderr, err := f.runIn(t.Context(), tmp, "import-mbox", "--source-type=hey", "--label=hey", "--no-resume", "--checkpoint-interval=1", "me@hey.com", "export.mbox")
 	require.NoError(err, stderr)
 	require.Contains(stdout, "Result: added=2 with_errors=false file=export.mbox\n")
-	require.Contains(stdout, "  Imported:           export.mbox\n", "the caller's own spelling is reported")
+	require.Contains(stdout, "  Imported:           "+mboxPath+"\n")
 	require.NotContains(stdout, "in Thunderbird:")
+	<-projected // The import queues the timeline update.
 
 	f.source(t, "hey", "me@hey.com")
 	require.Equal(2, f.count(t, "messages"))

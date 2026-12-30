@@ -39,8 +39,7 @@ type MboxOptions struct {
 func (a Archive) Mbox(ctx context.Context, opts MboxOptions) (err error) {
 	summarized := false
 	defer func() { err = a.mailInterrupt(ctx, summarized, err) }()
-	shownPath := config.ExpandTilde(fsname.UnquoteWindowsPath(opts.Path))
-	exportPath := a.path(shownPath)
+	exportPath := a.path(config.ExpandTilde(fsname.UnquoteWindowsPath(opts.Path)))
 
 	mboxFiles, err := mboxzip.ResolveMboxExport(ctx, exportPath, a.Config.Data.DataDir, a.Logger)
 	if err != nil {
@@ -109,9 +108,6 @@ func (a Archive) Mbox(ctx context.Context, opts MboxOptions) (err error) {
 		var partial bool
 		if fi, err := os.Stat(mboxPath); err == nil && summary.FinalOffset < fi.Size() {
 			partial = true
-		}
-		if mboxPath == exportPath {
-			mboxPath = shownPath
 		}
 		processedFiles = append(processedFiles, processedFile{Path: mboxPath, Partial: partial})
 
