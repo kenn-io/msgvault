@@ -33,11 +33,24 @@ func TestBuildCache_InterruptedMetadataChangeRefreshesUnsentActivity(t *testing.
 	assert.Zero(t, unsentCount(t, f))
 }
 
+// publishedUnsent keeps the IDs of the fixture that newUnsentCacheFixture copies.
+var publishedUnsent cachetest.UnsentFixture
+
 func newUnsentCacheFixture(t *testing.T) cachetest.UnsentFixture {
 	t.Helper()
-	f := cachetest.NewUnsentSource(t)
-	_, err := BuildAuto(t.Context(), f.DBPath, f.Analytics)
+	dir := publishedCacheCopy(t, "unsent"+os.Getenv("MSGVAULT_FORCE_CSV_SNAPSHOT"), func() string {
+		publishedUnsent = cachetest.NewUnsentSource(t)
+		_, err := BuildAuto(t.Context(), publishedUnsent.DBPath, publishedUnsent.Analytics)
+		require.NoError(t, err)
+		require.NoError(t, publishedUnsent.Store.Close())
+		return filepath.Dir(publishedUnsent.DBPath)
+	})
+	f := publishedUnsent
+	f.DBPath, f.Analytics = filepath.Join(dir, "archive.db"), filepath.Join(dir, "analytics")
+	st, err := store.OpenForTest(t.Context(), f.DBPath)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	f.Store = st
 	clean := NeedsBuild(f.DBPath, f.Analytics)
 	require.False(t, clean.NeedsBuild, "%+v", clean)
 	return f

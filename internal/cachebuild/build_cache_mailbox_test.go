@@ -2,6 +2,7 @@ package cachebuild
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,59 +19,54 @@ import (
 // without a provider ID, without renaming it or touching its messages. An
 // incremental build still refreshes the cached state that adoption changes.
 func TestBuildCacheRefreshesMailboxStateAfterLabelAdoption(t *testing.T) {
-	for _, tc := range []struct {
-		name, providerID, labelType string
-		own                         bool // the message already has an own provider label
-		before, after               string
-	}{
-		{"Receipts", "Label_42", "user", false, "unknown", "outside"},
-		{"INBOX", "INBOX", "system", true, "outside", "inbox"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			requirements := require.New(t)
-			assertions := assert.New(t)
-			root := t.TempDir()
-			path := filepath.Join(root, "archive.db")
-			st := testutil.NewSQLiteTestStoreAt(t, path)
-			src, err := st.GetOrCreateSource("gmail", "gmail@example.test")
-			requirements.NoError(err)
-			conv, err := st.EnsureConversation(t.Context(), src.ID, "thread", "Mailbox fixture")
-			requirements.NoError(err)
-			id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, SourceMessageID: "mail-1", ConversationID: conv, MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), Valid: true}})
-			requirements.NoError(err)
-			var retained int64
-			requirements.NoError(st.DB().QueryRowContext(t.Context(),
-				`INSERT INTO labels (source_id, name, label_type) VALUES (?, ?, ?) RETURNING id`, src.ID, tc.name, tc.labelType).Scan(&retained))
-			labels := []int64{retained}
-			if tc.own {
-				projects, err := st.EnsureLabel(t.Context(), src.ID, "Label_1", "Projects", "user")
-				requirements.NoError(err)
-				labels = append(labels, projects)
-			}
-			requirements.NoError(st.AddMessageLabels(t.Context(), id, labels))
-			analytics := filepath.Join(root, "analytics")
-			_, err = Build(t.Context(), path, analytics, true)
-			requirements.NoError(err)
-			cached := func() string {
-				t.Helper()
-				engine, err := queryanalytics.Open(t.Context(), analytics, path, st.DB())
-				requirements.NoError(err)
-				defer func() { _ = engine.Close() }()
-				page, err := engine.Explore(t.Context(), query.ExploreRequest{})
-				requirements.NoError(err)
-				requirements.Len(page.Rows, 1)
-				return page.Rows[0].InboxState
-			}
-			requirements.Equal(tc.before, cached())
-
-			_, err = st.EnsureLabelsBatch(t.Context(), src.ID, map[string]store.LabelInfo{tc.providerID: {Name: tc.name, Type: tc.labelType}})
-			requirements.NoError(err)
-			result, err := Build(t.Context(), path, analytics, false)
-			requirements.NoError(err)
-			assertions.True(result.IdentityOnly, "a label adoption repairs child datasets")
-			assertions.Equal(tc.after, cached())
-		})
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	root := t.TempDir()
+	path, analytics := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	src, err := st.GetOrCreateSource("gmail", "gmail@example.test")
+	requirements.NoError(err)
+	conv, err := st.EnsureConversation(t.Context(), src.ID, "thread", "Mailbox fixture")
+	requirements.NoError(err)
+	// The first message has no other provider label. The second has one.
+	var ids []int64
+	for i, label := range []struct{ name, labelType string }{{"Receipts", "user"}, {"INBOX", "system"}} {
+		id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, SourceMessageID: fmt.Sprintf("mail-%d", i), ConversationID: conv, MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), Valid: true}})
+		requirements.NoError(err)
+		var retained int64
+		requirements.NoError(st.DB().QueryRowContext(t.Context(),
+			`INSERT INTO labels (source_id, name, label_type) VALUES (?, ?, ?) RETURNING id`, src.ID, label.name, label.labelType).Scan(&retained))
+		requirements.NoError(st.AddMessageLabels(t.Context(), id, []int64{retained}))
+		ids = append(ids, id)
 	}
+	projects, err := st.EnsureLabel(t.Context(), src.ID, "Label_1", "Projects", "user")
+	requirements.NoError(err)
+	requirements.NoError(st.AddMessageLabels(t.Context(), ids[1], []int64{projects}))
+	_, err = Build(t.Context(), path, analytics, true)
+	requirements.NoError(err)
+	cached := func() map[int64]string {
+		t.Helper()
+		engine, err := queryanalytics.Open(t.Context(), analytics, path, st.DB())
+		requirements.NoError(err)
+		defer func() { _ = engine.Close() }()
+		page, err := engine.Explore(t.Context(), query.ExploreRequest{})
+		requirements.NoError(err)
+		states := map[int64]string{}
+		for _, row := range page.Rows {
+			requirements.NotNil(row.AnchorMessageID)
+			states[*row.AnchorMessageID] = row.InboxState
+		}
+		return states
+	}
+	requirements.Equal(map[int64]string{ids[0]: "unknown", ids[1]: "outside"}, cached())
+
+	_, err = st.EnsureLabelsBatch(t.Context(), src.ID, map[string]store.LabelInfo{
+		"Label_42": {Name: "Receipts", Type: "user"}, "INBOX": {Name: "INBOX", Type: "system"}})
+	requirements.NoError(err)
+	result, err := Build(t.Context(), path, analytics, false)
+	requirements.NoError(err)
+	assertions.True(result.IdentityOnly, "a label adoption repairs child datasets")
+	assertions.Equal(map[int64]string{ids[0]: "outside", ids[1]: "inbox"}, cached())
 }
 
 // An incremental build that appends new messages also replaces the cached

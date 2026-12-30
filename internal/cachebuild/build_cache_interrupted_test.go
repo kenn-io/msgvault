@@ -21,8 +21,18 @@ func interruptedSyncStoreFixture(t *testing.T) (
 	dbPath, analyticsDir string, st *store.Store, source *store.Source, yieldedSync func(write string),
 ) {
 	t.Helper()
-	dbPath, analyticsDir, st, source = interruptedSyncSource(t)
-	_, err := Build(t.Context(), dbPath, analyticsDir, false)
+	dir := publishedCacheCopy(t, "interrupted", func() string {
+		dbPath, analyticsDir, st, _ := interruptedSyncSource(t)
+		_, err := Build(t.Context(), dbPath, analyticsDir, false)
+		require.NoError(t, err)
+		require.NoError(t, st.Close())
+		return filepath.Dir(dbPath)
+	})
+	dbPath, analyticsDir = filepath.Join(dir, "msgvault.db"), filepath.Join(dir, "analytics")
+	st, err := store.OpenForTest(t.Context(), dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	source, err = st.GetOrCreateSource("gmail", "reader@example.com")
 	require.NoError(t, err)
 	require.False(t, NeedsBuild(dbPath, analyticsDir).NeedsBuild, "the fresh cache starts current")
 

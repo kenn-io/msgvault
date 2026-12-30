@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestGmailSnippetBackfillInvalidatesAndRebuildsAnalyticsCache(t *testing.T) {
@@ -24,11 +25,7 @@ func TestGmailSnippetBackfillInvalidatesAndRebuildsAnalyticsCache(t *testing.T) 
 	dbPath := filepath.Join(tmpDir, "archive.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
 
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchemaContext(ctx))
-
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	src, err := st.GetOrCreateSource("gmail", "cache-snippet@example.com")
 	require.NoError(err)
 	convID, err := st.EnsureConversation(ctx, src.ID, "thread-cache-1", "Cache Thread")
