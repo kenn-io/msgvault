@@ -141,6 +141,9 @@ func TestCallSyncSQLDiagnostics(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, stderr, "FROM sources")
 		assert.NotContains(t, stderr, "synthetic-token")
+		if flag == "--verbose" {
+			assert.Contains(t, stderr, "sql tx begin")
+		}
 	}
 	_, stderr, err := runManualCallSync(t, a, "sync-twilio")
 	require.NoError(t, err)
@@ -155,10 +158,11 @@ func TestCallSyncProviderTimeout(t *testing.T) {
 		})}
 		return twilio.NewClient(opts)
 	}
-	_, stderr, err := runManualCallSync(t, a, "sync-twilio", "--probe")
+	_, stderr, err := runManualCallSync(t, a, "sync-twilio", "--log-sql")
 	require.EqualError(t, err, cliSubprocessExitSentinel)
 	assert.Contains(t, stderr, "read response: context deadline exceeded")
 	assert.NotContains(t, stderr, "daemon status")
+	assert.Contains(t, stderr, "UPDATE sync_runs SET status")
 }
 
 func TestCallSyncStreamFailure(t *testing.T) {

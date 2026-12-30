@@ -86,6 +86,11 @@ func WithLogger(ctx context.Context, logger *slog.Logger, opts Options) context.
 	return context.WithValue(ctx, requestLogKey{}, requestLog{logger, defaults(opts)})
 }
 
+// Logger returns the transaction logger for this request.
+func Logger(ctx context.Context) *slog.Logger {
+	return logFor(ctx).Logger
+}
+
 func logFor(ctx context.Context) requestLog {
 	if log, ok := ctx.Value(requestLogKey{}).(requestLog); ok {
 		return log
