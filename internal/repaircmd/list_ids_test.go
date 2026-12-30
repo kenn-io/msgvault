@@ -37,7 +37,7 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision, beforeCacheState.DerivedDataRevision)
 
 	var dryRunOut bytes.Buffer
-	dryRunCmd := localCommands(cfg).ListIDs()
+	dryRunCmd := localCommands(t, cfg).ListIDs()
 	dryRunCmd.SetArgs([]string{})
 	dryRunCmd.SetOut(&dryRunOut)
 	require.NoError(dryRunCmd.ExecuteContext(t.Context()))
@@ -54,7 +54,7 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 		"dry run must not initialize schema or apply pending migrations")
 
 	var applyOut bytes.Buffer
-	applyCmd := localCommands(cfg).ListIDs()
+	applyCmd := localCommands(t, cfg).ListIDs()
 	applyCmd.SetArgs([]string{"--apply"})
 	applyCmd.SetOut(&applyOut)
 	require.NoError(applyCmd.ExecuteContext(t.Context()))
@@ -71,7 +71,7 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 	assert.Equal(beforeRevision+1, afterCacheState.DerivedDataRevision)
 
 	var noChangeOut bytes.Buffer
-	noChangeCmd := localCommands(cfg).ListIDs()
+	noChangeCmd := localCommands(t, cfg).ListIDs()
 	noChangeCmd.SetArgs([]string{"--apply"})
 	noChangeCmd.SetOut(&noChangeOut)
 	require.NoError(noChangeCmd.ExecuteContext(t.Context()))
@@ -90,7 +90,7 @@ func TestRunRepairListIDsLocalApplySurfacesCacheRefreshFailure(t *testing.T) {
 	messageIDs := newListIDRepairArchive(t, cfg)
 	require.NoError(os.WriteFile(cfg.AnalyticsDir(), []byte("not a directory"), 0o600))
 
-	cmd := localCommands(cfg).ListIDs()
+	cmd := localCommands(t, cfg).ListIDs()
 	cmd.SetArgs([]string{"--apply"})
 	cmd.SetOut(&bytes.Buffer{})
 	err := cmd.ExecuteContext(t.Context())

@@ -166,7 +166,10 @@ func (s sizedAttachmentStore) OpenStream(context.Context, string) (io.ReadCloser
 	return io.NopCloser(strings.NewReader("attachment")), s.size, nil
 }
 
-func TestRemoteClientLimits(t *testing.T) {
+func TestRemoteClientLimits(t *testing.T) { //nolint:paralleltest // swaps the package-level remoteMessageBytes
+	limit := remoteMessageBytes
+	remoteMessageBytes = 64 << 10
+	t.Cleanup(func() { remoteMessageBytes = limit })
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newRemoteClientFixture(t, false)

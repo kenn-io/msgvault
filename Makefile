@@ -141,6 +141,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/chatsync \
 	./internal/chatwoot \
 	./internal/circleback \
+	./internal/cliarchive \
 	./internal/cliauth \
 	./internal/cliscope \
 	./internal/collectionops \

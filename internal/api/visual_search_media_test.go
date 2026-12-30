@@ -76,6 +76,7 @@ func (imageQueryTestBackend) LoadOwnerVector(context.Context, visual.GenerationI
 }
 
 func TestLargeVisualQueryUsesActiveProviderPolicy(t *testing.T) {
+	t.Parallel()
 	var imageBytes bytes.Buffer
 	require.NoError(t, png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 4001, 4000))))
 	provider, err := visual.NewKitProvider("kit", "https://embed.example.com/v1", "model", 2, "", nil, "generation")

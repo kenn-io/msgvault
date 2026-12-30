@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
@@ -21,7 +22,12 @@ func TestRepairDerivedAttachmentMessage(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	testutil.SkipIfPostgres(t, "command fixture opens its own local SQLite archive")
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	stubMaintenanceCache(t, func(_ context.Context, emit func(api.CLICacheBuildEvent) error) error {
+		if err := emit(api.CLICacheBuildEvent{Type: "stdout", Data: "building cache\n"}); err != nil {
+			return err
+		}
+		return emit(api.CLICacheBuildEvent{Type: "stderr", Data: "cache warning\n"})
+	})
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
@@ -38,21 +44,19 @@ func TestRepairDerivedAttachmentMessage(t *testing.T) {
 	require.NoError(err)
 	ids, err := st.MessageExistsBatch(source.ID, []string{"local-attachment"})
 	require.NoError(err)
-	require.NoError(st.Close())
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	a := &storeAPIAdapter{store: st, config: cfg}
 	for range 2 {
-		root := newTestRootCmd()
-		root.AddCommand(newRepairDerivedCmd())
-		root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-		root.SetArgs([]string{"repair-derived", "--attachment-message", "local-attachment", "--source-id", strconv.FormatInt(source.ID, 10)})
-		var out bytes.Buffer
-		root.SetOut(&out)
-		root.SetErr(&out)
-		require.NoError(root.Execute())
-		assert.Contains(out.String(), "Attachments restored")
+		req := api.CLIRunRequest{Args: []string{"repair-derived", "--attachment-message", "local-attachment", "--source-id", strconv.FormatInt(source.ID, 10)}}
+		streams := map[string]string{}
+		err := a.RunCLICommand(t.Context(), req, func(event api.CLIRunEvent) error {
+			streams[event.Type] += event.Data
+			return nil
+		})
+		require.NoError(err, streams)
+		assert.Equal("Attachments restored\nbuilding cache\n", streams["stdout"])
+		assert.Equal("cache warning\n", streams["stderr"])
 	}
-	st, err = store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	defer func() { require.NoError(st.Close()) }()
 	refs, err := st.MessageMIMEAttachmentsContext(t.Context(), ids["local-attachment"])
 	require.NoError(err)
 	require.Len(refs, 1)

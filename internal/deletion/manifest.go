@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -385,11 +386,21 @@ func PersistedStatuses() []Status { return slices.Clone(persistedStatuses) }
 // Manager handles deletion manifest files.
 type Manager struct {
 	baseDir string // ~/.msgvault/deletions
+	logger  *log.Logger
 }
 
 // NewManager creates a deletion manager.
 func NewManager(baseDir string) (*Manager, error) {
-	m := &Manager{baseDir: baseDir}
+	return NewManagerWithLogger(baseDir, nil)
+}
+
+// NewManagerWithLogger sends manifest diagnostics to the caller's logger.
+func NewManagerWithLogger(baseDir string, logger *slog.Logger) (*Manager, error) {
+	m := &Manager{baseDir: baseDir, logger: log.Default()}
+	if logger != nil {
+		// Match the level used by log.Printf when slog is the process logger.
+		m.logger = slog.NewLogLogger(logger.Handler(), slog.LevelInfo)
+	}
 
 	for _, status := range persistedStatuses {
 		if err := os.MkdirAll(m.dirForStatus(status), 0755); err != nil {
@@ -440,7 +451,7 @@ func (m *Manager) acquireManifestLock(id string) (*flock.Flock, error) {
 // SecureReplaceFile. Readers see complete contents, and a symlink or junction at
 // path is refused. Callers must hold the per-manifest lock and verify the
 // destination's presence under that lock to avoid resurrecting a moved manifest.
-func writeManifestAtomic(manifest *Manifest, path string) error {
+func (m *Manager) writeManifestAtomic(manifest *Manifest, path string) error {
 	data, err := json.Marshal(manifest, jsontext.WithIndent("  "), json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true))
 	if err != nil {
 		return err
@@ -448,15 +459,11 @@ func writeManifestAtomic(manifest *Manifest, path string) error {
 	if err := fileutil.SecureReplaceFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("publish manifest: %w", err)
 	}
-	removeCheckpointJournal(path, manifest.ID, "published")
-	return nil
-}
-
-func removeCheckpointJournal(path, id, action string) {
 	if err := os.Remove(journalPath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("WARNING: %s manifest %s but could not remove checkpoint journal: %v",
-			action, id, err)
+		m.logger.Printf("WARNING: published manifest %s but could not remove checkpoint journal: %v",
+			manifest.ID, err)
 	}
+	return nil
 }
 
 // WriteInProgressCheckpoint appends progress under the cancellation lock.
@@ -469,7 +476,7 @@ func (m *Manager) WriteInProgressCheckpoint(manifest *Manifest, id string, faile
 // WriteInProgressManifest publishes the full terminal state under the cancellation lock.
 func (m *Manager) WriteInProgressManifest(manifest *Manifest, id string) error {
 	return m.writeInProgress(id, func(path string) error {
-		return writeManifestAtomic(manifest, path)
+		return m.writeManifestAtomic(manifest, path)
 	})
 }
 
@@ -528,7 +535,7 @@ func (m *Manager) FinalizeInProgress(id string, target Status) error {
 	}
 	pendingPath := filepath.Join(m.dirForStatus(StatusPending), id+".json")
 	if err := os.Remove(pendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("WARNING: finalized manifest %s but could not remove stale pending copy: %v",
+		m.logger.Printf("WARNING: finalized manifest %s but could not remove stale pending copy: %v",
 			id, err)
 	}
 	return nil
@@ -612,7 +619,7 @@ func (m *Manager) ClaimManifestWithDigest(id string, method Method, expectedDige
 			continue
 		}
 		if err := os.Remove(pendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("WARNING: manifest %s is %s but stale pending copy could not be removed: %v",
+			m.logger.Printf("WARNING: manifest %s is %s but stale pending copy could not be removed: %v",
 				id, status, err)
 		}
 		if status == StatusFailed {
@@ -700,7 +707,7 @@ func (m *Manager) resumeClaimedManifest(manifest *Manifest, inProgressPath strin
 	}
 	manifest.Status = StatusInProgress
 	if needsWrite {
-		if err := writeManifestAtomic(manifest, inProgressPath); err != nil {
+		if err := m.writeManifestAtomic(manifest, inProgressPath); err != nil {
 			return nil, fmt.Errorf("persist resumed execution for %s: %w", manifest.ID, err)
 		}
 	}
@@ -720,11 +727,11 @@ func (m *Manager) claimPendingManifest(
 ) (*Manifest, error) {
 	manifest.bindLegacySource(source)
 	manifest.Status, manifest.Execution = StatusInProgress, &Execution{StartedAt: time.Now(), Method: method}
-	if err := writeManifestAtomic(manifest, inProgressPath); err != nil {
+	if err := m.writeManifestAtomic(manifest, inProgressPath); err != nil {
 		return nil, fmt.Errorf("claim manifest %s into in_progress: %w", manifest.ID, err)
 	}
 	if err := os.Remove(pendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.Printf("WARNING: claimed manifest %s but could not remove stale pending file: %v",
+		m.logger.Printf("WARNING: claimed manifest %s but could not remove stale pending file: %v",
 			manifest.ID, err)
 	}
 	return manifest, nil
@@ -854,14 +861,14 @@ func (m *Manager) listManifests(status Status) ([]*Manifest, error) {
 		}
 		id := strings.TrimSuffix(e.Name(), ".json")
 		if err := ValidateManifestID(id); err != nil {
-			log.Printf("WARNING: skipping invalid manifest filename %s: %v", e.Name(), err)
+			m.logger.Printf("WARNING: skipping invalid manifest filename %s: %v", e.Name(), err)
 			continue
 		}
 
 		path := filepath.Join(dir, e.Name())
 		manifest, err := LoadManifest(path)
 		if err != nil {
-			log.Printf("WARNING: skipping invalid manifest %s: %v", path, err)
+			m.logger.Printf("WARNING: skipping invalid manifest %s: %v", path, err)
 			continue
 		}
 		manifests = append(manifests, manifest)
@@ -1029,7 +1036,7 @@ func (m *Manager) cancelManifestLocked(id string) error {
 		if fromStatus != StatusPending {
 			pendingPath := filepath.Join(m.dirForStatus(StatusPending), id+".json")
 			if err := os.Remove(pendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				log.Printf("WARNING: cancelled manifest %s but could not remove stale pending copy: %v",
+				m.logger.Printf("WARNING: cancelled manifest %s but could not remove stale pending copy: %v",
 					id, err)
 			}
 		}
@@ -1039,7 +1046,7 @@ func (m *Manager) cancelManifestLocked(id string) error {
 			return fmt.Errorf("reload manifest %s after move: %w", id, err)
 		}
 		manifest.Status = StatusCancelled
-		if err := writeManifestAtomic(manifest, toPath); err != nil {
+		if err := m.writeManifestAtomic(manifest, toPath); err != nil {
 			return fmt.Errorf("update inline status for %s: %w", id, err)
 		}
 		return nil

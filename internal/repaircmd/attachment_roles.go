@@ -23,7 +23,7 @@ Changes are written immediately. Interrupted runs resume from saved progress;
 completed runs return at once. The command works entirely offline.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !c.IsSubprocess() {
+			if c.Proxy != nil {
 				return c.Proxy(cmd, args)
 			}
 			return c.runAttachmentRoles(cmd)
@@ -36,12 +36,7 @@ func (c Commands) runAttachmentRoles(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	st, cleanup, err := rt.OpenWritable(cmd.Context())
-	if err != nil {
-		return fmt.Errorf("open archive for attachment role repair: %w", err)
-	}
-	defer cleanup()
-
+	st := rt.Store
 	summary, err := repairHistoricalAttachmentRoles(cmd.Context(), st, rt.Logger)
 	if err != nil {
 		return err

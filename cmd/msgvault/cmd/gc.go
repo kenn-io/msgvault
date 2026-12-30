@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -9,7 +8,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func newGCCmd() *cobra.Command {
+func newGCCmd(st *store.Store) *cobra.Command {
 	options := deletioncmd.GCOptions{}
 	cmd := &cobra.Command{
 		Use:   "gc",
@@ -32,25 +31,25 @@ explicitly opt out of the backup. This command never deletes remote messages.`,
 			if _, err := store.NormalizeGCLabels(options.Labels); err != nil {
 				return usageErr(cmd, err)
 			}
-			if !isDaemonCLISubprocess() {
-				if !options.Yes {
-					confirmed, err := deletioncmd.ConfirmPurge(cmd.InOrStdin(), cmd.OutOrStdout())
-					if err != nil {
-						return err
-					}
-					if !confirmed {
-						if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Aborted."); err != nil {
-							return fmt.Errorf("write GC aborted summary: %w", err)
-						}
-						return nil
-					}
-					if err := cmd.Flags().Set("yes", "true"); err != nil {
-						return fmt.Errorf("record GC confirmation: %w", err)
-					}
-				}
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			if st != nil {
+				return options.Run(cmd.Context(), st, invocationFromCommand(cmd).cfg, cmd.InOrStdin(), cmd.OutOrStdout())
 			}
-			return runGCLocal(cmd, options)
+			if !options.Yes {
+				confirmed, err := deletioncmd.ConfirmPurge(cmd.InOrStdin(), cmd.OutOrStdout())
+				if err != nil {
+					return err
+				}
+				if !confirmed {
+					if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Aborted."); err != nil {
+						return fmt.Errorf("write GC aborted summary: %w", err)
+					}
+					return nil
+				}
+				if err := cmd.Flags().Set("yes", "true"); err != nil {
+					return fmt.Errorf("record GC confirmation: %w", err)
+				}
+			}
+			return runDaemonCLICommandHTTPFromCobra(cmd, args)
 		},
 	}
 	cmd.Flags().BoolVarP(&options.Yes, "yes", "y", false, "skip confirmation prompt")
@@ -64,21 +63,6 @@ explicitly opt out of the backup. This command never deletes remote messages.`,
 	return cmd
 }
 
-func runGCLocal(cmd *cobra.Command, options deletioncmd.GCOptions) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	cfg := state.cfg
-	ctx := cmd.Context()
-	st, cleanup, err := openWritableStoreAndInitForInvocation(ctx, state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	return options.Run(ctx, st, cfg, cmd.InOrStdin(), cmd.OutOrStdout())
-}
-
 func init() {
-	rootCmd.AddCommand(newGCCmd())
+	rootCmd.AddCommand(newGCCmd(nil))
 }

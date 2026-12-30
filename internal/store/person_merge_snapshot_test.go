@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"sort"
 	"testing"
 
@@ -13,7 +12,7 @@ import (
 func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "capture.db"))
+	st := sqliteTestStore(t)
 
 	survivorParticipant, err := st.EnsureParticipant("survivor@example.com", "Survivor", "example.com")
 	require.NoError(err)
@@ -102,7 +101,7 @@ func TestCapturePersonMergeSnapshotIncludesRootsBindingsAndReferencedRows(t *tes
 }
 
 func TestPersonMergeTableInventoryClassifiesEveryPersonReference(t *testing.T) {
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "inventory.db"))
+	st := sqliteTestStore(t)
 	assertPersonMergeTableInventory(t, st)
 }
 

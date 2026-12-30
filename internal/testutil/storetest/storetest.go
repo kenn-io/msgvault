@@ -33,7 +33,13 @@ type Fixture struct {
 // ("test@example.com") and one default conversation.
 func New(t *testing.T) *Fixture {
 	t.Helper()
-	st := testutil.NewTestStore(t)
+	return NewOn(t, testutil.NewTestStore(t))
+}
+
+// NewOn is New on an existing store that has neither the source nor its
+// default conversation.
+func NewOn(t *testing.T, st *store.Store) *Fixture {
+	t.Helper()
 	source, err := st.GetOrCreateSource("gmail", OwnerAddress)
 	require.NoError(t, err, "setup: GetOrCreateSource")
 	convID, err := st.EnsureConversation(t.Context(), source.ID, "default-thread", "Default Thread")

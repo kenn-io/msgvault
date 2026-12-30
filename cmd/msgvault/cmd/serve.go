@@ -2478,6 +2478,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if api.IsCLIRunMessageSend(req.Args) {
 		return a.runCLIMessageSend(ctx, req, emit)
 	}
+	if command, args := a.maintenanceCommand(req); command != nil {
+		return a.runMaintenance(ctx, command, args, emitSubprocess)
+	}
 	if command := a.newDaemonChatSyncCmd(req.Args); command != nil {
 		return a.runDaemonChatSync(ctx, command, emitSubprocess)
 	}
@@ -2512,7 +2515,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return nil
 	}
 	if !attachmentProducingCommand(req.Args) {
-		if !attachmentRemovalCommand(req.Args) {
+		if len(req.Args) == 0 || req.Args[0] != removeAccountCommandName {
 			return runSubprocess(ctx)
 		}
 		emitWarning := func(message string) error {
