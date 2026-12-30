@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -12,13 +11,12 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper"
-	"go.kenn.io/msgvault/internal/beeper/desktop"
-	"go.kenn.io/msgvault/internal/beepercmd"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-func newSyncBeeperReanchorCmd() *cobra.Command {
+func newSyncBeeperReanchorCmd(run func(*cobra.Command, chatsync.BeeperReanchorOptions) (*beeper.ReanchorReport, error)) *cobra.Command {
 	var account string
 	var apply bool
 	var anchors []string
@@ -61,28 +59,10 @@ Examples:
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			if !isDaemonCLISubprocess() {
+			if run == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-
-			state := invocationFromCommand(cmd)
-			if state == nil || state.cfg == nil {
-				return errors.New("configuration is unavailable")
-			}
-			imp, accountIDs, cleanup, err := openBeeperImporter(cmd.Context(), account, state, apply)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-
-			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping...")
-			defer stop()
-
-			report, reanchorErr := imp.Reanchor(ctx, beeper.ReanchorOptions{
-				AccountID:   accountIDs[0],
-				Apply:       apply,
-				Resolutions: resolutions,
-			})
+			report, reanchorErr := run(cmd, chatsync.BeeperReanchorOptions{Account: account, Apply: apply, Resolutions: resolutions})
 			if report != nil {
 				if writeErr := writeBeeperReanchorReport(cmd.OutOrStdout(), report, anchors, jsonOutput); writeErr != nil {
 					return errors.Join(reanchorErr, writeErr)
@@ -97,31 +77,6 @@ Examples:
 	cmd.Flags().StringArrayVar(&anchors, "anchor", nil, "Explicit resolution for a chat (repeatable: <chatID>=<liveID> or <chatID>=<archivedID>:<liveID> [resumes after chosen message; older unarchived gaps stay missing—use backfill to import them], <chatID>=keep-history [skips existing unarchived live messages], or <chatID>=backfill [imports live history; may duplicate unmatched archived messages])")
 	cmd.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output the re-anchor report as JSON")
 	return cmd
-}
-
-// openBeeperImporter opens the archive, loads the token and resolves account,
-// which may be history-only. cleanup closes the store.
-func openBeeperImporter(ctx context.Context, account string, state *invocation, writable bool) (imp *beeper.Importer, accountIDs []string, cleanup func(), err error) {
-	cfg := state.cfg
-	open := openInitializedStoreForInvocation
-	if writable {
-		open = openWritableStoreAndInitForIngestInvocation
-	}
-	s, cleanup, err := open(ctx, state)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	token, err := desktop.LoadToken(cfg.TokensDir())
-	if err != nil {
-		cleanup()
-		return nil, nil, nil, err
-	}
-	accountIDs, err = beepercmd.ResolveAccounts(ctx, s, []string{account}, cfg, true)
-	if err != nil {
-		cleanup()
-		return nil, nil, nil, err
-	}
-	return beeper.NewImporter(s, beeperClient(cfg, token)), accountIDs, cleanup, nil
 }
 
 func parseBeeperAnchorFlags(specs []string) (map[string]beeper.AnchorResolution, error) {

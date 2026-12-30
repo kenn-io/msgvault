@@ -22,9 +22,23 @@ import (
 )
 
 type inlineCacheBackfillClient struct {
-	inlineProbeClient
+	inline.Client
 
-	media inline.Media
+	account inline.Account
+	page    inline.Page
+	media   inline.Media
+}
+
+func (c *inlineCacheBackfillClient) Me(context.Context) (inline.Account, error) {
+	return c.account, nil
+}
+
+func (c *inlineCacheBackfillClient) Conversation(_ context.Context, id int64) (inline.Conversation, error) {
+	return inline.Conversation{ID: id}, nil
+}
+
+func (c *inlineCacheBackfillClient) Messages(context.Context, int64, int64) (inline.Page, error) {
+	return c.page, nil
 }
 
 func (c *inlineCacheBackfillClient) Files(context.Context, int64, []int64) ([]inline.Media, error) {

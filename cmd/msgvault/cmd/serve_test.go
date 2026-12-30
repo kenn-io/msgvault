@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/apiwire"
 	"go.kenn.io/msgvault/internal/api/queryapi"
 	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
@@ -1041,26 +1042,23 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		interval    time.Duration
 		shutdown    bool
 		disableAuto bool
-		childError  error
 		wantQueued  bool
 		wantMode    daemonanalytics.RefreshMode
 	}{
-		{name: "default inside interval", args: []string{"sync-discord"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "default inside interval", args: []string{"sync-chatwoot"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline default inside interval", args: []string{"sync-inline"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline media backfill", args: []string{"backfill-inline-media"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "inline media partial failure", args: []string{"backfill-inline-media"}, childError: errors.New("partial backfill"), wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline force with auto disabled", args: []string{"sync-inline", "--build-cache"}, disableAuto: true, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "inline media force with auto disabled", args: []string{"backfill-inline-media", "--build-cache"}, disableAuto: true, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "inline skip", args: []string{"sync-inline", "--no-build-cache"}},
 		{name: "inline media skip", args: []string{"backfill-inline-media", "--no-build-cache"}},
-		{name: "inline partial failure", args: []string{"sync-inline"}, childError: errors.New("partial sync"), wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "inline probe", args: []string{"sync-inline", "--probe"}},
 		{name: "inline explicit probe", args: []string{"sync-inline", "--probe=true"}},
 		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "forced inside interval", args: []string{"sync-discord", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
+		{name: "forced inside interval", args: []string{"sync-chatwoot", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "default when due", args: []string{"sync-calendar"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
-		{name: "skip when due", args: []string{"sync-discord", "--no-build-cache"}},
-		{name: "shutdown skips forced refresh", args: []string{"sync-discord", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
+		{name: "skip when due", args: []string{"sync-chatwoot", "--no-build-cache"}},
+		{name: "shutdown skips forced refresh", args: []string{"sync-chatwoot", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
@@ -1082,6 +1080,9 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 				require.True(jobs.WaitContext(cleanupCtx), "cache worker stopped")
 			})
 			adapter := &storeAPIAdapter{store: s, config: c, cacheJobs: jobs}
+			// Inline runs in the daemon. It fails here without an account, and a
+			// failed sync still refreshes the cache for what it stored.
+			inline := strings.Contains(test.args[0], "inline")
 			runnerCalled := false
 			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: test.args}, nil,
 				func(_ context.Context, args []string, _ map[string]string, _ string, _ func(string, string) error) error {
@@ -1091,10 +1092,14 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 					if test.shutdown {
 						cancel()
 					}
-					return test.childError
+					return nil
 				})
-			require.ErrorIs(err, test.childError)
-			assert.True(runnerCalled)
+			if inline {
+				require.ErrorContains(err, "no Inline accounts configured")
+			} else {
+				require.NoError(err)
+			}
+			assert.Equal(!inline, runnerCalled)
 			assert.Equal(test.wantQueued, jobs.Active())
 			if test.wantQueued {
 				select {
@@ -1399,7 +1404,7 @@ func TestStoreAPIAdapterRunCLICommandDefersPackingForAllowlistedCommands(t *test
 		},
 		{
 			name:           "allowlisted failure",
-			args:           []string{"sync-discord", "example-guild"},
+			args:           []string{"sync-chatwoot", "example"},
 			predecessorErr: errors.New("command subprocess failed"),
 			wantPending:    true,
 		},
@@ -2314,14 +2319,10 @@ func TestRunScheduledSyncUsesSharedDiscordImporterAndRebuildsOnce(t *testing.T) 
 
 			var imported []int64
 			importDiscordSourceForScheduledRun = func(
-				_ context.Context, gotStore *store.Store, gotSource *store.Source,
-				deps discordCommandDeps, full bool, after time.Time, progress func(string),
+				runner chatsync.Runner, _ context.Context, gotSource *store.Source, opts chatsync.DiscordOptions,
 			) (*discord.ImportSummary, error) {
-				assert.Same(st.Store, gotStore)
-				assert.False(full)
-				assert.True(after.IsZero())
-				assert.Nil(progress)
-				assert.NotNil(deps.tokenManager)
+				assert.Same(st.Store, runner.Store)
+				assert.Equal(chatsync.DiscordOptions{}, opts)
 				imported = append(imported, gotSource.ID)
 				return &discord.ImportSummary{}, tc.importErr
 			}
@@ -2364,9 +2365,7 @@ func TestRunScheduledSyncStopsAfterYield(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	cancel(scheduler.ErrYieldedToWaiter)
 	imports, rebuilds := 0, 0
-	importDiscordSourceForScheduledRun = func(ctx context.Context, _ *store.Store, _ *store.Source,
-		_ discordCommandDeps, _ bool, _ time.Time, _ func(string),
-	) (*discord.ImportSummary, error) {
+	importDiscordSourceForScheduledRun = func(_ chatsync.Runner, ctx context.Context, _ *store.Source, _ chatsync.DiscordOptions) (*discord.ImportSummary, error) {
 		imports++
 		return nil, ctx.Err()
 	}
@@ -2416,8 +2415,7 @@ func TestRunScheduledSyncCooperativePreemptionPreservesSourceResult(t *testing.T
 				rebuildCacheAfterScheduledSourceRun = originalRebuild
 			})
 			importDiscordSourceForScheduledRun = func(
-				context.Context, *store.Store, *store.Source,
-				discordCommandDeps, bool, time.Time, func(string),
+				chatsync.Runner, context.Context, *store.Source, chatsync.DiscordOptions,
 			) (*discord.ImportSummary, error) {
 				return &discord.ImportSummary{}, tt.sourceErr
 			}
@@ -2469,8 +2467,7 @@ func TestRunScheduledSyncLogsDiscordImportIssues(t *testing.T) {
 		inv.logger = originalLogger
 	})
 	importDiscordSourceForScheduledRun = func(
-		context.Context, *store.Store, *store.Source,
-		discordCommandDeps, bool, time.Time, func(string),
+		chatsync.Runner, context.Context, *store.Source, chatsync.DiscordOptions,
 	) (*discord.ImportSummary, error) {
 		return &discord.ImportSummary{
 			CatalogIssues: []discord.CatalogIssue{{
@@ -2549,8 +2546,7 @@ func TestScheduledDiscordGuildFailureDoesNotBlockLaterGuild(t *testing.T) {
 	})
 	var imported []int64
 	importDiscordSourceForScheduledRun = func(
-		_ context.Context, _ *store.Store, source *store.Source,
-		_ discordCommandDeps, _ bool, _ time.Time, _ func(string),
+		_ chatsync.Runner, _ context.Context, source *store.Source, _ chatsync.DiscordOptions,
 	) (*discord.ImportSummary, error) {
 		imported = append(imported, source.ID)
 		if source.ID == first.ID {

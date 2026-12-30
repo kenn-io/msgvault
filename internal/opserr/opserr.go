@@ -58,3 +58,19 @@ func NotFound(err error) error {
 func Internal(err error) error {
 	return Wrap(KindInternal, err)
 }
+
+type exitError struct {
+	err  error
+	code int
+	hint string
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
+func (e *exitError) ExitCode() int { return e.code }
+func (e *exitError) Hint() string  { return e.hint }
+
+// WithExit attaches the exit code and recovery hint that the CLI shows for err.
+func WithExit(err error, code int, hint string) error {
+	return &exitError{err: err, code: code, hint: hint}
+}

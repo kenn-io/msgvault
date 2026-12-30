@@ -52,7 +52,7 @@ Examples:
 	cmd.Flags().StringArrayVar(&opts.Accounts, "account", nil, "Beeper accountID to sync (repeatable; default: all registered accounts)")
 	cmd.Flags().BoolVar(&opts.NoMedia, "no-media", false, "skip attachment downloads for this run")
 	if run == nil {
-		cmd.AddCommand(newSyncBeeperReanchorCmd())
+		cmd.AddCommand(newSyncBeeperReanchorCmd(nil))
 		cmd.AddCommand(newSyncBeeperRepairMergedCmd())
 	}
 	return addManualSyncCacheFlags(cmd)

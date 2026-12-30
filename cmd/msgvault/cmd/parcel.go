@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/parcelsync"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -85,7 +86,7 @@ func newSyncParcelCmd() *cobra.Command {
 			defer stop()
 			summary, err := configuredParcelSync(ctx, st, state)
 			if errors.Is(err, store.ErrSyncAlreadyActive) {
-				return metaSourceStateError(err, parcelsync.SourceType)
+				return sourceops.StateError(err, parcelsync.SourceType)
 			}
 			migrationErr := runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, true, state)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Archived %d new Parcel messages. Updated: %d. Skipped: %d. Failed: %d.\n",

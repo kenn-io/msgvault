@@ -119,7 +119,7 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 		{
 			name:     "source command error exit code and hint",
 			cmd:      search,
-			err:      &sourceCommandError{err: opserr.NotFound(store.ErrSourceNotFound), code: 4, hint: "register the profile"},
+			err:      opserr.WithExit(opserr.NotFound(store.ErrSourceNotFound), 4, "register the profile"),
 			wantExit: 4,
 			wantCode: "not_found",
 			wantHint: "register the profile",

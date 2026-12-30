@@ -27,6 +27,11 @@ type Runner struct {
 	NewBeeperClient func(token string) *desktop.Client
 	// SyncTelegramAccount downloads one Telegram account.
 	SyncTelegramAccount TelegramAccountSyncer
+	// DiscordAPIURL is the Discord REST endpoint.
+	DiscordAPIURL string
+	// RefreshPolicy applies saved conversation retention settings before a
+	// Discord guild syncs.
+	RefreshPolicy func(ctx context.Context) error
 	// RecordAttempt reports the outcome of one account's sync.
 	RecordAttempt func(ctx context.Context, sourceType, identifier string, err error) error
 	// RefreshCache updates analytics after a media backfill. It must also
