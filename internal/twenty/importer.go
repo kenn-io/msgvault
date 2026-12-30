@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 type Importer struct {
@@ -177,7 +178,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	started := time.Now()
 	sum = &ImportSummary{SourceID: source.ID}
-	syncID, err := imp.store.StartSync(source.ID, SourceType)
+	syncID, err := imp.store.StartSyncContext(context.WithoutCancel(ctx), source.ID, SourceType)
 	if err != nil {
 		return sum, err
 	}
@@ -186,9 +187,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	defer func() {
 		sum.Duration = time.Since(started)
 		if retErr != nil {
-			_ = run.scoped.FailSyncWithCheckpoint(syncID, "Twenty sync failed", run.checkpoint())
+			_ = run.scoped.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, "Twenty sync failed", run.checkpoint())
 		}
 	}()
+	defer func() { syncerr.Recovered(recover(), &retErr) }()
 	if err := run.scoped.AddAccountIdentityContext(ctx, source.ID, opts.AccountEmail, "account-email"); err != nil {
 		return sum, err
 	}
@@ -216,7 +218,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err := imp.scan(ctx, run, &pos, advance); err != nil {
 		return sum, err
 	}
-	if err := run.scoped.UpdateSyncCheckpoint(syncID, run.checkpoint()); err != nil {
+	if err := run.scoped.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, run.checkpoint()); err != nil {
 		return sum, err
 	}
 	if advance {
@@ -235,7 +237,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
-	if err := run.scoped.CompleteSync(syncID, string(cursorAfter)); err != nil {
+	if err := run.scoped.CompleteSyncContext(context.WithoutCancel(ctx), syncID, string(cursorAfter)); err != nil {
 		return sum, err
 	}
 	return sum, nil
@@ -284,7 +286,7 @@ func (imp *Importer) scan(ctx context.Context, run *importRun, pos *position, ad
 				continue
 			}
 			run.progress(fmt.Sprintf("processed Twenty meeting %d", run.sum.MeetingsProcessed))
-			if err := run.scoped.UpdateSyncCheckpoint(run.syncID, run.checkpoint()); err != nil {
+			if err := run.scoped.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), run.syncID, run.checkpoint()); err != nil {
 				return err
 			}
 			// Recordings arrive in updatedAt order, so a limited run still
@@ -311,7 +313,7 @@ func (imp *Importer) importRecording(ctx context.Context, run *importRun, record
 	skip := func(reason error) (bool, error) {
 		run.sum.SkippedInvalid++
 		run.progress(fmt.Sprintf("skipped Twenty recording %s: %v", recording.ID, reason))
-		return false, run.scoped.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run.syncID, SourceMessageID: "recording:" + recording.ID, Phase: "ingest", Status: store.SyncRunItemStatusSkipped, ErrorKind: "twenty_invalid_recording", ErrorMessage: reason.Error()})
+		return false, run.scoped.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{SyncRunID: run.syncID, SourceMessageID: "recording:" + recording.ID, Phase: "ingest", Status: store.SyncRunItemStatusSkipped, ErrorKind: "twenty_invalid_recording", ErrorMessage: reason.Error()})
 	}
 	if recording.TooLarge {
 		return skip(errResponseTooLarge)

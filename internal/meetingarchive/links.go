@@ -6,13 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // evidenceStableProviderID names identity-match evidence that two participants
@@ -273,7 +273,7 @@ func (a *Archiver) linkPair(
 		}
 	case errors.Is(err, store.ErrPersonBindingConflict),
 		errors.Is(err, store.ErrIdentityMatchReviewStale):
-		slog.Warn("meeting attendee identity match left for review",
+		sqltrace.FromContext(ctx).Logger.Warn("meeting attendee identity match left for review",
 			"candidate_id", candidate.ID, "error", err)
 		result.Conflicts++
 	case errors.Is(err, store.ErrIdentityMatchRejected),
