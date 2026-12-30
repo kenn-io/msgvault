@@ -84,19 +84,15 @@ func runMailCheckpointHelper() {
 
 func TestDaemonCLICompletedImportAfterCancel(t *testing.T) {
 	t.Setenv("GO_IMPORT_COMPLETE", "1")
-	stdout, err := cancelImport(t, "import-mbox")
+	stdout, err := cancelImport(t, "sync-full")
 	require.Contains(t, stdout, "Import complete.")
 	require.NoError(t, err)
 }
 
 func TestDaemonCLIImportCancellation(t *testing.T) {
-	for _, command := range []string{"import-mbox", "sync-full"} {
-		t.Run(command, func(t *testing.T) {
-			stdout, err := cancelImport(t, command)
-			require.EqualError(t, err, cliSubprocessExitSentinel)
-			require.Contains(t, stdout, "checkpoint saved")
-		})
-	}
+	stdout, err := cancelImport(t, "sync-full")
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	require.Contains(t, stdout, "checkpoint saved")
 }
 
 func cancelImport(t *testing.T, command string) (string, error) {
@@ -143,8 +139,6 @@ func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
 		{name: "other exit", mode: "exit3", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "paused", mode: "paused", command: "sync-omi", wantEvents: []string{"outcome=paused"}},
 		{name: "interrupted", mode: "interrupted", command: "sync-full", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
-		{name: "interrupted mbox", mode: "interrupted", command: "import-mbox", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
-		{name: "interrupted pst", mode: "interrupted", command: "import-pst", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted other command", mode: "interrupted", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "interrupted emit failure", mode: "interrupted", command: "sync-full", emitErr: emitErr},
 	} {

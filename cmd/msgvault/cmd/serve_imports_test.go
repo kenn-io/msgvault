@@ -237,6 +237,14 @@ func TestDaemonImportsEveryConvertedFormat(t *testing.T) {
 	testutil.WriteFile(t, dir, "messages.jsonl", []byte(`{"source":{"identifier":"north","account_email":"north@example.test"},"message":{"external_id":"m-1","message_type":"chat_line","conversation":{"external_id":"room"},"sender":{"name":"Mira Vale"},"sent_at":"2026-03-01T10:00:00Z","body_text":"hi"}}`+"\n"))
 	testutil.WriteFile(t, dir, "sms.xml", []byte(`<smses><sms address="+15550000002" date="1717214400000" type="1" body="hello"/></smses>`))
 	testutil.WriteFile(t, dir, "chat.txt", []byte("13/6/26, 10:00 - Mira: hello\n"))
+	const mail = "From: alice@example.com\nSubject: hello\nMessage-ID: <one@example.com>\n\nbody\n"
+	testutil.WriteFile(t, dir, "all.mbox", []byte("From alice@example.com Mon Jan 1 12:00:00 2024\n"+mail))
+	testutil.WriteFile(t, dir, "mailmate/Inbox.mailbox/one.eml", []byte(mail))
+	for _, folder := range []string{"cur", "new", "tmp"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "maildir", folder), 0o700))
+	}
+	testutil.WriteFile(t, dir, "maildir/new/one", []byte(mail))
+	emlxBudgetWriteFile(t, filepath.Join(dir, "applemail", "Inbox.mbox"), "1.emlx", []byte(mail))
 	signalDir := t.TempDir()
 	signalfixture.Write(t, signalDir, signalfixture.Current, 0)
 	chatPath, chat := testutil.NewIMessageChatDB(t)
@@ -258,6 +266,11 @@ func TestDaemonImportsEveryConvertedFormat(t *testing.T) {
 		{"discord_package", []string{"import-discord-package", testdata("discord/testdata/package-csv")}, "Channels: 1 imported"},
 		{"tiktok", []string{"import-tiktok", "example", testdata("tiktokexport/testdata/json")}, "Messages: 4 added"},
 		{"linkedin_export", []string{"import-linkedin", "--me=https://www.linkedin.com/in/alex-example/", "example", testdata("linkedin/testdata/export")}, "Messages: 4 added"},
+		{"mbox", []string{"import-mbox", "me@example.com", "all.mbox"}, "Added:          1 messages"},
+		{"pst", []string{"import-pst", "--no-attachments", "me@example.com", testdata("pst/testdata/support.pst")}, "Import complete."},
+		{"eml", []string{"import-eml", "--identifier=me@example.com", "mailmate"}, "Messages: 1 added"},
+		{"maildir", []string{"import-maildir", "--identifier=me@example.com", "maildir"}, "Messages: 1 added"},
+		{"emlx", []string{"import-emlx", "--identifier=me@example.com", "applemail"}, "Added:          1 messages"},
 		{"messages", []string{"import-messages", "messages.jsonl"}, "Messages: 1 created"},
 		{"slackdump", []string{"import-slackdump", "--me=UALICE", testdata("slack/testdata/slackdump/standard")}, "6 processed, 6 added"},
 		{"synctech_sms", []string{"import-synctech-sms", "--owner-phone=+15550000001", "sms.xml"}, ""},

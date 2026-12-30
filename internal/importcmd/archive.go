@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -28,6 +29,8 @@ type Archive struct {
 	Dir      string
 	Logger   *slog.Logger
 	Out, Err io.Writer
+	// RemoteImages fetches images for new mail. Nil leaves them out.
+	RemoteImages *remoteimage.Fetcher
 	// Migrate finishes work that needs the import's source to exist.
 	Migrate func(context.Context) error
 	// RefreshCache makes committed messages visible to analytics. It must

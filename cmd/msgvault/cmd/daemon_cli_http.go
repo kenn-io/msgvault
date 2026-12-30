@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/importcmd"
 )
 
 const (
@@ -131,7 +132,7 @@ func daemonCLIResult(cmd *cobra.Command, stderr *childStderr, runErr error) erro
 
 func reportMailImportInterrupt(cmd *cobra.Command, reported bool) error {
 	if !reported {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), mailImportInterruptedMessage)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), importcmd.MailInterrupted)
 	}
 	return &mailImportInterruptedError{}
 }

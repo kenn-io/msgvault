@@ -28,7 +28,7 @@ func TestImportPstThenImportAnotherFile(t *testing.T) {
 				require.NoError(t, err)
 				id, err := execution.StartSyncContext(t.Context(), "import-pst", "")
 				require.NoError(t, err)
-				require.NoError(t, savePstCheckpoint(st, id, first, "", 0, "", 0, &store.Checkpoint{MessagesAdded: 42}))
+				require.NoError(t, savePstCheckpoint(t.Context(), st, id, first, "", 0, "", 0, &store.Checkpoint{MessagesAdded: 42}))
 				require.NoError(t, execution.Release())
 				_, err = st.RecoverSyncRunsContext(t.Context(), time.Now())
 				require.NoError(t, err)

@@ -2490,7 +2490,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runCLIDraftLifecycle(ctx, req, emit)
 	}
 	runSubprocess := func(ctx context.Context) error {
-		if daemonImportCommand(req.Args) {
+		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
 		}
 		args := req.Args

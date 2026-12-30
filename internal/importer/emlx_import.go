@@ -146,8 +146,8 @@ func (r *emlxRun) reportHard(msg string, err error) {
 	r.summary.HardErrors = true
 }
 
-func (r *emlxRun) saveCheckpoint() error {
-	return saveEmlxCheckpoint(r.st, r.syncID, r.absRoot, r.lastMbox, r.lastPath, r.lastFile, &r.cp)
+func (r *emlxRun) saveCheckpoint(ctx context.Context) error {
+	return saveEmlxCheckpoint(ctx, r.st, r.syncID, r.absRoot, r.lastMbox, r.lastPath, r.lastFile, &r.cp)
 }
 
 func importEmlxDir(
@@ -176,18 +176,18 @@ func importEmlxDir(
 	if err != nil {
 		return nil, fmt.Errorf("abs path: %w", err)
 	}
-	src, err := st.GetOrCreateSource(opts.SourceType, opts.Identifier)
+	ownershipCtx := context.WithoutCancel(ctx)
+	src, err := st.GetOrCreateSourceContext(ownershipCtx, opts.SourceType, opts.Identifier)
 	if err != nil {
 		return nil, fmt.Errorf("get/create source: %w", err)
 	}
 	summary.SourceID = src.ID
-	ownershipCtx := context.WithoutCancel(ctx)
 	execution, err := st.AcquireSyncExecutionContext(ownershipCtx, src.ID)
 	if err != nil {
 		return nil, fmt.Errorf("acquire sync execution: %w", err)
 	}
 	defer func() { retErr = errors.Join(retErr, execution.Release()) }()
-	rederive.Heal(ctx, slog.Default(), st, src)
+	rederive.Heal(ctx, log, st, src)
 	run := &emlxRun{absRoot: absRoot, opts: opts, log: log, summary: summary}
 	if !opts.NoResume && !opts.FullReconcile {
 		if err := run.resumeCounters(ctx, st, src.ID); err != nil {
@@ -379,7 +379,7 @@ func (r *emlxRun) recordFile(ctx context.Context, mboxIdx int, mboxPath, file st
 		r.lastMbox, r.lastPath, r.lastFile = mboxIdx, mboxPath, file
 	}
 	if r.cp.MessagesProcessed%int64(r.opts.CheckpointInterval) == 0 {
-		if err := r.saveCheckpoint(); err != nil {
+		if err := r.saveCheckpoint(ctx); err != nil {
 			r.reportSoft("failed to save checkpoint", err)
 		}
 	}
@@ -389,16 +389,16 @@ func (r *emlxRun) recordFile(ctx context.Context, mboxIdx int, mboxPath, file st
 // complete the run; hard errors fail it.
 func (r *emlxRun) finish(ctx context.Context, sourceID int64) (*EmlxImportSummary, error) {
 	if ctx.Err() != nil {
-		if err := r.saveCheckpoint(); err != nil {
+		if err := r.saveCheckpoint(ctx); err != nil {
 			r.log.Warn("checkpoint save failed", "error", err)
 		}
 		return r.summary, ctx.Err()
 	}
-	if err := r.saveCheckpoint(); err != nil {
+	if err := r.saveCheckpoint(ctx); err != nil {
 		r.reportSoft("failed to save final checkpoint", err)
 	}
 	if r.summary.HardErrors {
-		if err := r.st.FailSync(r.syncID, fmt.Sprintf("completed with %d errors", r.cp.ErrorsCount)); err != nil {
+		if err := r.st.FailSyncContext(context.WithoutCancel(ctx), r.syncID, fmt.Sprintf("completed with %d errors", r.cp.ErrorsCount)); err != nil {
 			return r.summary, fmt.Errorf("fail sync: %w", err)
 		}
 		return r.summary, nil
@@ -406,7 +406,7 @@ func (r *emlxRun) finish(ctx context.Context, sourceID int64) (*EmlxImportSummar
 	// Reply resolution restarts because new old-date parents can precede an old
 	// reply cursor even when all historical occurrence content was skipped.
 	saveReplies := func(after int64) error {
-		return saveEmlxCheckpointPhase(r.st, r.syncID, r.absRoot, r.lastMbox, r.lastPath, r.lastFile,
+		return saveEmlxCheckpointPhase(ctx, r.st, r.syncID, r.absRoot, r.lastMbox, r.lastPath, r.lastFile,
 			&r.cp, "email-replies", after)
 	}
 	if err := saveReplies(0); err != nil {
@@ -426,14 +426,14 @@ func (r *emlxRun) finish(ctx context.Context, sourceID int64) (*EmlxImportSummar
 }
 
 func saveEmlxCheckpoint(
-	st *store.Store, syncID int64,
+	ctx context.Context, st *store.Store, syncID int64,
 	rootDir string, mboxIdx int, mboxPath string,
 	lastFile string, cp *store.Checkpoint,
 ) error {
-	return saveEmlxCheckpointPhase(st, syncID, rootDir, mboxIdx, mboxPath, lastFile, cp, "", 0)
+	return saveEmlxCheckpointPhase(ctx, st, syncID, rootDir, mboxIdx, mboxPath, lastFile, cp, "", 0)
 }
 
-func saveEmlxCheckpointPhase(st *store.Store, syncID int64,
+func saveEmlxCheckpointPhase(ctx context.Context, st *store.Store, syncID int64,
 	rootDir string, mboxIdx int, mboxPath, lastFile string, cp *store.Checkpoint,
 	phase string, replyAfterID int64,
 ) error {
@@ -449,5 +449,5 @@ func saveEmlxCheckpointPhase(st *store.Store, syncID int64,
 		return fmt.Errorf("marshal checkpoint: %w", err)
 	}
 	cp.PageToken = string(b)
-	return st.UpdateSyncCheckpoint(syncID, cp)
+	return st.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, cp)
 }

@@ -57,7 +57,7 @@ func runDaemonCLISubprocessStreamWithEnv(
 	if err != nil {
 		return err
 	}
-	if isMailImportCommand(args) || (len(args) > 0 && args[0] == "sync-full") {
+	if len(args) > 0 && args[0] == "sync-full" {
 		input, err := cmd.StdinPipe()
 		if err != nil {
 			return fmt.Errorf("open import cancellation pipe: %w", err)
@@ -144,7 +144,7 @@ func classifyDaemonCLIWaitErr(waitErr error, args []string, emit func(string, st
 	}
 	var exitErr *exec.ExitError
 	if errors.As(waitErr, &exitErr) && exitErr.Exited() {
-		if exitErr.ExitCode() == ExitCodeInterrupted && len(args) > 0 && (args[0] == "sync-full" || isMailImportCommand(args)) {
+		if exitErr.ExitCode() == ExitCodeInterrupted && len(args) > 0 && args[0] == "sync-full" {
 			if emit != nil {
 				if err := emit("outcome", "interrupted"); err != nil {
 					return err
@@ -192,9 +192,6 @@ func newDaemonCLISubprocessCommand(ctx context.Context, commandArgs []string, en
 		return signalDaemonProcess(cmd.Process)
 	}
 	cmd.WaitDelay = 30 * time.Second
-	if isMailImportCommand(commandArgs) {
-		cmd.WaitDelay = 5 * time.Minute
-	}
 	consolewindow.Hide(cmd)
 	return cmd, nil
 }
