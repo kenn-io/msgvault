@@ -39,7 +39,6 @@ func (r TierRuntime) Tiers() *cobra.Command {
 }
 
 func (r TierRuntime) tiersPreview() *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "preview",
 		Short: "List saved people in tier 1 or 2",
@@ -51,72 +50,82 @@ thresholds come from [people.tiers]. Counts follow the timezone and direct
 limit the activity projection was built under. Nothing is written; pass the
 IDs you choose to "person track", which accepts several.`,
 		Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			return r.runPersonTiers(command, args, func(st TierStore, options store.PersonTierOptions) error {
-				preview, err := st.PreviewPersonTiersContext(command.Context(), options)
-				if err != nil {
-					return err
-				}
-				writePersonTiersWarning(command.ErrOrStderr(), preview.Readiness)
-				if jsonOutput {
-					return writeTierJSON(command.OutOrStdout(), preview)
-				}
-				return writePersonTiersPreview(command.OutOrStdout(), preview)
-			})
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (*store.PersonTierPreview, error) {
+		st, options, cleanup, err := r.openTiers(command.Context())
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		preview, err := st.PreviewPersonTiersContext(command.Context(), options)
+		if err != nil {
+			return nil, err
+		}
+		writePersonTiersWarning(command.ErrOrStderr(), preview.Readiness)
+		return preview, nil
+	}, writeTierJSON, writePersonTiersPreview)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	command.RunE = r.forwardToDaemon(command.RunE)
 	return command
 }
 
 func (r TierRuntime) tiersExplain() *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "explain <person-id>",
 		Short: "Show every count behind one person's tier",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			personID, err := r.PositiveID(command, args[0], personValue)
-			if err != nil {
-				return err
-			}
-			return r.runPersonTiers(command, args, func(st TierStore, options store.PersonTierOptions) error {
-				explanation, err := st.ExplainPersonTierContext(command.Context(), personID, options)
-				if err != nil {
-					return err
-				}
-				writePersonTiersWarning(command.ErrOrStderr(), explanation.Readiness)
-				if jsonOutput {
-					return writeTierJSON(command.OutOrStdout(), explanation)
-				}
-				return writePersonTierExplanation(command.OutOrStdout(), explanation)
-			})
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (*store.PersonTierExplanation, error) {
+		personID, err := r.PositiveID(command, args[0], personValue)
+		if err != nil {
+			return nil, err
+		}
+		st, options, cleanup, err := r.openTiers(command.Context())
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		explanation, err := st.ExplainPersonTierContext(command.Context(), personID, options)
+		if err != nil {
+			return nil, err
+		}
+		writePersonTiersWarning(command.ErrOrStderr(), explanation.Readiness)
+		return explanation, nil
+	}, writeTierJSON, writePersonTierExplanation)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	run := r.forwardToDaemon(command.RunE)
+	command.RunE = func(command *cobra.Command, args []string) error {
+		// Reject a bad ID before contacting the daemon.
+		if _, err := r.PositiveID(command, args[0], personValue); err != nil {
+			return err
+		}
+		return run(command, args)
+	}
 	return command
 }
 
-// runPersonTiers sends the command to the daemon from the CLI. In the daemon
-// it opens the store and runs the subcommand against it.
-func (r TierRuntime) runPersonTiers(command *cobra.Command, args []string, run func(TierStore, store.PersonTierOptions) error) error {
-	if !r.IsDaemonSubprocess() {
+// forwardToDaemon sends the command to the daemon from the CLI. In the daemon
+// it runs the command itself.
+func (r TierRuntime) forwardToDaemon(run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+	return func(command *cobra.Command, args []string) error {
+		if r.IsDaemonSubprocess() {
+			return run(command, args)
+		}
 		runArgs, err := r.CommandArgs(command, args)
 		if err != nil {
 			return err
 		}
 		return r.Proxy(command, runArgs)
 	}
-	options, err := r.Options(command.Context())
+}
+
+func (r TierRuntime) openTiers(ctx context.Context) (TierStore, store.PersonTierOptions, func(), error) {
+	options, err := r.Options(ctx)
 	if err != nil {
-		return err
+		return nil, options, nil, err
 	}
-	st, cleanup, err := r.OpenStore(command.Context())
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	return run(st, options)
+	st, cleanup, err := r.OpenStore(ctx)
+	return st, options, cleanup, err
 }
 
 func writePersonTiersWarning(w io.Writer, readiness store.PersonTierReadiness) {
@@ -170,7 +179,7 @@ func writePersonTierExplanation(w io.Writer, e *store.PersonTierExplanation) err
 	return nil
 }
 
-func writeTierJSON(w io.Writer, value any) error {
+func writeTierJSON[T any](w io.Writer, value T) error {
 	enc := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
 	return json.MarshalEncode(enc, value, json.Deterministic(true))
 }

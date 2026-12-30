@@ -1,0 +1,563 @@
+$ msgvault organization list
+ID  NAME         KIND     DOMAIN       STATUS  REVISION
+4   Example Org  company  example.com  active  3
+$ msgvault organization list --json
+{"limit":25,"offset":0,"organizations":[{"created_at":"2026-07-30T12:00:00Z","description":"Synthetic description.","id":4,"kind":"company","name":"Example Org","primary_domain":"example.com","revision":3,"updated_at":"2026-07-30T12:00:00Z"}],"total":1}
+$ msgvault organization create Example Org
+Organization: 4
+Name: Example Org
+Kind: company
+Primary domain: example.com
+Description: Synthetic description.
+Status: active
+Revision: 3
+$ msgvault organization create Example Org --json
+{"created_at":"2026-07-30T12:00:00Z","description":"Synthetic description.","id":4,"kind":"company","name":"Example Org","primary_domain":"example.com","revision":3,"updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault organization show 4
+Organization: 4
+Name: Example Org
+Kind: company
+Primary domain: example.com
+Description: Synthetic description.
+Status: active
+Revision: 3
+Names: 1
+Identifiers: 1
+Addresses: 1
+Contact points: 1
+Media: 1
+Categories: 1
+$ msgvault organization show 4 --json
+{"addresses":[{"address_kind":"postal","envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"organization_id":4,"original_value":"1 Example Street"}],"categories":[{"category":"Search","category_normalized":"search","envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"organization_id":4}],"contact_points":[{"address_kind":"email","envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"normalization":"email","normalization_version":1,"normalized_value":"info@example.com","organization_id":4,"original_value":"info@example.com"}],"identifiers":[{"envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"identifier_kind":"lei","identifier_value":"LEI-1","normalized_value":"lei-1","organization_id":4}],"media":[{"envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"has_data":false,"media_kind":"logo","organization_id":4,"original_value":"https://example.com/logo.png"}],"names":[{"envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"name":"Earlier Org","name_kind":"former","name_normalized":"earlier org","organization_id":4}],"organization":{"created_at":"2026-07-30T12:00:00Z","description":"Synthetic description.","id":4,"kind":"company","name":"Example Org","primary_domain":"example.com","revision":3,"updated_at":"2026-07-30T12:00:00Z"}}
+$ msgvault organization show 4 --history
+Organization: 4
+Name: Example Org
+Kind: company
+Primary domain: example.com
+Description: Synthetic description.
+Status: active
+Revision: 3
+Names: 1
+Identifiers: 1
+Addresses: 1
+Contact points: 1
+Media: 1
+Categories: 1
+Name: Earlier Org (active until 2026-07-30T12:01:00Z)
+Identifier: LEI-1 (active until 2026-07-30T12:01:00Z)
+Address: 1 Example Street (active until 2026-07-30T12:01:00Z)
+Contact point: info@example.com (active until 2026-07-30T12:01:00Z)
+Media: https://example.com/logo.png (active until 2026-07-30T12:01:00Z)
+Category: Search (active until 2026-07-30T12:01:00Z)
+$ msgvault organization show 4 --history --json
+{"addresses":[{"address_kind":"postal","envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"organization_id":4,"original_value":"1 Example Street"}],"categories":[{"category":"Search","category_normalized":"search","envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"organization_id":4}],"contact_points":[{"address_kind":"email","envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"normalization":"email","normalization_version":1,"normalized_value":"info@example.com","organization_id":4,"original_value":"info@example.com"}],"identifiers":[{"envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"identifier_kind":"lei","identifier_value":"LEI-1","normalized_value":"lei-1","organization_id":4}],"media":[{"envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"has_data":false,"media_kind":"logo","organization_id":4,"original_value":"https://example.com/logo.png"}],"names":[{"envelope":{"active_until":"2026-07-30T12:01:00Z","created_at":"2026-07-30T12:00:00Z","id":1,"ordinal":0,"source":"user","updated_at":"2026-07-30T12:00:00Z","vcard":{}},"name":"Earlier Org","name_kind":"former","name_normalized":"earlier org","organization_id":4}],"organization":{"created_at":"2026-07-30T12:00:00Z","description":"Synthetic description.","id":4,"kind":"company","name":"Example Org","primary_domain":"example.com","revision":3,"updated_at":"2026-07-30T12:00:00Z"}}
+$ msgvault organization set 4 --name Example Org
+Organization: 4
+Name: Example Org
+Kind: company
+Primary domain: example.com
+Description: Synthetic description.
+Status: active
+Revision: 3
+$ msgvault organization set 4 --name Example Org --json
+{"created_at":"2026-07-30T12:00:00Z","description":"Synthetic description.","id":4,"kind":"company","name":"Example Org","primary_domain":"example.com","revision":3,"updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault organization retire 4
+Organization: 4
+Name: Example Org
+Kind: company
+Primary domain: example.com
+Description: Synthetic description.
+Status: active
+Revision: 3
+$ msgvault organization retire 4 --json
+{"created_at":"2026-07-30T12:00:00Z","description":"Synthetic description.","id":4,"kind":"company","name":"Example Org","primary_domain":"example.com","revision":3,"updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault organization unretire 4
+Organization: 4
+Name: Example Org
+Kind: company
+Primary domain: example.com
+Description: Synthetic description.
+Status: active
+Revision: 3
+$ msgvault organization unretire 4 --json
+{"created_at":"2026-07-30T12:00:00Z","description":"Synthetic description.","id":4,"kind":"company","name":"Example Org","primary_domain":"example.com","revision":3,"updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault organization merge 4 5
+Organization: 4
+Name: Example Org
+Kind: company
+Primary domain: example.com
+Description: Synthetic description.
+Status: active
+Revision: 3
+$ msgvault organization merge 4 5 --json
+{"created_at":"2026-07-30T12:00:00Z","description":"Synthetic description.","id":4,"kind":"company","name":"Example Org","primary_domain":"example.com","revision":3,"updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault organization attribute list 4
+SLUG            ORDINAL  VALUE      SOURCE  ACTIVE FROM           ACTIVE UNTIL
+industry_focus  2        retrieval  user    2026-07-30T12:00:00Z  2026-07-30T13:00:00Z
+industry_focus  0        indexing   user    2026-07-30T13:00:00Z  -
+$ msgvault organization attribute list 4 --json
+{"values":[{"active_from":"2026-07-30T12:00:00Z","active_until":"2026-07-30T13:00:00Z","created_at":"2026-07-30T12:00:00Z","definition_id":2,"definition_slug":"industry_focus","id":8,"ordinal":2,"organization_id":4,"source":"user","value":{"text":"retrieval","type":"text"}},{"active_from":"2026-07-30T13:00:00Z","created_at":"2026-07-30T13:00:00Z","definition_id":2,"definition_slug":"industry_focus","id":9,"ordinal":0,"organization_id":4,"source":"user","value":{"text":"indexing","type":"text"}}]}
+$ msgvault organization attribute set 4 --definition industry_focus --text indexing
+Superseded industry_focus ordinal 2: retrieval (active until 2026-07-30T13:00:00Z)
+Set industry_focus: indexing
+$ msgvault organization attribute set 4 --definition industry_focus --text indexing --json
+{"dry_run":false,"superseded":{"active_from":"2026-07-30T12:00:00Z","active_until":"2026-07-30T13:00:00Z","created_at":"2026-07-30T12:00:00Z","definition_id":2,"definition_slug":"industry_focus","id":8,"ordinal":2,"organization_id":4,"source":"user","value":{"text":"retrieval","type":"text"}},"value":{"active_from":"2026-07-30T13:00:00Z","created_at":"2026-07-30T13:00:00Z","definition_id":2,"definition_slug":"industry_focus","id":9,"ordinal":0,"organization_id":4,"source":"user","value":{"text":"indexing","type":"text"}}}
+$ msgvault organization attribute clear 4 industry_focus --dry-run
+Dry run: Superseded industry_focus ordinal 2: retrieval (active until 2026-07-30T13:00:00Z)
+$ msgvault organization attribute clear 4 industry_focus --dry-run --json
+{"dry_run":true,"superseded":{"active_from":"2026-07-30T12:00:00Z","active_until":"2026-07-30T13:00:00Z","created_at":"2026-07-30T12:00:00Z","definition_id":2,"definition_slug":"industry_focus","id":8,"ordinal":2,"organization_id":4,"source":"user","value":{"text":"retrieval","type":"text"}}}
+$ msgvault attribute-definition list
+ID  SLUG          LABEL         OBJECT  VALUE TYPE  WIDGET  CARDINALITY  OWNER  SENSITIVE  MODE      UNIVERSAL ID
+3   favorite_tea  Favorite tea  person  text        text    single       user   false      writable  example-definition
+$ msgvault attribute-definition list --json
+[{"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"text","history_exempt":false,"id":3,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Favorite tea","object_type":"person","ownership":"user","revision":2,"slug":"favorite_tea","ui_creatable":false,"ui_editable":false,"universal_id":"example-definition","updated_at":"2026-07-30T12:00:00Z","value_type":"text"}]
+$ msgvault attribute-definition get 3
+Definition: 3
+Slug: favorite_tea
+Label: Favorite tea
+Object: person
+Value type: text
+Widget: text
+Cardinality: single
+Owner: user
+Sensitive: false
+Mode: writable
+Universal ID: example-definition
+Revision: 2
+$ msgvault attribute-definition get 3 --json
+{"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"text","history_exempt":false,"id":3,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Favorite tea","object_type":"person","ownership":"user","revision":2,"slug":"favorite_tea","ui_creatable":false,"ui_editable":false,"universal_id":"example-definition","updated_at":"2026-07-30T12:00:00Z","value_type":"text"}
+$ msgvault attribute-definition create --definition {"object_type":"person","slug":"favorite_tea","label":"Favorite tea","value_type":"text","field_type":"text","cardinality":"single"}
+Definition: 3
+Slug: favorite_tea
+Label: Favorite tea
+Object: person
+Value type: text
+Widget: text
+Cardinality: single
+Owner: user
+Sensitive: false
+Mode: writable
+Universal ID: example-definition
+Revision: 2
+$ msgvault attribute-definition create --definition {"object_type":"person","slug":"favorite_tea","label":"Favorite tea","value_type":"text","field_type":"text","cardinality":"single"} --json
+{"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"text","history_exempt":false,"id":3,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Favorite tea","object_type":"person","ownership":"user","revision":2,"slug":"favorite_tea","ui_creatable":false,"ui_editable":false,"universal_id":"example-definition","updated_at":"2026-07-30T12:00:00Z","value_type":"text"}
+$ msgvault attribute-definition rename 3 --label Favorite tea
+Definition: 3
+Slug: favorite_tea
+Label: Favorite tea
+Object: person
+Value type: text
+Widget: text
+Cardinality: single
+Owner: user
+Sensitive: false
+Mode: writable
+Universal ID: example-definition
+Revision: 2
+$ msgvault attribute-definition rename 3 --label Favorite tea --json
+{"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"text","history_exempt":false,"id":3,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Favorite tea","object_type":"person","ownership":"user","revision":2,"slug":"favorite_tea","ui_creatable":false,"ui_editable":false,"universal_id":"example-definition","updated_at":"2026-07-30T12:00:00Z","value_type":"text"}
+$ msgvault employment add --person 7 --organization 4
+Employment: 9
+Person: 7
+Organization: 4
+Title: Engineer
+Role: Staff
+Department: -
+Start date: 2019-04
+End date: -
+Current: true
+Primary: true
+Source: user
+Revision: 3
+$ msgvault employment add --person 7 --organization 4 --json
+{"created_at":"2026-07-30T12:00:00Z","id":9,"is_current":true,"is_primary":true,"organization_id":4,"person_id":7,"revision":3,"role":"Staff","source":"user","start_date":{"month":4,"year":2019},"title":"Engineer","updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault employment show 9
+Employment: 9
+Person: 7
+Organization: 4
+Title: Engineer
+Role: Staff
+Department: -
+Start date: 2019-04
+End date: -
+Current: true
+Primary: true
+Source: user
+Revision: 3
+$ msgvault employment show 9 --json
+{"created_at":"2026-07-30T12:00:00Z","id":9,"is_current":true,"is_primary":true,"organization_id":4,"person_id":7,"revision":3,"role":"Staff","source":"user","start_date":{"month":4,"year":2019},"title":"Engineer","updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault employment set 9 --title Engineer
+Employment: 9
+Person: 7
+Organization: 4
+Title: Engineer
+Role: Staff
+Department: -
+Start date: 2019-04
+End date: -
+Current: true
+Primary: true
+Source: user
+Revision: 3
+$ msgvault employment set 9 --title Engineer --json
+{"created_at":"2026-07-30T12:00:00Z","id":9,"is_current":true,"is_primary":true,"organization_id":4,"person_id":7,"revision":3,"role":"Staff","source":"user","start_date":{"month":4,"year":2019},"title":"Engineer","updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault employment end 9 --end 2026-06
+Employment: 9
+Person: 7
+Organization: 4
+Title: Engineer
+Role: Staff
+Department: -
+Start date: 2019-04
+End date: -
+Current: true
+Primary: true
+Source: user
+Revision: 3
+$ msgvault employment end 9 --end 2026-06 --json
+{"created_at":"2026-07-30T12:00:00Z","id":9,"is_current":true,"is_primary":true,"organization_id":4,"person_id":7,"revision":3,"role":"Staff","source":"user","start_date":{"month":4,"year":2019},"title":"Engineer","updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault employment set-primary 9
+Employment: 9
+Person: 7
+Organization: 4
+Title: Engineer
+Role: Staff
+Department: -
+Start date: 2019-04
+End date: -
+Current: true
+Primary: true
+Source: user
+Revision: 3
+$ msgvault employment set-primary 9 --json
+{"created_at":"2026-07-30T12:00:00Z","id":9,"is_current":true,"is_primary":true,"organization_id":4,"person_id":7,"revision":3,"role":"Staff","source":"user","start_date":{"month":4,"year":2019},"title":"Engineer","updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault employment list --person 7
+ID  ORGANIZATION  TITLE     START    END  CURRENT  PRIMARY
+9   4             Engineer  2019-04  -    true     true
+Current company: Example Org
+Current title: Engineer
+Current role: Staff
+vCard ORG: Example Org;Search
+$ msgvault employment list --person 7 --json
+{"employments":[{"created_at":"2026-07-30T12:00:00Z","id":9,"is_current":true,"is_primary":true,"organization_id":4,"person_id":7,"revision":3,"role":"Staff","source":"user","start_date":{"month":4,"year":2019},"title":"Engineer","updated_at":"2026-07-30T12:00:00Z"}],"projection":{"employment_id":9,"organization_id":4,"organization_name":"Example Org","role":"Staff","title":"Engineer","vcard":{"org":["Example Org","Search"]}}}
+$ msgvault employment list --organization 4
+ID  PERSON  TITLE     START    END  CURRENT  PRIMARY
+9   7       Engineer  2019-04  -    true     true
+$ msgvault employment list --organization 4 --json
+{"employments":[{"created_at":"2026-07-30T12:00:00Z","id":9,"is_current":true,"is_primary":true,"organization_id":4,"person_id":7,"revision":3,"role":"Staff","source":"user","start_date":{"month":4,"year":2019},"title":"Engineer","updated_at":"2026-07-30T12:00:00Z"}]}
+$ msgvault relationship-type list
+ID  SLUG    FORWARD  REVERSE  SYMMETRIC  VCARD TYPE  OWNER  REVISION
+5   mentor  mentor   mentee   false      -           user   2
+$ msgvault relationship-type list --json
+[{"created_at":"2026-07-30T12:00:00Z","forward_label":"mentor","id":5,"is_canonical":false,"is_deletable":false,"is_symmetric":false,"ownership":"user","reverse_label":"mentee","revision":2,"slug":"mentor","universal_id":"example-type","updated_at":"2026-07-30T12:00:00Z"}]
+$ msgvault relationship-type create mentor mentor mentee
+Relationship type: 5
+Slug: mentor
+Forward: mentor
+Reverse: mentee
+Symmetric: false
+Revision: 2
+$ msgvault relationship-type create mentor mentor mentee --json
+{"created_at":"2026-07-30T12:00:00Z","forward_label":"mentor","id":5,"is_canonical":false,"is_deletable":false,"is_symmetric":false,"ownership":"user","reverse_label":"mentee","revision":2,"slug":"mentor","universal_id":"example-type","updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault relationship-type update 5 --color blue
+Relationship type: 5
+Slug: mentor
+Forward: mentor
+Reverse: mentee
+Symmetric: false
+Revision: 2
+$ msgvault relationship-type update 5 --color blue --json
+{"created_at":"2026-07-30T12:00:00Z","forward_label":"mentor","id":5,"is_canonical":false,"is_deletable":false,"is_symmetric":false,"ownership":"user","reverse_label":"mentee","revision":2,"slug":"mentor","universal_id":"example-type","updated_at":"2026-07-30T12:00:00Z"}
+$ msgvault person relationship list 7
+ID  COUNTERPART        IS      DIRECTION  FROM  UNTIL  STATUS
+6   8 (Blair Example)  mentee  forward    2020  -      active
+$ msgvault person relationship list 7 --json
+[{"counterpart_display_name":"Blair Example","counterpart_label":"mentee","counterpart_person_id":8,"counterpart_vcard_uid":"uid-8","direction":"forward","relationship":{"created_at":"2026-07-30T12:00:00Z","created_by":"cli","forward_label":"mentor","id":6,"is_symmetric":false,"relationship_type_id":5,"reverse_label":"mentee","revision":2,"source":"user","source_person_id":7,"start_date":{"year":2020},"status":"active","target_person_id":8,"type_slug":"mentor","updated_at":"2026-07-30T12:00:00Z","updated_by":"cli","vcard_identity":{}}}]
+$ msgvault person relationship add 7 mentor 8
+Relationship: 6
+Person 7 is the mentor of person 8
+From: 2020
+Until: -
+Status: active
+Revision: 2
+$ msgvault person relationship add 7 mentor 8 --json
+{"created_at":"2026-07-30T12:00:00Z","created_by":"cli","forward_label":"mentor","id":6,"is_symmetric":false,"relationship_type_id":5,"reverse_label":"mentee","revision":2,"source":"user","source_person_id":7,"start_date":{"year":2020},"status":"active","target_person_id":8,"type_slug":"mentor","updated_at":"2026-07-30T12:00:00Z","updated_by":"cli","vcard_identity":{}}
+$ msgvault person relationship end 6 2026
+Relationship: 6
+Person 7 is the mentor of person 8
+From: 2020
+Until: -
+Status: active
+Revision: 2
+$ msgvault person relationship end 6 2026 --json
+{"created_at":"2026-07-30T12:00:00Z","created_by":"cli","forward_label":"mentor","id":6,"is_symmetric":false,"relationship_type_id":5,"reverse_label":"mentee","revision":2,"source":"user","source_person_id":7,"start_date":{"year":2020},"status":"active","target_person_id":8,"type_slug":"mentor","updated_at":"2026-07-30T12:00:00Z","updated_by":"cli","vcard_identity":{}}
+$ msgvault person relationship reviews
+ID  PERSON  RELATED VALUE  TYPE  KIND  MATCHED  STATUS
+13  7       Blair          -     text  8        pending
+$ msgvault person relationship reviews --json
+[{"created_at":"2026-07-30T12:00:00Z","created_by":"","id":13,"matched_person_id":8,"person_id":7,"raw_related_type":"","raw_related_value":"Blair","source":"","status":"pending","updated_at":"0001-01-01T00:00:00Z","value_kind":"text","vcard_identity":{}}]
+$ msgvault person attributes list 7
+SLUG          ORDINAL  VALUE               SOURCE  ACTIVE FROM           ACTIVE UNTIL  MODE
+favorite_tea  0        Sencha              user    2026-08-21T12:30:00Z  -             writable
+notes         0        Likes tea and cake  user    2026-08-20T12:30:00Z  -             writable
+$ msgvault person attributes list 7 --json
+{"attributes":[{"current":[{"active_from":"2026-08-21T12:30:00Z","created_at":"2026-08-21T12:30:00Z","definition_id":3,"definition_slug":"favorite_tea","id":72,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Sencha","type":"text"}}],"definition":{"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"text","history_exempt":false,"id":3,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Favorite tea","object_type":"person","ownership":"user","revision":2,"slug":"favorite_tea","ui_creatable":false,"ui_editable":false,"universal_id":"example-definition","updated_at":"2026-07-30T12:00:00Z","value_type":"text"},"history":[{"active_from":"2026-08-20T12:30:00Z","active_until":"2026-08-21T12:30:00Z","created_at":"2026-08-20T12:30:00Z","definition_id":3,"definition_slug":"favorite_tea","id":71,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Assam","type":"text"}},{"active_from":"2026-08-21T12:30:00Z","created_at":"2026-08-21T12:30:00Z","definition_id":3,"definition_slug":"favorite_tea","id":72,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Sencha","type":"text"}}]},{"current":[{"active_from":"2026-08-20T12:30:00Z","created_at":"2026-08-20T12:30:00Z","definition_id":9,"definition_slug":"notes","id":73,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Likes tea\nand cake","type":"text"}}],"definition":{"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"textarea","history_exempt":false,"id":9,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Notes","object_type":"person","ownership":"system","revision":0,"slug":"notes","ui_creatable":false,"ui_editable":false,"universal_id":"b72b3cf7-509f-4286-a0f0-bb039c85ff40","updated_at":"2026-07-30T12:00:00Z","value_type":"text"}}],"person_id":7}
+$ msgvault person attributes list 7 --history
+SLUG          ORDINAL  VALUE   SOURCE  ACTIVE FROM           ACTIVE UNTIL          MODE
+favorite_tea  0        Assam   user    2026-08-20T12:30:00Z  2026-08-21T12:30:00Z  writable
+favorite_tea  0        Sencha  user    2026-08-21T12:30:00Z  -                     writable
+$ msgvault person attributes list 7 --history --json
+{"attributes":[{"current":[{"active_from":"2026-08-21T12:30:00Z","created_at":"2026-08-21T12:30:00Z","definition_id":3,"definition_slug":"favorite_tea","id":72,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Sencha","type":"text"}}],"definition":{"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"text","history_exempt":false,"id":3,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Favorite tea","object_type":"person","ownership":"user","revision":2,"slug":"favorite_tea","ui_creatable":false,"ui_editable":false,"universal_id":"example-definition","updated_at":"2026-07-30T12:00:00Z","value_type":"text"},"history":[{"active_from":"2026-08-20T12:30:00Z","active_until":"2026-08-21T12:30:00Z","created_at":"2026-08-20T12:30:00Z","definition_id":3,"definition_slug":"favorite_tea","id":71,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Assam","type":"text"}},{"active_from":"2026-08-21T12:30:00Z","created_at":"2026-08-21T12:30:00Z","definition_id":3,"definition_slug":"favorite_tea","id":72,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Sencha","type":"text"}}]},{"current":[{"active_from":"2026-08-20T12:30:00Z","created_at":"2026-08-20T12:30:00Z","definition_id":9,"definition_slug":"notes","id":73,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Likes tea\nand cake","type":"text"}}],"definition":{"api_mutable":false,"cardinality":"single","created_at":"2026-07-30T12:00:00Z","display_order":0,"field_type":"textarea","history_exempt":false,"id":9,"is_active":true,"is_audited":false,"is_deletable":false,"is_required":false,"is_searchable":false,"is_sensitive":false,"label":"Notes","object_type":"person","ownership":"system","revision":0,"slug":"notes","ui_creatable":false,"ui_editable":false,"universal_id":"b72b3cf7-509f-4286-a0f0-bb039c85ff40","updated_at":"2026-07-30T12:00:00Z","value_type":"text"}}],"person_id":7}
+$ msgvault person attributes set 7 favorite_tea --value Sencha --dry-run
+Dry run: Superseded favorite_tea ordinal 0: Assam (active until 2026-08-21T12:30:00Z)
+Dry run: Set favorite_tea ordinal 0: Sencha (source user, active from 2026-08-21T12:30:00Z)
+$ msgvault person attributes set 7 favorite_tea --value Sencha --dry-run --json
+{"dry_run":true,"superseded":{"active_from":"2026-08-20T12:30:00Z","active_until":"2026-08-21T12:30:00Z","created_at":"2026-08-20T12:30:00Z","definition_id":3,"definition_slug":"favorite_tea","id":71,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Assam","type":"text"}},"value":{"active_from":"2026-08-21T12:30:00Z","created_at":"2026-08-21T12:30:00Z","definition_id":3,"definition_slug":"favorite_tea","id":72,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Sencha","type":"text"}}}
+$ msgvault person attributes clear 7 favorite_tea
+Superseded favorite_tea ordinal 0: Assam (active until 2026-08-21T12:30:00Z)
+$ msgvault person attributes clear 7 favorite_tea --json
+{"dry_run":false,"superseded":{"active_from":"2026-08-20T12:30:00Z","active_until":"2026-08-21T12:30:00Z","created_at":"2026-08-20T12:30:00Z","definition_id":3,"definition_slug":"favorite_tea","id":71,"ordinal":0,"person_id":7,"source":"user","value":{"text":"Assam","type":"text"}}}
+$ msgvault person notes get 7
+Likes tea
+and cake
+$ msgvault person notes get 7 --json
+{"id":73,"person_id":7,"definition_id":9,"definition_slug":"notes","ordinal":0,"value":{"type":"text","text":"Likes tea\nand cake"},"active_from":"2026-08-20T12:30:00Z","created_at":"2026-08-20T12:30:00Z","source":"user"}
+$ msgvault person notes set 7 --text Sencha
+Updated notes value 72
+$ msgvault person notes set 7 --text Sencha --json
+{"value":{"id":72,"person_id":7,"definition_id":3,"definition_slug":"favorite_tea","ordinal":0,"value":{"type":"text","text":"Sencha"},"active_from":"2026-08-21T12:30:00Z","created_at":"2026-08-21T12:30:00Z","source":"user"},"dry_run":false}
+$ msgvault person notes append 7 --text Sencha
+Updated notes value 72
+$ msgvault person notes append 7 --text Sencha --json
+{"value":{"id":72,"person_id":7,"definition_id":3,"definition_slug":"favorite_tea","ordinal":0,"value":{"type":"text","text":"Sencha"},"active_from":"2026-08-21T12:30:00Z","created_at":"2026-08-21T12:30:00Z","source":"user"},"dry_run":false}
+$ msgvault person merge 7 8 --survivor-revision 3 --absorbed-revision 2 --idempotency-key key-1
+Merge: 11
+Survivor: 7
+Survivor UID: uid-7
+Absorbed: 8
+Absorbed UID: uid-8
+Survivor revision: 3 -> 4
+Absorbed revision: 2
+Absorbed UID alias: uid-8 -> uid-7
+Review candidates: 1
+Identity revision: 5
+Cache state: refreshed
+CardDAV sync won't add or update the merged person. To publish them, run msgvault person publish 7
+$ msgvault person merge 7 8 --survivor-revision 3 --absorbed-revision 2 --idempotency-key key-1 --json
+{"cache_state":"refreshed","carddav_publish_opt_out":true,"identity_revision":5,"merge":{"absorbed_person_id":8,"absorbed_revision_before":2,"absorbed_vcard_uid":"uid-8","actor":"cli","created_at":"2026-07-30T12:00:00Z","current_person_id":7,"id":11,"snapshot_sha256":"digest","snapshot_version":1,"survivor_person_id":7,"survivor_revision_after":4,"survivor_revision_before":3,"survivor_vcard_uid":"uid-7"},"person":{"created_at":"2026-07-30T12:00:00Z","display_name":"Alex Example","id":7,"participant_ids":[1],"revision":4,"updated_at":"2026-07-30T12:00:00Z","vcard_uid":"uid-7"},"review_candidates":[{"absorbed_value":"Assam","absorbed_value_id":71,"created_at":"2026-07-30T12:00:00Z","definition_id":3,"field_label":"Favorite tea","id":12,"merge_id":11,"person_id":7,"state":"pending","survivor_value":"Sencha","survivor_value_id":72}]}
+$ msgvault person split 7 --merge-id 11 --revision 4 --idempotency-key key-1
+Split: 14
+Merge: 11
+Source person: 7
+Source UID: uid-7
+New person: 8
+New UID: uid-8
+Source revision: 4 -> 5
+Exact reversal: true
+UID alias disposition: moved
+Ambiguous rows: 0
+Identity revision: 6
+Cache state: refreshed
+$ msgvault person split 7 --merge-id 11 --revision 4 --idempotency-key key-1 --json
+{"ambiguous_rows":[],"cache_state":"refreshed","exact_reversal":true,"identity_revision":6,"new_person":{"created_at":"2026-07-30T12:00:00Z","display_name":"Blair Example","id":8,"participant_ids":[2],"revision":1,"updated_at":"2026-07-30T12:00:00Z","vcard_uid":"uid-8"},"source_person":{"created_at":"2026-07-30T12:00:00Z","display_name":"Alex Example","id":7,"participant_ids":[1],"revision":4,"updated_at":"2026-07-30T12:00:00Z","vcard_uid":"uid-7"},"split":{"actor":"cli","created_at":"2026-07-30T12:00:00Z","exact_reversal":true,"id":14,"merge_id":11,"new_person_id":8,"new_person_uid":"uid-8","source_person_id":7,"source_revision_after":5,"source_revision_before":4},"uid_alias_disposition":"moved","unrestored_rows":[]}
+$ msgvault person merge-history 7
+MERGE  SURVIVOR  ABSORBED  CURRENT  SPLITS  PENDING  ROWS
+11     7         8         7        0       1        4
+$ msgvault person merge-history 7 --json
+[{"labels":{"absorbed_address_count":0,"addresses":[],"incomplete":false,"participant_ids":[],"profiles":[]},"merge":{"absorbed_person_id":8,"absorbed_revision_before":2,"absorbed_vcard_uid":"uid-8","actor":"cli","created_at":"2026-07-30T12:00:00Z","current_person_id":7,"id":11,"snapshot_sha256":"digest","snapshot_version":1,"survivor_person_id":7,"survivor_revision_after":4,"survivor_revision_before":3,"survivor_vcard_uid":"uid-7"},"participant_count":2,"pending_candidate_count":1,"row_action_counts":{},"row_count":4,"split_count":0}]
+$ msgvault person merge-show 11
+Merge: 11
+Survivor: 7 (uid-7)
+Absorbed: 8 (uid-8)
+Current person: 7
+Participants: 0
+Rows: 0
+Splits: 0
+Review candidates: 1
+Snapshot SHA-256: digest
+
+CANDIDATE  FIELD         STATE    SIDE      VALUE
+12         Favorite tea  pending  survivor  "Sencha"
+12         Favorite tea  pending  absorbed  "Assam"
+$ msgvault person merge-show 11 --json
+{"labels":{"absorbed_address_count":0,"addresses":[],"incomplete":false,"participant_ids":[],"profiles":[]},"merge":{"absorbed_person_id":8,"absorbed_revision_before":2,"absorbed_vcard_uid":"uid-8","actor":"cli","created_at":"2026-07-30T12:00:00Z","current_person_id":7,"id":11,"snapshot_sha256":"digest","snapshot_version":1,"survivor_person_id":7,"survivor_revision_after":4,"survivor_revision_before":3,"survivor_vcard_uid":"uid-7"},"participants":[],"review_candidates":[{"absorbed_value":"Assam","absorbed_value_id":71,"created_at":"2026-07-30T12:00:00Z","definition_id":3,"field_label":"Favorite tea","id":12,"merge_id":11,"person_id":7,"state":"pending","survivor_value":"Sencha","survivor_value_id":72}],"rows":[],"splits":[]}
+$ msgvault person merge-show 11 --snapshot
+Merge snapshot: 11
+Version: 1
+SHA-256: digest
+Snapshot: {"b":1,"a":2}
+$ msgvault person merge-show 11 --snapshot --json
+{"sha256":"digest","snapshot":{"b":1,"a":2},"version":1}
+$ msgvault person merge-candidate 12 --person-id 7 --revision 4 --decision accepted
+Candidate: 12
+Merge: 11
+Person: 7
+State: accepted
+Person ETag: 
+$ msgvault person merge-candidate 12 --person-id 7 --revision 4 --decision accepted --json
+{"absorbed_value":"Assam","absorbed_value_id":71,"created_at":"2026-07-30T12:00:00Z","definition_id":3,"field_label":"Favorite tea","id":12,"merge_id":11,"person_id":7,"state":"accepted","survivor_value":"Sencha","survivor_value_id":72}
+$ msgvault person agenda list 7
+LIST    REF     STATE  PRIORITY  TITLE
+agenda  task-1  open   2         Ask about tea
+[stderr]
+More open tasks are linked to this person. View the full list in Kata.
+$ msgvault person agenda list 7 --json
+{"items":[{"list":"agenda","priority":2,"project":"example","qualified_ref":"example#task-1","ref":"task-1","revision":"1","state":"open","status":"open","title":"Ask about tea","uid":"01TASK"}],"person_uid":"","person_uids":[],"project":"example","truncated":true}
+$ msgvault person agenda create 7 --title Ask about tea --idempotency-key key-1
+task-1	Ask about tea
+$ msgvault person agenda create 7 --title Ask about tea --idempotency-key key-1 --json
+{"list":"agenda","priority":2,"project":"example","qualified_ref":"example#task-1","ref":"task-1","revision":"1","state":"open","status":"open","title":"Ask about tea","uid":"01TASK"}
+$ msgvault person agenda link 7 task-1
+task-1	Ask about tea
+$ msgvault person agenda link 7 task-1 --json
+{"list":"agenda","priority":2,"project":"example","qualified_ref":"example#task-1","ref":"task-1","revision":"1","state":"open","status":"open","title":"Ask about tea","uid":"01TASK"}
+$ msgvault person agenda edit 7 task-1 --list agenda
+task-1	Ask about tea
+$ msgvault person agenda edit 7 task-1 --list agenda --json
+{"list":"agenda","priority":2,"project":"example","qualified_ref":"example#task-1","ref":"task-1","revision":"1","state":"open","status":"open","title":"Ask about tea","uid":"01TASK"}
+$ msgvault person agenda unlink 7 task-1
+task-1	Ask about tea
+$ msgvault person agenda unlink 7 task-1 --json
+{"list":"agenda","priority":2,"project":"example","qualified_ref":"example#task-1","ref":"task-1","revision":"1","state":"open","status":"open","title":"Ask about tea","uid":"01TASK"}
+$ msgvault person brief show 7
+Person 7 brief version 2 (rejected, generated 2026-08-29)
+You talked about tea.
+Rejected 2026-08-30: Too short
+Dropped items: 1
+Evidence:
+- 2026-08-29 direct-other (unsupported)
+$ msgvault person brief show 7 --json
+{
+  "version": 2, "status": "rejected", "generated_at": "2026-08-29T18:42:10Z",
+  "rendered_text": "You talked about tea.", "sentences": [], "structured": {},
+  "evidence": [{"ordinal": 0, "evidence_id": 11, "evidence_key": "key-1", "source_ref": "message:1", "source_url": "", "directness": "direct-other", "event_time": "2026-08-29T17:00:00Z", "evidence_supported": false}],
+  "boundary": {}, "dropped_item_count": 1, "program_id": "example", "program_version": "v1", "renderer_policy": "v1",
+  "provider": "example", "model": "example", "rejected_at": "2026-08-30T12:00:00Z", "rejected_reason": "Too short", "superseded_at": null
+}
+$ msgvault person brief history 7
+VERSION  STATUS    GENERATED   DROPPED  EVIDENCE
+2        rejected  2026-08-29  1        1
+$ msgvault person brief history 7 --json
+{ "has_more": false, "versions": [{
+  "version": 2, "status": "rejected", "generated_at": "2026-08-29T18:42:10Z",
+  "rendered_text": "You talked about tea.", "sentences": [], "structured": {},
+  "evidence": [{"ordinal": 0, "evidence_id": 11, "evidence_key": "key-1", "source_ref": "message:1", "source_url": "", "directness": "direct-other", "event_time": "2026-08-29T17:00:00Z", "evidence_supported": false}],
+  "boundary": {}, "dropped_item_count": 1, "program_id": "example", "program_version": "v1", "renderer_policy": "v1",
+  "provider": "example", "model": "example", "rejected_at": "2026-08-30T12:00:00Z", "rejected_reason": "Too short", "superseded_at": null
+}] }
+$ msgvault person brief generate 7
+Person 7 brief run run-1: attempt=- no new version (budget)
+$ msgvault person brief generate 7 --json
+{ "run_id": "run-1", "attempt_id": "", "brief_version": 0, "brief_failure_class": "budget" }
+$ msgvault person brief reject 7 --reason Too short
+Person 7 brief version 2: rejected
+Reason: Too short
+$ msgvault person brief reject 7 --reason Too short --json
+{
+  "version": 2, "status": "rejected", "generated_at": "2026-08-29T18:42:10Z",
+  "rendered_text": "You talked about tea.", "sentences": [], "structured": {},
+  "evidence": [{"ordinal": 0, "evidence_id": 11, "evidence_key": "key-1", "source_ref": "message:1", "source_url": "", "directness": "direct-other", "event_time": "2026-08-29T17:00:00Z", "evidence_supported": false}],
+  "boundary": {}, "dropped_item_count": 1, "program_id": "example", "program_version": "v1", "renderer_policy": "v1",
+  "provider": "example", "model": "example", "rejected_at": "2026-08-30T12:00:00Z", "rejected_reason": "Too short", "superseded_at": null
+}
+$ msgvault person brief enroll 7
+Person 7 brief: enrolled
+$ msgvault person brief enroll 7 --json
+{ "person_id": 7, "enrolled": true, "actor": "cli", "enabled_at": null }
+$ msgvault person brief unenroll 7
+Person 7 brief: enrolled
+$ msgvault person brief unenroll 7 --json
+{ "person_id": 7, "enrolled": true, "actor": "cli", "enabled_at": null }
+$ msgvault person read-delivery-policy uid-7 --endpoint alex@example.com
+PERSON UID  ENDPOINT          REVISION  STORED POLICY  EFFECTIVE POLICY  SOURCE   REASON
+uid-7       alex@example.com  4         send_allowed   draft_only        Address  Address changed; approve again
+$ msgvault person read-delivery-policy uid-7 --endpoint alex@example.com --json
+{"person_uid":"uid-7","revision":4,"stored_policy":"send_allowed","effective_policy":"draft_only","inheritance_source":"contact_method","reason":"binding_changed","endpoint":"alex@example.com"}
+$ msgvault person set-delivery-policy uid-7 draft_only --expected-revision 2 --reason test
+SOURCE  REVISION  STORED POLICY  EFFECTIVE POLICY  SOURCE   REASON
+42      3         -              draft_only        Default  No account rule, so comment replies and calendar guest notifications aren't blocked here
+$ msgvault person set-delivery-policy uid-7 draft_only --expected-revision 2 --reason test --json
+{"before":{"source_id":42,"revision":2,"effective_policy":"send_allowed","inheritance_source":"source","reason":"explicit_source_default"},"after":{"source_id":42,"revision":3,"effective_policy":"draft_only","inheritance_source":"system_default","reason":"draft_required"}}
+$ msgvault person clear-delivery-policy uid-7 --expected-revision 2 --reason test
+SOURCE  REVISION  STORED POLICY  EFFECTIVE POLICY  SOURCE   REASON
+42      3         -              draft_only        Default  No account rule, so comment replies and calendar guest notifications aren't blocked here
+$ msgvault person clear-delivery-policy uid-7 --expected-revision 2 --reason test --json
+{"before":{"source_id":42,"revision":2,"effective_policy":"send_allowed","inheritance_source":"source","reason":"explicit_source_default"},"after":{"source_id":42,"revision":3,"effective_policy":"draft_only","inheritance_source":"system_default","reason":"draft_required"}}
+$ msgvault person facts catalog
+KIND       SLUG          KEY           REVISION  TYPE  CARDINALITY  SENSITIVE
+attribute  favorite_tea  favorite_tea  r1        text  single       false
+$ msgvault person facts catalog --json
+{ "targets": [{"kind":"attribute","key":"favorite_tea","revision":"r1","universal_id":"example-definition","slug":"favorite_tea","description":"Tea","value_type":"text","cardinality":"single","choices":[],"fields":[],"sensitive":false}] }
+$ msgvault person facts evidence 7
+ID  EVIDENCE KEY  SOURCE  SOURCE VERSION  SUPPORTED  RECORDED
+9   evidence-key  public  v1              true       2026-08-22T11:00:00Z
+$ msgvault person facts evidence 7 --json
+[{"authority":"authoritative","content_sha256":"digest","created_at":"2026-08-22T12:00:00Z","directness":"direct-self","event_time":"2026-08-22T10:00:00Z","evidence_key":"evidence-key","excerpt":"Synthetic evidence","id":9,"identity_score":990,"recorded_time":"2026-08-22T11:00:00Z","source_class":"public","source_ref":"message:42","source_url":"","source_version":"v1","subject_person_id":7,"subject_ref":"synthetic","supported":true}]
+$ msgvault person facts evidence-status 7
+ID  GENERATION  EVIDENCE KEY  SOURCE VERSION  SUPPORTED  REASON   TIMESTAMP
+4   6           evidence-key  v1              false      retired  2026-08-22T12:00:00Z
+$ msgvault person facts evidence-status 7 --json
+[{"created_at":"2026-08-22T12:00:00Z","evidence_key":"evidence-key","generation_id":6,"id":4,"reason":"retired","source_version":"v1","supported":false}]
+$ msgvault person facts claims 7
+ID  GENERATION  TARGET                                                                                          KIND  STATUS  RELATION  ORIGIN      CLAIM KEY  CREATED
+8   6           attribute:favorite_tea:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  fact  fresh   support   extraction  claim-key  2026-08-22T12:00:00Z
+$ msgvault person facts claims 7 --json
+[{"claim_key":"claim-key","confidence":{"reported_score":900},"created_at":"2026-08-22T12:00:00Z","evidence_ids":[9],"generation_id":6,"id":8,"kind":"fact","origin":"extraction","program_fingerprint":"aa","program_id":"example","program_version":"v1","relation":"support","status":"fresh","submitted_value":"Sencha","target":{"key":"favorite_tea","kind":"attribute","revision":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]
+$ msgvault person facts decisions 7
+ID  RESOLUTION  CLAIM KEY  ACTION   REASON              PROJECTION                 CREATED
+7   5           claim-key  applied  applied-projection  person_attribute_value:72  2026-08-22T12:00:00Z
+$ msgvault person facts decisions 7 --json
+[{"action":"applied","claim_key":"claim-key","claim_value":"","created_at":"2026-08-22T12:00:00Z","decision_key":"decision-key","id":7,"outcome":null,"projection":{"kind":"person_attribute_value","row_id":72},"reason":"applied-projection","resolution_id":5,"resolver_version":"","score":{"authority":0,"confidence":0,"corroboration":0,"directness":0,"freshness":0,"source_class":0,"total":21},"target":{"key":"","kind":"","revision":""}}]
+$ msgvault person facts pins 7
+TARGET                                                                                          PINNED  ACTOR  EVENT
+attribute:favorite_tea:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  true    cli    4
+$ msgvault person facts pins 7 --json
+[{"actor":"cli","event_id":4,"pinned":true,"target":{"key":"favorite_tea","kind":"attribute","revision":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]
+$ msgvault person facts pin 7 attribute favorite_tea
+attribute:favorite_tea:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: pinned
+Projection: person_attribute_value:72
+$ msgvault person facts pin 7 attribute favorite_tea --json
+{ "state": {"target":{"kind":"attribute","key":"favorite_tea","revision":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"pinned":true}, "projections": [{"kind":"person_attribute_value","row_id":72}], "resolutions": [] }
+$ msgvault person facts unpin 7 attribute favorite_tea
+attribute:favorite_tea:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: pinned
+Projection: person_attribute_value:72
+$ msgvault person facts unpin 7 attribute favorite_tea --json
+{ "state": {"target":{"kind":"attribute","key":"favorite_tea","revision":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"pinned":true}, "projections": [{"kind":"person_attribute_value","row_id":72}], "resolutions": [] }
+$ msgvault person scoring status
+Enabled: true
+Ready: false
+Consent active: false
+Credential available: true
+Disclosure fingerprint: fixture-fingerprint
+Provider: https://example.com/score
+Model: example
+Packet: v1
+Retention: none
+Policy: v1
+Scoring blocker: consent_required
+Data sent: names
+$ msgvault person scoring status --json
+{"batch_size":10,"blocker":"consent_required","consent_active":false,"credential_available":true,"data_fields":"names","disclosure":{"endpoint":"https://example.com/score","model_id":"example","packet_schema":"v1","policy_version":"v1","question_version":"","retention_declaration":"none"},"disclosure_fingerprint":"fixture-fingerprint","enabled":true,"minimum_probability":0.8,"model_id":"example","ready":false}
+$ msgvault person scoring consent fixture-fingerprint
+Consent active: true
+Changed: true
+Disclosure fingerprint: fixture-fingerprint
+$ msgvault person scoring consent fixture-fingerprint --json
+{"changed":true,"consent_active":true,"disclosure_fingerprint":"fixture-fingerprint"}
+$ msgvault person scoring revoke fixture-fingerprint
+Consent active: true
+Changed: true
+Disclosure fingerprint: fixture-fingerprint
+$ msgvault person scoring revoke fixture-fingerprint --json
+{"changed":true,"consent_active":true,"disclosure_fingerprint":"fixture-fingerprint"}
+$ msgvault person scoring run
+Processed: 1
+Candidate 17: score=0.810 action=needs_review status=scored blockers=example
+  Review token: token-17
+$ msgvault person scoring run --json
+{"processed":1,"results":[{"blockers":["example"],"candidate_id":17,"evidence_classes":["email"],"model_id":"example","packet_schema":"v1","policy_version":"v1","probability":0.81,"proposed_action":"needs_review","review_token":"token-17","status":"scored"}]}
+$ msgvault person scoring history
+3 candidate=17 score=0.810 outcome=match status=scored
+Next before ID: 3
+$ msgvault person scoring history --json
+{"candidate_id":17,"judgments":[{"blockers":[],"candidate_id":17,"created_at":"2026-07-30T12:00:00Z","fingerprint":"aa","id":3,"model_id":"example","outcome":"match","policy_version":"v1","probability":0.81,"question_version":"v1","status":"scored"}],"limit":100,"next_before_id":3}
