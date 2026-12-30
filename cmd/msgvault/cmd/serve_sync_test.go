@@ -212,6 +212,7 @@ func TestServeLegacyIdentityMigration(t *testing.T) {
 			var source *store.Source
 			if when == "before startup" {
 				source = addTestIMAPSource(t, st, cfg, addr)
+				require.NoError(t, st.UpdateSourceDisplayName(source.ID, "primary@example.test"))
 			}
 
 			var archive *serveArchive
@@ -226,9 +227,14 @@ func TestServeLegacyIdentityMigration(t *testing.T) {
 				t.Helper()
 				ids, err := archive.store.ListAccountIdentitiesContext(t.Context(), source.ID)
 				require.NoError(t, err)
-				require.Len(t, ids, 1)
-				assert.Equal(t, "owner@example.test", ids[0].Address)
-				assert.Equal(t, "config_migration", ids[0].SourceSignal)
+				got := make(map[string]string)
+				for _, id := range ids {
+					got[id.Address] = id.SourceSignal
+				}
+				assert.Equal(t, map[string]string{
+					"primary@example.test": "account-identifier",
+					"owner@example.test":   "config_migration",
+				}, got)
 			}
 			if source != nil {
 				checkOwner()
@@ -236,6 +242,7 @@ func TestServeLegacyIdentityMigration(t *testing.T) {
 				assert.Contains(t, notice, "no accounts exist yet")
 				// A source may be saved before registration finishes its post-create hook.
 				source = addTestIMAPSource(t, archive.store, cfg, addr)
+				require.NoError(t, archive.store.UpdateSourceDisplayName(source.ID, "primary@example.test"))
 			}
 			adapter := &storeAPIAdapter{store: archive.store, config: cfg, logger: state.logger}
 			var output strings.Builder
@@ -254,4 +261,37 @@ func TestServeLegacyIdentityMigration(t *testing.T) {
 			checkOwner()
 		})
 	}
+}
+
+// Serial because serviceAccountGmail intercepts Google's HTTP requests.
+func TestSyncFullCreatesFirstGmailSourceWithLegacyIdentity(t *testing.T) {
+	cfg, listed := serviceAccountGmail(t)
+	cfg.Identity.Addresses = []string{"alias@example.test"}
+	st := testutil.NewTestStore(t)
+	adapter := &storeAPIAdapter{store: st, config: cfg}
+	const email = "user@example.com"
+	var output strings.Builder
+	var owners []string
+	notice := captureStderrDuring(t, func() {
+		err := adapter.RunCLISync(t.Context(), api.CLISyncRequest{
+			Full: true, Email: email, NoBuildCache: true,
+		}, func(event api.CLISyncEvent) error {
+			output.WriteString(event.Data)
+			if strings.Contains(event.Data, "Starting full sync") {
+				src, err := st.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeGmail, email)
+				require.NoError(t, err)
+				ids, err := st.ListAccountIdentitiesContext(t.Context(), src.ID)
+				require.NoError(t, err)
+				for _, id := range ids {
+					owners = append(owners, id.Address)
+				}
+			}
+			return nil
+		})
+		require.NoError(t, err, output.String())
+	})
+	assert.True(t, *listed)
+	assert.ElementsMatch(t, []string{email, "alias@example.test"}, owners)
+	assert.Contains(t, notice, "Migrated legacy [identity]")
+	assert.NotContains(t, output.String(), "legacy [identity]")
 }

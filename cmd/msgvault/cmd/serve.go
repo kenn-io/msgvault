@@ -335,6 +335,31 @@ type serveArchive struct {
 	vectorInit    *vectorInitHandle
 }
 
+// Scheduled sync confirms the mailbox address before migrating aliases.
+// Once an alias exists, ConfirmDefaultIdentity respects it as a user choice
+// and would skip the primary address. Only seed defaults for a pending migration.
+func runServeMigrations(ctx context.Context, s *store.Store, state *invocation) error {
+	sources, err := s.PendingLegacyIdentitySourcesContext(ctx, state.cfg.Identity.Addresses)
+	if err != nil {
+		return err
+	}
+	for _, src := range sources {
+		if src.MergedIntoSourceID != 0 {
+			continue
+		}
+		address := src.Identifier
+		switch src.SourceType {
+		case sourceTypeGmail, sourceTypeMSMail:
+		case sourceTypeIMAP:
+			address = src.DisplayName.String
+		default:
+			continue
+		}
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, src.ID, address, address, "account-identifier", state.logger)
+	}
+	return runStartupMigrationsContext(ctx, s, state)
+}
+
 // Older archives install identity keys and attribution provenance during
 // background upgrade. Run the migration before releasing the writer gate,
 // even when a later, optional index build fails.
@@ -342,7 +367,7 @@ func (a *serveArchive) prepareWrites(ctx context.Context, state *invocation) err
 	if a.writesReady || !a.store.SchemaWriteReady() {
 		return nil
 	}
-	if err := runStartupMigrationsContext(ctx, a.store, state); err != nil {
+	if err := runServeMigrations(ctx, a.store, state); err != nil {
 		return fmt.Errorf("startup migrations: %w", err)
 	}
 	a.writesReady = true

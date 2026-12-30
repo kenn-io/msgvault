@@ -209,7 +209,7 @@ func buildMailClient(ctx context.Context, src *store.Source, getOAuthMgr func(co
 	}
 }
 
-func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), src *store.Source, state *invocation, req api.CLISyncRequest, out io.Writer) error {
+func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), src *store.Source, state *invocation, req api.CLISyncRequest, out io.Writer, migrate func() error) error {
 	cfg := state.cfg
 	logger := state.logger
 	progress := synccmd.NewProgress(out)
@@ -247,6 +247,9 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 		src, err = s.GetOrCreateSourceContext(ctx, sourceType, src.Identifier)
 		if err != nil {
 			return fmt.Errorf("get/create source: %w", err)
+		}
+		if err := migrate(); err != nil {
+			return fmt.Errorf("post-source-create migrations: %w", err)
 		}
 	}
 

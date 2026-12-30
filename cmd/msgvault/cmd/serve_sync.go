@@ -101,10 +101,12 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 		cfg.Data = a.config.Data
 		state.cfg = cfg
 	}
-	ctx = withInvocation(ctx, state)
 	// Registration may have stopped after saving the first source. Retry
 	// deferred migrations with the daemon logger before opening the stream.
-	if err := runStartupMigrationsContext(ctx, a.store, state); err != nil {
+	daemonState := *state
+	daemonCtx := withInvocation(ctx, &daemonState)
+	migrate := func() error { return runServeMigrations(daemonCtx, a.store, &daemonState) }
+	if err := migrate(); err != nil {
 		return err
 	}
 	level := state.options.logLevel
@@ -133,6 +135,7 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 	if slow == 0 {
 		slow = state.cfg.Log.SQLSlowMs
 	}
+	ctx = withInvocation(ctx, state)
 	ctx = sqltrace.WithLogger(ctx, state.logger, sqltrace.Options{FullTrace: trace, SlowMs: slow})
 	if err := initializeConversationPolicy(ctx, a.store, state.cfg, time.Now()); err != nil {
 		return err
@@ -145,7 +148,7 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 			state.logger.Warn("conversation policy derived cleanup pending", "error", err)
 		}
 	}()
-	return runManualSync(ctx, a.store, req, out)
+	return runManualSync(ctx, a.store, req, out, migrate)
 }
 
 // Direct HTTP callers bypass the CLI's flag checks. Never let a blank

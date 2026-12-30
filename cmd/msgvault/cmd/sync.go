@@ -54,7 +54,7 @@ Accounts configured to stop require --recover-expired-history to recover.`,
 	},
 }
 
-func runManualSync(ctx context.Context, s *store.Store, req api.CLISyncRequest, out io.Writer) error {
+func runManualSync(ctx context.Context, s *store.Store, req api.CLISyncRequest, out io.Writer, migrate func() error) error {
 	state := invocationFromContext(ctx)
 	cfg := state.cfg
 	getOAuthMgr := oauthManagerCache(state)
@@ -107,7 +107,7 @@ func runManualSync(ctx context.Context, s *store.Store, req api.CLISyncRequest, 
 				if !req.Full {
 					_, _ = fmt.Fprintf(out, "Note: IMAP account %s uses folder-based sync. Unchanged folders are skipped when high water marks are available.\n\n", src.Identifier)
 				}
-				return runFullSync(ctx, s, getOAuthMgr, src, state, req, out)
+				return runFullSync(ctx, s, getOAuthMgr, src, state, req, out, migrate)
 			}
 			if src.SourceType == sourceTypeMSMail {
 				_, _ = fmt.Fprintf(out, "Syncing Microsoft Graph mail for %s\n", src.Identifier)

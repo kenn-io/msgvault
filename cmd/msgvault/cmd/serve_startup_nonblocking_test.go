@@ -162,8 +162,11 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	assertions.Equal(store.SchemaVersion, version)
 	ids, err = st.ListAccountIdentitiesContext(t.Context(), src.ID)
 	requirements.NoError(err)
-	requirements.Len(ids, 1)
-	assertions.Equal("owner@example.test", ids[0].Address)
+	var owners []string
+	for _, id := range ids {
+		owners = append(owners, id.Address)
+	}
+	assertions.ElementsMatch([]string{src.Identifier, "owner@example.test"}, owners)
 
 	cancel()
 	select {

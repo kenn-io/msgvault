@@ -138,7 +138,9 @@ func syncFixture(cmd *cobra.Command, args []string, full bool) error {
 		return err
 	}
 	defer closeStore()
-	return runManualSync(withInvocation(cmd.Context(), state), st, req, os.Stdout)
+	return runManualSync(withInvocation(cmd.Context(), state), st, req, os.Stdout, func() error {
+		return runServeMigrations(cmd.Context(), st, state)
+	})
 }
 
 func syncFullFixture(cmd *cobra.Command, args []string) error { return syncFixture(cmd, args, true) }
