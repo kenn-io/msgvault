@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func TestListBooksAndSetBookRolesUseServiceContract(t *testing.T) {
@@ -43,7 +45,7 @@ func TestPublicationViewProjectsProspectivePublishedAndConflictState(t *testing.
 	service, st, book := newPullService(t, server, false)
 	_, err := service.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"alice.vcf")
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"alice.vcf")
 	require.NoError(err)
 	require.NotNil(mapping.PersonID)
 
@@ -86,7 +88,7 @@ func TestPublicationViewProjectsProspectivePublishedAndConflictState(t *testing.
 	require.NotNil(view.AddressBook, "the publication row remains authoritative after role changes")
 	assert.Equal(book.ID, view.AddressBook.ID)
 
-	conflict, err := st.RecordCardDAVConflictContext(t.Context(), store.CardDAVConflictCapture{
+	conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavrecord.ConflictCapture{
 		AddressBookID: book.ID, Href: mapping.Href,
 		ExpectedMappingRevision: mapping.MappingRevision,
 		BaseLocalHash:           mapping.LocalHash, LocalHash: mapping.LocalHash,
@@ -103,14 +105,14 @@ func TestPublicationViewProjectsProspectivePublishedAndConflictState(t *testing.
 
 func TestPublicationViewStatePrecedence(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []store.CardDAVMutationOperation{
-		store.CardDAVMutationCreate, store.CardDAVMutationUpdate, store.CardDAVMutationDelete,
+	for _, operation := range []carddavrecord.MutationOperation{
+		carddavrecord.MutationCreate, carddavrecord.MutationUpdate, carddavrecord.MutationDelete,
 	} {
 		t.Run(string(operation), func(t *testing.T) {
 			t.Parallel()
 			view := publicationViewFromSource(&store.CardDAVPublicationStateSource{
 				PersonID: 7, HasPublication: true,
-				Desired: operation != store.CardDAVMutationDelete, PendingOperation: operation,
+				Desired: operation != carddavrecord.MutationDelete, PendingOperation: operation,
 				AddressBookID: 2, AddressBookName: "Personal", ConflictID: 9,
 			})
 			assert.Equal(t, PublicationPending, view.State, "pending wins over a matching conflict")
@@ -141,13 +143,13 @@ func TestNonWriteTargetPendingMutationNeverReachesServer(t *testing.T) {
 		Subscribed: true, LookupSource: true,
 	}))
 
-	err := service.executeMutation(t.Context(), &store.CardDAVPublication{
+	err := service.executeMutation(t.Context(), &carddavrecord.Publication{
 		PersonID: 1, Desired: true, AddressBookID: book.ID,
-		Href: book.CanonicalURL + "person.vcf", PendingOperation: store.CardDAVMutationUpdate,
+		Href: book.CanonicalURL + "person.vcf", PendingOperation: carddavrecord.MutationUpdate,
 		OutgoingBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Person\r\nEND:VCARD\r\n"),
 		RemoteETag:   `"one"`,
 	})
-	require.ErrorIs(t, err, store.ErrCardDAVNoWriteTarget)
+	require.ErrorIs(t, err, carddavrecord.ErrNoWriteTarget)
 	assert.Zero(t, requests)
 }
 
@@ -184,13 +186,13 @@ func TestRoleWideningReconcilesUnchangedUnboundResources(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name             string
-		prepare          func(t *testing.T, service *Service, st *store.Store, book store.CardDAVAddressBook) int64
+		prepare          func(t *testing.T, service *Service, st *store.Store, book carddavrecord.AddressBook) int64
 		wantSamePerson   bool
 		wantRequestCount int
 	}{
 		{
 			name: "lookup-only to subscribed materializes",
-			prepare: func(t *testing.T, service *Service, _ *store.Store, book store.CardDAVAddressBook) int64 {
+			prepare: func(t *testing.T, service *Service, _ *store.Store, book carddavrecord.AddressBook) int64 {
 				t.Helper()
 				require.NoError(t, service.SetBookRoles(t.Context(), book.ID, BookRoles{
 					Subscribed: true, LookupSource: true,
@@ -202,11 +204,11 @@ func TestRoleWideningReconcilesUnchangedUnboundResources(t *testing.T) {
 		},
 		{
 			name: "demoted subscription rebinds preserved person",
-			prepare: func(t *testing.T, service *Service, st *store.Store, book store.CardDAVAddressBook) int64 {
+			prepare: func(t *testing.T, service *Service, st *store.Store, book carddavrecord.AddressBook) int64 {
 				t.Helper()
 				_, err := service.Sync(t.Context(), SyncOptions{})
 				require.NoError(t, err)
-				mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"alice.vcf")
+				mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"alice.vcf")
 				require.NoError(t, err)
 				require.NotNil(t, mapping.PersonID)
 				person, err := st.GetPersonContext(t.Context(), *mapping.PersonID)
@@ -249,7 +251,7 @@ func TestRoleWideningReconcilesUnchangedUnboundResources(t *testing.T) {
 
 			_, err := service.Sync(t.Context(), SyncOptions{})
 			require.NoError(err)
-			mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"alice.vcf")
+			mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"alice.vcf")
 			require.NoError(err)
 			assert.Nil(mapping.PersonID)
 
@@ -266,7 +268,7 @@ func TestRoleWideningReconcilesUnchangedUnboundResources(t *testing.T) {
 
 			_, err = service.Sync(t.Context(), SyncOptions{})
 			require.NoError(err)
-			mapping, err = st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"alice.vcf")
+			mapping, err = carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, book.CanonicalURL+"alice.vcf")
 			require.NoError(err)
 			require.NotNil(mapping.PersonID)
 			if tt.wantSamePerson {
@@ -316,23 +318,23 @@ func TestRoleWideningPreservesMappedLocalTombstones(t *testing.T) {
 			_, err := service.Sync(t.Context(), SyncOptions{})
 			require.NoError(err)
 			href := book.CanonicalURL + "alice.vcf"
-			mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+			mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 			require.NoError(err)
 			require.NotNil(mapping.PersonID)
 			person, err := st.GetPersonContext(t.Context(), *mapping.PersonID)
 			require.NoError(err)
 			require.NoError(st.DeletePersonContext(t.Context(), person.ID, person.Revision))
 
-			deleted, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+			deleted, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 			require.NoError(err)
 			assert.Nil(deleted.PersonID)
-			assert.Equal(store.CardDAVMappingMapped, deleted.MappingStatus)
+			assert.Equal(carddavrecord.MappingMapped, deleted.MappingStatus)
 
 			require.NoError(service.SetBookRoles(t.Context(), book.ID, BookRoles{LookupSource: true}))
-			demoted, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+			demoted, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 			require.NoError(err)
 			assert.Nil(demoted.PersonID)
-			assert.Equal(store.CardDAVMappingMapped, demoted.MappingStatus,
+			assert.Equal(carddavrecord.MappingMapped, demoted.MappingStatus,
 				"role demotion must retain the local tombstone distinction")
 
 			require.NoError(service.SetBookRoles(t.Context(), book.ID, BookRoles{
@@ -345,10 +347,10 @@ func TestRoleWideningPreservesMappedLocalTombstones(t *testing.T) {
 			_, err = service.Sync(t.Context(), SyncOptions{})
 			require.NoError(err)
 
-			after, err := st.GetCardDAVResourceContext(t.Context(), book.ID, href)
+			after, err := carddavrepo.New(st.Core()).GetResource(t.Context(), book.ID, href)
 			require.NoError(err)
 			assert.Nil(after.PersonID)
-			assert.Equal(store.CardDAVMappingMapped, after.MappingStatus)
+			assert.Equal(carddavrecord.MappingMapped, after.MappingStatus)
 			if !tt.changeRemote {
 				assert.Equal(demoted.MappingRevision, after.MappingRevision,
 					"unchanged full reconciliation must not rewrite the tombstone")
@@ -381,7 +383,7 @@ func TestSyncStopsWhenBookBecomesIgnoredBetweenFetchAndApply(t *testing.T) {
 
 	requests := 0
 	var service *Service
-	var book store.CardDAVAddressBook
+	var book carddavrecord.AddressBook
 	var roleErr error
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++
@@ -404,7 +406,7 @@ func TestSyncStopsWhenBookBecomesIgnoredBetweenFetchAndApply(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(result.Books)
 	assert.Equal(1, requests, "the stale retry must not refetch an ignored book")
-	ledger, err := st.ListCardDAVResourcesContext(t.Context(), book.ID)
+	ledger, err := carddavrepo.New(st.Core()).ListResources(t.Context(), book.ID)
 	require.NoError(err)
 	assert.Empty(ledger)
 }

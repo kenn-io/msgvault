@@ -48,10 +48,6 @@ export async function installOperations(page: Page): Promise<InstalledOperations
       { id: 'search', label: 'Search', description: 'Semantic search.' }
     ],
     settings: [
-      { key: 'web.theme', group: 'browser', label: 'Theme', kind: 'string', value: { string: 'light' },
-        options: ['system', 'light', 'dark'], restart_required: false },
-      { key: 'web.density', group: 'browser', label: 'Density', kind: 'string', value: { string: 'compact' },
-        options: ['compact', 'comfortable'], restart_required: false },
       { key: 'vector.enabled', group: 'search', label: 'Semantic search', kind: 'boolean',
         value: { boolean: false }, restart_required: true }
     ],

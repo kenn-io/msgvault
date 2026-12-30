@@ -133,7 +133,6 @@ type Store struct {
 	accountAttributionAfterReadHook       func(messageID int64)
 	chatMembersAfterClaimHook             func()
 	cardDAVConflictResolveSnapshotHook    func()
-	cardDAVTombstonePrepareSnapshotHook   func()
 	cardDAVReviewPersonLockHook           func()
 	cardDAVCollisionIdentityLockHook      func()
 	cardDAVPublicationStateReadHook       func()
@@ -958,8 +957,8 @@ func (s *Store) withTxLockedContext(
 	preFence func(*loggedTx) error, fn func(tx *loggedTx) error,
 ) error {
 	start := time.Now()
-	logger := sqltrace.Logger(ctx)
-	logger.Debug("sql tx begin")
+	trace := sqltrace.FromContext(ctx)
+	trace.Logger.Debug("sql tx begin")
 	tx := writableSnapshot(ctx, s.db.DB)
 	joined := tx != nil
 	var err error
@@ -979,7 +978,7 @@ func (s *Store) withTxLockedContext(
 		if errors.Is(err, context.Canceled) {
 			level = slog.LevelDebug
 		}
-		logger.Log(ctx, level, "sql tx begin failed", "error", err.Error())
+		trace.Logger.Log(ctx, level, "sql tx begin failed", "error", err.Error())
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	if preFence != nil {
@@ -1005,12 +1004,12 @@ func (s *Store) withTxLockedContext(
 			return err
 		}
 		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) && !errors.Is(rbErr, context.Canceled) {
-			logger.Warn("sql tx rollback failed",
+			trace.Logger.Warn("sql tx rollback failed",
 				"error", rbErr.Error(),
 				"fn_error", err.Error(),
 				"duration_ms", time.Since(start).Milliseconds())
 		} else {
-			logger.Info("sql tx rollback",
+			trace.Logger.Info("sql tx rollback",
 				"reason", err.Error(),
 				"duration_ms", time.Since(start).Milliseconds())
 		}
@@ -1036,7 +1035,7 @@ func (s *Store) withTxLockedContext(
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		logger.Warn("sql tx commit failed",
+		trace.Logger.Warn("sql tx commit failed",
 			"error", err.Error(),
 			"duration_ms", time.Since(start).Milliseconds())
 		if errors.Is(err, sql.ErrTxDone) {
@@ -1046,7 +1045,7 @@ func (s *Store) withTxLockedContext(
 		}
 		return err
 	}
-	sqltrace.Commit(ctx, time.Since(start))
+	trace.Commit(time.Since(start))
 	return nil
 }
 

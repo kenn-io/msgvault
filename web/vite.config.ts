@@ -1,8 +1,10 @@
+import { themeFirstPaint } from '@kenn-io/kit-ui/vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { globSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import pdfjs from 'pdfjs-dist/package.json';
 import { defineConfig } from 'vitest/config';
+import { themeOptions } from './src/lib/theme/options';
 
 // These files need a fresh module cache. A module mock cannot replace a module
 // that an earlier file loaded, and a helper that registers its own hooks
@@ -28,6 +30,7 @@ const watching = !process.argv.includes('run') || process.argv.some((arg) => /^(
 export default defineConfig({
   plugins: [
     svelte(),
+    themeFirstPaint(themeOptions),
     {
       name: 'pdfjs-resources',
       generateBundle(_, bundle) {

@@ -1,13 +1,13 @@
 package cmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -19,7 +19,6 @@ func newFamilyCmd() *cobra.Command {
 }
 
 func newFamilyShowCmd() *cobra.Command {
-	var asJSON bool
 	cmd := &cobra.Command{
 		Use: "show <id>", Short: "Show an email's copies, replies and forwards",
 		Long: `Show the other archived copies of an email, its replies and its forwards in
@@ -45,28 +44,26 @@ Examples:
   msgvault family show 123
   msgvault family show 123 --json`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := strconv.ParseInt(args[0], 10, 64)
-			if err != nil || id < 1 {
-				return usageErr(cmd, errors.New("message ID must be a positive archive ID"))
-			}
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return fmt.Errorf("open store: %w", err)
-			}
-			defer func() { _ = client.Close() }()
-			family, err := client.EmailFamilyContext(cmd.Context(), id)
-			if err != nil {
-				return fmt.Errorf("get related copies: %w", err)
-			}
-			if asJSON {
-				enc := jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  "))
-				return json.MarshalEncode(enc, family, json.Deterministic(true))
-			}
-			return writeRelatedCopies(cmd, family)
-		},
 	}
-	cmd.Flags().BoolVar(&asJSON, flagJSON, false, "Output the full response as JSON")
+	clioutput.BindResult(cmd, func(cmd *cobra.Command, args []string) (*store.EmailFamily, error) {
+		id, err := strconv.ParseInt(args[0], 10, 64)
+		if err != nil || id < 1 {
+			return nil, usageErr(cmd, errors.New("message ID must be a positive archive ID"))
+		}
+		client, _, err := OpenHTTPStore(cmd.Context())
+		if err != nil {
+			return nil, fmt.Errorf("open store: %w", err)
+		}
+		defer func() { _ = client.Close() }()
+		family, err := client.EmailFamilyContext(cmd.Context(), id)
+		if err != nil {
+			return nil, fmt.Errorf("get related copies: %w", err)
+		}
+		return family, nil
+	}, clioutput.WriteIndentedJSON, func(w io.Writer, family *store.EmailFamily) error {
+		return writeRelatedCopies(w, cmd.ErrOrStderr(), family)
+	})
+	cmd.Flags().Lookup(flagJSON).Usage = "Output the full response as JSON"
 	return cmd
 }
 
@@ -109,8 +106,7 @@ func relatedDirection(member store.EmailFamilyMember) string {
 	return "-"
 }
 
-func writeRelatedCopies(cmd *cobra.Command, family *store.EmailFamily) error {
-	out := cmd.OutOrStdout()
+func writeRelatedCopies(out, errOut io.Writer, family *store.EmailFamily) error {
 	if _, err := fmt.Fprintf(out, "Message %d: %d related copies\n", family.AnchorMessageID, len(family.Members)-1); err != nil {
 		return fmt.Errorf("write related copies: %w", err)
 	}
@@ -143,12 +139,12 @@ func writeRelatedCopies(cmd *cobra.Command, family *store.EmailFamily) error {
 		}
 	}
 	if pending > 0 {
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Awaiting indexing: %d of %d messages shown. Related emails may be missing. Sync or run repair-derived, then retry.\n", pending, len(family.Members)); err != nil {
+		if _, err := fmt.Fprintf(errOut, "Awaiting indexing: %d of %d messages shown. Related emails may be missing. Sync or run repair-derived, then retry.\n", pending, len(family.Members)); err != nil {
 			return fmt.Errorf("write related copies: %w", err)
 		}
 	}
 	if unreadable > 0 {
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%d copies may have related emails this output cannot show\n", unreadable); err != nil {
+		if _, err := fmt.Fprintf(errOut, "%d copies may have related emails this output cannot show\n", unreadable); err != nil {
 			return fmt.Errorf("write related copies: %w", err)
 		}
 	}
@@ -157,7 +153,7 @@ func writeRelatedCopies(cmd *cobra.Command, family *store.EmailFamily) error {
 		if unreadable == 0 {
 			note = "All messages shown are indexed. " + note
 		}
-		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), note); err != nil {
+		if _, err := fmt.Fprintln(errOut, note); err != nil {
 			return fmt.Errorf("write related copies: %w", err)
 		}
 	}
@@ -166,7 +162,7 @@ func writeRelatedCopies(cmd *cobra.Command, family *store.EmailFamily) error {
 		if family.TruncatedReason == store.EmailFamilyLimitIdentifiers {
 			limit = "Stopped at the 5,000-identifier limit; related emails may be missing"
 		}
-		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), limit); err != nil {
+		if _, err := fmt.Fprintln(errOut, limit); err != nil {
 			return fmt.Errorf("write related copies: %w", err)
 		}
 	}

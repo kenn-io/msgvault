@@ -61,68 +61,78 @@ func RequestIDFromContext(ctx context.Context) string {
 	return id
 }
 
-// Publish process defaults together so a statement always sees one configuration.
-var processOptions atomic.Pointer[Options]
+// Package-level atomic config so every database handle in the
+// process reads the same settings without passing options through
+// every store.Open call. Atomics avoid a mutex on the hot path —
+// these values are read for every query.
+var (
+	sqlLogSlowMs   atomic.Int64
+	sqlLogFull     atomic.Bool
+	sqlLogMaxChars atomic.Int64
+)
 
 func init() {
-	Configure(Options{})
+	sqlLogSlowMs.Store(100)
+	sqlLogMaxChars.Store(sqlLogDefaultMaxChars)
 }
 
 // Configure sets the process-wide SQL logging behaviour.
+// Call this after slog.SetDefault but before opening a Store.
 func Configure(opts Options) {
-	opts = defaults(opts)
-	processOptions.Store(&opts)
+	opts = opts.withDefaults()
+	sqlLogSlowMs.Store(opts.SlowMs)
+	sqlLogFull.Store(opts.FullTrace)
+	sqlLogMaxChars.Store(int64(opts.MaxStmtChars))
 }
 
-type requestLogKey struct{}
-type requestLog struct {
-	*slog.Logger
-	Options
+func (o Options) withDefaults() Options {
+	if o.SlowMs == 0 {
+		o.SlowMs = 100
+	}
+	if o.MaxStmtChars == 0 {
+		o.MaxStmtChars = sqlLogDefaultMaxChars
+	}
+	return o
 }
 
-// WithLogger directs this request's SQL diagnostics to logger without changing
-// logging for scheduled jobs or other requests on the same store.
+type traceKey struct{}
+
+// Trace keeps a query's log destination and settings through row iteration.
+type Trace struct {
+	Logger *slog.Logger
+	opts   Options
+	reqID  string
+}
+
+// WithLogger scopes SQL output to one operation on a shared store.
 func WithLogger(ctx context.Context, logger *slog.Logger, opts Options) context.Context {
-	return context.WithValue(ctx, requestLogKey{}, requestLog{logger, defaults(opts)})
+	return context.WithValue(ctx, traceKey{}, Trace{Logger: logger, opts: opts.withDefaults()})
 }
 
-// Logger returns the transaction logger for this request.
-func Logger(ctx context.Context) *slog.Logger {
-	return logFor(ctx).Logger
-}
-
-func logFor(ctx context.Context) requestLog {
-	if log, ok := ctx.Value(requestLogKey{}).(requestLog); ok {
-		return log
+func FromContext(ctx context.Context) Trace {
+	t, ok := ctx.Value(traceKey{}).(Trace)
+	if !ok {
+		t.Logger = slog.Default()
+		t.opts = Options{SlowMs: sqlLogSlowMs.Load(), FullTrace: sqlLogFull.Load(), MaxStmtChars: int(sqlLogMaxChars.Load())}
 	}
-	return requestLog{slog.Default(), *processOptions.Load()}
-}
-
-func defaults(opts Options) Options {
-	if opts.SlowMs == 0 {
-		opts.SlowMs = 100
-	}
-	if opts.MaxStmtChars == 0 {
-		opts.MaxStmtChars = sqlLogDefaultMaxChars
-	}
-	return opts
+	t.reqID = RequestIDFromContext(ctx)
+	return t
 }
 
 // Commit records the duration of a successfully committed transaction.
-func Commit(ctx context.Context, elapsed time.Duration) {
+func (t Trace) Commit(elapsed time.Duration) {
 	// A tx crossing the slow threshold is a diagnostic, not a problem —
 	// bulk syncs routinely commit 100ms+ batches — so it logs at Info and
 	// only escalates to Warn at 10x the threshold, where something is
 	// genuinely wrong (lock contention, an unindexed cascade).
 	ms := elapsed.Milliseconds()
-	log := logFor(ctx)
-	switch slowMs := log.SlowMs; {
+	switch slowMs := t.opts.SlowMs; {
 	case slowMs > 0 && ms >= 10*slowMs:
-		log.Warn("sql tx slow", "duration_ms", ms)
+		t.Logger.Warn("sql tx slow", "duration_ms", ms)
 	case slowMs > 0 && ms >= slowMs:
-		log.Info("sql tx slow", "duration_ms", ms)
+		t.Logger.Info("sql tx slow", "duration_ms", ms)
 	default:
-		log.Debug("sql tx commit", "duration_ms", ms)
+		t.Logger.Debug("sql tx commit", "duration_ms", ms)
 	}
 }
 
@@ -130,17 +140,18 @@ func Commit(ctx context.Context, elapsed time.Duration) {
 func Query(ctx context.Context, db interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }, query string, args ...any) (*Rows, error) {
+	trace := FromContext(ctx)
 	start := time.Now()
 	rows, err := db.QueryContext(ctx, query, args...) //nolint:rowserrcheck // caller owns rows.Err
 	if err != nil {
-		Statement(ctx, "query", query, args, err, time.Since(start))
+		trace.Statement("query", query, args, err, time.Since(start))
 		return nil, err
 	}
 	return &Rows{
 		Rows:  rows,
 		query: query,
 		args:  args,
-		ctx:   ctx,
+		trace: trace,
 		start: start,
 	}, nil
 }
@@ -172,7 +183,7 @@ type Rows struct {
 
 	query      string
 	args       []any
-	ctx        context.Context
+	trace      Trace
 	start      time.Time
 	finalized  bool
 	rowsErr    error
@@ -233,7 +244,7 @@ func (r *Rows) finalize(logErr error) {
 		return
 	}
 	r.finalized = true
-	Statement(r.ctx, "query", r.query, r.args, logErr, time.Since(r.start))
+	r.trace.Statement("query", r.query, r.args, logErr, time.Since(r.start))
 }
 
 // Statement is the explicit form that lets callers add extra
@@ -244,20 +255,20 @@ func (r *Rows) finalize(logErr error) {
 // the query is debuggable without persisting subjects, body
 // excerpts, addresses, tokens, or other potentially sensitive
 // values. Ordinary statements get only nargs.
-func Statement(
-	ctx context.Context, kind, query string, args []any,
+func (t Trace) Statement(
+	kind, query string, args []any,
 	err error, elapsed time.Duration, extra ...slog.Attr,
 ) {
 	ms := elapsed.Milliseconds()
-	log := logFor(ctx)
-	slowMs, fullTrace := log.SlowMs, log.FullTrace
+	slowMs := t.opts.SlowMs
+	fullTrace := t.opts.FullTrace
 	// Most statements reach only the Debug case below. Formatting them when
 	// Debug is off costs measurable CPU for a line nobody sees.
 	if err == nil && !fullTrace && (slowMs <= 0 || ms < slowMs) &&
-		!log.Enabled(ctx, slog.LevelDebug) {
+		!t.Logger.Enabled(context.Background(), slog.LevelDebug) {
 		return
 	}
-	stmt := normalizeStmt(query, log.MaxStmtChars)
+	stmt := normalizeStmt(query, t.opts.MaxStmtChars)
 
 	// Base attributes that are on every line.
 	attrs := []any{
@@ -268,8 +279,8 @@ func Statement(
 	}
 	// request_id ties a slow/failed query back to the "http request" line
 	// that issued it (empty for background/non-request queries).
-	if reqID := RequestIDFromContext(ctx); reqID != "" {
-		attrs = append(attrs, "request_id", reqID)
+	if t.reqID != "" {
+		attrs = append(attrs, "request_id", t.reqID)
 	}
 	for _, a := range extra {
 		attrs = append(attrs, a)
@@ -279,26 +290,26 @@ func Statement(
 	case err != nil:
 		attrs = append(attrs, "error", err.Error())
 		if errors.Is(err, context.Canceled) || isBenignMigrationError(err) {
-			log.Debug("sql benign error", attrs...)
+			t.Logger.Debug("sql benign error", attrs...)
 		} else {
 			attrs = append(attrs, "args_shape", formatArgsShape(args))
-			log.Warn("sql error", attrs...)
+			t.Logger.Warn("sql error", attrs...)
 		}
 	// Slow statements are diagnostics: Info at the threshold (routine
 	// during bulk writes), Warn only at 10x where something is genuinely
 	// wrong. Both carry the redacted args shape for debuggability.
 	case slowMs > 0 && ms >= 10*slowMs:
 		attrs = append(attrs, "args_shape", formatArgsShape(args))
-		log.Warn("sql slow", attrs...)
+		t.Logger.Warn("sql slow", attrs...)
 	case slowMs > 0 && ms >= slowMs:
 		attrs = append(attrs, "args_shape", formatArgsShape(args))
-		log.Info("sql slow", attrs...)
+		t.Logger.Info("sql slow", attrs...)
 	case fullTrace:
-		log.Info("sql", attrs...)
+		t.Logger.Info("sql", attrs...)
 	default:
 		// Debug level: only visible when the handler is at
 		// Debug (e.g. --verbose).
-		log.Debug("sql", attrs...)
+		t.Logger.Debug("sql", attrs...)
 	}
 }
 

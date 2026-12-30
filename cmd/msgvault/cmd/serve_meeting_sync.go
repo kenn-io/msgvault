@@ -223,13 +223,8 @@ func (a *storeAPIAdapter) registerMeeting(ctx context.Context, cmd *cobra.Comman
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := registerMeetingSource(ctx, cmd.OutOrStdout(), a.store, kind, identifier, email); err != nil {
-		return err
-	}
-	if err := runStartupMigrationsTo(ctx, a.store, invocationFromCommand(cmd), cmd.ErrOrStderr()); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
-	return nil
+	_, err := registerMeetingSource(ctx, cmd.OutOrStdout(), a.store, kind, identifier, email)
+	return err
 }
 
 func writeMeetingSyncStart(cmd *cobra.Command, label, identifier string) error {

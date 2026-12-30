@@ -136,6 +136,7 @@ import type {
   DocbankAttachmentBackfillResponse,
   DocbankAttachmentStatus,
   DomainSummary,
+  DraftRequest,
   EmailFamily,
   EmbeddingStatus,
   Employment,
@@ -1311,6 +1312,23 @@ export const createCLIDeletionManifest = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: manifest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Run a managed draft operation
+ */
+export const runDraft = (
+  draftRequest: DraftRequest,
+  options?: SecondParameter<typeof orvalText<CLIRunEvent>>,
+) => {
+  return orvalText<CLIRunEvent>(
+    {
+      url: `/api/v1/cli/draft`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: draftRequest,
     },
     options,
   );

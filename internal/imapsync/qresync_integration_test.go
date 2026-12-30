@@ -486,7 +486,7 @@ func runScriptedRFC7162Sync(
 	t.Helper()
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, false, firstConfig(cfgs), slog.New(slog.DiscardHandler))...)
+	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(t.Context(), st, source, false, firstConfig(cfgs), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -701,16 +701,16 @@ func TestIMAPQresyncEndToEndLegacyMessageIDBaseline(t *testing.T) {
 			})
 			requirements.NoError(err)
 			requirements.NoError(st.UpsertMessageRaw(messageID, archivedRaw))
-			states, err := st.GetIMAPFolderStates(source.ID)
+			states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 			requirements.NoError(err)
 			requirements.Empty(states)
 
 			first, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 			requirements.NoError(first.Close())
-			known, err := st.GetIMAPKnownUIDs(source.ID)
+			known, err := st.GetIMAPKnownUIDs(t.Context(), source.ID)
 			requirements.NoError(err)
 			assertions.Equal(map[string][]uint32{"Archive": {1, 2}, "INBOX": {1}}, known)
-			states, err = st.GetIMAPFolderStates(source.ID)
+			states, err = st.GetIMAPFolderStates(t.Context(), source.ID)
 			requirements.NoError(err)
 			assertions.ElementsMatch([]store.IMAPFolderState{
 				{Mailbox: "Archive", UIDValidity: 77, UIDNext: 3, HighestModSeq: 10},
@@ -767,7 +767,7 @@ func TestIMAPQresyncEndToEndAppend(t *testing.T) {
 	second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 	requirements.NoError(second.Close())
 
-	known, err := st.GetIMAPKnownUIDs(source.ID)
+	known, err := st.GetIMAPKnownUIDs(t.Context(), source.ID)
 	requirements.NoError(err)
 	assertions.Equal(map[string][]uint32{"INBOX": {1, 2}}, known)
 	assertions.Equal([]string{
@@ -807,7 +807,7 @@ func TestIMAPQresyncEndToEndRetiresChangedMailboxTopology(t *testing.T) {
 		second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 		requirements.NoError(second.Close())
 
-		states, err := st.GetIMAPFolderStates(source.ID)
+		states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 		requirements.NoError(err)
 		assertions.Equal([]store.IMAPFolderState{{
 			Mailbox: "INBOX", UIDValidity: 77, UIDNext: 1, HighestModSeq: 1,
@@ -850,7 +850,7 @@ func TestIMAPQresyncEndToEndRetiresChangedMailboxTopology(t *testing.T) {
 		second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 		requirements.NoError(second.Close())
 
-		states, err := st.GetIMAPFolderStates(source.ID)
+		states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 		requirements.NoError(err)
 		requirements.Len(states, 2)
 		stateNames := []string{states[0].Mailbox, states[1].Mailbox}
@@ -885,7 +885,7 @@ func TestIMAPQresyncEndToEndRetiresChangedMailboxTopology(t *testing.T) {
 			Mailboxes:    []scriptedRFC7162Mailbox{},
 		})
 		second := newScriptedRFC7162Client(
-			t, addr, FolderStateOptions(st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
+			t, addr, FolderStateOptions(t.Context(), st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 		options := msgsync.DefaultOptions()
 		options.SourceType = sourceTypeIMAP
 		options.NoResume = true
@@ -901,7 +901,7 @@ func TestIMAPQresyncEndToEndRetiresChangedMailboxTopology(t *testing.T) {
 			t.Context(), st, source, second, summary, options.Limit))
 		requirements.NoError(second.Close())
 
-		states, err := st.GetIMAPFolderStates(source.ID)
+		states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 		requirements.NoError(err)
 		assertions.Empty(states)
 		assertions.Empty(queryScriptedRFC7162Memberships(t, st, source.ID))
@@ -984,7 +984,7 @@ func TestIMAPQresyncEndToEndLimitedRunPreservesOverlappingMailboxLabels(t *testi
 		},
 	})
 	limitedClient := newScriptedRFC7162Client(
-		t, addr, FolderStateOptions(st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
+		t, addr, FolderStateOptions(t.Context(), st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -1000,7 +1000,7 @@ func TestIMAPQresyncEndToEndLimitedRunPreservesOverlappingMailboxLabels(t *testi
 		t, st, source.ID, "limited-overlap@example.test"))
 	assertions.NotContains(server.commandsFor(2), "CHANGEDSINCE")
 	assertions.Contains(server.commandsFor(2), "UID SEARCH")
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	for _, state := range states {
 		assertions.Equal(uint64(1), state.HighestModSeq,
@@ -1100,7 +1100,7 @@ func TestIMAPQresyncEndToEndReplaysAfterFailedApplication(t *testing.T) {
 		Capabilities: scriptedRFC7162Capabilities(), Mailboxes: []scriptedRFC7162Mailbox{changed},
 	})
 	failedClient := newScriptedRFC7162Client(
-		t, addr, FolderStateOptions(st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
+		t, addr, FolderStateOptions(t.Context(), st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -1115,13 +1115,13 @@ func TestIMAPQresyncEndToEndReplaysAfterFailedApplication(t *testing.T) {
 	requirements.Error(err)
 	requirements.NoError(failedClient.Close())
 
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	assertions.Equal(uint64(1), states[0].HighestModSeq,
 		"failed application must not publish the new cursor")
 	replayed, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 	requirements.NoError(replayed.Close())
-	known, err := st.GetIMAPKnownUIDs(source.ID)
+	known, err := st.GetIMAPKnownUIDs(t.Context(), source.ID)
 	requirements.NoError(err)
 	assertions.Equal(map[string][]uint32{"INBOX": {1}}, known)
 	assertions.Contains(server.commandsFor(3), "CHANGEDSINCE 1 VANISHED")
@@ -1154,7 +1154,7 @@ func TestIMAPQresyncEndToEndFailedMoveApplyPreservesBaselineLabels(t *testing.T)
 		},
 	})
 	failedClient := newScriptedRFC7162Client(
-		t, addr, FolderStateOptions(st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
+		t, addr, FolderStateOptions(t.Context(), st, source, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -1173,7 +1173,7 @@ func TestIMAPQresyncEndToEndFailedMoveApplyPreservesBaselineLabels(t *testing.T)
 	_, deleted, _ := queryScriptedRFC7162MessageState(
 		t, st, source.ID, "failed-move@example.test")
 	assertions.False(deleted)
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	for _, state := range states {
 		assertions.Equal(uint64(1), state.HighestModSeq)
@@ -1202,7 +1202,7 @@ func TestIMAPQresyncEndToEndUIDValidityReset(t *testing.T) {
 	second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 	requirements.NoError(second.Close())
 
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	assertions.Equal(uint32(99), states[0].UIDValidity)
 	assertions.Equal([]string{"INBOX|1|[]"},
@@ -1238,7 +1238,7 @@ func TestIMAPQresyncEndToEndConservativeFallbacks(t *testing.T) {
 		second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 		requirements.NoError(second.Close())
 
-		known, err := st.GetIMAPKnownUIDs(source.ID)
+		known, err := st.GetIMAPKnownUIDs(t.Context(), source.ID)
 		requirements.NoError(err)
 		assertions.Equal(map[string][]uint32{"INBOX": {1}}, known)
 		assertions.NotContains(server.commandsFor(2), "ENABLE QRESYNC")
@@ -1281,10 +1281,10 @@ func TestIMAPQresyncEndToEndConservativeFallbacks(t *testing.T) {
 			second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 			requirements.NoError(second.Close())
 
-			known, err := st.GetIMAPKnownUIDs(source.ID)
+			known, err := st.GetIMAPKnownUIDs(t.Context(), source.ID)
 			requirements.NoError(err)
 			assertions.Equal(map[string][]uint32{"INBOX": {1, 2}}, known)
-			states, err := st.GetIMAPFolderStates(source.ID)
+			states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 			requirements.NoError(err)
 			assertions.Equal(uint32(3), states[0].UIDNext,
 				"fallback cursor must come from the fresh connection")
@@ -1418,7 +1418,7 @@ func TestIMAPQresyncEndToEndGmailAllAvoidsMembershipScan(t *testing.T) {
 	second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 	requirements.NoError(second.Close())
 
-	known, err := st.GetIMAPKnownUIDs(source.ID)
+	known, err := st.GetIMAPKnownUIDs(t.Context(), source.ID)
 	requirements.NoError(err)
 	assertions.Equal(map[string][]uint32{
 		"INBOX": {1}, "[Gmail]/All Mail": {1, 2},
@@ -1525,7 +1525,7 @@ func TestIMAPQresyncEndToEndGmailAllIncrementalUnidentifiedMembershipUsesDurable
 	})
 	second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 	requirements.NoError(second.Close())
-	aliases, err := st.GetIMAPSourceMessageAliases(source.ID, "INBOX", []uint32{1})
+	aliases, err := st.GetIMAPSourceMessageAliases(t.Context(), source.ID, "INBOX", []uint32{1})
 	requirements.NoError(err)
 	assertions.Equal("[Gmail]/All Mail|1", aliases["INBOX|1"])
 
@@ -1582,7 +1582,7 @@ func TestIMAPQresyncEndToEndGmailAllStatusFailureSuppressesPublication(t *testin
 	second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 	requirements.NoError(second.Close())
 
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	requirements.Len(states, 2)
 	for _, state := range states {
@@ -1620,7 +1620,7 @@ func TestIMAPQresyncEndToEndNoAllEmptyStatusFailureSuppressesPublication(t *test
 	second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 	requirements.NoError(second.Close())
 
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	requirements.Len(states, 2)
 	for _, state := range states {
@@ -1669,7 +1669,7 @@ func TestIMAPQresyncEndToEndZeroStatusCursorSuppressesPublication(t *testing.T) 
 			second, _ := requireScriptedRFC7162Sync(t, st, identifier, addr)
 			requirements.NoError(second.Close())
 
-			states, err := st.GetIMAPFolderStates(source.ID)
+			states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 			requirements.NoError(err)
 			requirements.Len(states, 1)
 			assertions.Equal(uint32(77), states[0].UIDValidity)
@@ -1727,7 +1727,7 @@ func TestIMAPQresyncEndToEndSelectCursorValidationFallsBackBeforeDeltaFetch(t *t
 				"invalid SELECT state must be rejected before delta FETCH")
 			assertions.Contains(server.commandsFor(3), "UID SEARCH",
 				"invalid SELECT state must force fresh full enumeration")
-			states, err := st.GetIMAPFolderStates(source.ID)
+			states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 			requirements.NoError(err)
 			requirements.Len(states, 1)
 			assertions.Equal(uint32(77), states[0].UIDValidity)

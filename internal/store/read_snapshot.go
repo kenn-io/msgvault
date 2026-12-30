@@ -68,15 +68,14 @@ func (s *Store) BeginReadSnapshotContext(ctx context.Context) (context.Context, 
 	ftsSearchReady := s.FTSSearchReady()
 	evidenceErasePending := s.evidenceErasurePending()
 	start := time.Now()
-	logger := sqltrace.Logger(ctx)
-	logger.Debug("sql tx begin", "request_id", sqltrace.RequestIDFromContext(ctx))
+	slog.Debug("sql tx begin", "request_id", sqltrace.RequestIDFromContext(ctx))
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		level := slog.LevelWarn
 		if errors.Is(err, context.Canceled) {
 			level = slog.LevelDebug
 		}
-		logger.Log(ctx, level, "sql tx begin failed", "request_id", sqltrace.RequestIDFromContext(ctx), "error", err.Error(), "duration_ms", time.Since(start).Milliseconds())
+		slog.Log(ctx, level, "sql tx begin failed", "request_id", sqltrace.RequestIDFromContext(ctx), "error", err.Error(), "duration_ms", time.Since(start).Milliseconds())
 		return ctx, nil, fmt.Errorf("begin read snapshot: %w", err)
 	}
 	tx.evidenceErasePending = evidenceErasePending
@@ -88,9 +87,9 @@ func (s *Store) BeginReadSnapshotContext(ctx context.Context) (context.Context, 
 				err = nil
 			}
 			if err != nil {
-				logger.Warn("sql tx rollback failed", "request_id", sqltrace.RequestIDFromContext(ctx), "error", err.Error(), "duration_ms", time.Since(start).Milliseconds())
+				slog.Warn("sql tx rollback failed", "request_id", sqltrace.RequestIDFromContext(ctx), "error", err.Error(), "duration_ms", time.Since(start).Milliseconds())
 			} else {
-				logger.Debug("sql tx rollback", "request_id", sqltrace.RequestIDFromContext(ctx), "duration_ms", time.Since(start).Milliseconds())
+				slog.Debug("sql tx rollback", "request_id", sqltrace.RequestIDFromContext(ctx), "duration_ms", time.Since(start).Milliseconds())
 			}
 		})
 	}

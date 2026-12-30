@@ -154,8 +154,10 @@ func Import[L any](ctx context.Context, st *store.Store, spec Spec, now time.Tim
 		sum.Diagnostics = slices.Compact(sum.Diagnostics)
 		if retErr != nil {
 			// Finish the run even after cancellation, retaining its SQL diagnostics.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
 			retErr = errors.Join(retErr, scoped.FailSyncWithCheckpointContext(
-				context.WithoutCancel(ctx), runID, spec.Label+" sync incomplete", checkpoint()))
+				cleanup, runID, spec.Label+" sync incomplete", checkpoint()))
 		}
 	}()
 	current, err := scoped.GetSourceByIDContext(ctx, source.ID)

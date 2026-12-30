@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 
 	"github.com/stretchr/testify/assert"
@@ -77,10 +79,10 @@ func TestCardDAVCrossAccountTargetSwitchRacingPublication(t *testing.T) {
 	release.Do(func() { close(resume) })
 	require.NoError(<-publicationDone)
 	require.ErrorIs(<-roleDone, store.ErrCardDAVRoleChangePending, "cross-account target swap must not pass its ownership guard before waiting for old-owner publication")
-	pending, err := st.GetCardDAVPublicationContext(ctx, personID)
+	pending, err := carddavrepo.New(st.Core()).GetPublication(ctx, personID)
 	require.NoError(err)
-	assertions.Equal(store.CardDAVMutationCreate, pending.PendingOperation)
-	all, err := st.ListCardDAVAddressBooksContext(ctx, store.AllCardDAVAccounts)
+	assertions.Equal(carddavrecord.MutationCreate, pending.PendingOperation)
+	all, err := carddavrepo.New(st.Core()).ListAddressBooks(ctx, carddavrecord.AllAccounts)
 	require.NoError(err)
 	for _, book := range all {
 		if book.ID == oldBook.ID {

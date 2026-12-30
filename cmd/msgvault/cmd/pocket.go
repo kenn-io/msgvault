@@ -86,9 +86,6 @@ func (a *storeAPIAdapter) addPocket(cmd *cobra.Command, args []string, env map[s
 	if _, err = pocket.RegisterSource(cmd.Context(), a.store, src.Identifier, account); err != nil {
 		return err
 	}
-	if err = runStartupMigrationsTo(cmd.Context(), a.store, state, cmd.ErrOrStderr()); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pocket source %s registered. Run msgvault sync-pocket %s.\n", src.Identifier, src.Identifier)
 	return nil
 }

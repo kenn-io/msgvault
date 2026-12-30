@@ -229,7 +229,7 @@ func (a *storeAPIAdapter) runBeeperDraftCreate(ctx context.Context, grant *agent
 // a Beeper draft. Each write first checks that Beeper still shows the
 // committed draft, so text someone else typed in the chat is never replaced.
 func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent draftLifecycleIntent, grant *agentgrant.Grant, draft store.BeeperDraft, emit func(api.CLIRunEvent) error) error {
-	if intent.Operation == api.CLIRunDraftRecoverCommand {
+	if intent.Operation == api.DraftRecover {
 		if grant != nil {
 			return draftReplyNotPermitted(errors.New("draft-recover supports IMAP drafts only"))
 		}
@@ -240,9 +240,9 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 		if err != nil {
 			return draftReplyNotPermitted(err)
 		}
-		permissions := api.CLIRunDraftLifecyclePermissions(intent.Operation)
+		permissions := api.DraftLifecyclePermissions(intent.Operation)
 		// Native drafts have no archived sender; create alone cannot read them.
-		if intent.Operation == api.CLIRunDraftGetCommand {
+		if intent.Operation == api.DraftGet {
 			permissions = []agentgrant.Permission{agentgrant.PermissionDraftEdit, agentgrant.PermissionDraftDelete}
 		}
 		if _, err := chatDraftAuthorizer(grant, permissions...)(source.SourceType, source.Identifier); err != nil {
@@ -253,19 +253,19 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 		})
 		intent.WithholdVerification = !grant.HasPermission(agentgrant.PermissionVerificationRead)
 	}
-	if intent.Operation == api.CLIRunDraftGetCommand {
+	if intent.Operation == api.DraftGet {
 		return emitBeeperDraft(emit, cliStreamStdout, intent, "ok", draft)
 	}
 	if draft.Revision != intent.Revision {
 		return draftReplyError("revision_mismatch", fmt.Errorf("expected revision %d, found %d", intent.Revision, draft.Revision))
 	}
 	if draft.DiscardedAt != nil {
-		if intent.Operation == api.CLIRunDraftDeleteCommand {
+		if intent.Operation == api.DraftDelete {
 			return emitBeeperDraft(emit, cliStreamStdout, intent, "already_discarded", draft)
 		}
 		return draftReplyError("draft_discarded", errors.New("discarded drafts cannot be edited"))
 	}
-	if intent.Operation == api.CLIRunDraftEditCommand {
+	if intent.Operation == api.DraftEdit {
 		if err := validBeeperDraftBody(intent.Body); err != nil && (!intent.ValidateOnly || strings.TrimSpace(intent.Body) != "") {
 			return err
 		}
@@ -277,7 +277,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 	if err := authorizeDraftPolicy("beeper", a.beeperDraftPolicy, source.ID, source.SourceType); err != nil {
 		return err
 	}
-	if intent.Operation == api.CLIRunDraftEditCommand {
+	if intent.Operation == api.DraftEdit {
 		if draft.Pending != nil && intent.ValidateOnly {
 			return draftReplyError("pending_operation", store.ErrBeeperDraftPending)
 		}
@@ -314,7 +314,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 			if err != nil {
 				return draftReplyError("local_persistence_failed", err)
 			}
-			if intent.Operation != api.CLIRunDraftDeleteCommand {
+			if intent.Operation != api.DraftDelete {
 				_ = emitBeeperDraft(emit, cliStreamStderr, intent, "recovered", finished)
 				return draftReplyError("draft_discarded", errors.New("an earlier delete finished; the draft is discarded"))
 			}
@@ -323,7 +323,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 			if draft, err = a.store.AbortBeeperDraftContext(ctx, draft.DraftID, draft.Revision); err != nil {
 				return draftReplyError("local_persistence_failed", err)
 			}
-			if draft.DiscardedAt != nil && intent.Operation == api.CLIRunDraftDeleteCommand {
+			if draft.DiscardedAt != nil && intent.Operation == api.DraftDelete {
 				return emitBeeperDraft(emit, cliStreamStdout, intent, "deleted", draft)
 			}
 			if draft.DiscardedAt != nil {
@@ -340,7 +340,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 		return draftReplyError("draft_conflict", errors.New("the Beeper draft changed outside msgvault"))
 	}
 	operation, status := store.BeeperDraftOperationEdit, "edited"
-	if intent.Operation == api.CLIRunDraftDeleteCommand {
+	if intent.Operation == api.DraftDelete {
 		operation, status = store.BeeperDraftOperationDelete, "deleted"
 	}
 	claimed, err := a.store.ClaimBeeperDraftContext(ctx, draft.DraftID, draft.Revision, operation, intent.Body)

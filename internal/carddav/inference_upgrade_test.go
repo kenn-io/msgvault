@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func TestInferenceMigrationV2ReviewsRetiredPublishedContact(t *testing.T) {
@@ -76,11 +78,11 @@ func TestInferenceMigrationV2InvalidatesConflictCreateApproval(t *testing.T) {
 			body := conflictCard("person", "Remote base")
 			hash, err := SemanticHash(body)
 			require.NoError(err)
-			account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+			account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 			require.NoError(err)
-			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 				AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision,
-				Upserts: []store.CardDAVRemoteResource{{Href: book.CanonicalURL + "person.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: body, SemanticHash: hash}},
+				Upserts: []carddavrecord.RemoteResource{{Href: book.CanonicalURL + "person.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: body, SemanticHash: hash}},
 			})
 			require.NoError(err)
 			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
@@ -91,9 +93,9 @@ func TestInferenceMigrationV2InvalidatesConflictCreateApproval(t *testing.T) {
 			require.NoError(err)
 			_, err = st.DB().Exec(st.Rebind(`DELETE FROM person_carddav_inference_state WHERE person_id=?`), personID)
 			require.NoError(err)
-			mapping, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+			mapping, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 			require.NoError(err)
-			books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+			books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 			require.NoError(err)
 			capture, needed, err := service.prepareMappingConflict(t.Context(), books[0], *mapping, nil, true)
 			require.NoError(err)
@@ -102,7 +104,7 @@ func TestInferenceMigrationV2InvalidatesConflictCreateApproval(t *testing.T) {
 			require.NoError(err)
 			require.Error(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
 			require.Equal(1, fixture.puts)
-			conflict, err = st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+			conflict, err = carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 			require.NoError(err)
 			pending, err := conflict.LocalMutationPublication()
 			require.NoError(err)
@@ -160,11 +162,11 @@ func TestInferenceMigrationV2TracksRetiredInferenceInConflictUpdateIntent(t *tes
 	fixture.body, fixture.etag = base, `"base"`
 	hash, err := SemanticHash(base)
 	require.NoError(err)
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision,
-		Upserts: []store.CardDAVRemoteResource{{Href: book.CanonicalURL + "person.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: base, SemanticHash: hash}},
+		Upserts: []carddavrecord.RemoteResource{{Href: book.CanonicalURL + "person.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: base, SemanticHash: hash}},
 	})
 	require.NoError(err)
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
@@ -176,14 +178,14 @@ func TestInferenceMigrationV2TracksRetiredInferenceInConflictUpdateIntent(t *tes
 	_, err = st.DB().Exec(st.Rebind(`DELETE FROM person_carddav_inference_state WHERE person_id=?`), personID)
 	require.NoError(err)
 
-	mapping, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
+	mapping, err := carddavrepo.New(st.Core()).GetResourceForPerson(t.Context(), book.ID, personID)
 	require.NoError(err)
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	remoteBody := conflictCard("person", "Remote update")
 	remoteHash, err := SemanticHash(remoteBody)
 	require.NoError(err)
-	remote := store.CardDAVRemoteResource{Href: mapping.Href, RemoteUID: "person", RemoteETag: `"remote"`, RemoteBody: remoteBody, SemanticHash: remoteHash}
+	remote := carddavrecord.RemoteResource{Href: mapping.Href, RemoteUID: "person", RemoteETag: `"remote"`, RemoteBody: remoteBody, SemanticHash: remoteHash}
 	capture, needed, err := service.prepareMappingConflict(t.Context(), books[0], *mapping, &remote, false)
 	require.NoError(err)
 	require.True(needed)
@@ -192,7 +194,7 @@ func TestInferenceMigrationV2TracksRetiredInferenceInConflictUpdateIntent(t *tes
 	preview, err := service.PreviewConflictPublication(t.Context(), conflict.ID)
 	require.NoError(err)
 	require.NoError(service.ApproveConflictPublication(t.Context(), conflict.ID, preview.ApprovalToken))
-	conflict, err = st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	conflict, err = carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
 	localHash, err := SemanticHash(conflict.LocalBody)
 	require.NoError(err)
@@ -202,7 +204,7 @@ func TestInferenceMigrationV2TracksRetiredInferenceInConflictUpdateIntent(t *tes
 	})
 	require.NoError(err)
 	require.True(pending.ConflictOwned)
-	require.Equal(store.CardDAVMutationUpdate, pending.PendingOperation)
+	require.Equal(carddavrecord.MutationUpdate, pending.PendingOperation)
 	require.Contains(string(pending.OutgoingBody), "alex@example.com")
 
 	require.NoError(st.SupersedePersonContactPointContext(t.Context(), personID, contact.Envelope.ID, nil))
@@ -215,14 +217,14 @@ func TestInferenceMigrationV2TracksRetiredInferenceInConflictUpdateIntent(t *tes
 	require.NoError(err)
 	require.NoError(st.InitSchema())
 
-	conflict, err = st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	conflict, err = carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
 	require.NotEmpty(conflict.LocalMutationIntent)
 	require.NoError(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
 	assert.Equal(0, fixture.puts, "canonical confirmation must remain read-only")
-	resolved, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	resolved, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), conflict.ID)
 	require.NoError(err)
-	assert.Equal(store.CardDAVConflictResolved, resolved.Status)
+	assert.Equal(carddavrecord.ConflictResolved, resolved.Status)
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true}, nil))
 	preview, err = service.PreviewPublication(t.Context(), personID)
 	require.NoError(err)

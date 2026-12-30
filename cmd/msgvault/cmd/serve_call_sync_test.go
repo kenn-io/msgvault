@@ -139,8 +139,15 @@ func TestCallSyncCancellationAndScheduledYield(t *testing.T) {
 	previous := newBlandClient
 	t.Cleanup(func() { newBlandClient = previous })
 	newBlandClient = func(_, key string) *bland.Client { return bland.NewClient(srv.URL+"/v1", key) }
-	err = adapter.RunCLICommand(manual, api.CLIRunRequest{Args: []string{"sync-bland", "--after=2026-01-01", "--verbose"}}, nil)
+	var stderr strings.Builder
+	err = adapter.RunCLICommand(manual, api.CLIRunRequest{Args: []string{"sync-bland", "--after=2026-01-01", "--log-sql"}}, func(e api.CLIRunEvent) error {
+		if e.Type == "stderr" {
+			stderr.WriteString(e.Data)
+		}
+		return nil
+	})
 	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, stderr.String(), "UPDATE sync_runs SET status")
 	err = runConfiguredBlandSync(scheduled, st, src)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.NoError(t, jobctx.ErrorAfterYield(scheduled, err))

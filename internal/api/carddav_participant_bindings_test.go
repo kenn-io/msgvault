@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -61,8 +62,8 @@ func (f *cardDAVMutationFixture) SetBookRoles(context.Context, int64, carddav.Bo
 	return nil
 }
 
-func (f *cardDAVMutationFixture) ListBooks(context.Context) ([]store.CardDAVAddressBook, error) {
-	return []store.CardDAVAddressBook{{ID: 7}}, nil
+func (f *cardDAVMutationFixture) ListBooks(context.Context) ([]carddavrecord.AddressBook, error) {
+	return []carddavrecord.AddressBook{{ID: 7}}, nil
 }
 
 func (f *cardDAVMutationFixture) PublishPerson(context.Context, int64) error {

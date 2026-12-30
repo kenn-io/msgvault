@@ -10,6 +10,8 @@ import (
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func TestCardDAVConnectionsExposeOrphansAndRecoverByName(t *testing.T) {
@@ -18,10 +20,10 @@ func TestCardDAVConnectionsExposeOrphansAndRecoverByName(t *testing.T) {
 	req := CardDAVAccountRequest{Connection: "work", BaseURL: baseURL, Username: "work", Password: "work-synthetic-secret", Enabled: new(true)}
 	_, err := controller.Save(t.Context(), req)
 	require.NoError(err)
-	account, err := controller.store.GetCardDAVAccountByNameContext(t.Context(), "work")
+	account, err := carddavrepo.New(controller.store.Core()).GetAccountByName(t.Context(), "work")
 	require.NoError(err)
 	require.NotNil(account)
-	books, err := controller.store.ListCardDAVAddressBooksContext(t.Context(), account.ID)
+	books, err := carddavrepo.New(controller.store.Core()).ListAddressBooks(t.Context(), account.ID)
 	require.NoError(err)
 	require.Len(books, 1)
 	var personID int64
@@ -63,10 +65,10 @@ func TestCardDAVConnectionsExposeOrphansAndRecoverByName(t *testing.T) {
 
 	_, err = restarted.Save(t.Context(), req)
 	require.NoError(err)
-	recovered, err := restarted.store.GetCardDAVAccountByNameContext(t.Context(), "work")
+	recovered, err := carddavrepo.New(restarted.store.Core()).GetAccountByName(t.Context(), "work")
 	require.NoError(err)
 	assertions.Equal(account.ID, recovered.ID)
-	recoveredBooks, err := restarted.store.ListCardDAVAddressBooksContext(t.Context(), account.ID)
+	recoveredBooks, err := carddavrepo.New(restarted.store.Core()).ListAddressBooks(t.Context(), account.ID)
 	require.NoError(err)
 	require.Len(recoveredBooks, 1)
 	assertions.Equal(books[0].ID, recoveredBooks[0].ID)
@@ -106,7 +108,7 @@ func TestCardDAVStatusIncludesOrphanedRuns(t *testing.T) {
 				require.NoError(err)
 				_, err = controller.Sync(t.Context(), CardDAVSyncRequest{Connection: name})
 				require.NoError(err)
-				runs, err := controller.store.CardDAVSyncStatusContext(t.Context(), store.AllCardDAVAccounts)
+				runs, err := carddavrepo.New(controller.store.Core()).SyncStatus(t.Context(), carddavrecord.AllAccounts)
 				require.NoError(err)
 				require.NotNil(runs.Latest)
 				runIDs[name] = runs.Latest.ID
@@ -159,7 +161,7 @@ func TestCardDAVSaveRejectsDuplicateAccountBeforeCredentials(t *testing.T) {
 			_, err = controller.Save(t.Context(), CardDAVAccountRequest{Connection: "copy", BaseURL: baseURL, Username: "work", Enabled: new(true)})
 			require.ErrorContains(err, "already belongs to connection")
 			assertions.Equal(before, mustReadMultipleConfig(t, controller.cfg.ConfigFilePath()))
-			accounts, err := controller.store.ListCardDAVAccountsContext(t.Context())
+			accounts, err := carddavrepo.New(controller.store.Core()).ListAccounts(t.Context())
 			require.NoError(err)
 			require.Len(accounts, 1)
 			assertions.Equal("work", accounts[0].ConnectionName)
@@ -185,14 +187,14 @@ func TestCardDAVSavedConnectionReadsRemainAvailableAfterConfigRemoval(t *testing
 	controller, baseURL := multipleCardDAVController(t)
 	_, err := controller.Save(t.Context(), CardDAVAccountRequest{Connection: "work", BaseURL: baseURL, Username: "work", Password: "work-" + "synthetic-secret", Enabled: new(true)})
 	require.NoError(err)
-	account, err := controller.store.GetCardDAVAccountByNameContext(t.Context(), "work")
+	account, err := carddavrepo.New(controller.store.Core()).GetAccountByName(t.Context(), "work")
 	require.NoError(err)
-	books, err := controller.store.ListCardDAVAddressBooksContext(t.Context(), account.ID)
+	books, err := carddavrepo.New(controller.store.Core()).ListAddressBooks(t.Context(), account.ID)
 	require.NoError(err)
 	require.Len(books, 1)
-	run, err := controller.store.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: account.ID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err := carddavrepo.New(controller.store.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: account.ID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(err)
-	_, err = controller.store.FinishCardDAVSyncRunContext(t.Context(), run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunSucceeded, Books: 1})
+	_, err = carddavrepo.New(controller.store.Core()).FinishSyncRun(t.Context(), run.ID, carddavrepo.SyncRunFinish{State: carddavrepo.SyncRunSucceeded, Books: 1})
 	require.NoError(err)
 	_, err = config.EditConfigTables(controller.cfg.ConfigFilePath(), mustReadMultipleConfig(t, controller.cfg.ConfigFilePath()).ETag, []config.TableEdit{{Path: []string{"carddav_connections", "work"}, Remove: true}})
 	require.NoError(err)

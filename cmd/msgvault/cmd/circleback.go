@@ -153,9 +153,6 @@ func runAddCirclebackLocal(cmd *cobra.Command, args []string) error {
 	); err != nil {
 		return err
 	}
-	if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nCircleback account authorized successfully!\n")
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identifier: %s\n\n", src.Identifier)

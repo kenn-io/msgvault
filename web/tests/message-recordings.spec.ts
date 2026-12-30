@@ -46,7 +46,7 @@ for (const theme of screenshotDir ? ['light', 'dark'] as const : ['light'] as co
       if (!baseURL) throw new Error('Playwright baseURL is required');
       await page.setViewportSize({ width, height: 720 });
       await page.addInitScript((selected) => {
-        sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ theme: selected, density: 'compact' }));
+        localStorage.setItem('msgvault.appearance.theme', selected);
       }, theme);
       await page.context().addCookies([{
         name: 'msgvault_session', value: 'synthetic-session', url: new URL(baseURL).origin

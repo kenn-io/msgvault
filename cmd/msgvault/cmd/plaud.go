@@ -183,9 +183,6 @@ func runAddPlaudLocal(cmd *cobra.Command, args []string) error {
 	if _, err = registerPlaudAccount(cmd.Context(), st, src.Identifier, email, live); err != nil {
 		return err
 	}
-	if err = runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
-	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Plaud account %s authorized. Confirmed account email: %s. Run msgvault sync-plaud %s\n", src.Identifier, email, src.Identifier)
 	return nil
 }
