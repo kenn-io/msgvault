@@ -115,7 +115,7 @@ export GOLANGCI_LINT_CACHE
 # serialize one another while duplicate runners in one worktree can wait.
 GOLANGCI_LINT_TMP ?= $(GOLANGCI_LINT_CACHE)/tmp
 
-.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both store-imports-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vuln-tools vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-screenshots docs-screenshots docs-assets-branch docs-generated-assets-branch help
+.PHONY: build build-release homebrew install clean test test-unsharded test-shards test-v test-pg test-pg-shipped test-pg-shipped-unsharded test-pg-packages test-pg-both store-imports-check pg-shipped-only-check require-test-db fmt lint-tools custom-gcl lint lint-ci lint-ci-golangci vuln-tools vulncheck tidy openapi api-generate openapi-check api-check web-install web-generate web-check web-test web-browser-install web-test-browser web-e2e web-build web-embed web-assets-check smoke-web-release shootout run-shootout install-hooks bench vcard-registry-check vcard-registry-update docs-install docs-build docs-serve docs-check docs-fixture-test docs-fixture-check docs-fixture-smoke docs-web-screenshots docs-screenshots docs-assets-branch docs-generated-assets-branch help
 
 .PHONY: agent-guide agent-guide-check
 
@@ -326,6 +326,11 @@ test-pg-both: require-test-db
 # Fail if internal/store links a storage package that was split out of it.
 store-imports-check:
 	@scripts/store-imports-check.sh "$(BUILD_TAGS)"
+
+# Pull requests run main's workflow, which calls this name until the change that
+# derives the packages is on main. Remove it once no workflow calls it.
+pg-shipped-only-check: store-imports-check
+	@scripts/pg-shipped-only-packages.sh "$(BUILD_TAGS)" "$(PG_TEST_TAGS)" > /dev/null
 
 require-test-db:
 	@if [ -z "$$MSGVAULT_TEST_DB" ]; then \
