@@ -104,8 +104,8 @@ func (e *LiveExploreEngine) BeginExploreSnapshot(ctx context.Context) (context.C
 	if err != nil {
 		return fail(err)
 	}
-	var version int64
-	if err := tx.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version); err != nil {
+	version, err := store.SQLiteDataVersion(ctx, tx)
+	if err != nil {
 		_ = tx.Rollback()
 		return fail(err)
 	}

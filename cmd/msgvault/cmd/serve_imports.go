@@ -77,20 +77,22 @@ func (a *storeAPIAdapter) runCLIImport(ctx context.Context, req api.CLIRunReques
 		return a.runImport(cmd, dir, operation)
 	}
 	var tree *cobra.Command
-	err = runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
-		tree = root
-		group := &cobra.Command{Use: "import", RunE: func(*cobra.Command, []string) error {
-			return errors.New("choose an import format")
-		}}
-		group.AddCommand(newImportGoogleChatCmd(run), newImportInstagramCmd(run),
-			newImportSignalExportCmd(run), newImportWeechatCmd(run))
-		root.AddCommand(group, newImportDiscordPackageCmd(run), newImportEMLCommand(run), newImportEmlxCmd(run),
-			newImportGvoiceCmd(run), newImportICSCommand(run),
-			newImportIMazingCSVCmd(run), newImportImessageCmd(run), newImportLineCmd(run), newImportLinkedInCmd(run),
-			newImportMaildirCommand(run), newImportMboxCmd(run), newImportMessagesCmd(run), newImportMessengerCmd(run),
-			newImportPstCmd(run), newImportRedditCmd(run), newImportSignalCmd(run),
-			newImportSlackdumpCmd(run), newImportSynctechSMSCmd(run), newImportTelegramCmd(run),
-			newImportTikTokCmd(run), newImportWhatsAppCmd(run), newImportXCmd(run))
+	err = a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+		return runManagedCLI(ctx, req, emit, func(root *cobra.Command) {
+			tree = root
+			group := &cobra.Command{Use: "import", RunE: func(*cobra.Command, []string) error {
+				return errors.New("choose an import format")
+			}}
+			group.AddCommand(newImportGoogleChatCmd(run), newImportInstagramCmd(run),
+				newImportSignalExportCmd(run), newImportWeechatCmd(run))
+			root.AddCommand(group, newImportDiscordPackageCmd(run), newImportEMLCommand(run), newImportEmlxCmd(run),
+				newImportGvoiceCmd(run), newImportICSCommand(run),
+				newImportIMazingCSVCmd(run), newImportImessageCmd(run), newImportLineCmd(run), newImportLinkedInCmd(run),
+				newImportMaildirCommand(run), newImportMboxCmd(run), newImportMessagesCmd(run), newImportMessengerCmd(run),
+				newImportPstCmd(run), newImportRedditCmd(run), newImportSignalCmd(run),
+				newImportSlackdumpCmd(run), newImportSynctechSMSCmd(run), newImportTelegramCmd(run),
+				newImportTikTokCmd(run), newImportWhatsAppCmd(run), newImportXCmd(run))
+		})
 	})
 	if err == nil || emit == nil || ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
 		return err

@@ -8,6 +8,7 @@ import (
 	"iter"
 	"math"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"go.kenn.io/msgvault/internal/mime"
@@ -23,6 +24,7 @@ type Options struct {
 	CommitmentWindow time.Duration
 	// After continues the reply loops. Promises come with the first page only.
 	After *Position
+	Cache *Cache
 }
 
 // Position identifies the last loop returned, including ties in wait time.
@@ -88,6 +90,7 @@ var ErrEvidenceIncomplete = &EvidenceIncompleteError{}
 // Store is what List, Done, and Snooze read and write; *store.Store
 // implements it.
 type Store interface {
+	ArchiveVersionContext(ctx context.Context) (string, error)
 	LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error]
 	LoopMarksContext(ctx context.Context) (map[int64]store.LoopMark, error)
 	GetMessageBodyText(ctx context.Context, messageID int64) (string, error)
@@ -148,33 +151,62 @@ func (r *storeReader) Evidence(id int64) (store.LoopMessageEvidence, error) {
 	return e, r.st.SaveLoopMessageEvidenceContext(r.ctx, id, evidenceVersion, token, e)
 }
 
+// Cache keeps the last complete detection for one archive, before applying
+// decisions, grace periods, or pagination. Its zero value is ready for use.
+type Cache struct {
+	entry atomic.Pointer[cachedList]
+}
+
+type cachedList struct {
+	version   string
+	loops     []Loop
+	unparsed  int
+	unchecked bool
+}
+
 // find derives loops only from conversations whose detection completed. It
 // reads conversations oldest activity first, so a request that stops at
 // MaxListEvidenceComputations has reached the oldest ones.
-func find(ctx context.Context, st Store, q store.LoopQuery, now time.Time, marks map[int64]store.LoopMark, found func(Loop) error) (int, bool, error) {
-	reader := &storeReader{ctx: ctx, st: st, left: listEvidenceBudget}
-	q.EvidenceVersion = evidenceVersion
-	var unchecked bool
-	var unparsed int
-	for conv, err := range st.LoopConversationsContext(ctx, q) {
-		if err != nil {
-			return unparsed, unchecked, err
-		}
-		unchecked = unchecked || conv.Unchecked
-		detection, err := Detect(conv, reader.in(conv))
-		if err != nil {
-			return unparsed, unchecked, err
-		}
-		unparsed += detection.Unparsed
-		for _, loop := range detection.Loops {
-			if loop, ok := openQuestions(loop, marks, now); ok {
-				if err := found(loop); err != nil {
-					return 0, unchecked, err
+func find(ctx context.Context, st Store, q store.LoopQuery, cache *Cache, found func(Loop)) (int, bool, error) {
+	var result cachedList
+	if cache != nil && q.PersonID == 0 {
+		if version, err := st.ArchiveVersionContext(ctx); err == nil {
+			if prev := cache.entry.Load(); prev != nil && prev.version == version {
+				for _, l := range prev.loops {
+					found(l)
 				}
+				return prev.unparsed, prev.unchecked, nil
 			}
+			result.version = version
 		}
 	}
-	return unparsed, unchecked, nil
+	reader := &storeReader{ctx: ctx, st: st, left: listEvidenceBudget}
+	q.EvidenceVersion = evidenceVersion
+	for conv, err := range st.LoopConversationsContext(ctx, q) {
+		if err != nil {
+			return result.unparsed, result.unchecked, err
+		}
+		result.unchecked = result.unchecked || conv.Unchecked
+		detection, err := Detect(conv, reader.in(conv))
+		if err != nil {
+			return result.unparsed, result.unchecked, err
+		}
+		result.unparsed += detection.Unparsed
+		// A read-only request may classify a chat without saving it.
+		// Let the next request discover that it needs a background fill.
+		if reader.left != listEvidenceBudget {
+			result.version, result.loops = "", nil
+		} else if result.version != "" {
+			result.loops = append(result.loops, detection.Loops...)
+		}
+		for _, loop := range detection.Loops {
+			found(loop)
+		}
+	}
+	if result.version != "" {
+		cache.entry.Store(&result)
+	}
+	return result.unparsed, result.unchecked, nil
 }
 
 // Warm prepares evidence for a person, or all conversations when personID is zero.
@@ -245,21 +277,24 @@ func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, e
 		return Result{}, err
 	}
 	var kept []Loop
-	unparsed, unchecked, err := find(ctx, st, store.LoopQuery{PersonID: opts.PersonID}, now, marks,
-		func(l Loop) error {
+	unparsed, unchecked, err := find(ctx, st, store.LoopQuery{PersonID: opts.PersonID}, opts.Cache,
+		func(l Loop) {
+			l, ok := openQuestions(l, marks, now)
+			if !ok {
+				return
+			}
 			if opts.PersonID != 0 && l.Counterparty.PersonID != opts.PersonID {
-				return nil
+				return
 			}
 			key := position(l)
 			if opts.After != nil && key.compare(*opts.After) <= 0 {
-				return nil
+				return
 			}
 			at, _ := slices.BinarySearchFunc(kept, key, func(a Loop, b Position) int {
 				return position(a).compare(b)
 			})
 			kept = slices.Insert(kept, at, l)
 			kept = kept[:min(len(kept), opts.Limit+1)]
-			return nil
 		})
 	incomplete, err := stoppedEarly(ctx, err)
 	if err != nil {
@@ -289,7 +324,7 @@ func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, e
 // List and actions use the same selection, and each question must be past
 // its own grace period.
 func openQuestions(loop Loop, marks map[int64]store.LoopMark, now time.Time) (Loop, bool) {
-	loop.Questions = slices.DeleteFunc(loop.Questions, func(question store.LoopMessage) bool {
+	loop.Questions = slices.DeleteFunc(slices.Clone(loop.Questions), func(question store.LoopMessage) bool {
 		mark := marks[question.ID]
 		if !graceElapsed(loop.Kind, question.OccurredAt, now) {
 			return true
@@ -361,12 +396,11 @@ func requireAnchor(ctx context.Context, st Store, messageID int64, questions []i
 		return Loop{}, err
 	}
 	var anchored Loop
-	_, _, err = find(ctx, st, store.LoopQuery{ConversationID: ref.ConversationID}, now, marks,
-		func(l Loop) error {
-			if l.Anchor.ID == messageID {
+	_, _, err = find(ctx, st, store.LoopQuery{ConversationID: ref.ConversationID}, nil,
+		func(l Loop) {
+			if l, ok := openQuestions(l, marks, now); ok && l.Anchor.ID == messageID {
 				anchored = l
 			}
-			return nil
 		})
 	if err != nil {
 		return Loop{}, err

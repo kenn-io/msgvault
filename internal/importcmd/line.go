@@ -30,12 +30,14 @@ func (a Archive) Line(ctx context.Context, opts LineOptions) error {
 	a.printf("Importing LINE messages from %s\n", opts.Path)
 	a.printf("Me: %s\n\n", cmp.Or(opts.Me, "from store"))
 
-	summary, err := line.Import(ctx, a.Store, line.ImportOptions{
-		Me:       opts.Me,
-		Path:     path,
-		Limit:    opts.Limit,
-		NoResume: opts.NoResume,
-		Logger:   a.Logger,
+	summary, err := runImport(ctx, a, func(ctx context.Context) (*line.ImportSummary, error) {
+		return line.Import(ctx, a.Store, line.ImportOptions{
+			Me:       opts.Me,
+			Path:     path,
+			Limit:    opts.Limit,
+			NoResume: opts.NoResume,
+			Logger:   a.Logger,
+		})
 	})
 	a.noteInterrupt(ctx, "Saving checkpoint...")
 	err = errors.Join(err, a.confirmSource(ctx, summary.SourceID, opts.NoDefaultIdentity))

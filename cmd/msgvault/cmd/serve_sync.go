@@ -49,7 +49,9 @@ func (a *storeAPIAdapter) syncAttempt(ctx context.Context, req api.CLISyncReques
 		}
 		stdout := archiveOutput(func(data string) error { return send(cliStreamStdout, data) })
 		stderr := archiveOutput(func(data string) error { return send(cliStreamStderr, data) })
-		err = a.syncMail(ctx, req, stdout, stderr)
+		err = a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+			return a.syncMail(ctx, req, stdout, stderr)
+		})
 		if streamErr != nil {
 			return streamErr
 		}

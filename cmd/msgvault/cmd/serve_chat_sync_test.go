@@ -549,6 +549,54 @@ func TestManualMetaSyncPanicRecordsFailedRun(t *testing.T) {
 	}
 }
 
+// Slack gives up its source before the daemon recovers a panic, so its run has
+// no lock left. The run must still end, or the source looks busy and the user
+// cannot start it again.
+func TestManualSlackPanicRecordsFailedRun(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = testTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"ok":true}`
+		switch path.Base(r.URL.Path) {
+		case "auth.test":
+			body = `{"ok":true,"team_id":"T01","user_id":"U01"}`
+		case "users.list":
+			body = `{"ok":true,"members":[{"id":"U01","name":"demo"}]}`
+		case "conversations.list", "users.conversations":
+			body = `{"ok":true,"channels":[]}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Oauth-Scopes": {"channels:read,channels:history,users:read"}},
+			Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	for _, command := range []string{"sync-slack", "backfill-slack-media"} {
+		t.Run(command, func(t *testing.T) {
+			require := require.New(t)
+			f := newChatSyncFixture(t)
+			st := f.adapter.store
+			source, err := st.GetOrCreateSource(sourceTypeSlack, "T01:U01")
+			require.NoError(err)
+			require.NoError(slack.SaveToken(f.cfg.TokensDir(), "T01", "example", "U01", "xoxp-synthetic"))
+
+			// The SQL trace reaches the caller while the run is open.
+			panicked := false
+			err = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{command, "--log-sql"}}, func(api.CLIRunEvent) error {
+				if run, err := st.GetLatestSync(source.ID); !panicked && err == nil && run.Status == store.SyncStatusRunning {
+					panicked = true
+					panic("synthetic panic")
+				}
+				return nil
+			})
+			require.Error(err)
+			require.True(panicked, "no output while the run was open")
+			run, err := st.GetLatestSync(source.ID)
+			require.NoError(err)
+			require.Equal(store.SyncStatusFailed, run.Status)
+			_, err = st.StartSync(source.ID, sourceTypeSlack)
+			require.NoError(err, "the source is free to sync again")
+		})
+	}
+}
+
 func TestMetaRegistrationRetryAfterOutputPanic(t *testing.T) {
 	t.Setenv("EXAMPLE_META_TOKEN", "synthetic-page-token")
 	original := http.DefaultTransport

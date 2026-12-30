@@ -118,7 +118,9 @@ func (a Archive) WhatsApp(ctx context.Context, opts WhatsAppOptions) error {
 	}
 	a.printf("\n")
 
-	summary, err := whatsapp.NewImporter(a.Store, &whatsappProgress{chatProgress{archive: a}}).Import(ctx, inputPath, importOpts)
+	summary, err := runImport(ctx, a, func(ctx context.Context) (*whatsapp.ImportSummary, error) {
+		return whatsapp.NewImporter(a.Store, &whatsappProgress{chatProgress{archive: a}}).Import(ctx, inputPath, importOpts)
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			a.printf("\nImport interrupted. Run again to continue.\n")
@@ -185,7 +187,9 @@ func (a Archive) WhatsAppText(ctx context.Context, opts WhatsAppTextOptions) err
 	if err != nil {
 		return fmt.Errorf("import WhatsApp TXT: %w", err)
 	}
-	summary, importErr := whatsapp.NewImporter(a.Store, nil).ImportText(ctx, input)
+	summary, importErr := runImport(ctx, a, func(ctx context.Context) (whatsapp.TextSummary, error) {
+		return whatsapp.NewImporter(a.Store, nil).ImportText(ctx, input)
+	})
 	if summary.SourceID == 0 {
 		return fmt.Errorf("import WhatsApp TXT: %w", importErr)
 	}
