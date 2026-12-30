@@ -3,16 +3,20 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -294,4 +298,68 @@ func TestSyncFullCreatesFirstGmailSourceWithLegacyIdentity(t *testing.T) {
 	assert.ElementsMatch(t, []string{email, "alias@example.test"}, owners)
 	assert.Contains(t, notice, "Migrated legacy [identity]")
 	assert.NotContains(t, output.String(), "legacy [identity]")
+}
+
+// Only the generic add-account child is replaced, so the test can start
+// an HTTP sync between its source write and default identity confirmation.
+type mailRegistrationStore struct {
+	*storeAPIAdapter
+	register func(context.Context) error
+}
+
+func (s *mailRegistrationStore) RunCLICommand(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
+	return s.register(ctx)
+}
+
+func TestSyncWaitsForAccountIdentityConfirmation(t *testing.T) {
+	cfg, listed := serviceAccountGmail(t)
+	cfg.Identity.Addresses = []string{"alias@example.test"}
+	dsn := inventoryFixtureDSN(t, testutil.NewTestStore(t))
+	synctest.Test(t, func(t *testing.T) {
+		// Keep pgx connection timers and their cleanup in the same bubble.
+		st, err := store.Open(dsn)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, st.Close()) })
+		logger := testDiscardLogger()
+		gate := api.NewSerialOperationGate()
+		adapter := &mailRegistrationStore{storeAPIAdapter: &storeAPIAdapter{
+			store: st, config: cfg, logger: logger, operationGate: gate,
+		}}
+		srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Logger: logger, OperationGate: gate})
+		t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+		router := srv.Router()
+		post := func(path, body string) *http.Request {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/"+path, strings.NewReader(body))
+			req.RemoteAddr = "127.0.0.1:12345"
+			req.Header.Set("Content-Type", "application/json")
+			return req
+		}
+		const email = "user@example.com"
+		synced := httptest.NewRecorder()
+		var sourceID int64
+		adapter.register = func(ctx context.Context) error {
+			src, err := st.GetOrCreateSourceContext(ctx, sourceTypeGmail, email)
+			require.NoError(t, err)
+			sourceID = src.ID
+			go router.ServeHTTP(synced, post("sync-full?email="+email+"&no-build-cache=true", ""))
+			synctest.Wait()
+			assert.True(t, gate.HasRequestWaiters())
+			ids, err := st.ListAccountIdentitiesContext(ctx, sourceID)
+			require.NoError(t, err)
+			assert.Empty(t, ids)
+			identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, sourceID, email, email, "account-identifier", logger)
+			return runPostSourceCreateMigrationsForInvocation(ctx, st, testInvocationWithConfig(cfg))
+		}
+		added := httptest.NewRecorder()
+		router.ServeHTTP(added, post("run", `{"args":["add-account","user@example.com"]}`))
+		require.Contains(t, added.Body.String(), `"type":"complete"`)
+		synctest.Wait()
+		require.Contains(t, synced.Body.String(), `"type":"complete"`)
+		assert.True(t, *listed)
+		ids, err := st.ListAccountIdentitiesContext(t.Context(), sourceID)
+		require.NoError(t, err)
+		require.Len(t, ids, 2)
+		assert.Equal(t, "alias@example.test", ids[0].Address)
+		assert.Equal(t, email, ids[1].Address)
+	})
 }
