@@ -129,11 +129,17 @@ func (a *storeAPIAdapter) runMeetingCommand(ctx context.Context, cmd *cobra.Comm
 		}
 		// Pick up saved credentials as the CLI did. Storage paths still belong to
 		// the running daemon, even if the next startup will use another archive.
-		cfg, err := config.LoadClientWithOverrides(a.config.ConfigFilePath(), a.config.HomeDir, config.RuntimeOverrides{
-			BindAddr: &a.config.Server.BindAddr, APIPort: &a.config.Server.APIPort,
-		})
+		cfg := a.config
+		snapshot, err := config.ReadConfigFile(cfg.ConfigFilePath())
 		if err != nil {
 			return fmt.Errorf("load config: %w", err)
+		}
+		if snapshot.Exists {
+			cfg, err = a.config.ReloadClientConfigFile(snapshot)
+			if err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+			cfg.Data = a.config.Data
 		}
 
 		level, _ := cmd.Flags().GetString("log-level")
@@ -160,7 +166,6 @@ func (a *storeAPIAdapter) runMeetingCommand(ctx context.Context, cmd *cobra.Comm
 		}
 		defer logs.Close()
 		state := newInvocationWithLogger(slog.New(logs.Handler))
-		cfg.Data.DataDir = a.config.Data.DataDir
 		state.cfg = cfg
 		ctx := sqltrace.WithLogger(cmd.Context(), state.logger, sqltrace.Options{FullTrace: trace, SlowMs: slow})
 
