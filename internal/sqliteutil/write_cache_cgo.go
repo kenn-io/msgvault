@@ -206,7 +206,7 @@ func (c *writeCacheConn) clear() error {
 
 // Match the write after the last CTE. A match inside a literal or comment
 // can only put a read in the write cache.
-var withWrite = regexp.MustCompile(`(?i)\)\s*(INSERT|UPDATE|DELETE|REPLACE)\b`)
+var withWrite = regexp.MustCompile(`(?i)\)\s*(INSERT|UPDATE|DELETE)\b`)
 
 // singleWrite reports whether query looks like one INSERT, UPDATE, DELETE, or REPLACE.
 // A statement can compile only the first of several, so any semicolon, even
