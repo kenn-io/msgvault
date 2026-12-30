@@ -29,7 +29,7 @@
   const MIN_POLL_MS = 500;
   const MAX_POLL_MS = 8000;
 
-  // Re-read idle scheduled sources to observe queued syncs.
+  // Re-read an idle page to observe queued syncs and the end of an archive upgrade.
   const IDLE_POLL_MS = 30_000;
   let {
     client,
@@ -221,7 +221,7 @@
       loading = false;
       return;
     }
-    if (!sources.length) loading = true;
+    if (!hasLoadedStatus) loading = true;
     const requestGeneration = ++generation;
     controller?.abort();
     const requestController = (controller = new AbortController());
@@ -294,7 +294,7 @@
       hasLoadedStatus = true;
       if (nextDelay !== undefined) {
         schedulePoll(nextDelay, false, lockHoldPoll);
-      } else if (!lockStatusStale && next.some((source) => source.scheduled)) {
+      } else if (!lockStatusStale) {
         schedulePoll(IDLE_POLL_MS, true);
       }
     } catch (cause) {
