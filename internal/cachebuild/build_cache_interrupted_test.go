@@ -156,7 +156,7 @@ func TestBuildCache_TeamsDuplicateDeletedAfterStalenessCheck(t *testing.T) {
 	_, err = BuildLocked(t.Context(), dbPath, analyticsDir, stale.FullRebuild, false)
 	require.NoError(t, err)
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, duckdb.Close()) })
 	var count int
@@ -183,7 +183,7 @@ func TestCacheNeedsBuildForServing_SentStateChange(t *testing.T) {
 	assert.True(t, stale.FullRebuild, "%+v", stale)
 	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(t, err)
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, duckdb.Close()) })
 	var unsent int

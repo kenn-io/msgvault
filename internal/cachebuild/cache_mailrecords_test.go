@@ -93,7 +93,7 @@ func TestImportedRecordsCache(t *testing.T) {
 	req.Message.Records = records
 	_, err = writer.Write(ctx, req.Message)
 	require.NoError(t, err)
-	duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	duck, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, duck.Close()) })
 	checkRecord := func(visible bool) {
@@ -151,7 +151,7 @@ func TestImportedRecordsCache(t *testing.T) {
 func exportRecordShard(t *testing.T, path, previous, dest string, refresh mailRecordsRefresh) string {
 	t.Helper()
 	ctx := t.Context()
-	db, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, db.Close()) }()
 	snapshot, err := openCacheSourceSnapshot(ctx, db, path)
@@ -210,7 +210,7 @@ func TestImportedRecordsCacheWithoutBody(t *testing.T) {
 	first := insertBare("box-1", "TRK001")
 	second := insertBare("box-2", "TRK002")
 
-	duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	duck, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, duck.Close()) })
 	// Keep the preceding record shard for each incremental scan.
@@ -412,7 +412,7 @@ func TestMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
-	duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	duck, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, duck.Close()) })
 	readRecordIDs := func() []int64 {

@@ -79,7 +79,7 @@ func TestBuildCache_IncludesCalendarEventsInModalityNeutralCache(t *testing.T) {
 	require.NoError(err, "buildCache")
 	require.False(result.Skipped, "buildCache unexpectedly skipped")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 
@@ -226,7 +226,7 @@ func TestBuildCache_NormalizesCalendarEventOffsetsToUTC(t *testing.T) {
 	require.NoError(err)
 	require.False(result.Skipped)
 
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckDB.Close() }()
 

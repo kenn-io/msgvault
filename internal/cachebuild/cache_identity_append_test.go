@@ -43,7 +43,7 @@ func TestCacheIdentityDriftWithAppendPreservesMessageShards(t *testing.T) {
 	fullDir := filepath.Join(tmp, "full")
 	_, err = Build(t.Context(), dbPath, fullDir, true)
 	require.NoError(err)
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { require.NoError(duckDB.Close()) }()
 	for _, dataset := range []string{identityindex.DatasetActivity, identityindex.DatasetLogicalContributions,

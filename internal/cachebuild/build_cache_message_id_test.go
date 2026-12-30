@@ -20,7 +20,7 @@ func TestBuildCacheAppendsMessageID(t *testing.T) {
 			db, err := sql.Open("sqlite3", dbPath)
 			requirements.NoError(err)
 			defer func() { _ = db.Close() }()
-			duck, err := sql.Open("duckdb", "")
+			duck, err := sql.Open("duckdb", smallDuckDB)
 			requirements.NoError(err)
 			defer func() { _ = duck.Close() }()
 			pattern := filepath.Join(analytics, "messages", "**", "*.parquet")

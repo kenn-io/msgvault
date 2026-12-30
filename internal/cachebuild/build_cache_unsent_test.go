@@ -122,7 +122,7 @@ func TestBuildCacheAppendRechecksCoveredUnsentSnapshot(t *testing.T) {
 
 func unsentCount(t *testing.T, f cachetest.UnsentFixture) int {
 	t.Helper()
-	duck, err := sql.Open("duckdb", "")
+	duck, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, duck.Close()) }()
 	var count int

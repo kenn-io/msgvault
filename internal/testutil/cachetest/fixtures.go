@@ -364,7 +364,7 @@ func SetupSQLite(t *testing.T) string {
 // rows when id == 0) exist across the cache's hive-partitioned Parquet files.
 func CountCachedMessages(t *testing.T, analyticsDir string, id int64) int {
 	t.Helper()
-	duck, err := sql.Open("duckdb", "")
+	duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
 	require.NoError(t, err, "open duckdb")
 	defer func() { _ = duck.Close() }()
 	pattern := strings.ReplaceAll(filepath.Join(analyticsDir, "messages", "**", "*.parquet"), "'", "''")
@@ -667,7 +667,7 @@ func ReadCalendarBoundarySnippet(t *testing.T, analyticsDir string) string {
 	t.Helper()
 	require := require.New(t)
 
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", "?threads=1&async_threads=1")
 	require.NoError(err, "open DuckDB")
 	defer func() {
 		assert.NoError(t, duckDB.Close(), "close DuckDB")

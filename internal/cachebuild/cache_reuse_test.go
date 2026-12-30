@@ -173,7 +173,7 @@ func assertSameCacheDatasets(t *testing.T, dir, fresh string) {
 	want, err := cachepub.ReadCacheSyncState(fresh)
 	require.NoError(t, err)
 	assert.Equal(t, want.Stats, got.Stats)
-	db, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	for _, ds := range cachepub.RequiredParquetDirs {

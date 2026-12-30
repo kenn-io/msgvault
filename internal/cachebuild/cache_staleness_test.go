@@ -46,6 +46,23 @@ func seedCacheForInspection(t *testing.T, dbPath, analyticsDir string) {
 	require.NoError(t, err)
 	state.UnsentFingerprint, err = messageIDsFingerprint(ctx, db, unsentMessagesSQL(state.LastMessageID))
 	require.NoError(t, err)
+	state.IdentityRevision, err = st.IdentityRevision()
+	require.NoError(t, err)
+	state.AccountIdentityRevision, err = st.AccountIdentityRevision()
+	require.NoError(t, err)
+	state.ParticipantIdentifierRevision, err = st.ParticipantIdentifierRevisionContext(ctx)
+	require.NoError(t, err)
+	state.ParticipantDisplayNameRevision, err = st.ParticipantDisplayNameRevision()
+	require.NoError(t, err)
+	state.PersonDisplayNameRevision, err = st.PersonDisplayNameRevision()
+	require.NoError(t, err)
+	var syncRuns int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'sync_runs'").Scan(&syncRuns))
+	if syncRuns > 0 {
+		counters, err := readCacheSyncCountersContext(ctx, db)
+		require.NoError(t, err)
+		state.LastCacheAdditionCount, state.LastCacheUpdateCount = counters.additions, counters.updates
+	}
 	cachetest.WriteTestCacheState(t, analyticsDir, state)
 	cachetest.CreateFakeParquet(t, analyticsDir)
 	before := NeedsBuild(dbPath, analyticsDir)
@@ -85,7 +102,7 @@ func TestCacheRefreshMatrixAttachmentSizeUpdatesMessageFacts(t *testing.T) {
 	check.True(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
 	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
 	req.NoError(err)
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	req.NoError(err)
 	t.Cleanup(func() { _ = db.Close() })
 	var size int64
@@ -256,7 +273,7 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	repairedState, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
 	assert.Equal(seq, repairedState.LastRelatedChangeSeq)
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckDB.Close() }()
 	labelsPath := strings.ReplaceAll(filepath.Join(analyticsDir, "message_labels", "*.parquet"), "'", "''")

@@ -194,7 +194,7 @@ func TestCSVIncrementalBuildExportsOnlyNewChildRows(t *testing.T) {
 			require.NoError(err)
 			assert.True(hookCalled)
 			assert.Equal(int64(1), built.StagedCount)
-			duck, err := sql.Open("duckdb", "")
+			duck, err := sql.Open("duckdb", smallDuckDB)
 			require.NoError(err)
 			t.Cleanup(func() { require.NoError(duck.Close()) })
 			rows, err := duck.QueryContext(t.Context(), `SELECT message_id, group_id FROM read_parquet(?)`, filepath.Join(incDir, "meeting_groups", "*.parquet"))

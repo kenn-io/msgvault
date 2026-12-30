@@ -2,7 +2,9 @@ package cachebuild
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,6 +141,17 @@ func addLegacyCalendarRows(t *testing.T, st *store.Store, cases []legacyCalendar
 	require.NoError(t, tx.Commit())
 }
 
+// scannerUnavailable reports why the SQLite extension cannot load. The answer
+// is the same for every test.
+var scannerUnavailable = sync.OnceValue(func() error {
+	probe, err := sql.Open("duckdb", smallDuckDB)
+	if err != nil {
+		return err
+	}
+	_, err = probe.Exec("INSTALL sqlite; LOAD sqlite;")
+	return errors.Join(err, probe.Close())
+})
+
 func configureCacheSnapshotPath(t *testing.T, forceCSV bool) {
 	t.Helper()
 	oldGOOS := cacheSnapshotGOOS
@@ -150,10 +163,9 @@ func configureCacheSnapshotPath(t *testing.T, forceCSV bool) {
 		return
 	}
 	t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-	probe, err := sql.Open("duckdb", "")
-	require.NoError(t, err)
-	requireSQLiteScanner(t, probe)
-	require.NoError(t, probe.Close())
+	if err := scannerUnavailable(); err != nil {
+		t.Skipf("DuckDB sqlite extension unavailable: %v", err)
+	}
 }
 
 var cacheSnapshotTestModes = []struct {
@@ -196,7 +208,7 @@ func TestBuildCache_RepairsLegacyOffsetTimestamps(t *testing.T) {
 			assert.Equal(int64(len(cases)), result.ExportedCount)
 
 			// Verify raw Parquet values, year partitions, and month columns.
-			duckDB, err := sql.Open("duckdb", "")
+			duckDB, err := sql.Open("duckdb", smallDuckDB)
 			require.NoError(err)
 			defer func() { _ = duckDB.Close() }()
 

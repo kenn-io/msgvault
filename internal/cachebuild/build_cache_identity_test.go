@@ -49,7 +49,7 @@ func TestBuildCache_FromRecipientChangeRefreshesOwner(t *testing.T) {
 	assert.True(NeedsBuild(dbPath, analyticsDir).FullRebuild)
 	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err)
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	t.Cleanup(func() { _ = db.Close() })
 	var owner int64
@@ -138,7 +138,7 @@ func TestBuildCache_DerivesIsFromMeAndIdentityDatasets(t *testing.T) {
 	require.NoError(err, "buildCache")
 	require.False(result.Skipped, "buildCache unexpectedly skipped")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 
@@ -257,7 +257,7 @@ func TestBuildCache_OwnerParticipantsMatchesNonEmailIdentifiersVerbatim(t *testi
 	require.NoError(err, "buildCache")
 	require.False(result.Skipped, "buildCache unexpectedly skipped")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 
@@ -333,7 +333,7 @@ func TestBuildCache_AccountIdentityDriftForcesFullRebuildAndRederivesIsFromMe(t 
 	require.NoError(err, "initial buildCache")
 	require.False(result.Skipped, "initial build must run")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 	msgPattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
@@ -436,7 +436,7 @@ func TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild(t *testing.T
 	assert.Equal(wantRevision, state.IdentityRevision, "_last_sync.json identity_revision")
 
 	clustersPattern := filepath.Join(analyticsDir, "participant_clusters", "*.parquet")
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 	var canonicalA, canonicalB int64
@@ -608,7 +608,7 @@ func TestBuildCache_OwnerParticipantsHonorPrimaryEmailGuard(t *testing.T) {
 	require.NoError(err, "buildCache")
 	require.False(result.Skipped, "buildCache unexpectedly skipped")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 
@@ -812,7 +812,7 @@ func TestSourceAttributionChangeRebuildsCachedOwner(t *testing.T) {
 
 	_, err = Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	t.Cleanup(func() { _ = db.Close() })
 	var cachedOwner int64

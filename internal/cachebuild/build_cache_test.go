@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
@@ -42,9 +43,7 @@ func TestBuildCacheMeetingGroupsUseSuppliedSnapshot(t *testing.T) {
 				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
 			}
 			dbPath := filepath.Join(t.TempDir(), "archive.db")
-			archive, err := store.Open(dbPath)
-			requirements.NoError(err)
-			requirements.NoError(archive.InitSchema())
+			archive := testutil.NewSQLiteTestStoreAt(t, dbPath)
 			source, err := archive.GetOrCreateSource("meeting_import", "owner@example.test")
 			requirements.NoError(err)
 			var ids []int64
@@ -56,7 +55,7 @@ func TestBuildCacheMeetingGroupsUseSuppliedSnapshot(t *testing.T) {
 			_, err = archive.DecideMeetingLinkContext(t.Context(), meetinglink.Ref{Kind: "msg", MessageID: ids[0]}, meetinglink.Ref{Kind: "msg", MessageID: ids[1]}, "link")
 			requirements.NoError(err)
 			requirements.NoError(archive.Close())
-			duckDB, err := sql.Open("duckdb", "")
+			duckDB, err := sql.Open("duckdb", smallDuckDB)
 			requirements.NoError(err)
 			t.Cleanup(func() { _ = duckDB.Close() })
 			snapshot, err := openCacheSourceSnapshot(t.Context(), duckDB, dbPath)
@@ -281,7 +280,7 @@ func TestBuildCacheEmptyStatelessReplacesStaleShards(t *testing.T) {
 // an archive without any. Text columns must keep their type.
 func assertEmptyMessagesShard(t *testing.T, analyticsDir string) {
 	t.Helper()
-	duck, err := sql.Open("duckdb", "")
+	duck, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, duck.Close()) }()
 	var kind string
@@ -626,7 +625,7 @@ func TestBuildCache_PublishesConversationParticipants(t *testing.T) {
 	require := require.New(t)
 	_, _, analyticsDir := setupPublishedSQLite(t)
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 	var count int64
@@ -675,7 +674,7 @@ func TestBuildCacheRedactsColdOnlyParticipantValuesFromExports(t *testing.T) {
 			_, err = Build(t.Context(), dbPath, analyticsDir, false)
 			require.NoError(err)
 
-			duckdb, err := sql.Open("duckdb", "")
+			duckdb, err := sql.Open("duckdb", smallDuckDB)
 			require.NoError(err)
 			defer func() { assert.NoError(duckdb.Close()) }()
 			var email, domain, name, phone string
@@ -725,7 +724,7 @@ func TestBuildCache_ExportsRecipientEnvelopeAddress(t *testing.T) {
 			cachetest.SetPairedCacheSnapshotMode(t, tc.forceCSV)
 			_, _, analyticsDir := setupPublishedSQLite(t)
 
-			duckdb, err := sql.Open("duckdb", "")
+			duckdb, err := sql.Open("duckdb", smallDuckDB)
 			require.NoError(err)
 			defer func() { _ = duckdb.Close() }()
 			glob := filepath.Join(analyticsDir, "message_recipients", "*.parquet")
@@ -792,7 +791,7 @@ func TestBuildCache_DataIntegrity(t *testing.T) {
 	_, _, analyticsDir := setupPublishedSQLite(t)
 
 	// Open DuckDB to query the Parquet files
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err, "open duckdb")
 	defer func() { _ = db.Close() }()
 
@@ -849,14 +848,7 @@ func TestBuildCache_DataIntegrity(t *testing.T) {
 
 func TestBuildCacheIncrementalReadsOnlyNewSliceAndMatchesFullBuild(t *testing.T) {
 	require := require.New(t)
-	oldGOOS := cacheSnapshotGOOS
-	cacheSnapshotGOOS = "linux"
-	t.Cleanup(func() { cacheSnapshotGOOS = oldGOOS })
-	t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-	duck, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	defer func() { require.NoError(duck.Close()) }()
-	requireSQLiteScanner(t, duck)
+	configureCacheSnapshotPath(t, false)
 	tmp := cachetest.SetupSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	incDir, fullDir := filepath.Join(tmp, "incremental"), filepath.Join(tmp, "full")
@@ -959,7 +951,7 @@ func TestBuildCache_IncrementalExport(t *testing.T) {
 	assert.Equal(int64(7), result2.ExportedCount, "after incremental: expected 7 total messages")
 
 	// Verify junction tables accumulated across incremental runs
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err, "open duckdb")
 	defer func() { _ = duckdb.Close() }()
 
@@ -1059,7 +1051,7 @@ func TestBuildCache_SnapshotUpperBoundPreventsDuplicateIncrementalRows(t *testin
 	assert.Equal(int64(6), second.MaxMessageID)
 	assert.Equal(int64(6), second.ExportedCount, "next incremental build exports the racing row once")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 
@@ -1109,7 +1101,7 @@ func TestBuildCache_UsesOneSnapshotForRelatedTables(t *testing.T) {
 	_, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err)
 
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { require.NoError(duckDB.Close()) }()
 
@@ -1313,7 +1305,7 @@ func TestBuildCache_PublishesSnapshotWhenTerminalAdditionLandsDuringExport(t *te
 	require.NoError(err)
 	assert.Equal(int64(1), repaired.LastCacheAdditionCount)
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 	var recipientRows, attachmentRows int64
@@ -1446,7 +1438,7 @@ func TestBuildCache_BackfillAfterIncrementalNoDuplicates(t *testing.T) {
 	assert.True(unchanged.Skipped, "the backfilled cache must be current")
 
 	// Step 5: Verify exact counts — no duplicates from stale incremental shards.
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err, "open duckdb")
 	defer func() { _ = duckdb.Close() }()
 
@@ -1508,7 +1500,7 @@ func TestBuildCache_BackfillWithNewMessages(t *testing.T) {
 
 	// Verify ALL recipients present (12 original + 2 new = 14).
 	// If only incremental ran, we'd see just 2 (new message's recipients).
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err, "open duckdb")
 	defer func() { _ = duckdb.Close() }()
 
@@ -1658,7 +1650,7 @@ func TestBuildCacheCSVRowsPastSniffSampleRoundTrip(t *testing.T) {
 	assert.Contains(stderr, "Warning: 1 invalid UTF-8 repair(s)")
 	assert.Contains(stderr, "msgvault repair-encoding")
 
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { _ = duckdb.Close() }()
 	var subject, name string
@@ -1681,7 +1673,7 @@ func TestBuildCache_EndToEndWithQueryEngine(t *testing.T) {
 	_, _, analyticsDir := setupPublishedSQLite(t)
 
 	// Open DuckDB and test queries that match what the TUI does
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err, "open duckdb")
 	defer func() { _ = db.Close() }()
 
@@ -1765,14 +1757,7 @@ func TestBuildCache_EndToEndWithQueryEngine(t *testing.T) {
 func TestBuildCacheSQLiteScannerInvalidUTF8KeepsFastSearchWorking(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	oldGOOS := cacheSnapshotGOOS
-	cacheSnapshotGOOS = "linux"
-	t.Cleanup(func() { cacheSnapshotGOOS = oldGOOS })
-	t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-	probe, err := sql.Open("duckdb", "")
-	require.NoError(err)
-	requireSQLiteScanner(t, probe)
-	require.NoError(probe.Close())
+	configureCacheSnapshotPath(t, false)
 	tmpDir := cachetest.SetupSQLite(t)
 	dbPath, analyticsDir := filepath.Join(tmpDir, "test.db"), filepath.Join(tmpDir, "analytics")
 	db, err := sql.Open("sqlite3", dbPath)
@@ -1811,18 +1796,7 @@ func TestBuildCacheInvalidUTF8IdentityKeysNeverMatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			oldGOOS := cacheSnapshotGOOS
-			cacheSnapshotGOOS = "linux"
-			t.Cleanup(func() { cacheSnapshotGOOS = oldGOOS })
-			if tc.forceCSV {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			} else {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-				probe, err := sql.Open("duckdb", "")
-				require.NoError(err)
-				requireSQLiteScanner(t, probe)
-				require.NoError(probe.Close())
-			}
+			configureCacheSnapshotPath(t, tc.forceCSV)
 
 			tmpDir := cachetest.SetupSQLite(t)
 			dbPath, analyticsDir := filepath.Join(tmpDir, "test.db"), filepath.Join(tmpDir, "analytics")
@@ -1914,7 +1888,7 @@ func TestBuildCacheInvalidUTF8IdentityKeysNeverMatch(t *testing.T) {
 			_, err = Build(t.Context(), dbPath, analyticsDir, true)
 			require.NoError(err)
 
-			duckDB, err := sql.Open("duckdb", "")
+			duckDB, err := sql.Open("duckdb", smallDuckDB)
 			require.NoError(err)
 			defer func() { _ = duckDB.Close() }()
 			rows, err := duckDB.QueryContext(t.Context(), `SELECT id, is_from_me, owner_participant_id
@@ -1988,16 +1962,7 @@ func TestBuildCacheInvalidIdentifiersDoNotMatchValidKeys(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			oldGOOS := cacheSnapshotGOOS
-			cacheSnapshotGOOS = "linux"
-			t.Cleanup(func() { cacheSnapshotGOOS = oldGOOS })
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.forceCSV)
-			if tc.forceCSV == "" {
-				probe, err := sql.Open("duckdb", "")
-				require.NoError(err)
-				requireSQLiteScanner(t, probe)
-				require.NoError(probe.Close())
-			}
+			configureCacheSnapshotPath(t, tc.forceCSV != "")
 			tmpDir := cachetest.SetupSQLite(t)
 			dbPath, analyticsDir := filepath.Join(tmpDir, "test.db"), filepath.Join(tmpDir, "analytics")
 			db, err := sql.Open("sqlite3", dbPath)
@@ -2064,18 +2029,7 @@ func TestBuildCacheCountsOnlyRepairedExportValues(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			oldGOOS := cacheSnapshotGOOS
-			cacheSnapshotGOOS = "linux"
-			t.Cleanup(func() { cacheSnapshotGOOS = oldGOOS })
-			if tc.forceCSV {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			} else {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-				probe, err := sql.Open("duckdb", "")
-				require.NoError(err)
-				requireSQLiteScanner(t, probe)
-				require.NoError(probe.Close())
-			}
+			configureCacheSnapshotPath(t, tc.forceCSV)
 
 			tmpDir := cachetest.SetupSQLite(t)
 			dbPath, analyticsDir := filepath.Join(tmpDir, "test.db"), filepath.Join(tmpDir, "analytics")
@@ -2108,7 +2062,7 @@ func TestBuildCacheCountsOnlyRepairedExportValues(t *testing.T) {
 				"count each exported display value, including the two joined person-name rows")
 			assert.Contains(stderr, "3 identity value(s) exported as unknown")
 
-			duckDB, err := sql.Open("duckdb", "")
+			duckDB, err := sql.Open("duckdb", smallDuckDB)
 			require.NoError(err)
 			defer func() { _ = duckDB.Close() }()
 			var fromMe bool
@@ -2157,7 +2111,7 @@ func corruptEveryExportedTextColumn(t *testing.T, dbPath string) {
 
 func requireEveryCachedStringDecodes(t *testing.T, analyticsDir string) {
 	t.Helper()
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(t, err)
 	defer func() { _ = duckDB.Close() }()
 	dirs, err := os.ReadDir(analyticsDir)
@@ -2208,16 +2162,7 @@ func TestBuildCacheExportsValidUTF8InEveryTextColumn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			oldGOOS := cacheSnapshotGOOS
-			cacheSnapshotGOOS = "linux"
-			t.Cleanup(func() { cacheSnapshotGOOS = oldGOOS })
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.forceCSV)
-			if tc.forceCSV == "" {
-				probe, err := sql.Open("duckdb", "")
-				require.NoError(err)
-				requireSQLiteScanner(t, probe)
-				require.NoError(probe.Close())
-			}
+			configureCacheSnapshotPath(t, tc.forceCSV != "")
 			tmpDir := cachetest.SetupSQLite(t)
 			dbPath, analyticsDir := filepath.Join(tmpDir, "test.db"), filepath.Join(tmpDir, "analytics")
 			corruptEveryExportedTextColumn(t, dbPath)
@@ -2228,7 +2173,7 @@ func TestBuildCacheExportsValidUTF8InEveryTextColumn(t *testing.T) {
 			assert.Contains(stderr, "msgvault repair-encoding")
 			requireEveryCachedStringDecodes(t, analyticsDir)
 			if tc.forceCSV != "" {
-				duckDB, err := sql.Open("duckdb", "")
+				duckDB, err := sql.Open("duckdb", smallDuckDB)
 				require.NoError(err)
 				defer func() { _ = duckDB.Close() }()
 				// Identity columns export unknown rather than repaired: NULL
@@ -2316,7 +2261,7 @@ func TestBuildCache_EmptyDatabase(t *testing.T) {
 	require.NoError(err, "inspect empty cache")
 	assert.Equal(cachepub.CacheReady, readiness)
 
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err, "open DuckDB")
 	defer func() { _ = duckDB.Close() }()
 	messageGlob := filepath.Join(analyticsDir, TableMessages, "**", "*.parquet")
@@ -2367,7 +2312,7 @@ func TestCSVFallbackPath(t *testing.T) {
 	_ = sqliteDB.Close()
 
 	// 2. Open DuckDB and create views (same as setupSQLiteSource)
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err, "open duckdb")
 	defer func() { _ = duckDB.Close() }()
 
@@ -2594,7 +2539,7 @@ func TestBuildCacheCSVSnapshotFallback(t *testing.T) {
 		require.NoError(err)
 		assert.Positive(result.ExportedCount)
 
-		duckDB, err := sql.Open("duckdb", "")
+		duckDB, err := sql.Open("duckdb", smallDuckDB)
 		require.NoError(err)
 		defer func() { require.NoError(duckDB.Close()) }()
 
@@ -2632,7 +2577,7 @@ func TestOpenCacheSourceSnapshotPlatformPolicy(t *testing.T) {
 
 		tmpDir := cachetest.SetupSQLite(t)
 		dbPath := filepath.Join(tmpDir, "test.db")
-		duckDB, err := sql.Open("duckdb", "")
+		duckDB, err := sql.Open("duckdb", smallDuckDB)
 		require.NoError(err, "open duckdb")
 		require.NoError(duckDB.Close(), "close duckdb before snapshot open")
 
@@ -2722,7 +2667,7 @@ func TestBuildCacheDerivesAttributionFromEnvelopeAliasSnapshot(t *testing.T) {
 		require.NoError(err)
 		assert.Positive(result.ExportedCount)
 
-		duckDB, err := sql.Open("duckdb", "")
+		duckDB, err := sql.Open("duckdb", smallDuckDB)
 		require.NoError(err)
 		defer func() { require.NoError(duckDB.Close()) }()
 
@@ -2754,7 +2699,7 @@ func TestBuildCacheDerivesAttributionFromEnvelopeAliasSnapshot(t *testing.T) {
 func TestBuildCacheSnapshotPredicateAcceptsCSVStringIDs(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	db, err := sql.Open("duckdb", "")
+	db, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { require.NoError(db.Close()) }()
 
@@ -3420,7 +3365,7 @@ func TestCacheNeedsBuild_SchemaVersionMismatch(t *testing.T) {
 		"full rebuild must replace rather than extend the v11 identifier dataset")
 	identifierParquet := filepath.Join(analyticsDir, tableParticipantIdentifiers, "participant_identifiers.parquet")
 	require.FileExists(identifierParquet)
-	duckdb, err := sql.Open("duckdb", "")
+	duckdb, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	defer func() { require.NoError(duckdb.Close()) }()
 	var identifiers int64
@@ -3623,20 +3568,7 @@ func TestBuildCacheWarningExportScope(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			requirements := require.New(t)
-			old := cacheSnapshotGOOS
-			cacheSnapshotGOOS = "linux"
-			t.Cleanup(func() { cacheSnapshotGOOS = old })
-			value := ""
-			if csv {
-				value = "1"
-			}
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", value)
-			if !csv {
-				probe, err := sql.Open("duckdb", "?threads=1&async_threads=1")
-				requirements.NoError(err)
-				requireSQLiteScanner(t, probe)
-				requirements.NoError(probe.Close())
-			}
+			configureCacheSnapshotPath(t, csv)
 			dir := cachetest.SetupSQLite(t)
 			dbPath := filepath.Join(dir, "test.db")
 			cache := filepath.Join(dir, "analytics")
@@ -3651,7 +3583,7 @@ func TestBuildCacheWarningExportScope(t *testing.T) {
 			t.Run("identity", func(t *testing.T) {
 				require := require.New(t)
 				assert := assert.New(t)
-				duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+				duck, err := sql.Open("duckdb", smallDuckDB)
 				require.NoError(err)
 				defer func() { _ = duck.Close() }()
 				var got sql.NullString

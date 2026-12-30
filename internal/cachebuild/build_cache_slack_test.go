@@ -82,7 +82,7 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err)
 
-	duckDB, err := sql.Open("duckdb", "")
+	duckDB, err := sql.Open("duckdb", smallDuckDB)
 	require.NoError(err)
 	t.Cleanup(func() { _ = duckDB.Close() })
 	messagePattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")

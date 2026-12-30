@@ -11,6 +11,10 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
+// smallDuckDB opens a database for the few rows a test reads. The default starts
+// one thread for each core and hashes every extension it loads.
+const smallDuckDB = "?threads=1&async_threads=1&allow_unsigned_extensions=true"
+
 // publishedCaches holds the archives and caches that tests start from. A first
 // build takes longer than most of the behavior tested after it, so each fixture
 // is built once per test binary and copied for every test that changes it.
