@@ -72,11 +72,9 @@ func TestProductionCacheBuilderOpenSitesUseConfiguredOverrides(t *testing.T) {
 	t.Run("derived refresh", func(t *testing.T) {
 		requirements := require.New(t)
 		assertions := assert.New(t)
-		tmp := cachetest.SetupSQLite(t)
-		dbPath := filepath.Join(tmp, "test.db")
-		analyticsDir := filepath.Join(tmp, "analytics")
-		_, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
-		requirements.NoError(err)
+		cached, st := singleMessageArchive.open(t)
+		requirements.NoError(st.Close())
+		tmp, dbPath, analyticsDir := cached.Data.DataDir, cached.DatabaseDSN(), cached.AnalyticsDir()
 		before, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 		requirements.NoError(err)
 		configure(tmp, dbPath)
@@ -423,21 +421,14 @@ func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 	assert.JSONEq(`{"shared_url":"https://example.com/post"}`, fmt.Sprint(afterMetadata))
 }
 
-func TestRebuildCacheAfterMixedBeeperMetadataRefreshRebuildsExistingRows(t *testing.T) {
-	useRealCacheRebuild(t)
-	cfg := testConfigValue()
-
+// TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache checks what the full
+// rebuild then publishes.
+func TestMixedBeeperMetadataRefreshNeedsFullRebuild(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
-	cfg = &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	analyticsDir := cfg.AnalyticsDir()
-	invocationFromContext(testCtx).logger = testDiscardLogger()
+	analyticsDir := filepath.Join(tmpDir, "analytics")
 
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	source, err := st.GetOrCreateSource("beeper", "signal")
@@ -489,21 +480,6 @@ func TestRebuildCacheAfterMixedBeeperMetadataRefreshRebuildsExistingRows(t *test
 	require.True(staleness.NeedsBuild)
 	assert.True(staleness.HasDerivedDataDrift)
 	assert.True(staleness.FullRebuild)
-	require.NoError(rebuildCacheAfterWrite(t.Context(), dbPath, invocationFromContext(testCtx)))
-	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
-	require.NoError(err)
-	result, err := engine.QuerySQL(testCtx, `
-		SELECT m.source_message_id, a.attachment_metadata
-		FROM messages m JOIN attachments a ON a.message_id = m.id
-		WHERE m.source_message_id IN ('mixed-old', 'mixed-new')
-		ORDER BY m.source_message_id`)
-	require.NoError(err)
-	require.NoError(engine.Close())
-	require.Len(result.Rows, 2)
-	assert.Equal("mixed-new", fmt.Sprint(result.Rows[0][0]))
-	assert.JSONEq(`{"source_transcript":{"provider":"beeper","text":"new"}}`, fmt.Sprint(result.Rows[0][1]))
-	assert.Equal("mixed-old", fmt.Sprint(result.Rows[1][0]))
-	assert.JSONEq(`{"source_transcript":{"provider":"beeper","text":"refreshed"}}`, fmt.Sprint(result.Rows[1][1]))
 }
 
 func TestScheduledCacheRefreshSkipsWhenAutoBuildCacheDisabled(t *testing.T) {

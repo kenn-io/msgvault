@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/profilecmd"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func executePersonTiersCommandContext(ctx context.Context, runtime profilecmd.TierRuntime, args ...string) (string, string, error) {
@@ -63,9 +64,7 @@ func TestPersonTiersUseTheLoadedConfig(t *testing.T) {
 	assert := assert.New(t)
 	markDaemonCLISubprocessForTest(t)
 	home := t.TempDir()
-	st, err := store.OpenForTest(t.Context(), filepath.Join(home, "msgvault.db"))
-	require.NoError(err)
-	require.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(home, "msgvault.db"))
 	source, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(err)
 	require.NoError(st.AddAccountIdentity(source.ID, "owner@example.com", "manual"))

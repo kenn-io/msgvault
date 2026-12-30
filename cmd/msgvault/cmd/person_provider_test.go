@@ -1588,8 +1588,9 @@ func (s *unreleasedOperationStarter) Start(
 
 func unreleasedCodexCommandConfig(t *testing.T) peoplesweep.Config {
 	t.Helper()
-	executable, err := os.Executable()
-	require.NoError(t, err)
+	// Verification hashes the whole file, so a small one stands in for Codex.
+	executable := filepath.Join(t.TempDir(), "codex.exe")
+	require.NoError(t, os.WriteFile(executable, []byte("not a released codex"), 0o700))
 	config := commandCodexConfig()
 	mutateConfiguredPersonProvider(&config, func(provider *peoplesweep.ProviderConfig) {
 		provider.Executable = executable
