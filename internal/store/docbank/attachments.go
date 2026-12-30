@@ -1,4 +1,4 @@
-package store
+package docbank
 
 import (
 	"context"
@@ -9,18 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/kit/packstore"
-
 	"go.kenn.io/msgvault/internal/mediadelivery"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
-
-type DocbankAttachmentRef struct {
-	Endpoint  string `json:"endpoint"`
-	Folder    string `json:"folder"`
-	NodeID    int64  `json:"node_id"`
-	VersionID string `json:"version_id"`
-	BlobHash  string `json:"blob_hash"`
-}
 
 type DocbankAttachmentDelivery struct {
 	AttachmentID int64
@@ -36,41 +29,6 @@ type DocbankAttachmentSummary struct {
 	Remaining int64            `json:"remaining"`
 	Failed    int64            `json:"failed"`
 	Reasons   map[string]int64 `json:"reasons"`
-}
-
-// AttachmentContentHash recovers a missing hash from a trusted CAS path.
-func AttachmentContentHash(contentHash, storagePath string) string {
-	if contentHash == "" {
-		contentHash, _ = casPathHash(storagePath)
-	}
-	return contentHash
-}
-
-// AttachmentReceiptHash keeps hashless pending rows out of receipt lookup.
-func AttachmentReceiptHash(contentHash, storagePath, sourceAttachmentID string) string {
-	_, receiptHash := AttachmentReadHashes(contentHash, storagePath, sourceAttachmentID)
-	return receiptHash
-}
-
-// AttachmentReadHashes recovers a CAS hash once and restricts alias receipts to trusted providers.
-func AttachmentReadHashes(contentHash, storagePath, sourceAttachmentID string) (string, string) {
-	recoveredHash := AttachmentContentHash(contentHash, storagePath)
-	if IsURLStoragePath(storagePath) {
-		return recoveredHash, ""
-	}
-	trustedAlias := slices.ContainsFunc(docbankAliasProviders, func(provider string) bool {
-		return strings.HasPrefix(sourceAttachmentID, provider+":")
-	})
-	if contentHash == "" && !trustedAlias {
-		return recoveredHash, ""
-	}
-	return recoveredHash, recoveredHash
-}
-
-// IsURLStoragePath reports a remote storage path, matching the scheme case-insensitively.
-func IsURLStoragePath(storagePath string) bool {
-	lowerPath := strings.ToLower(storagePath)
-	return strings.HasPrefix(lowerPath, "http://") || strings.HasPrefix(lowerPath, "https://")
 }
 
 type DocbankAttachmentPage struct {
@@ -92,22 +50,19 @@ func (s *Store) docbankAttachmentPageLimit() int {
 	return docbankAttachmentPageSize
 }
 
-// docbankReceiptChunk bounds the hashes in one receipt query below backend variable limits.
-const docbankReceiptChunk = 512
-
 func docbankAttachmentEligibleWhere() string {
 	nonHex := `SUBSTR(a.storage_path,4)`
 	for _, digit := range "0123456789abcdef" {
 		nonHex = `REPLACE(` + nonHex + `,'` + string(digit) + `','')`
 	}
-	hashlessAlias := `(` + hashlessProviderAliasBytes + `
+	hashlessAlias := `(` + ledger.HashlessProviderAliasBytes + `
 		AND LENGTH(a.storage_path) = 67
 		AND SUBSTR(a.storage_path,1,3) = SUBSTR(a.storage_path,4,2) || '/'
 		AND ` + nonHex + ` = '')`
 	return `COALESCE(a.attachment_state,'') IN ('','stored')
 		AND LOWER(a.storage_path) NOT LIKE 'http://%'
 		AND LOWER(a.storage_path) NOT LIKE 'https://%'
-		AND (` + attachmentHashedBytes + ` OR ` + hashlessAlias + `)`
+		AND (` + ledger.AttachmentHashedBytes + ` OR ` + hashlessAlias + `)`
 }
 
 // docbankAttachmentSourceExists matches an eligible attachment for hash, a SQL expression.
@@ -132,7 +87,7 @@ func docbankAttachmentMatch(alias, hash string) (string, string) {
 
 // DocbankAttachmentStoragePaths returns local candidates for a mirror source hash.
 func (s *Store) DocbankAttachmentStoragePaths(ctx context.Context, hash string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(`
 		SELECT DISTINCT a.storage_path FROM attachments a
 		WHERE `+docbankAttachmentEligibleWhere()+`
 		  AND (LOWER(a.content_hash) = ?
@@ -151,31 +106,6 @@ func (s *Store) DocbankAttachmentStoragePaths(ctx context.Context, hash string) 
 		paths = append(paths, path)
 	}
 	return paths, rows.Err()
-}
-
-type docbankAttachmentPackResolver struct{ store *Store }
-
-// NewDocbankAttachmentPackResolver admits trusted mirror aliases without changing archive membership.
-func NewDocbankAttachmentPackResolver(s *Store) packstore.Resolver {
-	return docbankAttachmentPackResolver{store: s}
-}
-
-func (r docbankAttachmentPackResolver) Resolve(ctx context.Context, hash packstore.Hash) (packstore.Location, error) {
-	var exists bool
-	err := r.store.db.QueryRowContext(ctx, r.store.Rebind(`SELECT `+docbankAttachmentSourceExists("?")),
-		hash.String(), hash.String(), hash.String()).Scan(&exists)
-	if err != nil || !exists {
-		return packstore.Location{}, err
-	}
-	entry, err := r.store.GetAttachmentPackEntry(ctx, hash.String())
-	if err != nil || entry == nil {
-		return packstore.Location{}, err
-	}
-	indexed, err := entry.IndexEntry()
-	if err != nil {
-		return packstore.Location{}, err
-	}
-	return packstore.Location{Member: true, Pack: &indexed}, nil
 }
 
 // LoadDocbankAttachmentScan persists a generation so backfill rejects stale pages.
@@ -205,7 +135,7 @@ func (s *Store) NextDocbankAttachmentPage(ctx context.Context, destination strin
 		}
 	}
 	var last sql.NullInt64
-	err = s.db.QueryRowContext(ctx, s.Rebind(`
+	err = s.db.QueryRowContext(ctx, s.db.Rebind(`
 		SELECT MAX(id) FROM (
 			SELECT id FROM attachments WHERE id > ? AND id <= ? ORDER BY id LIMIT ?
 		) page`), scan.AfterAttachmentID, page.After.PassHighWater, docbankAttachmentPageSize).Scan(&last)
@@ -237,10 +167,10 @@ func (s *Store) NextDocbankAttachmentPage(ctx context.Context, destination strin
 // docbankAttachmentPassScan loads the checkpoint, restarting it for a new journal registration.
 func (s *Store) docbankAttachmentPassScan(ctx context.Context, destination string) (mediadelivery.Scan, error) {
 	key := DocbankAttachmentConsumerKey(destination)
-	consumer, err := s.GetAttachmentChangeConsumer(ctx, key)
+	consumer, err := s.owner.GetAttachmentChangeConsumer(ctx, key)
 	var created bool
-	if errors.Is(err, ErrAttachmentChangeConsumerMissing) {
-		consumer, created, err = s.RegisterAttachmentChangeConsumer(ctx, key)
+	if errors.Is(err, attachmentjournal.ErrConsumerMissing) {
+		consumer, created, err = s.owner.RegisterAttachmentChangeConsumer(ctx, key)
 	}
 	if err != nil {
 		return mediadelivery.Scan{}, err
@@ -267,7 +197,7 @@ func (s *Store) docbankAttachmentPassScan(ctx context.Context, destination strin
 
 // docbankAttachmentCandidates returns the first eligible file per content hash in an ID range.
 func (s *Store) docbankAttachmentCandidates(ctx context.Context, afterID, lastID int64) ([]DocbankAttachmentDelivery, error) {
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(`
 		SELECT a.id, COALESCE(a.content_hash,''), COALESCE(a.storage_path,''),
 		       COALESCE(a.filename,''), COALESCE(a.mime_type,'')
 		FROM attachments a
@@ -285,7 +215,7 @@ func (s *Store) docbankAttachmentCandidates(ctx context.Context, afterID, lastID
 		if err := rows.Scan(&d.AttachmentID, &d.ContentHash, &path, &d.Name, &d.MIMEType); err != nil {
 			return nil, fmt.Errorf("scan attachment mirror candidate: %w", err)
 		}
-		d.ContentHash = strings.ToLower(AttachmentContentHash(d.ContentHash, path))
+		d.ContentHash = strings.ToLower(ledger.AttachmentContentHash(d.ContentHash, path))
 		if !seen[d.ContentHash] {
 			seen[d.ContentHash] = true
 			files = append(files, d)
@@ -303,9 +233,9 @@ func (s *Store) withoutDocbankDeliveries(
 	for _, d := range files {
 		hashes = append(hashes, d.ContentHash)
 	}
-	for chunk := range slices.Chunk(hashes, docbankReceiptChunk) {
+	for chunk := range slices.Chunk(hashes, ledger.ReceiptChunk) {
 		err := func() error {
-			rows, err := s.db.QueryContext(ctx, s.Rebind(`
+			rows, err := s.db.QueryContext(ctx, s.db.Rebind(`
 				SELECT content_hash FROM docbank_attachment_deliveries
 				WHERE destination_key = ?
 				  AND NOT (state = 'failed' AND reason = 'source_unavailable')
@@ -345,19 +275,19 @@ func (s *Store) FinishDocbankAttachmentPage(ctx context.Context, destination str
 	if page.More {
 		return nil
 	}
-	consumer, err := s.GetAttachmentChangeConsumer(ctx, DocbankAttachmentConsumerKey(destination))
+	consumer, err := s.owner.GetAttachmentChangeConsumer(ctx, DocbankAttachmentConsumerKey(destination))
 	if err != nil {
 		return err
 	}
 	if consumer.ReconciliationComplete {
 		return nil
 	}
-	return s.CompleteAttachmentChangeReconciliation(ctx, consumer.ConsumerKey, page.After.BaselineSequence)
+	return s.owner.CompleteAttachmentChangeReconciliation(ctx, consumer.ConsumerKey, page.After.BaselineSequence)
 }
 
 // SendingDocbankAttachments fails intents whose source vanished and returns due intents.
 func (s *Store) SendingDocbankAttachments(ctx context.Context, destination string) ([]DocbankAttachmentDelivery, error) {
-	_, err := s.db.ExecContext(ctx, s.Rebind(`
+	_, err := s.db.ExecContext(ctx, s.db.Rebind(`
 		UPDATE docbank_attachment_deliveries AS d
 		SET state = 'failed', reason = 'source_unavailable'
 		WHERE destination_key = ? AND state = 'sending'
@@ -365,7 +295,7 @@ func (s *Store) SendingDocbankAttachments(ctx context.Context, destination strin
 	if err != nil {
 		return nil, fmt.Errorf("fail attachment mirror intents without a source: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(`
 		SELECT content_hash, upload_name, mime_type, attempts
 		FROM docbank_attachment_deliveries
 		WHERE destination_key = ? AND state = 'sending'
@@ -393,7 +323,7 @@ func (s *Store) SaveDocbankAttachmentIntent(
 	ctx context.Context, destination string, d DocbankAttachmentDelivery,
 ) (DocbankAttachmentDelivery, error) {
 	d.ContentHash = strings.ToLower(d.ContentHash)
-	err := s.db.QueryRowContext(ctx, s.Rebind(`
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`
 		INSERT INTO docbank_attachment_deliveries
 			(destination_key, content_hash, upload_name, mime_type, state, endpoint, folder, attempts)
 		SELECT ?, ?, ?, ?, 'sending', '', '', 1
@@ -422,10 +352,9 @@ func (s *Store) QueueDocbankAttachmentIntents(
 	if len(files) == 0 {
 		return nil
 	}
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		q := boundQuerier{ctx: ctx, q: tx}
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		for _, d := range files {
-			if _, err := q.Exec(`
+			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO docbank_attachment_deliveries
 					(destination_key, content_hash, upload_name, mime_type, state, endpoint, folder, attempts)
 				VALUES (?, ?, ?, ?, 'sending', '', '', 0)
@@ -447,13 +376,13 @@ func (s *Store) QueueDocbankAttachmentIntents(
 
 // RecordDocbankAttachment stores a receipt, or a terminal failure when reason is set.
 func (s *Store) RecordDocbankAttachment(
-	ctx context.Context, destination string, d DocbankAttachmentDelivery, ref DocbankAttachmentRef, reason string,
+	ctx context.Context, destination string, d DocbankAttachmentDelivery, ref ledger.DocbankAttachmentRef, reason string,
 ) error {
 	state := "delivered"
 	if reason != "" {
 		state = "failed"
 	}
-	_, err := s.db.ExecContext(ctx, s.Rebind(`
+	_, err := s.db.ExecContext(ctx, s.db.Rebind(`
 		INSERT INTO docbank_attachment_deliveries
 			(destination_key, content_hash, upload_name, mime_type, state, reason,
 			 node_id, version_id, endpoint, folder)
@@ -474,21 +403,20 @@ var docbankRequeueOutcomes = []string{"consent", "stale_authority", "pdf_passwor
 
 // RetryDocbankAttachments requeues failures and restarts discovery in one transaction.
 func (s *Store) RetryDocbankAttachments(ctx context.Context, destination string) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		q := boundQuerier{ctx: ctx, q: tx}
-		if _, err := q.Exec(`
+	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE docbank_attachment_deliveries
 			SET state = 'sending', reason = '', attempts = 0, next_action_at = NULL
 			WHERE destination_key = ? AND state = 'failed'`, destination); err != nil {
 			return fmt.Errorf("requeue failed attachment mirror deliveries: %w", err)
 		}
-		if _, err := q.Exec(`
+		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM docbank_attachment_processing
 			WHERE destination_key = ? AND next_action_at IS NULL
 			  AND outcome IN ('`+strings.Join(docbankRequeueOutcomes, "','")+`')`, destination); err != nil {
 			return fmt.Errorf("requeue recoverable attachment processing outcomes: %w", err)
 		}
-		if _, err := q.Exec(`DELETE FROM archive_metadata WHERE key = ?`, beeperMediaScanKey(destination)); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key = ?`, beeperMediaScanKey(destination)); err != nil {
 			return fmt.Errorf("reset attachment mirror discovery: %w", err)
 		}
 		return nil
@@ -499,7 +427,7 @@ func (s *Store) RetryDocbankAttachments(ctx context.Context, destination string)
 func (s *Store) RecordDocbankAttachmentRetry(
 	ctx context.Context, destination string, d DocbankAttachmentDelivery, reason string,
 ) error {
-	_, err := s.db.ExecContext(ctx, s.Rebind(`
+	_, err := s.db.ExecContext(ctx, s.db.Rebind(`
 		UPDATE docbank_attachment_deliveries SET reason = ?, next_action_at = ?
 		WHERE destination_key = ? AND content_hash = ? AND state = 'sending'`),
 		reason, s.timestampValue(time.Now().UTC().Add(mediadelivery.RetryDelay)), destination, d.ContentHash)
@@ -509,57 +437,11 @@ func (s *Store) RecordDocbankAttachmentRetry(
 	return nil
 }
 
-// LoadDocbankAttachmentRefs returns delivered receipts keyed by lowercase hash.
-// Only destinations with a registered journal consumer, the active mirror, contribute.
-func LoadDocbankAttachmentRefs(
-	ctx context.Context, db SQLReader, rebind func(string) string, prefix string, hashes []string,
-) (map[string][]DocbankAttachmentRef, error) {
-	refs := make(map[string][]DocbankAttachmentRef)
-	seen := make(map[string]bool, len(hashes))
-	var unique []any
-	for _, hash := range hashes {
-		if hash = strings.ToLower(hash); hash != "" && !seen[hash] {
-			seen[hash] = true
-			unique = append(unique, hash)
-		}
-	}
-	for chunk := range slices.Chunk(unique, docbankReceiptChunk) {
-		query := fmt.Sprintf(`
-			SELECT endpoint, folder, node_id, version_id, content_hash
-			FROM %[1]sdocbank_attachment_deliveries d
-			WHERE state = 'delivered'
-			  AND EXISTS (
-				SELECT 1 FROM %[1]sattachment_change_consumers c
-				WHERE c.consumer_key = 'docbank-mirror:' || d.destination_key)
-			  AND content_hash IN (?%[2]s)
-			ORDER BY destination_key`, prefix, strings.Repeat(",?", len(chunk)-1))
-		err := func() error {
-			rows, err := db.QueryContext(ctx, rebind(query), chunk...)
-			if err != nil {
-				return fmt.Errorf("read attachment mirror receipts: %w", err)
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var r DocbankAttachmentRef
-				if err := rows.Scan(&r.Endpoint, &r.Folder, &r.NodeID, &r.VersionID, &r.BlobHash); err != nil {
-					return fmt.Errorf("scan attachment mirror receipt: %w", err)
-				}
-				refs[r.BlobHash] = append(refs[r.BlobHash], r)
-			}
-			return rows.Err()
-		}()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return refs, nil
-}
-
 // DocbankAttachmentStatus counts outcomes and distinct eligible files without a delivery row.
 func (s *Store) DocbankAttachmentStatus(ctx context.Context, destination string) (DocbankAttachmentSummary, error) {
 	result := DocbankAttachmentSummary{Reasons: make(map[string]int64)}
 	fileHash := `LOWER(COALESCE(NULLIF(a.content_hash,''), SUBSTR(a.storage_path,4)))`
-	err := s.db.QueryRowContext(ctx, s.Rebind(`
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`
 		SELECT COUNT(DISTINCT `+fileHash+`) FROM attachments a
 		WHERE `+docbankAttachmentEligibleWhere()+`
 		  AND NOT EXISTS (
@@ -568,7 +450,7 @@ func (s *Store) DocbankAttachmentStatus(ctx context.Context, destination string)
 	if err != nil {
 		return result, fmt.Errorf("count remaining attachment mirror files: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(`
 		SELECT state,
 		       CASE WHEN state = 'sending' AND attempts > 0 AND reason = '' THEN 'retrying'
 		            ELSE reason END AS status_reason,
@@ -605,16 +487,15 @@ func (s *Store) DocbankAttachmentStatus(ctx context.Context, destination string)
 // RemoveInactiveDocbankAttachmentConsumers releases journal retention for retired destinations.
 func (s *Store) RemoveInactiveDocbankAttachmentConsumers(ctx context.Context, destination string) error {
 	active := DocbankAttachmentConsumerKey(destination)
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		q := boundQuerier{ctx: ctx, q: tx}
-		if _, err := q.Exec(`
+	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
+		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM archive_metadata WHERE key IN (
 				SELECT ? || SUBSTR(consumer_key, ?) FROM attachment_change_consumers
 				WHERE consumer_key LIKE 'docbank-mirror:%' AND consumer_key <> ?)`,
 			beeperMediaScanKey(""), len(DocbankAttachmentConsumerKey(""))+1, active); err != nil {
 			return fmt.Errorf("remove inactive attachment mirror scans: %w", err)
 		}
-		result, err := q.Exec(`
+		result, err := tx.ExecContext(ctx, `
 			DELETE FROM attachment_change_consumers
 			WHERE consumer_key LIKE 'docbank-mirror:%' AND consumer_key <> ?`, active)
 		if err != nil {
@@ -624,12 +505,12 @@ func (s *Store) RemoveInactiveDocbankAttachmentConsumers(ctx context.Context, de
 		if err != nil || count == 0 {
 			return err
 		}
-		if s.IsPostgreSQL() {
-			if _, err := q.Exec(`LOCK TABLE attachments, messages IN SHARE MODE`); err != nil {
+		if s.db.IsPostgreSQL() {
+			if _, err := tx.ExecContext(ctx, `LOCK TABLE attachments, messages IN SHARE MODE`); err != nil {
 				return fmt.Errorf("lock attachment mirror unregistration boundary: %w", err)
 			}
 		}
-		return pruneAttachmentChanges(q)
+		return attachmentjournal.Prune(ctx, tx)
 	})
 }
 
@@ -639,12 +520,20 @@ func DocbankAttachmentConsumerKey(destination string) string { return "docbank-m
 func (s *Store) DocbankAttachmentCandidate(ctx context.Context, id int64) (DocbankAttachmentDelivery, error) {
 	var d DocbankAttachmentDelivery
 	var storagePath string
-	err := s.db.QueryRowContext(ctx, s.Rebind(`
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`
 		SELECT a.id, COALESCE(a.content_hash,''), a.storage_path,
 		       COALESCE(a.filename,''), COALESCE(a.mime_type,'')
 		FROM attachments a
 		WHERE a.id = ? AND `+docbankAttachmentEligibleWhere()), id).
 		Scan(&d.AttachmentID, &d.ContentHash, &storagePath, &d.Name, &d.MIMEType)
-	d.ContentHash = strings.ToLower(AttachmentContentHash(d.ContentHash, storagePath))
+	d.ContentHash = strings.ToLower(ledger.AttachmentContentHash(d.ContentHash, storagePath))
 	return d, err
+}
+
+// HasAttachmentSource checks for an eligible source before the mirror reads a pack entry.
+func (s *Store) HasAttachmentSource(ctx context.Context, hash string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT `+docbankAttachmentSourceExists("?")),
+		hash, hash, hash).Scan(&exists)
+	return exists, err
 }

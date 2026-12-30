@@ -1,4 +1,4 @@
-package store
+package docbank
 
 import (
 	"context"
@@ -27,7 +27,7 @@ type DocbankAttachmentProcessingSummary struct {
 }
 
 func (s *Store) SaveDocbankAttachmentProcessingFingerprint(ctx context.Context, dest, profile, fingerprint string) error {
-	return s.SetArchiveMarker(ctx, "docbank-processing:"+dest+":"+profile, fingerprint)
+	return s.owner.SetArchiveMarker(ctx, "docbank-processing:"+dest+":"+profile, fingerprint)
 }
 
 func (s *Store) DocbankAttachmentsToProcess(ctx context.Context, dest, fingerprint string, n int) ([]DocbankAttachmentProcessing, error) {
@@ -59,7 +59,7 @@ func (s *Store) DocbankAttachmentsToProcess(ctx context.Context, dest, fingerpri
 			limit = max(1, n/4)
 			args = append(args, fingerprint, limit)
 		}
-		rows, err := s.db.QueryContext(ctx, s.Rebind(query), args...)
+		rows, err := s.db.QueryContext(ctx, s.db.Rebind(query), args...)
 		if err != nil {
 			return nil, fmt.Errorf("read attachment processing requests: %w", err)
 		}
@@ -84,7 +84,7 @@ func (s *Store) RecordDocbankAttachmentProcessing(ctx context.Context, dest stri
 	if !nextActionAt.IsZero() {
 		next = s.timestampValue(nextActionAt)
 	}
-	_, err := s.db.ExecContext(ctx, s.Rebind(`INSERT INTO docbank_attachment_processing
+	_, err := s.db.ExecContext(ctx, s.db.Rebind(`INSERT INTO docbank_attachment_processing
  (destination_key, content_hash, fingerprint, outcome, job_id, next_action_at) VALUES (?, ?, ?, ?, ?, ?)
  ON CONFLICT (destination_key, content_hash) DO UPDATE SET
  fingerprint = excluded.fingerprint,
@@ -103,7 +103,7 @@ func (s *Store) DocbankAttachmentProcessingCounts(ctx context.Context, dest, pro
 	processable := documentSearchDelivered + " AND " + visible
 	result := DocbankAttachmentProcessingSummary{Outcomes: map[string]int64{}}
 	args := []any{"docbank-processing:" + dest + ":" + profile, dest}
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(`SELECT
  COALESCE(p.outcome, ''), COUNT(*)
  FROM docbank_attachment_deliveries d LEFT JOIN docbank_attachment_processing p
  ON p.destination_key = d.destination_key AND p.content_hash = d.content_hash

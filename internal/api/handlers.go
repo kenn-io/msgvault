@@ -42,6 +42,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/synctechsms"
@@ -467,13 +468,13 @@ type MessageDetail struct {
 
 // AttachmentInfo represents attachment metadata in API responses.
 type AttachmentInfo struct {
-	Docbank     []store.DocbankAttachmentRef `json:"docbank,omitempty"`
-	ID          int64                        `json:"id"`
-	Filename    string                       `json:"filename"`
-	MimeType    string                       `json:"mime_type"`
-	Size        int64                        `json:"size_bytes"`
-	ContentHash string                       `json:"content_hash,omitempty"`
-	URL         string                       `json:"url,omitempty"`
+	Docbank     []ledger.DocbankAttachmentRef `json:"docbank,omitempty"`
+	ID          int64                         `json:"id"`
+	Filename    string                        `json:"filename"`
+	MimeType    string                        `json:"mime_type"`
+	Size        int64                         `json:"size_bytes"`
+	ContentHash string                        `json:"content_hash,omitempty"`
+	URL         string                        `json:"url,omitempty"`
 }
 
 func attachmentInfoFromStore(att store.APIAttachment) AttachmentInfo {

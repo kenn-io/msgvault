@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -9897,7 +9898,7 @@ func (s *Store) MessageSlackAttachmentsContext(ctx context.Context, messageID in
 	}
 	for sourceAttachmentID, ref := range refs {
 		if ref.ContentHash == "" {
-			if pathHash, ok := casPathHash(ref.StoragePath); ok {
+			if pathHash, ok := dbcore.CASPathHash(ref.StoragePath); ok {
 				ref.ContentHash = pathHash
 				refs[sourceAttachmentID] = ref
 			}
@@ -9955,7 +9956,7 @@ func (s *Store) MessagesWithSlackAttachmentsContext(ctx context.Context, message
 // records a durable pending/skipped/failed outcome, not a link attachment.
 func (s *Store) ReplaceMessageLinkAttachments(messageID int64, refs []AttachmentRef) error {
 	for _, ref := range refs {
-		if ref.StoragePath != "" && !IsURLStoragePath(ref.StoragePath) {
+		if ref.StoragePath != "" && !ledger.IsURLStoragePath(ref.StoragePath) {
 			return errors.New("link attachment must have an http or https URL")
 		}
 	}

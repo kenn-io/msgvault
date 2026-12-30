@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
@@ -69,11 +70,11 @@ func (s *Store) CommitmentMessagesContext(ctx context.Context, q CommitmentQuery
 
 func (s *Store) commitmentRows(ctx context.Context, q CommitmentQuery) ([]CommitmentMessage, error) {
 	live := `(m.list_id IS NULL OR m.list_id = '') AND ` + FullMessageWhere("m") + ` AND ` + s.loopLiveMessageSQL()
-	sent := s.loopTimeKey("m.sent_at")
+	sent := dbcore.TimeKey(s.IsPostgreSQL(), "m.sent_at")
 	var query string
 	var args []any
 	if unread := len(q.MessageIDs) > 0 || !q.Since.IsZero(); unread {
-		selected := sent + ` >= ` + s.loopTimeKey("?")
+		selected := sent + ` >= ` + dbcore.TimeKey(s.IsPostgreSQL(), "?")
 		if len(q.MessageIDs) > 0 {
 			var marks string
 			marks, args = sortedIDPlaceholders(q.MessageIDs)
@@ -94,7 +95,7 @@ func (s *Store) commitmentRows(ctx context.Context, q CommitmentQuery) ([]Commit
 			JOIN sources src ON src.id = m.source_id
 			LEFT JOIN commitment_decisions d ON d.message_id = m.id
 			WHERE mc.promises <> '[]' AND c.conversation_type IN ('email_thread', 'direct_chat')
-				AND (d.message_id IS NULL OR (d.state = 'snoozed' AND ` + s.loopTimeKey("d.snoozed_until") + ` <= ` + s.loopTimeKey("?") + `))
+				AND (d.message_id IS NULL OR (d.state = 'snoozed' AND ` + dbcore.TimeKey(s.IsPostgreSQL(), "d.snoozed_until") + ` <= ` + dbcore.TimeKey(s.IsPostgreSQL(), "?") + `))
 				AND ` + live + `
 			ORDER BY ` + sent + `, m.id`
 		args = append(args, s.dialect.TimestampParam(q.Now))

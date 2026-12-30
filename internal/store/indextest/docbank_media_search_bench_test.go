@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 )
 
 func seedDocumentSearchBenchStore(b *testing.B, count int) (*store.Store, int64, []string) {
@@ -71,6 +72,7 @@ func BenchmarkDocumentSearch(b *testing.B) {
 	for _, count := range []int{5000, 25000, 100000} {
 		b.Run(fmt.Sprintf("attachments=%d", count), func(b *testing.B) {
 			st, smallPerson, sample := seedDocumentSearchBenchStore(b, count)
+			repo := docbank.New(st)
 			scope := &personscope.Scope{
 				ParticipantIDs: []int64{smallPerson},
 				Directions:     []personscope.Direction{personscope.FromPerson},
@@ -78,7 +80,7 @@ func BenchmarkDocumentSearch(b *testing.B) {
 			b.Run("HasVisible", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					has, err := st.HasVisibleDocumentSearchVersion(b.Context(), "attachments")
+					has, err := repo.HasVisibleDocumentSearchVersion(b.Context(), "attachments")
 					require.NoError(b, err)
 					require.True(b, has)
 				}
@@ -86,7 +88,7 @@ func BenchmarkDocumentSearch(b *testing.B) {
 			b.Run("Versions_Unscoped", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					ids, err := st.DocumentSearchVersions(b.Context(), "attachments", nil)
+					ids, err := repo.DocumentSearchVersions(b.Context(), "attachments", nil)
 					require.NoError(b, err)
 					require.Len(b, ids, count)
 				}
@@ -94,7 +96,7 @@ func BenchmarkDocumentSearch(b *testing.B) {
 			b.Run("Versions_SmallPerson", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					ids, err := st.DocumentSearchVersions(b.Context(), "attachments", scope)
+					ids, err := repo.DocumentSearchVersions(b.Context(), "attachments", scope)
 					require.NoError(b, err)
 					require.Len(b, ids, 20)
 				}
@@ -102,7 +104,7 @@ func BenchmarkDocumentSearch(b *testing.B) {
 			b.Run("Occurrences_20Hits", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					occ, err := st.DocumentSearchOccurrences(b.Context(), "attachments", nil, sample[:20], 20)
+					occ, err := repo.DocumentSearchOccurrences(b.Context(), "attachments", nil, sample[:20], 20)
 					require.NoError(b, err)
 					require.Len(b, occ, 20)
 				}
@@ -110,7 +112,7 @@ func BenchmarkDocumentSearch(b *testing.B) {
 			b.Run("Occurrences_100Hits", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					occ, err := st.DocumentSearchOccurrences(b.Context(), "attachments", nil, sample, 20)
+					occ, err := repo.DocumentSearchOccurrences(b.Context(), "attachments", nil, sample, 20)
 					require.NoError(b, err)
 					require.Len(b, occ, 100)
 				}

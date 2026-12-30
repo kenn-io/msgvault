@@ -1,4 +1,4 @@
-package indextest
+package docbank_test
 
 import (
 	"fmt"
@@ -10,6 +10,8 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -18,6 +20,7 @@ func TestDocumentSearchVersionsAndOccurrences(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		f := storetest.New(t)
+		repo := docbank.New(f.Store)
 		participant := f.EnsureParticipant("reader@example.com", "Reader", "example.com")
 		versionIDs := map[string]string{
 			"old":                   "00000000-0000-4000-8000-000000000001",
@@ -62,26 +65,26 @@ func TestDocumentSearchVersionsAndOccurrences(t *testing.T) {
 				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET content_hash=NULL,attachment_state=NULL,source_attachment_id='slack:file' WHERE message_id=?`), mid)
 			}
 			require.NoError(err)
-			require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: 7, VersionID: versionIDs[name]}, ""))
+			require.NoError(repo.RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: 7, VersionID: versionIDs[name]}, ""))
 			if name != "deleted" && name != "hidden" && name != "other person" {
 				visible = append(visible, mid)
 			}
 		}
 		scope := &personscope.Scope{ParticipantIDs: []int64{participant}, Directions: []personscope.Direction{personscope.FromPerson}}
-		ids, err := f.Store.DocumentSearchVersions(t.Context(), "attachments", scope)
+		ids, err := repo.DocumentSearchVersions(t.Context(), "attachments", scope)
 		require.NoError(err)
 		assert.Equal([]string{"00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004", "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000008", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000009"}, ids)
-		occurrences, err := f.Store.DocumentSearchOccurrences(t.Context(), "attachments", scope, ids, 100)
+		occurrences, err := repo.DocumentSearchOccurrences(t.Context(), "attachments", scope, ids, 100)
 		require.NoError(err)
 		var mids []int64
 		for _, o := range occurrences {
 			mids = append(mids, o.MessageID)
 		}
 		assert.Equal([]int64{visible[3], visible[1], visible[0], visible[4], visible[6], visible[2], visible[5]}, mids)
-		other, err := f.Store.DocumentSearchOccurrences(t.Context(), "other", scope, ids, 100)
+		other, err := repo.DocumentSearchOccurrences(t.Context(), "other", scope, ids, 100)
 		require.NoError(err)
 		assert.Empty(other)
-		onlyNew, err := f.Store.DocumentSearchOccurrences(t.Context(), "attachments", scope, []string{"00000000-0000-4000-8000-000000000004"}, 100)
+		onlyNew, err := repo.DocumentSearchOccurrences(t.Context(), "attachments", scope, []string{"00000000-0000-4000-8000-000000000004"}, 100)
 		require.NoError(err)
 		require.Len(onlyNew, 2)
 		assert.Equal("new.pdf", onlyNew[0].Filename)
@@ -91,6 +94,7 @@ func TestDocumentSearchVersionsAndOccurrences(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		f := storetest.New(t)
+		repo := docbank.New(f.Store)
 		source, err := f.Store.GetOrCreateSource("slack", "T0SYNTHETIC")
 		require.NoError(err)
 		versions := map[conversationpolicy.Tier]string{
@@ -105,12 +109,12 @@ func TestDocumentSearchVersionsAndOccurrences(t *testing.T) {
 			require.NoError(err)
 			hash := fmt.Sprintf("%064x", 100+i)
 			require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Filename: string(tier) + ".pdf", StoragePath: hash[:2] + "/" + hash, State: "stored"}))
-			require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: int64(20 + i), VersionID: versions[tier]}, ""))
+			require.NoError(repo.RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: int64(20 + i), VersionID: versions[tier]}, ""))
 		}
-		ids, err := f.Store.DocumentSearchVersions(t.Context(), "attachments", nil)
+		ids, err := repo.DocumentSearchVersions(t.Context(), "attachments", nil)
 		require.NoError(err)
 		assert.Equal([]string{versions[conversationpolicy.Full]}, ids)
-		occurrences, err := f.Store.DocumentSearchOccurrences(t.Context(), "attachments", nil, []string{versions[conversationpolicy.Full], versions[conversationpolicy.Cold]}, 10)
+		occurrences, err := repo.DocumentSearchOccurrences(t.Context(), "attachments", nil, []string{versions[conversationpolicy.Full], versions[conversationpolicy.Cold]}, 10)
 		require.NoError(err)
 		require.Len(occurrences, 1)
 		assert.Equal("full.pdf", occurrences[0].Filename)
@@ -119,11 +123,12 @@ func TestDocumentSearchVersionsAndOccurrences(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		f := storetest.New(t)
+		repo := docbank.New(f.Store)
 		versions := []string{"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
 		want := make(map[string][]int64)
 		for i, version := range versions {
 			hash := fmt.Sprintf("%064x", i+1)
-			require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: int64(i + 1), VersionID: version}, ""))
+			require.NoError(repo.RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: int64(i + 1), VersionID: version}, ""))
 			for day := 5; day >= 1; day-- {
 				mid := f.CreateMessage(fmt.Sprintf("version-%d-day-%d", i, day))
 				require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{SourcePartKey: "original", ContentHash: hash, Filename: "report.pdf", StoragePath: hash[:2] + "/" + hash, State: "stored"}))
@@ -139,7 +144,7 @@ func TestDocumentSearchVersionsAndOccurrences(t *testing.T) {
 		var attachments int
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&attachments))
 		require.Equal(20, attachments)
-		occurrences, err := f.Store.DocumentSearchOccurrences(t.Context(), "attachments", nil, versions, 2)
+		occurrences, err := repo.DocumentSearchOccurrences(t.Context(), "attachments", nil, versions, 2)
 		require.NoError(err)
 		got := make(map[string][]int64)
 		for _, occurrence := range occurrences {
@@ -152,15 +157,16 @@ func TestDocumentSearchVersionsAndOccurrences(t *testing.T) {
 func TestDocumentSearchVersionsOrdersTimestampOffsets(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
+	repo := docbank.New(f.Store)
 	for i, timestamp := range []string{"2026-01-01T00:30:00+02:00", "2025-12-31T23:30:00Z"} {
 		mid := f.CreateMessage(fmt.Sprintf("timestamp-offset-%d", i))
 		hash := fmt.Sprintf("%064x", i+1)
 		require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Filename: "report.pdf", StoragePath: hash[:2] + "/" + hash, State: "stored"}))
-		require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: int64(i + 1), VersionID: fmt.Sprintf("00000000-0000-4000-8000-%012x", i+1)}, ""))
+		require.NoError(repo.RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: int64(i + 1), VersionID: fmt.Sprintf("00000000-0000-4000-8000-%012x", i+1)}, ""))
 		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sent_at=?,received_at=NULL,internal_date=NULL WHERE id=?`), timestamp, mid)
 		require.NoError(err)
 	}
-	ids, err := f.Store.DocumentSearchVersions(t.Context(), "attachments", nil)
+	ids, err := repo.DocumentSearchVersions(t.Context(), "attachments", nil)
 	require.NoError(err)
 	assert.Equal(t, []string{"00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000001"}, ids)
 }
@@ -169,6 +175,7 @@ func TestDocumentSearchVersionsTextFormatsExcludeRecordings(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
+	repo := docbank.New(f.Store)
 	mid := f.CreateMessage("text-formats")
 	formats := []storetest.DocumentAttachment{
 		{MIMEType: "application/pdf", VersionID: "00000000-0000-4000-8000-000000000001"},
@@ -197,12 +204,12 @@ func TestDocumentSearchVersionsTextFormatsExcludeRecordings(t *testing.T) {
 		"00000000-0000-4000-8000-00000000000b",
 	}
 	f.SeedDocumentAttachments(mid, formats)
-	ids, err := f.Store.DocumentSearchVersions(t.Context(), "attachments", nil)
+	ids, err := repo.DocumentSearchVersions(t.Context(), "attachments", nil)
 	require.NoError(err)
 	assert.Equal(want, ids)
 	// DocumentSearchOccurrences also excludes audio and video versions even when
 	// Docbank returns them from a folder-scoped search.
-	occurrences, err := f.Store.DocumentSearchOccurrences(t.Context(), "attachments", nil, []string{
+	occurrences, err := repo.DocumentSearchOccurrences(t.Context(), "attachments", nil, []string{
 		"00000000-0000-4000-8000-000000000001",
 		"00000000-0000-4000-8000-00000000000c",
 		"00000000-0000-4000-8000-00000000000d",
@@ -216,25 +223,26 @@ func TestHasVisibleDocumentSearchVersion(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
+	repo := docbank.New(f.Store)
 	seed := func(mid int64, idx int, mimeType, versionID string) {
 		t.Helper()
 		hash := fmt.Sprintf("%064x", idx)
 		require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{
 			ContentHash: hash, Filename: fmt.Sprintf("f-%d.bin", idx), StoragePath: hash[:2] + "/" + hash, State: "stored",
 		}))
-		require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{
+		require.NoError(repo.RecordDocbankAttachment(t.Context(), "attachments", docbank.DocbankAttachmentDelivery{
 			ContentHash: hash, MIMEType: mimeType,
-		}, store.DocbankAttachmentRef{NodeID: int64(idx), VersionID: versionID}, ""))
+		}, ledger.DocbankAttachmentRef{NodeID: int64(idx), VersionID: versionID}, ""))
 	}
 
-	has, err := f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	has, err := repo.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
 	require.NoError(err)
 	assert.False(has, "empty destination has no visible versions")
 
 	mid := f.CreateMessage("audio-only")
 	seed(mid, 1, "audio/mpeg", "00000000-0000-4000-8000-000000000001")
 	seed(mid, 2, "video/mp4", "00000000-0000-4000-8000-000000000002")
-	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	has, err = repo.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
 	require.NoError(err)
 	assert.False(has, "audio and video deliveries do not count as document search versions")
 
@@ -246,23 +254,23 @@ func TestHasVisibleDocumentSearchVersion(t *testing.T) {
 	coldMid, err := f.Store.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: coldRoom, SourceMessageID: "cold-msg", MessageType: "slack"})
 	require.NoError(err)
 	seed(coldMid, 3, "application/pdf", "00000000-0000-4000-8000-000000000003")
-	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	has, err = repo.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
 	require.NoError(err)
 	assert.False(has, "cold room attachment is not visible")
 
 	liveMid := f.CreateMessage("live-doc")
 	seed(liveMid, 4, "application/pdf", "00000000-0000-4000-8000-000000000004")
-	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	has, err = repo.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
 	require.NoError(err)
 	assert.True(has, "live document attachment is visible")
 
-	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "other")
+	has, err = repo.HasVisibleDocumentSearchVersion(t.Context(), "other")
 	require.NoError(err)
 	assert.False(has, "other destination has no visible versions")
 
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET deleted_from_source_at=? WHERE id=?`), time.Now().UTC(), liveMid)
 	require.NoError(err)
-	has, err = f.Store.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
+	has, err = repo.HasVisibleDocumentSearchVersion(t.Context(), "attachments")
 	require.NoError(err)
 	assert.False(has, "deleted message attachment is no longer visible")
 }

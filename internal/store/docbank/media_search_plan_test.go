@@ -1,6 +1,6 @@
 //go:build cgo
 
-package store
+package docbank_test
 
 import (
 	"database/sql"
@@ -10,13 +10,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personscope"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 func TestDocumentSearchPersonScopeUsesMessageAndDeliveryPK(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite query plan")
-	s := sqliteTestStore(t)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := testutil.NewSQLiteTestStore(t)
 
 	ctx := t.Context()
 	src, err := s.GetOrCreateSource("gmail", "plan@example.com")
@@ -32,28 +35,28 @@ func TestDocumentSearchPersonScopeUsesMessageAndDeliveryPK(t *testing.T) {
 		if i <= 3 {
 			sender = person
 		}
-		mid, err := s.UpsertMessage(&Message{
+		mid, err := s.UpsertMessage(&store.Message{
 			SourceID: src.ID, ConversationID: conv, SourceMessageID: fmt.Sprintf("m-%d", i),
 			MessageType: "email", SenderID: sql.NullInt64{Int64: sender, Valid: true},
 		})
 		require.NoError(t, err)
 		hash := fmt.Sprintf("%064x", i)
-		require.NoError(t, s.UpsertAttachmentRecord(ctx, mid, AttachmentWrite{
+		require.NoError(t, s.UpsertAttachmentRecord(ctx, mid, store.AttachmentWrite{
 			ContentHash: hash, Filename: fmt.Sprintf("doc-%d.pdf", i), StoragePath: hash[:2] + "/" + hash, State: "stored",
 		}))
-		require.NoError(t, s.RecordDocbankAttachment(ctx, "attachments", DocbankAttachmentDelivery{
+		require.NoError(t, docbank.New(s).RecordDocbankAttachment(ctx, "attachments", docbank.DocbankAttachmentDelivery{
 			ContentHash: hash, MIMEType: "application/pdf",
-		}, DocbankAttachmentRef{NodeID: int64(i), VersionID: fmt.Sprintf("00000000-0000-4000-8000-%012x", i)}, ""))
+		}, ledger.DocbankAttachmentRef{NodeID: int64(i), VersionID: fmt.Sprintf("00000000-0000-4000-8000-%012x", i)}, ""))
 	}
-	_, err = s.db.ExecContext(ctx, `ANALYZE`)
+	_, err = s.Core().ExecContext(ctx, `ANALYZE`)
 	require.NoError(t, err)
 
 	scope := &personscope.Scope{
 		ParticipantIDs: []int64{person},
 		Directions:     []personscope.Direction{personscope.FromPerson},
 	}
-	query, args := s.documentSearchVersionsQuery("attachments", scope)
-	joined := dbtest.ExplainQueryPlan(t, s.db.DB, s.Rebind(query), args...)
+	query, args := docbank.New(s).DocumentSearchVersionsQueryForTest("attachments", scope)
+	joined := dbtest.ExplainQueryPlan(t, s.DB(), s.Rebind(query), args...)
 	assert.Contains(t, joined, "MATERIALIZE scoped_messages", "person-scoped search must filter messages first:\n%s", joined)
 	assert.Contains(t, joined, "SEARCH a USING INDEX idx_attachments_message", "person-scoped search must join attachments by message_id:\n%s", joined)
 	assert.Contains(t, joined, "SEARCH d USING INDEX", "person-scoped search must look up deliveries by index:\n%s", joined)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -43,14 +44,14 @@ func TestImportRecordingOptInLateArrivalAndReplacement(t *testing.T) {
 	writeRecording(t, f.path, "private-title.m4a", testutil.RecordingWAV())
 	_, err = f.run(t, ImportOptions{})
 	require.NoError(err)
-	candidates, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	assert.Empty(candidates, "recordings are off by default")
 	for range 2 {
 		_, err = f.run(t, opts)
 		require.NoError(err)
 	}
-	candidates, err = f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err = docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	assert.Equal("audio/wav", candidates[0].MIMEType, "detect bytes rather than extension")
@@ -62,14 +63,14 @@ func TestImportRecordingOptInLateArrivalAndReplacement(t *testing.T) {
 	writeRecording(t, f.path, "private-title.m4a", data)
 	_, err = f.run(t, opts)
 	require.NoError(err)
-	candidates, err = f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err = docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	assert.NotEqual(firstHash, candidates[0].ContentHash)
 	require.NoError(os.Remove(path))
 	_, err = f.run(t, opts)
 	require.NoError(err)
-	after, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	after, err := docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	assert.Equal(candidates, after, "deleting source audio preserves archived bytes")
 }
@@ -84,7 +85,7 @@ func TestImportRecordingKeepsAudioWhenReplacementHasNoSamples(t *testing.T) {
 	opts := ImportOptions{Recordings: true, AttachmentsDir: t.TempDir()}
 	_, err := f.run(t, opts)
 	require.NoError(err)
-	before, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	before, err := docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(before, 1)
 	require.NoError(os.Remove(path))
@@ -95,7 +96,7 @@ func TestImportRecordingKeepsAudioWhenReplacementHasNoSamples(t *testing.T) {
 	summary, err := f.run(t, opts)
 	require.NoError(err)
 	assert.Equal(int64(0), summary.RecordingsStored)
-	after, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	after, err := docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	assert.Equal(before, after)
 }
@@ -119,7 +120,7 @@ func TestImportRecordingThroughDatabaseSymlink(t *testing.T) {
 	require.NoError(err)
 	require.Equal(int64(1), summary.MeetingsProcessed)
 
-	candidates, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1, "recordings must resolve beside the database target")
 	assert.Equal("audio/wav", candidates[0].MIMEType)
@@ -189,7 +190,7 @@ func TestScanRemoteRecordingLateArrivalAndLostAcknowledgement(t *testing.T) {
 		require.NoError(err)
 	}
 	assert.Equal(2, attempts, "acknowledged audio is not retransmitted")
-	candidates, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	assert.Len(candidates, 1)
 }
@@ -365,7 +366,7 @@ func TestScanRemoteRetriesRecordingAfterLostCreatedResponse(t *testing.T) {
 	_, err = ScanRemote(t.Context(), opts, restored.imp.ImportRemote)
 	require.NoError(err)
 	assert.Equal(2, uploads, "an indeterminate create must not leave a receipt that suppresses recovery audio")
-	candidates, err := restored.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbank.New(restored.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	assert.Len(candidates, 1)
 }
@@ -443,7 +444,7 @@ func TestScanRemoteRestoresRecordingAfterArchiveBackupRollback(t *testing.T) {
 				require.NoError(err)
 			}
 			assert.Equal(2, uploads, "a newly created archive message needs its recording even when the recorder has a receipt")
-			candidates, err := restored.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+			candidates, err := docbank.New(restored.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 			require.NoError(err)
 			assert.Len(candidates, 1)
 		})
@@ -470,7 +471,7 @@ func TestImportRecordingRejectsSourceMismatchAndTruncatedUpload(t *testing.T) {
 		_, err = f.imp.ImportRecording(t.Context(), upload, dir, bytes.NewReader(body), 0)
 		require.Error(err)
 	}
-	candidates, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	assert.Empty(candidates)
 	_, err = f.imp.ImportRecording(t.Context(), upload, dir, bytes.NewReader(data), int64(len(data)-1))
@@ -554,7 +555,7 @@ func TestImportRecordingM4AUsesOrdinaryAudioAttachment(t *testing.T) {
 		_, err := f.run(t, ImportOptions{Recordings: true, AttachmentsDir: dir})
 		require.NoError(err)
 	}
-	candidates, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	candidates, err := docbank.New(f.st).ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	require.Len(candidates, 1)
 	assert.Equal("audio/mp4", candidates[0].MIMEType)

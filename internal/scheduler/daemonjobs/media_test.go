@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil/docbanktest"
 	"go.kenn.io/msgvault/internal/testutil/mediafixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -47,7 +48,7 @@ func retentionRows(t *testing.T, st *store.Store) map[string]string {
 
 func consumerRegistered(t *testing.T, st *store.Store) bool {
 	t.Helper()
-	_, err := st.GetAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey)
+	_, err := st.GetAttachmentChangeConsumer(t.Context(), docbank.BeeperMediaAttachmentConsumerKey)
 	return err == nil
 }
 

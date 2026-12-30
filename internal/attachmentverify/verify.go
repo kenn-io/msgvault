@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 const (
@@ -272,7 +273,7 @@ func Run(ctx context.Context, st *store.Store, blobs StreamStore, attachmentsDir
 // nonLocalLocator recognizes current importer placeholders and exclusion
 // markers. Other paths still need an expected hash to verify retained bytes.
 func nonLocalLocator(path string) bool {
-	if store.IsURLStoragePath(path) {
+	if ledger.IsURLStoragePath(path) {
 		return true
 	}
 	path = strings.ToLower(path)

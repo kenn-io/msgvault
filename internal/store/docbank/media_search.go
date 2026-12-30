@@ -1,4 +1,4 @@
-package store
+package docbank
 
 import (
 	"context"
@@ -7,6 +7,10 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personscope"
+	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
+	"go.kenn.io/msgvault/internal/store/messagefilter"
 )
 
 // ListMediaSearchOccurrences reads the complete live population for a
@@ -24,13 +28,13 @@ func (s *Store) MediaSearchLocalGaps(ctx context.Context, destination string, sc
 		where = " AND (" + predicate + ")"
 		args = append(args, values...)
 	}
-	err = s.db.QueryRowContext(ctx, s.Rebind(`
+	err = s.db.QueryRowContext(ctx, s.db.Rebind(`
 		SELECT COUNT(*)
 		FROM attachments a
 		JOIN messages m ON m.id = a.message_id
 		JOIN conversations cv ON cv.id = m.conversation_id
 		JOIN sources src ON src.id = m.source_id
-		WHERE `+(LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m"))+` AND `+messageRecordingAudio("")+`
+		WHERE `+(messagefilter.LiveM+" AND "+messagefilter.FullMessageWhere("m"))+` AND `+messageRecordingAudio("")+`
 		  AND NOT EXISTS (SELECT 1 FROM beeper_media_occurrences o
 		    WHERE o.destination_key = ? AND o.retention_state <> 'revoked'
 		      AND o.source_type = src.source_type AND o.source_identifier = src.identifier
@@ -38,7 +42,7 @@ func (s *Store) MediaSearchLocalGaps(ctx context.Context, destination string, sc
 		      AND o.source_conversation_id = COALESCE(cv.source_conversation_id, '')
 		      AND o.source_attachment_id = COALESCE(a.source_attachment_id, '')
 		      AND o.source_part_key = COALESCE(NULLIF(a.source_part_key, ''), NULLIF(a.source_attachment_id, ''), src.source_type || ':unknown')
-		      AND o.source_sha256 = a.content_hash AND `+beeperMediaEligible+`)`+where), args...).Scan(&unavailable)
+		      AND o.source_sha256 = a.content_hash AND `+ledger.MediaEligible+`)`+where), args...).Scan(&unavailable)
 	if err != nil {
 		err = fmt.Errorf("read media search gaps: %w", err)
 	}
@@ -62,7 +66,7 @@ func (s *Store) documentSearchAttachmentMatch() string {
  WHERE ` + hashMatch + `
  UNION ALL SELECT matched.id FROM attachments matched
  WHERE ` + pathMatch
-	if s.IsPostgreSQL() {
+	if s.db.IsPostgreSQL() {
 		return `a.id = ANY(ARRAY(` + attachmentIDs + `))`
 	}
 	return `a.id IN (` + attachmentIDs + `)`
@@ -70,7 +74,7 @@ func (s *Store) documentSearchAttachmentMatch() string {
 
 func documentSearchMessageWhere(scope *personscope.Scope) (string, []any) {
 	// Document search follows default lexical search and leaves out cold rooms.
-	where := LiveMessagesWhere("m", true) + " AND " + FullMessageWhere("m")
+	where := messagefilter.LiveM + " AND " + messagefilter.FullMessageWhere("m")
 	var args []any
 	if scope != nil {
 		predicate, values := personscope.MessagePredicate(*scope, "m", "cv")
@@ -118,7 +122,7 @@ func (s *Store) documentSearchVisible() string {
  SELECT 1 FROM matching_attachments a
  JOIN messages m ON m.id = a.message_id
  JOIN conversations cv ON cv.id = m.conversation_id
-	 WHERE ` + LiveMessagesWhere("m", true)
+	 WHERE ` + messagefilter.LiveM
 	// OFFSET keeps PostgreSQL's visibility check correlated to each receipt.
 	return `EXISTS (` + visible + ` LIMIT 1 OFFSET 0)`
 }
@@ -132,7 +136,7 @@ func (s *Store) HasVisibleDocumentSearchVersion(ctx context.Context, destination
  SELECT 1 FROM matching_attachments a
  JOIN messages m ON m.id = a.message_id
  JOIN conversations cv ON cv.id = m.conversation_id
- WHERE ` + LiveMessagesWhere("m", true) + ` AND ` + FullMessageWhere("m")
+ WHERE ` + messagefilter.LiveM + ` AND ` + messagefilter.FullMessageWhere("m")
 	query := `SELECT EXISTS (
  SELECT 1 FROM docbank_attachment_deliveries d
  WHERE d.destination_key = ? AND d.state = 'delivered'
@@ -140,7 +144,7 @@ func (s *Store) HasVisibleDocumentSearchVersion(ctx context.Context, destination
  AND EXISTS (` + visible + ` LIMIT 1 OFFSET 0)
  LIMIT 1)`
 	var found bool
-	if err := s.db.QueryRowContext(ctx, s.Rebind(query), destination).Scan(&found); err != nil {
+	if err := s.db.QueryRowContext(ctx, s.db.Rebind(query), destination).Scan(&found); err != nil {
 		return false, fmt.Errorf("check visible document search versions: %w", err)
 	}
 	return found, nil
@@ -164,17 +168,17 @@ func (s *Store) documentSearchVersionsQuery(destination string, scope *personsco
   AND (` + documentSearchFormats + `)
  WHERE ` + docbankAttachmentEligibleWhere() + `
  GROUP BY d.version_id
- ORDER BY MAX(` + s.loopTimeKey("m.occurred_at") + `) DESC NULLS LAST, d.version_id`
+ ORDER BY MAX(` + dbcore.TimeKey(s.db.IsPostgreSQL(), "m.occurred_at") + `) DESC NULLS LAST, d.version_id`
 		return query, append(scopeArgs, destination)
 	}
 	with, query, args := s.documentSearchRows(destination, nil, documentSearchFormats, nil)
-	return with + ` SELECT d.version_id` + query + ` GROUP BY d.version_id ORDER BY MAX(` + s.loopTimeKey("COALESCE(m.sent_at,m.received_at,m.internal_date)") + `) DESC NULLS LAST, d.version_id`, args
+	return with + ` SELECT d.version_id` + query + ` GROUP BY d.version_id ORDER BY MAX(` + dbcore.TimeKey(s.db.IsPostgreSQL(), "COALESCE(m.sent_at,m.received_at,m.internal_date)") + `) DESC NULLS LAST, d.version_id`, args
 }
 
 // DocumentSearchVersions returns visible delivered document versions, newest message first.
 func (s *Store) DocumentSearchVersions(ctx context.Context, destination string, scope *personscope.Scope) ([]string, error) {
 	query, args := s.documentSearchVersionsQuery(destination, scope)
-	rows, err := s.db.QueryContext(ctx, s.Rebind(query), args...)
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list document search versions: %w", err)
 	}
@@ -215,18 +219,18 @@ func (s *Store) DocumentSearchOccurrences(ctx context.Context, destination strin
  ) SELECT version_id, attachment_id, message_id, conversation_id, filename, containing_title, occurred_at
  FROM ranked WHERE occurrence_rank <= ? ORDER BY occurred_at DESC NULLS LAST, attachment_id`
 	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, s.Rebind(query), args...)
+	rows, err := s.db.QueryContext(ctx, s.db.Rebind(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list document search occurrences: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var o DocumentSearchOccurrence
-		var date nullableTimestamp
+		var date sqliteutil.NullableTimestamp
 		if err := rows.Scan(&o.VersionID, &o.AttachmentID, &o.MessageID, &o.ConversationID, &o.Filename, &o.ContainingTitle, &date); err != nil {
 			return nil, fmt.Errorf("scan document search occurrence: %w", err)
 		}
-		o.OccurredAt = optionalTimestamp(date)
+		o.OccurredAt = date.Ptr()
 		result = append(result, o)
 	}
 	return result, rows.Err()

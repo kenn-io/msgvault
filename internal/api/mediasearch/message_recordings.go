@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 )
 
 const (
@@ -92,7 +93,7 @@ type MessageRecordingReader struct {
 	SearchProfile string
 }
 
-func recordingKey(o store.MessageMediaOccurrence) string {
+func recordingKey(o docbank.MessageMediaOccurrence) string {
 	if o.OccurrenceRef == "" {
 		return strconv.FormatInt(o.AttachmentID, 10)
 	}
@@ -102,7 +103,8 @@ func recordingKey(o store.MessageMediaOccurrence) string {
 func (reader *MessageRecordingReader) list(
 	ctx context.Context, messageID int64, logger *slog.Logger,
 ) ([]MessageRecording, error) {
-	occurrences, err := reader.Store.ListMessageMediaOccurrences(ctx, reader.Destination, messageID)
+	repo := docbank.New(reader.Store)
+	occurrences, err := repo.ListMessageMediaOccurrences(ctx, reader.Destination, messageID)
 	if err != nil {
 		return nil, err
 	}
@@ -111,11 +113,11 @@ func (reader *MessageRecordingReader) list(
 	}
 	recordings := reader.readAll(ctx, messageID, occurrences, logger)
 	// A hide, delete or replacement during the remote reads discloses nothing.
-	current, err := reader.Store.ListMessageMediaOccurrences(ctx, reader.Destination, messageID)
+	current, err := repo.ListMessageMediaOccurrences(ctx, reader.Destination, messageID)
 	if err != nil {
 		return nil, err
 	}
-	fresh := make(map[string]store.MessageMediaOccurrence, len(current))
+	fresh := make(map[string]docbank.MessageMediaOccurrence, len(current))
 	for _, o := range current {
 		fresh[recordingKey(o)] = o
 	}
@@ -135,7 +137,7 @@ func (reader *MessageRecordingReader) list(
 
 // recheckRevision withholds text and processing labels when the current source cannot be proved.
 func (reader *MessageRecordingReader) recheckRevision(
-	ctx context.Context, recording MessageRecording, o store.MessageMediaOccurrence,
+	ctx context.Context, recording MessageRecording, o docbank.MessageMediaOccurrence,
 ) MessageRecording {
 	revision, err := mediasubmit.MediaRevision(ctx, reader.Store, o.AttachmentID)
 	if err != nil || !transcriptRevisionMatches(o, "supplied", revision) {
@@ -144,14 +146,14 @@ func (reader *MessageRecordingReader) recheckRevision(
 	return recording
 }
 
-func transcriptRevisionMatches(o store.MessageMediaOccurrence, origin, revision string) bool {
+func transcriptRevisionMatches(o docbank.MessageMediaOccurrence, origin, revision string) bool {
 	return origin == "generated" || origin == "supplied" && revision != "" && revision == o.Revision
 }
 
 // readAll reads Docbank evidence for every occurrence within one shared budget
 // and logs failed reads once per request rather than once per recording.
 func (reader *MessageRecordingReader) readAll(
-	ctx context.Context, messageID int64, occurrences []store.MessageMediaOccurrence, logger *slog.Logger,
+	ctx context.Context, messageID int64, occurrences []docbank.MessageMediaOccurrence, logger *slog.Logger,
 ) []MessageRecording {
 	remoteCtx, cancel := context.WithTimeout(ctx, docbankBudget(ctx, reader.ReadBudget))
 	defer cancel()
@@ -194,7 +196,7 @@ func docbankBudget(ctx context.Context, limit time.Duration) time.Duration {
 }
 
 // retryState labels planned transcription that the media worker may upload.
-func (reader *MessageRecordingReader) retryState(o store.MessageMediaOccurrence) string {
+func (reader *MessageRecordingReader) retryState(o docbank.MessageMediaOccurrence) string {
 	if reader.UploadConsent && o.DeliveryProfile != "" {
 		return recordingProcessing
 	}
@@ -204,7 +206,7 @@ func (reader *MessageRecordingReader) retryState(o store.MessageMediaOccurrence)
 // recording labels one occurrence, reading Docbank only for retained media.
 // The error reports a failed Docbank read, which leaves the recording unavailable.
 func (reader *MessageRecordingReader) recording(
-	ctx context.Context, o store.MessageMediaOccurrence,
+	ctx context.Context, o docbank.MessageMediaOccurrence,
 ) (MessageRecording, error) {
 	result := MessageRecording{AttachmentID: o.AttachmentID, Filename: o.Filename, SizeBytes: o.Size, State: recordingUnavailable}
 	if o.OccurrenceRef == "" {
@@ -276,13 +278,13 @@ func (reader *MessageRecordingReader) recording(
 	return result, nil
 }
 
-func suppliedTranscriptMatches(o store.MessageMediaOccurrence, inputID string) bool {
+func suppliedTranscriptMatches(o docbank.MessageMediaOccurrence, inputID string) bool {
 	return docbankmedia.SuppliedTranscriptMatches(o.SuppliedInputID, inputID)
 }
 
 // undeliveredTranscriptState labels provider text msgvault cannot yet attribute
 // to the message's current transcript.
-func (reader *MessageRecordingReader) undeliveredTranscriptState(o store.MessageMediaOccurrence) string {
+func (reader *MessageRecordingReader) undeliveredTranscriptState(o docbank.MessageMediaOccurrence) string {
 	switch {
 	case o.DeliveryProfile != suppliedTranscriptProfile:
 		return recordingUnavailable

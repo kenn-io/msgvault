@@ -44,6 +44,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
@@ -934,13 +935,13 @@ type cliMessageAddress struct {
 }
 
 type cliMessageAttachment struct {
-	Docbank     []store.DocbankAttachmentRef `json:"docbank,omitempty"`
-	ID          int64                        `json:"id"`
-	Filename    string                       `json:"filename"`
-	MimeType    string                       `json:"mime_type"`
-	Size        int64                        `json:"size"`
-	ContentHash string                       `json:"content_hash"`
-	URL         string                       `json:"url,omitempty"`
+	Docbank     []ledger.DocbankAttachmentRef `json:"docbank,omitempty"`
+	ID          int64                         `json:"id"`
+	Filename    string                        `json:"filename"`
+	MimeType    string                        `json:"mime_type"`
+	Size        int64                         `json:"size"`
+	ContentHash string                        `json:"content_hash"`
+	URL         string                        `json:"url,omitempty"`
 }
 
 type cliScope struct {

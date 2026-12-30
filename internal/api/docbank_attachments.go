@@ -5,17 +5,17 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 )
 
 // DocbankAttachmentStatus reports mirror outcomes and scan progress.
 type DocbankAttachmentStatus struct {
-	State         string                                    `json:"state" enum:"running,docbank_disabled,consent_off,worker_unavailable"`
-	UploadConsent bool                                      `json:"upload_consent"`
-	Folder        string                                    `json:"folder"`
-	LastError     string                                    `json:"last_error,omitempty"`
-	Processing    *store.DocbankAttachmentProcessingSummary `json:"processing,omitempty"`
-	Counts        *store.DocbankAttachmentSummary           `json:"counts,omitempty"`
+	State         string                                      `json:"state" enum:"running,docbank_disabled,consent_off,worker_unavailable"`
+	UploadConsent bool                                        `json:"upload_consent"`
+	Folder        string                                      `json:"folder"`
+	LastError     string                                      `json:"last_error,omitempty"`
+	Processing    *docbank.DocbankAttachmentProcessingSummary `json:"processing,omitempty"`
+	Counts        *docbank.DocbankAttachmentSummary           `json:"counts,omitempty"`
 }
 
 type DocbankAttachmentBackfillResponse struct {
