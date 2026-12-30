@@ -26,7 +26,6 @@ const attributeDefinitionEmpty = "attribute definition response was empty"
 type attributeDefinitionCommands struct {
 	Runtime
 
-	attributeDefinitionCreateJSON       bool
 	attributeDefinitionObjectType       string
 	attributeDefinitionIncludeHidden    bool
 	attributeDefinitionDocument         string
@@ -64,7 +63,6 @@ func (r Runtime) AttributeDefinitions() *cobra.Command {
 			"--dry-run applies the server's definition validation locally (except\n" +
 			"conflicts with existing definitions) and prints what would be sent.",
 		Args: cobra.NoArgs,
-		RunE: c.runCreate,
 	}
 	attributeDefinitionRenameCmd := &cobra.Command{
 		Use:   "rename <definition-id> --label <text>",
@@ -89,8 +87,7 @@ func (r Runtime) AttributeDefinitions() *cobra.Command {
 	clioutput.BindResult(attributeDefinitionListCmd, c.runList, clioutput.WriteCompactJSON, writeCLIAttributeDefinitions)
 	clioutput.BindResult(attributeDefinitionGetCmd, c.runGet, clioutput.WriteCompactJSON, writeCLIAttributeDefinition)
 	clioutput.BindResult(attributeDefinitionRenameCmd, c.runRename, clioutput.WriteCompactJSON, writeCLIAttributeDefinition)
-	// create is not bound: its dry run prints a text preview even with --json.
-	attributeDefinitionCreateCmd.Flags().BoolVar(&c.attributeDefinitionCreateJSON, flagJSON, false, "Output as JSON")
+	clioutput.BindResult(attributeDefinitionCreateCmd, c.runCreate, writeCLIAttributeDefinitionCreationJSON, writeCLIAttributeDefinitionCreation)
 	attributeDefinitionListCmd.Flags().StringVar(&c.attributeDefinitionObjectType,
 		"object-type", "", "Filter by object type: person or organization")
 	attributeDefinitionListCmd.Flags().BoolVar(&c.attributeDefinitionIncludeHidden,
@@ -183,28 +180,24 @@ func (c *attributeDefinitionCommands) runGet(cmd *cobra.Command, args []string) 
 	return clioutput.NonEmpty(resp.JSON200, attributeDefinitionEmpty)
 }
 
-func (c *attributeDefinitionCommands) runCreate(cmd *cobra.Command, _ []string) error {
+// attributeDefinitionCreation is what create prints: the stored definition, or
+// with --dry-run the request that was validated and not sent.
+type attributeDefinitionCreation struct {
+	created *generated.AttributeDefinition
+	preview *generated.CreateAttributeDefinitionBody
+}
+
+func (c *attributeDefinitionCommands) runCreate(cmd *cobra.Command, _ []string) (attributeDefinitionCreation, error) {
 	body, raw, err := c.decodeCLIAttributeDefinitionDocument(cmd, c.attributeDefinitionDocument)
 	if err != nil {
-		return err
+		return attributeDefinitionCreation{}, err
 	}
 	if c.attributeDefinitionDryRun {
-		if err := c.validateCLIAttributeDefinition(cmd, raw); err != nil {
-			return err
-		}
-		encoded, marshalErr := json.Marshal(body, jsontext.WithIndent("  "), json.Deterministic(true))
-		if marshalErr != nil {
-			return marshalErr
-		}
-		if _, err := fmt.Fprintf(cmd.OutOrStdout(),
-			"Would create attribute definition:\n%s\n", encoded); err != nil {
-			return fmt.Errorf("write attribute definition preview: %w", err)
-		}
-		return nil
+		return attributeDefinitionCreation{preview: body}, c.validateCLIAttributeDefinition(cmd, raw)
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return attributeDefinitionCreation{}, err
 	}
 	defer func() { _ = client.Close() }()
 	resp, err := daemonclient.APIResponseWithStatuses(client,
@@ -214,16 +207,34 @@ func (c *attributeDefinitionCommands) runCreate(cmd *cobra.Command, _ []string) 
 				&generated.CreateAttributeDefinitionRequestOptions{Body: body})
 		})
 	if err != nil {
-		return err
+		return attributeDefinitionCreation{}, err
 	}
 	definition, err := clioutput.NonEmpty(resp.JSON201, attributeDefinitionEmpty)
+	return attributeDefinitionCreation{created: definition}, err
+}
+
+func writeCLIAttributeDefinitionCreationJSON(w io.Writer, result attributeDefinitionCreation) error {
+	if result.preview == nil {
+		return clioutput.WriteCompactJSON(w, result.created)
+	}
+	return clioutput.WriteCompactJSON(w, struct {
+		DryRun     bool                                     `json:"dry_run"`
+		Definition *generated.CreateAttributeDefinitionBody `json:"definition"`
+	}{true, result.preview})
+}
+
+func writeCLIAttributeDefinitionCreation(w io.Writer, result attributeDefinitionCreation) error {
+	if result.preview == nil {
+		return writeCLIAttributeDefinition(w, result.created)
+	}
+	encoded, err := json.Marshal(result.preview, jsontext.WithIndent("  "), json.Deterministic(true))
 	if err != nil {
 		return err
 	}
-	if c.attributeDefinitionCreateJSON {
-		return clioutput.WriteCompactJSON(cmd.OutOrStdout(), definition)
+	if _, err := fmt.Fprintf(w, "Would create attribute definition:\n%s\n", encoded); err != nil {
+		return fmt.Errorf("write attribute definition preview: %w", err)
 	}
-	return writeCLIAttributeDefinition(cmd.OutOrStdout(), definition)
+	return nil
 }
 
 func (c *attributeDefinitionCommands) runRename(cmd *cobra.Command, args []string) (*generated.AttributeDefinition, error) {
