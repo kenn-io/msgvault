@@ -37,7 +37,6 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/query/analytics"
-	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -336,7 +335,8 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 			images := make([][]byte, 2)
 			for i, shade := range []uint8{50, 200} {
 				width, height := 2, 2
-				if i == 0 {
+				if i == 0 && !tc.retryable {
+					// Voyage's limit is 16 million pixels. A Kit server has none.
 					width, height = 4001, 4000
 				}
 				images[i] = mediatest.PNG(width, height, color.RGBA{R: shade, A: 255})
@@ -972,9 +972,7 @@ func TestBuiltinVisualFirstSearch(t *testing.T) {
 
 func TestBuiltinVisualInvalidFilesFiltersSkipSetup(t *testing.T) {
 	f, vf := builtinWithoutSetup(t)
-	dir, cleanup := parquettest.NewBuilder(t).Build()
-	t.Cleanup(cleanup)
-	engine, err := analytics.Open(t.Context(), dir, "", nil)
+	engine, err := analytics.Open(t.Context(), "", "", f.st.DB())
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 	router := visualHTTPFixture(t, f.cfg, vf, engine)

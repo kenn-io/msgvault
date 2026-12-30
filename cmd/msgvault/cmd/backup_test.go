@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -25,7 +26,6 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/backupcmd"
-	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/cliarchive"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
@@ -686,11 +686,6 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 	sourceStore := testutil.NewSQLiteTestStoreAt(t, source.DatabaseDSN())
 	ids := seed(t, sourceStore, "Daylily")
 	require.NoError(t, sourceStore.Close())
-	// The archive to replace has the same message IDs with other subjects.
-	replaced := cachedArchive{seed: func(t *testing.T, st *store.Store) {
-		t.Helper()
-		require.Equal(t, ids, seed(t, st, "Marigold"))
-	}}
 	require.NoError(t, os.Mkdir(source.AttachmentsDir(), 0700))
 	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
@@ -708,8 +703,14 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			cfg, old := replaced.open(t)
+			cfg := lifecycleTestConfig(t.TempDir())
+			// The archive to replace has the same message IDs with other subjects.
+			old := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+			require.Equal(t, ids, seed(t, old, "Marigold"))
 			require.NoError(t, old.Close())
+			cachetest.WriteSyncState(t, cfg.AnalyticsDir(), ids[1])
+			cachetest.CreateFakeParquet(t, cfg.AnalyticsDir())
+			require.Equal(t, cachepub.CacheReady, cachetest.MustInspectCacheReadiness(t, cfg.AnalyticsDir()))
 			target := cfg.Data.DataDir
 			if !tc.overwrite {
 				target = t.TempDir()
@@ -740,17 +741,16 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, api.AnalyticsModeSQLFallback, mode)
 			checkSearch(live)
-			if !tc.overwrite {
-				return // the rebuild below does not depend on where the database is
-			}
-			stubBuildCacheSubprocess(t, func(ctx context.Context, full bool) error {
-				_, err := cachebuild.Build(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), full)
-				return err
+			var rebuilds []bool
+			stubBuildCacheSubprocess(t, func(_ context.Context, full bool) error {
+				rebuilds = append(rebuilds, full)
+				return errors.New("synthetic build failure")
 			})
-			cached, mode, _, err := analyticsStartup(ctx).Open(ctx, cfg, st, daemonanalytics.IntentNone)
+			fallback, mode, _, err := analyticsStartup(ctx).Open(ctx, cfg, st, daemonanalytics.IntentNone)
 			require.NoError(t, err)
-			assert.Equal(t, api.AnalyticsModeDuckDB, mode)
-			checkSearch(cached)
+			assert.Equal(t, api.AnalyticsModeSQLFallback, mode, "the replaced archive's cache must not be served")
+			assert.Equal(t, []bool{true}, rebuilds, "startup must request a full rebuild")
+			checkSearch(fallback)
 		})
 	}
 
