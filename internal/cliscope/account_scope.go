@@ -66,8 +66,8 @@ func (s Scope) DisplayName() string {
 
 // ResolveAccountFlag resolves the value of an --account flag.
 // It rejects collection names with a hint to use --collection.
-func ResolveAccountFlag(st *store.Store, input string) (Scope, error) {
-	scope, err := collectionops.ResolveAccount(st, input)
+func ResolveAccountFlag(ctx context.Context, st *store.Store, input string) (Scope, error) {
+	scope, err := collectionops.ResolveAccountContext(ctx, st, input)
 	return scopeFromResolvedAccount(scope), err
 }
 
@@ -156,8 +156,8 @@ func EmailAccountSource(src *store.Source) bool {
 
 // ResolveCollectionFlag resolves the value of a --collection flag.
 // It rejects account identifiers with a hint to use --account.
-func ResolveCollectionFlag(st *store.Store, input string) (Scope, error) {
-	scope, err := collectionops.ResolveCollection(st, input)
+func ResolveCollectionFlag(ctx context.Context, st *store.Store, input string) (Scope, error) {
+	scope, err := collectionops.ResolveCollection(ctx, st, input)
 	return scopeFromResolvedCollection(scope), err
 }
 

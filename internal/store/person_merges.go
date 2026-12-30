@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/dbschema"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 )
 
@@ -502,7 +503,7 @@ func (s *Store) mergePersonsOnce(
 		); err != nil {
 			return err
 		}
-		if err := s.forceInvalidatePersonEnrichmentTx(ctx, tx, absorbed.ID); err != nil {
+		if err := ledger.ForceInvalidate(ctx, s.coreTx(tx), s.personEnrichmentTime, absorbed.ID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM persons WHERE id = ?`, absorbed.ID); err != nil {

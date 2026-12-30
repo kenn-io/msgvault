@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -90,7 +91,7 @@ func TestPeopleSweepConsentCannotAuthorizeSemanticPersonEmbeddings(t *testing.T)
 	check := assert.New(t)
 	must := require.New(t)
 	st := testutil.NewTestStore(t)
-	inference := inferenceTestProfile(t)
+	inference := storetest.InferenceProfile(t)
 	_, err := st.EnsurePersonInferenceProfile(t.Context(), inference)
 	must.NoError(err)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), inference.Fingerprint, "cli")

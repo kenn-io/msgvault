@@ -2,6 +2,7 @@ package activityrepo_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -230,21 +231,21 @@ func TestRecomputeContactStateRejectsPendingProjectionQueue(t *testing.T) {
 		"recompute must not clear dirtiness while a projection repair is pending")
 }
 
-func TestRecomputeContactStateSerializesPostgreSQLQueueInsertBeforeFreshCommit(
+func TestContactStateStaysStaleWhenChangeIsQueuedDuringRecomputeOnPostgreSQL(
 	t *testing.T,
 ) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f, personID := activityfixture.New(t)
 	if !f.Store.IsPostgreSQL() {
-		t.Skip("PostgreSQL queue-table lock barrier")
+		t.Skip("SQLite admits one writer at a time")
 	}
 	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 	require.NoError(err)
 	activityfixture.SeedReconciledEpoch(t, f.Store, revisions)
 	occurredAt := time.Date(2026, 7, 31, 12, 0, 0, 0, time.UTC)
 	messageID := f.NewMessage().
-		WithSourceMessageID("recompute-queue-lock-barrier").
+		WithSourceMessageID("recompute-queued-change").
 		WithSentAt(occurredAt).
 		Create(t, f.Store)
 	projection := activityfixture.ForMessage(
@@ -288,38 +289,29 @@ func TestRecomputeContactStateSerializesPostgreSQLQueueInsertBeforeFreshCommit(
 	}()
 	activityfixture.WaitForLockWait(t, f.Store, "%person_contact_state%")
 
-	mutationResult := make(chan error, 1)
-	go func() {
-		_, mutationErr := activityfixture.Exec(t.Context(), f.Store,
-			`UPDATE messages SET metadata = ? WHERE id = ?`,
-			activityfixture.Touch("queued behind recompute"), messageID)
-		mutationResult <- mutationErr
-	}()
-	mutationBlocked := false
-	select {
-	case mutationErr := <-mutationResult:
-		require.NoError(mutationErr)
-	case <-time.After(150 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the open freshness transaction keeps the mutation waiting
-		mutationBlocked = true
-	}
-	assert.True(mutationBlocked,
-		"trigger queue insert must wait until the freshness transaction commits")
+	_, err = activityfixture.Exec(t.Context(), f.Store,
+		`UPDATE messages SET metadata = ? WHERE id = ?`,
+		activityfixture.Touch("queued during recompute"), messageID)
+	require.NoError(err)
 
 	require.NoError(blocker.Commit())
 	blockerDone = true
 	require.NoError(<-recomputeResult)
-	if mutationBlocked {
-		require.NoError(<-mutationResult)
-	}
-	require.NoError(activityrepo.New(f.Store).MarkAllContactStateDirtyContext(t.Context()))
-	pending, err := activityrepo.New(f.Store).ListActivityProjectionQueueContext(t.Context(), 10)
+	var dirtyAt sql.NullTime
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
+		`SELECT dirty_at FROM person_contact_state WHERE person_id = $1`, personID).Scan(&dirtyAt))
+	require.False(dirtyAt.Valid, "the recompute published a clean contact row")
+	state, err := f.Store.ContactStateContext(t.Context(), personID, occurredAt)
 	require.NoError(err)
-	require.Len(pending, 1)
-	assert.Equal(messageID, pending[0].MessageID)
-	state, err := f.Store.ContactStateContext(
-		t.Context(), personID, occurredAt)
+	assert.True(state.Stale, "a queued change keeps the contact stale")
+
+	projection = activityfixture.ForMessage(t, f, messageID, personID, occurredAt)
+	_, err = activityrepo.New(f.Store).ProjectActivityBatchContext(
+		t.Context(), []activityrepo.Projection{projection})
 	require.NoError(err)
-	assert.True(state.Stale)
+	state, err = f.Store.ContactStateContext(t.Context(), personID, occurredAt)
+	require.NoError(err)
+	assert.False(state.Stale, "the contact is current once the change is projected")
 }
 
 func TestContactStateDirtySelectionIsAtomicOrderedAndBounded(t *testing.T) {

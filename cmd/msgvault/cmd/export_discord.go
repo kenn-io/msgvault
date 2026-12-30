@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/discordexport"
 )
 
@@ -72,7 +73,7 @@ func runExportDiscord(
 	}
 	defer release()
 
-	sources, err := resolveDiscordSourcesContext(ctx, st, selector)
+	sources, err := chatsync.ResolveDiscordSources(ctx, st, selector)
 	if err != nil {
 		return usageErr(cmd, err)
 	}

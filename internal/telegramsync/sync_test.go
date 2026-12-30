@@ -131,6 +131,47 @@ func TestSyncLimitPausesWithCursor(t *testing.T) {
 	assert.Equal(t, 2, count)
 }
 
+func TestSyncPanicRecordsFailedRun(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		limit int // reached before the panic when set
+	}{{name: "between chats"}, {name: "at the limit", limit: 2}} {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st, sourceID := newSyncStore(t)
+			mock := tgmock.New(t)
+			expectSelfAndTwoChats(mock)
+			expectHistory(t, mock, 0, history(1, 2, 3))
+			if tt.limit == 0 {
+				expectHistory(t, mock, 103, &tg.MessagesMessages{})
+			}
+			stored := 0
+			require.PanicsWithValue("synthetic panic", func() {
+				_, _ = Sync(t.Context(), tg.NewClient(mock), st, sourceID, SyncOptions{Limit: tt.limit, Progress: func(string) {
+					require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&stored))
+					if stored > 0 {
+						panic("synthetic panic")
+					}
+				}})
+			})
+
+			run, err := st.GetLatestSync(sourceID)
+			require.NoError(err)
+			assert.Equal(store.SyncStatusFailed, run.Status)
+			assert.Contains(run.ErrorMessage.String, store.ErrSyncPanicked.Error())
+			_, err = st.GetLastSuccessfulSync(sourceID)
+			require.ErrorIs(err, store.ErrSyncRunNotFound)
+			state, err := previousState(t.Context(), st, sourceID)
+			require.NoError(err)
+			assert.Positive(state.Peers["user11"], "the next sync continues after the stored messages")
+			next, err := st.StartSync(sourceID, SyncType)
+			require.NoError(err, "the account is free to sync again")
+			require.NoError(st.FailSync(next, "test done"))
+		})
+	}
+}
+
 func TestSyncAfterSkipsOlderMessagesOfNewChats(t *testing.T) {
 	st, sourceID := newSyncStore(t)
 	mock := tgmock.New(t)

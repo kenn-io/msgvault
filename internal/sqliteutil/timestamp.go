@@ -104,3 +104,12 @@ func (r *RequiredTimestamp) Scan(src any) error {
 	r.Time = timestamp.Time
 	return nil
 }
+
+// Ptr returns a copy of the scanned value, or nil for a missing timestamp.
+func (n *NullableTimestamp) Ptr() *time.Time {
+	if !n.Valid {
+		return nil
+	}
+	t := n.Time
+	return &t
+}

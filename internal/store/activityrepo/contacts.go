@@ -146,9 +146,9 @@ func (r *Repository) RecomputeContactStateContext(
 			account != revisions.AccountIdentityRevision {
 			return &ErrProjectionStale{Reason: "identity epoch changed"}
 		}
-		if err := activityrecord.LockQueueFreshness(ctx, tx); err != nil {
-			return err
-		}
+		// A change may be queued after this check and before the commit. Readers
+		// treat a contact as stale while anything is queued, so it is never
+		// reported as current before that change is projected.
 		var pending int64
 		if err := tx.QueryRowContext(ctx, projectionPendingQuery).Scan(&pending); err != nil {
 			return fmt.Errorf("count pending activity projections: %w", err)

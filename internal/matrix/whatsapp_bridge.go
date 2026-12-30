@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
@@ -127,7 +127,7 @@ type bridgeMessage struct {
 	RoomID     id.RoomID
 	PortalName string
 	Timestamp  time.Time
-	EditCount  int
+	HasEdits   bool
 }
 
 // bridgeSnapshot is the bridge state one run needs, read up front.
@@ -210,8 +210,11 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []st
 	}
 	// One WhatsApp message can span several Matrix events (parts); the first
 	// part carries the message, the native importers store one row per ID.
+	// edit_count only counts edits sent from Matrix. The bridge lists the ones
+	// that came from WhatsApp in metadata.edits.
 	if err := b.each(ctx, `
-		SELECT m.id, m.mxid, m.room_id, m.room_receiver, m.timestamp, m.edit_count,
+		SELECT m.id, m.mxid, m.room_id, m.room_receiver, m.timestamp,
+		       m.edit_count > 0 OR COALESCE(json_array_length(m.metadata, '$.edits'), 0) > 0,
 		       COALESCE(p.mxid, ''), p.name
 		FROM message m
 		JOIN portal p ON p.bridge_id = m.bridge_id AND p.id = m.room_id AND p.receiver = m.room_receiver
@@ -222,8 +225,8 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []st
 		ORDER BY m.timestamp, m.rowid`, roomArgs, func(rows *sql.Rows) error {
 		var rawID, mxid, chat, receiver, roomID, portalName string
 		var ts int64
-		var edits int
-		if err := rows.Scan(&rawID, &mxid, &chat, &receiver, &ts, &edits, &roomID, &portalName); err != nil {
+		var hasEdits bool
+		if err := rows.Scan(&rawID, &mxid, &chat, &receiver, &ts, &hasEdits, &roomID, &portalName); err != nil {
 			return err
 		}
 		sender, waID, ok := splitBridgeMessageID(rawID)
@@ -241,7 +244,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []st
 		snap.messages = append(snap.messages, bridgeMessage{
 			RawID: rawID, WAID: waID, ChatJID: chat, SenderJID: sender, Receiver: receiver,
 			EventID: id.EventID(mxid), RoomID: id.RoomID(roomID), PortalName: portalName,
-			Timestamp: time.Unix(0, ts).UTC(), EditCount: edits,
+			Timestamp: time.Unix(0, ts).UTC(), HasEdits: hasEdits,
 		})
 		return nil
 	}); err != nil {
@@ -474,13 +477,16 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 // whatsAppBridgeSource returns the login's whatsapp source with its phone number
 // confirmed as the account's own identity, as import-whatsapp does.
 func whatsAppBridgeSource(ctx context.Context, s *store.Store, phone string) (*store.Source, error) {
-	source, err := s.GetOrCreateSource(whatsAppSourceType, phone)
+	source, err := s.GetOrCreateSourceContext(ctx, whatsAppSourceType, phone)
 	if err != nil {
 		return nil, err
 	}
-	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, source.ID, phone, phone, "phone-e164", slog.Default())
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, source.ID, phone, phone, "phone-e164", logging.FromContext(ctx))
 	return source, nil
 }
+
+// failedRecountLimit matches the time a canceled child process gets to stop.
+var failedRecountLimit = 30 * time.Second
 
 func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Runtime, bridge *WhatsAppBridge, snap *bridgeSnapshot, login bridgeLogin, source *store.Source, messages []bridgeMessage, since time.Time, opts WhatsAppBridgeOptions, total *WhatsAppBridgeSummary) (err error) {
 	syncID, err := s.StartSyncContext(ctx, source.ID, WhatsAppBridgeSyncType)
@@ -503,13 +509,18 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 		total.MessagesDeleted += sum.MessagesDeleted
 		total.ErrorsCount += sum.ErrorsCount
 		if err != nil {
-			// Recount before failing the sync, including after cancellation.
-			if recountErr := scoped.RecomputeConversationStatsContext(context.WithoutCancel(ctx), source.ID); recountErr != nil {
+			// Recount before failing the sync, including after cancellation. The
+			// limit keeps a large account from holding the archive. The next
+			// complete run recounts anyway.
+			recountCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failedRecountLimit)
+			defer cancel()
+			if recountErr := scoped.RecomputeConversationStatsContext(recountCtx, source.ID); recountErr != nil {
 				err = errors.Join(err, fmt.Errorf("recompute WhatsApp conversation stats: %w", recountErr))
 			}
 			_ = scoped.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, err.Error(), checkpoint())
 		}
 	}()
+	defer scoped.FailSyncOnPanic(ctx, syncID) // runs before the defer above
 	selfID, err := scoped.EnsureParticipantByPhone(ctx, login.Phone, "", whatsAppSourceType)
 	if err != nil {
 		return fmt.Errorf("ensure self participant: %w", err)
@@ -706,7 +717,8 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	content := evt.Content.AsMessage()
 	body := messageBody(content)
 	var edit *event.Event
-	if msg.EditCount > 0 {
+	edited := false
+	if msg.HasEdits {
 		previousErrors := imp.sum.ErrorsCount
 		edit, err = imp.latestEdit(ctx, evt)
 		if errors.Is(err, mautrix.MNotFound) || errors.Is(err, mautrix.MForbidden) {
@@ -720,7 +732,10 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 			return nil
 		}
 		if edit != nil {
+			original := body
 			body = editedBody(evt, edit.Content.AsMessage().NewContent)
+			// WhatsApp sends the HD copy of a photo or video as an edit.
+			edited = body != original || (content.MsgType != event.MsgImage && content.MsgType != event.MsgVideo)
 		}
 	}
 	if strings.TrimSpace(body) == "" {
@@ -763,7 +778,7 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	bodyText := sql.NullString{String: body, Valid: true}
 	data := &store.MessagePersistData{
 		Message: &message, BodyText: bodyText, RawMIME: raw, RawFormat: whatsAppBridgeRawFormat,
-		PreserveLabels: true, Edited: edit != nil,
+		PreserveLabels: true, Edited: edited,
 		IndexStoredFTS: true,
 	}
 	writeExtras, err := imp.prepareExtras(ctx, msg, convID, evt, edit)
@@ -897,6 +912,10 @@ func (imp *whatsAppBridgeImporter) latestEdit(ctx context.Context, evt *event.Ev
 			}
 			content := candidate.Content.AsMessage()
 			if content.NewContent == nil || content.RelatesTo.GetReplaceID() != evt.ID || !validReplacement(evt, candidate) {
+				continue
+			}
+			if content.NewContent.MsgType == event.MsgNotice && evt.Content.AsMessage().MsgType.IsMedia() {
+				// The bridge failed to fetch the HD copy and says so in a notice.
 				continue
 			}
 			if latest == nil || candidate.Timestamp > latest.Timestamp ||

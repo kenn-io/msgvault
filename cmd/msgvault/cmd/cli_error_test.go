@@ -116,7 +116,7 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 		{
 			name:     "source command error exit code and hint",
 			cmd:      search,
-			err:      &sourceCommandError{err: opserr.NotFound(store.ErrSourceNotFound), code: 4, hint: "register the profile"},
+			err:      opserr.WithExit(opserr.NotFound(store.ErrSourceNotFound), 4, "register the profile"),
 			wantExit: 4,
 			wantCode: "not_found",
 			wantHint: "register the profile",
@@ -156,7 +156,6 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 	srv := httptest.NewServer(nil)
 	srv.Close()
-	resetSyncBeeperRoutingGlobals(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Beeper.URL = srv.URL
@@ -167,20 +166,19 @@ func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.GetOrCreateSource(sourceTypeBeeper, "telegram")
 	require.NoError(t, err)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cmd := newSyncBeeperCmd()
-	cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SetArgs([]string{"--account", "signal", "--account", "telegram"})
-	err = cmd.Execute()
+	adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
+	var stderr bytes.Buffer
+	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-beeper", "--account", "signal", "--account", "telegram"}},
+		func(event api.CLIRunEvent) error {
+			if event.Type == cliStreamStderr {
+				stderr.WriteString(event.Data)
+			}
+			return nil
+		})
 	require.ErrorContains(t, err, "2 account(s) failed to sync")
-	assert.Contains(t, err.Error(), "\ntelegram:")
-	t.Setenv(daemonCLISubprocessEnv, "")
-	got := classifyCLIError(cmd, err)
-	assert.Equal(t, 7, got.ExitCode)
-	assert.Contains(t, got.Hint, "open Beeper Desktop")
+	assert.Contains(t, stderr.String(), "\ntelegram:")
+	assert.Contains(t, stderr.String(), "open Beeper Desktop")
+	assert.NotContains(t, stderr.String(), "daemon status")
 }
 
 func TestClassifyCLIErrorNetworkHintInDaemonSubprocess(t *testing.T) {

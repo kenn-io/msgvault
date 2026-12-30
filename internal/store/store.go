@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 	"go.kenn.io/msgvault/internal/store/sqliteplanner"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
@@ -147,9 +148,7 @@ type Store struct {
 	personMergeAfterSnapshotHook          func()
 	personMatchBlockingBeforeLockHook     func()
 	personEnrichmentClock                 func() time.Time
-	personEnrichmentBudgetBarrier         func()
-	personEnrichmentRunBarrier            func(phase string)
-	personEnrichmentTxBarrier             func(phase string)
+	enrichmentHooks                       ledger.Hooks
 	ensureConversationFastPathHook        func()
 	policyCommitBeforeClaimHook           func()
 	personEnrichmentOwnershipBarrier      func(phase string, tx *loggedTx)

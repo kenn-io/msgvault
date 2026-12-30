@@ -6,6 +6,8 @@ import (
 
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
+	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
 // DeletionDigests snapshots current identifiers for every persisted provider namespace.
@@ -13,7 +15,7 @@ func DeletionDigests(
 	ctx context.Context, st *store.Store,
 	personID int64,
 	hasher *personenrichment.SuppressionHasher,
-) ([]store.PersonEnrichmentSuppressionInput, int64, error) {
+) ([]ledger.SuppressionInput, int64, error) {
 	person, err := st.GetPersonContext(ctx, personID)
 	if err != nil {
 		return nil, 0, err
@@ -52,7 +54,7 @@ func DeletionDigests(
 		return nil, 0, fmt.Errorf("iterate persisted person enrichment namespaces for deletion: %w", err)
 	}
 
-	digests := make([]store.PersonEnrichmentSuppressionInput, 0)
+	digests := make([]ledger.SuppressionInput, 0)
 	seen := make(map[string]struct{})
 	appendDigest := func(namespace string, class personenrichment.SuppressionIdentifierClass, values ...string) error {
 		normalized, normalizeErr := personenrichment.NormalizeSuppressionIdentifier(class, values)
@@ -70,7 +72,7 @@ func DeletionDigests(
 			return nil
 		}
 		seen[key] = struct{}{}
-		digests = append(digests, store.PersonEnrichmentSuppressionInput{
+		digests = append(digests, ledger.SuppressionInput{
 			ProviderNamespace: digest.ProviderNamespace, IdentifierClass: digest.IdentifierClass,
 			NormalizationVersion: digest.NormalizationVersion, KeyID: digest.KeyID,
 			Digest: digest.Digest,
@@ -108,7 +110,7 @@ func DeletionDigests(
 				return nil, 0, fmt.Errorf("normalize person ID for deletion: %w", err)
 			}
 		}
-		providerIDs, loadErr := st.LoadProviderPersonIDs(ctx, personID, namespace)
+		providerIDs, loadErr := enrichment.New(st).LoadProviderPersonIDs(ctx, personID, namespace)
 		if loadErr != nil {
 			return nil, 0, loadErr
 		}

@@ -52,3 +52,14 @@ func (c storeCore) RetryBusy(ctx context.Context, operation string, attempt func
 func (t storeCoreTx) LockIdentityMutation(ctx context.Context) error {
 	return t.store.lockIdentityMutationTxContext(ctx, t.loggedTx)
 }
+
+func (c storeCore) JSONBindExpr() string { return c.store.dialect.JSONBindExpr() }
+
+func (t storeCoreTx) LockProfileIdentityKey(ctx context.Context, namespace string, parts ...any) error {
+	return t.store.lockProfileIdentityKeyTxContext(ctx, t.loggedTx, namespace, parts...)
+}
+
+// RetryContended repeats the operation on a busy database or a conflicting write.
+func (s *Store) RetryContended(ctx context.Context, operation string, attempt func() error) error {
+	return retryContendedWriteErr(ctx, s, operation, attempt)
+}

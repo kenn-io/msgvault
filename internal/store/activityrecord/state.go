@@ -233,28 +233,6 @@ func metadataRevision(
 	return revision, true, nil
 }
 
-// LockQueueFreshness closes PostgreSQL's READ COMMITTED
-// phantom window between observing an empty projection queue and publishing
-// fresh contact state. Trigger inserts take ROW EXCLUSIVE and therefore wait
-// behind this SHARE lock. The identity-mutation row must always be locked
-// first, matching BeginExclusive's global PostgreSQL lock order.
-//
-// SQLite writer transactions already serialize the queue observation and
-// contact-state write, so no extra statement is required there.
-func LockQueueFreshness(
-	ctx context.Context,
-	tx dbcore.BoundTx,
-) error {
-	if !tx.Postgres {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx,
-		`LOCK TABLE activity_projection_queue, activity_projection_conversation_queue IN SHARE MODE`); err != nil {
-		return fmt.Errorf("lock activity projection queue freshness: %w", err)
-	}
-	return nil
-}
-
 func LockMessages(
 	ctx context.Context, tx dbcore.BoundTx, label string, messageIDs []int64,
 ) error {

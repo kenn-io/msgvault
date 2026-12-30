@@ -94,11 +94,11 @@ func (a *storeAPIAdapter) maintenanceCommand(req api.CLIRunRequest) (*cobra.Comm
 		return newRepairDerivedCmd(a), args
 	case "repair-identity":
 		return newRepairIdentityCmd(a.store), args
-	case "sync-beeper":
+	case syncBeeperCommandName:
 		flags := clirun.NewFlagSet()
 		flags.SetInterspersed(false)
 		if err := flags.Parse(args); err == nil && flags.Arg(0) == "repair-merged" {
-			parent := &cobra.Command{Use: "sync-beeper"}
+			parent := &cobra.Command{Use: syncBeeperCommandName}
 			parent.AddCommand(newSyncBeeperRepairMergedCmd(a.store))
 			return parent, args
 		}

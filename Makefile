@@ -138,6 +138,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/calsync \
 	./internal/carddav \
 	./internal/chatresume \
+	./internal/chatsync \
 	./internal/chatwoot \
 	./internal/circleback \
 	./internal/cliarchive \
@@ -201,6 +202,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/meetingarchive \
 	./internal/meetingidentity \
 	./internal/meetingimport \
+	./internal/meetingsync \
 	./internal/messageimport \
 	./internal/meta \
 	./internal/mscalendar \
@@ -255,6 +257,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/store/chatdedup \
 	./internal/store/conversationtest \
 	./internal/store/directorytest \
+	./internal/store/enrichment \
 	./internal/store/icalendartest \
 	./internal/store/identitytest \
 	./internal/store/indextest \

@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+
+	"go.kenn.io/msgvault/internal/store/providerconsent"
 )
 
 // migrateProviderConsents copies the three per-purpose consent tables into
@@ -11,11 +13,11 @@ import (
 func (s *Store) migrateProviderConsents(ctx context.Context) error {
 	legacy := []struct {
 		table   string
-		purpose ConsentPurpose
+		purpose providerconsent.Purpose
 	}{
-		{"person_inference_consents", ConsentPeopleInference},
-		{"person_enrichment_consents", ConsentPersonEnrichment},
-		{"person_semantic_embedding_consents", ConsentPersonSemanticEmbedding},
+		{"person_inference_consents", providerconsent.PeopleInference},
+		{"person_enrichment_consents", providerconsent.PersonEnrichment},
+		{"person_semantic_embedding_consents", providerconsent.PersonSemanticEmbedding},
 	}
 	present := legacy[:0]
 	for _, source := range legacy {

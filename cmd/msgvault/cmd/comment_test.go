@@ -29,7 +29,7 @@ func commentCommandFixture(t *testing.T) (*config.Config, *store.Store, int64, f
 	source, err := registerFacebookCommentsProfile(t.Context(), st, cfg.FacebookComments[0])
 	require.NoError(t, err)
 	// The fixture denies ad posts; the comment on the organic post is archived.
-	_, _ = importFacebookCommentsProfile(t.Context(), st, cfg.FacebookComments[0], meta.ImportOptions{})
+	_, _ = testChatRunner(t, st).ImportFacebookComments(t.Context(), cfg.FacebookComments[0], meta.ImportOptions{})
 	ids, err := st.MessageExistsBatch(source.ID, []string{"100_201"})
 	require.NoError(t, err)
 	require.NotZero(t, ids["100_201"])
@@ -57,7 +57,11 @@ func TestCommentModerateOptInAndConfirmation(t *testing.T) {
 	}
 
 	_, err := run(id, "--hide")
-	var refused *sourceCommandError
+	var refused interface {
+		error
+		ExitCode() int
+		Hint() string
+	}
 	require.ErrorAs(err, &refused)
 	assert.Equal(5, refused.ExitCode())
 	assert.Equal(`add "hide" to actions in that profile`, refused.Hint())

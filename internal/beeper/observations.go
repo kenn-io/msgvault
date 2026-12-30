@@ -3,7 +3,6 @@ package beeper
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -282,7 +282,7 @@ func (r *observationRecorder) record(
 	if !errors.Is(err, store.ErrNormalizationRejected) || request.ServiceSlug == nil {
 		return nil, err
 	}
-	slog.Warn("beeper observed value rejected by its service normalization; recording it unclassified",
+	logging.FromContext(ctx).Warn("beeper observed value rejected by its service normalization; recording it unclassified",
 		"service", *request.ServiceSlug, "address_kind", request.AddressKind,
 		"beeper_user_id", request.SourceUserID)
 
@@ -294,7 +294,7 @@ func (r *observationRecorder) record(
 	if err != nil {
 		if errors.Is(err, store.ErrNormalizationRejected) ||
 			errors.Is(err, store.ErrObservationValueMissing) {
-			slog.Warn("beeper observed value could not be recorded",
+			logging.FromContext(ctx).Warn("beeper observed value could not be recorded",
 				"address_kind", request.AddressKind,
 				"beeper_user_id", request.SourceUserID, "error", err)
 			return nil, errObservationSkipped

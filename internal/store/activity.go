@@ -211,11 +211,6 @@ func (s *Store) reclassifyPersonActivityTx(
 	if err := activityrecord.LockContactPersons(ctx, bound, activityrecord.ContactLockChunk, contactIDs); err != nil {
 		return nil, err
 	}
-	if len(rewrites) > 0 {
-		if err := activityrecord.LockQueueFreshness(ctx, bound); err != nil {
-			return nil, err
-		}
-	}
 	for _, rewrite := range rewrites {
 		if rewrite.next == nil {
 			if _, err := tx.ExecContext(ctx,

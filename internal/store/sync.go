@@ -1730,6 +1730,18 @@ func (s *Store) FailSync(syncID int64, errMsg string) error {
 	return s.FailSyncContext(context.Background(), syncID, errMsg)
 }
 
+// ErrSyncPanicked is recorded on a run whose importer panicked.
+var ErrSyncPanicked = errors.New("unexpected internal failure")
+
+// FailSyncOnPanic marks the run failed when its importer panics, which releases
+// the source for the next sync, and then panics again. Defer it directly.
+func (s *Store) FailSyncOnPanic(ctx context.Context, syncID int64) {
+	if recovered := recover(); recovered != nil {
+		_ = s.FailSyncContext(context.WithoutCancel(ctx), syncID, ErrSyncPanicked.Error())
+		panic(recovered)
+	}
+}
+
 // RecordNotStartedSync records a failed run for an attempt that stopped
 // before its importer started one, so source status shows that failure
 // instead of the previous run's result.
@@ -2292,18 +2304,12 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 	// This runs as a separate Exec rather than inside a transaction
 	// with the source insert. If this Exec fails, the source row is
 	// committed but the All membership is missing — and the next
-	// EnsureDefaultCollection call during writer or daemon startup
+	// EnsureDefaultCollectionContext call during writer or daemon startup
 	// re-adds every source not yet linked. Self-heals
 	// on next CLI invocation; until then collection-scoped reads of
 	// All would miss this source. Acceptable for a single-user tool;
 	// a future refactor can fold this into a withTx.
-	if _, err := s.db.ExecContext(ctx,
-		s.dialect.InsertOrIgnore(
-			`INSERT OR IGNORE INTO collection_sources (collection_id, source_id)
-			 SELECT id, ? FROM collections WHERE name = ?`,
-		),
-		source.ID, DefaultCollectionName,
-	); err != nil {
+	if err := s.addToDefaultCollection(ctx, s.db, source.ID); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

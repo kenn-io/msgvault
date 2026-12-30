@@ -9,7 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 )
 
 func ProviderLookup(
@@ -72,7 +72,7 @@ func EnvironmentLookup(cfg *config.Config) personenrichment.CredentialLookup {
 }
 
 func LoadSuppressionHasher(
-	ctx context.Context, st *store.Store, config personenrichment.Config,
+	ctx context.Context, st *enrichment.Store, config personenrichment.Config,
 	lookup personenrichment.CredentialLookup,
 ) (*personenrichment.SuppressionHasher, error) {
 	key, ok := lookup(config.SuppressionKeyEnv)

@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/namematch"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegram"
@@ -98,6 +98,11 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	scoped := st.ScopedToSync(sourceID, syncID)
 	checkpoint := func() (*store.Checkpoint, error) { return stateCheckpoint(state, summary) }
 	defer func() {
+		// A panic must not record the run as completed or paused.
+		recovered := recover()
+		if recovered != nil {
+			retErr = store.ErrSyncPanicked
+		}
 		// The run record must be closed even when the caller cancelled the sync.
 		cleanup := context.WithoutCancel(ctx)
 		cp, err := checkpoint()
@@ -121,6 +126,9 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			retErr = scoped.PauseSyncWithCheckpoint(cleanup, syncID, cp)
 		default:
 			retErr = scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken)
+		}
+		if recovered != nil {
+			panic(recovered)
 		}
 	}()
 	self, err := selfUser(ctx, api)
@@ -536,7 +544,7 @@ func resolveDialogSelection(
 		if !severalAccounts {
 			return nil, unknown
 		}
-		slog.Warn("Telegram chat filter matches nothing in this account", "error", unknown)
+		logging.FromContext(ctx).Warn("Telegram chat filter matches nothing in this account", "error", unknown)
 		// An empty selection would mean every chat.
 		effectiveChats = append(effectiveChats, unknownInclude...)
 	}
