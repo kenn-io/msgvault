@@ -1264,7 +1264,9 @@ func TestGmailDraftCreateOutputsReceiptBeforeCacheRefreshAfterCancellation(t *te
 	var events []api.CLIRunEvent
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	refreshCalls := 0
 	fixture.adapter.draftCacheRefresh = func(refreshCtx context.Context, _ string) error {
+		refreshCalls++
 		assert.Len(events, 1)
 		require.ErrorIs(ctx.Err(), context.Canceled)
 		assert.NoError(refreshCtx.Err())
@@ -1280,6 +1282,7 @@ func TestGmailDraftCreateOutputsReceiptBeforeCacheRefreshAfterCancellation(t *te
 		return nil
 	})
 	require.NoError(err)
+	require.Equal(1, refreshCalls)
 	require.Len(events, 1)
 	var output gmailDraftReplyOutput
 	require.NoError(json.Unmarshal([]byte(events[0].Data), &output))
