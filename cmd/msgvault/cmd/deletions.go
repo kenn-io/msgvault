@@ -861,14 +861,14 @@ func authorizeScopeEscalation(
 	// successful, validated grant, so the old token survives a cancelled or
 	// failed flow (e.g. on a headless host).
 	_, out := scopePromptIO(ctx)
-	fmt.Fprintln(out, "\nStarting OAuth flow...")
-	fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "\nStarting OAuth flow...")
+	_, _ = fmt.Fprintln(out)
 
 	if err := mgr.WithScopes(requiredScopes).WithAuthorizationOutput(out).Authorize(ctx, account); err != nil {
 		return fmt.Errorf("authorize: %w", err)
 	}
 
-	fmt.Fprintln(out, "\nAuthorization successful!")
+	_, _ = fmt.Fprintln(out, "\nAuthorization successful!")
 	return nil
 }
 
