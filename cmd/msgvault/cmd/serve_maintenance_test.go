@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"path/filepath"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/deletioncmd"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/clitest"
@@ -75,6 +77,44 @@ func TestMaintenanceMarkHelp(t *testing.T) {
 	out, err := maintenanceOutput(t.Context(), a, "deletion", "mark", "--ids=abc")
 	require.Error(t, err)
 	assert.Contains(t, out, "msgvault deletion mark --help")
+}
+
+func TestMaintenanceMarkReservesSQLiteWriter(t *testing.T) {
+	_, id, _, cfg := clitest.SeedGCCommandArchive(t)
+	ctx := t.Context()
+	st, err := store.OpenContext(ctx, cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	a := &storeAPIAdapter{store: st, config: cfg}
+	other, err := sql.Open(sqliteutil.DriverName(), cfg.DatabaseDSN()+"?_busy_timeout=0")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, other.Close()) })
+	prune := func() error {
+		_, err := other.ExecContext(ctx, "DELETE FROM cache_related_change_journal WHERE seq <= 0")
+		return err
+	}
+
+	args := []string{"deletion", "mark", "--ids", strconv.FormatInt(id, 10), "--log-sql"}
+	for _, undo := range []bool{false, true} {
+		if undo {
+			args = append(args, "--undo")
+		}
+		// The trace fires as the ID scan finishes. Try the cache builder's
+		// journal prune on a second connection before the mark can write.
+		var pruneErr error
+		err := a.RunCLICommand(ctx, api.CLIRunRequest{Args: args}, func(ev api.CLIRunEvent) error {
+			if strings.Contains(ev.Data, "SELECT id FROM messages WHERE id IN") {
+				pruneErr = prune()
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		require.True(t, st.IsBusyError(pruneErr), "concurrent prune during validation returned %v", pruneErr)
+		require.NoError(t, prune())
+		var deleted bool
+		require.NoError(t, other.QueryRowContext(ctx, "SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?", id).Scan(&deleted))
+		assert.Equal(t, !undo, deleted)
+	}
 }
 
 func TestMaintenanceConcurrentRequests(t *testing.T) {
