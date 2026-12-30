@@ -204,6 +204,7 @@ func TestIMAPRelocationFetchesMessagesInGroups(t *testing.T) {
 
 type imapGroupRecorder struct {
 	*immediateLabelIMAPClient
+
 	recorder groupRecorder
 }
 
@@ -357,7 +358,7 @@ func TestIMAPReplyWhilePublishingCache(t *testing.T) {
 
 	testutil.AppendIMAPRawMessage(t, user, "INBOX", testemail.NewMessage().Subject("Re: First subject").Header("Message-ID", "<reply@example.test>").Header("In-Reply-To", "<root@example.test>").Body("Reply").CRLF().Bytes())
 	testutil.HoldConversationPolicyFence(t, st, store.ConversationPolicyShared)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second) //nolint:kennlint // deadlinetest: a policy lock upgrade would block until timeout
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	summary, err := New(client, st, opts).Full(ctx, testEmail)
 	require.NoError(t, err)
