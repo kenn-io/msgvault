@@ -7,11 +7,9 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clioutput"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -84,20 +82,7 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	ctx := cmd.Context()
 	state := invocationFromContext(ctx)
 	cfg, logger, errOut := state.cfg, state.logger, cmd.ErrOrStderr()
-	settlePolicy := func(ctx context.Context) error {
-		// The settings can change during a long import, so read them each time.
-		if file, err := config.ReadConfigFile(cfg.ConfigFilePath()); err == nil && file.Exists {
-			if saved, err := cfg.ReloadClientConfigFile(file); err == nil {
-				return initializeConversationPolicy(ctx, a.store, saved, time.Now())
-			}
-		}
-		// Without a readable configuration file, the archive keeps its policy.
-		settings, err := a.store.ConversationPolicySettingsContext(ctx)
-		if err != nil {
-			return fmt.Errorf("read retained conversation policy: %w", err)
-		}
-		return initializeConversationPolicySettings(ctx, a.store, settings, time.Now())
-	}
+	settlePolicy := func(ctx context.Context) error { return applySavedPolicy(ctx, a.store) }
 	if err := settlePolicy(ctx); err != nil {
 		return err
 	}

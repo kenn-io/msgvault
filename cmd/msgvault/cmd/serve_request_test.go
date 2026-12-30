@@ -104,6 +104,37 @@ func TestRequestReadsSavedConfig(t *testing.T) {
 	assert.Nil(got, "the command must not run")
 }
 
+// The archive's policy can be newer than the settings the daemon started with, so
+// a missing file must not bring those back.
+func TestRequestKeepsPolicyWithoutConfigFile(t *testing.T) {
+	f := newRequestFixture(t)
+	limit := func() int {
+		settings, err := f.store.ConversationPolicySettingsContext(t.Context())
+		require.NoError(t, err)
+		return settings.MaxParticipants["slack"]
+	}
+	write := func(cmd *cobra.Command) error {
+		finish, err := preparePolicyWrite(cmd.Context(), f.store)
+		if err != nil {
+			return err
+		}
+		finish()
+		return nil
+	}
+	saved := *f.config
+	saved.Slack.MaxParticipants = 50
+	require.NoError(t, saved.Save())
+	result := f.request(t.Context(), write)
+	require.NoError(t, result.err, result.stderr)
+	require.Equal(t, 50, limit(), "a policy saved after startup applies")
+
+	require.NoError(t, os.Remove(f.config.ConfigFilePath()))
+	result = f.request(t.Context(), write)
+	require.NoError(t, result.err, result.stderr)
+	assert.Equal(t, 50, limit())
+	assert.Empty(t, result.stderr)
+}
+
 func TestRequestCancellation(t *testing.T) {
 	failure := errors.New("disk full")
 	for _, tc := range []struct {

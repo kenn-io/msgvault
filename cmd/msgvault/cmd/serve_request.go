@@ -268,11 +268,32 @@ func noteInterrupt(cmd *cobra.Command, note string) func() {
 	}
 }
 
+// applySavedPolicy applies the conversation policy in the configuration file. It
+// reads the file each time, because the settings can change during a long
+// command. Without a readable file the archive keeps the policy it has, which can
+// be newer than the settings the daemon started with.
+func applySavedPolicy(ctx context.Context, st *store.Store) error {
+	state := invocationFromContext(ctx)
+	if state == nil || state.cfg == nil {
+		return errors.New("conversation policy configuration is unavailable")
+	}
+	if file, err := config.ReadConfigFile(state.cfg.ConfigFilePath()); err == nil && file.Exists {
+		if saved, err := state.cfg.ReloadClientConfigFile(file); err == nil {
+			return initializeConversationPolicy(ctx, st, saved, time.Now())
+		}
+	}
+	settings, err := st.ConversationPolicySettingsContext(ctx)
+	if err != nil {
+		return fmt.Errorf("read retained conversation policy: %w", err)
+	}
+	return initializeConversationPolicySettings(ctx, st, settings, time.Now())
+}
+
 // preparePolicyWrite applies the conversation policy before a command writes
 // messages. The returned function finishes derived cleanup, even after an
 // interruption.
 func preparePolicyWrite(ctx context.Context, st *store.Store) (func(), error) {
-	if err := initializeConversationPolicy(ctx, st, invocationFromContext(ctx).cfg, time.Now()); err != nil {
+	if err := applySavedPolicy(ctx, st); err != nil {
 		return nil, err
 	}
 	return func() {

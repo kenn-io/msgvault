@@ -156,6 +156,7 @@ func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {
 		ConversationID:   "!chat:beeper.local",
 		Tier:             conversationpolicy.Cold,
 	}}
+	require.NoError(cfg.Save())
 
 	previewOut, err := runReanchor("--account", "signal", "--json")
 	require.NoError(err)
