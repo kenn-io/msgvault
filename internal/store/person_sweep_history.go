@@ -13,7 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
-	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 type sweepAttemptNotFoundError struct{}
@@ -28,7 +28,7 @@ func (sweepAttemptNotFoundError) Unwrap() error { return sql.ErrNoRows }
 func (s *Store) GetPersonSweepAttemptChangesContext(ctx context.Context, attemptID string) (*peoplesweep.AttemptChanges, error) {
 	var out peoplesweep.AttemptChanges
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
-		var started dbcore.RequiredTimestamp
+		var started sqliteutil.RequiredTimestamp
 		var completed nullableTimestamp
 
 		err := tx.QueryRowContext(ctx, `SELECT a.id, a.run_id, a.person_id, a.status,
@@ -382,7 +382,7 @@ func (s *Store) sweepJobSuccessorTx(ctx context.Context, tx *loggedTx, personID 
 func personSweepEmploymentDecisionTx(ctx context.Context, tx *loggedTx, personID int64, decisionKey string) (int64, time.Time, error) {
 	var orgID sql.NullInt64
 	var validFrom nullableTimestamp
-	var resolvedAt dbcore.RequiredTimestamp
+	var resolvedAt sqliteutil.RequiredTimestamp
 	if err := tx.QueryRowContext(ctx, `SELECT d.resolved_organization_id, CASE WHEN d.reason = 'outside-validity' THEN c.valid_until ELSE c.valid_from END, r.resolved_at FROM person_fact_decisions d
 		JOIN person_fact_resolutions r ON r.id = d.resolution_id
 		JOIN person_fact_claims c ON c.id = d.claim_id
@@ -444,7 +444,7 @@ func (s *Store) sweepDecisionAttemptTx(ctx context.Context, tx *loggedTx, person
 // A status-only generation is bound to no attempt. Match its time to the
 // attempt that started it, and name none when several started then.
 func (s *Store) sweepStatusAttemptTx(ctx context.Context, tx *loggedTx, personID int64, p *peoplesweep.AttemptProjection, condition string, args ...any) error {
-	var resolved dbcore.RequiredTimestamp
+	var resolved sqliteutil.RequiredTimestamp
 	err := tx.QueryRowContext(ctx, `SELECT g.resolved_at FROM person_fact_decisions d
 		JOIN person_fact_resolutions r ON r.id=d.resolution_id
 		JOIN person_fact_generations g ON g.id=r.generation_id AND g.provider=?

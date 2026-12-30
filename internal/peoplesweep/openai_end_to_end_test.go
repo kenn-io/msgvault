@@ -210,7 +210,7 @@ func newOpenAISweepFixture(
 	require.NoError(t, err)
 	catalog, err := st.BuildPersonFactCatalogContext(t.Context(), profile.AllowSensitive)
 	require.NoError(t, err)
-	_, err = sweep.New(st.Core()).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
+	_, err = sweep.New(st).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
 		PersonID: person.ID, SourceLane: peoplesweep.SourceConversationText,
 		ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint,
 	}})
@@ -240,7 +240,7 @@ func newOpenAISweepFixture(
 	ids := 0
 	fixture := openAISweepFixture{store: st, config: config, personID: person.ID, now: now}
 	fixture.worker = peoplesweep.Worker{
-		Config: config, Store: sweep.New(st.Core()), Source: st,
+		Config: config, Store: sweep.New(st), Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st, Runner: runner, Catalog: st,
 		Clock: func() time.Time { return now },
 		NewID: func() string {
@@ -360,7 +360,7 @@ func runOpenAISweep(t *testing.T, fixture openAISweepFixture) (peoplesweep.RunRe
 
 func openAISweepAttempt(t *testing.T, fixture openAISweepFixture) peoplesweep.AttemptSummary {
 	t.Helper()
-	attempts, err := sweep.New(fixture.store.Core()).ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{
+	attempts, err := sweep.New(fixture.store).ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{
 		PersonID: fixture.personID, Limit: 10,
 	})
 	require.NoError(t, err)

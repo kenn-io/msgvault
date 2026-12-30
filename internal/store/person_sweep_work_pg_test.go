@@ -115,7 +115,7 @@ func TestPersonSweepPostgreSQLUntrackingWinsPausedPublication(t *testing.T) {
 
 	rows, _ := personSweepWorkState(t, f.store, f.alicePersonID)
 	checks.Zero(rows, "publication must not recreate work after tracking-off commits")
-	lease, err := sweep.New(f.store.Core()).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err := sweep.New(f.store).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: "post-opt-out-worker", LeaseDuration: time.Minute,
 	})
 	requirements.NoError(err)
@@ -196,7 +196,7 @@ func TestPersonSweepPostgreSQLClaimDoesNotReversePublicationOptOutLocks(t *testi
 		WHERE person_id = $1
 		FOR KEY SHARE`, f.alicePersonID).Scan(&holderPID))
 
-	lease, err := sweep.New(f.store.Core()).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err := sweep.New(f.store).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: "claim-during-publication", LeaseDuration: time.Minute,
 	})
 	requirements.NoError(err,
@@ -235,7 +235,7 @@ func TestPersonSweepPostgreSQLClaimDoesNotReversePublicationOptOutLocks(t *testi
 
 	rows, _ = personSweepWorkState(t, f.store, f.alicePersonID)
 	checks.Zero(rows)
-	lease, err = sweep.New(f.store.Core()).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err = sweep.New(f.store).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: "post-opt-out-worker", LeaseDuration: time.Minute,
 	})
 	requirements.NoError(err)

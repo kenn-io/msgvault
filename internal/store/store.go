@@ -743,21 +743,18 @@ func (s *Store) optimizeAfterSync(ctx context.Context) {
 	}
 }
 
-// Core binds repository operations to this Store, including its sync scope.
-func (s *Store) Core() dbcore.DB {
-	return dbcore.DB{
-		Executor: s.db, Dialect: s.dialect, Postgres: s.IsPostgreSQL(),
-		WithTx: func(ctx context.Context, fn func(dbcore.Tx) error) error {
-			return s.withTxContext(ctx, func(tx *loggedTx) error { return fn(s.coreTx(tx)) })
-		},
-		RetryBusy: func(ctx context.Context, operation string, fn func() error) error {
-			return retryBusyWriteErr(ctx, s, operation, fn)
-		},
-	}
+// WriteOnce runs a single transaction under the same sync fence as Core.Write,
+// without retrying the callback on contention.
+func (s *Store) WriteOnce(ctx context.Context, fn func(dbcore.BoundTx) error) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error { return fn(s.coreTx(tx)) })
 }
 
-func (s *Store) coreTx(tx *loggedTx) dbcore.Tx {
-	return dbcore.Tx{Executor: tx, Dialect: s.dialect, Postgres: s.IsPostgreSQL()}
+func (s *Store) TimestampParam(t time.Time) any { return s.dialect.TimestampParam(t) }
+
+func (s *Store) coreTx(tx *loggedTx) dbcore.BoundTx {
+	return dbcore.BoundTx{
+		Tx: storeCoreTx{loggedTx: tx, store: s}, Dialect: s.dialect, Postgres: s.IsPostgreSQL(),
+	}
 }
 
 // LoggedReader exposes the store's query methods with placeholder rebinding

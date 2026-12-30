@@ -20,7 +20,6 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/profilecmd"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -44,8 +43,8 @@ type personSweepRunner interface {
 }
 
 type personSweepCommandStore interface {
+	sweep.Database
 	GetPersonTrackingContext(ctx context.Context, personID int64) (*store.PersonTracking, error)
-	Core() dbcore.DB
 	GetPersonSweepAttemptChangesContext(ctx context.Context, attemptID string) (*peoplesweep.AttemptChanges, error)
 	BuildPersonFactCatalogContext(ctx context.Context, includeSensitive bool) (personfacts.Catalog, error)
 }
@@ -222,7 +221,7 @@ func newPersonSweepStatusCommand(deps personSweepCommandDeps) *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			state, err := sweep.New(commandStore.Core()).PersonSweepOperationalStatus(command.Context())
+			state, err := sweep.New(commandStore).PersonSweepOperationalStatus(command.Context())
 			if err != nil {
 				return err
 			}
@@ -275,7 +274,7 @@ func newPersonSweepHistoryCommand(deps personSweepCommandDeps) *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			work := sweep.New(commandStore.Core())
+			work := sweep.New(commandStore)
 			runs, err := work.ListPersonSweepRuns(command.Context(), peoplesweep.RunFilter{PersonID: personID, Limit: limit})
 			if err != nil {
 				return err

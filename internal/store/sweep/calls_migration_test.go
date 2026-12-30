@@ -1,7 +1,6 @@
 package sweep_test
 
 import (
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"strings"
 	"testing"
 
@@ -9,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/testutil/brieftest"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestPersonSweepCallJournalMigrationPreservesLegacyRowsAndIsIdempotent(t *testing.T) {

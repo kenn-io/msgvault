@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"testing"
 	"time"
 
@@ -41,7 +41,7 @@ type SweepBudget struct {
 func NewSweepBudget(t *testing.T, suffix string) SweepBudget {
 	t.Helper()
 	journal := NewJournal(t, true, false)
-	work := sweep.New(journal.Store.Core())
+	work := sweep.New(journal.Store)
 	runID := "run-" + suffix
 	attemptID := "attempt-" + suffix
 	_, err := work.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
@@ -90,7 +90,7 @@ func SweepAttemptLease(f SweepBudget) peoplesweep.Lease {
 
 func ClaimSweep(t *testing.T, st *store.Store, worker string) *peoplesweep.Lease {
 	t.Helper()
-	lease, err := sweep.New(st.Core()).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err := sweep.New(st).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: worker, LeaseDuration: time.Minute,
 	})
 	require.NoError(t, err)

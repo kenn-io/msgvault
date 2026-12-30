@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
@@ -801,7 +801,7 @@ func (s *Store) captureUntrackedIMAPMessageIDs(
 	if sqlite {
 		boundSQL, redactedSQL = s.dialect.ContentChangedNow(), "0"
 	}
-	var bound dbcore.RequiredTimestamp
+	var bound sqliteutil.RequiredTimestamp
 	var redacted int
 	if err := tx.QueryRowContext(ctx, "SELECT "+boundSQL+", "+redactedSQL).Scan(&bound, &redacted); err != nil {
 		return fmt.Errorf("read IMAP capture bound: %w", err)

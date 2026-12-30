@@ -74,7 +74,7 @@ func TestPersonSweepWorkerFilteredNoTextAdvancesCursorAndClearsWork(t *testing.T
 	key := peoplesweep.CursorKey{PersonID: f.alicePersonID,
 		SourceLane:         peoplesweep.SourceConversationText,
 		ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint}
-	cursors, err := sweep.New(f.store.Core()).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
+	cursors, err := sweep.New(f.store).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
 	requirements.NoError(err)
 	requirements.Len(cursors, 1)
 	checks.Zero(cursors[0].OptimisticSequence)
@@ -85,7 +85,7 @@ func TestPersonSweepWorkerFilteredNoTextAdvancesCursorAndClearsWork(t *testing.T
 
 	runner := &noProviderSweepRunner{}
 	ids := []string{"run-cursor-only", "attempt-cursor-only"}
-	worker := peoplesweep.Worker{Config: config, Store: sweep.New(f.store.Core()),
+	worker := peoplesweep.Worker{Config: config, Store: sweep.New(f.store),
 		Source:  cursorOnlyAssemblySource{AssemblySource: f.store},
 		Context: peoplesweep.NewContextRetriever(f.store), Sink: f.store, Runner: runner,
 		Catalog: f.store, Clock: func() time.Time {
@@ -187,7 +187,7 @@ func TestPersonSweepRecheckExclusions(t *testing.T) {
 			require.Equal(t, high, brieftest.LatestSweepSequence(t, st))
 			var result peoplesweep.RunResult
 			if name == "idle" {
-				_, err = sweep.New(st.Core()).EnsurePersonSweepWork(t.Context(), person, true)
+				_, err = sweep.New(st).EnsurePersonSweepWork(t.Context(), person, true)
 				require.NoError(t, err)
 				result, err = w.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeSkip})
 				require.NoError(t, err)
@@ -264,7 +264,7 @@ func TestPersonSweepRecheckHiddenText(t *testing.T) {
 			require.NoError(t, err)
 
 			w.Runner = emptyFreshnessRunner()
-			_, err = sweep.New(f.store.Core()).EnsurePersonSweepWork(t.Context(), f.alicePersonID, true)
+			_, err = sweep.New(f.store).EnsurePersonSweepWork(t.Context(), f.alicePersonID, true)
 			require.NoError(t, err)
 			runFreshnessSweep(t, w, f.alicePersonID)
 			assert.Equal(t, tc.want, currentLocations(t, f))

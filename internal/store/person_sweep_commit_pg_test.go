@@ -104,7 +104,7 @@ func TestPersonSweepPostgreSQLReclaimedFinalizerAndSuccessorApplyUseOneLockOrder
 	}
 
 	successorRun, successorAttempt := "run-pg-successor", "attempt-pg-successor"
-	_, err := sweep.New(f.store.Core()).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
+	_, err := sweep.New(f.store).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
 		ID: successorRun, Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 		ProgramFingerprint:  f.request.Generation.ProgramFingerprint,
 		CatalogFingerprint:  f.request.Generation.CatalogFingerprint,
@@ -115,7 +115,7 @@ func TestPersonSweepPostgreSQLReclaimedFinalizerAndSuccessorApplyUseOneLockOrder
 	envelopeJSON, err := json.Marshal(f.request.CursorEnvelope)
 	requirements.NoError(err)
 	envelopeDigest := sha256.Sum256(envelopeJSON)
-	requirements.NoError(sweep.New(f.store.Core()).StartPersonSweepAttempt(t.Context(), peoplesweep.StartAttempt{
+	requirements.NoError(sweep.New(f.store).StartPersonSweepAttempt(t.Context(), peoplesweep.StartAttempt{
 		ID: successorAttempt, RunID: successorRun, PersonID: f.personID, LeaseFence: 2,
 		Mode: peoplesweep.RunIncremental, CursorEnvelope: f.request.CursorEnvelope,
 		EnvelopeHash: hex.EncodeToString(envelopeDigest[:]), StartedAt: personFactLedgerNow,
@@ -127,7 +127,7 @@ func TestPersonSweepPostgreSQLReclaimedFinalizerAndSuccessorApplyUseOneLockOrder
 		successorLease.WorkerID, successorLease.Fence,
 		f.store.dialect.TimestampParam(successorLease.ExpiresAt), f.personID)
 	requirements.NoError(err)
-	successorReservation, err := sweep.New(f.store.Core()).ReservePersonSweepBudget(t.Context(),
+	successorReservation, err := sweep.New(f.store).ReservePersonSweepBudget(t.Context(),
 		peoplesweep.BudgetReservationRequest{RunID: successorRun, AttemptID: successorAttempt,
 			BatchOrdinal: 0, CallOrdinal: 0, Purpose: peoplesweep.ProviderCallPurposePrimary,
 			PersonID:            f.personID,
@@ -136,7 +136,7 @@ func TestPersonSweepPostgreSQLReclaimedFinalizerAndSuccessorApplyUseOneLockOrder
 			ItemCount: 1, EstimatedRequests: 1, EstimatedInputTokens: 3,
 			EstimatedOutputTokens: 2, EstimatedCostMicroUSD: 5, Budget: personSweepApplyBudget()})
 	requirements.NoError(err)
-	requirements.NoError(sweep.New(f.store.Core()).MarkPersonSweepBudgetStarted(t.Context(), successorReservation,
+	requirements.NoError(sweep.New(f.store).MarkPersonSweepBudgetStarted(t.Context(), successorReservation,
 		successorLease))
 	successorRequest := f.request
 	successorRequest.RunID = successorRun
@@ -152,7 +152,7 @@ func TestPersonSweepPostgreSQLReclaimedFinalizerAndSuccessorApplyUseOneLockOrder
 	finalizeErrs, applyErrs := make(chan error, 1), make(chan error, 1)
 	go func() {
 		<-start
-		finalizeErrs <- sweep.New(f.store.Core()).FinalizePersonSweepFailure(ctx, peoplesweep.FailureFinalization{
+		finalizeErrs <- sweep.New(f.store).FinalizePersonSweepFailure(ctx, peoplesweep.FailureFinalization{
 			Lease: f.lease, AttemptID: f.attemptID, Class: peoplesweep.FailureTimeout,
 			RetryAt:      personFactLedgerNow.Add(time.Hour),
 			Reservations: []peoplesweep.BudgetReservation{f.reservation},

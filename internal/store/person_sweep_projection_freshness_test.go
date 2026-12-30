@@ -216,7 +216,7 @@ func newProjectionFreshnessSweepWithHTML(t *testing.T, html string) (personSweep
 	runner := emptyFreshnessRunner()
 	runner.response.Output = []byte(fmt.Sprintf(`{"claims":[{"target_key":%q,"relation":"support","value":"Lisbon","evidence_ids":[%q],"valid_from":null,"valid_until":null,"confidence_basis_points":1000}]}`, targetKey, wire.Seeds[0].ID))
 	serial := 0
-	worker := peoplesweep.Worker{Config: config, Store: sweep.New(f.store.Core()), Source: f.store,
+	worker := peoplesweep.Worker{Config: config, Store: sweep.New(f.store), Source: f.store,
 		Context: peoplesweep.NewContextRetriever(f.store), Sink: f.store, Runner: runner,
 		Catalog: f.store, Clock: func() time.Time { return now },
 		NewID:    func() string { serial++; return fmt.Sprintf("freshness-%d", serial) },
@@ -305,7 +305,7 @@ func TestPersonSweepRetractionRunsBeforeEvidencePacketSizeValidation(t *testing.
 		keys = append(keys, peoplesweep.CursorKey{PersonID: f.alicePersonID, SourceLane: lane,
 			ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint})
 	}
-	cursors, err := sweep.New(f.store.Core()).EnsurePersonSweepCursors(t.Context(), keys)
+	cursors, err := sweep.New(f.store).EnsurePersonSweepCursors(t.Context(), keys)
 	require.NoError(err)
 	request := peoplesweep.AssemblyRequest{PersonID: f.alicePersonID, Cursors: cursors, Catalog: catalog,
 		Profile: profile, Now: worker.Clock(), BackstopInterval: worker.Config.BackstopInterval}
@@ -370,7 +370,7 @@ func TestPersonSweepRetractionStillSelectsABudgetedSourceLane(t *testing.T) {
 		keys = append(keys, peoplesweep.CursorKey{PersonID: f.alicePersonID, SourceLane: lane,
 			ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint})
 	}
-	cursors, err := sweep.New(f.store.Core()).EnsurePersonSweepCursors(t.Context(), keys)
+	cursors, err := sweep.New(f.store).EnsurePersonSweepCursors(t.Context(), keys)
 	require.NoError(err)
 	request := peoplesweep.AssemblyRequest{PersonID: f.alicePersonID, Cursors: cursors, Catalog: catalog,
 		Profile: profile, Now: worker.Clock(), BackstopInterval: worker.Config.BackstopInterval}

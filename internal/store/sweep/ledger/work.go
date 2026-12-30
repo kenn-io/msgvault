@@ -62,7 +62,7 @@ func usageWorkLockPlan(
 // LockUsageThenWork locks daily usage in date order, then each batch in
 // call order, then the work row. Apply and failure finalization share this order.
 func LockUsageThenWork(
-	ctx context.Context, tx dbcore.Tx, attemptID string,
+	ctx context.Context, tx dbcore.BoundTx, attemptID string,
 	coordinates []Coordinate, lease peoplesweep.Lease,
 ) (bool, error) {
 	current := false
@@ -92,7 +92,7 @@ func LockUsageThenWork(
 }
 
 func LockWork(
-	ctx context.Context, tx dbcore.Tx, lease peoplesweep.Lease,
+	ctx context.Context, tx dbcore.BoundTx, lease peoplesweep.Lease,
 ) (bool, error) {
 	if !tx.Postgres {
 		if _, err := tx.ExecContext(ctx, `UPDATE person_sweep_work SET person_id = person_id
@@ -128,7 +128,7 @@ type WorkCompletion struct {
 }
 
 func FinishWork(
-	ctx context.Context, tx dbcore.Tx, request WorkCompletion,
+	ctx context.Context, tx dbcore.BoundTx, request WorkCompletion,
 ) (int, error) {
 	remaining := request.DeferredCursorWork
 	var err error
@@ -179,7 +179,7 @@ func FinishWork(
 }
 
 func SourceUpperKey(
-	ctx context.Context, tx dbcore.Tx, lane peoplesweep.SourceClass,
+	ctx context.Context, tx dbcore.BoundTx, lane peoplesweep.SourceClass,
 ) (string, error) {
 	var query string
 	switch lane {
@@ -209,7 +209,7 @@ func SourceUpperKey(
 }
 
 func PublishWork(
-	ctx context.Context, tx dbcore.Tx, personID, dirtyThrough int64, forceAvailable bool,
+	ctx context.Context, tx dbcore.BoundTx, personID, dirtyThrough int64, forceAvailable bool,
 ) error {
 	lockSuffix := ""
 	if tx.Postgres {

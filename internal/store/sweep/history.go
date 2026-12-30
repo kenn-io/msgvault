@@ -20,7 +20,7 @@ import (
 // takeover. It leaves dirty work available for a fresh claim.
 func (s *Store) RecoverPersonSweepRunsContext(ctx context.Context) (int64, error) {
 	var recovered int64
-	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		var runningBefore int64
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM person_sweep_runs
 			WHERE status = 'running'`).Scan(&runningBefore); err != nil {
@@ -130,7 +130,7 @@ func (s *Store) ListPersonSweepRuns(
 	runs := make([]peoplesweep.RunSummary, 0)
 	for rows.Next() {
 		var run peoplesweep.RunSummary
-		var started dbcore.RequiredTimestamp
+		var started sqliteutil.RequiredTimestamp
 		var completed sqliteutil.NullableTimestamp
 		if err := rows.Scan(&run.ID, &run.Kind, &run.Mode, &run.Status,
 			&run.ProgramFingerprint, &run.CatalogFingerprint, &run.ProviderFingerprint,
@@ -198,7 +198,7 @@ func (s *Store) ListPersonSweepAttempts(
 		var envelope string
 		var generationID sql.NullInt64
 		var latencyMS int64
-		var started dbcore.RequiredTimestamp
+		var started sqliteutil.RequiredTimestamp
 		var completed sqliteutil.NullableTimestamp
 		if err := rows.Scan(&attempt.ID, &attempt.RunID, &attempt.PersonID,
 			&attempt.Status, &attempt.FailureClass, &attempt.BriefFailureClass,
@@ -271,7 +271,7 @@ func (s *Store) PersonSweepOperationalStatus(
 		return peoplesweep.OperationalStatus{}, fmt.Errorf("read person sweep cursor high water: %w", err)
 	}
 	var attemptFailure, workFailure string
-	var attemptFailedAt, workFailedAt dbcore.RequiredTimestamp
+	var attemptFailedAt, workFailedAt sqliteutil.RequiredTimestamp
 	attemptErr := s.db.QueryRowContext(ctx, `
 		SELECT failure_class, COALESCE(completed_at, started_at)
 		FROM person_sweep_attempts

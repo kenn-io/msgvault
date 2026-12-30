@@ -22,7 +22,7 @@ func TestPersonSweepShowWithheldEvidence(t *testing.T) {
 			f, worker, _ := newProjectionFreshnessSweep(t)
 			ctx := t.Context()
 			st := f.store
-			attempts, err := sweep.New(st.Core()).ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{Limit: 2})
+			attempts, err := sweep.New(st).ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{Limit: 2})
 			require.NoError(t, err)
 			require.Len(t, attempts, 1)
 			check := func(visible bool) *peoplesweep.AttemptChanges {
@@ -124,7 +124,7 @@ func testSweepStatusCommit(t *testing.T, shared bool) {
 	f, worker, _ := newProjectionFreshnessSweep(t)
 	var others []string
 	if shared {
-		prior, err := sweep.New(f.store.Core()).ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{Limit: 1})
+		prior, err := sweep.New(f.store).ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{Limit: 1})
 		require.NoError(t, err)
 		require.Len(t, prior, 1)
 		others = []string{prior[0].ID}
@@ -138,7 +138,7 @@ func testSweepStatusCommit(t *testing.T, shared bool) {
 		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: f.alicePersonID, Limit: 1,
 	})
 	require.ErrorIs(t, err, errFreshnessProvider)
-	attempts, err := sweep.New(f.store.Core()).ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{RunID: run.RunID, Limit: 1})
+	attempts, err := sweep.New(f.store).ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{RunID: run.RunID, Limit: 1})
 	require.NoError(t, err)
 	require.Len(t, attempts, 1)
 	got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), attempts[0].ID)
@@ -158,7 +158,7 @@ func TestPersonSweepShowNamesStatusRetirement(t *testing.T) {
 		t.Run(fmt.Sprintf("shared time %t", shared), func(t *testing.T) {
 			f, worker, _ := newProjectionFreshnessSweep(t)
 			ctx := t.Context()
-			prior, err := sweep.New(f.store.Core()).ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{Limit: 1})
+			prior, err := sweep.New(f.store).ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{Limit: 1})
 			require.NoError(t, err)
 			require.Len(t, prior, 1)
 			if !shared {
@@ -171,7 +171,7 @@ func TestPersonSweepShowNamesStatusRetirement(t *testing.T) {
 				Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: f.alicePersonID, Limit: 1,
 			})
 			require.ErrorIs(t, err, errFreshnessProvider)
-			failed, err := sweep.New(f.store.Core()).ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{RunID: run.RunID, Limit: 1})
+			failed, err := sweep.New(f.store).ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{RunID: run.RunID, Limit: 1})
 			require.NoError(t, err)
 			require.Len(t, failed, 1)
 
@@ -199,7 +199,7 @@ func TestPersonSweepShowNamesStatusRetirement(t *testing.T) {
 func TestPersonSweepShowBoundStatusAtSharedStart(t *testing.T) {
 	ctx := t.Context()
 	f, worker, _ := newProjectionFreshnessSweep(t)
-	prior, err := sweep.New(f.store.Core()).ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{Limit: 1})
+	prior, err := sweep.New(f.store).ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{Limit: 1})
 	require.NoError(t, err)
 	require.Len(t, prior, 1)
 

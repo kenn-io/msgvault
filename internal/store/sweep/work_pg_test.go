@@ -12,7 +12,7 @@ import (
 
 func TestPersonSweepPostgreSQLReclaimedFenceRejectsPriorWorker(t *testing.T) {
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	if !f.Store.IsPostgreSQL() {
 		t.Skip("PostgreSQL-only reclaimed-fence concurrency regression")
 	}

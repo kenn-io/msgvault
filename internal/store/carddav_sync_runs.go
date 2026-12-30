@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/textcut"
-	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 const (
@@ -328,7 +328,7 @@ func getCardDAVSyncRun(
 
 func scanCardDAVSyncRun(sc scanner) (*CardDAVSyncRun, error) {
 	var run CardDAVSyncRun
-	var started dbcore.RequiredTimestamp
+	var started sqliteutil.RequiredTimestamp
 	var finished nullableTimestamp
 	var bindingConflicts sql.NullInt64
 	if err := sc.Scan(&run.ID, &run.AccountID, &run.Trigger, &run.Full, &run.State, &started, &finished,

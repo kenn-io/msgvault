@@ -257,7 +257,7 @@ func sweepCursorsToHighWater(
 			ProgramFingerprint: peoplesweep.ProgramFingerprint(),
 			CatalogFingerprint: catalog.Fingerprint})
 	}
-	_, err = sweep.New(st.Core()).EnsurePersonSweepCursors(t.Context(), keys)
+	_, err = sweep.New(st).EnsurePersonSweepCursors(t.Context(), keys)
 	require.NoError(t, err)
 	result, err := st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE person_sweep_cursors
@@ -669,7 +669,7 @@ func TestCompleteIdlePersonSweepKeepsNewWorkAndRequiresCurrentLease(t *testing.T
 			sweepCursorsToHighWater(t, st, personID, profile, time.Now().UTC())
 			catalog, err := st.BuildPersonFactCatalogContext(t.Context(), profile.AllowSensitive)
 			require.NoError(err)
-			_, err = sweep.New(st.Core()).EnsurePersonSweepWork(t.Context(), personID, true)
+			_, err = sweep.New(st).EnsurePersonSweepWork(t.Context(), personID, true)
 			require.NoError(err)
 			lease := brieftest.ClaimSweep(t, st, "idle-completion")
 			switch name {
@@ -679,7 +679,7 @@ func TestCompleteIdlePersonSweepKeepsNewWorkAndRequiresCurrentLease(t *testing.T
 			case "stale fence":
 				lease.Fence--
 			}
-			err = sweep.New(st.Core()).CompleteIdlePersonSweep(t.Context(), *lease, peoplesweep.ProgramFingerprint(), catalog.Fingerprint)
+			err = sweep.New(st).CompleteIdlePersonSweep(t.Context(), *lease, peoplesweep.ProgramFingerprint(), catalog.Fingerprint)
 			if name == "stale fence" {
 				require.ErrorIs(err, peoplesweep.ErrLeaseLost)
 			} else {

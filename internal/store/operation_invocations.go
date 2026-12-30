@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 var (
@@ -315,7 +315,7 @@ func scanOperationInvocation(kind operations.Kind, sc scanner) (operations.Run, 
 		id        int64
 		trigger   operations.Trigger
 		state     operations.State
-		started   dbcore.RequiredTimestamp
+		started   sqliteutil.RequiredTimestamp
 		finished  strictOperationNullableTimestamp
 		errorCode sql.NullString
 		counters  operations.InvocationCounters

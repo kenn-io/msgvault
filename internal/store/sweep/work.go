@@ -47,9 +47,9 @@ func (s *Store) ClaimPersonSweep(
 
 	now := s.db.Now()
 	leaseUntil, leaseDurationArg := personSweepLeaseExpiration(
-		s.db.Postgres, request.LeaseDuration)
+		s.db.IsPostgreSQL(), request.LeaseDuration)
 	candidateSuffix := ""
-	if s.db.Postgres {
+	if s.db.IsPostgreSQL() {
 		candidateSuffix = " FOR UPDATE OF w SKIP LOCKED"
 	}
 	excludeClause := ""
@@ -79,9 +79,9 @@ func (s *Store) ClaimPersonSweep(
 	}
 	var (
 		lease     peoplesweep.Lease
-		expiresAt dbcore.RequiredTimestamp
+		expiresAt sqliteutil.RequiredTimestamp
 	)
-	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		err := tx.QueryRowContext(ctx, query, args...).Scan(
 			&lease.PersonID, &lease.WorkerID, &lease.Fence, &expiresAt, &lease.AttemptCount)
 		if err != nil {
@@ -100,7 +100,7 @@ func (s *Store) ClaimPersonSweep(
 }
 
 func (s *Store) finalizeReclaimedPersonSweepAttempts(
-	ctx context.Context, tx dbcore.Tx, personID, currentFence int64,
+	ctx context.Context, tx dbcore.BoundTx, personID, currentFence int64,
 ) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id, run_id FROM person_sweep_attempts
 		WHERE person_id = ? AND status = 'running' AND lease_fence < ?
@@ -134,7 +134,7 @@ func (s *Store) finalizeReclaimedPersonSweepAttempts(
 }
 
 func (s *Store) finalizeReclaimedPersonSweepAttempt(
-	ctx context.Context, tx dbcore.Tx, attemptID, runID string,
+	ctx context.Context, tx dbcore.BoundTx, attemptID, runID string,
 ) error {
 	rows, err := tx.QueryContext(ctx, `SELECT batch_ordinal, call_ordinal, purpose, utc_day, status,
 		reserved_requests, reserved_input_tokens, reserved_output_tokens, reserved_cost_micro_usd
@@ -242,7 +242,7 @@ func (s *Store) RenewPersonSweep(
 	if duration <= 0 {
 		return nil, errors.New("renew person sweep: lease duration must be positive")
 	}
-	leaseUntil, leaseDurationArg := personSweepLeaseExpiration(s.db.Postgres, duration)
+	leaseUntil, leaseDurationArg := personSweepLeaseExpiration(s.db.IsPostgreSQL(), duration)
 	query := fmt.Sprintf(`
 		UPDATE person_sweep_work
 		SET lease_until = %s, updated_at = %s
@@ -252,7 +252,7 @@ func (s *Store) RenewPersonSweep(
 		leaseUntil, s.db.Now(), s.db.Now())
 	var (
 		renewed   peoplesweep.Lease
-		expiresAt dbcore.RequiredTimestamp
+		expiresAt sqliteutil.RequiredTimestamp
 	)
 	err := s.db.QueryRowContext(ctx, s.db.Rebind(query), leaseDurationArg,
 		lease.PersonID, lease.WorkerID, lease.Fence).Scan(
@@ -276,7 +276,7 @@ func (s *Store) CompleteIdlePersonSweep(
 	if programFingerprint == "" || catalogFingerprint == "" {
 		return errors.New("complete idle person sweep: fingerprints are required")
 	}
-	return s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+	return s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		current, err := ledger.LockWork(ctx, tx, lease)
 		if err != nil {
 			return err
@@ -306,7 +306,7 @@ func (s *Store) FailPersonSweepWork(
 		    updated_at = %s
 		WHERE person_id = ? AND lease_owner = ? AND lease_fence = ?
 		  AND lease_until > %s`, s.db.Now(), s.db.Now())),
-		s.db.TimestampParam(failure.RetryAt), failure.Class,
+		s.owner.TimestampParam(failure.RetryAt), failure.Class,
 		failure.Lease.PersonID, failure.Lease.WorkerID, failure.Lease.Fence)
 	if err != nil {
 		return fmt.Errorf("fail person sweep work: %w", err)
@@ -331,7 +331,7 @@ func (s *Store) EnsurePersonSweepCursors(
 		return []peoplesweep.Cursor{}, nil
 	}
 	var cursors []peoplesweep.Cursor
-	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		var err error
 		cursors, _, err = s.ensurePersonSweepCursorsTx(ctx, tx, keys)
 		return err
@@ -343,7 +343,7 @@ func (s *Store) EnsurePersonSweepCursors(
 }
 
 func (s *Store) ensurePersonSweepCursorsTx(
-	ctx context.Context, tx dbcore.Tx, keys []peoplesweep.CursorKey,
+	ctx context.Context, tx dbcore.BoundTx, keys []peoplesweep.CursorKey,
 ) ([]peoplesweep.Cursor, map[peoplesweep.CursorKey]bool, error) {
 	for _, key := range keys {
 		if err := validatePersonSweepCursorKey(key); err != nil {
@@ -418,7 +418,7 @@ func validatePersonSweepCursorKey(key peoplesweep.CursorKey) error {
 }
 
 func (s *Store) loadPersonSweepCursorTx(
-	ctx context.Context, tx dbcore.Tx, key peoplesweep.CursorKey,
+	ctx context.Context, tx dbcore.BoundTx, key peoplesweep.CursorKey,
 ) (peoplesweep.Cursor, error) {
 	cursor := peoplesweep.Cursor{Key: key}
 	var lastBackstop sqliteutil.NullableTimestamp
@@ -567,7 +567,7 @@ func (s *Store) ReconcilePersonSweepWorkContext(
 	}
 
 	var result peoplesweep.GapResult
-	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		people, err := scanTrackedPersonIDs(ctx, tx, s, request.AfterPersonID, request.PersonID, request.Limit)
 		if err != nil {
 			return err
@@ -634,7 +634,7 @@ func (s *Store) ReconcilePersonSweepWorkContext(
 }
 
 func scanTrackedPersonIDs(
-	ctx context.Context, tx dbcore.Tx, s *Store, after, only int64, limit int,
+	ctx context.Context, tx dbcore.BoundTx, s *Store, after, only int64, limit int,
 ) ([]int64, error) {
 	upper := int64(math.MaxInt64)
 	if only > 0 {
@@ -662,7 +662,7 @@ func scanTrackedPersonIDs(
 }
 
 func (s *Store) personSweepJournalGapTx(
-	ctx context.Context, tx dbcore.Tx, personID int64, cursors []peoplesweep.Cursor,
+	ctx context.Context, tx dbcore.BoundTx, personID int64, cursors []peoplesweep.Cursor,
 ) (int64, bool, error) {
 	var dirtyThrough int64
 	gap := false
@@ -685,7 +685,7 @@ func (s *Store) personSweepJournalGapTx(
 }
 
 func (s *Store) personSweepRetryDueTx(
-	ctx context.Context, tx dbcore.Tx, personID int64,
+	ctx context.Context, tx dbcore.BoundTx, personID int64,
 ) (bool, error) {
 	var due bool
 	err := tx.QueryRowContext(ctx, s.db.Rebind(fmt.Sprintf(`
@@ -721,7 +721,7 @@ func (s *Store) EnsurePersonSweepWork(ctx context.Context, personID int64, force
 		return false, errors.New("ensure person sweep work: person ID must be positive")
 	}
 	published := false
-	err := s.db.WithTx(ctx, func(tx dbcore.Tx) error {
+	err := s.owner.WriteOnce(ctx, func(tx dbcore.BoundTx) error {
 		var dirtyThrough int64
 		if err := tx.QueryRowContext(ctx, s.db.Rebind(`
 			SELECT COALESCE(MAX(sequence), 0) FROM person_sweep_changes WHERE person_id = ?`),

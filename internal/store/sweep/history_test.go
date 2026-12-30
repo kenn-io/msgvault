@@ -17,7 +17,7 @@ func TestFinalizePersonSweepFailureAccountsAfterLeaseLoss(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
 	journal := brieftest.NewJournal(t, true, false)
-	work := sweep.New(journal.Store.Core())
+	work := sweep.New(journal.Store)
 	journal.InsertMessage(t, "lease-loss", "email", journal.AliceID, brieftest.SweepBudgetNow())
 	reconcilePersonSweepFixture(t, journal, peoplesweep.SourceConversationText)
 	first := brieftest.ClaimSweep(t, journal.Store, "worker-old")
@@ -84,7 +84,7 @@ func TestPersonSweepRecoveryUsesLeaseReclamation(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
 	journal := brieftest.NewJournal(t, true, false)
-	work := sweep.New(journal.Store.Core())
+	work := sweep.New(journal.Store)
 	journal.InsertMessage(t, "restart-reclaim", "email", journal.AliceID, brieftest.SweepBudgetNow())
 	reconcilePersonSweepFixture(t, journal, peoplesweep.SourceConversationText)
 	lease := brieftest.ClaimSweep(t, journal.Store, "stopped-daemon")
@@ -126,7 +126,7 @@ func TestPersonSweepRecoveryCountsDistinctTerminalizedRuns(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	journal := brieftest.NewJournal(t, true, true)
-	work := sweep.New(journal.Store.Core())
+	work := sweep.New(journal.Store)
 	journal.InsertMessage(t, "restart-alice", "email", journal.AliceID, brieftest.SweepBudgetNow())
 	journal.InsertMessage(t, "restart-bob", "email", journal.BobID, brieftest.SweepBudgetNow())
 	reconcilePersonSweepFixture(t, journal, peoplesweep.SourceConversationText)
@@ -517,7 +517,7 @@ func TestPersonSweepRunTerminalReplayPreservesCompletedAt(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
 	journal := brieftest.NewJournal(t, true, false)
-	work := sweep.New(journal.Store.Core())
+	work := sweep.New(journal.Store)
 	_, err := work.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
 		ID: "run-terminal-replay", Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 		ProgramFingerprint: "program-fingerprint", CatalogFingerprint: "catalog-fingerprint",

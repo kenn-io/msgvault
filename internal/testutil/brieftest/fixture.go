@@ -124,7 +124,7 @@ func New(t *testing.T, suffix string) Fixture {
 
 	runner := &Runner{T: t}
 	ids := []string{"run-" + suffix, "attempt-" + suffix}
-	worker := peoplesweep.Worker{Config: config, Store: sweep.New(f.Store.Core()), Source: f.Store,
+	worker := peoplesweep.Worker{Config: config, Store: sweep.New(f.Store), Source: f.Store,
 		Context: peoplesweep.NewContextRetriever(f.Store), Sink: f.Store, Runner: runner,
 		Catalog: f.Store, Brief: f.Store, Archive: f.Store,
 		Clock: func() time.Time { return now },

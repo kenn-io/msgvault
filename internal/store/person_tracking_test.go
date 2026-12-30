@@ -140,7 +140,7 @@ func TestPersonTrackingReenrollmentForcesFreshBackstop(t *testing.T) {
 	_, err := st.SetPersonTrackingContext(t.Context(), person.ID, true)
 	must.NoError(err)
 	key := brieftest.ConversationCursorKey(person.ID)
-	_, err = sweep.New(st.Core()).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
+	_, err = sweep.New(st).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
 	must.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_sweep_cursors SET
 		reconcile_upper_key = 'upper', reconcile_after_key = 'upper',
@@ -173,7 +173,7 @@ func TestPersonUntrackingStopsSweep(t *testing.T) {
 	key := brieftest.ConversationCursorKey(f.alicePersonID)
 	key.ProgramFingerprint = "untracking-program"
 	key.CatalogFingerprint = "untracking-catalog"
-	_, err := sweep.New(f.store.Core()).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
+	_, err := sweep.New(f.store).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{key})
 	requirements.NoError(err)
 
 	state, err := f.store.SetPersonTrackingContext(t.Context(), f.alicePersonID, false)
@@ -182,7 +182,7 @@ func TestPersonUntrackingStopsSweep(t *testing.T) {
 	rows, _ := personSweepWorkState(t, f.store, f.alicePersonID)
 	checks.Zero(rows)
 
-	lease, err := sweep.New(f.store.Core()).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	lease, err := sweep.New(f.store).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: "untracking-worker", LeaseDuration: time.Minute,
 	})
 	requirements.NoError(err)

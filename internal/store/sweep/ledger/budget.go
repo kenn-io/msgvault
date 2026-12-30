@@ -28,7 +28,7 @@ type Attempt struct {
 }
 
 func LockAttempt(
-	ctx context.Context, tx dbcore.Tx, attemptID string,
+	ctx context.Context, tx dbcore.BoundTx, attemptID string,
 ) (Attempt, error) {
 	if !tx.Postgres {
 		if _, err := tx.ExecContext(ctx,
@@ -50,7 +50,7 @@ func LockAttempt(
 	return attempt, nil
 }
 
-func LockRun(ctx context.Context, tx dbcore.Tx, runID string) error {
+func LockRun(ctx context.Context, tx dbcore.BoundTx, runID string) error {
 	if !tx.Postgres {
 		_, err := tx.ExecContext(ctx, `UPDATE person_sweep_runs SET id = id WHERE id = ?`, runID)
 		return err
@@ -64,7 +64,7 @@ func LockRun(ctx context.Context, tx dbcore.Tx, runID string) error {
 }
 
 func RequireRunningRun(
-	ctx context.Context, tx dbcore.Tx, runID string,
+	ctx context.Context, tx dbcore.BoundTx, runID string,
 ) error {
 	if err := LockRun(ctx, tx, runID); err != nil {
 		return err
@@ -81,7 +81,7 @@ func RequireRunningRun(
 }
 
 func LockDailyUsage(
-	ctx context.Context, tx dbcore.Tx, day string,
+	ctx context.Context, tx dbcore.BoundTx, day string,
 ) (peoplesweep.DailyUsage, error) {
 	query := `SELECT reserved_requests, reserved_input_tokens, reserved_output_tokens,
 	                 reserved_cost_micro_usd, actual_requests, actual_input_tokens,
@@ -130,7 +130,7 @@ type Batch struct {
 	Completed         sqliteutil.NullableTimestamp
 }
 
-func LoadBatch(ctx context.Context, tx dbcore.Tx, attemptID string,
+func LoadBatch(ctx context.Context, tx dbcore.BoundTx, attemptID string,
 	ordinal, callOrdinal int, forUpdate bool,
 ) (Batch, bool, error) {
 	query := `SELECT utc_day, purpose, reservation_id, budget_fingerprint, input_hash,
@@ -174,7 +174,7 @@ func (batch Batch) Matches(input peoplesweep.BudgetReservationRequest) bool {
 		EstimatedCostMicroUSD: input.EstimatedCostMicroUSD})
 }
 
-func AdjustDailyUsage(ctx context.Context, tx dbcore.Tx, day string,
+func AdjustDailyUsage(ctx context.Context, tx dbcore.BoundTx, day string,
 	reservedDelta, actualDelta peoplesweep.Usage,
 ) error {
 	result, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_sweep_daily_usage
@@ -214,7 +214,7 @@ func (coordinate Coordinate) ProviderCoordinate() peoplesweep.ProviderCallCoordi
 }
 
 func LoadCoordinate(
-	ctx context.Context, tx dbcore.Tx, attemptID string, ordinal, callOrdinal int,
+	ctx context.Context, tx dbcore.BoundTx, attemptID string, ordinal, callOrdinal int,
 ) (Coordinate, bool, error) {
 	coordinate := Coordinate{Ordinal: ordinal, CallOrdinal: callOrdinal}
 	err := tx.QueryRowContext(ctx, `SELECT purpose, utc_day FROM person_sweep_batches
@@ -231,7 +231,7 @@ func LoadCoordinate(
 }
 
 func ListCoordinates(
-	ctx context.Context, tx dbcore.Tx, attemptID string,
+	ctx context.Context, tx dbcore.BoundTx, attemptID string,
 ) ([]Coordinate, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT batch_ordinal, call_ordinal, purpose, utc_day
 		FROM person_sweep_batches WHERE attempt_id = ?
@@ -300,7 +300,7 @@ func ValidFailureClass(class peoplesweep.FailureClass) bool {
 }
 
 func RefreshUsage(
-	ctx context.Context, tx dbcore.Tx, attemptID, runID string,
+	ctx context.Context, tx dbcore.BoundTx, attemptID, runID string,
 ) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE person_sweep_attempts SET
 		request_count = COALESCE((SELECT SUM(actual_requests) FROM person_sweep_batches WHERE attempt_id = ?), 0),

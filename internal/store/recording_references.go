@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 type RecordingReferenceCursor struct {
@@ -215,7 +215,7 @@ func (s *Store) ClaimRecordingReferences(ctx context.Context, destination string
 	var claims []RecordingReferenceClaim
 	for rows.Next() {
 		c := RecordingReferenceClaim{DestinationKey: destination}
-		var next dbcore.RequiredTimestamp
+		var next sqliteutil.RequiredTimestamp
 		var sent nullableTimestamp
 		if err := rows.Scan(&c.MessageID, &c.RouteKey, &c.RefSHA256, &c.OperationID, &c.OccurrenceJSON, &c.State, &next, &c.ErrorCode, &sent, &c.RetryCount); err != nil {
 			return nil, err

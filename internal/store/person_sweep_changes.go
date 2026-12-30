@@ -8,7 +8,7 @@ import (
 	"slices"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
-	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/dbschema"
 	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
@@ -55,7 +55,7 @@ func (s *Store) ScanPersonSweepChanges(
 	for rows.Next() {
 		var (
 			change     peoplesweep.ArchiveChange
-			recordedAt dbcore.RequiredTimestamp
+			recordedAt sqliteutil.RequiredTimestamp
 		)
 		if err := rows.Scan(
 			&change.Sequence, &change.PersonID, &change.SourceLane,

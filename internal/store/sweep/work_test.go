@@ -23,7 +23,7 @@ func reconcilePersonSweepFixture(
 	t *testing.T, f brieftest.Chat, lanes ...peoplesweep.SourceClass,
 ) peoplesweep.GapResult {
 	t.Helper()
-	result, err := sweep.New(f.Store.Core()).ReconcilePersonSweepWorkContext(t.Context(), peoplesweep.GapRequest{
+	result, err := sweep.New(f.Store).ReconcilePersonSweepWorkContext(t.Context(), peoplesweep.GapRequest{
 		ProgramFingerprint: testSweepProgramFingerprint,
 		CatalogFingerprint: testSweepCatalogFingerprint,
 		SourceLanes:        lanes,
@@ -56,7 +56,7 @@ func TestEnsurePersonSweepCursorsCompletesAndRepairsEmptyLane(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	key := peoplesweep.CursorKey{PersonID: f.AlicePersonID,
 		SourceLane:         peoplesweep.SourceAttachmentOCR,
 		ProgramFingerprint: testSweepProgramFingerprint,
@@ -83,7 +83,7 @@ func TestPersonSweepExpiredLeaseReclaimFinalizesAbandonedAccounting(t *testing.T
 	checks := assert.New(t)
 	must := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	f.InsertMessage(t, "expired-accounting", "email", f.AliceID,
 		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 	reconcilePersonSweepFixture(t, f, peoplesweep.SourceConversationText)
@@ -142,7 +142,7 @@ func TestPersonSweepExpiredLeaseReclaimFinalizesAbandonedAccounting(t *testing.T
 func TestPersonSweepReclaimedFailureReplayValidatesExactDurableShape(t *testing.T) {
 	require := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	f.InsertMessage(t, "reclaimed-replay-shape", "email", f.AliceID,
 		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 	reconcilePersonSweepFixture(t, f, peoplesweep.SourceConversationText)
@@ -247,7 +247,7 @@ func TestPersonSweepReclaimRejectsMalformedDurableCallCoordinates(t *testing.T) 
 			require := require.New(t)
 			assert := assert.New(t)
 			f := brieftest.NewJournal(t, true, false)
-			work := sweep.New(f.Store.Core())
+			work := sweep.New(f.Store)
 			f.InsertMessage(t, "malformed-reclaim", "email", f.AliceID,
 				time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 			reconcilePersonSweepFixture(t, f, peoplesweep.SourceConversationText)
@@ -301,7 +301,7 @@ func TestPersonSweepReclaimRejectsMalformedDurableCallCoordinates(t *testing.T) 
 
 func TestPersonSweepConcurrentClaimHasOneWinner(t *testing.T) {
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	f.InsertMessage(t, "concurrent-claim", "email", f.AliceID,
 		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 	reconcilePersonSweepFixture(t, f, peoplesweep.SourceConversationText)
@@ -340,7 +340,7 @@ func TestPersonSweepLeaseRenewalRequiresExactFence(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	f.InsertMessage(t, "renew-lease", "email", f.AliceID,
 		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 	reconcilePersonSweepFixture(t, f, peoplesweep.SourceConversationText)
@@ -362,7 +362,7 @@ func TestPersonSweepRetryAvailabilityUsesDatabaseTime(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	f.InsertMessage(t, "retry-database-time", "email", f.AliceID,
 		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 	reconcilePersonSweepFixture(t, f, peoplesweep.SourceConversationText)
@@ -390,7 +390,7 @@ func TestPersonSweepRetryAvailabilityUsesDatabaseTime(t *testing.T) {
 func TestPersonSweepForcedBackstopMakesFutureRetryClaimable(t *testing.T) {
 	requirements := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	now := time.Now().UTC()
 	key := peoplesweep.CursorKey{PersonID: f.AlicePersonID,
 		SourceLane:         peoplesweep.SourceConversationText,
@@ -425,7 +425,7 @@ func TestPersonSweepForcedBackstopMakesFutureRetryClaimable(t *testing.T) {
 func TestPersonSweepForcedBackstopForOnePersonLeavesOthersAlone(t *testing.T) {
 	requirements, checks := require.New(t), assert.New(t)
 	f := brieftest.NewJournal(t, true, true)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	result, err := work.ReconcilePersonSweepWorkContext(t.Context(), peoplesweep.GapRequest{
 		ProgramFingerprint: testSweepProgramFingerprint, CatalogFingerprint: testSweepCatalogFingerprint,
 		SourceLanes: []peoplesweep.SourceClass{peoplesweep.SourceConversationText},
@@ -467,7 +467,7 @@ func TestPersonSweepWorkCoalescesDirtyHighWater(t *testing.T) {
 func TestPersonSweepCursorCASRejectsStaleSequence(t *testing.T) {
 	requirements := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	f.InsertMessage(t, "cursor-cas", "email", f.AliceID,
 		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 	key := brieftest.ConversationCursorKey(f.AlicePersonID)
@@ -490,7 +490,7 @@ func TestPersonSweepCursorSeparatesSourceAndFingerprints(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	f.InsertMessage(t, "cursor-lanes", "email", f.AliceID,
 		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 	base := brieftest.ConversationCursorKey(f.AlicePersonID)
@@ -526,7 +526,7 @@ func TestPersonSweepReconciliationStopsAtCapturedUpperKey(t *testing.T) {
 	checks := assert.New(t)
 	requirements := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	firstMessage := f.InsertMessage(t, "captured-upper", "email", f.AliceID,
 		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 	key := brieftest.ConversationCursorKey(f.AlicePersonID)
@@ -565,7 +565,7 @@ func TestPersonSweepReconciliationStopsAtCapturedUpperKey(t *testing.T) {
 func TestPersonSweepCursorMutationRequiresLeasePerson(t *testing.T) {
 	requirements := require.New(t)
 	f := brieftest.NewJournal(t, true, true)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	f.InsertMessage(t, "lease-person-alice", "email", f.AliceID,
 		time.Date(2026, 8, 23, 11, 0, 0, 0, time.UTC))
 	f.InsertMessage(t, "lease-person-bob", "email", f.BobID,
@@ -603,7 +603,7 @@ func TestEnsurePersonSweepWorkPublishesClaimableWorkForATrackedPerson(t *testing
 	checks := assert.New(t)
 	requirements := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	f.InsertMessage(t, "brief-work-1", "chat", f.AliceID,
 		time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC))
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
@@ -637,7 +637,7 @@ func TestAutomaticBriefWorkPreservesRetryBackoff(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := brieftest.NewJournal(t, true, false)
-	work := sweep.New(f.Store.Core())
+	work := sweep.New(f.Store)
 	lease, err := work.ClaimPersonSweep(t.Context(), personSweepBriefClaim(f.AlicePersonID))
 	require.NoError(err)
 	require.NotNil(lease)

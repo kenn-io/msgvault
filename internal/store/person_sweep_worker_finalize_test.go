@@ -55,7 +55,7 @@ func TestPersonSweepWorkerUnaccountableUsageFinalizesWithoutPendingLease(t *test
 
 	lease := parityClaim(t, f.store, "overflow-worker")
 	const runID = "run-parity-overflow"
-	_, err = sweep.New(f.store.Core()).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: runID,
+	_, err = sweep.New(f.store).StartPersonSweepRun(t.Context(), peoplesweep.StartRun{ID: runID,
 		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
 		ProgramFingerprint:  peoplesweep.ProgramFingerprint(),
 		CatalogFingerprint:  parityCatalogFingerprint(t, f),
@@ -118,7 +118,7 @@ func TestPersonSweepWorkerUnaccountableUsageFinalizesWithoutPendingLease(t *test
 	assert.Equal(reservedInput, attemptInput)
 	assert.Equal(reservedOutput, attemptOutput)
 
-	reclaimed, err := sweep.New(f.store.Core()).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
+	reclaimed, err := sweep.New(f.store).ClaimPersonSweep(t.Context(), peoplesweep.ClaimRequest{
 		WorkerID: "overflow-reclaimer", LeaseDuration: time.Hour,
 		AvailableAt: f.now.Add(time.Minute)})
 	require.NoError(err)

@@ -245,7 +245,7 @@ func TestPeopleSweepSchedulerRecoversJournalGap(t *testing.T) {
 	must.NoError(err)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	must.NoError(err)
-	_, err = sweep.New(st.Core()).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
+	_, err = sweep.New(st).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
 		PersonID: personID, SourceLane: profile.AllowedSources[0],
 		ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint,
 	}})

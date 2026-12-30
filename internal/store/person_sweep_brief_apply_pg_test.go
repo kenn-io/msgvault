@@ -62,7 +62,7 @@ func TestPostgreSQLEnsurePersonSweepWorkPublishesOneRowUnderConcurrency(t *testi
 		go func() {
 			ready.Done()
 			<-start
-			_, publishErr := sweep.New(f.store.Core()).EnsurePersonSweepWork(t.Context(), f.personID, true)
+			_, publishErr := sweep.New(f.store).EnsurePersonSweepWork(t.Context(), f.personID, true)
 			errs <- publishErr
 		}()
 	}

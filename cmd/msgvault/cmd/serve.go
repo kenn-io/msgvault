@@ -1522,7 +1522,7 @@ func recoverNativeOperationRunsAtStartup(ctx context.Context, st *store.Store, l
 	if err := st.RecoverOperationInvocations(ctx, recoveredAt); err != nil {
 		return fmt.Errorf("recover operation invocations at daemon startup: %w", err)
 	}
-	sweepRuns, err := sweep.New(st.Core()).RecoverPersonSweepRunsContext(ctx)
+	sweepRuns, err := sweep.New(st).RecoverPersonSweepRunsContext(ctx)
 	if err != nil {
 		return fmt.Errorf("recover person sweep runs at daemon startup: %w", err)
 	}
