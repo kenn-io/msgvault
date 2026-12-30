@@ -85,6 +85,13 @@ func (f *signInFixture) calendar(sourceType, email, id string) *store.Source {
 	return source
 }
 
+func (f *signInFixture) serviceAccountCalendar() {
+	f.t.Helper()
+	f.cfg.OAuth.Apps = map[string]config.OAuthApp{"robot": {ServiceAccountKey: "synthetic.json"}}
+	source := f.calendar(sourceTypeCalendar, signInTestEmail, "robot")
+	require.NoError(f.t, f.store.UpdateSourceOAuthApp(f.t.Context(), source.ID, sql.NullString{String: "robot", Valid: true}))
+}
+
 // remove deletes the source and then runs clean as remove-account does.
 func (f *signInFixture) remove(source *store.Source) string {
 	f.t.Helper()
@@ -187,12 +194,16 @@ func TestGoogleSignInUsedBySettings(t *testing.T) {
 			f.calendar(mscalendar.SourceType, signInTestEmail, "a")
 			f.cfg.GCal = []config.GCalSource{{Name: "work", Email: signInTestEmail}}
 		}},
+		// A calendar that uses a service account remains in both cases.
 		{name: "calendar settings override a service account", setup: func(f *signInFixture) {
-			f.cfg.OAuth.Apps = map[string]config.OAuthApp{"robot": {ServiceAccountKey: "synthetic.json"}, "user": {}}
-			source := f.calendar(sourceTypeCalendar, signInTestEmail, "robot")
-			require.NoError(f.t, f.store.UpdateSourceOAuthApp(f.t.Context(), source.ID, sql.NullString{String: "robot", Valid: true}))
+			f.serviceAccountCalendar()
+			f.cfg.OAuth.Apps["user"] = config.OAuthApp{}
 			f.cfg.GCal = []config.GCalSource{{Name: "work", Email: signInTestEmail, OAuthApp: "user"}}
-		}, gmail: "[[gcal]] entry work"},
+		}, gmail: "[[gcal]] entry work", calendar: "[[gcal]] entry work"},
+		{name: "calendar settings follow a service account", setup: func(f *signInFixture) {
+			f.serviceAccountCalendar()
+			f.cfg.GCal = []config.GCalSource{{Name: "work", Email: signInTestEmail}}
+		}},
 		{name: "Drive backup", setup: func(f *signInFixture) {
 			f.cfg.SynctechSMS.Sources = []config.SynctechSMSSource{{Name: "phone", Backend: "drive", GoogleAccount: signInTestEmail}}
 		}, gmail: "SMS backup from Google Drive phone", calendar: "SMS backup from Google Drive phone"},
@@ -373,6 +384,19 @@ func TestKeptGmailSignInWarnsAboutLeftoverSchedule(t *testing.T) {
 			assert.Equal(t, tc.warns, strings.Contains(output, "config.toml still schedules "+signInTestEmail))
 		})
 	}
+}
+
+// On a case-insensitive disk, or through a link, two spellings are one file.
+func TestLeftoverScheduleWarningFollowsTokenFile(t *testing.T) {
+	f := newSignInFixture(t)
+	f.cfg.Accounts = []config.AccountSchedule{{Email: signInTestUpper, Enabled: true, Schedule: "0 2 * * *"}}
+	f.calendar(sourceTypeCalendar, signInTestEmail, "primary")
+	f.saveToken(f.tokens(), signInTestEmail, signInTestClient)
+	if err := os.Link(f.tokens().TokenPath(signInTestEmail), f.tokens().TokenPath(signInTestUpper)); err != nil {
+		require.ErrorIs(t, err, os.ErrExist)
+	}
+	output := f.remove(f.source(sourceTypeGmail, signInTestEmail))
+	assert.Contains(t, output, "config.toml still schedules "+signInTestUpper)
 }
 
 // Every other provider keeps one sign-in for several accounts too.

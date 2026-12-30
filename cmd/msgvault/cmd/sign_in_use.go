@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -76,7 +77,8 @@ func signInUsers(
 }
 
 // signInCandidates lists live sources and the settings that need no source. The
-// removed account's own settings don't count, because removal leaves them behind.
+// removed account's own settings don't count once nothing else uses them, because
+// removal leaves them behind.
 func signInCandidates(ctx context.Context, s *store.Store, cfg *config.Config, kind, account string) ([]signInUser, error) {
 	sources, err := s.ListSourcesContext(ctx, "")
 	if err != nil {
@@ -110,8 +112,14 @@ func signInCandidates(ctx context.Context, s *store.Store, cfg *config.Config, k
 		}
 		users = append(users, user)
 	}
-	calendarsOf := func(kind, account string) bool {
-		return slices.ContainsFunc(users, func(user signInUser) bool { return user.kind == kind && user.account == account })
+	calendarsOf := func(kind, account string) []*store.Source {
+		var calendars []*store.Source
+		for _, user := range users {
+			if user.kind == kind && user.account == account {
+				calendars = append(calendars, user.source)
+			}
+		}
+		return calendars
 	}
 	var settings []signInUser
 	for _, entry := range cfg.Accounts {
@@ -129,15 +137,17 @@ func signInCandidates(ctx context.Context, s *store.Store, cfg *config.Config, k
 	}
 	for _, entry := range cfg.GCal {
 		email := normalizeCalendarAccountEmail(entry.Email)
-		if kind == sourceTypeCalendar && email == account {
+		google := calendarsOf(sourceTypeCalendar, email)
+		if kind == sourceTypeCalendar && email == account && len(google) == 0 {
 			continue
 		}
-		// As in the scheduled sync, an entry can stand for a Microsoft account only.
-		if calendarsOf(mscalendar.SourceType, email) && !calendarsOf(sourceTypeCalendar, email) && len(entry.Calendars) == 0 {
+		// As in the scheduled sync, an entry can stand for a Microsoft account
+		// only, and without an app of its own it signs in as its calendars do.
+		if len(google) == 0 && len(entry.Calendars) == 0 && len(calendarsOf(mscalendar.SourceType, email)) > 0 {
 			continue
 		}
 		settings = append(settings, signInUser{kind: sourceTypeCalendar, account: email,
-			app: entry.OAuthApp, name: "[[gcal]] entry " + entry.Name})
+			app: cmp.Or(entry.OAuthApp, calendarStoredOAuthApp(google)), name: "[[gcal]] entry " + entry.Name})
 	}
 	users = append(users, settings...)
 	for _, entry := range cfg.SynctechSMS.Sources {
@@ -214,7 +224,7 @@ func removeGoogleSignIn(cmd *cobra.Command, s *store.Store, cfg *config.Config, 
 	}
 	if use == signInTokenUsed {
 		if removedType == sourceTypeGmail {
-			warnLeftoverGmailSchedule(cmd, s, cfg, email)
+			warnLeftoverGmailSchedule(cmd, s, cfg, manager, email)
 		}
 		return
 	}
@@ -275,17 +285,17 @@ func googleSignInUse(ctx context.Context, cfg *config.Config, manager *oauth.Man
 
 // warnLeftoverGmailSchedule covers a removed account that is still scheduled.
 // Its sign-in still works, so the next run would add the account again.
-func warnLeftoverGmailSchedule(cmd *cobra.Command, s *store.Store, cfg *config.Config, email string) {
+func warnLeftoverGmailSchedule(cmd *cobra.Command, s *store.Store, cfg *config.Config, manager *oauth.Manager, email string) {
 	for _, entry := range cfg.ScheduledAccounts() {
-		if entry.Email != email {
+		if same, err := sameTokenFile(manager.TokenPath(entry.Email), manager.TokenPath(email)); err != nil || !same {
 			continue
 		}
-		if direct, err := schedulesGmailDirectly(cmd.Context(), s, email); err != nil || !direct {
-			return
+		if direct, err := schedulesGmailDirectly(cmd.Context(), s, entry.Email); err != nil || !direct {
+			continue
 		}
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 			"Warning: config.toml still schedules %s. Delete its [[accounts]] entry and restart the daemon, or the next scheduled sync adds the account again without its mail.\n",
-			email)
+			entry.Email)
 		return
 	}
 }
