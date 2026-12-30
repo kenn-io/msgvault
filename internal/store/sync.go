@@ -630,7 +630,7 @@ func (s *Store) startSyncOnce(
 			return 0, fmt.Errorf("acquire source %d sync execution lock: %w", sourceID, err)
 		}
 		defer func() {
-			if retErr != nil {
+			if retID == 0 {
 				retErr = errors.Join(retErr, s.abandonSyncExecutionLock(sourceID, executionLock))
 			}
 		}()
@@ -645,16 +645,7 @@ func (s *Store) startSyncOnce(
 		return 0, fmt.Errorf("begin write tx: %w", err)
 	}
 	committed := false
-	defer func() {
-		if !committed {
-			rollbackCtx, rollbackCancel := context.WithTimeout(
-				context.WithoutCancel(ctx),
-				manualTransactionCleanupTimeout,
-			)
-			defer rollbackCancel()
-			_, _ = conn.ExecContext(rollbackCtx, "ROLLBACK")
-		}
-	}()
+	defer rollbackManualUnlessDone(ctx, conn, &committed)
 
 	rebind := s.dialect.Rebind
 	now := s.dialect.Now()

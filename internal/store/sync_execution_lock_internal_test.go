@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"testing"
 
@@ -12,7 +13,50 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
+
+type panicSyncLogWriter struct{ skip int }
+
+func (w *panicSyncLogWriter) Write(p []byte) (int, error) {
+	if w.skip == 0 {
+		panic("log failed")
+	}
+	w.skip--
+	return len(p), nil
+}
+
+func TestSyncExecutionRetryAfterPanic(t *testing.T) {
+	for _, stage := range []string{"availability", "recovery", "removal"} {
+		t.Run(stage, func(t *testing.T) {
+			st := openTransactionTestStore(t)
+			source, err := st.GetOrCreateSource("beeper", "test-account")
+			require.NoError(t, err)
+			writer := &panicSyncLogWriter{}
+			if stage != "availability" {
+				writer.skip = 1 // Let the availability check finish.
+			}
+			logger := slog.New(slog.NewTextHandler(writer, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ctx := sqltrace.WithLogger(t.Context(), logger, sqltrace.Options{FullTrace: true})
+			require.PanicsWithValue(t, "log failed", func() {
+				switch stage {
+				case "availability":
+					_, _ = st.StartSyncContext(ctx, source.ID, "beeper")
+				case "recovery":
+					_, _ = st.AcquireSyncExecutionContext(ctx, source.ID)
+				case "removal":
+					_, _ = st.AcquireSourceRemovalLockContext(ctx, source.ID)
+				}
+			})
+			// The failed check must release both its row and the source
+			// reservation before the request ends.
+			assert.Zero(t, st.DB().Stats().InUse)
+			id, err := st.StartSyncContext(t.Context(), source.ID, "beeper")
+			require.NoError(t, err)
+			require.NoError(t, st.CompleteSyncContext(t.Context(), id, ""))
+		})
+	}
+}
 
 type failingSyncExecutionLock struct {
 	released bool

@@ -41,6 +41,14 @@ func newSyncExecutionLockState() *syncExecutionLockState {
 	}
 }
 
+func (state *syncExecutionLockState) clearReservations(sourceIDs []int64) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	for _, sourceID := range sourceIDs {
+		delete(state.bySource, sourceID)
+	}
+}
+
 // SyncExecution owns the process-level execution lock for one source. A
 // caller can create more than one durable sync run while retaining the same
 // ownership, as Gmail history recovery does for its full and catch-up phases.
@@ -57,13 +65,18 @@ type SyncExecution struct {
 // recovers rows left running by a worker that no longer owns the lock.
 func (s *Store) AcquireSyncExecutionContext(
 	ctx context.Context, sourceID int64,
-) (*SyncExecution, error) {
+) (execution *SyncExecution, retErr error) {
 	lock, err := s.acquireSyncExecutionLock(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if execution == nil {
+			retErr = errors.Join(retErr, s.abandonSyncExecutionLock(sourceID, lock))
+		}
+	}()
 	if err := s.recoverAbandonedSyncSource(ctx, sourceID); err != nil {
-		return nil, errors.Join(err, s.abandonSyncExecutionLock(sourceID, lock))
+		return nil, err
 	}
 	return &SyncExecution{store: s.withoutSyncScope(), sourceID: sourceID, lock: lock}, nil
 }
@@ -124,7 +137,7 @@ func (s *Store) acquireSyncExecutionLock(
 // lifecycle checks and the caller's transaction even with a two-connection pool.
 func (s *Store) acquireSyncExecutionLocks(
 	ctx context.Context, sourceIDs []int64,
-) (syncExecutionLock, error) {
+) (acquired syncExecutionLock, retErr error) {
 	base := s.withoutSyncScope()
 	state := base.syncExecutionLocks
 	if state == nil {
@@ -143,24 +156,33 @@ func (s *Store) acquireSyncExecutionLocks(
 	}
 	state.mu.Unlock()
 
-	lock, err := base.acquireBackendSyncExecutionLocks(ctx, sourceIDs)
-	state.mu.Lock()
-	for _, sourceID := range sourceIDs {
+	// Clear the reservations even if backend acquisition panics. An
+	// unreleased lock returned with an error must remain owned for Close.
+	var lock syncExecutionLock
+	defer func() {
 		if lock == nil {
-			delete(state.bySource, sourceID)
-		} else {
-			// Failed acquisition can leave cleanup pending. Keep its owner so
-			// store cleanup can retry without admitting another execution.
+			state.clearReservations(sourceIDs)
+		}
+	}()
+	lock, err := base.acquireBackendSyncExecutionLocks(ctx, sourceIDs)
+	if lock != nil {
+		state.mu.Lock()
+		for _, sourceID := range sourceIDs {
 			state.bySource[sourceID] = lock
 		}
+		state.mu.Unlock()
 	}
-	state.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if acquired == nil {
+			retErr = errors.Join(retErr, base.abandonSyncExecutionLocks(sourceIDs, lock))
+		}
+	}()
 	for _, sourceID := range sourceIDs {
 		if err := requireSourceWritableWith(boundQuerier{ctx: ctx, q: base.db}, sourceID); err != nil {
-			return nil, errors.Join(err, base.abandonSyncExecutionLocks(sourceIDs, lock))
+			return nil, err
 		}
 	}
 	return lock, nil
@@ -303,6 +325,13 @@ func (s *Store) releaseOwnedSyncExecutionLock(sourceID int64, lock syncExecution
 	return s.releaseOwnedSyncExecutionLocks([]int64{sourceID}, lock)
 }
 
+func syncExecutionReleaseError(sourceIDs []int64, err error) error {
+	if len(sourceIDs) == 1 {
+		return fmt.Errorf("release source %d sync execution lock: %w", sourceIDs[0], err)
+	}
+	return fmt.Errorf("release sources %v sync execution lock: %w", sourceIDs, err)
+}
+
 func (s *Store) releaseOwnedSyncExecutionLocks(sourceIDs []int64, lock syncExecutionLock) (bool, error) {
 	state := s.withoutSyncScope().syncExecutionLocks
 	if state == nil {
@@ -322,11 +351,7 @@ func (s *Store) releaseOwnedSyncExecutionLocks(sourceIDs []int64, lock syncExecu
 	}
 	released, err := lock.release()
 	if err != nil {
-		if len(sourceIDs) == 1 {
-			err = fmt.Errorf("release source %d sync execution lock: %w", sourceIDs[0], err)
-		} else {
-			err = fmt.Errorf("release sources %v sync execution lock: %w", sourceIDs, err)
-		}
+		err = syncExecutionReleaseError(sourceIDs, err)
 	}
 	if !released {
 		return false, err
