@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"reflect"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -93,6 +95,25 @@ func requestCancellationMiddleware(requestContext context.Context) sdkmcp.Middle
 			}
 			return next(ctx, method, req)
 		}
+	}
+}
+
+type httpRequestContextKey struct{}
+
+// httpRequestContextHandler lets a shared server find the request it is serving.
+// The SDK keeps context values but drops the request's cancellation and deadline.
+func httpRequestContextHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), httpRequestContextKey{}, r.Context())))
+	})
+}
+
+func httpRequestCancellationMiddleware(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+	return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+		if requestContext, ok := ctx.Value(httpRequestContextKey{}).(context.Context); ok {
+			return requestCancellationMiddleware(requestContext)(next)(ctx, method, req)
+		}
+		return next(ctx, method, req)
 	}
 }
 
@@ -249,27 +270,21 @@ func traceMiddleware(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 	}
 }
 
-// HTTP servers belong to one stateless request. Remove tools before the SDK
-// paginates its list, using the decoded method for every protocol version.
-func familyDiscoveryMiddleware(server *sdkmcp.Server, opts ServeOptions, allowWrites bool) sdkmcp.Middleware {
+// familyDiscoveryMiddleware hides tools for data the archive does not hold now.
+// All HTTP requests share the server, so filter the result and leave its
+// registered tools alone.
+func familyDiscoveryMiddleware(discover func(context.Context) *ArchiveFamilies) sdkmcp.Middleware {
 	return func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
-			if method == "tools/list" && opts.DiscoverFamilies != nil {
-				families := opts.DiscoverFamilies(ctx)
-				var hidden []string
-				for _, d := range operationCatalog(opts, nil) {
-					if !families.allows(d.name) {
-						hidden = append(hidden, d.name)
-					}
-				}
-				for _, d := range operationalCatalog(opts, allowWrites) {
-					if !families.allows(d.definition.name) {
-						hidden = append(hidden, d.definition.name)
-					}
-				}
-				server.RemoveTools(hidden...)
+			result, err := next(ctx, method, req)
+			if err != nil || discover == nil {
+				return result, err
 			}
-			return next(ctx, method, req)
+			if listed, ok := result.(*sdkmcp.ListToolsResult); ok {
+				families := discover(ctx)
+				listed.Tools = slices.DeleteFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return !families.allows(tool.Name) })
+			}
+			return result, nil
 		}
 	}
 }
