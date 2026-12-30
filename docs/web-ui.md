@@ -44,8 +44,8 @@ the theme and density, and on the ungrouped Messages table it also offers
 **Columns**. **Reader position** appears when the results area is at least 960
 pixels wide. You can also change the theme and density under **Appearance** in
 [Settings](#settings-and-restart-behavior). Your browser remembers them for each
-web address. By default, the address changes only if another program has taken
-its port when the daemon starts. To rule that out, set a fixed `server.api_port`.
+web address. By default, the port changes if the daemon's saved port is missing or
+unavailable when it starts. To keep the same port, set a fixed `server.api_port`.
 
 Global search works from every workspace. Press `/` outside a text field to
 focus the search box. In Messages and Files, results update as you type, and
