@@ -85,14 +85,13 @@ func (a *storeAPIAdapter) runImport(cmd *cobra.Command, dir string, operation fu
 	state := invocationFromContext(ctx)
 	cfg, logger, errOut := state.cfg, state.logger, cmd.ErrOrStderr()
 	settlePolicy := func(ctx context.Context) error {
-		file, err := config.ReadConfigFile(cfg.ConfigFilePath())
-		if err != nil {
-			return fmt.Errorf("load config: %w", err)
+		// The settings can change during a long import, so read them each time.
+		if file, err := config.ReadConfigFile(cfg.ConfigFilePath()); err == nil && file.Exists {
+			if saved, err := cfg.ReloadClientConfigFile(file); err == nil {
+				return initializeConversationPolicy(ctx, a.store, saved, time.Now())
+			}
 		}
-		if file.Exists {
-			return initializeConversationPolicy(ctx, a.store, cfg, time.Now())
-		}
-		// Without a configuration file, the archive keeps the policy it has.
+		// Without a readable configuration file, the archive keeps its policy.
 		settings, err := a.store.ConversationPolicySettingsContext(ctx)
 		if err != nil {
 			return fmt.Errorf("read retained conversation policy: %w", err)

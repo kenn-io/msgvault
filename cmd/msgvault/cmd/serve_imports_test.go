@@ -567,3 +567,28 @@ func TestDaemonImportKeepsPolicyWithoutConfigFile(t *testing.T) {
 	require.NoError(err)
 	require.Equal(75, got.MaxParticipants["slack"])
 }
+
+// A policy saved while an import runs must survive the import's last step.
+func TestDaemonImportKeepsPolicySavedDuringImport(t *testing.T) {
+	require := require.New(t)
+	f := newDaemonImportFixture(t)
+	save := func(limit int) {
+		require.NoError(os.WriteFile(f.cfg.ConfigFilePath(), fmt.Appendf(nil, "[slack]\nmax_participants = %d\n", limit), 0o600))
+	}
+	save(50)
+	export, err := filepath.Abs(filepath.Join("..", "..", "..", "internal", "slack", "testdata", "slackdump", "standard"))
+	require.NoError(err)
+	changed := false
+	err = f.adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"import-slackdump", "--me=UALICE", export}}, func(api.CLIRunEvent) error {
+		if !changed && f.count(t, "messages") > 0 {
+			changed = true
+			save(75)
+		}
+		return nil
+	})
+	require.NoError(err)
+	require.True(changed, "the import reports progress after its first message")
+	got, err := f.store.ConversationPolicySettingsContext(t.Context())
+	require.NoError(err)
+	require.Equal(75, got.MaxParticipants["slack"])
+}
