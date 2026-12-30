@@ -28,8 +28,8 @@ import (
 //
 // Replace the next line with each bump. If two branches take the same version
 // and the schema stays the same, only this line makes Git report a conflict.
-// 7.1.0 answers message_hidden for the ID of a message that deduplication hid.
-const APISchemaVersion = "7.1.0"
+// 8.0.0 removes web.theme and web.density from the settings API.
+const APISchemaVersion = "8.0.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

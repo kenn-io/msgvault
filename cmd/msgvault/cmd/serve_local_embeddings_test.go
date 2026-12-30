@@ -474,12 +474,12 @@ func TestLocalEmbeddingsSetupDeadlineCancelsWaitingInitialization(t *testing.T) 
 
 func TestLocalEmbeddingsSetupFailureKeepsSavedSettings(t *testing.T) {
 	for _, tc := range []struct {
-		name, wantError, suffix, wantTheme string
-		wantConflict                       bool
-		arrange                            func(*testing.T, *localActivationFixture, []byte)
+		name, wantError, suffix, wantMode string
+		wantConflict                      bool
+		arrange                           func(*testing.T, *localActivationFixture, []byte)
 	}{
 		{
-			name: "download", wantError: "connection interrupted", wantTheme: "system",
+			name: "download", wantError: "connection interrupted", wantMode: "full_text",
 			arrange: func(_ *testing.T, f *localActivationFixture, _ []byte) {
 				f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
 					return embedlocal.Installation{}, errors.New("connection interrupted")
@@ -488,7 +488,7 @@ func TestLocalEmbeddingsSetupFailureKeepsSavedSettings(t *testing.T) {
 		},
 		{
 			name: "config conflict", wantError: "Settings changed during setup. Turn on to retry.",
-			wantConflict: true, suffix: "\n[web]\ntheme = \"dark\"\n", wantTheme: "dark",
+			wantConflict: true, suffix: "\n[web]\ndefault_search_mode = \"hybrid\"\n", wantMode: "hybrid",
 			arrange: func(t *testing.T, f *localActivationFixture, expected []byte) {
 				t.Helper()
 				install := f.controller.install
@@ -499,7 +499,7 @@ func TestLocalEmbeddingsSetupFailureKeepsSavedSettings(t *testing.T) {
 			},
 		},
 		{
-			name: "endpoint gone", wantError: "local server unavailable", wantTheme: "system",
+			name: "endpoint gone", wantError: "local server unavailable", wantMode: "full_text",
 			arrange: func(_ *testing.T, f *localActivationFixture, _ []byte) {
 				endpoint := localEmbeddingEndpoint
 				f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
@@ -539,7 +539,7 @@ func TestLocalEmbeddingsSetupFailureKeepsSavedSettings(t *testing.T) {
 			require.NoError(err)
 			loaded, err := f.cfg.ReloadConfigFile(snapshot)
 			require.NoError(err)
-			require.Equal(tc.wantTheme, loaded.Web.Theme)
+			require.Equal(tc.wantMode, loaded.Web.DefaultSearchMode)
 			require.True(loaded.Vector.Embeddings.LocalOnly)
 		})
 	}
