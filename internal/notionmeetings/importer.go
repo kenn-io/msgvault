@@ -213,6 +213,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	scopedStore := imp.store.ScopedToSync(source.ID, syncID)
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			retErr = errors.New("unexpected internal failure")
+		}
 		if retErr != nil {
 			_ = scopedStore.FailSyncWithCheckpoint(syncID, retErr.Error(), sum.checkpoint(checkpointPage))
 		}

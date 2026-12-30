@@ -77,6 +77,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return &store.Checkpoint{MessagesProcessed: sum.MeetingsProcessed, MessagesAdded: sum.MeetingsAdded, MessagesUpdated: sum.MeetingsUpdated, ErrorsCount: sum.Errors}
 	}
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			retErr = errors.New("unexpected internal failure")
+		}
 		if retErr != nil {
 			// Keep the cancellation in the message so a stopped scan with no
 			// meeting errors is not counted as a failed sync.

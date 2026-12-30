@@ -256,6 +256,10 @@ func (i *Importer) Import(ctx context.Context, opts ImportOptions) (summary *Imp
 		return scoped.UpdateSyncCheckpoint(runID, cp)
 	}
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			err = errors.New("unexpected internal failure")
+		}
 		if err != nil {
 			err = errors.Join(err, scoped.FailSyncWithCheckpoint(runID, err.Error(), cp))
 		}

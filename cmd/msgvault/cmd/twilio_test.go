@@ -9,8 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +88,7 @@ func TestFinishTwilioSyncRefreshesAfterWrites(t *testing.T) {
 
 func TestTwilioCommandsUseDaemonRunner(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
-	for _, command := range []*cobra.Command{addTwilioCmd, newSyncTwilioCmd(&callSyncFlags{})} {
+	for _, command := range []*cobra.Command{newAddTwilioCmd(), newSyncTwilioCmd(&callSyncFlags{})} {
 		t.Run(command.Name(), func(t *testing.T) {
 			server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
 				assert.Equal(t, []string{command.Name(), "work"}, req.Args)
@@ -108,7 +106,6 @@ func TestTwilioCommandsUseDaemonRunner(t *testing.T) {
 
 func TestTwilioAddRegistersPrimaryIdentity(t *testing.T) {
 	require := require.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Twilio = []config.TwilioSource{{Identifier: "work", AccountEmail: "owner@example.com", AccountSID: "AC00000000000000000000000000000001", AuthToken: "synthetic-token"}}
@@ -122,13 +119,9 @@ func TestTwilioAddRegistersPrimaryIdentity(t *testing.T) {
 		opts.Endpoints = map[string]string{"voice": server.URL}
 		return twilio.NewClient(opts)
 	}
-	cmd := &cobra.Command{}
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	require.NoError(addTwilioCmd.RunE(cmd, []string{"work"}))
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(st.Close()) })
+	st := testutil.NewTestStore(t)
+	_, stderr, err := runMeetingCLI(t, &storeAPIAdapter{config: cfg, store: st}, "add-twilio", "work")
+	require.NoError(err, "%s", stderr)
 	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), "twilio", "work")
 	require.NoError(err)
 	identities, err := st.ListAccountIdentitiesContext(t.Context(), source.ID)
@@ -202,7 +195,7 @@ func TestTwilioSyncPrintsResumeHint(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
-			out, _, err := runManualCallSync(t, twilioSyncFixture(t, tc.status, tc.audio), "sync-twilio", "work", "--limit=1")
+			out, _, err := runMeetingCLI(t, twilioSyncFixture(t, tc.status, tc.audio), "sync-twilio", "work", "--limit=1")
 			assert.Equal(tc.wantErr, err != nil)
 			for _, want := range tc.want {
 				assert.Contains(out, want)
@@ -226,7 +219,7 @@ func TestSyncTwilioRunsEverySourceAndRefreshesOnce(t *testing.T) {
 	require.NoError(t, err)
 	refreshes := 0
 	adapter.cacheJobs = daemonanalytics.NewJobs(t.Context(), nil, nil, func(context.Context, daemonanalytics.RefreshMode) error { refreshes++; return nil })
-	out, stderr, err := runManualCallSync(t, adapter, "source", "twilio", "sync", "--build-cache")
+	out, stderr, err := runMeetingCLI(t, adapter, "source", "twilio", "sync", "--build-cache")
 	require.True(t, adapter.cacheJobs.WaitContext(t.Context()))
 	require.EqualError(t, err, cliSubprocessExitSentinel)
 	assert.Contains(stderr, "twilio sync no-credentials failed")
@@ -298,11 +291,11 @@ func TestConfiguredTwilioSyncSkipsRetiredSourceBeforeClientCreation(t *testing.T
 func TestManualTwilioSyncRetiredSource(t *testing.T) {
 	cfg, st := retiredTwilioFixture(t)
 	adapter := &storeAPIAdapter{config: cfg, store: st}
-	out, stderr, err := runManualCallSync(t, adapter, "sync-twilio")
+	out, stderr, err := runMeetingCLI(t, adapter, "sync-twilio")
 	require.NoError(t, err)
 	assert.Empty(t, out)
 	assert.Empty(t, stderr)
-	out, stderr, err = runManualCallSync(t, adapter, "sync-twilio", "history")
+	out, stderr, err = runMeetingCLI(t, adapter, "sync-twilio", "history")
 	require.EqualError(t, err, cliSubprocessExitSentinel)
 	assert.Empty(t, out)
 	assert.Contains(t, stderr, `twilio source "history" is retired`)

@@ -237,7 +237,7 @@ func pendingTranscriptSlice(pendingByID map[string]pendingTranscript) []pendingT
 }
 
 // Import runs a full or incremental import for the configured account.
-func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSummary, error) {
+func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportSummary, err error) {
 	start := imp.now()
 	src, err := imp.store.GetOrCreateSource(SourceType, opts.Identifier)
 	if err != nil {
@@ -272,6 +272,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 	imp = &scoped
 	var hardErrors []error
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			err = errors.New("unexpected internal failure")
+		}
 		if err != nil {
 			_ = imp.store.FailSyncWithCheckpoint(syncID, err.Error(), &store.Checkpoint{
 				MessagesProcessed: sum.MeetingsProcessed,

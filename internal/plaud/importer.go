@@ -167,6 +167,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			retErr = errors.New("unexpected internal failure")
+		}
 		sum.Duration = imp.now().UTC().Sub(started)
 		if retErr != nil {
 			retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(run, retErr.Error(), checkpoint()))

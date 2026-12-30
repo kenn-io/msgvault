@@ -33,7 +33,7 @@ func callSyncConfig(t *testing.T) *config.Config {
 	return cfg
 }
 
-func runManualCallSync(t *testing.T, a *storeAPIAdapter, args ...string) (string, string, error) {
+func runMeetingCLI(t *testing.T, a *storeAPIAdapter, args ...string) (string, string, error) {
 	t.Helper()
 	require.NoError(t, a.config.Save())
 	var out, stderr strings.Builder
@@ -137,7 +137,7 @@ func TestCallSyncUsesRunningArchive(t *testing.T) {
 func TestCallSyncSQLDiagnostics(t *testing.T) {
 	a := twilioSyncFixture(t, "processing", http.StatusOK)
 	for _, flag := range []string{"--log-sql", "--verbose", "--log-level=debug"} {
-		_, stderr, err := runManualCallSync(t, a, "sync-twilio", flag)
+		_, stderr, err := runMeetingCLI(t, a, "sync-twilio", flag)
 		require.NoError(t, err)
 		assert.Contains(t, stderr, "FROM sources")
 		assert.NotContains(t, stderr, "synthetic-token")
@@ -145,7 +145,7 @@ func TestCallSyncSQLDiagnostics(t *testing.T) {
 			assert.Contains(t, stderr, "sql tx begin")
 		}
 	}
-	_, stderr, err := runManualCallSync(t, a, "sync-twilio")
+	_, stderr, err := runMeetingCLI(t, a, "sync-twilio")
 	require.NoError(t, err)
 	assert.NotContains(t, stderr, "FROM sources")
 }
@@ -158,7 +158,7 @@ func TestCallSyncProviderTimeout(t *testing.T) {
 		})}
 		return twilio.NewClient(opts)
 	}
-	_, stderr, err := runManualCallSync(t, a, "sync-twilio", "--log-sql")
+	_, stderr, err := runMeetingCLI(t, a, "sync-twilio", "--log-sql")
 	require.EqualError(t, err, cliSubprocessExitSentinel)
 	assert.Contains(t, stderr, "read response: context deadline exceeded")
 	assert.NotContains(t, stderr, "daemon status")
@@ -189,12 +189,12 @@ func TestCallSyncPanicReleasesSource(t *testing.T) {
 		opts.HTTPClient = &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) { panic("sensitive payload") })}
 		return twilio.NewClient(opts)
 	}
-	out, stderr, err := runManualCallSync(t, adapter, "sync-twilio")
+	out, stderr, err := runMeetingCLI(t, adapter, "sync-twilio")
 	require.EqualError(t, err, cliSubprocessExitSentinel)
 	assert.NotContains(t, out+stderr, "sensitive payload")
 	assert.Contains(t, stderr, "unexpected internal failure")
 	newTwilioClient = open
-	out, stderr, err = runManualCallSync(t, adapter, "sync-twilio")
+	out, stderr, err = runMeetingCLI(t, adapter, "sync-twilio")
 	require.NoError(t, err, "%s", stderr)
 	assert.Contains(t, out, "Meetings added:     2")
 }

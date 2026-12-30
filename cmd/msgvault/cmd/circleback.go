@@ -13,14 +13,8 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/meetingsync"
 	"go.kenn.io/msgvault/internal/store"
-)
-
-var (
-	syncCirclebackLimit int
-	syncCirclebackAfter string
-	syncCirclebackFull  bool
-	syncCirclebackProbe bool
 )
 
 const circlebackConfigHint = `Add to your config.toml:
@@ -170,11 +164,12 @@ func runAddCirclebackLocal(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-var syncCirclebackCmd = &cobra.Command{
-	Use:     "sync-circleback [identifier]",
-	PreRunE: refuseBlankFlags("after"),
-	Short:   "Sync Circleback meetings, notes, and transcripts",
-	Long: `Sync meetings, notes, action items, and transcripts from Circleback.
+func newSyncCirclebackCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "sync-circleback [identifier]",
+		PreRunE: refuseBlankFlags("after"),
+		Short:   "Sync Circleback meetings, notes, and transcripts",
+		Long: `Sync meetings, notes, action items, and transcripts from Circleback.
 
 Incremental by default: each run searches from 48 hours before the last
 successful run's newest meeting, so late edits are picked up; re-fetched
@@ -193,97 +188,53 @@ Examples:
   msgvault sync-circleback you@example.com --limit 5
   msgvault sync-circleback --full --after 2024-01-01
   msgvault sync-circleback --probe`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		state := invocationFromCommand(cmd)
-		if state == nil || state.cfg == nil {
-			return errors.New("configuration is unavailable")
-		}
-		cfg := state.cfg
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
+		Args: cobra.MaximumNArgs(1),
+		RunE: runDaemonCLICommandHTTPFromCobra,
+	}
 
-		sources, err := circlebackSources(cfg).selected(args)
-		if err != nil {
-			return err
-		}
+	cmd.Flags().Int("limit", 0,
+		"max newly searched meetings per partial run; maintenance items are additional; an unlimited run is required to complete sync (0 = unlimited)")
+	cmd.Flags().String("after", "", "full-sync only meetings after this date (YYYY-MM-DD; implies --full)")
+	cmd.Flags().Bool("full", false, "ignore the stored creation watermark and re-fetch every meeting (repairs existing rows in place)")
+	cmd.Flags().Bool("probe", false, "print the MCP tool inventory and a sample result instead of syncing")
+	return addManualSyncCacheFlags(cmd)
+}
 
-		var after time.Time
-		if syncCirclebackAfter != "" {
-			t, err := time.Parse("2006-01-02", syncCirclebackAfter)
-			if err != nil {
-				return usageErr(cmd, fmt.Errorf("invalid --after %q (expected YYYY-MM-DD): %w", syncCirclebackAfter, err))
+func (a *storeAPIAdapter) syncCircleback(cmd *cobra.Command, args []string) error {
+	state := invocationFromCommand(cmd)
+	cfg := state.cfg
+	ctx := cmd.Context()
+	sources, err := circlebackSources(cfg).selected(args)
+	if err != nil {
+		return err
+	}
+	opts, err := manualMeetingOptions(cmd)
+	if err != nil {
+		return err
+	}
+	if probe, _ := cmd.Flags().GetBool("probe"); probe {
+		return probeCircleback(cmd, &sources[0])
+	}
+	for _, src := range sources {
+		opts.Identifier = src.Identifier
+		opts.AccountEmail, err = src.EffectiveAccountEmail()
+		var sum *circleback.ImportSummary
+		if err == nil && ctx.Err() == nil {
+			if err := writeMeetingSyncStart(cmd, "Circleback", src.Identifier); err != nil {
+				return err
 			}
-			after = t.UTC()
-		}
-
-		if syncCirclebackProbe {
-			src := sources[0]
-			return probeCircleback(cmd, &src)
-		}
-
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		dbPath := cfg.DatabaseDSN()
-
-		ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping Circleback sync...")
-		defer stop()
-
-		var pendingWrites int64
-		finish := func(identifier string, err error) error {
-			return meetingSyncRun{
-				provider: "circleback", identifier: identifier, writes: pendingWrites,
-				err: err, canceled: circlebackCanceled(ctx, err),
-			}.finish(func() error { return rebuildCacheAfterManualSync(dbPath, state) })
-		}
-		for i := range sources {
-			src := sources[i]
-			accountEmail, err := src.EffectiveAccountEmail()
-			if err != nil {
-				return finish(src.Identifier, err)
-			}
-			if ctx.Err() != nil {
-				return finish(src.Identifier, nil)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing Circleback for %s\n\n", src.Identifier)
-
-			mgr := circlebackManager(&src, state)
-			session, err := circleback.Connect(ctx, mgr.Endpoint(), mgr.Handler(src.Identifier))
-			if err != nil {
-				return finish(src.Identifier, err)
-			}
-			imp := circleback.NewImporter(s, session).WithLocation(dayLocation(state))
-			sum, err := imp.Import(ctx, circleback.ImportOptions{
-				Identifier:   src.Identifier,
-				AccountEmail: accountEmail,
-				Full:         syncCirclebackFull || !after.IsZero(),
-				Limit:        syncCirclebackLimit,
-				CreatedAfter: after,
-				Progress:     func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) },
-			})
-			if sum != nil {
-				pendingWrites += sum.MeetingsAdded + sum.MeetingsUpdated
-			}
-			_ = session.Close()
+			sum, err = opts.Circleback(ctx, a.store, circlebackManager(&src, state))
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-circleback to resume.")
 			}
-			if finishErr := finish(src.Identifier, err); finishErr != nil {
-				return finishErr
-			}
-
-			writeCirclebackSummary(cmd.OutOrStdout(), sum)
 		}
-
-		if ctx.Err() != nil {
-			return finish(sources[len(sources)-1].Identifier, nil)
+		run := meetingSyncRun{provider: "circleback", identifier: src.Identifier, err: err, canceled: circlebackCanceled(ctx, err)}
+		if err := run.finish(nil); err != nil {
+			return err
 		}
-		return rebuildCacheAfterManualSync(dbPath, state)
-	},
+		writeCirclebackSummary(cmd.OutOrStdout(), sum)
+	}
+	return ctx.Err()
 }
 
 // circlebackCanceled reports cancellation from the run's context or from an
@@ -381,17 +332,11 @@ func runConfiguredCirclebackSync(ctx context.Context, st *store.Store, src confi
 	if err != nil {
 		return recordSyncAttempt(ctx, circleback.SourceType, src.Identifier, err)
 	}
-	mgr := circleback.NewManager(src.Endpoint, state.cfg.TokensDir(), state.logger)
-	session, err := circleback.Connect(ctx, mgr.Endpoint(), mgr.Handler(src.Identifier))
-	if err != nil {
+	opts := meetingsync.Options{Identifier: src.Identifier, AccountEmail: accountEmail, Location: dayLocation(state)}
+	sum, err := opts.Circleback(ctx, st, circlebackManager(&src, state))
+	if sum == nil && err != nil {
 		return recordSyncAttempt(ctx, circleback.SourceType, src.Identifier, err)
 	}
-	defer func() { _ = session.Close() }()
-	imp := circleback.NewImporter(st, session).WithLocation(dayLocation(state))
-	sum, err := imp.Import(ctx, circleback.ImportOptions{
-		Identifier:   src.Identifier,
-		AccountEmail: accountEmail,
-	})
 	var writes int64
 	if sum != nil {
 		writes = sum.MeetingsAdded + sum.MeetingsUpdated
@@ -405,11 +350,5 @@ func runConfiguredCirclebackSync(ctx context.Context, st *store.Store, src confi
 }
 
 func init() {
-	syncCirclebackCmd.Flags().IntVar(&syncCirclebackLimit, "limit", 0,
-		"max newly searched meetings per partial run; maintenance items are additional; an unlimited run is required to complete sync (0 = unlimited)")
-	syncCirclebackCmd.Flags().StringVar(&syncCirclebackAfter, "after", "", "full-sync only meetings after this date (YYYY-MM-DD; implies --full)")
-	syncCirclebackCmd.Flags().BoolVar(&syncCirclebackFull, "full", false, "ignore the stored creation watermark and re-fetch every meeting (repairs existing rows in place)")
-	syncCirclebackCmd.Flags().BoolVar(&syncCirclebackProbe, "probe", false, "print the MCP tool inventory and a sample result instead of syncing")
-	rootCmd.AddCommand(newAddCirclebackCmd())
-	rootCmd.AddCommand(addManualSyncCacheFlags(syncCirclebackCmd))
+	rootCmd.AddCommand(newAddCirclebackCmd(), newSyncCirclebackCmd())
 }

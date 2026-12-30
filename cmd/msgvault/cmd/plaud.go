@@ -6,16 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/signal"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/meetingsync"
 	"go.kenn.io/msgvault/internal/plaud"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -269,45 +267,28 @@ Cloud Sync and Plaud transcription must already be enabled; audio is not downloa
 	cmd.Flags().Bool("probe", false, "print tool schemas and counts without meeting content")
 	return addManualSyncCacheFlags(cmd)
 }
-func plaudImportOptions(cmd *cobra.Command) (plaud.ImportOptions, error) {
-	limit, err := cmd.Flags().GetInt("limit")
-	if err != nil {
-		return plaud.ImportOptions{}, fmt.Errorf("read Plaud limit flag: %w", err)
+
+func plaudImportOptions(cmd *cobra.Command) (meetingsync.Options, error) {
+	if limit, _ := cmd.Flags().GetInt("limit"); limit < 0 {
+		return meetingsync.Options{}, usageErr(cmd, errors.New("--limit must be nonnegative"))
 	}
-	if limit < 0 {
-		return plaud.ImportOptions{}, usageErr(cmd, errors.New("--limit must be nonnegative"))
-	}
-	full, err := cmd.Flags().GetBool("full")
-	if err != nil {
-		return plaud.ImportOptions{}, fmt.Errorf("read Plaud full flag: %w", err)
-	}
-	after, err := cmd.Flags().GetString("after")
-	if err != nil {
-		return plaud.ImportOptions{}, fmt.Errorf("read Plaud after flag: %w", err)
-	}
-	opts := plaud.ImportOptions{Limit: limit, Full: full}
-	if after != "" {
-		date, err := time.Parse("2006-01-02", after)
-		if err != nil {
-			return opts, usageErr(cmd, fmt.Errorf("invalid --after %q (expected YYYY-MM-DD): %w", after, err))
-		}
-		opts.CreatedAfter = &date
-		opts.Full = true
-	}
-	return opts, nil
+	return manualMeetingOptions(cmd)
 }
+
 func runSyncPlaud(cmd *cobra.Command, args []string) error {
+	if _, err := plaudImportOptions(cmd); err != nil {
+		return err
+	}
+	return runDaemonCLICommandHTTPFromCobra(cmd, args)
+}
+
+func (a *storeAPIAdapter) syncPlaud(cmd *cobra.Command, args []string) error {
 	opts, err := plaudImportOptions(cmd)
 	if err != nil {
 		return err
 	}
 	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	}
+	ctx := cmd.Context()
 	var sources []config.PlaudSource
 	if len(args) > 0 || len(state.cfg.Plaud) == 1 {
 		src, err := resolvePlaudSource(args, state.cfg)
@@ -332,66 +313,34 @@ func runSyncPlaud(cmd *cobra.Command, args []string) error {
 		}
 		return probePlaud(cmd, src)
 	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
+	explicit := len(args) > 0
+	sources, err = resolvePlaudSyncSources(ctx, a.store, sources, explicit)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
-	explicitSource := len(args) > 0
-	sources, err = resolvePlaudSyncSources(cmd.Context(), st, sources, explicitSource)
-	if err != nil {
-		return err
-	}
-	if len(sources) == 0 {
-		return nil
-	}
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	total := &plaud.ImportSummary{}
-	refresh := func() error { return rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state) }
 	for _, src := range sources {
-		if err = registeredPlaudSource(ctx, st, src); err != nil {
-			if errors.Is(err, store.ErrSourceRetired) && !explicitSource {
+		if err = registeredPlaudSource(ctx, a.store, src); err != nil {
+			if errors.Is(err, store.ErrSourceRetired) && !explicit {
 				continue
 			}
-			return finishPlaudImport(ctx, src.Identifier, total, err, refresh)
+			return finishPlaudImport(ctx, src.Identifier, nil, err, nil)
 		}
-		if err = ctx.Err(); err != nil {
-			return finishPlaudImport(ctx, src.Identifier, total, err, refresh)
+		if ctx.Err() != nil {
+			return finishPlaudImport(ctx, src.Identifier, nil, ctx.Err(), nil)
 		}
-		email, emailErr := src.EffectiveAccountEmail()
-		if emailErr != nil {
-			return finishPlaudImport(ctx, src.Identifier, total, emailErr, refresh)
-		}
-		mgr := plaudManager(&src, state)
-		session, connectErr := plaud.Connect(ctx, mgr.Endpoint(), mgr.Handler(src.Identifier))
-		if connectErr != nil {
-			return finishPlaudImport(ctx, src.Identifier, total, connectErr, refresh)
-		}
-		runOpts := opts
-		runOpts.Identifier = src.Identifier
-		runOpts.AccountEmail = email
-		runOpts.Progress = func(current, count int, title string) {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %d/%d %s\n", current, count, title)
-		}
-		sum, importErr := plaud.NewImporter(st, session).WithLocation(dayLocation(state)).Import(ctx, runOpts)
-		_ = session.Close()
-		if sum != nil {
-			total.MeetingsAdded += sum.MeetingsAdded
-			total.MeetingsUpdated += sum.MeetingsUpdated
-		}
-		if err = finishPlaudImport(ctx, src.Identifier, total, importErr, refresh); err != nil {
+		opts.AccountEmail, _ = src.EffectiveAccountEmail()
+		opts.Identifier = src.Identifier
+		sum, err := opts.Plaud(ctx, a.store, plaudManager(&src, state))
+		if err = finishPlaudImport(ctx, src.Identifier, sum, err, nil); err != nil {
 			return err
 		}
 		if sum != nil {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Plaud %s: %d processed, %d added, %d updated (%s)\n", src.Identifier, sum.MeetingsProcessed, sum.MeetingsAdded, sum.MeetingsUpdated, sum.Duration.Round(time.Second))
 		}
 	}
-	if err = ctx.Err(); err != nil {
-		return finishPlaudImport(ctx, sources[len(sources)-1].Identifier, total, err, refresh)
-	}
-	return refresh()
+	return ctx.Err()
 }
+
 func registeredPlaudSource(ctx context.Context, st *store.Store, src config.PlaudSource) error {
 	// The lookup is a short local read. It ignores cancellation, as it did
 	// before, so a canceled run still reports a missing registration.
@@ -454,13 +403,11 @@ func runConfiguredPlaudSync(ctx context.Context, st *store.Store, src config.Pla
 	if err != nil {
 		return recordSyncAttempt(ctx, sourceTypePlaud, src.Identifier, err)
 	}
-	mgr := plaudManager(&src, state)
-	session, err := plaud.Connect(ctx, mgr.Endpoint(), mgr.Handler(src.Identifier))
-	if err != nil {
+	opts := meetingsync.Options{Identifier: src.Identifier, AccountEmail: email, Location: dayLocation(state), Limit: src.Limit}
+	sum, err := opts.Plaud(ctx, st, plaudManager(&src, state))
+	if sum == nil && err != nil {
 		return recordSyncAttempt(ctx, sourceTypePlaud, src.Identifier, err)
 	}
-	defer func() { _ = session.Close() }()
-	sum, err := plaud.NewImporter(st, session).WithLocation(dayLocation(state)).Import(ctx, plaud.ImportOptions{Identifier: src.Identifier, AccountEmail: email, Limit: src.Limit})
 	return finishScheduledPlaudImport(ctx, src.Identifier, sum, err, rebuildCacheAfterScheduledSync)
 }
 func finishScheduledPlaudImport(ctx context.Context, identifier string, sum *plaud.ImportSummary, importErr error, refresh func(context.Context, string) error) error {

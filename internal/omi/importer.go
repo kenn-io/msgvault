@@ -162,6 +162,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	st := imp.store.ScopedToSync(src.ID, syncID)
 	defer func() {
+		// Release the source lock through the normal failure checkpoint.
+		if recover() != nil {
+			retErr = errors.New("unexpected internal failure")
+		}
 		sum.Duration = time.Since(start)
 		if retErr != nil {
 			paused := syncPaused(ctx, retErr)
