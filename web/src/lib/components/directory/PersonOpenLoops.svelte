@@ -61,6 +61,11 @@
           if (controller.signal.aborted) return;
           if (!data) throw new Error('Open loops are unavailable.');
           const page = data.items ?? [];
+          if (action === 'page' && data.coverage_incomplete && page.length === 0) {
+            coverageIncomplete = true;
+            retry = action;
+            return;
+          }
           rows.push(...page);
           incomplete ||= Boolean(data.coverage_incomplete);
           const end = page.at(-1);
@@ -69,10 +74,6 @@
               !page.some((item) => item.anchor_message_id === last.anchor_message_id)) {
             cursor = data.next_cursor;
             continue;
-          }
-          if (action === 'check' && incomplete && rows.length < items.length) {
-            retry = action;
-            return;
           }
           items = rows;
           nextCursor = data.next_cursor;

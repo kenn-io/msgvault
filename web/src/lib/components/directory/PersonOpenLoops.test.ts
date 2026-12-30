@@ -103,10 +103,10 @@ describe("PersonOpenLoops", () => {
     const last = loop(201, "reply_owed", "Can you call me?");
     const first = { items, truncated: true, next_cursor: "page-two" };
     const fetcher = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ ...first, coverage_incomplete: true }))
+      .mockResolvedValueOnce(Response.json({ ...first, skipped_unparseable: 2 }))
+      .mockResolvedValueOnce(Response.json({ items: [], coverage_incomplete: true, skipped_unparseable: 0 }))
       .mockRejectedValueOnce(new Error("temporary failure"))
       .mockResolvedValueOnce(Response.json({ items: [last] }))
-      .mockResolvedValueOnce(Response.json({ items: items.slice(0, 100), coverage_incomplete: true }))
       .mockResolvedValueOnce(Response.json(first))
       .mockRejectedValueOnce(new Error("temporary failure"))
       .mockResolvedValueOnce(Response.json({ ...first, next_cursor: "refreshed" }))
@@ -120,6 +120,11 @@ describe("PersonOpenLoops", () => {
     expect(screen.getByText("200+ open")).toBeDefined();
     expect(fetcher).toHaveBeenCalledTimes(1);
     more.click();
+    await screen.findByRole("button", { name: "Check more" });
+    expect(screen.getByText("200+ open")).toBeDefined();
+    expect(screen.getByText(/2 messages could not be read/)).toBeDefined();
+    screen.getByRole("button", { name: "Show more" }).click();
+    await tick();
     expect((await screen.findByRole("alert")).textContent).toContain("Couldn't load more");
     expect(screen.getAllByRole("link")).toHaveLength(200);
     more.click();
@@ -133,14 +138,10 @@ describe("PersonOpenLoops", () => {
       expect(url.searchParams.get("cursor")).toBe(first.next_cursor);
     }
 
-    // Neither a short, incomplete scan nor a failed second page should hide loaded loops.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      screen.getByRole("button", { name: "Check more" }).click();
-      await tick();
-      expect((await screen.findByRole("alert")).textContent).toContain("Couldn't check more");
-      expect(screen.getByText("201 open")).toBeDefined();
-      expect(screen.getByText("Can you call me?")).toBeDefined();
-    }
+    screen.getByRole("button", { name: "Check more" }).click();
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't check more");
+    expect(screen.getByText("201 open")).toBeDefined();
+    expect(screen.getByText("Can you call me?")).toBeDefined();
     screen.getByRole("button", { name: "Check more" }).click();
     await screen.findByText("202 open");
     expect(screen.getByText("Can you call me?")).toBeDefined();
