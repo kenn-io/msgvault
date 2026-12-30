@@ -2399,9 +2399,7 @@ func (a *storeAPIAdapter) RunCLICommand(
 	emit func(api.CLIRunEvent) error,
 ) error {
 	ctx = a.invocationContext(ctx)
-	return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
-		return a.runCLICommandWithRunner(ctx, req, emit, a.runChild)
-	})
+	return a.runCLICommandWithRunner(ctx, req, emit, a.runChild)
 }
 
 func (a *storeAPIAdapter) runChild(ctx context.Context, args []string, env map[string]string, cwd string, emit func(string, string) error) error {
@@ -2485,9 +2483,11 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runMaintenance(ctx, command, args, emitSubprocess)
 	}
 	if command := a.newDaemonChatSyncCmd(req.Args, req.Cwd); command != nil {
-		return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
+		return a.store.OwnSyncRuns(ctx, func(ctx context.Context) error {
+			return a.runDaemonChatSync(ctx, command, req.Args, emitSubprocess)
+		})
 	}
-	runCommand := func(ctx context.Context) error {
+	runOwned := func(ctx context.Context) error {
 		if importCommand(req.Args) {
 			return a.runCLIImport(ctx, req, emit)
 		}
@@ -2504,7 +2504,10 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
 		}
 		return run(ctx, args, a.cliChildEnv(req), req.Cwd, emitSubprocess)
+	}	runCommand := func(ctx context.Context) error {
+		return a.store.OwnSyncRuns(ctx, runOwned)
 	}
+
 	if len(req.Args) > 0 && req.Args[0] == "repack-attachments" {
 		if !repackAttachmentsParentArgsAllowed(req.Args[1:]) {
 			return errors.New("repack-attachments accepts no command-specific arguments")
