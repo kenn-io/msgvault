@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type calendarEventsFakeClient struct {
@@ -177,7 +176,7 @@ func TestCalendarEventsSkippedMidnightWindow(t *testing.T) {
 		return
 	}
 	assertions, requirements := assert.New(t), require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gcal", "calendar@example.com")
 	requirements.NoError(err)
 	var ids []int64
@@ -238,7 +237,7 @@ func TestCalendarEventsSkippedDateWindow(t *testing.T) {
 		return
 	}
 	assertions, requirements := assert.New(t), require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gcal", "calendar@example.com")
 	requirements.NoError(err)
 	for _, raw := range []string{

@@ -25,13 +25,12 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/muesli"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestMuesliCommandsReadRecorderConfiguration(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	serverCfg := config.NewDefaultConfig()
 	serverCfg.HomeDir = t.TempDir()
 	serverCfg.Data.DataDir = serverCfg.HomeDir
@@ -114,7 +113,7 @@ func TestMuesliBuildCacheRefreshesThroughRegisteredSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			serverCfg := config.NewDefaultConfig()
 			serverCfg.HomeDir = t.TempDir()
 			serverCfg.Data.DataDir = serverCfg.HomeDir
@@ -230,7 +229,7 @@ func TestMuesliWatchRetriesTransientDaemonFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			serverCfg := config.NewDefaultConfig()
 			serverCfg.HomeDir = t.TempDir()
 			serverCfg.Data.DataDir = serverCfg.HomeDir

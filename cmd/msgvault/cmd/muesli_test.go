@@ -32,7 +32,7 @@ func TestProbeMuesliDatabaseRejectsForeignFiles(t *testing.T) {
 }
 
 func TestRunConfiguredMuesliSyncRefusesUnregisteredSource(t *testing.T) {
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 
 	err := runConfiguredMuesliSync(t.Context(), st, config.MuesliSource{
 		Identifier: "removed", AccountEmail: "you@example.com",

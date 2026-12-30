@@ -105,7 +105,7 @@ func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
 func TestExportMessagesCommandNormalizesFilters(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	_, err := st.GetOrCreateSource("text", "alpha:one")
 	require.NoError(err)
 	_, err = st.GetOrCreateSource("fixture", "beta")
@@ -198,7 +198,7 @@ func TestExportMessagesCommandRejectsPreflightErrorsWithoutOutput(t *testing.T) 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			cmd := newExportMessagesLocalCmd(exportMessagesDeps{
 				openStore: func(context.Context) (*store.Store, func(), error) {
 					return st, func() {}, nil
@@ -230,7 +230,7 @@ func (w *failAfterFirstExportWrite) Write(p []byte) (int, error) {
 
 func TestExportMessagesCommandOmitsCompletionAfterStreamFailure(t *testing.T) {
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("text", "archive")
 	require.NoError(err)
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
@@ -418,7 +418,7 @@ func insertExportMessagesMessage(
 func TestExportMessagesCommandPersonScopeUsesBoundParticipants(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("text", "archive")
 	requirements.NoError(err)
 	alice, err := st.EnsureParticipant("alice@example.com", "Alice Observed", "example.com")
@@ -533,7 +533,7 @@ func TestExportMessagesRequiredBoundsBeforeDaemonAccess(t *testing.T) {
 func TestExportMessagesCommandConcurrentParticipantMerge(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("text", "archive")
 	require.NoError(err)
 	oldID, err := st.EnsureParticipant("person@example.com", "Example Person", "example.com")

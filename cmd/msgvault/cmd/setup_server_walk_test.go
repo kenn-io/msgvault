@@ -57,10 +57,7 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	f := newSetupProvidersFixture(t, oldConfig+serverSetupVoyagePhotos)
 	f.writeVisualManifest(t, filepath.Join(f.dir, "capabilities.json"), voyage.CapabilityQueryText, voyage.CapabilityImagePNG)
 	cfg := f.load(t)
-	st, err := store.OpenForTest(ctx, cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchemaContext(ctx))
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	f.store = st
 	attachmentsDir := filepath.Join(f.dir, "attachments")
 	for i := range 3 {

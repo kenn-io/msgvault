@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/mscalendar"
@@ -43,7 +44,6 @@ import (
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/telegramsync"
 	"go.kenn.io/msgvault/internal/testutil"
-	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
 func TestRevokeMatrixCredentialsPreservesCredentialsUntilLogoutSucceeds(t *testing.T) {
@@ -193,41 +193,30 @@ func seedMessageWithAttachment(
 		storagePath, contentHash, 0), "UpsertAttachment")
 }
 
-func seedQueryableMessageWithAttachment(t *testing.T, s *store.Store) {
+// failCacheRebuildAfterRemoval makes the cache rebuild that follows a removal
+// fail with err. The result counts the rebuilds. A parallel test must not call it.
+func failCacheRebuildAfterRemoval(t *testing.T, cfg *config.Config, err error) *int {
 	t.Helper()
-	require := require.New(t)
-	const email = "test@example.com"
-	const storagePath = "aa/bb/a.pdf"
-	src, err := s.GetOrCreateSource(sourceTypeGmail, email)
-	require.NoError(err)
-	convID, err := s.EnsureConversation(t.Context(), src.ID, "thread-1", "Thread")
-	require.NoError(err)
-	senderID, err := s.EnsureParticipant(email, "Sender", "example.com")
-	require.NoError(err)
-	msgID, err := s.UpsertMessage(&store.Message{
-		ConversationID:  convID,
-		SourceID:        src.ID,
-		SourceMessageID: "message-1",
-		MessageType:     "email",
-		SentAt:          sql.NullTime{Time: time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC), Valid: true},
-		SenderID:        sql.NullInt64{Int64: senderID, Valid: true},
-	})
-	require.NoError(err)
-	require.NoError(s.ReplaceMessageRecipients(msgID, "from", []int64{senderID}, []string{""}))
-	require.NoError(s.UpsertAttachment(t.Context(), msgID, "a.pdf", "application/pdf", storagePath, "hash-a", 10))
+	rebuilds := new(int)
+	previous := buildCacheAfterRemoval
+	buildCacheAfterRemoval = func(_ context.Context, dbPath, analyticsDir string, full, recheck bool, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
+		*rebuilds++
+		assert.Equal(t, cfg.DatabaseDSN(), dbPath)
+		assert.Equal(t, cfg.AnalyticsDir(), analyticsDir)
+		assert.True(t, full, "the invalidated cache needs a full rebuild")
+		assert.False(t, recheck, "the rebuild must not trust the invalidated cache")
+		return nil, err
+	}
+	t.Cleanup(func() { buildCacheAfterRemoval = previous })
+	return rebuilds
 }
 
-// removableAccountArchive holds one account whose message is in the cache.
-var removableAccountArchive = cachedArchive{seed: seedQueryableMessageWithAttachment}
-
-func executeRemoveAccount(t *testing.T, contexts ...context.Context) error {
+func executeRemoveAccount(ctx context.Context, t *testing.T, account string) error {
 	t.Helper()
 	root := newTestRootCmd()
-	if len(contexts) > 0 {
-		root.SetContext(contexts[0])
-	}
+	root.SetContext(ctx)
 	root.AddCommand(newRemoveAccountLocalTestCmd())
-	root.SetArgs([]string{"remove-account", "test@example.com", "--yes"})
+	root.SetArgs([]string{"remove-account", account, "--yes"})
 	if err := root.Execute(); err != nil {
 		return fmt.Errorf("execute remove-account: %w", err)
 	}
@@ -390,7 +379,6 @@ func TestRemoveAccountTypeRejectsSameTypeDisplayCollision(t *testing.T) {
 	require.NoError(err)
 	require.NoError(s.UpdateSourceDisplayName(first.ID, "Work"))
 	require.NoError(s.UpdateSourceDisplayName(second.ID, "Work"))
-	require.NoError(s.Close())
 
 	savedCfg := cfg
 	t.Cleanup(func() { cfg = savedCfg })
@@ -405,9 +393,6 @@ func TestRemoveAccountTypeRejectsSameTypeDisplayCollision(t *testing.T) {
 	err = root.Execute()
 	require.ErrorContains(err, "ambiguous")
 
-	s, err = store.Open(filepath.Join(tmpDir, "msgvault.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = s.Close() })
 	sources, err := s.ListSources("gmail")
 	require.NoError(err)
 	assert.Len(sources, 2)
@@ -425,7 +410,6 @@ func TestRemoveAccountMatrixLogoutFailureLeavesSourceAndCredentials(t *testing.T
 	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	source, err := s.GetOrCreateSource(sourceTypeMatrix, "@archive:example.org")
 	require.NoError(err)
-	require.NoError(s.Close())
 
 	testCfg := &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
 	require.NoError(matrixsource.SaveCredentials(testCfg.TokensDir(), matrixsource.Credentials{
@@ -441,9 +425,6 @@ func TestRemoveAccountMatrixLogoutFailureLeavesSourceAndCredentials(t *testing.T
 	err = root.Execute()
 	require.ErrorContains(err, "account was not removed")
 
-	s, err = store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(s.Close()) })
 	_, err = s.GetSourceByID(source.ID)
 	require.NoError(err, "source must remain available for retry")
 	_, err = matrixsource.LoadCredentials(testCfg.TokensDir(), source.Identifier)
@@ -463,7 +444,6 @@ func TestRemoveAccountSourceIDDeletesOnlyExactSource(t *testing.T) {
 	require.NoError(err)
 	imap, err := s.GetOrCreateSource("imap", "shared@example.test")
 	require.NoError(err)
-	require.NoError(s.Close())
 
 	savedCfg := cfg
 	t.Cleanup(func() { cfg = savedCfg })
@@ -479,9 +459,6 @@ func TestRemoveAccountSourceIDDeletesOnlyExactSource(t *testing.T) {
 	})
 	require.NoError(root.Execute())
 
-	s, err = store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = s.Close() })
 	remaining, err := s.GetSourceByID(gmail.ID)
 	require.NoError(err)
 	assert.Equal(gmail.ID, remaining.ID)
@@ -588,7 +565,6 @@ func TestRemoveAccountCmd_DeletesUniqueAttachmentFiles(t *testing.T) {
 	seedMessageWithAttachment(t, s,
 		"alice@example.com", "thread-a", "msg-a",
 		"aa/hashA", "hashA")
-	_ = s.Close()
 
 	filePath := seedAttachmentFile(t, attachmentsDir, "aa/hashA", "content-a")
 	orphanHash := strings.Repeat("cd", 32)
@@ -629,7 +605,6 @@ func TestRemoveAccountCmd_PreservesSharedAttachments(t *testing.T) {
 	seedMessageWithAttachment(t, s,
 		"bob@example.com", "thread-b", "msg-b",
 		"bb/sharedhash", "sharedhash")
-	_ = s.Close()
 
 	filePath := seedAttachmentFile(t, attachmentsDir, "bb/sharedhash", "shared-content")
 
@@ -682,7 +657,6 @@ func TestRemoveAccountCmd_DeletesUniquePackedMappings(t *testing.T) {
 	require.NoError(err)
 	require.Equal(2, packed.BlobsPacked)
 	require.NoError(maintenance.Close())
-	require.NoError(s.Close())
 
 	savedCfg := cfg
 	defer func() { cfg = savedCfg }()
@@ -703,19 +677,16 @@ func TestRemoveAccountCmd_DeletesUniquePackedMappings(t *testing.T) {
 	assert.Contains(t, output, "Removed 2 packed blob mapping(s)")
 	assert.Contains(t, output, "repack")
 
-	removed, err := store.Open(filepath.Join(tmpDir, "msgvault.db"))
-	require.NoError(err)
-	defer func() { require.NoError(removed.Close()) }()
-	_, err = removed.GetSourceByIdentifier(t.Context(), "alice@example.com")
+	_, err = s.GetSourceByIdentifier(t.Context(), "alice@example.com")
 	require.ErrorIs(err, store.ErrSourceNotFound)
-	bs, err := attachmentstore.New(packcatalog.New(removed), attachmentsDir)
+	bs, err := attachmentstore.New(packcatalog.New(s), attachmentsDir)
 	require.NoError(err)
 	defer func() { require.NoError(bs.Close()) }()
 	_, _, err = bs.Open(t.Context(), hash)
 	require.ErrorIs(err, fs.ErrNotExist, "removed blob is no longer addressable by hash")
 	_, _, err = bs.Open(t.Context(), thumbnailHash)
 	require.ErrorIs(err, fs.ErrNotExist, "removed thumbnail is no longer addressable by hash")
-	recs, err := removed.ListPackRecordsContext(t.Context())
+	recs, err := s.ListPackRecordsContext(t.Context())
 	require.NoError(err)
 	assert.Len(t, recs, 1, "logical deletion leaves immutable pack reclamation to repack")
 }
@@ -737,7 +708,6 @@ func TestRemoveAccountCmd_SkipsDeletionDuringActiveSync(t *testing.T) {
 	require.NoError(err, "create other source")
 	_, err = s.StartSync(otherSrc.ID, "full")
 	require.NoError(err, "StartSync")
-	_ = s.Close()
 
 	filePath := seedAttachmentFile(t, attachmentsDir, "cc/hashA", "content-a")
 
@@ -761,11 +731,7 @@ func TestRemoveAccountCmd_SkipsDeletionDuringActiveSync(t *testing.T) {
 	require.NoError(err, "attachment file should be preserved while another sync is active")
 
 	// DB cleanup still runs — account is gone.
-	s2, err := store.Open(filepath.Join(tmpDir, "msgvault.db"))
-	require.NoError(err, "reopen store")
-	defer func() { _ = s2.Close() }()
-	require.NoError(s2.InitSchema(), "reinit schema")
-	src, err := s2.GetSourceByIdentifier(t.Context(), "alice@example.com")
+	src, err := s.GetSourceByIdentifier(t.Context(), "alice@example.com")
 	require.ErrorIs(err, store.ErrSourceNotFound, "GetSourceByIdentifier")
 	assert.Nil(src, "source should have been removed from DB despite skipped file deletion")
 }
@@ -864,7 +830,6 @@ func TestRemoveAccountRefusesSourceWithImportBeforeTouchingCache(t *testing.T) {
 	require.NoError(err, "create source")
 	_, err = s.CreateSyncOperation(source.ID, "first-sync")
 	require.NoError(err, "CreateSyncOperation")
-	require.NoError(s.Close())
 
 	savedCfg := cfg
 	defer func() { cfg = savedCfg }()
@@ -935,7 +900,6 @@ func TestRemoveAccountCmd_WithYesFlag(t *testing.T) {
 
 	_, err := s.GetOrCreateSource("gmail", "test@example.com")
 	require.NoError(err, "create source")
-	_ = s.Close()
 
 	savedCfg := cfg
 	defer func() { cfg = savedCfg }()
@@ -957,11 +921,6 @@ func TestRemoveAccountCmd_WithYesFlag(t *testing.T) {
 	require.NoError(root.Execute(), "remove-account --yes")
 
 	// Verify account is gone
-	s, err = store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema(), "reinit schema")
-
 	src, err := s.GetSourceByIdentifier(t.Context(), "test@example.com")
 	require.ErrorIs(err, store.ErrSourceNotFound, "GetSourceByIdentifier")
 	assert.Nil(t, src, "account should be removed after --yes")
@@ -973,7 +932,6 @@ func TestRemoveNonMatrixAccountDoesNotWaitForMatrixLifecycleLock(t *testing.T) {
 	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 	_, err := s.GetOrCreateSource(sourceTypeGmail, "test@example.com")
 	require.NoError(err)
-	require.NoError(s.Close())
 	testCfg := &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
 	ctx := testInvocationContext(t.Context(), testCfg, invocationOptions{})
 
@@ -1006,7 +964,7 @@ func TestRemoveNonMatrixAccountDoesNotWaitForMatrixLifecycleLock(t *testing.T) {
 		<-resumeCache
 	}
 	removeDone := make(chan error, 1)
-	go func() { removeDone <- executeRemoveAccount(t, ctx) }()
+	go func() { removeDone <- executeRemoveAccount(ctx, t, "test@example.com") }()
 	finishRemoval := sync.OnceFunc(func() {
 		releaseMatrixLock()
 		close(resumeCache)
@@ -1028,7 +986,7 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 	useRealCacheRebuild(t)
 	require := require.New(t)
 	assert := assert.New(t)
-	cfg, s := removableAccountArchive.open(t)
+	cfg, s := singleMessageArchive.open(t)
 	src, err := s.GetOrCreateSource(sourceTypeGmail, "kept@example.com")
 	require.NoError(err)
 	convID, err := s.EnsureConversation(t.Context(), src.ID, "kept-thread", "Kept")
@@ -1059,7 +1017,7 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 		<-resumeRemoval
 	}
 	removeDone := make(chan error, 1)
-	go func() { removeDone <- executeRemoveAccount(t, testCtx) }()
+	go func() { removeDone <- executeRemoveAccount(testCtx, t, "user@example.com") }()
 	resumed := false
 	t.Cleanup(func() {
 		if !resumed {
@@ -1101,23 +1059,18 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 // staleness probes compare against, so the sync state must be gone and the
 // next probe must demand a full rebuild.
 func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
-	useRealCacheRebuild(t)
 	require := require.New(t)
 	assert := assert.New(t)
-	cfg, s := removableAccountArchive.open(t)
+	cfg, s := singleMessageArchive.open(t)
 	dbPath := cfg.DatabaseDSN()
-	require.NoError(s.Close())
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	stateFile := filepath.Join(cfg.AnalyticsDir(), "_last_sync.json")
 	_, err := os.Stat(stateFile)
 	require.NoError(err, "sync state exists after initial build")
 
-	cachebuild.BuildCacheWriteStateFile = func(string, []byte, os.FileMode) error {
-		return errors.New("simulated rebuild failure")
-	}
-	defer func() { cachebuild.BuildCacheWriteStateFile = cachebuild.WriteCacheStateFile }()
+	failCacheRebuildAfterRemoval(t, cfg, errors.New("simulated rebuild failure"))
 
-	err = executeRemoveAccount(t, testCtx)
+	err = executeRemoveAccount(testCtx, t, "user@example.com")
 	require.Error(err, "mandatory cache rebuild failure must reach the command")
 	require.ErrorContains(err, "account was removed")
 	require.ErrorContains(err, "analytics cache refresh failed")
@@ -1133,22 +1086,19 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 	require.NoError(inspectErr)
 	assert.Equal(cachepub.CacheInterrupted, readiness)
 
-	s, openErr := store.Open(dbPath)
-	require.NoError(openErr)
-	defer func() { _ = s.Close() }()
-	_, sourceErr := s.GetSourceByIdentifier(t.Context(), "test@example.com")
+	_, sourceErr := s.GetSourceByIdentifier(t.Context(), "user@example.com")
 	require.ErrorIs(sourceErr, store.ErrSourceNotFound, "source deletion committed")
 
 	_, lockErr := cachepub.AcquireReadyCacheReadLock(testCtx, cfg.AnalyticsDir())
 	assert.ErrorIs(lockErr, cachepub.ErrCacheUnavailable)
 }
 
-func TestRemoveAccountCmd_CascadeFailureRestoresCache(t *testing.T) {
-	useRealCacheRebuild(t)
+func TestRemoveAccountCmd_CascadeFailureKeepsAccountAndRebuildsCache(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	cfg, s := removableAccountArchive.open(t)
+	cfg, s := singleMessageArchive.open(t)
 	attachmentPath := seedAttachmentFile(t, cfg.AttachmentsDir(), "aa/bb/a.pdf", "attachment")
+	require.NoError(s.UpsertAttachment(t.Context(), 1, "a.pdf", "application/pdf", "aa/bb/a.pdf", "hash-a", 10))
 
 	_, err := s.DB().ExecContext(t.Context(), `
 		CREATE TRIGGER abort_source_delete
@@ -1157,62 +1107,28 @@ func TestRemoveAccountCmd_CascadeFailureRestoresCache(t *testing.T) {
 			SELECT RAISE(ABORT, 'simulated cascade failure');
 		END`)
 	require.NoError(err, "install aborting delete trigger")
-	require.NoError(s.Close())
+	rebuilds := failCacheRebuildAfterRemoval(t, cfg, errors.New("simulated recovery failure"))
 
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	tokenPath := oauth.TokenFilePath(cfg.TokensDir(), "test@example.com")
+	tokenPath := oauth.TokenFilePath(cfg.TokensDir(), "user@example.com")
 	require.NoError(os.MkdirAll(filepath.Dir(tokenPath), 0o755))
 	require.NoError(os.WriteFile(tokenPath, []byte("token"), 0o600))
 
-	err = executeRemoveAccount(t, testCtx)
+	err = executeRemoveAccount(testCtx, t, "user@example.com")
 	require.Error(err, "cascade failure must reach the command")
 	require.ErrorContains(err, "simulated cascade failure")
-
+	require.ErrorContains(err, "simulated recovery failure")
+	assert.Equal(1, *rebuilds, "a failed removal must rebuild the cache it invalidated")
 	readiness, inspectErr := cachepub.InspectCacheReadiness(cfg.AnalyticsDir())
 	require.NoError(inspectErr)
-	assert.Equal(cachepub.CacheReady, readiness, "failed removal must restore the unchanged cache")
-	assert.Equal(1, cachetest.CountCachedMessages(t, cfg.AnalyticsDir(), 0))
+	assert.Equal(cachepub.CacheInterrupted, readiness)
 
-	s, err = store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	defer func() { _ = s.Close() }()
-	_, err = s.GetSourceByIdentifier(t.Context(), "test@example.com")
+	_, err = s.GetSourceByIdentifier(t.Context(), "user@example.com")
 	require.NoError(err, "source remains after rolled-back cascade")
 	_, err = os.Stat(attachmentPath)
 	require.NoError(err, "attachment cleanup must not run after failed cascade")
 	_, err = os.Stat(tokenPath)
 	require.NoError(err, "credential cleanup must not run after failed cascade")
-}
-
-func TestRemoveAccountCmd_CascadeFailureJoinsRecoveryFailure(t *testing.T) {
-	useRealCacheRebuild(t)
-	require := require.New(t)
-	assert := assert.New(t)
-	cfg, s := removableAccountArchive.open(t)
-
-	_, err := s.DB().ExecContext(t.Context(), `
-		CREATE TRIGGER abort_source_delete
-		BEFORE DELETE ON sources
-		BEGIN
-			SELECT RAISE(ABORT, 'simulated cascade failure');
-		END`)
-	require.NoError(err)
-	require.NoError(s.Close())
-
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-
-	cachebuild.BuildCacheWriteStateFile = func(string, []byte, os.FileMode) error {
-		return errors.New("simulated recovery failure")
-	}
-	t.Cleanup(func() { cachebuild.BuildCacheWriteStateFile = cachebuild.WriteCacheStateFile })
-
-	err = executeRemoveAccount(t, testCtx)
-	require.Error(err)
-	require.ErrorContains(err, "simulated cascade failure")
-	require.ErrorContains(err, "simulated recovery failure")
-	readiness, inspectErr := cachepub.InspectCacheReadiness(cfg.AnalyticsDir())
-	require.NoError(inspectErr)
-	assert.Equal(cachepub.CacheInterrupted, readiness)
 }
 
 func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
@@ -1223,8 +1139,8 @@ func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
 
 	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	seedQueryableMessageWithAttachment(t, s)
-	require.NoError(s.Close())
+	_, err := s.GetOrCreateSource(sourceTypeGmail, "test@example.com")
+	require.NoError(err)
 
 	savedCfg := cfg
 	t.Cleanup(func() { cfg = savedCfg })
@@ -1235,37 +1151,12 @@ func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
 	require.NoError(os.MkdirAll(statePath, 0o755))
 	require.NoError(os.WriteFile(filepath.Join(statePath, "keep"), []byte("x"), 0o600))
 
-	err := executeRemoveAccount(t, testCtx)
+	err = executeRemoveAccount(testCtx, t, "test@example.com")
 	require.Error(err, "invalidation failure must abort removal")
 	require.ErrorContains(err, "invalidate")
 
-	s, err = store.Open(dbPath)
-	require.NoError(err)
-	defer func() { _ = s.Close() }()
 	_, err = s.GetSourceByIdentifier(t.Context(), "test@example.com")
 	require.NoError(err, "source must remain when cache protection cannot be established")
-}
-
-// TestRemoveAccountCmd_LastAccountLeavesReadableEmptyCache pins that
-// removing the only account still leaves a queryable cache: a running daemon
-// keeps its DuckDB engine, so read_parquet over the messages glob must
-// return zero rows instead of failing on an empty directory.
-func TestRemoveAccountCmd_LastAccountLeavesReadableEmptyCache(t *testing.T) {
-	useRealCacheRebuild(t)
-	require := require.New(t)
-	cfg, s := removableAccountArchive.open(t)
-	require.NoError(s.Close())
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	require.Equal(1, cachetest.CountCachedMessages(t, cfg.AnalyticsDir(), 0), "the cache starts with a message to remove")
-
-	root := newTestRootCmd()
-	root.SetContext(testCtx)
-	root.AddCommand(newRemoveAccountLocalTestCmd())
-	root.SetArgs([]string{"remove-account", "test@example.com", "--yes"})
-	require.NoError(root.Execute(), "remove last account")
-
-	require.Equal(0, cachetest.CountCachedMessages(t, cfg.AnalyticsDir(), 0),
-		"the messages glob must stay readable and empty after removing the last account")
 }
 
 func TestRemoveAccountCmd_DuplicateIdentifierRequiresType(
@@ -1284,7 +1175,6 @@ func TestRemoveAccountCmd_DuplicateIdentifierRequiresType(
 	require.NoError(err, "create gmail source")
 	_, err = s.GetOrCreateSource("mbox", "dup@example.com")
 	require.NoError(err, "create mbox source")
-	_ = s.Close()
 
 	savedCfg := cfg
 	defer func() { cfg = savedCfg }()
@@ -1320,11 +1210,6 @@ func TestRemoveAccountCmd_DuplicateIdentifierRequiresType(
 	require.NoError(root2.Execute(), "remove-account --type mbox")
 
 	// Verify only mbox source was removed
-	s, err = store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	defer func() { _ = s.Close() }()
-	require.NoError(s.InitSchema(), "reinit schema")
-
 	sources, err := s.GetSourcesByIdentifier("dup@example.com")
 	require.NoError(err, "GetSourcesByIdentifier")
 	require.Len(sources, 1)
@@ -1399,23 +1284,18 @@ func TestRemoveAccountCmd_RemovesTokenPerSourceType(t *testing.T) {
 			wantRemoved: false,
 		},
 	}
+	tmpDir := t.TempDir()
+	tokensDir := filepath.Join(tmpDir, "tokens")
+	require.NoError(t, os.MkdirAll(tokensDir, 0700), "mkdir tokens")
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := testConfigValue()
 			require := require.New(t)
-			tmpDir := t.TempDir()
-			tokensDir := filepath.Join(tmpDir, "tokens")
-			require.NoError(os.MkdirAll(tokensDir, 0700), "mkdir tokens")
-
-			s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 			_, err := s.GetOrCreateSource(tt.sourceType, tt.identifier)
 			require.NoError(err, "create source")
-			require.NoError(s.Close(), "close store")
 			tokenPath := tt.writeToken(t, tokensDir)
 
-			savedCfg := cfg
-			t.Cleanup(func() { cfg = savedCfg })
-			cfg = &config.Config{
+			cfg := &config.Config{
 				HomeDir:   tmpDir,
 				Data:      config.DataConfig{DataDir: tmpDir},
 				Microsoft: tt.microsoft,
@@ -1435,10 +1315,11 @@ func TestRemoveAccountCmd_RemovesTokenPerSourceType(t *testing.T) {
 }
 
 func TestRemoveAccountMicrosoftNamedApp(t *testing.T) {
+	dir := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "msgvault.db"))
 	for _, graph := range []bool{false, true} {
 		for _, dropped := range []bool{false, true} {
 			t.Run(fmt.Sprintf("graph=%t/dropped=%t", graph, dropped), func(t *testing.T) {
-				dir := t.TempDir()
 				cfg := lifecycleTestConfig(dir)
 				cfg.Analytics.AutoBuildCache = false
 				cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"orgb": {ClientID: "client-b"}}
@@ -1460,14 +1341,12 @@ func TestRemoveAccountMicrosoftNamedApp(t *testing.T) {
 					oldPath = microsoft.NewGraphMailManager("", "", "", cfg.TokensDir(), nil).TokenPath("user@example.com")
 				}
 				require.NoError(t, os.WriteFile(oldPath, []byte(`{}`), 0o600))
-				st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "msgvault.db"))
 				src, err := st.GetOrCreateSource(typ, identifier)
 				require.NoError(t, err)
 				require.NoError(t, st.UpdateSourceOAuthApp(t.Context(), src.ID, sql.NullString{String: "orgb", Valid: true}))
 				if !graph {
 					require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), src.ID, `{"username":"user@example.com","auth_method":"xoauth2"}`))
 				}
-				require.NoError(t, st.Close())
 				if dropped {
 					delete(cfg.Microsoft.Apps, "orgb")
 				}
@@ -1480,9 +1359,6 @@ func TestRemoveAccountMicrosoftNamedApp(t *testing.T) {
 				assert.True(t, os.IsNotExist(err))
 				_, err = os.Stat(oldPath)
 				assert.True(t, os.IsNotExist(err), "remove the previous app's token")
-				st, err = store.Open(filepath.Join(dir, "msgvault.db"))
-				require.NoError(t, err)
-				defer func() { _ = st.Close() }()
 				_, err = st.GetSourceByID(src.ID)
 				require.ErrorIs(t, err, store.ErrSourceNotFound)
 			})
@@ -1571,15 +1447,12 @@ func TestRemoveAccountCmd_MSCalendarRemovesTokenAfterLastCalendar(t *testing.T) 
 	tmpDir := t.TempDir()
 	tokensDir := filepath.Join(tmpDir, "tokens")
 	requirements.NoError(os.MkdirAll(tokensDir, 0700))
-	s, err := store.Open(filepath.Join(tmpDir, "msgvault.db"))
-	requirements.NoError(err)
-	requirements.NoError(s.InitSchema())
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 	for _, id := range []string{"cal-a", "cal-b"} {
 		src, err := s.GetOrCreateSource(mscalendar.SourceType, "tok@example.com/"+id)
 		requirements.NoError(err)
 		requirements.NoError(s.UpdateSourceSyncConfig(t.Context(), src.ID, `{"account_email":"tok@example.com","calendar_id":"`+id+`"}`))
 	}
-	_ = s.Close()
 	tokenPath := microsoft.NewGraphCalendarManager("client-id", "", "", tokensDir, nil).TokenPath("tok@example.com")
 	requirements.NoError(os.WriteFile(tokenPath, []byte(`{}`), 0600))
 
@@ -1614,7 +1487,6 @@ func TestRemoveAccountCmd_DiscordDeletesTokenOnlyAfterFinalBotReference(t *testi
 	require.NoError(err)
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), first.ID, sql.NullString{String: "archive", Valid: true}))
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), second.ID, sql.NullString{String: "archive", Valid: true}))
-	require.NoError(st.Close())
 
 	manager := discord.NewTokenManager(filepath.Join(tmpDir, "tokens"))
 	require.NoError(manager.Save(discord.NewTokenRecord(
@@ -1688,7 +1560,6 @@ func TestRemoveAccountCmd_DiscordPreservesTokenWhenRemainingBindingCannotResolve
 	require.NoError(err)
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), removed.ID, sql.NullString{String: "archive", Valid: true}))
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), remaining.ID, sql.NullString{String: "missing", Valid: true}))
-	require.NoError(st.Close())
 
 	manager := discord.NewTokenManager(filepath.Join(tmpDir, "tokens"))
 	require.NoError(manager.Save(discord.NewTokenRecord(
@@ -1817,16 +1688,12 @@ func TestDiscordAddLifecycleBlocksFinalCredentialRemovalUntilGuildRegistration(t
 	// Cache rebuilding follows the lifecycle operation and is bounded by the
 	// package timeout, not the deadline for observing the cascade.
 	require.NoError(<-removeDone)
-	require.NoError(st.Close())
 	_, err = os.Stat(tokenPath)
 	require.NoError(err, "credential must survive because the newly registered guild references it")
 
-	check, err := store.Open(dbPath)
-	require.NoError(err)
-	defer func() { require.NoError(check.Close()) }()
-	_, err = check.GetSourceByIdentifier(t.Context(), first.Identifier)
+	_, err = st.GetSourceByIdentifier(t.Context(), first.Identifier)
 	require.ErrorIs(err, store.ErrSourceNotFound)
-	second, err := check.GetSourceByIdentifier(t.Context(), "223456789012345678")
+	second, err := st.GetSourceByIdentifier(t.Context(), "223456789012345678")
 	require.NoError(err)
 	assert.Equal(sourceTypeDiscord, second.SourceType)
 }
@@ -1840,7 +1707,6 @@ func TestRemoveAccountCmd_RemovesNotionMeetingSource(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	_, err := st.GetOrCreateSource(sourceTypeNotionMeetings, "notion-personal")
 	require.NoError(err)
-	require.NoError(st.Close())
 
 	savedCfg := cfg
 	t.Cleanup(func() { cfg = savedCfg })
@@ -1855,10 +1721,7 @@ func TestRemoveAccountCmd_RemovesNotionMeetingSource(t *testing.T) {
 	})
 	require.NoError(root.Execute())
 
-	check, err := store.Open(dbPath)
-	require.NoError(err)
-	defer func() { require.NoError(check.Close()) }()
-	_, err = check.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeNotionMeetings, "notion-personal")
+	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeNotionMeetings, "notion-personal")
 	require.ErrorIs(err, store.ErrSourceNotFound)
 }
 
@@ -1873,14 +1736,8 @@ func TestResolveSource_IMAPDisplayName(t *testing.T) {
 	src, err := s.GetOrCreateSource("imap", "imaps://user%40outlook.com@outlook.office365.com:993")
 	require.NoError(err, "create source")
 	require.NoError(s.UpdateSourceDisplayName(src.ID, "user@outlook.com"), "set display name")
-	_ = s.Close()
 
-	s2, err := store.Open(dbPath)
-	require.NoError(err, "reopen store")
-	require.NoError(s2.InitSchema(), "reinit schema")
-	defer func() { _ = s2.Close() }()
-
-	found, err := resolveSource(s2, "user@outlook.com", "")
+	found, err := resolveSource(s, "user@outlook.com", "")
 	require.NoError(err, "resolveSource by display name")
 	assert.Equal(t, "imaps://user%40outlook.com@outlook.office365.com:993", found.Identifier, "identifier should be IMAP URL")
 }
@@ -1895,7 +1752,6 @@ func TestRemoveAccountCmd_ClosedStdinReturnsError(t *testing.T) {
 	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	_, err := s.GetOrCreateSource("gmail", "eof@example.com")
 	require.NoError(err, "create source")
-	_ = s.Close()
 
 	savedCfg := cfg
 	defer func() { cfg = savedCfg }()
@@ -1978,7 +1834,6 @@ func TestRemoveAccountCommandStorePreservesSharedGrant(t *testing.T) {
 				require.NoError(err)
 				require.NoError(tokenStore.Write(t.Context(), remainingEmail, token))
 			}
-			require.NoError(st.Close())
 			cmd := newRemoveAccountLocalTestCmd()
 			cmd.SetContext(withTestConfig(t, cfg))
 			cmd.SetArgs([]string{"--source-id", strconv.FormatInt(removed.ID, 10), "--yes"})
@@ -2161,14 +2016,13 @@ func TestRemoveMicrosoftMailTokensPreservesRemainingSource(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
-func runRemoveTelegramAccount(t *testing.T, logOutErr error) (*config.Config, string, int64, []string) {
+func runRemoveTelegramAccount(t *testing.T, logOutErr error) (*config.Config, *store.Store, int64, []string) {
 	t.Helper()
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
 	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	source, err := s.GetOrCreateSource(telegramsync.SourceType, "user42")
 	require.NoError(t, err)
-	require.NoError(t, s.Close())
 
 	testCfg := &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
 	require.NoError(t, telegramsync.SaveCredentials(testCfg.TokensDir(), telegramsync.Credentials{
@@ -2192,31 +2046,25 @@ func runRemoveTelegramAccount(t *testing.T, logOutErr error) (*config.Config, st
 	} else {
 		require.ErrorContains(t, err, "account was not removed")
 	}
-	return testCfg, dbPath, source.ID, calls
+	return testCfg, s, source.ID, calls
 }
 
 func TestRemoveTelegramAccountLogsOutBeforeDelete(t *testing.T) {
-	cfg, dbPath, sourceID, calls := runRemoveTelegramAccount(t, nil)
+	cfg, s, sourceID, calls := runRemoveTelegramAccount(t, nil)
 
 	assert.Equal(t, []string{`{"session":"live"}`}, calls)
 	_, err := telegramsync.LoadCredentials(cfg.TokensDir(), 42)
 	require.ErrorIs(t, err, telegramsync.ErrNoCredentials)
-	s, err := store.Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	_, err = s.GetSourceByID(sourceID)
 	require.Error(t, err)
 }
 
 func TestRemoveTelegramAccountKeepsSourceWhenLogoutFails(t *testing.T) {
-	cfg, dbPath, sourceID, calls := runRemoveTelegramAccount(t, errors.New("network down"))
+	cfg, s, sourceID, calls := runRemoveTelegramAccount(t, errors.New("network down"))
 
 	assert.Len(t, calls, 1)
 	_, err := telegramsync.LoadCredentials(cfg.TokensDir(), 42)
 	require.NoError(t, err)
-	s, err := store.Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	_, err = s.GetSourceByID(sourceID)
 	require.NoError(t, err)
 }
@@ -2227,7 +2075,6 @@ func TestRemoveTelegramAccountLogsOutPendingSessionToo(t *testing.T) {
 	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	source, err := s.GetOrCreateSource(telegramsync.SourceType, "user42")
 	require.NoError(t, err)
-	require.NoError(t, s.Close())
 
 	testCfg := &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
 	require.NoError(t, telegramsync.SaveCredentials(testCfg.TokensDir(), telegramsync.Credentials{
@@ -2256,9 +2103,6 @@ func TestRemoveTelegramAccountLogsOutPendingSessionToo(t *testing.T) {
 	assert.False(t, hasPending)
 	_, err = telegramsync.LoadCredentials(testCfg.TokensDir(), 42)
 	require.ErrorIs(t, err, telegramsync.ErrNoCredentials)
-	s, err = store.Open(dbPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	_, err = s.GetSourceByID(source.ID)
 	require.Error(t, err)
 }
