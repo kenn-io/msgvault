@@ -123,7 +123,7 @@ func TestRunServeAllowsDeletionIDsWhileAnalyticsBuildBlocked(t *testing.T) {
 	}
 	port := waitForServeHealth(t, c.Data.DataDir, errCh)
 
-	client := &http.Client{Timeout: serveLifecycleTestTimeout}
+	client := separateConnectionClient(serveLifecycleTestTimeout)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
 		fmt.Sprintf("http://127.0.0.1:%d/api/v1/deletions", port),
 		strings.NewReader(`{"message_ids":[999999],"dry_run":true}`),
