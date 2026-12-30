@@ -40,9 +40,7 @@ func (v *archiveVersion) close() {
 // A change can also reflect unrelated writes, including to other databases
 // on the same PostgreSQL server.
 func (s *Store) ArchiveVersionContext(ctx context.Context) (string, error) {
-	if s.syncBase != nil {
-		return s.syncBase.ArchiveVersionContext(ctx)
-	}
+	s = s.withoutSyncScope()
 	if s.IsPostgreSQL() {
 		var snapshot string
 		err := s.db.QueryRowContext(ctx, "SELECT pg_current_snapshot()::text").Scan(&snapshot)

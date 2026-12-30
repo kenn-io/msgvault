@@ -671,9 +671,9 @@ func TestListCountsUnreadableOriginals(t *testing.T) {
 
 // countingStore counts the conversations and message content List reads.
 type countingStore struct {
-	scans int
 	loops.Store
 
+	scans     int
 	originals int
 	bodies    int
 }
@@ -683,12 +683,15 @@ func (c *countingStore) LoopConversationsContext(ctx context.Context, q store.Lo
 	return c.Store.LoopConversationsContext(ctx, q)
 }
 
-func (c *countingStore) requireReuse(t *testing.T, st *store.Store) {
+// Other tests can write to unrelated databases on the same PostgreSQL
+// server. Check for those writes independently of the cache's version.
+func serverSnapshot(t *testing.T, st *store.Store) string {
 	t.Helper()
-	// Other databases on a shared PostgreSQL server can invalidate the snapshot.
-	if !st.IsPostgreSQL() {
-		require.Equal(t, 1, c.scans)
+	var snapshot string
+	if st.IsPostgreSQL() {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT pg_current_snapshot()::text").Scan(&snapshot))
 	}
+	return snapshot
 }
 
 func (c *countingStore) GetMessageBodyText(ctx context.Context, messageID int64) (string, error) {
@@ -977,6 +980,7 @@ func TestListCacheReusesDetectionUntilReply(t *testing.T) {
 	f.PersistEmail(storetest.EmailSpec{Thread: "lunch", From: me, To: []string{alex}, Body: "Are you free for lunch?", SentAt: ago(5 * day)})
 	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
 	st := &countingStore{Store: f.Store}
+	snapshot := serverSnapshot(t, f.Store)
 	opts := loops.Options{Cache: &loops.Cache{}}
 	first, err := loops.List(t.Context(), st, opts, now)
 	require.NoError(t, err)
@@ -984,7 +988,9 @@ func TestListCacheReusesDetectionUntilReply(t *testing.T) {
 	again, err := loops.List(t.Context(), st, opts, now)
 	require.NoError(t, err)
 	assert.Equal(t, first, again)
-	st.requireReuse(t, f.Store)
+	if serverSnapshot(t, f.Store) == snapshot {
+		require.Equal(t, 1, st.scans)
+	}
 	f.PersistEmail(storetest.EmailSpec{Thread: "lunch", From: alex, To: []string{me}, Body: "Friday works for me.", SentAt: ago(day)})
 	after, err := loops.List(t.Context(), st, opts, now)
 	require.NoError(t, err)
@@ -999,6 +1005,7 @@ func TestListCacheRechecksSnoozesAndGrace(t *testing.T) {
 	_, err := loops.Snooze(t.Context(), f.Store, old, nil, now.Add(2*day), now)
 	require.NoError(t, err)
 	st := &countingStore{Store: f.Store}
+	snapshot := serverSnapshot(t, f.Store)
 	opts := loops.Options{Cache: &loops.Cache{}}
 	before, err := loops.List(t.Context(), st, opts, now)
 	require.NoError(t, err)
@@ -1011,7 +1018,9 @@ func TestListCacheRechecksSnoozesAndGrace(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, after.Loops, 1)
 	assert.Equal(t, old, after.Loops[0].Anchor.ID)
-	st.requireReuse(t, f.Store)
+	if serverSnapshot(t, f.Store) == snapshot {
+		require.Equal(t, 1, st.scans)
+	}
 }
 
 func TestListCacheSkipsIncompleteScan(t *testing.T) {

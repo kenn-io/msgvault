@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -193,6 +194,37 @@ func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // 
 	require.True(t, read(day).LoopsIncomplete)
 	fx.srv.importWG.Wait()
 	assert.False(t, read(day).LoopsIncomplete)
+}
+
+type timelineScanStore struct {
+	*store.Store
+	cfg   *config.Config
+	scans int
+}
+
+func (s *timelineScanStore) TimelineSources() (timeline.Sources, error) {
+	return timeline.NewStoreSources(s.Store, s.cfg)
+}
+
+func (s *timelineScanStore) LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error] {
+	s.scans++
+	return s.Store.LoopConversationsContext(ctx, q)
+}
+
+func TestTimelineSharesDetectionWithOpenLoops(t *testing.T) {
+	t.Parallel()
+	fx := newTimelineTestServer(t)
+	require.NoError(t, loops.Warm(t.Context(), fx.st, 0))
+	st := &timelineScanStore{Store: fx.st, cfg: fx.srv.cfg}
+	fx.srv.store = st
+	for _, path := range []string{"/api/v1/timeline?date=2026-10-22", "/api/v1/loops"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		req.Header.Set("X-Api-Key", "owner-key")
+		rec := httptest.NewRecorder()
+		fx.srv.Router().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	assert.Zero(t, st.scans, "Open Loops should reuse the day view's detection")
 }
 
 func TestTimelineHTTPEndpoint(t *testing.T) {
