@@ -135,7 +135,6 @@ func TestAddO365IgnoresMergedSourceBeforeConsent(t *testing.T) {
 func TestAddO365ConsentUsesStoredAndExplicitApp(t *testing.T) {
 	for _, graph := range []bool{false, true} {
 		t.Run(fmt.Sprintf("graph=%t", graph), func(t *testing.T) {
-
 			dir := t.TempDir()
 			cfg := lifecycleTestConfig(dir)
 			cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"orgb": {ClientID: "client-b"}, "other": {ClientID: "client-c"}}
@@ -217,7 +216,6 @@ func TestAddO365PreflightUndeterminedIMAPBinding(t *testing.T) {
 func TestAddO365RejectsAmbiguousSourcesBeforeConsent(t *testing.T) {
 	for _, graph := range []bool{false, true} {
 		t.Run(fmt.Sprintf("graph=%t", graph), func(t *testing.T) {
-
 			dir := t.TempDir()
 			cfg := lifecycleTestConfig(dir)
 			cfg.Microsoft.ClientID = "client"
@@ -257,7 +255,6 @@ func TestAddO365RejectsAmbiguousSourcesBeforeConsent(t *testing.T) {
 func TestAddO365ReauthorizesSelectedSource(t *testing.T) {
 	for _, graph := range []bool{false, true} {
 		t.Run(fmt.Sprintf("graph=%t", graph), func(t *testing.T) {
-
 			dir := t.TempDir()
 			cfg := lifecycleTestConfig(dir)
 			cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"first": {ClientID: "client-a"}, "second": {ClientID: "client-b"}, "new": {ClientID: "client-new"}}

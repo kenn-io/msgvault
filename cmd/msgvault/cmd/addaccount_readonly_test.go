@@ -650,7 +650,6 @@ func TestAddAccount_ImplicitDefaultRejectsKnownDifferentClient(t *testing.T) {
 		{"explicit default", []string{"--oauth-app", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-
 			otherClientToken := strings.Replace(gmailReadonlyTokenJSON, "test.apps.googleusercontent.com", "other.apps.googleusercontent.com", 1)
 			_, restore := seedTokenEnv(t, otherClientToken)
 			defer restore()
@@ -933,7 +932,6 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 	}
 
 	t.Run("alias of a stored token points at the stored spelling", func(t *testing.T) {
-
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		seedAliasToken(t, gmailOnlyTokenJSON)
@@ -966,7 +964,6 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 	})
 
 	t.Run("default run ignores alias spellings", func(t *testing.T) {
-
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		seedAliasToken(t, gmailOnlyTokenJSON)
@@ -978,7 +975,6 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 	})
 
 	t.Run("known different OAuth client is an independent grant", func(t *testing.T) {
-
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		differentClientToken := strings.Replace(
@@ -997,7 +993,6 @@ func TestAddAccount_ReadonlyRefusesAliasOfStoredToken(t *testing.T) {
 	})
 
 	t.Run("unknown OAuth client remains conservative", func(t *testing.T) {
-
 		_, restore := seedTokenEnv(t, gmailReadonlyTokenJSON)
 		defer restore()
 		seedAliasToken(t, legacyTokenJSON)

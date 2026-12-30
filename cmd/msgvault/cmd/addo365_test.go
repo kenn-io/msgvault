@@ -86,7 +86,6 @@ func TestMicrosoftMailAppsRefreshOwnTokens(t *testing.T) {
 func TestAddO365StoresAndChangesAppBinding(t *testing.T) {
 	for _, graph := range []bool{false, true} {
 		t.Run(fmt.Sprintf("graph=%t", graph), func(t *testing.T) {
-
 			cfg := lifecycleTestConfig(t.TempDir())
 			cfg.Microsoft.ClientID = "default"
 			cfg.Microsoft.Apps = map[string]config.MicrosoftApp{"orgb": {ClientID: "b"}, "other": {ClientID: "c"}}

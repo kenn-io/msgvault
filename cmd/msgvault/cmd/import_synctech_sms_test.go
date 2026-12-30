@@ -71,7 +71,6 @@ func TestSynctechSMSRejectsInvalidOwnerPhone(t *testing.T) {
 		require.Zero(t, f.count(t, "sources"))
 	})
 	t.Run("add-synctech-sms-drive", func(t *testing.T) {
-
 		cfg := config.NewDefaultConfig()
 		cfg.HomeDir = t.TempDir()
 		cfg.Data.DataDir = cfg.HomeDir
