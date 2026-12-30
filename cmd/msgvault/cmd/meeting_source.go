@@ -16,6 +16,7 @@ import (
 // providers require a primary identity, so unlike ConfirmDefaultIdentity this
 // path is neither best-effort nor suppressed by existing identity rows.
 func registerMeetingSource(
+	ctx context.Context,
 	out io.Writer,
 	s *store.Store,
 	sourceType string,
@@ -26,14 +27,15 @@ func registerMeetingSource(
 	if primary == "" {
 		return nil, errors.New("meeting account email is required")
 	}
-	source, err := s.GetOrCreateSource(sourceType, identifier)
+	source, err := s.GetOrCreateSourceContext(ctx, sourceType, identifier)
 	if err != nil {
 		return nil, fmt.Errorf("create source: %w", err)
 	}
-	if err := updateSourceDisplayNameForRegistration(s, source.ID, identifier, nil); err != nil {
+	_, logger := invocationConfigLogger(invocationFromContext(ctx))
+	if err := sourceDisplayNameResult(s.UpdateSourceDisplayNameContext(ctx, source.ID, identifier), source.ID, logger); err != nil {
 		return nil, fmt.Errorf("set display name: %w", err)
 	}
-	if err := s.AddAccountIdentity(source.ID, primary, "account-email"); err != nil {
+	if err := s.AddAccountIdentityContext(ctx, source.ID, primary, "account-email"); err != nil {
 		return nil, fmt.Errorf("confirm meeting account identity: %w", err)
 	}
 	_, _ = fmt.Fprintf(out, "Confirmed identity %s on %s (signal: account-email).\n", primary, identifier)

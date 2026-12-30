@@ -10,12 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -178,25 +176,24 @@ func TestSyncHexContinuesAfterMissingFolder(t *testing.T) {
 				{Identifier: "missing", AccountEmail: "you@example.com", MeetingsDir: filepath.Join(cfg.HomeDir, "missing")},
 				{Identifier: "healthy", AccountEmail: "you@example.com", MeetingsDir: t.TempDir()},
 			}
-			cmd := commandWithInvocation(t, &cobra.Command{}, cfg, invocationOptions{})
+			var out strings.Builder
 			if mode == "remote" {
-				t.Setenv(daemonCLISubprocessEnv, "")
+				cmd := newSyncHexCmd()
 				server, _ := newDaemonCLIRunnerTestServer(t, nil)
 				cmd.SetContext(configureRemoteDaemonForTest(t, server.URL, cfg))
+				cmd.SetOut(&out)
+				require.ErrorContains(t, cmd.RunE(cmd, nil), cfg.Hex[0].MeetingsDir)
 			} else {
-				t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-				st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), invocationFromCommand(cmd))
-				require.NoError(t, err)
+				st := testutil.NewTestStore(t)
 				for _, source := range cfg.Hex {
-					_, err = st.GetOrCreateSource(hex.SourceType, source.Identifier)
+					_, err := st.GetOrCreateSource(hex.SourceType, source.Identifier)
 					require.NoError(t, err)
 				}
-				cleanup()
+				stdout, stderr, err := runMeetingCLI(t, &storeAPIAdapter{store: st, config: cfg}, "sync-hex")
+				require.EqualError(t, err, cliSubprocessExitSentinel)
+				assert.Contains(t, stderr, cfg.Hex[0].MeetingsDir)
+				out.WriteString(stdout)
 			}
-			var out strings.Builder
-			cmd.SetOut(&out)
-			err := syncHexCmd.RunE(cmd, nil)
-			require.ErrorContains(t, err, cfg.Hex[0].MeetingsDir)
 			assert.Equal(t, 1, strings.Count(out.String(), "Hex sync complete!"))
 		})
 	}
@@ -231,12 +228,11 @@ func TestSyncHexBuildCacheSkipsMissingFolder(t *testing.T) {
 			if tc.healthy {
 				cfg.Hex = append(cfg.Hex, config.HexSource{Identifier: "healthy", AccountEmail: "you@example.com", MeetingsDir: t.TempDir()})
 			}
-			t.Setenv(daemonCLISubprocessEnv, "")
-			cmd := addManualSyncCacheFlags(&cobra.Command{})
+			cmd := newSyncHexCmd()
 			require.NoError(t, cmd.Flags().Set("build-cache", "true"))
 			cmd.SetContext(configureRemoteDaemonForTest(t, server.URL, cfg))
 			cmd.SetOut(io.Discard)
-			require.ErrorContains(t, syncHexCmd.RunE(cmd, nil), cfg.Hex[0].MeetingsDir)
+			require.ErrorContains(t, cmd.RunE(cmd, nil), cfg.Hex[0].MeetingsDir)
 			assert.Equal(t, tc.want, refreshed)
 		})
 	}

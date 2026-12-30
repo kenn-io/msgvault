@@ -1055,6 +1055,7 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 		{name: "inline false probe", args: []string{"sync-inline", "--probe=false"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
 		{name: "forced inside interval", args: []string{"sync-inline", "--build-cache"}, interval: 6 * time.Hour, wantQueued: true, wantMode: daemonanalytics.RefreshAuto},
 		{name: "default when due", args: []string{"sync-inline"}, wantQueued: true, wantMode: daemonanalytics.RefreshScheduled},
+		{name: "archiving remote images skips refresh", args: []string{"archive-remote-images"}},
 		{name: "shutdown skips forced refresh", args: []string{"sync-inline", "--build-cache=true"}, interval: 6 * time.Hour, shutdown: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1077,9 +1078,10 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 				require.True(jobs.WaitContext(cleanupCtx), "cache worker stopped")
 			})
 			adapter := &storeAPIAdapter{store: s, config: c, cacheJobs: jobs}
-			// The sync runs in the daemon. It fails here without an account, and a
+			// A sync runs in the daemon. It fails here without an account, and a
 			// failed sync still refreshes the cache for what it stored.
-			reported := false
+			child := test.args[0] == "archive-remote-images"
+			reported, childRan := false, false
 			err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: test.args},
 				func(api.CLIRunEvent) error {
 					reported = true
@@ -1090,11 +1092,16 @@ func TestManualSyncRefreshQueuesVerificationInsideInterval(t *testing.T) {
 					return nil
 				},
 				func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-					assert.Fail("the sync started a child process")
+					childRan = true
 					return nil
 				})
-			require.ErrorContains(err, "no Inline accounts configured")
-			assert.True(reported)
+			if child {
+				require.NoError(err)
+			} else {
+				require.ErrorContains(err, "no Inline accounts configured")
+			}
+			assert.Equal(!child, reported)
+			assert.Equal(child, childRan)
 			assert.Equal(test.wantQueued, jobs.Active())
 			if test.wantQueued {
 				select {

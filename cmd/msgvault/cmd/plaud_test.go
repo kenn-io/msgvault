@@ -58,21 +58,14 @@ func TestPlaudInvalidSyncFlagsBeforeProxy(t *testing.T) {
 	}
 }
 func TestPlaudProbeRequiresIdentifierForMultipleAccounts(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
+	cfg := callSyncConfig(t)
 	cfg.Plaud = []config.PlaudSource{
 		{Identifier: "work", AccountEmail: "owner@example.com"},
 		{Identifier: "personal", AccountEmail: "personal@example.com"},
 	}
-	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	cancel()
-	cmd := newSyncPlaudCmd()
-	cmd.SetContext(ctx)
-	cmd.SetArgs([]string{"--probe"})
-	err := cmd.Execute()
+	_, stderr, err := runMeetingCLI(t, &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}, "sync-plaud", "--probe")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "multiple [[plaud]] sources configured; pass an identifier")
+	assert.Contains(t, stderr, "multiple [[plaud]] sources configured; pass an identifier")
 }
 func TestPlaudRegistrationRejectsLiveMismatchBeforeCreatingSource(t *testing.T) {
 	assert := assert.New(t)
@@ -286,34 +279,17 @@ func retiredPlaudSyncSource(t *testing.T, st *store.Store) *store.Source {
 	return retired
 }
 
-func retiredPlaudSyncConfig(t *testing.T) *config.Config {
-	t.Helper()
-	require := require.New(t)
-	dataDir := t.TempDir()
-	cfg := lifecycleTestConfig(dataDir)
+func TestSyncPlaudRetiredAccount(t *testing.T) {
+	cfg := callSyncConfig(t)
 	cfg.Plaud = []config.PlaudSource{{Identifier: "history", AccountEmail: "owner@example.com"}}
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	st := testutil.NewTestStore(t)
 	retiredPlaudSyncSource(t, st)
-	require.NoError(st.Close())
-	return cfg
-}
-
-func TestSyncPlaudSkipsRetiredAccountForAllConfiguredSources(t *testing.T) {
-	cfg := retiredPlaudSyncConfig(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cmd := newSyncPlaudCmd()
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	cmd.SetArgs([]string{"--no-build-cache"})
-	require.NoError(t, cmd.Execute())
-}
-
-func TestSyncPlaudRejectsExplicitRetiredAccountBeforeCredentials(t *testing.T) {
-	cfg := retiredPlaudSyncConfig(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cmd := newSyncPlaudCmd()
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	cmd.SetArgs([]string{"--no-build-cache", "history"})
-	require.ErrorIs(t, cmd.Execute(), store.ErrSourceRetired)
+	a := &storeAPIAdapter{store: st, config: cfg}
+	_, stderr, err := runMeetingCLI(t, a, "sync-plaud", "--no-build-cache")
+	require.NoError(t, err, "%s", stderr)
+	_, stderr, err = runMeetingCLI(t, a, "sync-plaud", "--no-build-cache", "history")
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr, store.ErrSourceRetired.Error())
 }
 
 func TestScheduledPlaudSyncSkipsRetiredSourceBeforeCredentials(t *testing.T) {
@@ -420,16 +396,11 @@ func TestRemovePlaudAccountDeletesOnlyItsToken(t *testing.T) {
 }
 
 func TestPlaudManualMissingSourceStopsBeforeAuth(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	tmp := t.TempDir()
-	cfg := &config.Config{HomeDir: tmp, Data: config.DataConfig{DataDir: tmp}, Plaud: []config.PlaudSource{{Identifier: "work", AccountEmail: "owner@example.com", Endpoint: "http://127.0.0.1:1/mcp"}}}
-	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
-	cmd := newSyncPlaudCmd()
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	cmd.SetArgs([]string{"work"})
-	err := cmd.Execute()
+	cfg := callSyncConfig(t)
+	cfg.Plaud = []config.PlaudSource{{Identifier: "work", AccountEmail: "owner@example.com", Endpoint: "http://127.0.0.1:1/mcp"}}
+	_, stderr, err := runMeetingCLI(t, &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}, "sync-plaud", "work")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "add-plaud work")
+	assert.Contains(t, stderr, "add-plaud work")
 }
 
 func TestPlaudManualCacheClassification(t *testing.T) {
