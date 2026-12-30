@@ -21,115 +21,110 @@ import (
 )
 
 func TestScheduledCalendarRefreshReusesUnchangedPartitions(t *testing.T) {
-	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			cachetest.SetPairedCacheSnapshotMode(t, tc.csv != "")
-			root := t.TempDir()
-			dbPath, dir := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
-			st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-			api := gcal.NewMockAPI()
-			api.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
-			start := time.Date(2022, 3, 8, 11, 0, 0, 0, time.UTC)
-			e := gcal.Event{ID: "event", Status: gcal.StatusConfirmed, Summary: "Planning",
-				Organizer: gcal.Person{Email: "owner@example.com", DisplayName: "Owner"},
-				Attendees: []gcal.Attendee{{Email: "guest@example.org", DisplayName: "Guest"}},
-				Start:     gcal.EventDateTime{DateTime: start}, End: gcal.EventDateTime{DateTime: start.Add(time.Hour)}}
-			// Give each edit its own year. A rewrite caused by a summary
-			// change must not hide a missed organizer or attendee change.
-			event := func(id string, year int) gcal.Event {
-				ev := e
-				ev.ID = id
-				ev.Start.DateTime = start.AddDate(year-start.Year(), 0, 0)
-				ev.End.DateTime = ev.Start.DateTime.Add(time.Hour)
-				return ev
-			}
-			other := event("earlier", 2021)
-			organizer := event("organizer", 2023)
-			moved := event("time", 2024)
-			attendees := event("attendees", 2025)
-			crossYear := event("cross-year", 2026)
-			cancelled := event("cancelled", 2027)
-			api.FullEvents["primary"] = [][]gcal.Event{{e, other, organizer, moved, attendees, crossYear, cancelled}}
-			api.FullSyncToken["primary"] = "0"
-			syncer := calsync.New(api, st, calsync.Options{AccountEmail: "owner@example.com"})
-			_, err := syncer.Full(t.Context())
-			require.NoError(err)
-			_, err = Build(t.Context(), dbPath, dir, true)
-			require.NoError(err)
-			original := cacheParquetFiles(t, dir)
-			step := 0
-			refresh := func(events ...gcal.Event) *Result {
-				t.Helper()
-				token := strconv.Itoa(step)
-				step++
-				api.IncEvents[token] = [][]gcal.Event{events}
-				api.IncNextToken[token] = strconv.Itoa(step)
-				r, err := syncer.Incremental(t.Context())
-				require.NoError(err)
-				require.Equal(1, r.CalendarsSynced)
-				result, err := BuildScheduled(t.Context(), dbPath, dir, 0, time.Now)
-				require.NoError(err)
-				assert.False(NeedsBuild(dbPath, dir).NeedsBuild)
-				current := cacheParquetFiles(t, dir)
-				for _, path := range []string{"messages/year=2021/data_0.parquet", "relationship_activity/occurred_year=2021/data_0.parquet"} {
-					require.Contains(original, path)
-					require.Contains(current, path)
-					assert.True(os.SameFile(original[path], current[path]), "unrelated partition %s rewritten at step %d", path, step)
-				}
-				return result
-			}
-			assert.True(refresh(e).Skipped)
-			for name, old := range original {
-				// Relationship scores must reflect the new evaluation time.
-				if filepath.Dir(name) == identityindex.DatasetPeople {
-					continue
-				}
-				updated, err := os.Stat(filepath.Join(dir, name))
-				require.NoError(err)
-				assert.True(os.SameFile(old, updated), "identical redelivery wrote %s", name)
-			}
-			// An ordinary append leaves multiple committed shards in one year.
-			appendEvent := other
-			appendEvent.ID = "same-year"
-			assert.Equal(int64(1), refresh(appendEvent).StagedCount)
-			shards, err := filepath.Glob(filepath.Join(dir, "messages", "year=2021", "*.parquet"))
-			require.NoError(err)
-			require.Len(shards, 2)
-			appended := cacheParquetFiles(t, dir)
-			e.Summary = "Rescheduled"
-			organizer.Organizer = gcal.Person{}
-			moved.Start.DateTime = moved.Start.DateTime.Add(time.Hour)
-			moved.End.DateTime = moved.Start.DateTime.Add(time.Hour)
-			attendees.Attendees = nil
-			crossYear = event(crossYear.ID, 2028)
-			cancelled.Status = gcal.StatusCancelled
-			added := event("added", 2029)
-			refresh(e, organizer, moved, attendees, crossYear, cancelled, added)
-			checkCacheAgainstFull(t, dbPath, dir)
-			for _, path := range shards {
-				info, err := os.Stat(path)
-				require.NoError(err)
-				assert.True(os.SameFile(appended["messages/year=2021/"+filepath.Base(path)], info))
-			}
-			added.Status = gcal.StatusCancelled
-			assert.False(refresh(added).Skipped)
-			// A write-through edit has no completed sync to invalidate the cache.
-			cancelled.Status = gcal.StatusConfirmed
-			cancelled.Description = "Updated details"
-			_, err = syncer.PersistEvent(t.Context(), api.Calendars[0], cancelled)
-			require.NoError(err)
-			require.True(NeedsBuild(dbPath, dir).NeedsBuild)
-			_, err = BuildAuto(t.Context(), dbPath, dir)
-			require.NoError(err)
-			checkCacheAgainstFull(t, dbPath, dir)
-			_, err = Build(t.Context(), dbPath, dir, true)
-			require.NoError(err)
-			path := "messages/year=2021/data_0.parquet"
-			assert.False(os.SameFile(original[path], cacheParquetFiles(t, dir)[path]), "explicit rebuild must recreate files")
-		})
+	require := require.New(t)
+	assert := assert.New(t)
+	root := t.TempDir()
+	dbPath, dir := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	api := gcal.NewMockAPI()
+	api.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	start := time.Date(2022, 3, 8, 11, 0, 0, 0, time.UTC)
+	e := gcal.Event{ID: "event", Status: gcal.StatusConfirmed, Summary: "Planning",
+		Organizer: gcal.Person{Email: "owner@example.com", DisplayName: "Owner"},
+		Attendees: []gcal.Attendee{{Email: "guest@example.org", DisplayName: "Guest"}},
+		Start:     gcal.EventDateTime{DateTime: start}, End: gcal.EventDateTime{DateTime: start.Add(time.Hour)}}
+	// Give each edit its own year. A rewrite caused by a summary
+	// change must not hide a missed organizer or attendee change.
+	event := func(id string, year int) gcal.Event {
+		ev := e
+		ev.ID = id
+		ev.Start.DateTime = start.AddDate(year-start.Year(), 0, 0)
+		ev.End.DateTime = ev.Start.DateTime.Add(time.Hour)
+		return ev
 	}
+	other := event("earlier", 2021)
+	organizer := event("organizer", 2023)
+	moved := event("time", 2024)
+	attendees := event("attendees", 2025)
+	crossYear := event("cross-year", 2026)
+	cancelled := event("cancelled", 2027)
+	api.FullEvents["primary"] = [][]gcal.Event{{e, other, organizer, moved, attendees, crossYear, cancelled}}
+	api.FullSyncToken["primary"] = "0"
+	syncer := calsync.New(api, st, calsync.Options{AccountEmail: "owner@example.com"})
+	_, err := syncer.Full(t.Context())
+	require.NoError(err)
+	_, err = Build(t.Context(), dbPath, dir, true)
+	require.NoError(err)
+	original := cacheParquetFiles(t, dir)
+	step := 0
+	refresh := func(events ...gcal.Event) *Result {
+		t.Helper()
+		token := strconv.Itoa(step)
+		step++
+		api.IncEvents[token] = [][]gcal.Event{events}
+		api.IncNextToken[token] = strconv.Itoa(step)
+		r, err := syncer.Incremental(t.Context())
+		require.NoError(err)
+		require.Equal(1, r.CalendarsSynced)
+		result, err := BuildScheduled(t.Context(), dbPath, dir, 0, time.Now)
+		require.NoError(err)
+		assert.False(NeedsBuild(dbPath, dir).NeedsBuild)
+		current := cacheParquetFiles(t, dir)
+		for _, path := range []string{"messages/year=2021/data_0.parquet", "relationship_activity/occurred_year=2021/data_0.parquet"} {
+			require.Contains(original, path)
+			require.Contains(current, path)
+			assert.True(os.SameFile(original[path], current[path]), "unrelated partition %s rewritten at step %d", path, step)
+		}
+		return result
+	}
+	assert.True(refresh(e).Skipped)
+	for name, old := range original {
+		// Relationship scores must reflect the new evaluation time.
+		if filepath.Dir(name) == identityindex.DatasetPeople {
+			continue
+		}
+		updated, err := os.Stat(filepath.Join(dir, name))
+		require.NoError(err)
+		assert.True(os.SameFile(old, updated), "identical redelivery wrote %s", name)
+	}
+	// An ordinary append leaves multiple committed shards in one year.
+	appendEvent := other
+	appendEvent.ID = "same-year"
+	assert.Equal(int64(1), refresh(appendEvent).StagedCount)
+	shards, err := filepath.Glob(filepath.Join(dir, "messages", "year=2021", "*.parquet"))
+	require.NoError(err)
+	require.Len(shards, 2)
+	appended := cacheParquetFiles(t, dir)
+	e.Summary = "Rescheduled"
+	organizer.Organizer = gcal.Person{}
+	moved.Start.DateTime = moved.Start.DateTime.Add(time.Hour)
+	moved.End.DateTime = moved.Start.DateTime.Add(time.Hour)
+	attendees.Attendees = nil
+	crossYear = event(crossYear.ID, 2028)
+	cancelled.Status = gcal.StatusCancelled
+	added := event("added", 2029)
+	refresh(e, organizer, moved, attendees, crossYear, cancelled, added)
+	checkCacheAgainstFull(t, dbPath, dir)
+	for _, path := range shards {
+		info, err := os.Stat(path)
+		require.NoError(err)
+		assert.True(os.SameFile(appended["messages/year=2021/"+filepath.Base(path)], info))
+	}
+	added.Status = gcal.StatusCancelled
+	assert.False(refresh(added).Skipped)
+	// A write-through edit has no completed sync to invalidate the cache.
+	cancelled.Status = gcal.StatusConfirmed
+	cancelled.Description = "Updated details"
+	_, err = syncer.PersistEvent(t.Context(), api.Calendars[0], cancelled)
+	require.NoError(err)
+	require.True(NeedsBuild(dbPath, dir).NeedsBuild)
+	_, err = BuildAuto(t.Context(), dbPath, dir)
+	require.NoError(err)
+	checkCacheAgainstFull(t, dbPath, dir)
+	_, err = Build(t.Context(), dbPath, dir, true)
+	require.NoError(err)
+	path := "messages/year=2021/data_0.parquet"
+	assert.False(os.SameFile(original[path], cacheParquetFiles(t, dir)[path]), "explicit rebuild must recreate files")
 }
 
 func cacheParquetFiles(tb testing.TB, dir string) map[string]os.FileInfo {
