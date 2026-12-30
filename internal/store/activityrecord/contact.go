@@ -46,6 +46,10 @@ func MarkContactsDirty(
 	return nil
 }
 
+// ContactLockChunk keeps one lock query within backend bound-variable limits. A
+// maximum projection batch can carry tens of thousands of distinct people.
+const ContactLockChunk = 500
+
 // LockContactPersons serializes recompute against cascade deletion
 // of any other direct event for the same people. Evidence rows are locked in
 // their primary-key order before contact rows are locked in person order. A
@@ -58,14 +62,10 @@ func MarkContactsDirty(
 // evidence row is already locked. A concurrent delete cannot pass that lock
 // and miss a later contact-state insert.
 //
-// Person IDs are chunked to stay within backend bound-variable limits (a
-// maximum projection batch can carry tens of thousands of distinct people).
-// Chunking preserves the protocol: every evidence lock is still acquired
-// before any contact lock, chunks ascend over the sorted person set, and
-// protocol followers are already serialized by the identity mutation lock,
-// so no two of them interleave chunk acquisition.
-const ContactLockChunk = 500
-
+// Person IDs are locked chunkSize at a time. Chunking preserves the protocol:
+// every evidence lock is still acquired before any contact lock, chunks ascend
+// over the sorted person set, and protocol followers are already serialized by
+// the identity mutation lock, so no two of them interleave chunk acquisition.
 func LockContactPersons(
 	ctx context.Context,
 	tx dbcore.BoundTx,

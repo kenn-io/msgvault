@@ -159,7 +159,7 @@ func WaitForLockWait(t *testing.T, st *store.Store, pattern string) {
 		if count > 0 {
 			return
 		}
-		time.Sleep(5 * time.Millisecond) //nolint:kennlint // sleeptest: polls PostgreSQL lock state
+		time.Sleep(5 * time.Millisecond)
 	}
 	require.FailNow(t, "timed out waiting for PostgreSQL lock", pattern)
 }
