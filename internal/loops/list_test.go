@@ -104,6 +104,7 @@ func TestListReturnsCheckedConversationsWhenTheRequestDeadlinePasses(t *testing.
 	f := storetest.New(t)
 	waiting := f.PersistEmail(storetest.EmailSpec{Thread: "waiting", From: me, To: []string{"sam@example.test"}, Subject: "Lunch Friday?", Body: "Are you free?", SentAt: ago(5 * day)})
 	f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: alex, To: []string{me}, Subject: "Contract draft", Body: "Can you send the contract?", SentAt: ago(3 * day)})
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
 	for _, tt := range []struct {
 		name string
 		err  error
@@ -115,7 +116,8 @@ func TestListReturnsCheckedConversationsWhenTheRequestDeadlinePasses(t *testing.
 			assert := assert.New(t)
 			require := require.New(t)
 			ctx := &endingContext{Context: t.Context(), done: make(chan struct{}), err: tt.err}
-			result, err := loops.List(ctx, endAfterFirstConversation{Store: f.Store, ctx: ctx}, loops.Options{}, now)
+			opts := loops.Options{Cache: &loops.Cache{}}
+			result, err := loops.List(ctx, endAfterFirstConversation{Store: f.Store, ctx: ctx}, opts, now)
 			if errors.Is(tt.err, context.Canceled) {
 				require.ErrorIs(err, context.Canceled)
 				return
@@ -124,6 +126,9 @@ func TestListReturnsCheckedConversationsWhenTheRequestDeadlinePasses(t *testing.
 			assert.True(result.CoverageIncomplete, "a deadline reports incomplete coverage")
 			require.Len(result.Loops, 1, "only the conversation checked in full is returned")
 			assert.Equal(waiting, result.Loops[0].Anchor.ID)
+			again := list(t, f, opts)
+			assert.False(again.CoverageIncomplete)
+			assert.Len(again.Loops, 2, "a partial scan must not replace the full list")
 		})
 	}
 }
@@ -775,15 +780,29 @@ func TestLoopActionLeavesQuestionInsideItsGraceUnmarked(t *testing.T) {
 				_, err = loops.Snooze(t.Context(), f.Store, old, nil, now.Add(2*day), now)
 			}
 			require.NoError(err)
-			assert.Empty(list(t, f, loops.Options{}).Loops, "the fresh question stays hidden inside its own grace period")
+			st := &countingStore{Store: f.Store}
+			snapshot := serverSnapshot(t, f.Store)
+			opts := loops.Options{Cache: &loops.Cache{}}
+			hidden, err := loops.List(t.Context(), st, opts, now)
+			require.NoError(err)
+			assert.Empty(hidden.Loops, "the fresh question stays hidden inside its own grace period")
 			marks, err := f.Store.LoopMarksContext(t.Context())
 			require.NoError(err)
 			assert.NotContains(marks, fresh, "the action covers questions whose own grace period has elapsed")
 
-			after, err := loops.List(t.Context(), f.Store, loops.Options{}, now.Add(day))
+			after, err := loops.List(t.Context(), st, opts, now.Add(day))
 			require.NoError(err)
 			require.Len(after.Loops, 1, "the fresh question appears after its own grace, including while the older question is snoozed")
 			assert.Equal(fresh, after.Loops[0].Anchor.ID)
+			if action == "snooze" {
+				expired, err := loops.List(t.Context(), st, opts, now.Add(3*day))
+				require.NoError(err)
+				require.Len(expired.Loops, 1)
+				assert.Equal(old, expired.Loops[0].Anchor.ID)
+				if serverSnapshot(t, f.Store) == snapshot {
+					require.Equal(1, st.scans)
+				}
+			}
 		})
 	}
 }
@@ -995,46 +1014,4 @@ func TestListCacheReusesDetectionUntilReply(t *testing.T) {
 	after, err := loops.List(t.Context(), st, opts, now)
 	require.NoError(t, err)
 	assert.Empty(t, after.Loops)
-}
-
-func TestListCacheRechecksSnoozesAndGrace(t *testing.T) {
-	f := storetest.New(t)
-	old := f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "Can you approve the contract?", SentAt: ago(5 * day)})
-	fresh := f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "Can you send the report?", SentAt: ago(time.Hour)})
-	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
-	_, err := loops.Snooze(t.Context(), f.Store, old, nil, now.Add(2*day), now)
-	require.NoError(t, err)
-	st := &countingStore{Store: f.Store}
-	snapshot := serverSnapshot(t, f.Store)
-	opts := loops.Options{Cache: &loops.Cache{}}
-	before, err := loops.List(t.Context(), st, opts, now)
-	require.NoError(t, err)
-	assert.Empty(t, before.Loops)
-	after, err := loops.List(t.Context(), st, opts, now.Add(day))
-	require.NoError(t, err)
-	require.Len(t, after.Loops, 1)
-	assert.Equal(t, fresh, after.Loops[0].Anchor.ID)
-	after, err = loops.List(t.Context(), st, opts, now.Add(3*day))
-	require.NoError(t, err)
-	require.Len(t, after.Loops, 1)
-	assert.Equal(t, old, after.Loops[0].Anchor.ID)
-	if serverSnapshot(t, f.Store) == snapshot {
-		require.Equal(t, 1, st.scans)
-	}
-}
-
-func TestListCacheSkipsIncompleteScan(t *testing.T) {
-	f := storetest.New(t)
-	f.PersistChatQuestion("whatsapp", ago(5*day), "")
-	st := &countingStore{Store: f.Store}
-	opts := loops.Options{Cache: &loops.Cache{}}
-	restore := loops.OverrideListEvidenceBudgetForTest(0)
-	first, err := loops.List(t.Context(), st, opts, now)
-	restore()
-	require.NoError(t, err)
-	require.True(t, first.CoverageIncomplete)
-	again, err := loops.List(t.Context(), st, opts, now)
-	require.NoError(t, err)
-	require.Len(t, again.Loops, 1)
-	assert.Equal(t, 2, st.scans)
 }

@@ -628,9 +628,6 @@ func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 	release, ok := gate.BeginWorkContext(t.Context())
 	require.True(t, ok)
 	t.Cleanup(release)
-	rec := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/loops", nil))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	requestTimeline()
 	srv.importMu.Lock()
 	running := srv.loopEvidenceRunning
