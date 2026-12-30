@@ -374,29 +374,30 @@ API schema 5.151.0 adds the optional boolean `chat_handles` to
 the field when sharing is off. Use the CLI or API to change this setting.
 The Web UI and MCP can still change roles.
 
-The next publish or sync includes current public usernames and profile links
-for linked participants with a recorded service. Preview a card with
-`msgvault person publish <id> --preview`. For chats with room policies,
-the observation needs support from a Full room. Email addresses used as
-usernames, phone numbers, all-numeric usernames, scoped usernames, internal
-IDs and unclassified accounts stay private.
-When a Signal username lacks a service, msgvault uses the service recorded
-for the exact Beeper account and user that supplied it. This works with or
-without a native provider ID.
+On the next publish or sync, msgvault includes current public usernames and
+profile links for linked participants with a recorded service. To preview a
+card first, run `msgvault person publish <id> --preview`. For chats with room
+policies, the observation needs support from a Full room. Email addresses used
+as usernames, phone numbers, all-numeric usernames, scoped usernames, internal
+IDs, and unclassified accounts stay private, and a display name or provider ID
+alone does not qualify.
 
-Native Discord and Meta imports don’t record public handles. Linked accounts can still supply them through Beeper.
-A display name or provider ID alone does not qualify. If a pending create
-has no remote card and a handle loses its last Full room, msgvault discards
-the stale request. The next reconciliation uses current evidence.
+When a Signal username lacks a service, msgvault uses the service recorded for
+the exact Beeper account and user that supplied it, with or without a native
+provider ID. Native Discord and Meta imports do not record public handles,
+though linked accounts can still supply public handles through Beeper. If a
+pending create has no remote card and a handle loses its last Full room,
+msgvault discards the stale request, and the next reconciliation uses current
+evidence.
 
 On vCard 3 books such as iCloud, usernames use Apple's form, for example
-`X-SOCIALPROFILE;type=signal;x-user=alice.01:x-apple:alice.01`.
-Profile URLs stay intact, for example
-`X-SOCIALPROFILE;type=linkedin:https://profiles.example/alice`.
-Display in Apple Contacts is untested. vCard 4 books use
-`SOCIALPROFILE` with `SERVICE-TYPE`. Outlook hides these fields. Curated
-profiles and `IMPP` entries keep their existing behavior. A matching curated
-contact point suppresses a generated handle only if the card shows it.
+`X-SOCIALPROFILE;type=signal;x-user=alice.01:x-apple:alice.01`, while profile
+URLs stay intact, for example
+`X-SOCIALPROFILE;type=linkedin:https://profiles.example/alice`. Display in Apple
+Contacts is untested. vCard 4 books use `SOCIALPROFILE` with `SERVICE-TYPE`, and
+Outlook hides these fields. Curated profiles and `IMPP` entries keep their
+existing behavior, and a matching curated contact point suppresses a generated
+handle only if the card shows it.
 
 msgvault tracks generated lines locally. Pulling a card back doesn't turn
 them into contact points. A later publish can restore a line deleted remotely.
