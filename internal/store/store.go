@@ -152,8 +152,6 @@ type Store struct {
 	ensureConversationFastPathHook        func()
 	policyCommitBeforeClaimHook           func()
 	personEnrichmentOwnershipBarrier      func(phase string, tx *loggedTx)
-	operationHistoryAfterAdapterReadHook  func(kind string)
-	operationHistoryStatusAfterActiveHook func(kind string)
 
 	// Zero means "use the production batch size"; see
 	// contentChangedBackfillBatch and rfc822IDBackfillBatch. Per-Store for

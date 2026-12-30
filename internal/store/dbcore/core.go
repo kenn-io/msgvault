@@ -67,6 +67,15 @@ type Core interface {
 	RetryBusy(ctx context.Context, operation string, attempt func() error) error
 }
 
+// BytewiseCollation orders text by its bytes on both databases, whatever the
+// archive's own collation is.
+func BytewiseCollation(postgres bool) string {
+	if postgres {
+		return ` COLLATE "C"`
+	}
+	return ` COLLATE BINARY`
+}
+
 // QueryIDs appends the single integer column of each result row to ids.
 func QueryIDs(ctx context.Context, q Querier, ids []int64, query string, args ...any) ([]int64, error) {
 	rows, err := q.QueryContext(ctx, query, args...)

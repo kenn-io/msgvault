@@ -1,4 +1,4 @@
-package store_test
+package operationlog_test
 
 import (
 	"encoding/json"
@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -100,8 +101,8 @@ func TestOperationRunsSourceProjectsStatesCountersAndFilters(t *testing.T) {
 			allIDs = append(allIDs, id)
 			idsByState[test.wantState] = append(idsByState[test.wantState], id)
 
-			got, err := store.GetSourceOperationRunForTest(
-				st, t.Context(), mustSourceOperationID(t, id))
+			got, err := operationlog.GetSourceOperationRunForTest(
+				operationlog.New(st), t.Context(), mustSourceOperationID(t, id))
 			require.NoError(err)
 			assert.Equal(test.wantState, got.State)
 			assert.Equal(test.wantError, got.Error)
@@ -116,8 +117,8 @@ func TestOperationRunsSourceProjectsStatesCountersAndFilters(t *testing.T) {
 		})
 	}
 
-	runs, err := store.ListSourceOperationRunsForTest(
-		st, t.Context(), operations.Query{Limit: 100})
+	runs, err := operationlog.ListSourceOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Limit: 100})
 	require.NoError(err)
 	require.Len(runs, len(allIDs))
 	for index, run := range runs {
@@ -132,7 +133,7 @@ func TestOperationRunsSourceProjectsStatesCountersAndFilters(t *testing.T) {
 		operations.StateCancelled,
 		operations.StatePaused,
 	} {
-		filtered, filterErr := store.ListSourceOperationRunsForTest(st, t.Context(), operations.Query{
+		filtered, filterErr := operationlog.ListSourceOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 			States: []operations.State{state}, Limit: 100,
 		})
 		require.NoError(filterErr, state)
@@ -146,7 +147,7 @@ func TestOperationRunsSourceProjectsStatesCountersAndFilters(t *testing.T) {
 		assert.Equal(wantIDs, gotIDs, state)
 	}
 
-	queued, err := store.ListSourceOperationRunsForTest(st, t.Context(), operations.Query{
+	queued, err := operationlog.ListSourceOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 		States: []operations.State{operations.StateQueued}, Limit: 100,
 	})
 	require.NoError(err)
@@ -196,8 +197,8 @@ func TestOperationRunsPersonSweepProjectsStatesTriggersCountersAndFailures(t *te
 			insertPersonSweepOperationAttempt(t, st, id, fmt.Sprintf("attempt-%02d", index), class,
 				base.Add(time.Duration(index+2)*time.Millisecond))
 		}
-		run, err := store.GetPersonSweepOperationRunForTest(
-			st, t.Context(), mustPersonSweepOperationID(t, id))
+		run, err := operationlog.GetPersonSweepOperationRunForTest(
+			operationlog.New(st), t.Context(), mustPersonSweepOperationID(t, id))
 		require.NoError(err)
 		assert.Equal(operations.State(state), run.State)
 		require.NotNil(run.Error)
@@ -212,16 +213,16 @@ func TestOperationRunsPersonSweepProjectsStatesTriggersCountersAndFailures(t *te
 		require.NoError(run.Validate())
 	}
 
-	runningRun, err := store.GetPersonSweepOperationRunForTest(
-		st, t.Context(), mustPersonSweepOperationID(t, running))
+	runningRun, err := operationlog.GetPersonSweepOperationRunForTest(
+		operationlog.New(st), t.Context(), mustPersonSweepOperationID(t, running))
 	require.NoError(err)
 	assert.Equal(operations.StateRunning, runningRun.State)
 	assert.Equal(operations.TriggerScheduled, *runningRun.Trigger)
 	assert.Nil(runningRun.FinishedAt)
 	assert.Nil(runningRun.Error)
 
-	succeededRun, err := store.GetPersonSweepOperationRunForTest(
-		st, t.Context(), mustPersonSweepOperationID(t, succeeded))
+	succeededRun, err := operationlog.GetPersonSweepOperationRunForTest(
+		operationlog.New(st), t.Context(), mustPersonSweepOperationID(t, succeeded))
 	require.NoError(err)
 	assert.Equal(operations.StateSucceeded, succeededRun.State)
 	assert.Equal(operations.TriggerManual, *succeededRun.Trigger)
@@ -233,7 +234,7 @@ func TestOperationRunsPersonSweepProjectsStatesTriggersCountersAndFailures(t *te
 		operations.StateRunning, operations.StateSucceeded,
 		operations.StatePartial, operations.StateFailed,
 	} {
-		runs, listErr := store.ListPersonSweepOperationRunsForTest(st, t.Context(), operations.Query{
+		runs, listErr := operationlog.ListPersonSweepOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 			States: []operations.State{state}, Limit: 100,
 		})
 		require.NoError(listErr)
@@ -241,7 +242,7 @@ func TestOperationRunsPersonSweepProjectsStatesTriggersCountersAndFailures(t *te
 			assert.Equal(state, run.State)
 		}
 	}
-	queued, err := store.ListPersonSweepOperationRunsForTest(st, t.Context(), operations.Query{
+	queued, err := operationlog.ListPersonSweepOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 		States: []operations.State{operations.StateCancelled, operations.StateQueued}, Limit: 100,
 	})
 	require.NoError(err)
@@ -261,7 +262,7 @@ func TestOperationRunsPersonSweepPagesMillisecondsAndTextIDs(t *testing.T) {
 	var got []string
 	var position *operations.Position
 	for {
-		runs, err := store.ListPersonSweepOperationRunsForTest(st, t.Context(), operations.Query{
+		runs, err := operationlog.ListPersonSweepOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 			Position: position, Limit: 1,
 		})
 		require.NoError(err)
@@ -279,7 +280,7 @@ func TestOperationRunsPersonSweepPagesMillisecondsAndTextIDs(t *testing.T) {
 
 	sourceID, err := operations.NewInt64ID(operations.KindSourceSync, 99)
 	require.NoError(err)
-	afterSource, err := store.ListPersonSweepOperationRunsForTest(st, t.Context(), operations.Query{
+	afterSource, err := operationlog.ListPersonSweepOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 		Position: &operations.Position{StartedAt: instant, ID: sourceID}, Limit: 10,
 	})
 	require.NoError(err)
@@ -302,8 +303,8 @@ func TestOperationRunsPersonSweepUsesNewestNonemptyFailureClass(t *testing.T) {
 	insertPersonSweepOperationAttempt(t, st, runID, "attempt-ä",
 		peoplesweep.FailurePolicy, startedAt.Add(2*time.Second))
 
-	run, err := store.GetPersonSweepOperationRunForTest(
-		st, t.Context(), mustPersonSweepOperationID(t, runID))
+	run, err := operationlog.GetPersonSweepOperationRunForTest(
+		operationlog.New(st), t.Context(), mustPersonSweepOperationID(t, runID))
 	require.NoError(t, err)
 	require.NotNil(t, run.Error)
 	assert.Equal(t, operations.PublicErrorPolicy, run.Error.Code,
@@ -328,16 +329,16 @@ func TestOperationRunsPersonSweepListDetailStatusAndPrivacy(t *testing.T) {
 		id: "private-running", trigger: "scheduled", state: "running", startedAt: base.Add(2 * time.Millisecond),
 	})
 
-	runs, err := store.ListPersonSweepOperationRunsForTest(st, t.Context(), operations.Query{Limit: 10})
+	runs, err := operationlog.ListPersonSweepOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{Limit: 10})
 	require.NoError(err)
 	require.Len(runs, 3)
-	detail, err := store.GetPersonSweepOperationRunForTest(st, t.Context(), mustPersonSweepOperationID(t, failedID))
+	detail, err := operationlog.GetPersonSweepOperationRunForTest(operationlog.New(st), t.Context(), mustPersonSweepOperationID(t, failedID))
 	require.NoError(err)
 	assert.Equal(runs[1], detail)
-	_, err = store.GetPersonSweepOperationRunForTest(st, t.Context(), mustPersonSweepOperationID(t, "missing"))
-	require.ErrorIs(err, store.ErrOperationRunNotFound)
+	_, err = operationlog.GetPersonSweepOperationRunForTest(operationlog.New(st), t.Context(), mustPersonSweepOperationID(t, "missing"))
+	require.ErrorIs(err, operationlog.ErrOperationRunNotFound)
 
-	status, err := store.PersonSweepOperationLaneStatusForTest(st, t.Context())
+	status, err := operationlog.PersonSweepOperationLaneStatusForTest(operationlog.New(st), t.Context())
 	require.NoError(err)
 	require.NotNil(status.Active)
 	require.NotNil(status.Latest)
@@ -363,7 +364,7 @@ func TestOperationRunsPersonSweepListDetailStatusAndPrivacy(t *testing.T) {
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TABLE person_sweep_batches`)
 	require.NoError(err)
-	withoutBatches, err := store.ListPersonSweepOperationRunsForTest(st, t.Context(), operations.Query{Limit: 10})
+	withoutBatches, err := operationlog.ListPersonSweepOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{Limit: 10})
 	require.NoError(err, "projection must not materialize provider batches")
 	assert.Equal(runs, withoutBatches)
 }
@@ -459,28 +460,28 @@ func TestOperationRunsSourcePagesWholeSecondExactly(t *testing.T) {
 	})
 	require.Greater(higherID, lowerID)
 
-	first, err := store.ListSourceOperationRunsForTest(
-		st, t.Context(), operations.Query{Limit: 1})
+	first, err := operationlog.ListSourceOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Limit: 1})
 	require.NoError(err)
 	require.Len(first, 1)
 	assert.Equal(higherID, sourceOperationIntID(t, first[0].ID))
 
 	position := &operations.Position{StartedAt: first[0].StartedAt, ID: first[0].ID}
-	second, err := store.ListSourceOperationRunsForTest(
-		st, t.Context(), operations.Query{Position: position, Limit: 10})
+	second, err := operationlog.ListSourceOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Position: position, Limit: 10})
 	require.NoError(err)
 	require.Len(second, 1)
 	assert.Equal(lowerID, sourceOperationIntID(t, second[0].ID))
 
 	lastPosition := &operations.Position{StartedAt: second[0].StartedAt, ID: second[0].ID}
-	afterLast, err := store.ListSourceOperationRunsForTest(
-		st, t.Context(), operations.Query{Position: lastPosition, Limit: 10})
+	afterLast, err := operationlog.ListSourceOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Position: lastPosition, Limit: 10})
 	require.NoError(err)
 	assert.Empty(afterLast)
 
 	cardDAVCursor, err := operations.NewInt64ID(operations.KindCardDAVSync, 99)
 	require.NoError(err)
-	afterEarlierKind, err := store.ListSourceOperationRunsForTest(st, t.Context(), operations.Query{
+	afterEarlierKind, err := operationlog.ListSourceOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 		Position: &operations.Position{StartedAt: instant, ID: cardDAVCursor}, Limit: 10,
 	})
 	require.NoError(err)
@@ -495,7 +496,7 @@ func TestOperationRunsSourceListDetailNotFoundAndStatus(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	emptyStatus, err := store.SourceOperationLaneStatusForTest(st, t.Context())
+	emptyStatus, err := operationlog.SourceOperationLaneStatusForTest(operationlog.New(st), t.Context())
 	require.NoError(err)
 	assert.Equal(operations.LaneHistoryStatus{
 		Kind:                operations.KindSourceSync,
@@ -515,26 +516,26 @@ func TestOperationRunsSourceListDetailNotFoundAndStatus(t *testing.T) {
 		startedAt: base.Add(2 * time.Minute), state: "running", processed: 1,
 	})
 
-	limited, err := store.ListSourceOperationRunsForTest(
-		st, t.Context(), operations.Query{Limit: 2})
+	limited, err := operationlog.ListSourceOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Limit: 2})
 	require.NoError(err)
 	require.Len(limited, 2)
 	assert.Equal([]int64{runningID, failedID}, []int64{
 		sourceOperationIntID(t, limited[0].ID), sourceOperationIntID(t, limited[1].ID),
 	})
 
-	detail, err := store.GetSourceOperationRunForTest(st, t.Context(), limited[1].ID)
+	detail, err := operationlog.GetSourceOperationRunForTest(operationlog.New(st), t.Context(), limited[1].ID)
 	require.NoError(err)
 	assert.Equal(limited[1], detail)
 
-	_, err = store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, runningID+1000))
-	require.ErrorIs(err, store.ErrOperationRunNotFound)
-	_, err = store.ListSourceOperationRunsForTest(
-		st, t.Context(), operations.Query{Limit: 0})
+	_, err = operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, runningID+1000))
+	require.ErrorIs(err, operationlog.ErrOperationRunNotFound)
+	_, err = operationlog.ListSourceOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Limit: 0})
 	require.Error(err)
 
-	status, err := store.SourceOperationLaneStatusForTest(st, t.Context())
+	status, err := operationlog.SourceOperationLaneStatusForTest(operationlog.New(st), t.Context())
 	require.NoError(err)
 	require.NotNil(status.Active)
 	require.NotNil(status.Latest)
@@ -570,14 +571,14 @@ func TestOperationRunsSourceDoesNotHydratePrivateRows(t *testing.T) {
 		) VALUES (?, ?, 'fetch', 'error', 'synthetic', ?)`), id, itemIDMarker, itemErrorMarker)
 	require.NoError(err)
 
-	runs, err := store.ListSourceOperationRunsForTest(
-		st, t.Context(), operations.Query{Limit: 10})
+	runs, err := operationlog.ListSourceOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Limit: 10})
 	require.NoError(err)
 	require.Len(runs, 1)
-	detail, err := store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, id))
+	detail, err := operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, id))
 	require.NoError(err)
-	status, err := store.SourceOperationLaneStatusForTest(st, t.Context())
+	status, err := operationlog.SourceOperationLaneStatusForTest(operationlog.New(st), t.Context())
 	require.NoError(err)
 
 	projected, err := json.Marshal(struct { //nolint:musttag // Marshal the public operation projection to scan for private fields.
@@ -595,12 +596,12 @@ func TestOperationRunsSourceDoesNotHydratePrivateRows(t *testing.T) {
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TABLE sync_run_items`)
 	require.NoError(err)
-	withoutItems, err := store.ListSourceOperationRunsForTest(
-		st, t.Context(), operations.Query{Limit: 10})
+	withoutItems, err := operationlog.ListSourceOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Limit: 10})
 	require.NoError(err, "the safe projection must not query sync_run_items")
 	assert.Equal(runs, withoutItems)
-	withoutItemsDetail, err := store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, id))
+	withoutItemsDetail, err := operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, id))
 	require.NoError(err, "detail must not hydrate sync_run_items")
 	assert.Equal(detail, withoutItemsDetail)
 }
@@ -618,30 +619,30 @@ func TestOperationRunsSourceRejectsInvalidDurableRows(t *testing.T) {
 		startedAt: base.Add(time.Minute), state: "unknown", processed: 1,
 	})
 
-	_, err := store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, invalidID))
+	_, err := operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, invalidID))
 	require.Error(err, "unknown durable states must fail closed")
-	runs, err := store.ListSourceOperationRunsForTest(
-		st, t.Context(), operations.Query{Limit: 10})
+	runs, err := operationlog.ListSourceOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Limit: 10})
 	require.Error(err, "one invalid selected row must fail the whole list")
 	assert.Empty(runs)
 
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE sync_runs SET status = 'completed', messages_processed = -1 WHERE id = ?`), invalidID)
 	require.NoError(err)
-	_, err = store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, invalidID))
+	_, err = operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, invalidID))
 	require.Error(err, "negative progress must fail closed")
 
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE sync_runs SET messages_processed = 1, errors_count = -1 WHERE id = ?`), invalidID)
 	require.NoError(err)
-	_, err = store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, invalidID))
+	_, err = operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, invalidID))
 	require.Error(err, "negative item errors must fail closed")
 
-	valid, err := store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, validID))
+	valid, err := operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, validID))
 	require.NoError(err)
 	assert.Equal(operations.StateSucceeded, valid.State)
 }
@@ -657,8 +658,8 @@ func TestOperationRunsSourceRejectsMalformedSQLiteTimestamps(t *testing.T) {
 	_, err := st.DB().ExecContext(t.Context(),
 		`UPDATE sync_runs SET completed_at = 'malformed' WHERE id = ?`, runningID)
 	require.NoError(err)
-	_, err = store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, runningID))
+	_, err = operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, runningID))
 	require.Error(err, "a running row cannot hide a malformed non-null completion timestamp")
 
 	id := insertSourceOperationRun(t, st, source.ID, sourceOperationRunSeed{
@@ -667,16 +668,16 @@ func TestOperationRunsSourceRejectsMalformedSQLiteTimestamps(t *testing.T) {
 
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE sync_runs SET started_at = 'malformed' WHERE id = ?`, id)
 	require.NoError(err)
-	_, err = store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, id))
+	_, err = operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, id))
 	require.Error(err, "malformed required timestamps must fail closed")
 
 	_, err = st.DB().ExecContext(t.Context(), `
 		UPDATE sync_runs SET started_at = ?, completed_at = 'malformed' WHERE id = ?`,
 		started.UTC().Format("2006-01-02 15:04:05"), id)
 	require.NoError(err)
-	_, err = store.GetSourceOperationRunForTest(
-		st, t.Context(), mustSourceOperationID(t, id))
+	_, err = operationlog.GetSourceOperationRunForTest(
+		operationlog.New(st), t.Context(), mustSourceOperationID(t, id))
 	require.Error(err, "malformed terminal timestamps must fail closed")
 }
 
@@ -830,8 +831,8 @@ func TestOperationRunsCardDAVProjectsNativeStatesTriggersAndCounters(t *testing.
 			assert := newAssertions(t)
 			id := insertCardDAVOperationRun(t, st, test.seed)
 			idsByState[test.wantState] = id
-			got, err := store.GetCardDAVOperationRunForTest(
-				st, t.Context(), mustCardDAVOperationID(t, id))
+			got, err := operationlog.GetCardDAVOperationRunForTest(
+				operationlog.New(st), t.Context(), mustCardDAVOperationID(t, id))
 			require.NoError(err)
 			require.NotNil(got.Trigger)
 			assert.Equal(test.wantState, got.State)
@@ -848,7 +849,7 @@ func TestOperationRunsCardDAVProjectsNativeStatesTriggersAndCounters(t *testing.
 	}
 
 	for state, wantID := range idsByState {
-		runs, err := store.ListCardDAVOperationRunsForTest(st, t.Context(), operations.Query{
+		runs, err := operationlog.ListCardDAVOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 			States: []operations.State{state}, Limit: 10,
 		})
 		require.NoError(err)
@@ -856,7 +857,7 @@ func TestOperationRunsCardDAVProjectsNativeStatesTriggersAndCounters(t *testing.
 		assert.Equal(wantID, cardDAVOperationIntID(t, runs[0].ID))
 		assert.Equal(state, runs[0].State)
 	}
-	queued, err := store.ListCardDAVOperationRunsForTest(st, t.Context(), operations.Query{
+	queued, err := operationlog.ListCardDAVOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 		States: []operations.State{operations.StateQueued}, Limit: 10,
 	})
 	require.NoError(err)
@@ -894,8 +895,8 @@ func TestOperationRunsCardDAVProjectsOnlyFixedFailureMessages(t *testing.T) {
 				state:   test.state, startedAt: base.Add(time.Duration(index) * time.Minute),
 				errorCode: test.code, errorMessage: privateMessage,
 			})
-			run, err := store.GetCardDAVOperationRunForTest(
-				st, t.Context(), mustCardDAVOperationID(t, id))
+			run, err := operationlog.GetCardDAVOperationRunForTest(
+				operationlog.New(st), t.Context(), mustCardDAVOperationID(t, id))
 			require.NoError(err)
 			require.NotNil(run.Error)
 			assert.Equal(test.wantCode, run.Error.Code)
@@ -909,8 +910,8 @@ func TestOperationRunsCardDAVProjectsOnlyFixedFailureMessages(t *testing.T) {
 		trigger: carddavrepo.SyncTriggerScheduled, state: carddavrepo.SyncRunFailed,
 		startedAt: base.Add(20 * time.Minute), errorCode: "new_safe_code", errorMessage: privateMarker,
 	})
-	unknown, err := store.GetCardDAVOperationRunForTest(
-		st, t.Context(), mustCardDAVOperationID(t, unknownID))
+	unknown, err := operationlog.GetCardDAVOperationRunForTest(
+		operationlog.New(st), t.Context(), mustCardDAVOperationID(t, unknownID))
 	require.NoError(t, err)
 	assert.Equal(t, &operations.PublicError{
 		Code: operations.PublicErrorCardDAVSyncFailed, Message: "CardDAV sync failed.",
@@ -931,7 +932,7 @@ func TestOperationRunsCardDAVPagesSameSecondByNumericID(t *testing.T) {
 	var got []int64
 	var position *operations.Position
 	for {
-		page, err := store.ListCardDAVOperationRunsForTest(st, t.Context(), operations.Query{
+		page, err := operationlog.ListCardDAVOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 			Position: position, Limit: 1,
 		})
 		require.NoError(t, err)
@@ -961,7 +962,7 @@ func TestOperationRunsCardDAVPagesAfterFractionalCrossKindCursor(t *testing.T) {
 	personCursorID, err := operations.NewTextID(operations.KindPersonSweep, "person-sweep-cursor")
 	require.NoError(err)
 
-	runs, err := store.ListCardDAVOperationRunsForTest(st, t.Context(), operations.Query{
+	runs, err := operationlog.ListCardDAVOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 		Position: &operations.Position{
 			StartedAt: instant.Add(500 * time.Millisecond),
 			ID:        personCursorID,
@@ -972,7 +973,7 @@ func TestOperationRunsCardDAVPagesAfterFractionalCrossKindCursor(t *testing.T) {
 	require.Len(runs, 1, "a whole-second CardDAV row is older than the fractional cursor")
 	assert.Equal(higherID, cardDAVOperationIntID(t, runs[0].ID))
 
-	second, err := store.ListCardDAVOperationRunsForTest(st, t.Context(), operations.Query{
+	second, err := operationlog.ListCardDAVOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 		Position: &operations.Position{StartedAt: runs[0].StartedAt, ID: runs[0].ID},
 		Limit:    1,
 	})
@@ -980,7 +981,7 @@ func TestOperationRunsCardDAVPagesAfterFractionalCrossKindCursor(t *testing.T) {
 	require.Len(second, 1)
 	assert.Equal(lowerID, cardDAVOperationIntID(t, second[0].ID))
 
-	afterLast, err := store.ListCardDAVOperationRunsForTest(st, t.Context(), operations.Query{
+	afterLast, err := operationlog.ListCardDAVOperationRunsForTest(operationlog.New(st), t.Context(), operations.Query{
 		Position: &operations.Position{StartedAt: second[0].StartedAt, ID: second[0].ID},
 		Limit:    1,
 	})
@@ -992,7 +993,7 @@ func TestOperationRunsCardDAVDetailAndStatusMatchListProjection(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	empty, err := store.CardDAVOperationLaneStatusForTest(st, t.Context())
+	empty, err := operationlog.CardDAVOperationLaneStatusForTest(operationlog.New(st), t.Context())
 	require.NoError(err)
 	assert.Equal(operations.LaneHistoryStatus{
 		Kind: operations.KindCardDAVSync, Lane: operations.LaneContacts,
@@ -1013,15 +1014,15 @@ func TestOperationRunsCardDAVDetailAndStatusMatchListProjection(t *testing.T) {
 		startedAt: base.Add(2 * time.Minute), books: 2,
 	})
 
-	list, err := store.ListCardDAVOperationRunsForTest(
-		st, t.Context(), operations.Query{Limit: 10})
+	list, err := operationlog.ListCardDAVOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Limit: 10})
 	require.NoError(err)
 	require.Len(list, 3)
-	detail, err := store.GetCardDAVOperationRunForTest(st, t.Context(), list[1].ID)
+	detail, err := operationlog.GetCardDAVOperationRunForTest(operationlog.New(st), t.Context(), list[1].ID)
 	require.NoError(err)
 	assert.Equal(list[1], detail)
 
-	status, err := store.CardDAVOperationLaneStatusForTest(st, t.Context())
+	status, err := operationlog.CardDAVOperationLaneStatusForTest(operationlog.New(st), t.Context())
 	require.NoError(err)
 	require.NotNil(status.Active)
 	require.NotNil(status.Latest)
@@ -1031,9 +1032,9 @@ func TestOperationRunsCardDAVDetailAndStatusMatchListProjection(t *testing.T) {
 	assert.Equal(succeededID, cardDAVOperationIntID(t, status.LatestSuccessful.ID))
 	require.NoError(status.Validate())
 
-	_, err = store.GetCardDAVOperationRunForTest(
-		st, t.Context(), mustCardDAVOperationID(t, runningID+1000))
-	require.ErrorIs(err, store.ErrOperationRunNotFound)
+	_, err = operationlog.GetCardDAVOperationRunForTest(
+		operationlog.New(st), t.Context(), mustCardDAVOperationID(t, runningID+1000))
+	require.ErrorIs(err, operationlog.ErrOperationRunNotFound)
 }
 
 func TestOperationRunsCardDAVExcludesPrivateCardDAVData(t *testing.T) {
@@ -1074,15 +1075,15 @@ func TestOperationRunsCardDAVExcludesPrivateCardDAVData(t *testing.T) {
 		errorCode:    "new_safe_code",
 		errorMessage: "credential=private-credential-marker private-stored-message-marker",
 	})
-	runs, err := store.ListCardDAVOperationRunsForTest(
-		st, t.Context(), operations.Query{Limit: 10})
+	runs, err := operationlog.ListCardDAVOperationRunsForTest(
+		operationlog.New(st), t.Context(), operations.Query{Limit: 10})
 	require.NoError(err)
 	require.Len(runs, 1)
-	detail, err := store.GetCardDAVOperationRunForTest(
-		st, t.Context(), mustCardDAVOperationID(t, id))
+	detail, err := operationlog.GetCardDAVOperationRunForTest(
+		operationlog.New(st), t.Context(), mustCardDAVOperationID(t, id))
 	require.NoError(err)
 	assert.Equal(runs[0], detail)
-	status, err := store.CardDAVOperationLaneStatusForTest(st, t.Context())
+	status, err := operationlog.CardDAVOperationLaneStatusForTest(operationlog.New(st), t.Context())
 	require.NoError(err)
 
 	projected := strings.ToLower(fmt.Sprintf("%#v %#v %#v", runs, detail, status))
@@ -1106,8 +1107,8 @@ func TestOperationRunsCardDAVRejectsMalformedSQLiteFinishedTimestamp(t *testing.
 		`UPDATE carddav_sync_runs SET finished_at = 'malformed' WHERE id = ?`, runningID)
 	require.NoError(t, err)
 
-	_, err = store.GetCardDAVOperationRunForTest(
-		st, t.Context(), mustCardDAVOperationID(t, runningID))
+	_, err = operationlog.GetCardDAVOperationRunForTest(
+		operationlog.New(st), t.Context(), mustCardDAVOperationID(t, runningID))
 	require.Error(t, err, "a running row cannot hide a malformed non-null finish timestamp")
 }
 

@@ -1,4 +1,4 @@
-package store
+package operationlog
 
 import (
 	"strings"
@@ -6,15 +6,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 // This catches a lane status query that scans every historical run and sorts
 // it in a temporary b-tree. sync_runs is never pruned, so the active and
 // latest-successful lookups must walk a status-filtered index in run order.
 func TestOperationLaneStatusQueriesUseStatusIndexesSQLite(t *testing.T) {
-	st := sqliteTestStore(t)
-	t.Cleanup(func() { require.NoError(t, st.Close()) })
-	collation := st.bytewiseTextCollation()
+	st := testutil.NewSQLiteTestStore(t)
+	collation := dbcore.BytewiseCollation(false)
 
 	tests := []struct {
 		name      string
@@ -48,7 +49,7 @@ func TestOperationLaneStatusQueriesUseStatusIndexesSQLite(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			rows, err := st.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+test.query)
+			rows, err := st.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+test.query)
 			require.NoError(err)
 			defer func() { require.NoError(rows.Close()) }()
 			details := make([]string, 0)
