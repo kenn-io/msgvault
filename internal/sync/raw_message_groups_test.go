@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 
@@ -301,4 +302,73 @@ func TestIMAPRetryFailedGroup(t *testing.T) {
 	stored, err := st.CountMessagesForSource(client.recorder.sourceID)
 	require.NoError(t, err)
 	assert.EqualValues(t, maxHeldMessages, stored)
+}
+
+func TestIMAPCancelDuringGroupPreparation(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	for i := range 3 {
+		raw := testemail.NewMessage().From(fmt.Sprintf("sender%d@example.test", i)).Header("Message-ID", fmt.Sprintf("<thread-%d@example.test>", i)).Body("mail").CRLF().Bytes()
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", raw)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+		var n int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM participants WHERE email_address LIKE 'sender%@example.test'").Scan(&n))
+		return n == 2
+	})
+	_, err := New(newSyncTestIMAPClient(t, addr), st, &Options{SourceType: sourceTypeIMAP}).Full(ctx, testEmail)
+	require.True(t, canceled())
+	require.ErrorIs(t, err, context.Canceled)
+	var threads int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversations").Scan(&threads))
+	assert.Zero(t, threads)
+}
+
+func TestIMAPRemoteImagesBeforeNextCommit(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	for i := range 2 {
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", fmt.Appendf(nil, "Message-ID: <image-%d@example.test>\r\n%s", i, revisionHTMLMIME()))
+	}
+	fetcher, requests := revisionImageServer(t)
+	opts := &Options{SourceType: sourceTypeIMAP, AttachmentsDir: t.TempDir(), RemoteImages: fetcher}
+	var firstDownloadAt int
+	dial := fetcher.DialContext
+	fetcher.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if requests.Load() == 0 {
+			if err := st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM messages").Scan(&firstDownloadAt); err != nil {
+				return nil, err
+			}
+		}
+		return dial(ctx, network, addr)
+	}
+	summary, err := New(newSyncTestIMAPClient(t, addr), st, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, summary.MessagesAdded)
+	assert.Equal(t, 1, firstDownloadAt)
+	assert.Positive(t, requests.Load())
+}
+
+func TestIMAPGroupByteLimit(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	syncer := New(newSyncTestIMAPClient(t, addr), st, &Options{SourceType: sourceTypeIMAP})
+	for i := range 3 {
+		raw := testemail.NewMessage().Header("Message-ID", fmt.Sprintf("<mail-%d@example.test>", i)).Body("mail").CRLF().Bytes()
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", raw)
+		syncer.imapBatchBytes = 2 * len(raw)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var saved int
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&saved))
+		return saved > 0
+	})
+	_, err := syncer.Full(ctx, testEmail)
+	require.True(t, canceled())
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 2, saved, "commit at the limit before adding the next message")
 }

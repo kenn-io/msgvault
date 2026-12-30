@@ -2822,6 +2822,16 @@ const MailBatchBytes = 32 << 20
 // all in one transaction: cancellation or any failure rolls the whole batch
 // back.
 func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePersistData) ([]int64, error) {
+	return s.persistMessagesContext(ctx, batch, false)
+}
+
+// PersistIMAPMessagesContext creates email threads in the same commit as their
+// first messages. A canceled download must not leave empty threads behind.
+func (s *Store) PersistIMAPMessagesContext(ctx context.Context, batch []*MessagePersistData) ([]int64, error) {
+	return s.persistMessagesContext(ctx, batch, true)
+}
+
+func (s *Store) persistMessagesContext(ctx context.Context, batch []*MessagePersistData, imap bool) ([]int64, error) {
 	var lock attributionLock
 	for _, data := range batch {
 		if data == nil || data.Message == nil {
@@ -2837,7 +2847,12 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 	if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
 		txCtx = withPGManualTxContext(ctx)
 	}
-	err := s.withAttributionPolicyRetryTxContext(txCtx, lock, func(tx *loggedTx) error {
+	write := s.withAttributionPolicyRetryTxContext
+	if imap {
+		// Classifying new threads needs the exclusive fence before the source lock.
+		write = s.withAttributionExclusivePolicyTxContext
+	}
+	err := write(txCtx, lock, func(tx *loggedTx) error {
 		clear(ids)
 		clear(calendarRaws)
 		if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
@@ -2850,7 +2865,24 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 				return nil
 			}
 		}
+		var threads []int64
 		for i, data := range batch {
+			if imap {
+				thread := data.Conversation
+				if thread == nil {
+					return errors.New("missing IMAP thread")
+				}
+				// Keep the first subject, as EnsureConversation does for email.
+				id, err := ensureConversation(boundQuerier{ctx: ctx, q: tx}, s.dialect, data.Message.SourceID, s.indexableThreadKey(thread.SourceConversationID), thread.Title)
+				if err != nil {
+					return fmt.Errorf("ensure conversation: %w", err)
+				}
+				threads = append(threads, id)
+				snapshot, message := *data, *data.Message
+				message.ConversationID = id
+				snapshot.Message, snapshot.Conversation = &message, nil
+				data = &snapshot
+			}
 			id, err := s.persistMessageWithParticipantsTx(
 				ctx, tx, nil, nil, func([]int64) *MessagePersistData { return data }, nil, s.persistMessageSnapshotAfter,
 			)
@@ -2858,6 +2890,15 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 				return fmt.Errorf("persist message %s: %w", data.Message.SourceMessageID, err)
 			}
 			ids[i], calendarRaws[i] = id, emailCalendarRaw(data)
+		}
+		if len(threads) > 0 {
+			settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			slices.Sort(threads)
+			_, err = s.refreshConversationPolicyTx(ctx, tx, settings, time.Now(), conversationPolicyRefreshPlan{ids: slices.Compact(threads)})
+			return err
 		}
 		return nil
 	})

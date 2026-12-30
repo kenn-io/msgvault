@@ -136,7 +136,8 @@ type Syncer struct {
 	failedRelocationGuards *failedRelocationGuards
 
 	// Cache only raw fingerprints for this run. Membership and source IDs can change after moves.
-	imapRawHashes map[int64]imapRawHash
+	imapRawHashes  map[int64]imapRawHash
+	imapBatchBytes int
 
 	// Required label observations must complete before advancing the page.
 	requireLabelRefresh bool
@@ -1131,7 +1132,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 			if len(batch) == 0 {
 				return nil
 			}
-			ids, err := s.store.PersistMessagesContext(ctx, batch)
+			ids, err := s.store.PersistIMAPMessagesContext(ctx, batch)
 			for i, raw := range raws {
 				var updated bool
 				var ingestErr error
@@ -1355,7 +1356,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 				if err == nil {
 					// Deduplication only sees committed copies of this Message-ID.
 					id := data.message.RFC822MessageID
-					if batchBytes+len(raw.Raw) > store.MailBatchBytes || id.Valid && slices.ContainsFunc(batch, func(p *store.MessagePersistData) bool {
+					if batchBytes+len(raw.Raw) > cmp.Or(s.imapBatchBytes, store.MailBatchBytes) || id.Valid && slices.ContainsFunc(batch, func(p *store.MessagePersistData) bool {
 						return p.Message.RFC822MessageID == id
 					}) {
 						if err := flush(); err != nil {
@@ -1371,18 +1372,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 					continue
 				}
 				snapshot := data.resolvedSnapshot(labelMap)
-				if s.opts.AttachmentsDir != "" && len(data.attachments) > 0 {
-					var writes []store.AttachmentWrite
-					for _, att := range data.attachments {
-						write, err := StoreMIMEAttachment(s.opts.AttachmentsDir, &att)
-						if err != nil {
-							s.logger.Warn("failed to store attachment", "message", sourceMessageID, "attachment", att.Filename, "error", err)
-						} else if write.StoragePath != "" {
-							writes = append(writes, write)
-						}
-					}
-					snapshot.MIMEAttachmentReplacement = &writes
-				}
+				snapshot.MIMEAttachmentReplacement = s.saveIMAPAttachments(ctx, data, 0)
 				batch = append(batch, snapshot)
 				raws = append(raws, raw)
 				batchBytes += len(raw.Raw)
@@ -2128,6 +2118,11 @@ func (s *Syncer) resolvePreparedMessage(ctx context.Context, data *messageData) 
 		}
 	}
 
+	data.participantMap = participantMap
+	if s.opts.SourceType == sourceTypeIMAP {
+		// Create the thread with the email so cancellation rolls both back.
+		return data, nil
+	}
 	var conversationID int64
 	if data.conversationType == conversationTypeChat {
 		conversationID, err = s.store.EnsureConversationWithTypeContext(
@@ -2144,7 +2139,6 @@ func (s *Syncer) resolvePreparedMessage(ctx context.Context, data *messageData) 
 		return nil, fmt.Errorf("ensure conversation: %w", err)
 	}
 	data.message.ConversationID = conversationID
-	data.participantMap = participantMap
 	return data, nil
 }
 
@@ -2336,6 +2330,9 @@ func (s *Syncer) isGmailChat(labelIDs []string) bool {
 func (data *messageData) resolvedSnapshot(labelMap map[string]int64) *store.MessagePersistData {
 	snapshot := data.snapshot(data.message, data.participantMap)
 	snapshot.LabelIDs = labelIDsFor(data.gmailLabelIDs, labelMap)
+	if data.message.ConversationID == 0 {
+		snapshot.Conversation = &store.ConversationPersistData{SourceConversationID: data.threadID, ConversationType: data.conversationType, Title: data.conversationTitle}
+	}
 	return snapshot
 }
 
@@ -2362,9 +2359,19 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	// Publish the search document with RAW before interruptible file I/O.
 	snapshot := data.resolvedSnapshot(labelMap)
 	snapshot.SyncRunItem = resolution
-	messageID, err := s.store.PersistMessageContext(ctx, snapshot)
-	if err != nil {
-		return 0, err
+	var messageID int64
+	if s.opts.SourceType == sourceTypeIMAP {
+		ids, err := s.store.PersistIMAPMessagesContext(ctx, []*store.MessagePersistData{snapshot})
+		if err != nil {
+			return 0, err
+		}
+		messageID = ids[0]
+	} else {
+		var err error
+		messageID, err = s.store.PersistMessageContext(ctx, snapshot)
+		if err != nil {
+			return 0, err
+		}
 	}
 	s.rememberIMAPRaw(messageID, data.rawMIME)
 	if gmailMaterialization {
@@ -2391,13 +2398,13 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 		attachmentErr = errors.Join(attachmentErr, errors.New("set an attachments directory to finish saving files"))
 	}
 	if materialize {
-		for _, att := range data.attachments {
-			if err := s.storeAttachment(postCommit, messageID, &att); err != nil {
-				if s.opts.SourceType == sourceTypeIMAP {
-					s.logger.Warn("failed to store attachment", "message", messageID, "attachment", att.Filename, "error", err)
-					continue
+		if s.opts.SourceType == sourceTypeIMAP {
+			s.saveIMAPAttachments(postCommit, data, messageID)
+		} else {
+			for _, att := range data.attachments {
+				if err := s.storeAttachment(postCommit, messageID, &att); err != nil {
+					attachmentErr = errors.Join(attachmentErr, fmt.Errorf("store attachment %q: %w", att.Filename, err))
 				}
-				attachmentErr = errors.Join(attachmentErr, fmt.Errorf("store attachment %q: %w", att.Filename, err))
 			}
 		}
 
@@ -2920,6 +2927,30 @@ func mimeAttachmentWrite(att *mime.Attachment, storagePath string) store.Attachm
 		SourcePartKey: att.PartKey,
 		ContentID:     att.ContentID,
 	}
+}
+
+// saveIMAPAttachments stages rows for a batch or adds them to an already
+// committed message. Keep the successfully published subset in either case.
+func (s *Syncer) saveIMAPAttachments(ctx context.Context, data *messageData, messageID int64) *[]store.AttachmentWrite {
+	if s.opts.AttachmentsDir == "" || len(data.attachments) == 0 {
+		return nil
+	}
+	var writes []store.AttachmentWrite
+	for i := range data.attachments {
+		att := &data.attachments[i]
+		write, err := StoreMIMEAttachment(s.opts.AttachmentsDir, att)
+		if err == nil && write.StoragePath != "" {
+			if messageID == 0 {
+				writes = append(writes, write)
+			} else {
+				err = s.store.UpsertAttachmentRecord(ctx, messageID, write)
+			}
+		}
+		if err != nil {
+			s.logger.Warn("failed to store attachment", "message", data.message.SourceMessageID, "attachment", att.Filename, "error", err)
+		}
+	}
+	return &writes
 }
 
 // storeAttachment stores an attachment to disk and records it in the database.
