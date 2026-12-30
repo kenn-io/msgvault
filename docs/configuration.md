@@ -1587,13 +1587,12 @@ again while its old copy was still in the cache. Email dated earlier than the
 first page also waits. To select new email for bulk actions, reload after the
 cache updates.
 
-During a first sync, before the cache has any messages, **Messages** shows all
-the mail saved so far. Account and most other filters, full-text search, and
-scrolling through the full list work while the sync runs. If you open the
-unfiltered list before any mail is saved, it checks every 5 seconds while the
-tab is visible and fills in by itself. Reload to see mail saved after that. The
-list also reloads when the cache is ready. Until then, bulk actions on selected
-rows, per-row match counts, and person filters don't work.
+During a first sync, before the cache has any messages, **Messages** shows the
+mail saved so far, including with most filters and full-text search. Except in
+text searches, an empty list fills in when the first matching mail is saved, and
+the list reloads when the cache is ready. Reload to see other new mail sooner.
+Until the cache is ready, you can't select rows for bulk actions, and person
+filters and date filters outside UTC don't find new mail.
 
 In `auto` mode on SQLite without a usable cache, **Messages** serves live
 archive rows while the cache rebuilds and after a failed build, showing a

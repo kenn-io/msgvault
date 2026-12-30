@@ -3754,17 +3754,10 @@ build. The same applies if any new row has a key already in the cache, even on
 a later page. Email that sorts beyond the first page also waits.
 
 While the published SQLite cache has no messages, such as during a first sync,
-`POST /api/v1/explore` reads saved items directly from the archive, with the
-full `total_count`. Account and other filters and full-text search work, except
-for the filters listed below that require the cache. Without full-text search,
-paging continues while a sync writes; a full-text cursor expires when the
-archive changes. Bulk actions on selected rows and per-row match counts don't
-work until the cache is built.
-
-During that time, responses carry `X-Msgvault-Analytics-Refresh: pending` while
-an account sync runs and until its cache build finishes. This covers scheduled
-syncs, **Sync now**, retries, and syncs started from the CLI or web setup. Once
-the cache has messages, a sync alone no longer sets the header.
+`POST /api/v1/explore` reads saved items directly from the archive. Every row is
+marked `not_in_cache: true`, but `total_count` includes them. Person filters,
+date filters with a `timezone` other than `UTC`, and semantic and hybrid search
+still use the cache. Cursors expire as described below for live cursors.
 
 In auto mode on SQLite without a usable cache, `POST /api/v1/explore` serves
 live archive rows while the cache rebuilds and after a failed build. Date, source, account,
