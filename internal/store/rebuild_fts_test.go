@@ -270,7 +270,8 @@ func TestStoreRebuildFTSIndexesChatSenderNameAndAddress(t *testing.T) {
 		{"email", "savedalias", 0, 0},
 	} {
 		t.Run(tc.messageType, func(t *testing.T) {
-			f := reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			if !f.Store.FTS5Available() {
 				t.Skip("FTS unavailable")
 			}

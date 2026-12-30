@@ -47,7 +47,8 @@ func TestFTSDiagnosticDocuments(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, r := assert.New(t), require.New(t)
-			f := reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			id := f.CreateMessage("synthetic")
 			r.NoError(f.Store.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: tc.body, Valid: true}, sql.NullString{}))
 			r.NoError(f.Store.IndexStoredMessageContext(t.Context(), id))

@@ -230,7 +230,8 @@ func TestDocbankAttachmentDiscoveryEligibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			f := reuseArchive(t, st)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			// Discovery progress is saved per destination.
 			destination := tc.name
 			hash := strings.Repeat("a", 64)

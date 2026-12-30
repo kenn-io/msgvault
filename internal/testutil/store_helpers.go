@@ -148,6 +148,9 @@ func HoldConversationPolicyFence(t *testing.T, st *store.Store, mode store.Conve
 // because MSGVAULT_TEST_DB is set.
 func NewSQLiteTestStore(t *testing.T) *store.Store {
 	t.Helper()
+	if st := reusedSQLiteStore(t); st != nil {
+		return st
+	}
 	return NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "test.db"))
 }
 

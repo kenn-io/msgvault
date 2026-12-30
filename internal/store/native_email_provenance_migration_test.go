@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,7 +12,7 @@ import (
 func TestInitSchemaBackfillsNativeEmailObservationsFromPayloads(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	s := sqliteTestStore(t)
 
 	apple, err := s.GetOrCreateSource("apple_messages", "synthetic-native-email-backfill")
 	requirements.NoError(err)
@@ -96,7 +95,7 @@ func TestInitSchemaBackfillsNativeEmailObservationsFromPayloads(t *testing.T) {
 func TestInitSchemaReplacesLegacyParticipantObservationIdentityIndex(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	s := sqliteTestStore(t)
 	_, err := s.DB().ExecContext(t.Context(), `DROP INDEX idx_participant_observations_identity`)
 	requirements.NoError(err)
 	_, err = s.DB().ExecContext(t.Context(), `CREATE UNIQUE INDEX idx_participant_observations_identity

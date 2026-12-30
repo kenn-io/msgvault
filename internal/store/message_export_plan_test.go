@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 func TestMessageExportConversationsQuerySeeksBySourceSQLite(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "message-export-plan.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
 
