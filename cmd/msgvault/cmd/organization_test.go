@@ -269,18 +269,22 @@ func TestOrganizationAttributeClearForwardsOrdinalExpectedValueIDAndDryRun(t *te
 func cloneOrganizationCommand(template *cobra.Command) *cobra.Command {
 	command := &cobra.Command{Use: template.Use, Args: template.Args, RunE: template.RunE}
 	command.Flags().AddFlagSet(template.Flags())
+	resetOrganizationFlags(command)
+	return command
+}
+
+// resetOrganizationFlags clears flags that a clone shares with the registered command.
+func resetOrganizationFlags(command *cobra.Command) {
 	command.Flags().VisitAll(func(flag *pflag.Flag) {
 		_ = flag.Value.Set(flag.DefValue)
 		flag.Changed = false
 	})
-	return command
 }
+
 func runOrganizationCommand(ctx context.Context, t *testing.T, template *cobra.Command, args []string) string {
 	t.Helper()
-	saved := organizationJSON
-	organizationJSON = false
-	t.Cleanup(func() { organizationJSON = saved })
 	command := cloneOrganizationCommand(template)
+	t.Cleanup(func() { resetOrganizationFlags(command) })
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(&output)

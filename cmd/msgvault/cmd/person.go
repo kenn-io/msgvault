@@ -2,14 +2,14 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/enrichmentcmd"
 	"go.kenn.io/msgvault/internal/profilecmd"
@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	personJSON             bool
+	personGetJSON          bool
 	personClearDisplayName bool
 )
 
@@ -55,33 +55,34 @@ the participants query in 'msgvault person --help'. Prints the person;
 --json prints it as JSON.`,
 	Example: `  msgvault person promote 1 --json`,
 	Args:    cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		participantID, err := profileRuntime.PositiveID(cmd, args[0], "participant")
-		if err != nil {
-			return err
-		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		body := generated.CreatePersonBody{ParticipantID: participantID}
-		resp, err := daemonclient.APIResponseWithStatuses(client,
-			[]int{http.StatusOK, http.StatusCreated},
-			func(api *apiclient.Client) (*generated.CreatePersonResp, error) {
-				return api.CreatePersonWithResponse(cmd.Context(),
-					&generated.CreatePersonRequestOptions{Body: &body})
-			})
-		if err != nil {
-			return err
-		}
-		// 201 carries a newly created person; 200 an idempotent re-promotion.
-		person := resp.JSON201
-		if person == nil {
-			person = resp.JSON200
-		}
-		return writeCLIPerson(cmd, person)
-	},
+}
+
+func runPersonPromote(cmd *cobra.Command, args []string) (*generated.Person, error) {
+	participantID, err := profileRuntime.PositiveID(cmd, args[0], "participant")
+	if err != nil {
+		return nil, err
+	}
+	client, _, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	body := generated.CreatePersonBody{ParticipantID: participantID}
+	resp, err := daemonclient.APIResponseWithStatuses(client,
+		[]int{http.StatusOK, http.StatusCreated},
+		func(api *apiclient.Client) (*generated.CreatePersonResp, error) {
+			return api.CreatePersonWithResponse(cmd.Context(),
+				&generated.CreatePersonRequestOptions{Body: &body})
+		})
+	if err != nil {
+		return nil, err
+	}
+	// 201 carries a newly created person; 200 an idempotent re-promotion.
+	person := resp.JSON201
+	if person == nil {
+		person = resp.JSON200
+	}
+	return clioutput.NonEmpty(person, "person response was empty")
 }
 
 var personGetCmd = &cobra.Command{
@@ -163,31 +164,33 @@ created with 'person create', a participant is promoted with 'person promote',
 or a CardDAV contact is imported.`,
 	Example: `  msgvault person list --json`,
 	Args:    cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.ListPeopleResp, error) {
-				return api.ListPeopleWithResponse(cmd.Context())
-			})
-		if err != nil {
-			return err
-		}
-		if personJSON {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), resp.JSON200.People, json.Deterministic(true))
-		}
-		w := newTableWriter(cmd.OutOrStdout())
-		_, _ = fmt.Fprintln(w, "ID\tDISPLAY NAME\tVCARD UID\tPARTICIPANTS\tREVISION")
-		for _, person := range resp.JSON200.People {
-			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%d\n", person.ID,
-				profilecmd.DisplayName(person.DisplayName), textutil.SanitizeTerminal(person.VcardUID),
-				len(person.ParticipantIds), person.Revision)
-		}
-		return w.Flush()
-	},
+}
+
+func runPersonList(cmd *cobra.Command, _ []string) ([]generated.Person, error) {
+	client, _, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	resp, err := daemonclient.APIResponse(client,
+		func(api *apiclient.Client) (*generated.ListPeopleResp, error) {
+			return api.ListPeopleWithResponse(cmd.Context())
+		})
+	if err != nil {
+		return nil, err
+	}
+	return resp.JSON200.People, nil
+}
+
+func writeCLIPeople(w io.Writer, people []generated.Person) error {
+	table := newTableWriter(w)
+	_, _ = fmt.Fprintln(table, "ID\tDISPLAY NAME\tVCARD UID\tPARTICIPANTS\tREVISION")
+	for _, person := range people {
+		_, _ = fmt.Fprintf(table, "%d\t%s\t%s\t%d\t%d\n", person.ID,
+			profilecmd.DisplayName(person.DisplayName), textutil.SanitizeTerminal(person.VcardUID),
+			len(person.ParticipantIds), person.Revision)
+	}
+	return table.Flush()
 }
 
 var personSetDisplayNameCmd = &cobra.Command{
@@ -202,46 +205,47 @@ var personSetDisplayNameCmd = &cobra.Command{
 		}
 		return nil
 	},
-	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := profileRuntime.PositiveID(cmd, args[0], personValue)
-		if err != nil {
-			return err
+}
+
+func runPersonSetDisplayName(cmd *cobra.Command, args []string) (*generated.Person, error) {
+	id, err := profileRuntime.PositiveID(cmd, args[0], personValue)
+	if err != nil {
+		return nil, err
+	}
+	var displayName *string
+	if !personClearDisplayName {
+		value := strings.TrimSpace(args[1])
+		if value == "" {
+			return nil, usageErr(cmd, errors.New("display name must not be empty"))
 		}
-		var displayName *string
-		if !personClearDisplayName {
-			value := strings.TrimSpace(args[1])
-			if value == "" {
-				return usageErr(cmd, errors.New("display name must not be empty"))
-			}
-			displayName = &value
-		}
-		client, _, err := OpenHTTPStore(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		current, err := getCLIPerson(cmd, client, id)
-		if err != nil {
-			return err
-		}
-		if current.JSON200 == nil {
-			return errors.New("person response was empty")
-		}
-		etag := fmt.Sprintf(`"person-%d-r%d"`, id, current.JSON200.Revision)
-		body := generated.PatchPersonBody{DisplayName: displayName}
-		resp, err := daemonclient.APIResponse(client,
-			func(api *apiclient.Client) (*generated.PatchPersonResp, error) {
-				return api.PatchPersonWithResponse(cmd.Context(), &generated.PatchPersonRequestOptions{
-					PathParams: &generated.PatchPersonPath{ID: id},
-					Header:     &generated.PatchPersonHeaders{IfMatch: etag},
-					Body:       &body,
-				})
+		displayName = &value
+	}
+	client, _, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	current, err := getCLIPerson(cmd, client, id)
+	if err != nil {
+		return nil, err
+	}
+	if current.JSON200 == nil {
+		return nil, errors.New("person response was empty")
+	}
+	etag := fmt.Sprintf(`"person-%d-r%d"`, id, current.JSON200.Revision)
+	body := generated.PatchPersonBody{DisplayName: displayName}
+	resp, err := daemonclient.APIResponse(client,
+		func(api *apiclient.Client) (*generated.PatchPersonResp, error) {
+			return api.PatchPersonWithResponse(cmd.Context(), &generated.PatchPersonRequestOptions{
+				PathParams: &generated.PatchPersonPath{ID: id},
+				Header:     &generated.PatchPersonHeaders{IfMatch: etag},
+				Body:       &body,
 			})
-		if err != nil {
-			return err
-		}
-		return writeCLIPerson(cmd, resp.JSON200)
-	},
+		})
+	if err != nil {
+		return nil, err
+	}
+	return clioutput.NonEmpty(resp.JSON200, "person response was empty")
 }
 
 var personDeleteCmd = &cobra.Command{
@@ -308,34 +312,36 @@ func getCLIPersonByUID(
 		})
 }
 
+// writeCLIGetPerson chooses the format itself: only JSON asks the daemon for
+// the contact state.
 func writeCLIGetPerson(cmd *cobra.Command, client *daemonclient.Client, person *generated.Person) error {
-	if !personJSON {
-		return writeCLIPerson(cmd, person)
+	if person == nil {
+		return errors.New("person response was empty")
+	}
+	if !personGetJSON {
+		return writeCLIPerson(cmd.OutOrStdout(), person)
 	}
 	response, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.GetPersonContactStateResp, error) {
 		return api.GetPersonContactStateWithResponse(cmd.Context(), &generated.GetPersonContactStateRequestOptions{PathParams: &generated.GetPersonContactStatePath{ID: person.ID}})
 	})
 	if err != nil {
-		return writeCLIPerson(cmd, person)
+		return clioutput.WriteCompactJSON(cmd.OutOrStdout(), person)
 	}
-	return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), struct {
+	return clioutput.WriteCompactJSON(cmd.OutOrStdout(), struct {
 		*generated.Person `json:",inline"`
 
 		ContactState *generated.ContactState `json:"contact_state"`
-	}{person, response.JSON200}, json.Deterministic(true))
+	}{person, response.JSON200})
 }
 
-func writeCLIPerson(cmd *cobra.Command, person *generated.Person) error {
-	if person == nil {
-		return errors.New("person response was empty")
-	}
-	if personJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), person, json.Deterministic(true))
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+func writeCLIPerson(w io.Writer, person *generated.Person) error {
+	_, err := fmt.Fprintf(w,
 		"Person: %d\nDisplay name: %s\nvCard UID: %s\nParticipants: %v\nRevision: %d\n",
 		person.ID, profilecmd.DisplayName(person.DisplayName), textutil.SanitizeTerminal(person.VcardUID),
 		person.ParticipantIds, person.Revision)
+	if err != nil {
+		return fmt.Errorf("write person: %w", err)
+	}
 	return nil
 }
 
@@ -359,7 +365,7 @@ func newPersonFactsCommand() *cobra.Command {
 
 func init() {
 	rootCmd.AddCommand(profileRuntime.AttributeDefinitions(), profileRuntime.Employment())
-	relationshipTypes, relationships := profileRuntime.Relationships(&personJSON)
+	relationshipTypes, relationships := profileRuntime.Relationships()
 	rootCmd.AddCommand(relationshipTypes)
 	personCmd.AddCommand(profileRuntime.Attributes(), relationships)
 	personCmd.AddCommand(
@@ -375,18 +381,17 @@ func init() {
 	personCmd.AddCommand(profileRuntime.Brief())
 	personCmd.AddCommand(profileRuntime.Agenda())
 	personCmd.AddCommand(profileRuntime.Scoring())
-	track, untrack := profileRuntime.Tracking(&personJSON)
+	track, untrack := profileRuntime.Tracking()
 	personCmd.AddCommand(personPromoteCmd, personGetCmd, personListCmd,
 		personSetDisplayNameCmd, personDeleteCmd, track, untrack,
 		profileRuntime.Merge(), profileRuntime.Split(), profileRuntime.MergeHistory(), profileRuntime.MergeShow(),
 		profileRuntime.MergeCandidate(), profileRuntime.Notes(),
 		newPersonFilesCommand(defaultPersonFilesCommandDeps()), personSearchCmd,
 		newPersonFactsCommand(), newPersonDirectoryCommand(), newPersonIdentitiesCommand())
-	for _, command := range []*cobra.Command{
-		personPromoteCmd, personGetCmd, personListCmd, personSetDisplayNameCmd,
-	} {
-		command.Flags().BoolVar(&personJSON, flagJSON, false, "Output as JSON")
-	}
+	clioutput.BindResult(personPromoteCmd, runPersonPromote, clioutput.WriteCompactJSON, writeCLIPerson)
+	clioutput.BindResult(personListCmd, runPersonList, clioutput.WriteCompactJSON, writeCLIPeople)
+	clioutput.BindResult(personSetDisplayNameCmd, runPersonSetDisplayName, clioutput.WriteCompactJSON, writeCLIPerson)
+	personGetCmd.Flags().BoolVar(&personGetJSON, flagJSON, false, "Output as JSON")
 	personGetCmd.Flags().String("vcard-uid", "", "Look up by a person or bound CardDAV UID")
 	personSetDisplayNameCmd.Flags().BoolVar(
 		&personClearDisplayName, "clear", false, "Clear the display-name override",

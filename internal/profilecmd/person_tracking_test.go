@@ -17,7 +17,7 @@ import (
 func runPersonTrackingCommand(t *testing.T, url string, args ...string) (string, error) {
 	t.Helper()
 	command := &cobra.Command{Use: personValue}
-	track, untrack := testRuntime(url).Tracking(new(bool))
+	track, untrack := testRuntime(url).Tracking()
 	command.AddCommand(track, untrack)
 	var output bytes.Buffer
 	command.SetOut(&output)

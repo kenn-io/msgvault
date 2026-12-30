@@ -1,8 +1,6 @@
 package profilecmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/clisearch"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/store"
@@ -18,7 +17,6 @@ import (
 type personNotesCommands struct {
 	Runtime
 
-	personNotesJSON       bool
 	personNotesText       string
 	personNotesExpectedID int64
 }
@@ -35,27 +33,22 @@ func (r Runtime) Notes() *cobra.Command {
 		Use:   "get <person-id>",
 		Short: "Get a person's notes",
 		Args:  cobra.ExactArgs(1),
-		RunE:  c.runGet,
 	}
 	personNotesSetCmd := &cobra.Command{
 		Use:   "set <person-id>",
 		Short: "Replace a person's notes",
 		Args:  cobra.ExactArgs(1),
-		RunE:  c.runSet,
 	}
 	personNotesAppendCmd := &cobra.Command{
 		Use:   "append <person-id>",
 		Short: "Atomically append to a person's notes",
 		Args:  cobra.ExactArgs(1),
-		RunE:  c.runAppend,
 	}
 
 	personNotesCmd.AddCommand(personNotesGetCmd, personNotesSetCmd, personNotesAppendCmd)
-	for _, command := range []*cobra.Command{
-		personNotesGetCmd, personNotesSetCmd, personNotesAppendCmd,
-	} {
-		command.Flags().BoolVar(&c.personNotesJSON, flagJSON, false, "Output as JSON")
-	}
+	clioutput.BindResult(personNotesGetCmd, c.runGet, clioutput.WriteCompactJSON, writePersonNotes)
+	clioutput.BindResult(personNotesSetCmd, c.runSet, clioutput.WriteCompactJSON, writePersonNotesResult)
+	clioutput.BindResult(personNotesAppendCmd, c.runAppend, clioutput.WriteCompactJSON, writePersonNotesResult)
 	for _, command := range []*cobra.Command{personNotesSetCmd, personNotesAppendCmd} {
 		command.Flags().StringVar(&c.personNotesText, "text", "",
 			"Notes text, @path, or - for standard input")
@@ -67,74 +60,75 @@ func (r Runtime) Notes() *cobra.Command {
 	return personNotesCmd
 }
 
-func (c *personNotesCommands) runGet(cmd *cobra.Command, args []string) error {
+func (c *personNotesCommands) runGet(cmd *cobra.Command, args []string) (*store.PersonAttributeValue, error) {
 	personID, err := c.PositiveID(cmd, args[0], personValue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	backend, closeBackend, err := c.openPersonNotesBackend(cmd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer closeBackend()
 	attributes, err := backend.ListAttributesByUniversalID(
 		cmd.Context(), personID, store.AttributeUniversalIDNotes,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	group, value := personNotesAttribute(attributes)
 	if group == nil {
-		return errors.New("notes attribute definition is unavailable")
+		return nil, errors.New("notes attribute definition is unavailable")
 	}
-	if c.personNotesJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), value, json.Deterministic(true))
-	}
+	return value, nil
+}
+
+// writePersonNotes prints only the notes text, or nothing for a person without notes.
+func writePersonNotes(w io.Writer, value *store.PersonAttributeValue) error {
 	if value == nil {
 		return nil
 	}
 	if value.Value.Text == nil {
 		return errors.New("notes attribute response was not text")
 	}
-	if _, err := io.WriteString(cmd.OutOrStdout(), *value.Value.Text); err != nil {
+	if _, err := io.WriteString(w, *value.Value.Text); err != nil {
 		return fmt.Errorf("write person notes: %w", err)
 	}
 	if !strings.HasSuffix(*value.Value.Text, "\n") {
-		_, err = fmt.Fprintln(cmd.OutOrStdout())
-	}
-	if err != nil {
-		return fmt.Errorf("finish person notes output: %w", err)
+		if _, err := fmt.Fprintln(w); err != nil {
+			return fmt.Errorf("finish person notes output: %w", err)
+		}
 	}
 	return nil
 }
 
-func (c *personNotesCommands) runSet(cmd *cobra.Command, args []string) error {
+func (c *personNotesCommands) runSet(cmd *cobra.Command, args []string) (*store.PersonAttributeWrite, error) {
 	personID, text, err := c.personNotesWriteInput(cmd, args)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var expectedValueID *int64
 	if cmd.Flags().Changed("expected-value-id") {
 		if c.personNotesExpectedID < 1 {
-			return c.UsageError(cmd, errors.New(
+			return nil, c.UsageError(cmd, errors.New(
 				"--expected-value-id must be a positive integer"))
 		}
 		expectedValueID = &c.personNotesExpectedID
 	}
 	backend, closeBackend, err := c.openPersonNotesBackend(cmd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer closeBackend()
 	attributes, err := backend.ListAttributesByUniversalID(
 		cmd.Context(), personID, store.AttributeUniversalIDNotes,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	group, _ := personNotesAttribute(attributes)
 	if group == nil {
-		return errors.New("notes attribute definition is unavailable")
+		return nil, errors.New("notes attribute definition is unavailable")
 	}
 	write, err := backend.SetAttribute(cmd.Context(), peoplebrowser.SetAttributeRequest{
 		PersonID: personID, Slug: group.Definition.Slug,
@@ -142,28 +136,28 @@ func (c *personNotesCommands) runSet(cmd *cobra.Command, args []string) error {
 		ExpectedValueID: expectedValueID,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writePersonNotesResult(cmd, write)
+	return clioutput.NonEmpty(write, "person notes response was empty")
 }
 
-func (c *personNotesCommands) runAppend(cmd *cobra.Command, args []string) error {
+func (c *personNotesCommands) runAppend(cmd *cobra.Command, args []string) (*store.PersonAttributeWrite, error) {
 	personID, text, err := c.personNotesWriteInput(cmd, args)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	backend, closeBackend, err := c.openPersonNotesBackend(cmd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer closeBackend()
 	write, err := backend.AppendNote(cmd.Context(), peoplebrowser.AppendNoteRequest{
 		PersonID: personID, Text: text,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writePersonNotesResult(cmd, write)
+	return clioutput.NonEmpty(write, "person notes response was empty")
 }
 
 func (c *personNotesCommands) openPersonNotesBackend(
@@ -218,17 +212,11 @@ func personNotesAttribute(attributes *peoplebrowser.Attributes) (
 	return nil, nil
 }
 
-func (c *personNotesCommands) writePersonNotesResult(cmd *cobra.Command, write *store.PersonAttributeWrite) error {
-	if write == nil {
-		return errors.New("person notes response was empty")
-	}
-	if c.personNotesJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), write, json.Deterministic(true))
-	}
+func writePersonNotesResult(w io.Writer, write *store.PersonAttributeWrite) error {
 	if write.Value == nil || write.Value.Value.Text == nil {
 		return errors.New("person notes response contained no text value")
 	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Updated notes value %d\n", write.Value.ID)
+	_, err := fmt.Fprintf(w, "Updated notes value %d\n", write.Value.ID)
 	if err != nil {
 		return fmt.Errorf("write person notes result: %w", err)
 	}

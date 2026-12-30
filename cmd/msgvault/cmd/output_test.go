@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -39,9 +40,9 @@ func TestParseCommonFlagsRejectsNonPositiveLimit(t *testing.T) {
 // JSON mode must emit valid empty JSON ([]) for zero results, never
 // prose like "No senders found." — agents pipe --json output to jq.
 func TestOutputAggregateJSON_EmptyEmitsEmptyArray(t *testing.T) {
-	done := captureStdout(t)
-	require.NoError(t, outputAggregateJSON(nil))
-	out := done()
+	var output bytes.Buffer
+	require.NoError(t, outputAggregateJSON(&output, nil))
+	out := output.String()
 
 	var rows []map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &rows),
@@ -50,12 +51,12 @@ func TestOutputAggregateJSON_EmptyEmitsEmptyArray(t *testing.T) {
 }
 
 func TestOutputAggregateTableSanitizesTerminalControls(t *testing.T) {
-	done := captureStdout(t)
-	outputAggregateTable([]query.AggregateRow{{
+	var output bytes.Buffer
+	outputAggregateTable(&output, []query.AggregateRow{{
 		Key:   "<a\x1b[2J@b.test>\nX\u009b",
 		Count: 1,
 	}}, "List ID")
-	out := done()
+	out := output.String()
 
 	assert.NotContains(t, out, "\x1b[2J")
 	assert.NotContains(t, out, "\u009b")
@@ -63,13 +64,9 @@ func TestOutputAggregateTableSanitizesTerminalControls(t *testing.T) {
 }
 
 func TestOutputAccountStats_JSONEmptyEmitsEmptyArray(t *testing.T) {
-	savedJSON := listAccountsJSON
-	listAccountsJSON = true
-	defer func() { listAccountsJSON = savedJSON }()
-
-	done := captureStdout(t)
-	require.NoError(t, outputAccountStats(nil))
-	out := done()
+	var output bytes.Buffer
+	require.NoError(t, writeAccountsJSON(&output, accountListing{allRetired: true}))
+	out := output.String()
 
 	var entries []map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &entries),

@@ -171,10 +171,10 @@ func statsJSONFixture(t *testing.T, mode, body, account, collection string) (*co
 	}
 	ctx := testInvocationContext(t.Context(), cfg, options)
 	invocationFromContext(ctx).logger = slog.New(slog.DiscardHandler)
-	cmd := &cobra.Command{Use: "stats", RunE: runStats, SilenceErrors: true, SilenceUsage: true}
+	cmd := &cobra.Command{Use: "stats", RunE: statsCmd.RunE, SilenceErrors: true, SilenceUsage: true}
 	cmd.Flags().StringVar(&statsAccount, "account", account, "")
 	cmd.Flags().StringVar(&statsCollection, "collection", collection, "")
-	cmd.Flags().Bool("json", false, "Output as JSON")
+	addJSONFlag(t, cmd, statsCmd)
 	cmd.SetContext(ctx)
 	output := &bytes.Buffer{}
 	cmd.SetOut(output)

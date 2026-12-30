@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +16,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -130,189 +129,197 @@ type personEnrichmentStatusOutput struct {
 	Suppressions []store.PersonEnrichmentSuppression   `json:"suppressions"`
 }
 
+// forwardPersonEnrichment sends a command to the daemon unless this process is
+// already the daemon's.
+func forwardPersonEnrichment(bind bindCommand) func(*cobra.Command, []string) (bool, error) {
+	return func(command *cobra.Command, args []string) (bool, error) {
+		deps := bind(command.Context())
+		if deps.isDaemonSubprocess() {
+			return false, nil
+		}
+		return true, deps.proxyCommand(command, args, nil)
+	}
+}
+
+func writePersonEnrichmentStatus(w io.Writer, output personEnrichmentStatusOutput) error {
+	if output.SetupError != "" {
+		if _, err := fmt.Fprintln(w, output.SetupError); err != nil {
+			return fmt.Errorf("write person enrichment status: %w", err)
+		}
+		output.Providers = nil
+	}
+	for _, state := range output.Providers {
+		var estimated string
+		if state.CostEstimated {
+			estimated = "; Exa amounts are estimates"
+		}
+		if _, err := fmt.Fprintf(w, "%s %s: consent %t, paused %t, requests today %d/%d, reported cost %d millionths of a US dollar (leaves out unreported charges%s), people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, estimated, state.Waiting, state.Notice); err != nil {
+			return fmt.Errorf("write person enrichment status: %w", err)
+		}
+	}
+	_, err := fmt.Fprintf(w, "Profiles: %d\nSuppressions shown: %d\n",
+		len(output.Profiles), len(output.Suppressions))
+	if err != nil {
+		return fmt.Errorf("write person enrichment status: %w", err)
+	}
+	return nil
+}
+
+func writePersonEnrichmentProfiles(w io.Writer, profiles []personenrichment.ProviderProfile) error {
+	for _, profile := range profiles {
+		if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n",
+			profile.Fingerprint, profile.Name, profile.ProviderNamespace); err != nil {
+			return fmt.Errorf("write person enrichment profile: %w", err)
+		}
+	}
+	return nil
+}
+
+type personEnrichmentConsentOutput struct {
+	Consent *store.ProviderConsent `json:"consent"`
+	Created bool                   `json:"created"`
+}
+
+func writePersonEnrichmentConsent(w io.Writer, output personEnrichmentConsentOutput) error {
+	_, err := fmt.Fprintf(w, "Consent active for %s\n", output.Consent.ProfileFingerprint)
+	if err != nil {
+		return fmt.Errorf("write person enrichment consent: %w", err)
+	}
+	return nil
+}
+
+type personEnrichmentRevocationOutput struct {
+	Revoked int64 `json:"revoked"`
+}
+
+func writePersonEnrichmentRevocation(w io.Writer, output personEnrichmentRevocationOutput) error {
+	_, err := fmt.Fprintf(w, "Revoked: %d\n", output.Revoked)
+	if err != nil {
+		return fmt.Errorf("write person enrichment revocation: %w", err)
+	}
+	return nil
+}
+
 func newPersonEnrichmentStatusCommand(bind bindCommand) *cobra.Command {
 	var limit int
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use: "status", Args: cobra.NoArgs, Short: "Show provider setup, consent, usage, and opt-outs",
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := bind(command.Context())
-			if !deps.isDaemonSubprocess() {
-				return deps.proxyCommand(command, args, nil)
-			}
-			if limit < 1 || limit > 200 {
-				return errors.New("status limit must be in [1,200]")
-			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			profiles, err := st.ListPersonEnrichmentProfilesContext(command.Context())
-			if err != nil {
-				return err
-			}
-			output := personEnrichmentStatusOutput{Profiles: profiles}
-			output.Providers, output.SetupError, err = enrichmentjob.States(command.Context(), st, deps.config(), deps.lookupEnv, deps.lookupProvider)
-			if err != nil {
-				return err
-			}
-			for _, profile := range profiles {
-				status, statusErr := st.PersonEnrichmentConsentStatus(command.Context(), profile.Fingerprint)
-				if statusErr != nil {
-					return statusErr
-				}
-				output.Consents = append(output.Consents, *status)
-			}
-			output.Suppressions, err = st.ListPersonEnrichmentSuppressionsContext(command.Context(),
-				store.PersonEnrichmentSuppressionFilter{Limit: limit})
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
-			}
-			if output.SetupError != "" {
-				if _, err := fmt.Fprintln(command.OutOrStdout(), output.SetupError); err != nil {
-					return fmt.Errorf("write person enrichment status: %w", err)
-				}
-				output.Providers = nil
-			}
-			for _, state := range output.Providers {
-				var estimated string
-				if state.CostEstimated {
-					estimated = "; Exa amounts are estimates"
-				}
-				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, reported cost %d millionths of a US dollar (leaves out unreported charges%s), people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, estimated, state.Waiting, state.Notice); err != nil {
-					return fmt.Errorf("write person enrichment status: %w", err)
-				}
-			}
-			_, err = fmt.Fprintf(command.OutOrStdout(), "Profiles: %d\nSuppressions shown: %d\n",
-				len(output.Profiles), len(output.Suppressions))
-			if err != nil {
-				return fmt.Errorf("write person enrichment status: %w", err)
-			}
-			return nil
-		},
 	}
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (personEnrichmentStatusOutput, error) {
+		deps := bind(command.Context())
+		if limit < 1 || limit > 200 {
+			return personEnrichmentStatusOutput{}, errors.New("status limit must be in [1,200]")
+		}
+		st, cleanup, err := deps.openStore()
+		if err != nil {
+			return personEnrichmentStatusOutput{}, err
+		}
+		defer cleanup()
+		profiles, err := st.ListPersonEnrichmentProfilesContext(command.Context())
+		if err != nil {
+			return personEnrichmentStatusOutput{}, err
+		}
+		output := personEnrichmentStatusOutput{Profiles: profiles}
+		output.Providers, output.SetupError, err = enrichmentjob.States(command.Context(), st, deps.config(), deps.lookupEnv, deps.lookupProvider)
+		if err != nil {
+			return personEnrichmentStatusOutput{}, err
+		}
+		for _, profile := range profiles {
+			status, statusErr := st.PersonEnrichmentConsentStatus(command.Context(), profile.Fingerprint)
+			if statusErr != nil {
+				return personEnrichmentStatusOutput{}, statusErr
+			}
+			output.Consents = append(output.Consents, *status)
+		}
+		output.Suppressions, err = st.ListPersonEnrichmentSuppressionsContext(command.Context(),
+			store.PersonEnrichmentSuppressionFilter{Limit: limit})
+		if err != nil {
+			return personEnrichmentStatusOutput{}, err
+		}
+		return output, nil
+	}, clioutput.WriteCompactJSON, writePersonEnrichmentStatus)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	clioutput.RunFirst(command, forwardPersonEnrichment(bind))
 	command.Flags().IntVar(&limit, "limit", 20, "Maximum suppression history rows (1-200)")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	return command
 }
 
 func newPersonEnrichmentProfilesCommand(bind bindCommand) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use: "profiles", Args: cobra.NoArgs, Short: "List immutable enrichment provider profiles",
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := bind(command.Context())
-			if !deps.isDaemonSubprocess() {
-				return deps.proxyCommand(command, args, nil)
-			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			profiles, err := st.ListPersonEnrichmentProfilesContext(command.Context())
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), profiles, json.Deterministic(true))
-			}
-			for _, profile := range profiles {
-				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s\t%s\t%s\n",
-					profile.Fingerprint, profile.Name, profile.ProviderNamespace); err != nil {
-					return fmt.Errorf("write person enrichment profile: %w", err)
-				}
-			}
-			return nil
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) ([]personenrichment.ProviderProfile, error) {
+		deps := bind(command.Context())
+		st, cleanup, err := deps.openStore()
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		return st.ListPersonEnrichmentProfilesContext(command.Context())
+	}, clioutput.WriteCompactJSON, writePersonEnrichmentProfiles)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	clioutput.RunFirst(command, forwardPersonEnrichment(bind))
 	return command
 }
 
 func newPersonEnrichmentConsentCommand(bind bindCommand) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use: "consent <fingerprint>", Args: cobra.ExactArgs(1), Short: "Grant exact enrichment policy consent",
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := bind(command.Context())
-			if !deps.isDaemonSubprocess() {
-				return deps.proxyCommand(command, args, nil)
-			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			consent, created, err := st.GrantPersonEnrichmentConsent(
-				command.Context(), args[0], personEnrichmentConsentActor)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), struct {
-					Consent *store.ProviderConsent `json:"consent"`
-					Created bool                   `json:"created"`
-				}{consent, created}, json.Deterministic(true))
-			}
-			_, err = fmt.Fprintf(command.OutOrStdout(), "Consent active for %s\n", consent.ProfileFingerprint)
-			if err != nil {
-				return fmt.Errorf("write person enrichment consent: %w", err)
-			}
-			return nil
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (personEnrichmentConsentOutput, error) {
+		deps := bind(command.Context())
+		st, cleanup, err := deps.openStore()
+		if err != nil {
+			return personEnrichmentConsentOutput{}, err
+		}
+		defer cleanup()
+		consent, created, err := st.GrantPersonEnrichmentConsent(
+			command.Context(), args[0], personEnrichmentConsentActor)
+		if err != nil {
+			return personEnrichmentConsentOutput{}, err
+		}
+		return personEnrichmentConsentOutput{Consent: consent, Created: created}, nil
+	}, clioutput.WriteCompactJSON, writePersonEnrichmentConsent)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	clioutput.RunFirst(command, forwardPersonEnrichment(bind))
 	return command
 }
 
 func newPersonEnrichmentRevokeCommand(bind bindCommand) *cobra.Command {
 	var all bool
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use: "revoke [fingerprint]", Args: cobra.MaximumNArgs(1), Short: "Revoke exact enrichment policy consent",
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := bind(command.Context())
-			if all == (len(args) == 1) {
-				return errors.New("revoke requires exactly one fingerprint or --all")
-			}
-			if !deps.isDaemonSubprocess() {
-				return deps.proxyCommand(command, args, nil)
-			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			var revoked int64
-			if all {
-				revoked, err = st.RevokeAllPersonEnrichmentConsents(command.Context(), personEnrichmentConsentActor)
-			} else {
-				var changed bool
-				changed, err = st.RevokePersonEnrichmentConsent(command.Context(), args[0], personEnrichmentConsentActor)
-				if changed {
-					revoked = 1
-				}
-			}
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), map[string]int64{"revoked": revoked}, json.Deterministic(true))
-			}
-			_, err = fmt.Fprintf(command.OutOrStdout(), "Revoked: %d\n", revoked)
-			if err != nil {
-				return fmt.Errorf("write person enrichment revocation: %w", err)
-			}
-			return nil
-		},
 	}
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (personEnrichmentRevocationOutput, error) {
+		deps := bind(command.Context())
+		st, cleanup, err := deps.openStore()
+		if err != nil {
+			return personEnrichmentRevocationOutput{}, err
+		}
+		defer cleanup()
+		var revoked int64
+		if all {
+			revoked, err = st.RevokeAllPersonEnrichmentConsents(command.Context(), personEnrichmentConsentActor)
+		} else {
+			var changed bool
+			changed, err = st.RevokePersonEnrichmentConsent(command.Context(), args[0], personEnrichmentConsentActor)
+			if changed {
+				revoked = 1
+			}
+		}
+		if err != nil {
+			return personEnrichmentRevocationOutput{}, err
+		}
+		return personEnrichmentRevocationOutput{Revoked: revoked}, nil
+	}, clioutput.WriteCompactJSON, writePersonEnrichmentRevocation)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
+		if all == (len(args) == 1) {
+			return false, errors.New("revoke requires exactly one fingerprint or --all")
+		}
+		return forwardPersonEnrichment(bind)(command, args)
+	})
 	command.Flags().BoolVar(&all, "all", false, "Revoke all active enrichment policies")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	return command
 }
 
@@ -320,57 +327,60 @@ func newPersonEnrichmentRunCommand(bind bindCommand) *cobra.Command {
 	var personID int64
 	var providerName string
 	var idempotencyKey string
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use: "run", Args: cobra.NoArgs, Short: "Run durable enrichment work for one person and provider",
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := bind(command.Context())
-			if personID <= 0 || strings.TrimSpace(providerName) == "" || strings.TrimSpace(idempotencyKey) == "" {
-				return errors.New("run requires --person, --provider, and --idempotency-key")
-			}
-			config := deps.config()
-			if !config.Enabled {
-				return errors.New("person enrichment is disabled")
-			}
-			if !deps.isDaemonSubprocess() {
-				provider, ok := personEnrichmentProviderConfig(config, providerName)
-				if !ok {
-					return fmt.Errorf("person enrichment provider %q is not enabled", providerName)
-				}
-				return proxyPersonEnrichmentCommandWithEnv(command, args, deps,
-					config.SuppressionKeyEnv, provider.APIKeyEnv)
-			}
-			return runPersonEnrichmentManual(
-				command, deps, config, personID, providerName, idempotencyKey, jsonOutput)
-		},
 	}
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (personEnrichmentRunOutput, error) {
+		deps := bind(command.Context())
+		return runPersonEnrichmentManual(
+			command, deps, deps.config(), personID, providerName, idempotencyKey)
+	}, clioutput.WriteCompactJSON, writePersonEnrichmentRun)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
+		deps := bind(command.Context())
+		if personID <= 0 || strings.TrimSpace(providerName) == "" || strings.TrimSpace(idempotencyKey) == "" {
+			return false, errors.New("run requires --person, --provider, and --idempotency-key")
+		}
+		config := deps.config()
+		if !config.Enabled {
+			return false, errors.New("person enrichment is disabled")
+		}
+		if deps.isDaemonSubprocess() {
+			return false, nil
+		}
+		provider, ok := personEnrichmentProviderConfig(config, providerName)
+		if !ok {
+			return false, fmt.Errorf("person enrichment provider %q is not enabled", providerName)
+		}
+		return true, proxyPersonEnrichmentCommandWithEnv(command, args, deps,
+			config.SuppressionKeyEnv, provider.APIKeyEnv)
+	})
 	command.Flags().Int64Var(&personID, "person", 0, "Person ID")
 	command.Flags().StringVar(&providerName, "provider", "", "Configured provider name")
 	command.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Durable caller idempotency key")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	return command
 }
 
 func runPersonEnrichmentManual(
 	command *cobra.Command, deps personEnrichmentCommandDeps, config personenrichment.Config,
-	personID int64, providerName, idempotencyKey string, jsonOutput bool,
-) error {
+	personID int64, providerName, idempotencyKey string,
+) (personEnrichmentRunOutput, error) {
 	st, cleanup, err := deps.openStore()
 	if err != nil {
-		return err
+		return personEnrichmentRunOutput{}, err
 	}
 	defer cleanup()
 	provider, ok := personEnrichmentProviderConfig(config, providerName)
 	if !ok {
-		return fmt.Errorf("person enrichment provider %q is not enabled", providerName)
+		return personEnrichmentRunOutput{}, fmt.Errorf("person enrichment provider %q is not enabled", providerName)
 	}
 	hasher, profiles, err := enrichmentjob.Prepare(command.Context(), st, config, deps.lookupEnv)
 	if err != nil {
-		return err
+		return personEnrichmentRunOutput{}, err
 	}
 	profile := profiles[provider.Name]
 	if _, err := st.EnsurePersonEnrichmentProfile(command.Context(), profile); err != nil {
-		return err
+		return personEnrichmentRunOutput{}, err
 	}
 	clockNow := func() time.Time {
 		if deps.clock != nil {
@@ -382,17 +392,17 @@ func runPersonEnrichmentManual(
 	run, _, err := st.StartManualPersonEnrichmentRunContext(
 		command.Context(), personID, profile.Fingerprint, idempotencyKey, now)
 	if err != nil {
-		return err
+		return personEnrichmentRunOutput{}, err
 	}
 	if run.State == "running" {
 		worker, err := deps.newManualWorker(st, manualEnrichmentWorker{provider: provider, profile: profile, hasher: hasher, lookup: deps.lookupProvider, lease: config.LeaseDuration, since: now})
 		if err != nil {
-			return err
+			return personEnrichmentRunOutput{}, err
 		}
 		for {
 			processed, err := worker.RunOnce(command.Context(), run.ID)
 			if err != nil {
-				return err
+				return personEnrichmentRunOutput{}, err
 			}
 			if !processed {
 				break
@@ -402,25 +412,20 @@ func runPersonEnrichmentManual(
 			State: "", CompletedAt: clockNow(),
 		})
 		if err != nil && !errors.Is(err, store.ErrRunNotTerminal) {
-			return err
+			return personEnrichmentRunOutput{}, err
 		}
 	}
 	stored, err := st.GetPersonEnrichmentRunContext(command.Context(), run.ID)
 	if err != nil {
-		return err
+		return personEnrichmentRunOutput{}, err
 	}
 	attempts, err := st.ListPersonEnrichmentAttemptsContext(command.Context(), store.PersonEnrichmentAttemptFilter{
 		RunID: stored.ID, PersonID: personID, ProfileFingerprint: profile.Fingerprint, Limit: 1,
 	})
 	if err != nil {
-		return err
+		return personEnrichmentRunOutput{}, err
 	}
-	output := struct {
-		*store.PersonEnrichmentRun
-
-		Outcome string                `json:"outcome"`
-		Lookup  *enrichmentHistoryRow `json:"lookup,omitempty"`
-	}{PersonEnrichmentRun: stored}
+	output := personEnrichmentRunOutput{PersonEnrichmentRun: stored}
 	if len(attempts) > 0 {
 		row := enrichmentRow(attempts[0], profile)
 		output.Lookup = &row
@@ -428,21 +433,28 @@ func runPersonEnrichmentManual(
 	} else {
 		state, err := enrichmentjob.State(command.Context(), st, profile, deps.lookupProvider)
 		if err != nil {
-			return err
+			return personEnrichmentRunOutput{}, err
 		}
 		output.Outcome = state.Notice
 		if output.Outcome == "" {
 			output.Outcome = "No lookup recorded for this run"
 		}
 	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
-	}
+	return output, nil
+}
+
+type personEnrichmentRunOutput struct {
+	*store.PersonEnrichmentRun
+
+	Outcome string                `json:"outcome"`
+	Lookup  *enrichmentHistoryRow `json:"lookup,omitempty"`
+}
+
+func writePersonEnrichmentRun(w io.Writer, output personEnrichmentRunOutput) error {
 	if output.Lookup != nil {
-		return output.Lookup.write(command.OutOrStdout())
+		return output.Lookup.write(w)
 	}
-	_, err = fmt.Fprintf(command.OutOrStdout(), "Run %d: %s\n", stored.ID, output.Outcome)
-	if err != nil {
+	if _, err := fmt.Fprintf(w, "Run %d: %s\n", output.ID, output.Outcome); err != nil {
 		return fmt.Errorf("write person enrichment run: %w", err)
 	}
 	return nil
@@ -853,27 +865,17 @@ var enrichmentStateOutcomes = map[string]string{
 
 func newPersonEnrichmentHistoryCommand(bind bindCommand) *cobra.Command {
 	var filter store.PersonEnrichmentAttemptFilter
-	var jsonOutput bool
-	command := &cobra.Command{Use: "history", Short: "List past lookups with their outcomes and costs", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	command := &cobra.Command{Use: "history", Short: "List past lookups with their outcomes and costs", Args: cobra.NoArgs}
+	clioutput.BindResult(command, func(cmd *cobra.Command, _ []string) ([]enrichmentHistoryRow, error) {
 		ctx := cmd.Context()
-		deps := bind(ctx)
-		if cmd.Flags().Changed("person") && filter.PersonID <= 0 {
-			return errors.New("--person must be a positive person ID")
-		}
-		if filter.Limit < 1 || filter.Limit > 200 {
-			return errors.New("--limit must be between 1 and 200")
-		}
-		if !deps.isDaemonSubprocess() {
-			return deps.proxyCommand(cmd, args, nil)
-		}
-		st, cleanup, err := deps.openStore()
+		st, cleanup, err := bind(ctx).openStore()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer cleanup()
 		attempts, err := st.ListPersonEnrichmentAttemptsContext(ctx, filter)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		profiles := map[string]personenrichment.ProviderProfile{}
 		rows := make([]enrichmentHistoryRow, 0, len(attempts))
@@ -882,25 +884,32 @@ func newPersonEnrichmentHistoryCommand(bind bindCommand) *cobra.Command {
 			if !ok {
 				p, err = st.LoadProviderProfile(ctx, a.ProfileFingerprint)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				profiles[a.ProfileFingerprint] = p
 			}
-			row := enrichmentRow(a, p)
-			rows = append(rows, row)
-			if !jsonOutput {
-				if err := row.write(cmd.OutOrStdout()); err != nil {
-					return err
-				}
+			rows = append(rows, enrichmentRow(a, p))
+		}
+		return rows, nil
+	}, clioutput.WriteCompactJSON, func(w io.Writer, rows []enrichmentHistoryRow) error {
+		for _, row := range rows {
+			if err := row.write(w); err != nil {
+				return err
 			}
 		}
-		if jsonOutput {
-			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), rows, json.Deterministic(true))
-		}
 		return nil
-	}}
+	})
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	clioutput.RunFirst(command, func(cmd *cobra.Command, args []string) (bool, error) {
+		if cmd.Flags().Changed("person") && filter.PersonID <= 0 {
+			return false, errors.New("--person must be a positive person ID")
+		}
+		if filter.Limit < 1 || filter.Limit > 200 {
+			return false, errors.New("--limit must be between 1 and 200")
+		}
+		return forwardPersonEnrichment(bind)(cmd, args)
+	})
 	command.Flags().Int64Var(&filter.PersonID, "person", 0, "Show only this person ID")
 	command.Flags().IntVar(&filter.Limit, "limit", 20, "Maximum lookups to show, newest first (1-200)")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	return command
 }
