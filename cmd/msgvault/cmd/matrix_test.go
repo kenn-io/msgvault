@@ -161,6 +161,7 @@ func TestAddMatrixKeepsOldLoginWhenPreviousLogoutFails(t *testing.T) {
 
 	home := t.TempDir()
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	old := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "OLD", AccessToken: "still-valid"}
 	require.NoError(matrixsource.SaveCredentials(cfg.TokensDir(), old))
 
@@ -297,6 +298,7 @@ func setupMatrixRenewal(t *testing.T) (*renewalHomeserver, *config.Config, matri
 	server := newRenewalHomeserver(t)
 	home := t.TempDir()
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	old := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "OLD", AccessToken: "old"}
 	require.NoError(t, matrixsource.SaveCredentials(cfg.TokensDir(), old))
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))

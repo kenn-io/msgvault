@@ -352,10 +352,11 @@ func TestMarkedCLIRequestCancellationStopsProductionStoreWork(t *testing.T) {
 		},
 	}
 
+	// A canceled request writes nothing, so every case can use the same archive.
+	st := testutil.NewTestStore(t)
+	st.DB().SetMaxOpenConns(1)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			st.DB().SetMaxOpenConns(1)
 			conn, err := st.DB().Conn(t.Context())
 			require.NoError(t, err, "hold the only database connection")
 			t.Cleanup(func() { _ = conn.Close() })

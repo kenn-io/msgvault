@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/packfixture"
 )
 
@@ -83,6 +84,7 @@ func TestInstagramConfiguredCommandsAndPartialWrites(t *testing.T) {
 	})
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Data.DataDir = t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	second := profile
 	second.Identifier, second.AppID = "second", "99"
 	ads := profile

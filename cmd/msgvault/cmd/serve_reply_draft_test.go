@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -359,14 +361,42 @@ func newDraftReplyFixture(t *testing.T) draftReplyFixture {
 	require.NoError(t, err)
 	imapConfig := &imaplib.Config{Host: host, Port: port, Username: testutil.IMAPTestUsername}
 
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
-	require.NoError(t, err)
 	configJSON, err := imapConfig.ToJSON()
 	require.NoError(t, err)
 	// Request-side draft settings smuggled into the source JSON must be ignored.
 	configJSON = strings.TrimSuffix(configJSON, "}") + `,"draft_enabled":false,"drafts_mailbox":"AttackerMailbox"}`
-	require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), source.ID, configJSON))
+	var st *store.Store
+	var rows draftReplyRows
+	if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+		st = testutil.NewTestStore(t)
+		rows = seedDraftReplyRows(t, st)
+	} else {
+		st = draftReplyArchive.open(t, filepath.Join(t.TempDir(), "msgvault.db"))
+		rows = draftReplyArchiveRows
+	}
+	// Each test's server listens on its own port, which is part of the identifier.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE sources SET identifier = ? WHERE id = ?"), imapConfig.Identifier(), rows.sourceID)
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), rows.sourceID, configJSON))
+	source, err := st.GetSourceByID(rows.sourceID)
+	require.NoError(t, err)
+	return draftReplyFixture{store: st, source: source, parentID: rows.parentID, config: imapConfig, refreshed: new([]string)}
+}
+
+type draftReplyRows struct{ sourceID, parentID int64 }
+
+// draftReplyArchiveRows holds the IDs in draftReplyArchive. Copies keep them.
+var draftReplyArchiveRows draftReplyRows
+
+var draftReplyArchive = seededArchive{seed: func(t *testing.T, st *store.Store) {
+	t.Helper()
+	draftReplyArchiveRows = seedDraftReplyRows(t, st)
+}}
+
+func seedDraftReplyRows(t *testing.T, st *store.Store) draftReplyRows {
+	t.Helper()
+	source, err := st.GetOrCreateSource("imap", "imap://placeholder")
+	require.NoError(t, err)
 	require.NoError(t, st.AddAccountIdentity(source.ID, testutil.IMAPTestUsername, "manual"))
 	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "thread-666", "Question")
 	require.NoError(t, err)
@@ -395,7 +425,7 @@ func newDraftReplyFixture(t *testing.T) draftReplyFixture {
 		},
 	})
 	require.NoError(t, err)
-	return draftReplyFixture{store: st, source: source, parentID: parentID, config: imapConfig, refreshed: new([]string)}
+	return draftReplyRows{sourceID: source.ID, parentID: parentID}
 }
 
 func (f draftReplyFixture) grantedAdapter() *storeAPIAdapter {

@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 const feedCommandsAtom = `<?xml version="1.0" encoding="utf-8"?>
@@ -128,6 +129,7 @@ func TestFeedCommandsEndToEnd(t *testing.T) {
 	require := require.New(t)
 	markDaemonCLISubprocessForTest(t)
 	home := t.TempDir()
+	testutil.WriteSQLiteTestArchive(t, filepath.Join(home, "msgvault.db"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/releases.atom" {
 			http.NotFound(w, r)

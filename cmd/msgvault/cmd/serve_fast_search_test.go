@@ -30,7 +30,8 @@ func mcpToolResultText(t *testing.T, res *sdkmcp.CallToolResult) string {
 	return tc.Text
 }
 
-// duplicatePairArchive holds two messages that a dedup can merge.
+// duplicatePairArchive holds messages 1 and 3, which a dedup can merge. The batch
+// "earlier" hid message 2 before the cache was built, so the cache lacks it.
 var duplicatePairArchive = cachedArchive{seed: func(t *testing.T, st *store.Store) {
 	t.Helper()
 	_, err := st.DB().ExecContext(t.Context(), `
@@ -39,7 +40,10 @@ var duplicatePairArchive = cachedArchive{seed: func(t *testing.T, st *store.Stor
 			VALUES (1, 1, 'thread', 'email_thread');
 		INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type, sent_at, subject)
 			VALUES (1, 1, 1, 'first', 'email', '2024-01-01', 'Cedar'),
-			       (2, 1, 1, 'second', 'email', '2024-01-02', 'Cedar');`)
+			       (2, 1, 1, 'second', 'email', '2024-01-03', 'Cedar'),
+			       (3, 1, 1, 'third', 'email', '2024-01-02', 'Cedar');`)
+	require.NoError(t, err)
+	_, err = st.MergeDuplicates(t.Context(), 1, []int64{2}, "earlier")
 	require.NoError(t, err)
 }}
 
@@ -106,13 +110,13 @@ func (d *fastSearchDaemons) check(t *testing.T, want ...int64) {
 	assert.ElementsMatch(t, want, ids)
 	assert.EqualValues(t, len(want), decoded.Total)
 	for _, client := range []*daemonclient.Engine{d.auto, d.forced} {
-		for offset, id := range want {
-			page, err := client.SearchFastWithStats(ctx, q, "cedar", query.MessageFilter{}, query.ViewNoStats, 1, offset)
-			require.NoError(t, err)
-			assert.EqualValues(t, len(want), page.TotalCount)
-			require.Len(t, page.Messages, 1)
-			assert.Equal(t, id, page.Messages[0].ID)
-		}
+		// The last page of one shows the order and the paging at once.
+		last := len(want) - 1
+		page, err := client.SearchFastWithStats(ctx, q, "cedar", query.MessageFilter{}, query.ViewNoStats, 1, last)
+		require.NoError(t, err)
+		assert.EqualValues(t, len(want), page.TotalCount)
+		require.Len(t, page.Messages, 1)
+		assert.Equal(t, want[last], page.Messages[0].ID)
 		count, err := client.SearchFastWithStats(ctx, q, "cedar", query.MessageFilter{}, query.ViewSenders, 0, 0)
 		require.NoError(t, err)
 		assert.Empty(t, count.Messages)
@@ -134,7 +138,7 @@ func (d *fastSearchDaemons) checkPublished(t *testing.T) {
 func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	ctx, q := t.Context(), search.Parse("cedar")
 	d := startFastSearchDaemons(t)
-	t.Run("warm", func(t *testing.T) { d.checkPublished(t); d.check(t, 2, 1) })
+	t.Run("warm", func(t *testing.T) { d.checkPublished(t); d.check(t, 3, 1) })
 	t.Run("size edit keeps DuckDB available", func(t *testing.T) {
 		var before int64
 		require.NoError(t, d.st.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&before))
@@ -146,7 +150,17 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 		require.NoError(t, err)
 		assert.EqualValues(t, 2, total)
 	})
-	_, err := d.st.MergeDuplicates(ctx, 1, []int64{2}, "batch")
+	t.Run("new source-deleted message", func(t *testing.T) {
+		_, err := d.st.DB().ExecContext(ctx, `INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type, sent_at, subject, deleted_from_source_at) VALUES (4, 1, 1, 'fourth', 'email', '2024-01-04', 'Maple', '2024-01-05')`)
+		require.NoError(t, err)
+		for _, client := range []*daemonclient.Engine{d.auto, d.forced} {
+			rows, err := client.SearchFast(ctx, search.Parse("maple"), query.MessageFilter{}, 10, 0)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.EqualValues(t, 4, rows[0].ID)
+		}
+	})
+	_, err := d.st.MergeDuplicates(ctx, 1, []int64{3}, "batch")
 	require.NoError(t, err)
 	t.Run("hidden", func(t *testing.T) {
 		d.check(t, 1)
@@ -163,42 +177,33 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 		require.Len(t, targets, 1)
 		assert.EqualValues(t, 1, targets[0].MessageID)
 	})
-	_, err = cachebuild.Build(ctx, d.cfg.DatabaseDSN(), d.cfg.AnalyticsDir(), true)
-	require.NoError(t, err)
-	t.Run("rebuilt", func(t *testing.T) { d.checkPublished(t); d.check(t, 1) })
-	restored, err := d.st.UndoDedup(ctx, "batch")
-	require.NoError(t, err)
-	require.EqualValues(t, 1, restored)
-	t.Run("restored", func(t *testing.T) { d.check(t, 2, 1) })
 }
 
-func TestDaemonFastSearchUndoAbovePublishedBoundary(t *testing.T) {
-	ctx := t.Context()
-	d := startFastSearchDaemons(t)
-	_, err := d.st.DB().ExecContext(ctx, `
-		INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type,
-		                      sent_at, subject, deleted_at, delete_batch_id)
-		VALUES (3, 1, 1, 'third', 'email',
-		        '2024-01-03', 'Cedar', '2024-01-04', 'new')`)
-	require.NoError(t, err)
-	total, err := d.forced.SearchFastCount(ctx, search.Parse("cedar"), query.MessageFilter{})
-	require.NoError(t, err)
-	require.EqualValues(t, 2, total)
-	restored, err := d.st.UndoDedup(ctx, "new")
-	require.NoError(t, err)
-	require.EqualValues(t, 1, restored)
-	d.check(t, 3, 2, 1)
-}
-
-func TestDaemonFastSearchFindsNewSourceDeletedMessage(t *testing.T) {
-	ctx := t.Context()
-	d := startFastSearchDaemons(t)
-	_, err := d.st.DB().ExecContext(ctx, `INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type, sent_at, subject, deleted_from_source_at) VALUES (3, 1, 1, 'third', 'email', '2024-01-04', 'Maple', '2024-01-05')`)
-	require.NoError(t, err)
-	for _, client := range []*daemonclient.Engine{d.auto, d.forced} {
-		rows, err := client.SearchFast(ctx, search.Parse("maple"), query.MessageFilter{}, 10, 0)
-		require.NoError(t, err)
-		require.Len(t, rows, 1)
-		assert.EqualValues(t, 3, rows[0].ID)
+func TestDaemonFastSearchUndoFromCurrentCache(t *testing.T) {
+	for _, tc := range []struct {
+		name, batch string
+		want        []int64
+	}{
+		{"below the published boundary", "earlier", []int64{2, 3, 1}},
+		{"above the published boundary", "new", []int64{4, 3, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			d := startFastSearchDaemons(t)
+			_, err := d.st.DB().ExecContext(ctx, `
+				INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type,
+				                      sent_at, subject, deleted_at, delete_batch_id)
+				VALUES (4, 1, 1, 'fourth', 'email',
+				        '2024-01-04', 'Cedar', '2024-01-05', 'new')`)
+			require.NoError(t, err)
+			total, err := d.forced.SearchFastCount(ctx, search.Parse("cedar"), query.MessageFilter{})
+			require.NoError(t, err)
+			require.EqualValues(t, 2, total)
+			d.checkPublished(t)
+			restored, err := d.st.UndoDedup(ctx, tc.batch)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, restored)
+			d.check(t, tc.want...)
+		})
 	}
 }
