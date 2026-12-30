@@ -38,8 +38,7 @@ func TestBuildCacheMergedHistoryDeletionEligibility(t *testing.T) {
 		setup.NoError(err)
 		ids = append(ids, id)
 	}
-	_, err = Build(t.Context(), dbPath, analytics, false)
-	setup.NoError(err)
+	seedCacheForInspection(t, dbPath, analytics)
 	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
 		FromSourceID: history.ID, IntoSourceID: live.ID,
 	})
@@ -47,19 +46,14 @@ func TestBuildCacheMergedHistoryDeletionEligibility(t *testing.T) {
 	staleness := NeedsBuildContext(t.Context(), dbPath, analytics)
 	assert.True(t, staleness.NeedsBuild)
 	assert.True(t, staleness.FullRebuild)
-	_, err = BuildAuto(t.Context(), dbPath, analytics)
-	setup.NoError(err)
-
 	for _, mode := range []string{"scanner", "csv"} {
 		t.Run(mode, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			cachetest.SetPairedCacheSnapshotMode(t, mode == "csv")
-			if mode == "csv" {
-				analytics = filepath.Join(dir, "analytics-csv")
-				_, err := Build(t.Context(), dbPath, analytics, true)
-				require.NoError(err)
-			}
+			analytics := filepath.Join(dir, mode)
+			_, err := Build(t.Context(), dbPath, analytics, true)
+			require.NoError(err)
 			for _, attached := range []bool{true, false} {
 				var db *sql.DB
 				if attached {

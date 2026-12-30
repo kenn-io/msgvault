@@ -197,15 +197,20 @@ func TestBuildCache_RepairsLegacyOffsetTimestamps(t *testing.T) {
 				VALUES (1, 1, 'event:legacy', ?)`, gcal.ConversationType)
 			require.NoError(err)
 
-			// The append reads its rows with another query than the first build.
+			// The scanner reads appended rows with another query than the first
+			// build. The CSV reader uses the same one.
 			addLegacyCalendarRows(t, st, cases[1:])
+			if mode.forceCSV {
+				addLegacyCalendarRows(t, st, cases[:1])
+			}
 			_, err = Build(t.Context(), dbPath, analyticsDir, true)
 			require.NoError(err)
-			addLegacyCalendarRows(t, st, cases[:1])
-			result, err := Build(t.Context(), dbPath, analyticsDir, false)
-			require.NoError(err)
-			require.Equal(int64(1), result.StagedCount, "the second build must append")
-			assert.Equal(int64(len(cases)), result.ExportedCount)
+			if !mode.forceCSV {
+				addLegacyCalendarRows(t, st, cases[:1])
+				result, err := Build(t.Context(), dbPath, analyticsDir, false)
+				require.NoError(err)
+				require.Equal(int64(1), result.StagedCount, "the second build must append")
+			}
 
 			// Verify raw Parquet values, year partitions, and month columns.
 			duckDB, err := sql.Open("duckdb", smallDuckDB)

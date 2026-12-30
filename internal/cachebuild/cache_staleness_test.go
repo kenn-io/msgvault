@@ -354,16 +354,6 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	got = NeedsBuild(dbPath, analyticsDir)
 	assert.True(got.HasRelatedRowDrift)
 	assert.False(got.FullRebuild)
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(err)
-	var labelName string
-	require.NoError(duckDB.QueryRowContext(t.Context(), "SELECT name FROM read_parquet('"+definitionsPath+"') WHERE id = 4").Scan(&labelName))
-	assert.Equal("renamed", labelName)
-	for path, before := range unchangedFiles {
-		after, err := os.Stat(path)
-		require.NoError(err)
-		assert.True(os.SameFile(before, after), "label-only repair must retain %s", path)
-	}
 
 	// A complete provider snapshot can remove every membership of a message.
 	// Verify the cached filter itself, with the old published results as a
@@ -392,6 +382,14 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	result, err = BuildAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err)
 	assert.Zero(result.StagedCount, "membership-only refresh adds no messages")
+	var labelName string
+	require.NoError(duckDB.QueryRowContext(t.Context(), "SELECT name FROM read_parquet('"+definitionsPath+"') WHERE id = 4").Scan(&labelName))
+	assert.Equal("renamed", labelName)
+	for path, before := range unchangedFiles {
+		after, err := os.Stat(path)
+		require.NoError(err)
+		assert.True(os.SameFile(before, after), "label and membership repair must retain %s", path)
+	}
 	assert.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
 	assertCachedMembership(query.MessageFilter{Label: "synthetic"}, nil)
 	assertCachedMembership(query.MessageFilter{Label: "renamed"}, []int64{newMessageID})

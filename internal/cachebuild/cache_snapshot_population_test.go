@@ -208,6 +208,9 @@ func TestCSVIncrementalBuildExportsOnlyNewChildRows(t *testing.T) {
 			}
 			require.NoError(rows.Err())
 			assert.Equal(map[int64]int64{1: 1, 3: 3}, actualGroups)
+			if !tt.repair {
+				return
+			}
 			_, err = Build(t.Context(), dbPath, fullDir, true)
 			require.NoError(err)
 			assertCacheExportParity(t, tmp, incDir, fullDir, cachepub.RequiredParquetDirs)

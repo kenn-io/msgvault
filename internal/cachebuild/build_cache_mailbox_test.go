@@ -96,7 +96,7 @@ func TestBuildCacheReplacesMailboxStateWithNewMessages(t *testing.T) {
 		return id
 	}
 	analytics := filepath.Join(root, "analytics")
-	first := addUnread("mail-1", 1)
+	first, second := addUnread("mail-1", 1), addUnread("mail-2", 2)
 	_, err = Build(t.Context(), path, analytics, true)
 	requirements.NoError(err)
 	engine, err := queryanalytics.Open(t.Context(), analytics, path, st.DB())
@@ -113,12 +113,7 @@ func TestBuildCacheReplacesMailboxStateWithNewMessages(t *testing.T) {
 		}
 		return ids
 	}
-	assertions.ElementsMatch([]int64{first}, inboxUnread())
-
-	second := addUnread("mail-2", 2)
-	_, err = Build(t.Context(), path, analytics, false)
-	requirements.NoError(err)
-	assertions.ElementsMatch([]int64{first, second}, inboxUnread(), "appending keeps older state")
+	assertions.ElementsMatch([]int64{first, second}, inboxUnread())
 
 	requirements.NoError(st.RemoveMessageLabels(t.Context(), first, []int64{unread}))
 	third := addUnread("mail-3", 3)

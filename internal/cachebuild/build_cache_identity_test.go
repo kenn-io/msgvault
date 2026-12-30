@@ -352,35 +352,8 @@ func TestCacheNeedsBuild_ConfirmedAccountIdentityForcesFullRebuild(t *testing.T)
 func TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	tmp := t.TempDir()
-	dbPath := filepath.Join(tmp, "msgvault.db")
-	analyticsDir := filepath.Join(tmp, "analytics")
-
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-
-	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
-	require.NoError(err)
-	convID, err := st.EnsureConversation(t.Context(), src.ID, "thread-1", "Hi")
-	require.NoError(err)
-	a, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
-	require.NoError(err)
-	b, err := st.EnsureParticipant("alice@personal.example", "Alice P", "personal.example")
-	require.NoError(err)
-	msgID, err := st.UpsertMessage(&store.Message{
-		ConversationID:  convID,
-		SourceID:        src.ID,
-		SourceMessageID: "m1",
-		MessageType:     "email",
-		SentAt:          sql.NullTime{Time: time.Date(2024, 5, 1, 12, 0, 0, 0, time.UTC), Valid: true},
-		SenderID:        sql.NullInt64{Int64: a, Valid: true},
-	})
-	require.NoError(err)
-	require.NoError(st.ReplaceMessageRecipients(msgID, "from", []int64{a}, []string{""}))
-	require.NoError(st.Close())
-
-	result, err := Build(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial buildCache")
-	require.False(result.Skipped, "initial build must run")
+	_, dbPath, analyticsDir := setupPublishedSQLite(t)
+	const a, b int64 = 3, 4
 
 	messageShards, err := filepath.Glob(filepath.Join(analyticsDir, "messages", "*", "*.parquet"))
 	require.NoError(err)
@@ -394,7 +367,7 @@ func TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild(t *testing.T
 	require.NoError(err, "LinkParticipants")
 	require.NoError(st2.Close())
 
-	result, err = BuildAuto(t.Context(), dbPath, analyticsDir)
+	result, err := BuildAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err, "buildCacheAuto after identity drift")
 	require.False(result.Skipped, "identity drift alone must still trigger a build")
 	assert.True(result.IdentityOnly, "identity drift alone should take the lightweight refresh path")

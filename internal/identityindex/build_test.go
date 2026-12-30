@@ -863,12 +863,12 @@ func TestValidateRejectsSourceRollupsThatDoNotMatchTotals(t *testing.T) {
 	}
 	require.NoError(t, validate("activity_count AS activity_count"))
 	for _, replacement := range []string{
-		"[] AS source_rollups",
+		"list_filter(source_rollups, lambda item: false) AS source_rollups",
 		"file_count + 1 AS file_count",
 		"meeting_count + 1 AS meeting_count",
 		"first_at - INTERVAL 1 SECOND AS first_at",
 		"last_at + INTERVAL 1 SECOND AS last_at",
-		"[] AS source_counts",
+		"list_filter(source_counts, lambda item: false) AS source_counts",
 		"activity_count + 1 AS activity_count",
 	} {
 		require.ErrorContains(t, validate(replacement), "source rollups do not decompose identity totals", replacement)

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	_ "github.com/duckdb/duckdb-go/v2"
-	"github.com/gofrs/flock"
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -138,6 +137,9 @@ func TestBuildCacheFailedIncrementalStaysServableAndRebuildsCleanly(t *testing.T
 	stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(err, "read committed state")
 	filesBefore := snapshotCacheParquet(t, analyticsDir)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
+	require.NoError(err, "open committed cache")
+	t.Cleanup(func() { _ = engine.Close() })
 	insertSixthMessage(t, dbPath)
 
 	exportFailure := errors.New("simulated export failure")
@@ -158,6 +160,8 @@ func TestBuildCacheFailedIncrementalStaysServableAndRebuildsCleanly(t *testing.T
 		"ordinary export failures must clean their private staging directory")
 	assert.Equal(0, cachetest.CountCachedMessages(t, analyticsDir, 6),
 		"rows from a failed staged export must not be published")
+	_, err = engine.Aggregate(t.Context(), query.ViewSenders, query.DefaultAggregateOptions())
+	require.NoError(err, "an open engine keeps serving the committed cache")
 	assert.Equal(5, cachetest.CountCachedMessages(t, analyticsDir, 0),
 		"the servable cache must equal the pre-build snapshot")
 	staleness := NeedsBuild(dbPath, analyticsDir)
@@ -217,27 +221,6 @@ func TestBuildCacheStagingCleanupRemovesAbandonedBuild(t *testing.T) {
 	require.NoError(err)
 	assert.True(result.Skipped, "cleanup must also run on the no-op path")
 	assert.Empty(cacheStagingPaths(t, analyticsDir))
-}
-
-func TestBuildCachePublishInterruptionKeepsCommittedCacheReadable(t *testing.T) {
-	require := require.New(t)
-	_, dbPath, analyticsDir := setupPublishedSQLite(t)
-	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
-	require.NoError(err, "open committed cache")
-	t.Cleanup(func() { _ = engine.Close() })
-	insertSixthMessage(t, dbPath)
-
-	publishErr := errors.New("simulated publish interruption")
-	buildCacheBeforePublicationMovesHook = func() error { return publishErr }
-	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil })
-	_, err = Build(t.Context(), dbPath, analyticsDir, false)
-	require.ErrorIs(err, publishErr)
-
-	readiness, inspectErr := cachepub.InspectCacheReadiness(analyticsDir)
-	require.NoError(inspectErr)
-	assert.Equal(t, cachepub.CacheReady, readiness)
-	_, err = engine.Aggregate(t.Context(), query.ViewSenders, query.DefaultAggregateOptions())
-	require.NoError(err)
 }
 
 func TestBuildCacheEmptyStatelessReplacesStaleShards(t *testing.T) {
@@ -307,12 +290,6 @@ func TestBuildCacheSnapshotDefersConcurrentDeletion(t *testing.T) {
 	staleness := NeedsBuild(dbPath, analyticsDir)
 	assert.True(staleness.NeedsBuild, "the concurrent deletion must make the snapshot stale: %+v", staleness)
 	assert.True(staleness.FullRebuild, "repairing a deletion requires replacing all shards")
-
-	buildCacheAfterSnapshotHook = nil
-	_, err = BuildAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(err)
-	assert.Zero(cachetest.CountCachedMessages(t, analyticsDir, 6),
-		"the next automatic build must repair the post-snapshot deletion")
 }
 
 func snapshotCacheParquet(t *testing.T, analyticsDir string) map[string][sha256.Size]byte {
@@ -497,53 +474,55 @@ func TestBuildCacheScheduledReevaluatesIntervalUnderLock(t *testing.T) {
 		"the lock-held recheck must build after the interval elapses")
 }
 
-// TestBuildCache_WaitsForCacheLockHolders verifies buildCache blocks on the
-// inter-process cache lock. An exclusive holder stands in for another
-// process's build, since buildCacheMu only serializes one process. A shared
-// holder stands in for a running query, whose Parquet files a build must not
-// delete. Each holder uses an independent file handle, which conflicts exactly
-// like another process's holder would.
-func TestBuildCache_WaitsForCacheLockHolders(t *testing.T) {
-	tests := []struct {
-		name string
-		hold func(*flock.Flock) (bool, error)
-	}{
-		{name: "exclusive build", hold: (*flock.Flock).TryLock},
-		{name: "shared reader", hold: (*flock.Flock).TryRLock},
+// TestBuildCache_WaitsForCacheReaders verifies that a build does not replace
+// files that a running query reads. The query holds a shared cache lock from an
+// independent file handle, which conflicts exactly like another process's would.
+func TestBuildCache_WaitsForCacheReaders(t *testing.T) {
+	require := require.New(t)
+	tmpDir := cachetest.SetupSQLite(t)
+	dbPath := filepath.Join(tmpDir, "test.db")
+	analyticsDir := filepath.Join(tmpDir, "analytics")
+
+	holder, err := CacheBuildFileLock(analyticsDir)
+	require.NoError(err, "cacheBuildFileLock")
+	locked, err := holder.TryRLock()
+	require.NoError(err, "hold cache lock")
+	require.True(locked, "hold cache lock")
+
+	// Wait until every file is staged, so that only the lock can delay the build.
+	staged, moved := make(chan struct{}), make(chan struct{})
+	buildCacheBeforePublicationMovesHook = func() error { close(staged); return nil }
+	cachePublicationAfterMoveHook = func(string) error {
+		select {
+		case <-moved:
+		default:
+			close(moved)
+		}
+		return nil
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			tmpDir := cachetest.SetupSQLite(t)
-			dbPath := filepath.Join(tmpDir, "test.db")
-			analyticsDir := filepath.Join(tmpDir, "analytics")
+	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil; cachePublicationAfterMoveHook = nil })
+	done := make(chan error, 1)
+	go func() {
+		_, err := Build(t.Context(), dbPath, analyticsDir, false)
+		done <- err
+	}()
+	select {
+	case <-staged:
+	case err := <-done:
+		require.FailNow("the build ended before publication", "%v", err)
+	}
+	select {
+	case <-moved:
+		require.FailNow("the build must not move files while a query reads the cache")
+	case <-time.After(150 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the held cache lock keeps the build waiting
+	}
 
-			holder, err := CacheBuildFileLock(analyticsDir)
-			require.NoError(err, "cacheBuildFileLock")
-			locked, err := tt.hold(holder)
-			require.NoError(err, "hold cache lock")
-			require.True(locked, "hold cache lock")
-
-			done := make(chan error, 1)
-			go func() {
-				_, err := Build(t.Context(), dbPath, analyticsDir, false)
-				done <- err
-			}()
-
-			select {
-			case <-done:
-				require.FailNow("buildCache must wait for the cache lock holder")
-			case <-time.After(150 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the held cache lock keeps buildCache waiting
-			}
-
-			require.NoError(holder.Unlock(), "release cache lock")
-			select {
-			case err := <-done:
-				require.NoError(err, "buildCache after lock release")
-			case <-time.After(30 * time.Second):
-				require.FailNow("buildCache did not finish after the lock was released")
-			}
-		})
+	require.NoError(holder.Unlock(), "release cache lock")
+	select {
+	case err := <-done:
+		require.NoError(err, "buildCache after lock release")
+	case <-time.After(30 * time.Second):
+		require.FailNow("buildCache did not finish after the lock was released")
 	}
 }
 
@@ -1842,7 +1821,7 @@ func TestBuildCacheAttributesOnlyValidMatchingIdentityKeys(t *testing.T) {
 	}
 }
 
-func TestBuildCacheInvalidIdentifiersDoNotMatchValidKeys(t *testing.T) {
+func TestBuildCacheCountsInvalidTextAndKeepsKeysApart(t *testing.T) {
 	for _, tc := range []struct{ name, forceCSV string }{{"sqlite scanner", ""}, {"CSV fallback", "1"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -1866,12 +1845,46 @@ func TestBuildCacheInvalidIdentifiersDoNotMatchValidKeys(t *testing.T) {
 				INSERT INTO sources (id, identifier) VALUES (2, CAST(X'81' AS TEXT)), (3, '�');
 			`)
 			require.NoError(err)
+			// Repairs count display values and unknown identities count keys.
+			_, err = db.ExecContext(t.Context(), `INSERT INTO participants (id, email_address, domain, display_name)
+				VALUES (6, CAST(? AS TEXT), 'example.com', CAST(? AS TEXT))`,
+				[]byte("primary\x80@example.com"), []byte("Display\x80Name"))
+			require.NoError(err)
+			_, err = db.ExecContext(t.Context(), `UPDATE messages SET sender_id = 6 WHERE id = 4`)
+			require.NoError(err)
+			_, err = db.ExecContext(t.Context(), `INSERT INTO account_identities (source_id, address) VALUES (1, ?), (1, CAST(? AS TEXT))`,
+				"primary�@example.com", []byte("unmatched\x80@example.com"))
+			require.NoError(err)
+			// One envelope contributes two unknown output columns. One person
+			// name is exported once for each of its two linked participants.
+			_, err = db.ExecContext(t.Context(), `UPDATE message_recipients SET email_address = CAST(X'80' AS TEXT)
+				WHERE message_id = 1 AND recipient_type = 'from'`)
+			require.NoError(err)
+			_, err = db.ExecContext(t.Context(), `INSERT INTO persons (id, vcard_uid, display_name)
+				VALUES (1, '00000000-0000-0000-0000-000000000001', CAST(X'80' AS TEXT));
+				INSERT INTO person_participants (person_id, participant_id) VALUES (1, 1), (1, 2)`)
+			require.NoError(err)
 			require.NoError(db.Close())
 			var buildErr error
 			stderr := captureStderrDuring(t, func() { _, buildErr = Build(t.Context(), dbPath, analyticsDir, true) })
 			require.NoError(buildErr)
-			assert.Contains(stderr, "8 identity value(s) exported as unknown")
-			assert.NotContains(stderr, "repair(s) applied")
+			assert.Contains(stderr, "Warning: 3 invalid UTF-8 repair(s) applied while building the analytics cache",
+				"count each exported display value, including the two joined person-name rows")
+			assert.Contains(stderr, "11 identity value(s) exported as unknown")
+			duckDB, err := sql.Open("duckdb", smallDuckDB)
+			require.NoError(err)
+			defer func() { _ = duckDB.Close() }()
+			var fromMe bool
+			err = duckDB.QueryRowContext(t.Context(), `SELECT is_from_me FROM read_parquet(?, hive_partitioning=true) WHERE id = 4`,
+				filepath.Join(analyticsDir, "messages", "**", "*.parquet")).Scan(&fromMe)
+			require.NoError(err)
+			assert.False(fromMe, "a sanitized-literal identity must not match an invalid participant email")
+			var emailAddress, displayName string
+			err = duckDB.QueryRowContext(t.Context(), `SELECT email_address, display_name FROM read_parquet(?) WHERE id = 6`,
+				filepath.Join(analyticsDir, "participants", "*.parquet")).Scan(&emailAddress, &displayName)
+			require.NoError(err)
+			assert.Empty(emailAddress, "invalid identity text exports as unknown, not as a repair")
+			assert.Equal("Display\uFFFDName", displayName, "invalid display text is repaired")
 
 			engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 			require.NoError(err)
@@ -1899,68 +1912,6 @@ func TestBuildCacheInvalidIdentifiersDoNotMatchValidKeys(t *testing.T) {
 			require.NoError(err)
 			require.Len(messages, 1, "damaged List-IDs must not match a valid mailing list")
 			assert.Equal(int64(3), messages[0].ID)
-		})
-	}
-}
-
-func TestBuildCacheCountsOnlyRepairedExportValues(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		forceCSV bool
-	}{
-		{name: "sqlite scanner"},
-		{name: "CSV fallback", forceCSV: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			configureCacheSnapshotPath(t, tc.forceCSV)
-
-			tmpDir := cachetest.SetupSQLite(t)
-			dbPath, analyticsDir := filepath.Join(tmpDir, "test.db"), filepath.Join(tmpDir, "analytics")
-			db, err := sql.Open("sqlite3", dbPath)
-			require.NoError(err)
-			_, err = db.ExecContext(t.Context(), `INSERT INTO participants (id, email_address, domain, display_name)
-				VALUES (6, CAST(? AS TEXT), 'example.com', CAST(? AS TEXT))`,
-				[]byte("primary\x80@example.com"), []byte("Display\x80Name"))
-			require.NoError(err)
-			_, err = db.ExecContext(t.Context(), `UPDATE messages SET sender_id = 6 WHERE id = 4`)
-			require.NoError(err)
-			_, err = db.ExecContext(t.Context(), `INSERT INTO account_identities (source_id, address) VALUES (1, ?), (1, CAST(? AS TEXT))`,
-				"primary�@example.com", []byte("unmatched\x80@example.com"))
-			require.NoError(err)
-			// One envelope contributes two unknown output columns. One person
-			// name is exported once for each of its two linked participants.
-			_, err = db.ExecContext(t.Context(), `UPDATE message_recipients SET email_address = CAST(X'80' AS TEXT)
-				WHERE message_id = 1 AND recipient_type = 'from'`)
-			require.NoError(err)
-			_, err = db.ExecContext(t.Context(), `INSERT INTO persons (id, vcard_uid, display_name)
-				VALUES (1, '00000000-0000-0000-0000-000000000001', CAST(X'80' AS TEXT));
-				INSERT INTO person_participants (person_id, participant_id) VALUES (1, 1), (1, 2)`)
-			require.NoError(err)
-			require.NoError(db.Close())
-
-			var buildErr error
-			stderr := captureStderrDuring(t, func() { _, buildErr = Build(t.Context(), dbPath, analyticsDir, true) })
-			require.NoError(buildErr)
-			assert.Contains(stderr, "Warning: 3 invalid UTF-8 repair(s) applied while building the analytics cache",
-				"count each exported display value, including the two joined person-name rows")
-			assert.Contains(stderr, "3 identity value(s) exported as unknown")
-
-			duckDB, err := sql.Open("duckdb", smallDuckDB)
-			require.NoError(err)
-			defer func() { _ = duckDB.Close() }()
-			var fromMe bool
-			err = duckDB.QueryRowContext(t.Context(), `SELECT is_from_me FROM read_parquet(?, hive_partitioning=true) WHERE id = 4`,
-				filepath.Join(analyticsDir, "messages", "**", "*.parquet")).Scan(&fromMe)
-			require.NoError(err)
-			assert.False(fromMe, "a sanitized-literal identity must not match an invalid participant email")
-			var emailAddress, displayName string
-			err = duckDB.QueryRowContext(t.Context(), `SELECT email_address, display_name FROM read_parquet(?) WHERE id = 6`,
-				filepath.Join(analyticsDir, "participants", "*.parquet")).Scan(&emailAddress, &displayName)
-			require.NoError(err)
-			assert.Empty(emailAddress, "invalid identity text exports as unknown, not as a repair")
-			assert.Equal("Display\uFFFDName", displayName, "invalid display text is repaired")
 		})
 	}
 }

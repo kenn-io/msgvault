@@ -50,31 +50,32 @@ func TestBuildCacheAttachmentChangeRefreshesExploreGroupTotals(t *testing.T) {
 
 func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 	pinnedNow := time.Date(2024, 2, 1, 12, 0, 0, 0, time.UTC)
+	type change struct {
+		room string
+		tier conversationpolicy.Tier
+	}
 	cases := []struct {
 		name           string
-		targetRoom     string
-		targetTier     conversationpolicy.Tier
 		forceCSV       bool
+		duringSnapshot change
+		// beforeMoves holds the changes made before each publication attempt.
+		beforeMoves    []change
 		wantFullMsgs   int64
-		wantFullSender string
 		wantColdSender string
+		wantColdGroups int
 	}{
 		{
-			name:           "promote-cold-to-full",
-			targetRoom:     "cold-room",
-			targetTier:     conversationpolicy.Full,
-			wantFullMsgs:   3, // 2023 email + both 2024 rooms
-			wantFullSender: "Full Sender",
+			name:           "two changes before publication",
+			beforeMoves:    []change{{"full-room", conversationpolicy.Cold}, {"cold-room", conversationpolicy.Full}},
+			wantFullMsgs:   2, // the 2023 email and the promoted room
 			wantColdSender: "Cold Sender",
+			wantColdGroups: 1,
 		},
 		{
-			name:           "csv-fallback-demote",
-			targetRoom:     "full-room",
-			targetTier:     conversationpolicy.Cold,
+			name:           "csv fallback, change during the snapshot",
 			forceCSV:       true,
-			wantFullMsgs:   1, // 2023 email remains full; 2024 full-room demoted
-			wantFullSender: "",
-			wantColdSender: "",
+			duringSnapshot: change{"full-room", conversationpolicy.Cold},
+			wantFullMsgs:   1, // the 2023 email
 		},
 	}
 	for _, tc := range cases {
@@ -108,20 +109,25 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 				VALUES(3,3,'from','Email Sender','email@example.com'),(3,4,'to','Owner','mail@example.com');
 			`)
 			requirements.NoError(err)
-			changed := false
-			change := func() {
-				if changed {
-					return
-				}
-				changed = true
-				require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, tc.targetRoom, tc.targetTier))
+			attempts := 0
+			apply := func(change change) error {
+				return s.SetConversationPolicyOverride(t.Context(), 1, change.room, change.tier)
 			}
-			buildCacheAfterSnapshotHook = change
-			t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
+			if tc.duringSnapshot.room != "" {
+				buildCacheAfterSnapshotHook = func() { require.NoError(t, apply(tc.duringSnapshot)) }
+			}
+			buildCacheBeforePublicationMovesHook = func() error {
+				attempts++
+				if attempts <= len(tc.beforeMoves) {
+					return apply(tc.beforeMoves[attempts-1])
+				}
+				return nil
+			}
+			t.Cleanup(func() { buildCacheAfterSnapshotHook = nil; buildCacheBeforePublicationMovesHook = nil })
 
 			_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 			requirements.NoError(err)
-			requirements.True(changed)
+			assertions.Equal(max(2, 1+len(tc.beforeMoves)), attempts, "each change needs one reconciliation")
 
 			state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 			requirements.NoError(err)
@@ -139,27 +145,21 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			requirements.NoError(err)
 			assertions.EqualValues(tc.wantFullMsgs, res.Rows[0][0])
 
-			groupKey, wantGroup := "1", 0
-			if tc.targetRoom == "cold-room" {
-				groupKey, wantGroup = "2", 1
-			}
 			totalsGlob := strings.ReplaceAll(filepath.ToSlash(filepath.Join(c.AnalyticsDir(), "explore_group_totals", "**", "*.parquet")), "'", "''")
-			groups, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+totalsGlob+"') WHERE dimension = 'participant' AND group_value = '"+groupKey+"'")
+			groups, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+totalsGlob+"') WHERE dimension = 'participant' AND group_value = '2'")
 			requirements.NoError(err)
-			assertions.EqualValues(wantGroup, groups.Rows[0][0])
+			assertions.EqualValues(tc.wantColdGroups, groups.Rows[0][0])
 
 			// Verify Cold-only participant names and identifiers are not leaked.
 			pRes, err := e.QuerySQL(t.Context(), "SELECT id, display_name, email_address FROM participants WHERE id IN (1, 2) ORDER BY id")
 			requirements.NoError(err)
 			requirements.Len(pRes.Rows, 2)
-			assertions.Equal(tc.wantFullSender, pRes.Rows[0][1])
+			assertions.Empty(pRes.Rows[0][1])
 			assertions.Equal(tc.wantColdSender, pRes.Rows[1][1])
-			if tc.targetRoom == "full-room" && tc.targetTier == conversationpolicy.Cold {
-				assertions.Empty(pRes.Rows[0][2])
-				idRes, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM participant_identifiers WHERE participant_id = 1")
-				requirements.NoError(err)
-				assertions.EqualValues(0, idRes.Rows[0][0])
-			}
+			assertions.Empty(pRes.Rows[0][2])
+			idRes, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM participant_identifiers WHERE participant_id = 1")
+			requirements.NoError(err)
+			assertions.EqualValues(0, idRes.Rows[0][0])
 
 			// Verify rewritten year=2024 shard keeps exact physical schema (no hive year column).
 			year2024Glob := strings.ReplaceAll(filepath.ToSlash(filepath.Join(c.AnalyticsDir(), "messages", "year=2024", "*.parquet")), "'", "''")
@@ -172,6 +172,7 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			// Compare reconciled cache row-for-row against a fresh full rebuild.
 			freshDir := filepath.Join(t.TempDir(), "fresh-analytics")
 			buildCacheAfterSnapshotHook = nil
+			buildCacheBeforePublicationMovesHook = nil
 			_, err = Build(t.Context(), c.DatabaseDSN(), freshDir, true)
 			requirements.NoError(err)
 			assertCacheExportParity(t, t.TempDir(), c.AnalyticsDir(), freshDir, []string{
@@ -227,46 +228,6 @@ func TestBuildCachePolicyChangeExhaustingReconcileRetriesRejectsPublication(t *t
 	after, err := os.ReadFile(cachepub.CacheStatePath(c.AnalyticsDir()))
 	requirements.NoError(err)
 	assertions.Equal(before, after)
-}
-
-func TestBuildCacheFullRebuildReconcilesAcrossMultiplePolicyBumps(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-
-	c, s := cachetest.PolicyFixture(t)
-	var attempts int
-	buildCacheBeforePublicationMovesHook = func() error {
-		attempts++
-		switch attempts {
-		case 1:
-			return s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold)
-		case 2:
-			return s.SetConversationPolicyOverride(t.Context(), 1, "cold-room", conversationpolicy.Full)
-		default:
-			return nil
-		}
-	}
-	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil })
-
-	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-	assertions.Equal(3, attempts, "initial publish + 2 reconciliations before settling on attempt 3")
-
-	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
-	requirements.NoError(err)
-	liveRev, err := s.ConversationPolicyRevision(t.Context())
-	requirements.NoError(err)
-	assertions.Equal(liveRev, state.ConversationPolicyRevision)
-	assertions.Equal(int64(1), state.Stats.TotalMessages)
-	assertions.False(NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
-
-	e, err := OpenDaemonDuckDBEngine(t.Context(), c, s)
-	requirements.NoError(err)
-	t.Cleanup(func() { require.NoError(t, e.Close()) })
-	res, err := e.QuerySQL(t.Context(), "SELECT id FROM messages")
-	requirements.NoError(err)
-	requirements.Len(res.Rows, 1)
-	assertions.EqualValues(2, res.Rows[0][0], "promoted cold-room message 2 should be the sole Full message")
 }
 
 func TestBuildCacheFullRebuildWithoutRelatedJournalRejectsPolicyRace(t *testing.T) {
