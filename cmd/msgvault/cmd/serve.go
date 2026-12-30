@@ -2557,7 +2557,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return nil
 	}
 	if !attachmentProducingCommand(req.Args) {
-		if !attachmentRemovalCommand(req.Args) {
+		if len(req.Args) == 0 || req.Args[0] != removeAccountCommandName {
 			return runSubprocess(ctx)
 		}
 		emitWarning := func(message string) error {
@@ -2587,7 +2587,26 @@ func attachmentRemovalCommand(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	return args[0] == removeAccountCommandName
+	if args[0] == removeAccountCommandName {
+		return true
+	}
+	if args[0] == "gc" {
+		return true
+	}
+	if args[0] != mediapurge.CommandName {
+		return false
+	}
+	confirmed := false
+	for _, arg := range args[1:] {
+		switch arg {
+		case "--dry-run", "--dry-run=true":
+			return false
+		case "--yes", "-y", "--yes=true", "--" + mediapurge.ConfirmedFlag,
+			"--" + mediapurge.ConfirmedFlag + "=true":
+			confirmed = true
+		}
+	}
+	return confirmed
 }
 
 // repackAttachmentsParentArgsAllowed accepts only root logging flags that

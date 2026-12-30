@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strings"
 	"sync"
@@ -41,7 +40,7 @@ func (a *storeAPIAdapter) maintenanceCommand(req api.CLIRunRequest) (*cobra.Comm
 	manifests := deletioncmd.Runtime{DataDir: deletionRuntime.DataDir, UsageError: usageErr}
 	switch req.Args[0] {
 	case "gc":
-		return a.removalCommand(newGCCmd(a.store)), args
+		return newGCCmd(a.store), args
 	case "deduplicate":
 		var opts dedupcmd.Options
 		cmd := newDeduplicateCmd(&opts)
@@ -73,9 +72,9 @@ func (a *storeAPIAdapter) maintenanceCommand(req api.CLIRunRequest) (*cobra.Comm
 	case "policy":
 		return newPolicyCmd(a.store), args
 	case mediapurge.CommandName:
-		return a.removalCommand(mediapurge.Runtime{Open: func(ctx context.Context) (*store.Store, *config.Config, func(), error) {
+		return mediapurge.Runtime{Open: func(ctx context.Context) (*store.Store, *config.Config, func(), error) {
 			return a.store, invocationFromContext(ctx).cfg, func() {}, nil
-		}}.Command()), args
+		}}.Command(), args
 	case "pack-attachments":
 		return &cobra.Command{Use: "pack-attachments", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 			if a.attachmentMaintenance == nil {
@@ -149,6 +148,9 @@ func (a *storeAPIAdapter) runMaintenance(ctx context.Context, command *cobra.Com
 	}()
 	command.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		return prepareMaintenance(cmd)
+	}
+	if command.Name() == "gc" || command.Name() == mediapurge.CommandName {
+		a.wrapRemoval(command, emit)
 	}
 	executed, err := command.ExecuteContextC(ctx)
 	if streamErr != nil {
@@ -233,7 +235,7 @@ func refreshMaintenanceCache(ctx context.Context) error {
 
 // Take the mutation lease only after Cobra has resolved confirmation and
 // dry-run flags. Recover inside the lease so a panic cannot strand it.
-func (a *storeAPIAdapter) removalCommand(cmd *cobra.Command) *cobra.Command {
+func (a *storeAPIAdapter) wrapRemoval(cmd *cobra.Command, emit func(string, string) error) {
 	remove := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if cmd.Name() == mediapurge.CommandName {
@@ -250,11 +252,10 @@ func (a *storeAPIAdapter) removalCommand(cmd *cobra.Command) *cobra.Command {
 			cmd.SetContext(ctx)
 			return remove(cmd, args)
 		}, func(message string) error {
-			_, err := io.WriteString(cmd.ErrOrStderr(), message)
-			return err
+			// A warning after the commit must not fail the removal.
+			return emit(cliStreamStderr, message)
 		})
 	}
-	return cmd
 }
 
 func preparePolicyWrite(ctx context.Context, st *store.Store) (func(), error) {

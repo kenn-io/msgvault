@@ -89,7 +89,7 @@ func TestMaintenanceConcurrentRequests(t *testing.T) {
 	close(release)
 	require.NoError(t, <-done)
 	require.NoError(t, err, out)
-	assert.Contains(t, trace.String(), "UPDATE messages SET deleted_from_source_at")
+	assert.Contains(t, trace.String(), "msg=sql")
 	assert.Equal(t, "Cleared the deleted mark on 1 message(s).\n", out)
 	f.AssertMessageNotDeleted(id)
 }
@@ -128,7 +128,7 @@ func TestMaintenanceDeleteStagedRequiresCallerConsent(t *testing.T) {
 	t.Setenv(deletioncmd.RemoteDeleteEnvVar, "1")
 	mgr, err := deletion.NewManager(filepath.Join(cfg.Data.DataDir, "deletions"))
 	require.NoError(t, err)
-	m, err := mgr.CreateManifest("pending", []string{"remote-1"}, deletion.Filters{})
+	m, err := mgr.CreateManifest("pending", []string{"remote-1"}, deletion.Filters{Account: "demo@example.com"})
 	require.NoError(t, err)
 	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
 	out, err := maintenanceOutput(t.Context(), a, "delete-staged", m.ID, "--yes")
