@@ -191,7 +191,7 @@ func TestRunScheduledIMAPSync_FilteredSentRefreshesRetainedDraft(t *testing.T) {
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.Equal(sent, raw)
-	states, err := st.GetIMAPFolderStates(src.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), src.ID)
 	require.NoError(err)
 	require.Len(states, 3)
 
@@ -201,7 +201,7 @@ func TestRunScheduledIMAPSync_FilteredSentRefreshesRetainedDraft(t *testing.T) {
 	after, err := st.GetMessage(id)
 	require.NoError(err)
 	assert.Equal(message, after)
-	afterStates, err := st.GetIMAPFolderStates(src.ID)
+	afterStates, err := st.GetIMAPFolderStates(t.Context(), src.ID)
 	require.NoError(err)
 	assert.Equal(states, afterStates)
 }

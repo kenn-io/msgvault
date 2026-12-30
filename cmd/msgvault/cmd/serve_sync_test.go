@@ -62,7 +62,7 @@ func TestSyncHTTPUsesOpenArchive(t *testing.T) {
 	err = client.RunCLISync(t.Context(), daemonclient.CLISyncRequest{Email: "-reader@example.org", SkipFolders: []string{"Trash", "Folder,With,Comma", `Path\To\File`}}, emit)
 	require.NoError(t, err, stderr.String())
 	assert.Contains(t, stdout.String(), "uses folder-based sync")
-	assert.Contains(t, stderr.String(), "msg=sql ")
+	assert.Contains(t, stderr.String(), "FROM imap_folder_state WHERE source_id")
 	got, err = st.MessageExistsWithRawBatchContext(t.Context(), src.ID, ids)
 	require.NoError(t, err)
 	require.Len(t, got, 2)

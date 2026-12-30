@@ -59,7 +59,7 @@ func TestPersistIMAPDraft(t *testing.T) {
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM imap_folder_state WHERE source_id = ?`), source.ID).Scan(&cursorCount))
 	assertions.Equal(1, draftMembershipCount)
 	assertions.Equal(len(initialStates), cursorCount)
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	assertions.ElementsMatch(initialStates, states)
 	raw, err := st.GetMessageRaw(id)
@@ -82,7 +82,7 @@ func TestPersistIMAPDraft(t *testing.T) {
 
 	_, err = st.PersistIMAPDraftContext(t.Context(), receipt, nil, build)
 	requirements.ErrorContains(err, "source_key_conflict")
-	states, err = st.GetIMAPFolderStates(source.ID)
+	states, err = st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	receipt.UIDValidity++
 	// A failed insert must also roll back the old message's rekey.
@@ -105,7 +105,7 @@ func TestPersistIMAPDraft(t *testing.T) {
 	oldSourceID, err = st.GetMessageSourceID(t.Context(), id)
 	requirements.NoError(err)
 	assertions.Equal(fmt.Sprintf("msgvault-invalidated:%d", id), oldSourceID)
-	unchangedStates, err := st.GetIMAPFolderStates(source.ID)
+	unchangedStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	requirements.NoError(err)
 	assertions.ElementsMatch(states, unchangedStates)
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`

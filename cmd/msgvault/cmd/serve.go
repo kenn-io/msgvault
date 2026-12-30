@@ -4038,7 +4038,7 @@ func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store
 	ctx = withInvocation(ctx, state)
 	cfg := state.cfg
 	logger := state.logger
-	imapOpts := imapsync.FolderStateOptions(s, src, false, cfg, logger)
+	imapOpts := imapsync.FolderStateOptions(ctx, s, src, false, cfg, logger)
 	imapOpts = append(imapOpts, imapSyncFolderFilter(ctx, s, src.Identifier, state, nil, nil))
 	apiClient, err := buildAPIClient(ctx, src, nil, nil, imapOpts...)
 	if err != nil {

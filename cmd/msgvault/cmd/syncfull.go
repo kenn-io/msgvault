@@ -217,7 +217,7 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 	// --noresume promises a fresh sync, so it must also bypass the
 	// saved folder high water marks and re-enumerate every mailbox. A clean
 	// completed run still saves fresh high water marks afterwards.
-	imapOpts := imapsync.FolderStateOptions(s, src, req.NoResume, cfg, logger)
+	imapOpts := imapsync.FolderStateOptions(ctx, s, src, req.NoResume, cfg, logger)
 
 	if src.SourceType == sourceTypeIMAP {
 		imapOpts = append(imapOpts,

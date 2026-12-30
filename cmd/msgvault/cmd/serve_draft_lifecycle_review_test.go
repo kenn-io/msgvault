@@ -1134,7 +1134,7 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 	assertions.Equal(output.Receipt.UIDValidity, draft.CurrentReceipt.UIDValidity)
 	assertions.Equal(output.Receipt.UID, draft.CurrentReceipt.UID)
 	assertions.Nil(draft.Pending)
-	states, err := fixture.store.GetIMAPFolderStates(fixture.source.ID)
+	states, err := fixture.store.GetIMAPFolderStates(t.Context(), fixture.source.ID)
 	requirements.NoError(err)
 	var draftsState store.IMAPFolderState
 	for _, state := range states {
