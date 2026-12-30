@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -27,8 +29,8 @@ func TestConversationPolicyTransitionDoesNotRewriteDirtyContactState(t *testing.
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
 	message, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room, SourceMessageID: "one", MessageType: "beeper"})
 	requirements.NoError(err)
-	projection := activityProjectionForMessage(t, f, message, first.ID, time.Now().UTC())
-	_, err = s.ProjectActivityBatchContext(t.Context(), []store.ActivityProjection{projection})
+	projection := activityfixture.ForMessage(t, f, message, first.ID, time.Now().UTC())
+	_, err = activityrepo.New(s).ProjectActivityBatchContext(t.Context(), []activityrepo.Projection{projection})
 	requirements.NoError(err)
 	for _, id := range []int64{first.ID, second.ID} {
 		_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO person_contact_state(person_id,dirty_at) VALUES(?,NULL) ON CONFLICT(person_id) DO UPDATE SET dirty_at=NULL`), id)

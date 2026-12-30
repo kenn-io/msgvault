@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 func TestDirectoryPeopleAddressLookupBoundsInput(t *testing.T) {
@@ -232,11 +233,11 @@ func TestDirectoryDirtyContactStateTriggerIgnoresPreexistingDirtyRowDuringUpsert
 
 func applyDirectoryContactAddition(ctx context.Context, st *Store, personID, messageID int64) error {
 	return st.withTxContext(ctx, func(tx *loggedTx) error {
-		return st.applyContactAdditionTx(ctx, tx, personID, ActivityEvent{
-			MessageID: messageID, Channel: ChannelEmail,
+		return activityrecord.ApplyContactAddition(ctx, st.coreTx(tx), personID, activityrecord.Event{
+			MessageID: messageID, Channel: activityrecord.ChannelEmail,
 			OccurredAt: time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC),
-			Direction:  DirectionInbound,
-		}, ContactRevisions{}, true)
+			Direction:  activityrecord.DirectionInbound,
+		}, activityrecord.Revisions{}, true)
 	})
 }
 

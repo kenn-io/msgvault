@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 const packVerificationCursorKey = "attachment_pack_verification_cursor"
@@ -224,7 +225,7 @@ func (s *Store) FinishPackVerification(ctx context.Context, pass *PackVerificati
 		after = pass.hashes[len(pass.hashes)-1]
 	}
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		return setArchiveMetadataValueTx(ctx, tx, packVerificationCursorKey, after)
+		return dbcore.SetMetadataValue(ctx, tx, packVerificationCursorKey, after)
 	})
 	if err != nil {
 		return false, fmt.Errorf("checkpoint pack verification: %w", err)

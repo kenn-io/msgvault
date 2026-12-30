@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
@@ -278,7 +279,7 @@ func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx,
 		bindingsChanged = bindingsChanged || changed > 0
 	}
 	if bindingsChanged {
-		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
+		if err := activityrecord.MarkContactsDirty(ctx, s.coreTx(tx), personID); err != nil {
 			return false, err
 		}
 	}
@@ -1072,7 +1073,7 @@ func (s *Store) mergePersonBindingsTx(
 		return false, err
 	}
 	if removed > 0 {
-		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
+		if err := activityrecord.MarkContactsDirty(ctx, s.coreTx(tx), personID); err != nil {
 			return false, err
 		}
 	}

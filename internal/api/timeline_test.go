@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/timeline"
@@ -123,7 +124,7 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 	})
 	require.NoError(err)
 
-	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(st), activity.Options{Timezone: "UTC"})
 	require.NoError(err)
 	_, err = projector.RunOnce(ctx)
 	require.NoError(err)
@@ -398,7 +399,7 @@ func TestTimelineHTTPEndpoint(t *testing.T) {
 		require.NoError(err)
 		require.NoError(fx.st.UpsertMessageBody(otpEvtID, sql.NullString{String: "Your verification code is 482913", Valid: true}, sql.NullString{}))
 
-		projector, err := activity.NewProjector(fx.st, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(fx.st), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(ctx)
 		require.NoError(err)
@@ -506,12 +507,12 @@ func TestTimelineReadQueuesProjection(t *testing.T) {
 	}{
 		{"rebuild refused", http.StatusServiceUnavailable, func(t *testing.T, f *storetest.Fixture) {
 			t.Helper()
-			_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
+			_, err := activityrepo.New(f.Store).ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
 			require.NoError(t, err)
 		}},
 		{"pending", http.StatusOK, func(t *testing.T, f *storetest.Fixture) {
 			t.Helper()
-			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+			projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 			require.NoError(t, err)
 			_, err = projector.RunOnce(t.Context())
 			require.NoError(t, err)
@@ -548,7 +549,7 @@ func TestFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
 				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
 				assert.False(t, list.CoverageIncomplete)
 			} else {
-				projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+				projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 				require.NoError(t, err)
 				_, err = projector.RunOnce(t.Context())
 				require.NoError(t, err)
@@ -572,7 +573,7 @@ func TestTimelineFillsUncheckedChatEvidence(t *testing.T) {
 	f := storetest.New(t)
 	sentAt := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
 	f.PersistChatQuestion("whatsapp", sentAt, "")
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)

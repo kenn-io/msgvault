@@ -1,21 +1,22 @@
-package store
+package activityrecord
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/calevent"
+	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
-// ActivityCounterpart is one participant on a candidate event, resolved to
+// Counterpart is one participant on a candidate event, resolved to
 // the current curated person and to owner status for that event's source.
-type ActivityCounterpart struct {
+type Counterpart struct {
 	ParticipantID int64
 	PersonID      *int64
 	RecipientType string
@@ -23,23 +24,23 @@ type ActivityCounterpart struct {
 	OwnerAddress  string
 }
 
-func (c *ActivityCandidate) directChatReceived() bool {
-	return c.ConversationType == string(MessageExportConversationDirectChat) && !c.SourceIsFromMe && !c.directRecipientUnknown
+func (c *Candidate) DirectChatReceived() bool {
+	return c.ConversationType == "direct_chat" && !c.SourceIsFromMe && !c.directRecipientUnknown
 }
 
-// ActivityQueueObservation is the exact durable queue generation observed
+// QueueObservation is the exact durable queue generation observed
 // beside a candidate. Historical scans preserve drained rows too; an absent
 // row is distinct from revision zero so Task 4 can reserve it without ABA.
-type ActivityQueueObservation struct {
+type QueueObservation struct {
 	Exists            bool
 	Revision          int64
 	ProcessedRevision int64
 }
 
-// ActivityCandidate is an immutable projection input. Queue, LastModified, and
+// Candidate is an immutable projection input. Queue, LastModified, and
 // both identity revisions together let Task 4 reject every mutable-input race
 // without re-querying classification inputs outside its authoritative write.
-type ActivityCandidate struct {
+type Candidate struct {
 	MessageID        int64
 	SourceID         int64
 	ConversationID   *int64
@@ -59,21 +60,21 @@ type ActivityCandidate struct {
 	SourceIsFromMe          bool
 	appleSource             bool
 	directRecipientUnknown  bool
-	Queue                   ActivityQueueObservation
-	TimezoneTransition      ActivityTimezoneTransition
-	DirectLimitTransition   ActivityDirectLimitTransition
+	Queue                   QueueObservation
+	TimezoneTransition      TimezoneTransition
+	DirectLimitTransition   DirectLimitTransition
 	IdentityRevision        int64
 	AccountIdentityRevision int64
-	Counterparts            []ActivityCounterpart
+	Counterparts            []Counterpart
 }
 
-type activityMessageMetadata struct {
+type messageMetadata struct {
 	AllDay bool   `json:"all_day"`
 	Status string `json:"status"`
 }
 
-type activityCandidateRow struct {
-	candidate           ActivityCandidate
+type candidateRow struct {
+	candidate           Candidate
 	policyEligible      bool
 	deletedAt           *time.Time
 	deletedFromSourceAt *time.Time
@@ -81,7 +82,7 @@ type activityCandidateRow struct {
 	emailInvite         bool
 }
 
-const activityCandidateStateCTE = `
+const CandidateStateCTE = `
 	WITH activity_current_state AS (
 		SELECT
 			COALESCE(MAX(CASE WHEN key = 'identity_revision'
@@ -122,41 +123,7 @@ const activityCandidateStateCTE = `
 		)
 	)`
 
-// activityUnsentSQL keeps sent copies eligible even when dedup retained draft
-// evidence. Saved IMAP Sent origin survives moves out of Sent.
-func (s *Store) activityUnsentSQL() string {
-	return activityUnsentInSchemaSQL(s.dialect, "")
-}
-
-func activityUnsentInSchemaSQL(dialect Dialect, schema string) string {
-	return `(NOT COALESCE(m.is_sent, TRUE) OR (` + draftEvidenceInSchemaSQL(schema, "m", "src") + `
-		AND NOT ` + SentConfirmedSQL(dialect, schema, "m", "src") + `))`
-}
-
-func imapContentOriginSQL(dialect Dialect, m string) string {
-	metadata := m + ".metadata"
-	if dialect.DriverName() != postgresDriverName {
-		metadata = "(CASE WHEN json_valid(" + metadata + ") THEN " + metadata + " END)"
-	}
-	return `COALESCE(` + metadata + ` ->> 'imap_content_origin', '')`
-}
-
-// SentConfirmedSQL recognizes saved sent evidence after a folder change or a
-// current Sent label belonging to the message source.
-func SentConfirmedSQL(dialect Dialect, schema, m, src string) string {
-	return `(` + imapContentOriginSQL(dialect, m) + ` = 'sent'
-		OR EXISTS (SELECT 1 FROM ` + schema + `message_labels ml JOIN ` + schema + `labels l ON l.id = ml.label_id
-		WHERE ml.message_id = ` + m + `.id AND l.source_id = ` + m + `.source_id
-		  AND (` + sentFolderLabelSQL("l") + ` OR ` + sentGmailLabelSQL("l", src) + `)))`
-}
-
-// MessageSentConfirmed reports saved sent evidence; a failed read counts as none.
-func (s *Store) MessageSentConfirmed(ctx context.Context, id int64) (sent bool) {
-	query := `SELECT ` + SentConfirmedSQL(s.dialect, "", "m", "src") + ` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=?`
-	return s.db.QueryRowContext(ctx, s.Rebind(query), id).Scan(&sent) == nil && sent
-}
-
-func (s *Store) activityCandidateColumns() string {
+func CandidateColumns(rules Rules) string {
 	return `
 	m.id, m.source_id, m.conversation_id,
 	COALESCE(c.conversation_type, ''), COALESCE(m.message_type, ''),
@@ -164,258 +131,61 @@ func (s *Store) activityCandidateColumns() string {
 	m.deleted_at, m.deleted_from_source_at, m.metadata,
 	src.source_type = 'apple_messages',
 	COALESCE(src.source_type = 'apple_messages' AND (c.source_conversation_id LIKE 'no-chat-%' OR c.source_conversation_id = '' OR m.source_is_from_me IS NULL), FALSE),
-	COALESCE(m.source_is_from_me, FALSE), ` + s.activityUnsentSQL() + `, ` + calevent.EmailInviteSQL("m.message_type", "src.source_type", "EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id)") + `,
-	CASE WHEN ` + FullMessageWhere("m") + ` THEN 1 ELSE 0 END,
+	COALESCE(m.source_is_from_me, FALSE), ` + rules.Unsent + `, ` + calevent.EmailInviteSQL("m.message_type", "src.source_type", "EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id)") + `,
+	CASE WHEN ` + rules.MessageEligible + ` THEN 1 ELSE 0 END,
 	r.identity_revision, r.account_identity_revision,
 	r.timezone_active, r.timezone_target, r.timezone_generation,
 	r.direct_limit_active, r.direct_limit_target, r.direct_limit_generation`
 }
 
-const activityConversationExpandMessages = 1000
-
-// ExpandActivityConversationQueueContext expands one bounded chunk of a dirty
-// conversation. Identity coordination precedes marker and message queue locks
-// so expansion serializes with source removal before either touches the queues.
-// The return value reports whether a marker was claimed.
-func (s *Store) ExpandActivityConversationQueueContext(ctx context.Context, checkpoint func() error) (bool, error) {
-	var pending bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM activity_projection_conversation_queue)`).Scan(&pending); err != nil {
-		return false, fmt.Errorf("check activity conversation queue: %w", err)
-	}
-	if !pending {
-		return false, nil
-	}
-	if err := checkpoint(); err != nil {
-		return false, err
-	}
-	claimed := false
-	err := retryBusyWriteErr(ctx, s, "expand activity conversation queue", func() error {
-		claimed = false
-		return s.withAttributionTxContext(ctx, attributionLock{}, func(tx *loggedTx) error {
-			skipLocked := ""
-			if s.IsPostgreSQL() {
-				skipLocked = " FOR UPDATE SKIP LOCKED"
-			}
-			var conversationID, afterID int64
-			err := tx.QueryRowContext(ctx, s.dialect.Rebind(`
-				SELECT conversation_id, after_message_id FROM activity_projection_conversation_queue
-				ORDER BY conversation_id LIMIT ?`+skipLocked), 1).Scan(&conversationID, &afterID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return fmt.Errorf("claim activity conversation: %w", err)
-			}
-			claimed = true
-			rows, err := tx.QueryContext(ctx, s.dialect.Rebind(requeueActivityProjectionSQL(`
-				SELECT id, 1, CURRENT_TIMESTAMP FROM messages
-				WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?
-			`)+` RETURNING message_id`), conversationID, afterID, activityConversationExpandMessages)
-			if err != nil {
-				return fmt.Errorf("expand activity conversation: %w", err)
-			}
-			count := 0
-			for rows.Next() {
-				var id int64
-				if err := rows.Scan(&id); err != nil {
-					_ = rows.Close()
-					return fmt.Errorf("scan expanded activity message: %w", err)
-				}
-				afterID = max(afterID, id)
-				count++
-			}
-			if err := rows.Close(); err != nil {
-				return fmt.Errorf("close expanded activity messages: %w", err)
-			}
-			if err := rows.Err(); err != nil {
-				return fmt.Errorf("read expanded activity messages: %w", err)
-			}
-			if count < activityConversationExpandMessages {
-				_, err = tx.ExecContext(ctx, s.dialect.Rebind(`DELETE FROM activity_projection_conversation_queue WHERE conversation_id = ?`), conversationID)
-			} else {
-				_, err = tx.ExecContext(ctx, s.dialect.Rebind(`UPDATE activity_projection_conversation_queue SET after_message_id = ? WHERE conversation_id = ?`), afterID, conversationID)
-			}
-			if err != nil {
-				return fmt.Errorf("checkpoint activity conversation: %w", err)
-			}
-			return nil
-		})
-	})
-	return claimed, err
-}
-
-// LoadQueuedActivityCandidatesContext loads the next pending queue batch in
-// stable message order. Ineligible rows stay in the result as retractions.
-func (s *Store) LoadQueuedActivityCandidatesContext(
+func LoadCandidates(
 	ctx context.Context,
-	limit int,
-) ([]ActivityCandidate, error) {
-	if limit <= 0 {
-		return []ActivityCandidate{}, nil
-	}
-	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(
-		activityCandidateStateCTE+`
-		SELECT `+s.activityCandidateColumns()+`,
-		       1 AS queue_exists, q.revision, q.processed_revision
-		FROM activity_projection_queue q
-		JOIN messages m ON m.id = q.message_id
-		LEFT JOIN sources src ON src.id = m.source_id
-		LEFT JOIN conversations c ON c.id = m.conversation_id
-		CROSS JOIN activity_current_state r
-		WHERE q.revision > q.processed_revision
-		ORDER BY m.id
-		LIMIT ?
-	`), limit)
-	if err != nil {
-		return nil, fmt.Errorf("load queued activity candidates: %w", err)
-	}
-	candidates, err := scanActivityCandidateRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return s.attachActivityCounterpartsContext(ctx, candidates)
-}
-
-// ScanForActivityProjectionContext provides a bounded, resumable backstop.
-// Starting at zero discovers stale revision stamps even when their message IDs
-// are below the ordinary forward watermark; afterID advances that independent
-// pass without weakening the mismatch predicate.
-func (s *Store) ScanForActivityProjectionContext(
-	ctx context.Context,
-	afterID int64,
-	limit int,
-) ([]ActivityCandidate, error) {
-	if limit <= 0 {
-		return []ActivityCandidate{}, nil
-	}
-	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(
-		activityCandidateStateCTE+`
-		SELECT `+s.activityCandidateColumns()+`,
-		       CASE WHEN q.message_id IS NULL THEN 0 ELSE 1 END AS queue_exists,
-		       COALESCE(q.revision, 0), COALESCE(q.processed_revision, 0)
-		FROM messages m
-		LEFT JOIN sources src ON src.id = m.source_id
-		LEFT JOIN conversations c ON c.id = m.conversation_id
-		LEFT JOIN activity_events ae ON ae.message_id = m.id
-		LEFT JOIN activity_projection_queue q ON q.message_id = m.id
-		CROSS JOIN activity_current_state r
-		WHERE m.id > ?
-		  AND (
-			(
-				ae.message_id IS NULL
-				AND (
-					q.message_id IS NULL
-					OR q.revision > q.processed_revision
-				)
-			)
-			OR ae.projected_identity_revision <> r.identity_revision
-			OR ae.projected_account_identity_revision <> r.account_identity_revision
-		  )
-		ORDER BY m.id
-		LIMIT ?
-	`), afterID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("scan for activity projection: %w", err)
-	}
-	candidates, err := scanActivityCandidateRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return s.attachActivityCounterpartsContext(ctx, candidates)
-}
-
-// ScanAllActivityCandidatesContext returns every archived message in stable ID
-// order. Unlike the optimized scan it intentionally includes current and
-// drained/eventless rows for repair and timezone convergence passes.
-func (s *Store) ScanAllActivityCandidatesContext(
-	ctx context.Context,
-	afterID int64,
-	limit int,
-) ([]ActivityCandidate, error) {
-	if limit <= 0 {
-		return []ActivityCandidate{}, nil
-	}
-	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(
-		activityCandidateStateCTE+`
-		SELECT `+s.activityCandidateColumns()+`,
-		       CASE WHEN q.message_id IS NULL THEN 0 ELSE 1 END AS queue_exists,
-		       COALESCE(q.revision, 0), COALESCE(q.processed_revision, 0)
-		FROM messages m
-		LEFT JOIN sources src ON src.id = m.source_id
-		LEFT JOIN conversations c ON c.id = m.conversation_id
-		LEFT JOIN activity_projection_queue q ON q.message_id = m.id
-		CROSS JOIN activity_current_state r
-		WHERE m.id > ?
-		ORDER BY m.id
-		LIMIT ?
-	`), afterID, limit)
-	if err != nil {
-		return nil, fmt.Errorf("scan all activity candidates: %w", err)
-	}
-	candidates, err := scanActivityCandidateRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return s.attachActivityCounterpartsContext(ctx, candidates)
-}
-
-// LoadActivityCandidatesByIDContext loads exact current tokens for the
-// selected existing messages. IDs are deduplicated and returned in stable
-// order; absent message IDs are omitted.
-func (s *Store) LoadActivityCandidatesByIDContext(
-	ctx context.Context,
+	queryer dbcore.Querier,
+	rules Rules,
 	messageIDs []int64,
-) ([]ActivityCandidate, error) {
-	return s.loadActivityCandidatesByIDQueryerContext(ctx, s.db, messageIDs)
-}
-
-func (s *Store) loadActivityCandidatesByIDQueryerContext(
-	ctx context.Context,
-	queryer contextRowsQuerier,
-	messageIDs []int64,
-) ([]ActivityCandidate, error) {
-	candidates, err := s.loadActivityCandidateRowsByIDQueryerContext(ctx, queryer, messageIDs)
+) ([]Candidate, error) {
+	candidates, err := LoadCandidateRows(ctx, queryer, rules, messageIDs)
 	if err != nil {
 		return nil, err
 	}
-	return s.attachActivityCounterpartsQueryerContext(ctx, queryer, candidates)
+	return AttachCounterparts(ctx, queryer, rules, candidates)
 }
 
-func (s *Store) loadActivityCandidateRowsByIDQueryerContext(
+func LoadCandidateRows(
 	ctx context.Context,
-	queryer contextRowsQuerier,
+	queryer dbcore.Querier,
+	rules Rules,
 	messageIDs []int64,
-) ([]ActivityCandidate, error) {
+) ([]Candidate, error) {
 	unique := make(map[int64]struct{}, len(messageIDs))
 	for _, messageID := range messageIDs {
 		if messageID <= 0 {
 			return nil, fmt.Errorf("%w: message id must be positive",
-				ErrInvalidActivity)
+				ErrInvalid)
 		}
 		unique[messageID] = struct{}{}
 	}
 	if len(unique) == 0 {
-		return []ActivityCandidate{}, nil
+		return []Candidate{}, nil
 	}
 	sorted := make([]int64, 0, len(unique))
 	for messageID := range unique {
 		sorted = append(sorted, messageID)
 	}
 	slices.Sort(sorted)
-	candidates := make([]ActivityCandidate, 0, len(sorted))
-	for start := 0; start < len(sorted); start += activityCandidateIDChunk {
+	candidates := make([]Candidate, 0, len(sorted))
+	for start := 0; start < len(sorted); start += CandidateIDChunk {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		chunk := sorted[start:min(start+activityCandidateIDChunk, len(sorted))]
+		chunk := sorted[start:min(start+CandidateIDChunk, len(sorted))]
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
 		args := make([]any, len(chunk))
 		for index, messageID := range chunk {
 			args[index] = messageID
 		}
-		rows, err := queryer.QueryContext(ctx, s.dialect.Rebind(
-			activityCandidateStateCTE+`
-		SELECT `+s.activityCandidateColumns()+`,
+		rows, err := queryer.QueryContext(ctx, (CandidateStateCTE + `
+		SELECT ` + CandidateColumns(rules) + `,
 		       CASE WHEN q.message_id IS NULL THEN 0 ELSE 1 END AS queue_exists,
 		       COALESCE(q.revision, 0), COALESCE(q.processed_revision, 0)
 		FROM messages m
@@ -423,13 +193,13 @@ func (s *Store) loadActivityCandidateRowsByIDQueryerContext(
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		LEFT JOIN activity_projection_queue q ON q.message_id = m.id
 		CROSS JOIN activity_current_state r
-		WHERE m.id IN (`+placeholders+`)
+		WHERE m.id IN (` + placeholders + `)
 		ORDER BY m.id
 		`), args...)
 		if err != nil {
 			return nil, fmt.Errorf("load exact activity candidates: %w", err)
 		}
-		loaded, err := scanActivityCandidateRows(rows)
+		loaded, err := ScanCandidates(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -438,11 +208,11 @@ func (s *Store) loadActivityCandidateRowsByIDQueryerContext(
 	return candidates, nil
 }
 
-func scanActivityCandidateRows(rows rowsScanner) ([]ActivityCandidate, error) {
+func ScanCandidates(rows *sqltrace.Rows) ([]Candidate, error) {
 	defer func() { _ = rows.Close() }()
-	var result []ActivityCandidate
+	var result []Candidate
 	for rows.Next() {
-		var row activityCandidateRow
+		var row candidateRow
 		var sentAt, receivedAt, internalDate, lastModified sql.NullTime
 		var queueExists, policyEligible, timezoneActive, directLimitActive int
 		if err := rows.Scan(
@@ -482,13 +252,13 @@ func scanActivityCandidateRows(rows rowsScanner) ([]ActivityCandidate, error) {
 		row.policyEligible = policyEligible != 0
 		row.candidate.TimezoneTransition.Active = timezoneActive != 0
 		row.candidate.DirectLimitTransition.Active = directLimitActive != 0
-		row.candidate.SentAt = activityTimePointer(sentAt)
-		row.candidate.ReceivedAt = activityTimePointer(receivedAt)
-		row.candidate.InternalDate = activityTimePointer(internalDate)
+		row.candidate.SentAt = timePointer(sentAt)
+		row.candidate.ReceivedAt = timePointer(receivedAt)
+		row.candidate.InternalDate = timePointer(internalDate)
 		if lastModified.Valid {
 			row.candidate.LastModified = lastModified.Time
 		}
-		applyActivityEligibility(&row)
+		applyEligibility(&row)
 		result = append(result, row.candidate)
 	}
 	if err := rows.Err(); err != nil {
@@ -497,7 +267,7 @@ func scanActivityCandidateRows(rows rowsScanner) ([]ActivityCandidate, error) {
 	return result, nil
 }
 
-func activityTimePointer(value sql.NullTime) *time.Time {
+func timePointer(value sql.NullTime) *time.Time {
 	if !value.Valid {
 		return nil
 	}
@@ -505,15 +275,15 @@ func activityTimePointer(value sql.NullTime) *time.Time {
 	return &instant
 }
 
-func applyActivityEligibility(row *activityCandidateRow) {
-	var metadata activityMessageMetadata
+func applyEligibility(row *candidateRow) {
+	var metadata messageMetadata
 	if row.metadata.Valid {
 		_ = json.Unmarshal([]byte(row.metadata.String), &metadata)
 	}
 	row.candidate.DateOnly = metadata.AllDay
-	hasTimestamp := ActivityUsableTime(row.candidate.SentAt) ||
-		ActivityUsableTime(row.candidate.ReceivedAt) ||
-		ActivityUsableTime(row.candidate.InternalDate)
+	hasTimestamp := UsableTime(row.candidate.SentAt) ||
+		UsableTime(row.candidate.ReceivedAt) ||
+		UsableTime(row.candidate.InternalDate)
 	cancelled := row.candidate.MessageType == "calendar_event" &&
 		strings.EqualFold(strings.TrimSpace(metadata.Status), "cancelled")
 	row.candidate.Eligible = row.policyEligible &&
@@ -523,50 +293,44 @@ func applyActivityEligibility(row *activityCandidateRow) {
 		!cancelled && !row.candidate.Unsent && !row.emailInvite
 }
 
-// ActivityUsableTime reports whether a message time can date an activity. A
+// UsableTime reports whether a message time can date an activity. A
 // sender can claim any time. Activity dates have four-digit years, and a time
 // zone can still move the first or last day of the range into another year.
-func ActivityUsableTime(value *time.Time) bool {
+func UsableTime(value *time.Time) bool {
 	return value != nil && !value.IsZero() && value.UTC().Year() >= 1 && value.UTC().Year() < 9999
 }
 
-// activityCandidateIDChunk bounds exact candidate loads and the row locks used
+// CandidateIDChunk bounds exact candidate loads and the row locks used
 // by merge/split activity reconciliation. Keeping both paths on the same
 // ascending chunks avoids backend parameter limits without changing lock order.
-const activityCandidateIDChunk = 512
+const CandidateIDChunk = 512
 
-// activityCounterpartIDChunk bounds the ID list of one counterpart query.
+// counterpartIDChunk bounds the ID list of one counterpart query.
 // The query repeats the list four times and SQLite caps bound variables at
 // 32,766, so the projector's maximum batch (10,000 candidates) must attach
 // in chunks.
-const activityCounterpartIDChunk = 512
+const counterpartIDChunk = 512
 
-func (s *Store) attachActivityCounterpartsContext(
+func AttachCounterparts(
 	ctx context.Context,
-	candidates []ActivityCandidate,
-) ([]ActivityCandidate, error) {
-	return s.attachActivityCounterpartsQueryerContext(ctx, s.db, candidates)
-}
-
-func (s *Store) attachActivityCounterpartsQueryerContext(
-	ctx context.Context,
-	queryer contextRowsQuerier,
-	candidates []ActivityCandidate,
-) ([]ActivityCandidate, error) {
+	queryer dbcore.Querier,
+	rules Rules,
+	candidates []Candidate,
+) ([]Candidate, error) {
 	if len(candidates) == 0 {
 		return candidates, nil
 	}
 
-	byMessageID := make(map[int64]*ActivityCandidate, len(candidates))
+	byMessageID := make(map[int64]*Candidate, len(candidates))
 	messageIDs := make([]any, 0, len(candidates))
 	for index := range candidates {
 		byMessageID[candidates[index].MessageID] = &candidates[index]
 		messageIDs = append(messageIDs, candidates[index].MessageID)
 	}
-	for start := 0; start < len(messageIDs); start += activityCounterpartIDChunk {
-		end := min(start+activityCounterpartIDChunk, len(messageIDs))
-		if err := s.attachActivityCounterpartChunkContext(
-			ctx, queryer, byMessageID, messageIDs[start:end],
+	for start := 0; start < len(messageIDs); start += counterpartIDChunk {
+		end := min(start+counterpartIDChunk, len(messageIDs))
+		if err := attachCounterpartChunk(
+			ctx, queryer, rules, byMessageID, messageIDs[start:end],
 		); err != nil {
 			return nil, err
 		}
@@ -574,10 +338,11 @@ func (s *Store) attachActivityCounterpartsQueryerContext(
 	return candidates, nil
 }
 
-func (s *Store) attachActivityCounterpartChunkContext(
+func attachCounterpartChunk(
 	ctx context.Context,
-	queryer contextRowsQuerier,
-	byMessageID map[int64]*ActivityCandidate,
+	queryer dbcore.Querier,
+	rules Rules,
+	byMessageID map[int64]*Candidate,
 	messageIDs []any,
 ) error {
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
@@ -677,18 +442,17 @@ func (s *Store) attachActivityCounterpartChunkContext(
 					FROM account_identities ai
 					WHERE ai.source_id = raw.source_id
 					  AND (
-						(` + ownerEmailMatch("raw.envelope_address", "ai.address") + `)
+						(` + rules.OwnerEnvelope + `)
 						OR (
 							(raw.envelope_address IS NULL OR TRIM(raw.envelope_address) = '')
 							AND (raw.recipient_type <> 'from' OR raw.from_envelope_present = 0)
 							AND (
-								(` + ownerEmailMatch("raw.participant_email", "ai.address") + `)
+								(` + rules.OwnerParticipantEmail + `)
 								OR EXISTS (
 									SELECT 1
 									FROM participant_identifiers pi
 									WHERE pi.participant_id = raw.participant_id
-									  AND ` + ownerIdentifierMatch("pi.identifier_type", "pi.identifier_value", "ai.address",
-		" AND (raw.participant_email IS NULL OR TRIM(raw.participant_email) = '')") + `
+									  AND ` + rules.OwnerIdentifier + `
 								)
 							)
 						)
@@ -742,7 +506,7 @@ func (s *Store) attachActivityCounterpartChunkContext(
 	args = append(args, messageIDs...)
 	args = append(args, messageIDs...)
 	args = append(args, messageIDs...)
-	rows, err := queryer.QueryContext(ctx, s.dialect.Rebind(query), args...)
+	rows, err := queryer.QueryContext(ctx, (query), args...)
 	if err != nil {
 		return fmt.Errorf("load activity counterparts: %w", err)
 	}
@@ -771,12 +535,12 @@ func (s *Store) attachActivityCounterpartChunkContext(
 		if !found {
 			continue
 		}
-		candidate.Counterparts = append(candidate.Counterparts, ActivityCounterpart{
+		candidate.Counterparts = append(candidate.Counterparts, Counterpart{
 			ParticipantID: participantID,
 			PersonID:      personID,
 			RecipientType: recipientType,
 			// Apple Messages records the device owner as the recipient even without a handle.
-			IsOwner:      isOwner != 0 || (candidate.appleSource && candidate.directChatReceived() && recipientType == "to"),
+			IsOwner:      isOwner != 0 || (candidate.appleSource && candidate.DirectChatReceived() && recipientType == "to"),
 			OwnerAddress: ownerAddress,
 		})
 	}
@@ -784,4 +548,19 @@ func (s *Store) attachActivityCounterpartChunkContext(
 		return fmt.Errorf("iterate activity counterparts: %w", err)
 	}
 	return nil
+}
+
+// Rules are the archive-wide SQL predicates that decide what counts as
+// activity. The Store owns them, because search and message lists use the same
+// ones. All expect messages as m and its source row as src.
+type Rules struct {
+	Unsent          string
+	MessageEligible string
+	// EventEligible is MessageEligible for a row aliased aep with a message_id.
+	EventEligible string
+	// Owner matches compare a counterpart aliased raw, or its identifier aliased
+	// pi, with an account address aliased ai.
+	OwnerEnvelope         string
+	OwnerParticipantEmail string
+	OwnerIdentifier       string
 }

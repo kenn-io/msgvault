@@ -40,6 +40,7 @@ type Core interface {
 	Rebind(query string) string
 	IsPostgreSQL() bool
 	IsConflictError(err error) bool
+	IsBusyError(err error) bool
 	// Now and SelectForUpdate return SQL fragments for this database.
 	Now() string
 	SelectForUpdate() string

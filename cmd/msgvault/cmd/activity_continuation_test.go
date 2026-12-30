@@ -12,7 +12,8 @@ import (
 	activitypkg "go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 func TestScheduledProjectionDefersChangedIdentityChain(t *testing.T) {
@@ -27,14 +28,14 @@ func TestScheduledProjectionDefersChangedIdentityChain(t *testing.T) {
 		var count int
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM activity_events`).Scan(&count))
 		assert.Equal(2*activityProjectionMaxBatches, count, "accepted second pass commits another ten messages before deferring")
-		current, err := f.Store.ContactRevisionsContext(t.Context())
+		current, err := activityrepo.New(f.Store).ContactRevisionsContext(t.Context())
 		require.NoError(err)
 
 		require.NoError(sched.TriggerJob(activityProjectionJob))
 		waitIdle()
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM activity_events`).Scan(&count))
 		assert.Equal(23, count, "a later trigger drains the stable remainder")
-		reconciled, ok, err := f.Store.ActivityReconciledRevisionsContext(t.Context())
+		reconciled, ok, err := activityrepo.New(f.Store).ActivityReconciledRevisionsContext(t.Context())
 		require.NoError(err)
 		assert.True(ok)
 		assert.Equal(current, reconciled)
@@ -68,7 +69,7 @@ func TestActivityProjectionContinuationOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				revisions := store.ContactRevisions{IdentityRevision: 1}
+				revisions := activityrecord.Revisions{IdentityRevision: 1}
 				runErr := activitypkg.ErrWorkRemaining
 				var readErr error
 				var interrupt func()
@@ -79,7 +80,7 @@ func TestActivityProjectionContinuationOutcomes(t *testing.T) {
 						interrupt()
 					}
 					return activitypkg.RunResult{}, runErr
-				}, func(context.Context) (store.ContactRevisions, error) { return revisions, readErr }, testDiscardLogger())
+				}, func(context.Context) (activityrecord.Revisions, error) { return revisions, readErr }, testDiscardLogger())
 				require.ErrorIs(t, run(t.Context()), scheduler.ErrReschedule)
 				if tc.moved {
 					revisions.IdentityRevision++

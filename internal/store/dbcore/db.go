@@ -6,6 +6,9 @@ type Dialect interface {
 	Rebind(query string) string
 	Now() string
 	TimestampParam(t time.Time) any
+	SelectForUpdate() string
+	// InsertOrIgnore rewrites a complete "INSERT OR IGNORE INTO" statement.
+	InsertOrIgnore(query string) string
 }
 
 // BoundTx carries the dialect of an existing transaction into shared statements.

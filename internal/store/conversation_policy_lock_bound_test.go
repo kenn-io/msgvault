@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 // policyOf returns the room's saved policy row.
@@ -61,13 +62,13 @@ func TestConversationPolicyTierChangeQueuesProjectionWithoutReadingHistory(t *te
 	requirements.NoError(f.s.SetConversationPolicyOverride(t.Context(), f.source, "room", target))
 	assertions.Equal(target, f.tier(t))
 
-	queued, err := f.s.ListActivityProjectionQueueContext(t.Context(), 10)
+	queued, err := activityrepo.New(f.s).ListActivityProjectionQueueContext(t.Context(), 10)
 	requirements.NoError(err)
 	assertions.Empty(queued, "message rows wait for the projector's expansion")
-	expanded, err := f.s.ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
+	expanded, err := activityrepo.New(f.s).ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
 	requirements.NoError(err)
 	requirements.True(expanded, "the tier change must mark the room for the projector")
-	queued, err = f.s.ListActivityProjectionQueueContext(t.Context(), 10)
+	queued, err = activityrepo.New(f.s).ListActivityProjectionQueueContext(t.Context(), 10)
 	requirements.NoError(err)
 	ids := make([]int64, 0, len(queued))
 	for _, item := range queued {

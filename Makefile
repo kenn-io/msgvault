@@ -249,6 +249,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/activityrepo \
 	./internal/store/carddavrepo \
 	./internal/store/carddavtest \
 	./internal/store/chatdedup \
@@ -280,6 +281,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/testutil \
 	./internal/testutil/brieftest \
 	./internal/testutil/cachetest \
+	./internal/testutil/activityfixture \
 	./internal/testutil/carddavfixture \
 	./internal/testutil/clitest \
 	./internal/testutil/enrichmenttest \
