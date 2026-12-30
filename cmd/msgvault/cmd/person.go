@@ -387,6 +387,7 @@ func init() {
 		profileRuntime.Merge(), profileRuntime.Split(), profileRuntime.MergeHistory(), profileRuntime.MergeShow(),
 		profileRuntime.MergeCandidate(), profileRuntime.Notes(),
 		newPersonFilesCommand(defaultPersonFilesCommandDeps()), personSearchCmd,
+		newPersonWhoKnowsCommand(),
 		newPersonFactsCommand(), newPersonDirectoryCommand(), newPersonIdentitiesCommand())
 	clioutput.BindResult(personPromoteCmd, runPersonPromote, clioutput.WriteCompactJSON, writeCLIPerson)
 	clioutput.BindResult(personListCmd, runPersonList, clioutput.WriteCompactJSON, writeCLIPeople)

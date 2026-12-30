@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -109,4 +110,13 @@ func WaitForPostgreSQLBlockedPID(
 	}, 5*time.Second, 10*time.Millisecond, message)
 	requirements.NoError(waitErr)
 	return blockedPID
+}
+
+func WaitForPostgreSQLTestGoroutine(t *testing.T, finished <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		assert.Fail(t, "PostgreSQL test goroutine did not finish during cleanup")
+	}
 }

@@ -7,10 +7,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api/idletrack"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/store"
@@ -30,6 +32,7 @@ type stubIdentityRebuildStore struct {
 	Store        *store.Store
 	refreshCalls int
 	buildCh      chan bool // receives each build's fullRebuild argument
+	stopped      chan error
 }
 
 func newStubIdentityRebuildStore(st *store.Store, buildCh chan bool) *stubIdentityRebuildStore {
@@ -46,9 +49,14 @@ func (s *stubIdentityRebuildStore) RefreshIdentityDatasets(_ context.Context) (i
 }
 
 func (s *stubIdentityRebuildStore) BuildCLICache(
-	_ context.Context, fullRebuild bool, _ func(CLICacheBuildEvent) error,
+	ctx context.Context, fullRebuild bool, _ func(CLICacheBuildEvent) error,
 ) error {
 	s.buildCh <- fullRebuild
+	if s.stopped != nil {
+		<-ctx.Done()
+		s.stopped <- ctx.Err()
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -99,6 +107,28 @@ func assertNoPendingCacheBuild(t *testing.T, wrapped *stubIdentityRebuildStore) 
 		t.Fatalf("unexpected background cache build (fullRebuild=%v)", fullRebuild)
 	default:
 	}
+}
+
+func TestOnlyShutdownStopsIdentityCacheRebuild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wrapped := newStubIdentityRebuildStore(nil, make(chan bool, 1))
+		wrapped.stopped = make(chan error, 1)
+		srv := NewServer(&config.Config{}, wrapped, nil, testLogger())
+		fired := make(chan struct{}, 1)
+		srv.idleTracker = idletrack.New(time.Minute, func() { fired <- struct{}{} })
+
+		srv.scheduleAccountIdentityCacheRebuild()
+		requireCacheBuild(t, wrapped)
+		go srv.idleTracker.Run(t.Context())
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		assert.Empty(t, fired, "a running rebuild must prevent idle shutdown")
+
+		require.NoError(t, srv.Shutdown(t.Context()))
+		require.ErrorIs(t, receive(t, wrapped.stopped, "cache rebuild cancellation"), context.Canceled)
+		synctest.Wait()
+		assert.NotEmpty(t, fired, "a finished rebuild must let the daemon idle out")
+	})
 }
 
 func TestAddCLIIdentity_NewIdentifierSchedulesCacheRebuild(t *testing.T) {

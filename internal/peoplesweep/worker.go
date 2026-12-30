@@ -331,6 +331,10 @@ func advanceMatchesCursor(advance CursorAdvance, cursor GenerationCursor) bool {
 }
 
 type WorkStore interface {
+	// EnsurePersonSweepWork publishes work even when extraction is caught up.
+	// forceAvailable clears retry backoff for an explicit generation request;
+	// automatic scheduling preserves it. Untracked people return false.
+	EnsurePersonSweepWork(ctx context.Context, personID int64, forceAvailable bool) (bool, error)
 	StartPersonSweepRun(ctx context.Context, input StartRun) (Run, error)
 	FinishPersonSweepRun(ctx context.Context, runID string, status RunStatus, completedAt time.Time) error
 	StartPersonSweepAttempt(ctx context.Context, input StartAttempt) error
@@ -480,7 +484,7 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	// would otherwise be claimable and the manual request would silently do
 	// nothing. Enrollment was already required above.
 	if w.forcedSinglePersonBrief(request) {
-		if _, err := w.Brief.EnsurePersonSweepWork(ctx, request.PersonID, true); err != nil {
+		if _, err := w.Store.EnsurePersonSweepWork(ctx, request.PersonID, true); err != nil {
 			cleanupCtx, cancel := personSweepCleanupContext(ctx)
 			defer cancel()
 			finishErr := w.Store.FinishPersonSweepRun(cleanupCtx, runID, RunFailed, w.now())
@@ -1371,7 +1375,7 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 					// Other window failures belong to this person's attempt. The
 					// normal brief call records them without blocking extraction
 					// for everyone else in the run.
-					if _, err := w.Brief.EnsurePersonSweepWork(ctx, personID, false); err != nil {
+					if _, err := w.Store.EnsurePersonSweepWork(ctx, personID, false); err != nil {
 						return fmt.Errorf("publish person %d brief work: %w", personID, err)
 					}
 				}

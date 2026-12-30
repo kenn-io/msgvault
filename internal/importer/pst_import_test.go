@@ -102,7 +102,7 @@ func TestPstCheckpoint_RoundTrip(t *testing.T) {
 		MessagesProcessed: 42,
 		MessagesAdded:     40,
 	}
-	require.NoError(savePstCheckpoint(st, syncID, "/path/to/file.pst", "abc123", 3, "Inbox/Archive", 100, cp),
+	require.NoError(savePstCheckpoint(t.Context(), st, syncID, "/path/to/file.pst", "abc123", 3, "Inbox/Archive", 100, cp),
 		"savePstCheckpoint")
 
 	active, err := st.GetActiveSync(src.ID)

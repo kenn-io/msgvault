@@ -186,12 +186,12 @@ func importPstWithBatchSize(
 	}
 
 	// Get or create source.
-	src, err := st.GetOrCreateSource(opts.SourceType, opts.Identifier)
+	ownershipCtx := context.WithoutCancel(ctx)
+	src, err := st.GetOrCreateSourceContext(ownershipCtx, opts.SourceType, opts.Identifier)
 	if err != nil {
 		return nil, fmt.Errorf("get/create source: %w", err)
 	}
 	summary.SourceID = src.ID
-	ownershipCtx := context.WithoutCancel(ctx)
 	execution, err := st.AcquireSyncExecutionContext(ownershipCtx, src.ID)
 	if err != nil {
 		return nil, fmt.Errorf("acquire sync execution: %w", err)
@@ -199,7 +199,7 @@ func importPstWithBatchSize(
 	defer func() {
 		retErr = errors.Join(retErr, execution.Release())
 	}()
-	rederive.Heal(ctx, slog.Default(), st, src)
+	rederive.Heal(ctx, log, st, src)
 
 	// Set display name to the PST filename so it appears in list-accounts / get_stats.
 	pstBase := filepath.Base(absPath)
@@ -286,7 +286,7 @@ func importPstWithBatchSize(
 	interrupted := false
 
 	failSync := func(msg string) {
-		if fsErr := st.FailSync(syncID, msg); fsErr != nil {
+		if fsErr := st.FailSyncContext(context.WithoutCancel(ctx), syncID, msg); fsErr != nil {
 			log.Warn("failed to record sync failure", "error", fsErr)
 		}
 	}
@@ -367,7 +367,7 @@ func importPstWithBatchSize(
 
 	// Save initial checkpoint only for new syncs; resuming preserves the existing cursor.
 	if !summary.WasResumed {
-		if err := savePstCheckpoint(st, syncID, cpFile, archiveID, 0, "", 0, &cp); err != nil {
+		if err := savePstCheckpoint(ctx, st, syncID, cpFile, archiveID, 0, "", 0, &cp); err != nil {
 			log.Warn("failed to save initial checkpoint", "error", err)
 		}
 	}
@@ -409,7 +409,7 @@ func importPstWithBatchSize(
 	}); err != nil {
 		// The archive's folders can't be read at all, which Sources lists too.
 		omit(folderPrefix+"#folders", "pst_folders_unreadable", pstBase)
-		if err := st.UpdateSyncCheckpoint(syncID, &cp); err != nil {
+		if err := st.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &cp); err != nil {
 			log.Warn("failed to save final counts", "error", err)
 		}
 		failSync(err.Error())
@@ -468,7 +468,7 @@ func importPstWithBatchSize(
 		if checkpointBlocked {
 			return
 		}
-		if err := savePstCheckpoint(st, syncID, cpFile, archiveID, fi, fp, mi, &cp); err != nil {
+		if err := savePstCheckpoint(ctx, st, syncID, cpFile, archiveID, fi, fp, mi, &cp); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)
@@ -1043,10 +1043,10 @@ func failPstRun(
 	}
 	// Keep the run's error count with the last safe cursor, so Sources shows a
 	// partial import rather than a failed one.
-	if err := st.UpdateSyncCheckpoint(syncID, cp); err != nil {
+	if err := st.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, cp); err != nil {
 		log.Warn("failed to save final counts", "error", err)
 	}
-	return st.FailSync(syncID, msg)
+	return st.FailSyncContext(context.WithoutCancel(ctx), syncID, msg)
 }
 
 // walkPstFolders lets tests fail reading the folder tree, which a sound PST fixture can't.
@@ -1128,7 +1128,7 @@ func pstArchiveFingerprint(path string) (string, error) {
 	return hex.EncodeToString(sum[:6]), nil
 }
 
-func savePstCheckpoint(st *store.Store, syncID int64, file, archiveID string, folderIndex int, folderPath string, msgIndex int64, cp *store.Checkpoint) error {
+func savePstCheckpoint(ctx context.Context, st *store.Store, syncID int64, file, archiveID string, folderIndex int, folderPath string, msgIndex int64, cp *store.Checkpoint) error {
 	b, err := json.Marshal(pstCheckpoint{
 		File:        file,
 		ArchiveID:   archiveID,
@@ -1140,5 +1140,5 @@ func savePstCheckpoint(st *store.Store, syncID int64, file, archiveID string, fo
 		return fmt.Errorf("marshal checkpoint: %w", err)
 	}
 	cp.PageToken = string(b)
-	return st.UpdateSyncCheckpoint(syncID, cp)
+	return st.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, cp)
 }

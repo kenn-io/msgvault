@@ -3408,7 +3408,7 @@ func (s *Server) addCLIIdentity(ctx context.Context, req identityops.AddRequest)
 	// everything. Non-mutating outcomes leave the revision untouched, so
 	// the cheap synchronous derived refresh succeeds and is sufficient.
 	if result.Outcome == identityops.AddOutcomeAdded {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3431,7 +3431,7 @@ func (s *Server) importCLIIdentities(
 
 	result, err := identityops.Import(ctx, discoveryStore, req)
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		return result, s.operationError(
@@ -3514,7 +3514,7 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 		return writeEvent(identityops.DiscoverEvent{Type: "progress", Progress: &progress})
 	})
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(r.Context())
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		if !streamStarted {
@@ -3648,7 +3648,7 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 	// skip-synchronous-refresh path as addCLIIdentity: one scheduled
 	// background full rebuild and a stale cache report until it lands.
 	if result.Removed > 0 {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3671,19 +3671,22 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 // kick nothing schedules a build at all — the daemon only re-evaluates
 // staleness at startup and after syncs — so direction and relationship
 // analytics would silently serve stale is_from_me values until then.
-func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
+func (s *Server) scheduleAccountIdentityCacheRebuild() {
 	builder, ok := s.store.(CLICacheBuilder)
 	if !ok {
 		s.logger.Warn("account identity changed but no cache builder is available; " +
 			"is_from_me analytics stay stale until the next cache build")
 		return
 	}
-	// WithoutCancel: the build must outlive the HTTP request that queued it.
-	buildCtx := context.WithoutCancel(ctx)
+	// The build outlives the request, but shutdown cancels it. The next
+	// build detects the outstanding identity revision and repairs the cache.
+	finishIdle, _ := s.idleTracker.BeginMaintenanceWorkContext(s.importContext)
 	go func() {
+		defer finishIdle()
+
 		// Background gate work, not request work: nothing waits on this
 		// build, and it must not preempt a scheduled sync holding the gate.
-		done, ok := s.beginBackgroundOperationGateWork(buildCtx, "an analytics cache rebuild")
+		done, ok := s.beginBackgroundOperationGateWork(s.importContext, "an analytics cache rebuild")
 		if !ok {
 			s.logger.Warn("analytics cache rebuild after account identity change did not start; " +
 				"is_from_me analytics stay stale until the next cache build")
@@ -3691,7 +3694,7 @@ func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
 		}
 		defer done()
 		discard := func(CLICacheBuildEvent) error { return nil }
-		if err := builder.BuildCLICache(buildCtx, false, discard); err != nil {
+		if err := builder.BuildCLICache(s.importContext, false, discard); err != nil && s.importContext.Err() == nil {
 			s.logger.Error("analytics cache rebuild after account identity change failed", "error", err)
 		}
 	}()

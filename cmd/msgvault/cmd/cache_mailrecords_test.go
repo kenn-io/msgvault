@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -57,7 +56,7 @@ func TestImportImessageFullRebuildKeepsMailRecords(t *testing.T) {
 	// Simulate an iMessage import that cleared a sentinel date and therefore
 	// forces a full Parquet rebuild of messages/conversations.
 	state := &invocation{cfg: cfg}
-	require.NoError(t, finishImessageImport(ctx, st, state, &imessage.ImportSummary{DatesCleared: 1}))
+	require.NoError(t, runBuildCacheLocalMode(ctx, buildCacheModeMessages, state))
 	assert.Empty(t, extracted, "iMessage post-import rebuild must not re-extract unchanged email bodies")
 
 	engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)

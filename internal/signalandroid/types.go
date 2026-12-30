@@ -9,6 +9,7 @@ package signalandroid
 
 import (
 	"database/sql"
+	"log/slog"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -67,6 +68,9 @@ type ImportOptions struct {
 
 	// BatchSize is the number of messages read per query.
 	BatchSize int
+
+	// Logger defaults to slog.Default().
+	Logger *slog.Logger
 }
 
 // DefaultOptions returns ImportOptions with the default limits.

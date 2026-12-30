@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/store/sweep/ledger"
 )
 
 // CommitmentQuery selects unread messages or, with neither MessageIDs nor
@@ -243,18 +244,19 @@ func (s *Store) ReserveCommitmentBudget(ctx context.Context, r peoplesweep.Commi
 			VALUES (?, `+s.dialect.Now()+`) ON CONFLICT (utc_day) DO NOTHING`, r.UTCDate); err != nil {
 			return err
 		}
-		day, err := s.lockPersonSweepDailyUsage(ctx, tx, r.UTCDate)
+		bound := s.coreTx(tx)
+		day, err := ledger.LockDailyUsage(ctx, bound, r.UTCDate)
 		if err != nil {
 			return err
 		}
-		run, err := personSweepBudgetUsageTx(ctx, tx, usage, r.RunID)
+		run, err := ledger.BudgetUsage(ctx, bound, usage, r.RunID)
 		if err != nil {
 			return err
 		}
 		if run, err = run.Add(r.RunUsage); err != nil {
 			return err
 		}
-		person, err := personSweepBudgetUsageTx(ctx, tx, usage+` AND a.person_id = ?`, r.RunID, r.PersonID)
+		person, err := ledger.BudgetUsage(ctx, bound, usage+` AND a.person_id = ?`, r.RunID, r.PersonID)
 		if err != nil {
 			return err
 		}
@@ -271,7 +273,7 @@ func (s *Store) ReserveCommitmentBudget(ctx context.Context, r peoplesweep.Commi
 		if r.Budget.CheckReservation(person, run, day, r.Estimate) != nil {
 			return peoplesweep.ErrPersonBudgetExceeded
 		}
-		return s.adjustPersonSweepDailyUsage(ctx, tx, r.UTCDate, r.Estimate, peoplesweep.Usage{})
+		return ledger.AdjustDailyUsage(ctx, bound, r.UTCDate, r.Estimate, peoplesweep.Usage{})
 	})
 	if err != nil {
 		return fmt.Errorf("reserve commitment budget: %w", err)
@@ -282,6 +284,6 @@ func (s *Store) ReserveCommitmentBudget(ctx context.Context, r peoplesweep.Commi
 // SettleCommitmentBudget replaces a reservation with what the call used.
 func (s *Store) SettleCommitmentBudget(ctx context.Context, utcDate string, reserved, actual peoplesweep.Usage) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		return s.adjustPersonSweepDailyUsage(ctx, tx, utcDate, reserved.Negate(), actual)
+		return ledger.AdjustDailyUsage(ctx, s.coreTx(tx), utcDate, reserved.Negate(), actual)
 	})
 }

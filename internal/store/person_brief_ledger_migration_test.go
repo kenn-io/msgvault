@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 // legacyPersonFactClaimOriginCheck is the claim-origin vocabulary archives
@@ -148,50 +149,50 @@ func insertBriefOriginClaim(
 func TestPersonFactClaimOriginMigrationKeepsExtractionLedgerAndAdmitsBriefClaims(t *testing.T) {
 	requirements := require.New(t)
 	checks := assert.New(t)
-	f := newPersonSweepBudgetFixture(t, "claim-origin-migration")
-	seedPersonFactClaimLedger(t, f.store, f.personID, "extraction-claim")
+	f := brieftest.NewSweepBudget(t, "claim-origin-migration")
+	seedPersonFactClaimLedger(t, f.Store, f.PersonID, "extraction-claim")
 
-	installLegacyPersonFactClaimOrigin(t, f.store)
-	requirements.Error(insertBriefOriginClaim(t.Context(), f.store, f.personID, "brief-before"),
+	installLegacyPersonFactClaimOrigin(t, f.Store)
+	requirements.Error(insertBriefOriginClaim(t.Context(), f.Store, f.PersonID, "brief-before"),
 		"the legacy constraint must reject a brief-origin claim")
 
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`DELETE FROM applied_migrations WHERE name = ?`), "person_fact_claim_origin_brief_v1")
 	requirements.NoError(err)
-	requirements.NoError(f.store.InitSchema())
+	requirements.NoError(f.Store.InitSchema())
 
 	var claims, links, extraction int
-	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT COUNT(*), SUM(CASE WHEN origin = 'extraction' THEN 1 ELSE 0 END)
-		FROM person_fact_claims WHERE person_id = ?`), f.personID).Scan(&claims, &extraction))
+		FROM person_fact_claims WHERE person_id = ?`), f.PersonID).Scan(&claims, &extraction))
 	checks.Equal(1, claims, "the rebuild must preserve every claim row")
 	checks.Equal(1, extraction)
-	requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM person_fact_claim_evidence`).Scan(&links))
 	checks.Equal(1, links, "the rebuild must not cascade away the claim's evidence links")
 
 	requirements.NoError(
-		insertBriefOriginClaim(t.Context(), f.store, f.personID, "brief-after"),
+		insertBriefOriginClaim(t.Context(), f.Store, f.PersonID, "brief-after"),
 		"a brief-origin claim must insert on an archive that already has extraction claims")
 
 	var rejected sql.NullString
-	err = f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+	err = f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT origin FROM person_fact_claims WHERE person_id = ? AND claim_key = ?`),
-		f.personID, "brief-after").Scan(&rejected)
+		f.PersonID, "brief-after").Scan(&rejected)
 	requirements.NoError(err)
 	checks.Equal("brief", rejected.String)
 
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`DELETE FROM applied_migrations WHERE name = ?`), "person_fact_claim_origin_brief_v1")
 	requirements.NoError(err)
-	requirements.NoError(f.store.InitSchema(), "the migration must be idempotent")
-	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
-		SELECT COUNT(*) FROM person_fact_claims WHERE person_id = ?`), f.personID).Scan(&claims))
+	requirements.NoError(f.Store.InitSchema(), "the migration must be idempotent")
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
+		SELECT COUNT(*) FROM person_fact_claims WHERE person_id = ?`), f.PersonID).Scan(&claims))
 	checks.Equal(2, claims)
 
 	// The rebuild ran on a pooled connection with foreign keys suspended; every
 	// later connection must still enforce them.
-	_, err = f.store.DB().ExecContext(t.Context(), st1000ClaimEvidenceInsert(f.store))
+	_, err = f.Store.DB().ExecContext(t.Context(), st1000ClaimEvidenceInsert(f.Store))
 	requirements.Error(err, "foreign key enforcement must be restored after the rebuild")
 }
 
@@ -205,33 +206,33 @@ func st1000ClaimEvidenceInsert(st *store.Store) string {
 func TestPersonSweepAttemptBriefFailureMigrationAddsColumnToExistingArchives(t *testing.T) {
 	requirements := require.New(t)
 	checks := assert.New(t)
-	f := newPersonSweepBudgetFixture(t, "attempt-brief-failure-migration")
+	f := brieftest.NewSweepBudget(t, "attempt-brief-failure-migration")
 
-	_, err := f.store.DB().ExecContext(t.Context(),
+	_, err := f.Store.DB().ExecContext(t.Context(),
 		`ALTER TABLE person_sweep_attempts DROP COLUMN brief_failure_class`)
 	requirements.NoError(err)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`DELETE FROM applied_migrations WHERE name = ?`), "person_sweep_attempt_brief_failure_v1")
 	requirements.NoError(err)
-	requirements.NoError(f.store.InitSchema())
+	requirements.NoError(f.Store.InitSchema())
 
 	var attempts int
-	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 		`SELECT COUNT(*) FROM person_sweep_attempts WHERE id = ? AND brief_failure_class = ''`),
-		f.attemptID).Scan(&attempts))
+		f.AttemptID).Scan(&attempts))
 	checks.Equal(1, attempts, "an existing attempt gains the column with the empty default")
 
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE person_sweep_attempts SET brief_failure_class = 'not-a-class' WHERE id = ?`),
-		f.attemptID)
+		f.AttemptID)
 	requirements.Error(err, "the added column keeps the failure-class vocabulary closed")
 
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`DELETE FROM applied_migrations WHERE name = ?`), "person_sweep_attempt_brief_failure_v1")
 	requirements.NoError(err)
-	requirements.NoError(f.store.InitSchema(), "the migration must be idempotent")
-	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(
-		`SELECT COUNT(*) FROM person_sweep_attempts WHERE id = ?`), f.attemptID).Scan(&attempts))
+	requirements.NoError(f.Store.InitSchema(), "the migration must be idempotent")
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
+		`SELECT COUNT(*) FROM person_sweep_attempts WHERE id = ?`), f.AttemptID).Scan(&attempts))
 	checks.Equal(1, attempts)
 }
 
@@ -292,13 +293,13 @@ func TestPersonFactClaimOriginMigrationScopesForeignKeyChecks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			f := newPersonSweepBudgetFixture(t, "scoped-claim-migration")
-			if f.store.IsPostgreSQL() {
+			f := brieftest.NewSweepBudget(t, "scoped-claim-migration")
+			if f.Store.IsPostgreSQL() {
 				t.Skip("SQLite table rebuild")
 			}
-			seedPersonFactClaimLedger(t, f.store, f.personID, "extraction-claim")
-			installLegacyPersonFactClaimOrigin(t, f.store)
-			conn, err := f.store.DB().Conn(t.Context())
+			seedPersonFactClaimLedger(t, f.Store, f.PersonID, "extraction-claim")
+			installLegacyPersonFactClaimOrigin(t, f.Store)
+			conn, err := f.Store.DB().Conn(t.Context())
 			require.NoError(err)
 			_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys = OFF`)
 			require.NoError(err)
@@ -307,26 +308,26 @@ func TestPersonFactClaimOriginMigrationScopesForeignKeyChecks(t *testing.T) {
 			_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys = ON`)
 			require.NoError(err)
 			require.NoError(conn.Close())
-			_, err = f.store.DB().ExecContext(t.Context(),
+			_, err = f.Store.DB().ExecContext(t.Context(),
 				`DELETE FROM applied_migrations WHERE name = 'person_fact_claim_origin_brief_v1'`)
 			require.NoError(err)
 
-			err = f.store.InitSchema()
+			err = f.Store.InitSchema()
 			if tc.wantError {
 				require.ErrorContains(err, "dangling references")
 				var definition string
-				require.NoError(f.store.DB().QueryRowContext(t.Context(),
+				require.NoError(f.Store.DB().QueryRowContext(t.Context(),
 					`SELECT sql FROM sqlite_master WHERE name = 'person_fact_claims'`).Scan(&definition))
 				assert.NotContains(definition, "'brief'", "failed rebuild must roll back")
 			} else {
 				require.NoError(err)
-				require.NoError(insertBriefOriginClaim(t.Context(), f.store, f.personID, "brief-after"))
+				require.NoError(insertBriefOriginClaim(t.Context(), f.Store, f.PersonID, "brief-after"))
 				var violations int
-				require.NoError(f.store.DB().QueryRowContext(t.Context(),
+				require.NoError(f.Store.DB().QueryRowContext(t.Context(),
 					`SELECT COUNT(*) FROM pragma_foreign_key_check(?)`, tc.unrelated).Scan(&violations))
 				assert.Equal(1, violations, "unrelated data must remain unchanged")
 			}
-			_, err = f.store.DB().ExecContext(t.Context(), st1000ClaimEvidenceInsert(f.store))
+			_, err = f.Store.DB().ExecContext(t.Context(), st1000ClaimEvidenceInsert(f.Store))
 			require.Error(err, "foreign key enforcement must be restored")
 		})
 	}

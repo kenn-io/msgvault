@@ -270,7 +270,7 @@ func TestImportEMLDirRejectsConcurrentSourceExecution(t *testing.T) {
 	runID, err := execution.StartSyncContext(t.Context(), "import-eml", "")
 	requirements.NoError(err)
 	requirements.NoError(saveEMLCheckpoint(
-		st, runID, absRoot, 0, mailbox, "", nil, &store.Checkpoint{},
+		t.Context(), st, runID, absRoot, 0, mailbox, "", nil, &store.Checkpoint{},
 	))
 
 	_, err = ImportEMLDir(t.Context(), st, root, EMLImportOptions{
@@ -492,7 +492,7 @@ func TestImportEMLDirRejectsCheckpointForDifferentRoot(t *testing.T) {
 	syncID, err := st.StartSync(source.ID, "import-eml")
 	require.NoError(err)
 	require.NoError(saveEMLCheckpoint(
-		st, syncID, otherRoot, 0, "", "", nil, &store.Checkpoint{},
+		t.Context(), st, syncID, otherRoot, 0, "", "", nil, &store.Checkpoint{},
 	))
 	require.NoError(st.FailSync(syncID, "interrupted test import"))
 

@@ -156,7 +156,7 @@ func refreshDerivedDatasetsOnly(
 	if derivedRefreshBeforeSnapshotHook != nil {
 		derivedRefreshBeforeSnapshotHook()
 	}
-	sourceSnapshot, err := openCacheSourceSnapshot(ctx, duckDB, dbPath)
+	sourceSnapshot, err := openCacheSourceSnapshot(ctx, duckDB, dbPath, staging.root)
 	if err != nil {
 		return nil, err
 	}
