@@ -14,8 +14,10 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/packfixture"
+	"go.uber.org/fx"
 )
 
 func TestSyncHTTPUsesOpenArchive(t *testing.T) {
@@ -193,5 +195,63 @@ func TestStoreAPIAdapterRunCLISyncDefersPacking(t *testing.T) {
 		}
 		assert.Nil(t, f.PackedEntry(hash))
 		assert.True(t, f.Maintenance.PackPending())
+	}
+}
+
+// Serial because the daemon writes migration notices to process stderr.
+func TestServeLegacyIdentityMigration(t *testing.T) {
+	for _, when := range []string{"before startup", "after startup"} {
+		t.Run(when, func(t *testing.T) {
+			clearServerKeyEnvironment(t)
+			addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1})
+			st := testutil.NewTestStore(t)
+			cfg := lifecycleTestConfig(t.TempDir())
+			cfg.Server.APIPort = 0
+			cfg.Data.DatabaseURL = inventoryFixtureDSN(t, st)
+			cfg.Identity.Addresses = []string{"owner@example.test"}
+			var source *store.Source
+			if when == "before startup" {
+				source = addTestIMAPSource(t, st, cfg, addr)
+			}
+
+			var archive *serveArchive
+			state := testInvocationWithConfig(cfg)
+			notice := captureStderrDuring(t, func() {
+				app, err := startCommandGraph(t.Context(), fx.Supply(state),
+					fx.Provide(openServeEndpoint, openServeArchive), fx.Populate(&archive))
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, app.Stop(context.WithoutCancel(t.Context()))) })
+			})
+			checkOwner := func() {
+				t.Helper()
+				ids, err := archive.store.ListAccountIdentitiesContext(t.Context(), source.ID)
+				require.NoError(t, err)
+				require.Len(t, ids, 1)
+				assert.Equal(t, "owner@example.test", ids[0].Address)
+				assert.Equal(t, "config_migration", ids[0].SourceSignal)
+			}
+			if source != nil {
+				checkOwner()
+			} else {
+				assert.Contains(t, notice, "no accounts exist yet")
+				// A source may be saved before registration finishes its post-create hook.
+				source = addTestIMAPSource(t, archive.store, cfg, addr)
+			}
+			adapter := &storeAPIAdapter{store: archive.store, config: cfg, logger: state.logger}
+			var output strings.Builder
+			notice += captureStderrDuring(t, func() {
+				err := adapter.RunCLISync(t.Context(), api.CLISyncRequest{
+					Full: true, SourceID: source.ID, SourceIDSet: true, NoBuildCache: true,
+				}, func(event api.CLISyncEvent) error {
+					output.WriteString(event.Data)
+					return nil
+				})
+				require.NoError(t, err, output.String())
+			})
+			assert.Contains(t, output.String(), "Sync complete!")
+			assert.NotContains(t, output.String(), "legacy [identity]")
+			assert.Equal(t, 1, strings.Count(notice, "Migrated legacy [identity]"))
+			checkOwner()
+		})
 	}
 }

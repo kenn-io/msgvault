@@ -325,6 +325,7 @@ func newServeReporter(lc fx.Lifecycle, state *invocation) *posthog.Reporter {
 type serveArchive struct {
 	store                         *store.Store
 	finishUpgrade                 func(context.Context) error
+	writesReady                   bool
 	upgradePending, upgradeFailed atomic.Bool
 	upgradeReady, policyReady     chan struct{}
 
@@ -332,6 +333,20 @@ type serveArchive struct {
 	retain        bool
 	analyticsInit *daemonanalytics.Handle
 	vectorInit    *vectorInitHandle
+}
+
+// Older archives install identity keys and attribution provenance during
+// background upgrade. Run the migration before releasing the writer gate,
+// even when a later, optional index build fails.
+func (a *serveArchive) prepareWrites(ctx context.Context, state *invocation) error {
+	if a.writesReady || !a.store.SchemaWriteReady() {
+		return nil
+	}
+	if err := runStartupMigrationsContext(ctx, a.store, state); err != nil {
+		return fmt.Errorf("startup migrations: %w", err)
+	}
+	a.writesReady = true
+	return nil
 }
 
 func openServeArchive(ctx context.Context, lc fx.Lifecycle, state *invocation, endpoint *serveEndpoint) (*serveArchive, error) {
@@ -359,6 +374,9 @@ func openServeArchive(ctx context.Context, lc fx.Lifecycle, state *invocation, e
 	if err != nil {
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := a.prepareWrites(ctx, state); err != nil {
+		return nil, err
+	}
 	if err := carryStartupPersonConsent(ctx, s, cfg.Vector); err != nil {
 		return nil, fmt.Errorf("carry people search consent: %w", err)
 	}
@@ -378,7 +396,12 @@ func openServeArchive(ctx context.Context, lc fx.Lifecycle, state *invocation, e
 		return nil, fmt.Errorf("configure conversation policy: %w", err)
 	}
 
-	a.finishUpgrade = finishUpgrade
+	if finishUpgrade != nil {
+		a.finishUpgrade = func(ctx context.Context) error {
+			err := finishUpgrade(ctx)
+			return errors.Join(err, a.prepareWrites(ctx, state))
+		}
+	}
 	a.upgradePending.Store(finishUpgrade != nil)
 	if finishUpgrade == nil {
 		close(a.upgradeReady)

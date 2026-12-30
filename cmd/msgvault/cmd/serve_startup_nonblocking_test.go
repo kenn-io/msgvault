@@ -87,6 +87,7 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = dir, dir
 	cfg.Data.DatabaseURL = dbPath
+	cfg.Identity.Addresses = []string{"owner@example.test"}
 	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
@@ -140,6 +141,9 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	var idxCount int
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_message_recipients_email_from', 'idx_attachments_storage_path')`).Scan(&idxCount))
 	assertions.Zero(idxCount)
+	ids, err := st.ListAccountIdentitiesContext(t.Context(), src.ID)
+	requirements.NoError(err)
+	assertions.Empty(ids, "identity migration must wait for the schema's write prerequisites")
 
 	close(releaseUpgrade)
 	// A slow poll must not end the wait, so its failure goes to the collector.
@@ -156,6 +160,10 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	version, err := st.SchemaVersionContext(t.Context())
 	requirements.NoError(err)
 	assertions.Equal(store.SchemaVersion, version)
+	ids, err = st.ListAccountIdentitiesContext(t.Context(), src.ID)
+	requirements.NoError(err)
+	requirements.Len(ids, 1)
+	assertions.Equal("owner@example.test", ids[0].Address)
 
 	cancel()
 	select {

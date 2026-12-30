@@ -102,6 +102,11 @@ func (a *storeAPIAdapter) syncMail(ctx context.Context, req api.CLISyncRequest, 
 		state.cfg = cfg
 	}
 	ctx = withInvocation(ctx, state)
+	// Registration may have stopped after saving the first source. Retry
+	// deferred migrations with the daemon logger before opening the stream.
+	if err := runStartupMigrationsContext(ctx, a.store, state); err != nil {
+		return err
+	}
 	level := state.options.logLevel
 	if level == "" {
 		level = state.cfg.Log.Level

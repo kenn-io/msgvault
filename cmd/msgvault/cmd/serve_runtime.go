@@ -77,7 +77,7 @@ func (r *serveRuntime) listen(ctx context.Context) error {
 		return fmt.Errorf("API server: %w", err)
 	}
 	if release != nil {
-		done := startArchiveUpgrade(ctx, a.finishUpgrade, a.store.SchemaWriteReady, in.Gate, release, in.Idle, &a.upgradePending, &a.upgradeFailed, a.upgradeReady, logger)
+		done := startArchiveUpgrade(ctx, a.finishUpgrade, func() bool { return a.writesReady }, in.Gate, release, in.Idle, &a.upgradePending, &a.upgradeFailed, a.upgradeReady, logger)
 		r.workers.Go("archive upgrade", func() { <-done })
 	}
 	return nil
