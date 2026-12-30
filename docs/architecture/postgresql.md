@@ -14,7 +14,7 @@ paths all run against PostgreSQL. This covers the basic message-listing API
 (`GET /api/v1/messages`), aggregate views (Senders/Domains/Labels/Time), and
 search — the paths served by the dialect-aware query engine directly. The
 Web UI's cache-backed analytical surfaces — Explore (its base listing as
-well as the grouping/coverage/selection endpoints), Files, the People and
+well as the grouping and selection endpoints), Files, the People and
 domains workspaces, and Relationships (ranking, timeline, and the identity
 link/unlink cache refresh) — require the SQLite + DuckDB/Parquet analytics
 cache and are unavailable on PostgreSQL; see Storage Differences below.
@@ -174,7 +174,7 @@ Not implemented:
 
 - SQLite to PostgreSQL archive migration.
 - PostgreSQL Parquet or materialized aggregate acceleration.
-- Explore (listing, grouping, coverage, and selection), Files, and the People
+- Explore (listing, grouping, and selection), Files, and the People
   workspace (domains, relationship rankings, and timelines) require the SQLite
   analytics cache. Their endpoints return `analytical_cache_unsupported`
   as described in [Storage Differences](#storage-differences).

@@ -88,7 +88,7 @@ func (h *handlers) getPersonRelationship(
 		if errors.Is(err, peoplebrowser.ErrContactNotFound) {
 			return contract.ErrorResult("observed contact was not found"), nil
 		}
-		return personDiscoveryToolError("get person relationship contact", err)
+		return nil, contract.NewInternalError("get person relationship contact", err)
 	}
 	if contact == nil {
 		return nil, contract.NewInternalError("get person relationship contact", errors.New("empty response"))
@@ -111,7 +111,7 @@ func (h *handlers) getPersonRelationship(
 		Timezone:      timezone,
 	})
 	if err != nil {
-		return personDiscoveryToolError("get person relationship", err)
+		return nil, contract.NewInternalError("get person relationship", err)
 	}
 	if calendar == nil {
 		return nil, contract.NewInternalError("get person relationship", errors.New("empty response"))

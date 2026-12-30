@@ -7,11 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 type relationshipPeopleBackend struct {
@@ -99,29 +97,6 @@ func TestMCPListRelationshipsIsOptionalPeopleCapability(t *testing.T) {
 	with := toolsByName(t, rawListTools(t, relationshipToolOptions(backend), false))
 	assert.Contains(t, with, ToolListRelationships)
 	assert.Equal(t, true, toolReadOnlyHint(t, with[ToolListRelationships]))
-}
-
-func TestMCPPeopleToolsReportUnsupportedCache(t *testing.T) {
-	unsupported := &daemonclient.APIError{Code: "analytical_cache_unsupported", Message: "This feature requires a SQLite archive; this archive uses PostgreSQL"}
-	participant := map[string]any{"participant_id": 7}
-	for _, tc := range []struct {
-		name    string
-		tool    string
-		args    map[string]any
-		backend peoplebrowser.Backend
-	}{
-		{"rankings", ToolListRelationships, map[string]any{}, &relationshipPeopleBackend{err: unsupported}},
-		{"contact", ToolGetPersonRelationship, participant, &recordingPeopleBackend{contactErr: unsupported}},
-		{"calendar", ToolGetPersonRelationship, participant, &recordingPeopleBackend{contact: &query.PersonSummary{ActivityCount: 1}, calendarErr: unsupported}},
-		{"observed", ToolSearchPeople, map[string]any{"query": ""}, &recordingPeopleBackend{searchErr: unsupported}},
-		{"profiles", ToolSearchPeople, map[string]any{"query": ""}, &recordingPeopleBackend{profiles: []store.Person{{ID: 1}}, searchErr: unsupported}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			result := rawCallTool(t, relationshipToolOptions(tc.backend), tc.tool, tc.args)
-			require.Equal(t, true, result["isError"])
-			assert.Equal(t, unsupported.Code+": "+unsupported.Message, toolErrorTextFromResult(t, result))
-		})
-	}
 }
 
 func TestMCPListRelationshipsTranslatesPaginationConflicts(t *testing.T) {
