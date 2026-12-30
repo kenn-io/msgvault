@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-25
+last_edited: 2026-12-29
 title: Open loops
 description: See which conversations still wait on your reply, and which replies you are waiting on.
 ---
@@ -26,8 +26,10 @@ subject, and the ID of the message that started the wait. To read that message,
 run `msgvault show-message <id>`.
 
 In the Web UI, open a saved person in **People** and select **Details**. The
-**Open loops** section lists that person's loops, and selecting one opens its
-message.
+**Open loops** section counts that person's loops and starts with the five
+longest-waiting. **Show more** lists the rest, up to 200 in total. Selecting a
+loop opens its message. If **Check more** appears, some history hasn't been
+checked yet, so the count can rise and older loops can appear.
 
 If a list says more history remains, the daemon keeps filling the cache in the
 background and later requests reuse completed work. If the daemon stops or the

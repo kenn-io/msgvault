@@ -12,7 +12,8 @@
   // refreshKey changes when the person's identities change, so the list reloads.
   interface Props { client: APIClient; personID: number; refreshKey?: string }
   let { client, personID, refreshKey }: Props = $props();
-  const limit = 5;
+  const limit = 200;
+  let showAll = $state(false);
   let items = $state<LoopItem[]>([]);
   let loading = $state(true);
   let checkingMore = $state(false);
@@ -39,6 +40,7 @@
       } else {
         loading = true;
         items = [];
+        showAll = false;
         truncated = false;
         coverageIncomplete = false;
         unreadable = 0;
@@ -75,9 +77,10 @@
     return () => controller.abort();
   });
 
+  const shown = $derived(showAll ? items : items.slice(0, 5));
   const groups = $derived([
-    { kind: 'reply_owed', label: 'Waiting on you', items: items.filter((loop) => loop.kind === 'reply_owed') },
-    { kind: 'awaiting_reply', label: 'Waiting on them', items: items.filter((loop) => loop.kind !== 'reply_owed') },
+    { kind: 'reply_owed', label: 'Waiting on you', items: shown.filter((loop) => loop.kind === 'reply_owed') },
+    { kind: 'awaiting_reply', label: 'Waiting on them', items: shown.filter((loop) => loop.kind !== 'reply_owed') },
   ]);
 
   function ageLabel(since: string): string {
@@ -118,6 +121,9 @@
         </div>
       {/if}
     {/each}
+    {#if shown.length < items.length}
+      <div><Button size="sm" label="Show more" onclick={() => (showAll = true)} /></div>
+    {/if}
   {/if}
   {#if !loading && !failed && unreadable > 0}
     <p class="muted">

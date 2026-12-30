@@ -70,7 +70,36 @@ describe("PersonOpenLoops", () => {
     );
     expect(url.pathname).toBe("/api/v1/loops");
     expect(url.searchParams.get("person_id")).toBe("7");
-    expect(url.searchParams.get("limit")).toBe("5");
+    expect(url.searchParams.get("limit")).toBe("200");
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("shows the five oldest loops until expanded and resets for another person", async () => {
+    const { client } = clientFor([
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ...loop(i + 1, "awaiting_reply", `Question ${i + 1}`),
+        owed_since_at: new Date(Date.now() - (9 - i) * 86400_000).toISOString(),
+      })),
+      loop(7, "reply_owed", "Can you call me?"),
+    ]);
+    const view = render(PersonOpenLoops, { client, personID: 7 });
+
+    expect(await screen.findByText("7 open")).toBeDefined();
+    expect(screen.getByText("Waiting on them")).toBeDefined();
+    expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual([
+      "Question 1", "Question 2", "Question 3", "Question 4", "Question 5",
+    ]);
+    expect(screen.queryByText("Waiting on you")).toBeNull();
+
+    screen.getByRole("button", { name: "Show more" }).click();
+    expect(await screen.findByRole("link", { name: "Can you call me?" })).toBeDefined();
+    expect(screen.getByText("Waiting on you")).toBeDefined();
+    expect(screen.getAllByRole("link")).toHaveLength(7);
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+
+    await view.rerender({ client, personID: 8 });
+    expect(await screen.findByRole("button", { name: "Show more" })).toBeDefined();
+    expect(screen.getAllByRole("link")).toHaveLength(5);
   });
 
   it("shows a plus when more loops are open than the card lists", async () => {
