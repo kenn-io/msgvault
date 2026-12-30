@@ -23,7 +23,11 @@ func resolveOwnedSymlinksPinned(path string, owner func(fs.FileInfo) (uint64, bo
 }
 
 func readConfigFileSnapshot(path string) (ConfigFile, error) {
-	authority, err := pinWindowsConfigParent(path)
+	return readConfigFileSnapshotPinned(path, pinWindowsConfigParentForRead)
+}
+
+func readConfigFileSnapshotPinned(path string, pin func(string) (*windowsPathAuthority, error)) (ConfigFile, error) {
+	authority, err := pin(path)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return ConfigFile{}, err
@@ -72,5 +76,5 @@ func readConfigFileSnapshot(path string) (ConfigFile, error) {
 }
 
 func readConfigFileSnapshotForEdit(path string) (ConfigFile, error) {
-	return readConfigFileSnapshot(path)
+	return readConfigFileSnapshotPinned(path, pinWindowsConfigParent)
 }
